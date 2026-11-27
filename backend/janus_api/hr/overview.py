@@ -31,8 +31,14 @@ class People:
 async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
     """From the HR records the company keeps on the server."""
     field = HrRecord.data["status"].astext
+    joining = HrRecord.data["joiningDate"].astext
+    today_text = today.isoformat()
     employees = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "employee")
-    active = and_(employees, or_(field.is_(None), field != "archived"))
+    active = and_(
+        employees,
+        or_(field.is_(None), field != "archived"),
+        or_(joining.is_(None), joining <= today_text),
+    )
     headcount = await db.scalar(select(func.count(HrRecord.id)).where(active))
     payroll = await db.scalar(
         select(
@@ -43,7 +49,6 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
     pending_leave = await db.scalar(
         select(func.count(HrRecord.id)).where(leave, field.in_(PENDING_LEAVE))
     )
-    today_text = today.isoformat()
     on_leave = await db.scalar(
         select(func.count(HrRecord.id)).where(
             leave,
