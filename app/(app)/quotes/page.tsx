@@ -4,14 +4,14 @@ import { useMemo, useState } from "react";
 import {
   FileCheck2, Eye, RefreshCw, Send,
   Clock, CheckCircle2, XCircle, AlertTriangle,
-  ArrowUpDown,
+  ArrowUpDown, History, RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
-import type { CrmQuote } from "@/lib/api/types";
+import type { CrmQuote, QuoteVersion } from "@/lib/api/types";
 import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -43,6 +43,9 @@ export default function QuotesPage() {
   const [busy, setBusy] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortKey, setSortKey] = useState<SortKey>("date");
+  const [revising, setRevising] = useState<CrmQuote | null>(null);
+  const [versionsFor, setVersionsFor] = useState<string | null>(null);
+  const versions = useApi<QuoteVersion[]>(versionsFor ? `/quotes/${versionsFor}/versions` : null);
 
   const all = quotes.data ?? [];
 
@@ -85,6 +88,21 @@ export default function QuotesPage() {
     }
   }
 
+  async function reviseQuote() {
+    if (!revising) return;
+    setBusy(true);
+    try {
+      await api(`/quotes/${revising.id}/revise`, { method: "POST", body: JSON.stringify({}) });
+      toast.success(`Quote ${revising.number} revised to v${(revising.version || 1) + 1}`);
+      setRevising(null);
+      quotes.reload();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function isExpiring(q: CrmQuote): boolean {
     if (!q.validUntil || q.status !== "sent") return false;
     const days = Math.ceil((new Date(q.validUntil).getTime() - Date.now()) / 86400000);
@@ -110,7 +128,7 @@ export default function QuotesPage() {
             ["Rejected", String(stats.rejected), `${stats.winRate}% win rate`, "bg-red-500"],
             ["Win Rate", `${stats.winRate}%`, `${stats.accepted} of ${stats.accepted + stats.rejected}`, "bg-indigo-500"],
           ] as const).map(([title, value, detail, dot]) => (
-            <div key={title} className="rounded-xl border border-border bg-surface p-3">
+            <div key={title} className="rounded-lg border border-border bg-surface p-3">
               <div className="flex items-center gap-1.5">
                 <span className={cn("size-1.5 rounded-full", dot)} />
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</span>
@@ -162,7 +180,7 @@ export default function QuotesPage() {
             description={query || statusFilter !== "all" ? "Try a different search or filter." : "Quotes are created from deals. Open a deal and create a quote to send to your customer."}
           />
         ) : (
-          <div className="rounded-xl border border-border bg-surface shadow-sm overflow-hidden">
+          <div className="rounded-lg border border-border bg-surface shadow-sm overflow-hidden">
             <Table>
               <TableHeader>
                 <TableRow className="bg-surface-2">
@@ -185,7 +203,10 @@ export default function QuotesPage() {
                   const expiring = isExpiring(q);
                   return (
                     <TableRow key={q.id} className="group">
-                      <TableCell><span className="font-semibold font-mono text-sm">{q.number}</span></TableCell>
+                      <TableCell>
+                        <span className="font-semibold font-mono text-sm">{q.number}</span>
+                        {(q.version ?? 1) > 1 && <span className="ml-1.5 text-[10px] text-muted-foreground">v{q.version}</span>}
+                      </TableCell>
                       <TableCell>
                         <div className="flex flex-col gap-0.5">
                           <span className="text-xs">{q.items.length} item{q.items.length !== 1 ? "s" : ""}</span>
@@ -223,6 +244,16 @@ export default function QuotesPage() {
                               <CheckCircle2 className="size-3 mr-1" /> Accept
                             </Button>
                           )}
+                          {canWrite && (q.status === "draft" || q.status === "rejected") && (
+                            <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => setRevising(q)} title="Create new revision">
+                              <RotateCcw className="size-3.5" />
+                            </Button>
+                          )}
+                          {(q.version ?? 1) > 1 && (
+                            <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => setVersionsFor(versionsFor === q.id ? null : q.id)} title="Version history">
+                              <History className="size-3.5" />
+                            </Button>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -239,11 +270,13 @@ export default function QuotesPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               Quote {preview?.number}
+              {preview && (preview.version ?? 1) > 1 && <span className="text-xs font-normal text-muted-foreground">v{preview.version}</span>}
               {preview && <Badge variant={STATUS_BADGE[preview.status]?.variant ?? "neutral"} className="capitalize">{preview.status}</Badge>}
             </DialogTitle>
             <DialogDescription>
               {preview?.validUntil ? `Valid until ${preview.validUntil}` : "No expiration date set"}
               {preview && isExpiring(preview) && " — expiring soon!"}
+              {preview?.createdByName && ` · Created by ${preview.createdByName}`}
             </DialogDescription>
           </DialogHeader>
           {preview && (
@@ -251,7 +284,7 @@ export default function QuotesPage() {
               {preview.notes && (
                 <div className="rounded-lg bg-surface-2 px-3 py-2 text-sm text-muted-foreground">{preview.notes}</div>
               )}
-              <div className="rounded-xl border border-border overflow-hidden">
+              <div className="rounded-lg border border-border overflow-hidden">
                 <Table>
                   <TableHeader>
                     <TableRow className="bg-surface-2">
@@ -312,6 +345,62 @@ export default function QuotesPage() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setStatusChange(null)}>Cancel</Button>
             <Button onClick={updateStatus} disabled={busy}>{busy ? "Updating..." : "Confirm"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Revise confirmation */}
+      <Dialog open={revising !== null} onOpenChange={(v) => { if (!v) setRevising(null); }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Revise Quote</DialogTitle>
+            <DialogDescription>Create a new revision of {revising?.number}? The current version will be saved in the history.</DialogDescription>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Current version: <strong>v{revising?.version ?? 1}</strong> → New version: <strong>v{(revising?.version ?? 1) + 1}</strong>
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRevising(null)}>Cancel</Button>
+            <Button onClick={reviseQuote} disabled={busy}>{busy ? "Revising..." : "Create Revision"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Version history */}
+      <Dialog open={versionsFor !== null} onOpenChange={(v) => { if (!v) setVersionsFor(null); }}>
+        <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><History className="size-4" /> Version History</DialogTitle>
+            <DialogDescription>Previous versions of this quote.</DialogDescription>
+          </DialogHeader>
+          {versions.loading ? (
+            <p className="text-sm text-muted-foreground">Loading versions...</p>
+          ) : (versions.data ?? []).length === 0 ? (
+            <p className="text-sm text-muted-foreground">No previous versions.</p>
+          ) : (
+            <div className="space-y-3">
+              {(versions.data ?? []).map((v) => {
+                const snap = v.snapshot as Record<string, unknown>;
+                const items = (snap.items ?? []) as Array<Record<string, string>>;
+                return (
+                  <div key={v.id} className="rounded-lg border border-border bg-surface-2 p-3">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-sm font-semibold">Version {v.version}</span>
+                      <span className="text-xs text-muted-foreground">{formatRelativeTime(v.createdAt)}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div><span className="text-muted-foreground">Status:</span> <span className="capitalize">{String(snap.status ?? "—")}</span></div>
+                      <div><span className="text-muted-foreground">Total:</span> {formatCurrencyINR(Number(snap.total ?? 0))}</div>
+                      <div><span className="text-muted-foreground">Items:</span> {items.length}</div>
+                    </div>
+                    {typeof snap.notes === "string" && snap.notes && <p className="mt-1.5 text-xs text-muted-foreground line-clamp-2">{snap.notes}</p>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setVersionsFor(null)}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

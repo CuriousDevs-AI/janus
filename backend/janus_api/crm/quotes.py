@@ -9,7 +9,7 @@ from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
 from janus_api.crm import schemas
-from janus_api.crm.models import CrmQuote, CrmQuoteItem, Deal, DealItem
+from janus_api.crm.models import CrmQuote, CrmQuoteItem, CrmQuoteVersion, Deal, DealItem
 
 
 def _item_out(qi: CrmQuoteItem) -> schemas.QuoteItemOut:
@@ -35,6 +35,7 @@ def _out(
         id=str(q.id),
         dealId=str(q.deal_id),
         number=q.number,
+        version=getattr(q, "version", 1) or 1,
         status=q.status,
         validUntil=q.valid_until,
         notes=q.notes,
@@ -43,6 +44,7 @@ def _out(
         createdByName=creator_name,
         items=[_item_out(qi) for qi in items],
         createdAt=q.created_at,
+        updatedAt=getattr(q, "updated_at", None),
     )
 
 
@@ -190,3 +192,100 @@ async def update_quote_status(
     ).all()
     creator = await db.get(User, q.created_by) if q.created_by else None
     return _out(q, list(items), creator.name if creator else None)
+
+
+async def revise_quote(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    quote_id: int,
+    data: schemas.QuoteReviseIn,
+) -> schemas.QuoteOut:
+    q = await db.scalar(
+        select(CrmQuote)
+        .where(CrmQuote.tenant_id == tenant_id, CrmQuote.id == quote_id)
+        .with_for_update()
+    )
+    if q is None:
+        raise ApiError("not_found", "Quote not found.", 404)
+    if q.status not in ("draft", "rejected"):
+        raise ApiError("invalid_state", "Only draft or rejected quotes can be revised.", 409)
+
+    items = (
+        await db.scalars(
+            select(CrmQuoteItem).where(CrmQuoteItem.quote_id == q.id).order_by(CrmQuoteItem.id)
+        )
+    ).all()
+
+    snapshot = {
+        "version": getattr(q, "version", 1) or 1,
+        "status": q.status,
+        "notes": q.notes,
+        "validUntil": q.valid_until.isoformat() if q.valid_until else None,
+        "total": format(q.total, ".2f"),
+        "items": [
+            {
+                "description": qi.description,
+                "quantity": format(qi.quantity, ".2f"),
+                "unitPrice": format(qi.unit_price, ".2f"),
+                "discountPct": format(qi.discount_pct, ".2f"),
+                "taxPct": format(qi.tax_pct, ".2f"),
+            }
+            for qi in items
+        ],
+    }
+    version_record = CrmQuoteVersion(
+        quote_id=q.id,
+        version=getattr(q, "version", 1) or 1,
+        snapshot=snapshot,
+        created_by=user_id,
+    )
+    db.add(version_record)
+
+    q.version = (getattr(q, "version", 1) or 1) + 1
+    q.status = "draft"
+    if data.notes:
+        q.notes = data.notes.strip()
+    if data.validUntil is not None:
+        q.valid_until = data.validUntil
+    await db.flush()
+
+    record(
+        db,
+        "quote.revised",
+        user_id=user_id,
+        tenant_id=tenant_id,
+        details={"quote_id": q.id, "version": q.version, "previous_version": q.version - 1},
+    )
+    creator = await db.get(User, q.created_by) if q.created_by else None
+    return _out(q, list(items), creator.name if creator else None)
+
+
+async def list_versions(
+    db: AsyncSession,
+    tenant_id: int,
+    quote_id: int,
+) -> list[schemas.QuoteVersionOut]:
+    q = await db.scalar(
+        select(CrmQuote).where(CrmQuote.tenant_id == tenant_id, CrmQuote.id == quote_id)
+    )
+    if q is None:
+        raise ApiError("not_found", "Quote not found.", 404)
+    versions = (
+        await db.scalars(
+            select(CrmQuoteVersion)
+            .where(CrmQuoteVersion.quote_id == quote_id)
+            .order_by(CrmQuoteVersion.version.desc())
+        )
+    ).all()
+    return [
+        schemas.QuoteVersionOut(
+            id=str(v.id),
+            quoteId=str(v.quote_id),
+            version=v.version,
+            snapshot=v.snapshot,
+            createdBy=str(v.created_by) if v.created_by else None,
+            createdAt=v.created_at,
+        )
+        for v in versions
+    ]

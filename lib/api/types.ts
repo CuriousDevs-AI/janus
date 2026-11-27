@@ -328,12 +328,15 @@ export interface CrmQuote {
   id: string;
   dealId: string;
   number: string;
+  version: number;
   status: "draft" | "sent" | "accepted" | "rejected" | "expired";
   validUntil: string | null;
   notes: string;
   total: string;
   createdBy: string | null;
+  createdByName: string | null;
   createdAt: string;
+  updatedAt: string | null;
   items: QuoteItem[];
 }
 
@@ -345,6 +348,15 @@ export interface QuoteItem {
   discountPct: string;
   taxPct: string;
   lineTotal: string;
+}
+
+export interface QuoteVersion {
+  id: string;
+  quoteId: string;
+  version: number;
+  snapshot: Record<string, unknown>;
+  createdBy: string | null;
+  createdAt: string;
 }
 
 export interface Ticket {
@@ -737,9 +749,8 @@ export interface MessageTemplate {
   channel: TemplateChannel;
   category: string | null;
   language: string;
-  status: TemplateStatus;
   description: string;
-  tags: string[];
+  status: TemplateStatus;
   subject: string;
   preheader: string;
   senderName: string;
@@ -748,11 +759,38 @@ export interface MessageTemplate {
   bodyHtml: string;
   bodyText: string;
   components: WhatsAppComponents | null;
-  whatsappComponents: WhatsAppComponents | null;
   variables: string[];
+  tags: string[];
+  folder: string | null;
+  providerTemplateId: string | null;
+  providerStatus: string | null;
+  rejectionReason: string | null;
+  submittedAt: string | null;
+  approvedAt: string | null;
+  qualityRating: string | null;
   version: number;
+  usageCount: number;
+  createdBy: string;
+  updatedBy: string | null;
   createdAt: string;
   updatedAt: string;
+  archivedAt: string | null;
+}
+
+export interface TemplateSummary {
+  total: number;
+  active: number;
+  draft: number;
+  pendingApproval: number;
+  rejected: number;
+  archived: number;
+  byChannel: Record<string, number>;
+}
+
+export interface TemplateValidationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
 }
 
 // Sequence enrollments

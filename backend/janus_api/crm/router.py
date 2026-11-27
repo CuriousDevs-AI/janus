@@ -724,6 +724,28 @@ async def update_quote(
     )
 
 
+@router.post("/quotes/{quote_id}/revise", response_model=schemas.QuoteOut, status_code=201)
+async def revise_quote(
+    quote_id: Identifier,
+    data: schemas.QuoteReviseIn,
+    actor: Writer,
+    db: Db,
+) -> schemas.QuoteOut:
+    return await quotes.revise_quote(
+        db, actor.session.tenant_id, actor.user.id, quote_id, data
+    )
+
+
+@router.get(
+    "/quotes/{quote_id}/versions",
+    response_model=list[schemas.QuoteVersionOut],
+)
+async def quote_versions(
+    quote_id: Identifier, actor: Reader, db: Db
+) -> list[schemas.QuoteVersionOut]:
+    return await quotes.list_versions(db, actor.session.tenant_id, quote_id)
+
+
 # ---------------------------------------------------------------------------
 # Dashboard & Reports
 # ---------------------------------------------------------------------------

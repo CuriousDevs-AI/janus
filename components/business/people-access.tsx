@@ -4,7 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import { usePersistedState } from "@/lib/use-persisted-state";
 import { GRANTABLE_WORKSPACES, PORTFOLIO_ROLES, roleLabel, WORKSPACE_PERMISSION } from "@/lib/access";
-import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { scoped } from "@/lib/company";
 import { ArrowRightLeft, Check, Pencil, Plus, Search, ShieldCheck, Trash2, UserPlus, Users, X } from "lucide-react";
 import { StatTile } from "@/components/shared/stat-tile";
@@ -123,7 +122,9 @@ export function BusinessPeopleAccess({ initialSection = "members" }: { initialSe
     return { id: inv.id, name: "", email: inv.email, role, businessAccess: isManagementRole(role), workspaces: [], invitedAt: new Date(inv.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" }), status: expired ? "Expired" as const : "Pending" as const };
   }), [invitationsApi.data]);
   const [roles, setRoles] = usePersistedState<RoleRecord[]>("janus.business-roles.v1", initialRoles);
-  const [departments, setDepartments] = usePersistedState<string[]>("janus.business-departments.v1", () => [...new Set(useHrPeopleStore.getState().employees.filter((item) => item.status !== "archived").map((item) => item.department))]);
+  type ServerTeam = { id: string; name: string; description: string; member_count: number };
+  const teamsApi = useApi<ServerTeam[]>("/teams");
+  const departments = React.useMemo(() => (teamsApi.data ?? []).map((t) => t.name), [teamsApi.data]);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [memberDialog, setMemberDialog] = React.useState<"invite" | "edit" | null>(null);
   const [editingMemberId, setEditingMemberId] = React.useState<string | null>(null);
@@ -236,7 +237,7 @@ export function BusinessPeopleAccess({ initialSection = "members" }: { initialSe
   async function toggleMemberBusinessAccess(_memberId: string) {
     setNotice("Business Management access changes are managed through role assignment.");
   }
-  function saveDepartment(event: React.FormEvent) { event.preventDefault(); if (!departmentName.trim()) return; setDepartments((current) => [...current, departmentName.trim()]); setDepartmentName(""); setDepartmentDialog(false); setNotice("Department added."); }
+  async function saveDepartment(event: React.FormEvent) { event.preventDefault(); if (!departmentName.trim()) return; try { await api("/teams", { method: "POST", body: JSON.stringify({ name: departmentName.trim() }) }); await teamsApi.reload(); setDepartmentName(""); setDepartmentDialog(false); setNotice("Department added."); } catch (error) { setNotice(message(error)); setDepartmentDialog(false); } }
 
   return <div className="flex flex-col gap-5">
     <div><p className="text-[11px] font-medium uppercase tracking-wide text-accent">Business Management</p><div className="mt-1 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold tracking-tight">People & Access</h2><p className="mt-1 text-sm text-muted-foreground">Who can sign in to this company, what they can open and their role. Employee records are kept in <Link href="/workspace/hr-people?view=people&workspace=hr-people" className="text-accent underline-offset-2 hover:underline">HR &amp; People</Link>.</p></div><Button size="sm" onClick={openInvite}><UserPlus className="size-3.5" />Add person</Button></div></div>
@@ -247,7 +248,7 @@ export function BusinessPeopleAccess({ initialSection = "members" }: { initialSe
     {section === "invitations" && <InvitationsSection invites={invites} activeWorkspaceKeys={activeWorkspaceKeys} onResend={async (invite) => { try { await api(`/invitations/${encodeURIComponent(invite.id)}/resend`, { method: "POST" }); setNotice(`Invitation resent to ${invite.email}.`); } catch (error) { setNotice(message(error)); } }} onCancel={async (invite) => { try { await api(`/invitations/${encodeURIComponent(invite.id)}`, { method: "DELETE" }); await invitationsApi.reload(); setNotice(`Invitation for ${invite.email} cancelled.`); } catch (error) { setNotice(message(error)); } }} />}
     {section === "access" && <WorkspaceAccessSection members={members} workspaces={activeWorkspaceOptions} onToggle={toggleMemberWorkspace} onToggleBusiness={toggleMemberBusinessAccess} onEdit={openEdit} />}
     {section === "roles" && <RolesPermissionsSection roles={roles} onNew={openRoleNew} onEdit={openRoleEdit} onDelete={(role) => { if (!role.builtIn) { setRoles((current) => current.filter((item) => item.id !== role.id)); setNotice(`${role.label} role removed.`); } }} />}
-    {section === "departments" && <DepartmentsSection departments={departments} onAdd={() => setDepartmentDialog(true)} />}
+    {section === "departments" && <DepartmentsSection teams={teamsApi.data ?? []} loading={teamsApi.loading} onAdd={() => setDepartmentDialog(true)} onDelete={async (id) => { try { await api(`/teams/${encodeURIComponent(id)}`, { method: "DELETE" }); await teamsApi.reload(); setNotice("Department removed."); } catch (error) { setNotice(message(error)); } }} />}
     {section === "requests" && <RequestsSection onNotice={setNotice} />}
     {section === "audit" && <AuditSection />}
 
@@ -319,8 +320,9 @@ function RolesPermissionsSection({ roles, onNew, onEdit, onDelete }: { roles: Ro
   return <SectionCard title="Roles & permissions" description="Create roles and maintain the exact permissions each role can use."><div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs text-muted-foreground">Built-in roles can be edited; custom roles can also be removed.</p><Button size="sm" onClick={onNew}><Plus className="size-3.5" />Create role</Button></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{roles.map((role) => <div key={role.id} className="flex flex-col gap-3 rounded-lg border border-border bg-surface-2 p-4"><div className="flex items-start justify-between gap-2"><span className="flex items-center gap-1.5 text-sm font-medium"><ShieldCheck className="size-3.5 text-accent" />{role.label}</span><Badge variant={role.tone}>{role.builtIn ? "Built-in" : "Custom"}</Badge></div><p className="text-xs text-muted-foreground">{role.summary}</p><p className="text-[11px] text-muted-foreground">{role.permissions.length} permissions enabled</p><div className="mt-auto flex gap-2"><Button size="sm" variant="secondary" onClick={() => onEdit(role)}><Pencil className="size-3.5" />Edit</Button>{!role.builtIn && <Button size="icon" variant="ghost" aria-label={`Delete ${role.label}`} onClick={() => onDelete(role)}><Trash2 className="size-3.5 text-danger" /></Button>}</div></div>)}</div></SectionCard>;
 }
 
-function DepartmentsSection({ departments, onAdd }: { departments: string[]; onAdd: () => void }) {
-  return <SectionCard title="Teams & Departments" description="Create departments to organize people, assign workspace ownership and report performance."><div className="mb-3 flex justify-end"><Button size="sm" onClick={onAdd}><Plus className="size-3.5" />Add department</Button></div><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{departments.map((department, index) => <div key={department} className="rounded-lg border border-border bg-surface-2 p-4"><Users className="size-4 text-accent" /><p className="mt-3 text-sm font-semibold">{department}</p><p className="mt-1 text-xs text-muted-foreground">{index + 2} members · manager assignment</p><Button size="sm" variant="ghost" className="mt-3 px-0">Manage team</Button></div>)}</div></SectionCard>;
+function DepartmentsSection({ teams, loading, onAdd, onDelete }: { teams: Array<{ id: string; name: string; description: string; member_count: number }>; loading: boolean; onAdd: () => void; onDelete: (id: string) => void }) {
+  if (loading) return <SectionCard title="Teams & Departments"><p className="text-sm text-muted-foreground">Loading teams…</p></SectionCard>;
+  return <SectionCard title="Teams & Departments" description="Create departments to organize people, assign workspace ownership and report performance."><div className="mb-3 flex justify-end"><Button size="sm" onClick={onAdd}><Plus className="size-3.5" />Add department</Button></div>{teams.length === 0 ? <p className="text-sm text-muted-foreground">No teams yet. Add one to organize your people.</p> : <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{teams.map((team) => <div key={team.id} className="rounded-lg border border-border bg-surface-2 p-4"><Users className="size-4 text-accent" /><p className="mt-3 text-sm font-semibold">{team.name}</p>{team.description && <p className="mt-1 text-xs text-muted-foreground">{team.description}</p>}<p className="mt-1 text-[11px] text-muted-foreground">{team.member_count} {team.member_count === 1 ? "member" : "members"}</p><div className="mt-3 flex gap-2"><Button size="sm" variant="ghost" className="px-0">Manage team</Button><Button size="sm" variant="ghost" className="px-0 text-danger" onClick={() => onDelete(team.id)}><Trash2 className="size-3" /></Button></div></div>)}</div>}</SectionCard>;
 }
 
 function RequestsSection({ onNotice }: { onNotice: (message: string) => void }) {
@@ -329,6 +331,10 @@ function RequestsSection({ onNotice }: { onNotice: (message: string) => void }) 
 }
 
 function AuditSection() {
-  const logs: string[][] = [];
-  return <SectionCard title="Audit logs" description="A clear record of people, role and workspace changes for owner review."><div className="flex flex-col divide-y divide-border">{logs.map(([event, date, type]) => <div key={event} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0"><span className="flex size-7 items-center justify-center rounded-md bg-accent-muted text-accent"><ShieldCheck className="size-3.5" /></span><div className="min-w-0 flex-1"><p className="text-sm">{event}</p><p className="mt-1 text-[11px] text-muted-foreground">{date}</p></div><Badge variant="neutral">{type}</Badge></div>)}</div></SectionCard>;
+  type AccessEvent = { id: number; actor: string; text: string; kind: string; ts: string };
+  const { data, loading } = useApi<AccessEvent[]>("/access-log");
+  if (loading) return <SectionCard title="Audit logs"><p className="text-sm text-muted-foreground">Loading audit events…</p></SectionCard>;
+  const events = data ?? [];
+  if (events.length === 0) return <SectionCard title="Audit logs" description="A clear record of people, role and workspace changes for owner review."><p className="text-sm text-muted-foreground">No access changes recorded yet.</p></SectionCard>;
+  return <SectionCard title="Audit logs" description="A clear record of people, role and workspace changes for owner review."><div className="flex flex-col divide-y divide-border">{events.map((ev) => <div key={ev.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0"><span className="flex size-7 items-center justify-center rounded-md bg-accent-muted text-accent"><ShieldCheck className="size-3.5" /></span><div className="min-w-0 flex-1"><p className="text-sm">{ev.text}</p><p className="mt-1 text-[11px] text-muted-foreground">{ev.actor} · {new Date(ev.ts).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</p></div><Badge variant="neutral">{ev.kind}</Badge></div>)}</div></SectionCard>;
 }

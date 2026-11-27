@@ -35,6 +35,11 @@ SUPPORTED: dict[str, frozenset[str]] = {
     "approval": frozenset({"business", "logic", ""}),
     "send_notification": frozenset({"communication", "team_chat", ""}),
     "create_task": frozenset({"projects_delivery"}),
+    "update_lead_stage": frozenset({"crm_sales"}),
+    "assign_owner": frozenset({"crm_sales"}),
+    "create_activity": frozenset({"crm_sales"}),
+    "add_tag": frozenset({"crm_sales"}),
+    "create_deal": frozenset({"crm_sales"}),
 }
 # Why a step Janus does not carry out is refused, when there is more to say than "not yet".
 UNSUPPORTED_REASONS = {
@@ -101,6 +106,14 @@ REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
         ("project", "choose the project to add the task to"),
         ("title", "name the task"),
     ),
+    "update_lead_stage": (("stage", "choose the stage to move the lead to"),),
+    "assign_owner": (("ownerId", "choose the team member to assign"),),
+    "create_activity": (
+        ("activityType", "choose the activity type"),
+        ("subject", "describe the activity"),
+    ),
+    "add_tag": (("tagName", "enter the tag name"),),
+    "create_deal": (),
 }
 # The record a workflow's trigger gives its steps, for {{lead.name}} and the like.
 TRIGGER_RECORD = {
@@ -464,7 +477,303 @@ async def _create_task(
     }
 
 
-HANDLERS = {"send_notification": _send_notification, "create_task": _create_task}
+async def _update_lead_stage(
+    db: AsyncSession,
+    run: AutomationExecution,
+    index: int,
+    config: dict[str, Any],
+    values: Values,
+    who: Runner,
+) -> dict[str, Any]:
+    """Move the run's lead to a different pipeline stage."""
+    from janus_api.crm.models import Lead
+
+    if "leads:write" not in who.permissions:
+        raise StepError("forbidden", "The person this run acts for cannot update leads.")
+    lead_id = run.event.get("lead_id")
+    if not isinstance(lead_id, int):
+        raise StepError("missing_record", "This run is not about a lead.")
+    stage = str(config.get("stage") or "").strip()
+    if not stage:
+        raise StepError("missing_config", "Set “stage” to the pipeline stage.")
+    lead = await db.scalar(
+        select(Lead).where(Lead.tenant_id == run.tenant_id, Lead.id == lead_id).with_for_update()
+    )
+    if lead is None:
+        raise StepError("record_missing", "The lead no longer exists.")
+    old_stage = lead.stage
+    lead.stage = stage
+    lead.last_activity_at = now()
+    await db.flush()
+    record(
+        db,
+        "lead.updated",
+        user_id=who.user_id,
+        tenant_id=run.tenant_id,
+        details={"lead_id": lead_id, "from_stage": old_stage, "to_stage": stage},
+    )
+    return {
+        "detail": f"Moved lead from {old_stage} to {stage}",
+        "output": {"leadId": lead_id, "fromStage": old_stage, "toStage": stage},
+    }
+
+
+async def _assign_owner(
+    db: AsyncSession,
+    run: AutomationExecution,
+    index: int,
+    config: dict[str, Any],
+    values: Values,
+    who: Runner,
+) -> dict[str, Any]:
+    """Assign a team member as the lead's owner."""
+    from janus_api.auth.models import User
+    from janus_api.crm.models import Lead
+    from janus_api.org import overview as org
+
+    if "leads:assign" not in who.permissions:
+        raise StepError("forbidden", "The person this run acts for cannot assign leads.")
+    lead_id = run.event.get("lead_id")
+    if not isinstance(lead_id, int):
+        raise StepError("missing_record", "This run is not about a lead.")
+    owner_id_raw = config.get("ownerId")
+    if not owner_id_raw or not str(owner_id_raw).isdigit():
+        raise StepError("missing_config", "Set “ownerId” to the team member’s id.")
+    owner_id = int(owner_id_raw)
+    if await org.active_role(db, run.tenant_id, owner_id) is None:
+        raise StepError("invalid_owner", "The chosen owner is not an active member.")
+    lead = await db.scalar(
+        select(Lead).where(Lead.tenant_id == run.tenant_id, Lead.id == lead_id).with_for_update()
+    )
+    if lead is None:
+        raise StepError("record_missing", "The lead no longer exists.")
+    lead.owner_id = owner_id
+    await db.flush()
+    owner = await db.get(User, owner_id)
+    owner_name = owner.name if owner else str(owner_id)
+    record(
+        db,
+        "lead.assigned",
+        user_id=who.user_id,
+        tenant_id=run.tenant_id,
+        details={
+            "lead_id": lead_id,
+            "owner_id": owner_id,
+            "execution_id": run.id,
+        },
+    )
+    return {
+        "detail": f"Assigned to {owner_name}",
+        "output": {"leadId": lead_id, "ownerId": owner_id, "ownerName": owner_name},
+    }
+
+
+async def _create_activity(
+    db: AsyncSession,
+    run: AutomationExecution,
+    index: int,
+    config: dict[str, Any],
+    values: Values,
+    who: Runner,
+) -> dict[str, Any]:
+    """Log a CRM activity (call, meeting, email, task, note) on the run's lead."""
+    from janus_api.crm.models import Activity, Contact, Lead
+
+    if "leads:write" not in who.permissions:
+        raise StepError("forbidden", "The person this run acts for cannot write to leads.")
+    lead_id = run.event.get("lead_id")
+    if not isinstance(lead_id, int):
+        raise StepError("missing_record", "This run is not about a lead.")
+    kind = str(config.get("activityType") or "").strip()
+    if kind not in ("call", "meeting", "email", "task", "note"):
+        raise StepError(
+            "invalid_config",
+            "Set “activityType” to call, meeting, email, task or note.",
+        )
+    subject = _fill(config.get("subject"), values, "subject")[:500]
+    lead = await db.scalar(select(Lead).where(Lead.tenant_id == run.tenant_id, Lead.id == lead_id))
+    if lead is None:
+        raise StepError("record_missing", "The lead no longer exists.")
+    contact = await db.scalar(
+        select(Contact).where(Contact.tenant_id == run.tenant_id, Contact.id == lead.contact_id)
+    )
+    if contact is None:
+        raise StepError("record_missing", "The lead's contact no longer exists.")
+    key = f"workflow-run-{run.id}-{index}"
+    existing = await db.scalar(
+        select(Activity).where(
+            Activity.tenant_id == run.tenant_id,
+            Activity.lead_id == lead_id,
+            Activity.subject == key,
+        )
+    )
+    if existing is None:
+        activity = Activity(
+            tenant_id=run.tenant_id,
+            kind=kind,
+            subject=subject,
+            lead_id=lead_id,
+            contact_id=lead.contact_id,
+            owner_id=who.user_id,
+        )
+        db.add(activity)
+        lead.last_activity_at = now()
+        await db.flush()
+        record(
+            db,
+            "activity.created",
+            user_id=who.user_id,
+            tenant_id=run.tenant_id,
+            details={
+                "activity_id": activity.id,
+                "kind": kind,
+                "subject": subject,
+                "lead_id": lead_id,
+            },
+        )
+    return {
+        "detail": f"Logged {kind}: {subject}",
+        "output": {"leadId": lead_id, "kind": kind, "subject": subject},
+    }
+
+
+async def _add_tag(
+    db: AsyncSession,
+    run: AutomationExecution,
+    index: int,
+    config: dict[str, Any],
+    values: Values,
+    who: Runner,
+) -> dict[str, Any]:
+    """Tag the run's lead, creating the tag if it does not exist yet."""
+    from janus_api.crm.models import CrmTag, Lead, LeadTag
+
+    if "leads:write" not in who.permissions:
+        raise StepError("forbidden", "The person this run acts for cannot update leads.")
+    lead_id = run.event.get("lead_id")
+    if not isinstance(lead_id, int):
+        raise StepError("missing_record", "This run is not about a lead.")
+    tag_name = _fill(config.get("tagName"), values, "tagName")[:50]
+    lead = await db.scalar(select(Lead).where(Lead.tenant_id == run.tenant_id, Lead.id == lead_id))
+    if lead is None:
+        raise StepError("record_missing", "The lead no longer exists.")
+    tag = await db.scalar(
+        select(CrmTag).where(CrmTag.tenant_id == run.tenant_id, CrmTag.name == tag_name)
+    )
+    if tag is None:
+        tag = CrmTag(tenant_id=run.tenant_id, name=tag_name)
+        db.add(tag)
+        await db.flush()
+    existing = await db.scalar(
+        select(LeadTag).where(
+            LeadTag.tenant_id == run.tenant_id,
+            LeadTag.lead_id == lead_id,
+            LeadTag.tag_id == tag.id,
+        )
+    )
+    if existing is None:
+        db.add(LeadTag(tenant_id=run.tenant_id, lead_id=lead_id, tag_id=tag.id))
+        await db.flush()
+    record(
+        db,
+        "lead.tagged",
+        user_id=who.user_id,
+        tenant_id=run.tenant_id,
+        details={"lead_id": lead_id, "tag": tag_name, "execution_id": run.id},
+    )
+    return {
+        "detail": f"Tagged with “{tag_name}”",
+        "output": {"leadId": lead_id, "tagName": tag_name},
+    }
+
+
+async def _create_deal(
+    db: AsyncSession,
+    run: AutomationExecution,
+    index: int,
+    config: dict[str, Any],
+    values: Values,
+    who: Runner,
+) -> dict[str, Any]:
+    """Create a deal from the run's lead, converting it. Idempotent: a second call returns the
+    existing deal."""
+    from janus_api.crm.models import Contact, Deal, Lead
+
+    if "leads:write" not in who.permissions:
+        raise StepError("forbidden", "The person this run acts for cannot create deals.")
+    lead_id = run.event.get("lead_id")
+    if not isinstance(lead_id, int):
+        raise StepError("missing_record", "This run is not about a lead.")
+    lead = await db.scalar(
+        select(Lead).where(Lead.tenant_id == run.tenant_id, Lead.id == lead_id).with_for_update()
+    )
+    if lead is None:
+        raise StepError("record_missing", "The lead no longer exists.")
+    contact = await db.scalar(
+        select(Contact).where(Contact.tenant_id == run.tenant_id, Contact.id == lead.contact_id)
+    )
+    if contact is None:
+        raise StepError("record_missing", "The lead's contact no longer exists.")
+    deal = await db.scalar(
+        select(Deal).where(Deal.tenant_id == run.tenant_id, Deal.lead_id == lead_id)
+    )
+    if deal is not None:
+        return {
+            "detail": f"Deal already exists: {deal.name}",
+            "output": {"dealId": deal.id, "leadId": lead_id, "name": deal.name},
+        }
+    name = config.get("name") or values.get("lead", {}).get("name") or "New deal"
+    deal = Deal(
+        tenant_id=run.tenant_id,
+        crm_id=lead.crm_id,
+        lead_id=lead_id,
+        name=str(name)[:200],
+        amount=Decimal(0),
+        stage="new",
+    )
+    db.add(deal)
+    old_stage = lead.stage
+    lead.stage = "converted"
+    lead.last_activity_at = now()
+    await db.flush()
+    record(
+        db,
+        "deal.created",
+        user_id=who.user_id,
+        tenant_id=run.tenant_id,
+        details={
+            "deal_id": deal.id,
+            "lead_id": lead_id,
+            "name": deal.name,
+            "execution_id": run.id,
+        },
+    )
+    record(
+        db,
+        "lead.updated",
+        user_id=who.user_id,
+        tenant_id=run.tenant_id,
+        details={
+            "lead_id": lead_id,
+            "from_stage": old_stage,
+            "to_stage": "converted",
+        },
+    )
+    return {
+        "detail": f"Created deal “{deal.name}”",
+        "output": {"dealId": deal.id, "leadId": lead_id, "name": deal.name},
+    }
+
+
+HANDLERS = {
+    "send_notification": _send_notification,
+    "create_task": _create_task,
+    "update_lead_stage": _update_lead_stage,
+    "assign_owner": _assign_owner,
+    "create_activity": _create_activity,
+    "add_tag": _add_tag,
+    "create_deal": _create_deal,
+}
 
 
 async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:

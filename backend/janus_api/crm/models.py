@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -344,12 +346,16 @@ class CrmQuote(Base):
     tenant_id: Mapped[int] = mapped_column(BigInteger)
     deal_id: Mapped[int] = mapped_column(BigInteger)
     number: Mapped[str] = mapped_column(String(30))
+    version: Mapped[int] = mapped_column(default=1, server_default="1")
     status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft")
     valid_until: Mapped[date | None] = mapped_column(Date)
     notes: Mapped[str] = mapped_column(Text, default="", server_default="")
     total: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class CrmQuoteItem(Base):
@@ -369,6 +375,22 @@ class CrmQuoteItem(Base):
         Numeric(5, 2), default=Decimal(0), server_default="0"
     )
     tax_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal(0), server_default="0")
+
+
+class CrmQuoteVersion(Base):
+    """Snapshot of a quote at a specific version before revision."""
+
+    __tablename__ = "crm_quote_versions"
+    __table_args__ = (
+        UniqueConstraint("quote_id", "version", name="uq_crm_quote_versions_quote_version"),
+    )
+    quote_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("crm_quotes.id", ondelete="CASCADE")
+    )
+    version: Mapped[int] = mapped_column()
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class LeadScore(Base):

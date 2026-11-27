@@ -752,29 +752,6 @@ async def automation_detail(workflow_id: int, actor: CurrentActor, db: Db) -> sc
     return service.workflow_out(item)
 
 
-@router.get("/business/automations/executions", response_model=list[schemas.ExecutionOut])
-async def executions(actor: CurrentActor, db: Db) -> list[schemas.ExecutionOut]:
-    workspace_ids = await service.accessible_workspace_ids(
-        db, actor.session.tenant_id, actor.user.id
-    )
-    items = (
-        await db.scalars(
-            select(AutomationExecution)
-            .join(AutomationWorkflow, AutomationWorkflow.id == AutomationExecution.workflow_id)
-            .where(AutomationExecution.tenant_id == actor.session.tenant_id)
-            .where(
-                or_(
-                    AutomationWorkflow.workspace_id.is_(None),
-                    AutomationWorkflow.workspace_id.in_(workspace_ids),
-                )
-            )
-            .order_by(AutomationExecution.id.desc())
-            .limit(100)
-        )
-    ).all()
-    return [service.execution_out(item) for item in items]
-
-
 @router.post(
     "/business/automations/{workflow_id}/run", response_model=schemas.ExecutionOut, status_code=202
 )

@@ -8,6 +8,7 @@ import { useApi } from "@/lib/api/use-api";
 
 type Channel = { id: string; kind: string; name: string | null; joined: boolean };
 type Project = { external_key: string; name: string; status: string };
+type Member = { id: string; name: string; role: string };
 
 /** The fields each trigger gives its steps, as {{record.field}}, with their names in words. */
 const recordFields: Record<string, { record: string; fields: [string, string][] }> = {
@@ -36,6 +37,7 @@ function FieldChips({ trigger, editing, onInsert }: { trigger: string; editing: 
 export function StepConfigForm({ action, config, trigger, editing, onChange }: { action: string; config: Record<string, unknown>; trigger: string; editing: boolean; onChange: (config: Record<string, unknown>) => void }) {
   const channels = useApi<Channel[]>(action === "send_notification" ? "/team/channels" : null);
   const projects = useApi<Project[]>(action === "create_task" ? "/project-records" : null);
+  const members = useApi<Member[]>(action === "assign_owner" ? "/members/directory" : null);
   const text = React.useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const set = (key: string, value: unknown) => onChange({ ...config, [key]: value });
   const insert = (key: string, token: string) => {
@@ -85,6 +87,65 @@ export function StepConfigForm({ action, config, trigger, editing, onChange }: {
           {[0, 1, 2, 3, 5, 7, 14].map((days) => <option key={days} value={days}>{days === 0 ? "The same day" : days === 1 ? "The next day" : `In ${days} days`}</option>)}
         </select>
       </div>
+    </div>;
+  }
+
+  if (action === "update_lead_stage") {
+    const stages = ["new", "contacted", "qualified", "proposal", "negotiation", "won", "lost"];
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-stage">Move the lead to</Label>
+        <select id="step-stage" disabled={!editing} className={`${select} mt-1`} value={String(config.stage ?? "")} onChange={(event) => set("stage", event.target.value)}>
+          <option value="">Choose a stage</option>
+          {stages.map((s) => <option key={s} value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>)}
+        </select>
+        <p className="mt-1 text-[11px] text-muted-foreground">The lead moves to this pipeline stage when the workflow runs.</p>
+      </div>
+    </div>;
+  }
+
+  if (action === "assign_owner") {
+    const chosen = String(config.ownerId ?? "");
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-owner">Assign to</Label>
+        <select id="step-owner" disabled={!editing} className={`${select} mt-1`} value={chosen} onChange={(event) => set("ownerId", event.target.value)}>
+          <option value="">Choose a team member</option>
+          {(members.data ?? []).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select>
+        <p className="mt-1 text-[11px] text-muted-foreground">{members.loading ? "Loading your team…" : "The lead is assigned to this person when the workflow runs."}</p>
+      </div>
+    </div>;
+  }
+
+  if (action === "create_activity") {
+    const kinds = [["call", "Call"], ["meeting", "Meeting"], ["email", "Email"], ["task", "Task"], ["note", "Note"]];
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-activity-type">Activity type</Label>
+        <select id="step-activity-type" disabled={!editing} className={`${select} mt-1`} value={String(config.activityType ?? "")} onChange={(event) => set("activityType", event.target.value)}>
+          <option value="">Choose a type</option>
+          {kinds.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </div>
+      <div><Label htmlFor="step-subject">Subject</Label>
+        <Input id="step-subject" ref={(node) => { text.current = node; }} disabled={!editing} value={String(config.subject ?? "")} maxLength={500} onChange={(event) => set("subject", event.target.value)} className="mt-1" placeholder="Follow up with [lead's name]" />
+        <div className="mt-1.5"><FieldChips trigger={trigger} editing={editing} onInsert={(token) => insert("subject", token)} /></div>
+        {String(config.subject ?? "").includes("{{") && <p className="mt-1.5 text-[11px] text-muted-foreground">Reads: {readable(String(config.subject))}</p>}
+      </div>
+    </div>;
+  }
+
+  if (action === "add_tag") {
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-tag-name">Tag name</Label>
+        <Input id="step-tag-name" ref={(node) => { text.current = node; }} disabled={!editing} value={String(config.tagName ?? "")} maxLength={50} onChange={(event) => set("tagName", event.target.value)} className="mt-1" placeholder="Hot lead" />
+        <div className="mt-1.5"><FieldChips trigger={trigger} editing={editing} onInsert={(token) => insert("tagName", token)} /></div>
+        <p className="mt-1 text-[11px] text-muted-foreground">The tag is created if it does not exist yet, then applied to the lead.</p>
+      </div>
+    </div>;
+  }
+
+  if (action === "create_deal") {
+    return <div className="grid gap-4">
+      <p className="text-sm text-muted-foreground">Creates a deal from the lead and converts it. The deal takes the lead's name and starts at ₹0 in the "New" stage. If the lead already has a deal, nothing changes.</p>
     </div>;
   }
 

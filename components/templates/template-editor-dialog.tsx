@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Mail,
   MessageCircle,
@@ -116,7 +116,7 @@ export function TemplateEditorDialog({
   onSaved,
 }: {
   open: boolean;
-  template: MessageTemplate | null;
+  template?: MessageTemplate | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -125,6 +125,15 @@ export function TemplateEditorDialog({
   const [form, setForm] = useState<TemplateForm>(template ? formFromTemplate(template) : emptyForm());
   const [busy, setBusy] = useState(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (open) {
+      setStep(template ? "editor" : "channel");
+      setForm(template ? formFromTemplate(template) : emptyForm());
+      setValidationErrors([]);
+      setBusy(false);
+    }
+  }, [open, template]);
 
   function update<K extends keyof TemplateForm>(key: K, value: TemplateForm[K]) {
     setForm((f) => ({ ...f, [key]: value }));

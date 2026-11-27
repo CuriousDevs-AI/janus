@@ -31,7 +31,7 @@ def upgrade() -> None:
         sa.Column(
             "lead_id",
             sa.BigInteger,
-            sa.ForeignKey("crm_leads.id"),
+            sa.ForeignKey("leads.id"),
             nullable=False,
         ),
         sa.Column("contact_id", sa.BigInteger, nullable=True),

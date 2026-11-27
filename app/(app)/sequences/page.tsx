@@ -250,7 +250,7 @@ export default function SequencesPage() {
             ["Avg Steps", String(avgSteps), "Per sequence", "bg-indigo-500"],
             ["Total Duration", totalDuration(all.flatMap((s) => s.steps)), "Longest cadence", "bg-amber-500"],
           ] as const).map(([title, value, detail, dot]) => (
-            <div key={title} className="rounded-xl border border-border bg-surface p-3">
+            <div key={title} className="rounded-lg border border-border bg-surface p-3">
               <div className="flex items-center gap-1.5">
                 <span className={cn("size-1.5 rounded-full", dot)} />
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</span>
@@ -310,7 +310,7 @@ export default function SequencesPage() {
             {filtered.map((seq) => {
               const expanded = expandedId === seq.id;
               return (
-                <article key={seq.id} className="flex flex-col rounded-xl border border-border bg-surface transition-all hover:shadow-md hover:border-border-strong">
+                <article key={seq.id} className="flex flex-col rounded-lg border border-border bg-surface transition-all hover:shadow-md hover:border-border-strong">
                   <div className="flex items-start justify-between gap-2 p-4 pb-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
@@ -392,7 +392,7 @@ export default function SequencesPage() {
             {filtered.map((seq) => {
               const expanded = expandedId === seq.id;
               return (
-                <div key={seq.id} className="rounded-xl border border-border bg-surface overflow-hidden">
+                <div key={seq.id} className="rounded-lg border border-border bg-surface overflow-hidden">
                   <div className="flex items-center gap-4 px-4 py-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
@@ -542,6 +542,130 @@ export default function SequencesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Enroll Leads dialog */}
+      <Dialog open={enrollTarget !== null} onOpenChange={(v) => { if (!v) setEnrollTarget(null); }}>
+        <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Enroll Customers</DialogTitle>
+            <DialogDescription>Select customers to enroll in &quot;{enrollTarget?.name}&quot;.</DialogDescription>
+          </DialogHeader>
+          <SearchInput value={enrollSearch} onChange={setEnrollSearch} placeholder="Search customers..." className="w-full" />
+          <div className="max-h-64 overflow-y-auto space-y-1 mt-2">
+            {leads.loading ? (
+              <div className="flex items-center justify-center py-6 text-muted-foreground">
+                <Loader2 className="size-4 animate-spin mr-2" /> Loading customers...
+              </div>
+            ) : filteredLeads.length === 0 ? (
+              <p className="text-xs text-muted-foreground text-center py-4">No customers found.</p>
+            ) : (
+              filteredLeads.slice(0, 50).map((lead) => (
+                <label key={lead.id} className="flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-surface-2 cursor-pointer transition-colors">
+                  <Checkbox
+                    checked={selectedLeadIds.has(lead.id)}
+                    onCheckedChange={(checked) => {
+                      const next = new Set(selectedLeadIds);
+                      if (checked) next.add(lead.id); else next.delete(lead.id);
+                      setSelectedLeadIds(next);
+                    }}
+                  />
+                  <div className="flex-1 min-w-0">
+                    <span className="text-sm font-medium truncate block">{lead.contactName}</span>
+                    <span className="text-[11px] text-muted-foreground truncate block">{lead.company}{lead.email ? ` · ${lead.email}` : ""}</span>
+                  </div>
+                  <Badge variant="neutral" className="text-[9px] shrink-0">{lead.stage}</Badge>
+                </label>
+              ))
+            )}
+            {filteredLeads.length > 50 && (
+              <p className="text-[10px] text-muted-foreground text-center py-1">Showing first 50 of {filteredLeads.length} — refine your search.</p>
+            )}
+          </div>
+          <DialogFooter>
+            <span className="text-xs text-muted-foreground mr-auto">{selectedLeadIds.size} selected</span>
+            <Button variant="outline" onClick={() => setEnrollTarget(null)}>Cancel</Button>
+            <Button onClick={enrollLeads} disabled={enrolling || selectedLeadIds.size === 0}>
+              {enrolling ? <><Loader2 className="size-3 animate-spin mr-1" /> Enrolling...</> : `Enroll ${selectedLeadIds.size || ""}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function EnrollmentPanel({
+  sequenceId,
+  enrollments,
+  stats,
+  loading,
+  onUnenroll,
+  onEnroll,
+  canWrite,
+}: {
+  sequenceId: string;
+  enrollments: SequenceEnrollment[];
+  stats: EnrollmentStats | undefined;
+  loading: boolean;
+  onUnenroll: (enrollmentId: string) => void;
+  onEnroll: () => void;
+  canWrite: boolean;
+}) {
+  const statusIcon: Record<string, typeof CheckCircle2> = {
+    active: Play,
+    completed: CheckCircle2,
+    failed: AlertCircle,
+    paused: Pause,
+  };
+
+  return (
+    <div className="border-t border-border bg-surface-2/30 px-4 py-3">
+      {stats && (
+        <div className="flex items-center gap-4 mb-3 text-xs">
+          <span className="flex items-center gap-1 text-muted-foreground"><Users className="size-3" /> {stats.total} total</span>
+          <span className="flex items-center gap-1 text-emerald-600"><Play className="size-3" /> {stats.active} active</span>
+          <span className="flex items-center gap-1 text-green-600"><CheckCircle2 className="size-3" /> {stats.completed} done</span>
+          {stats.failed > 0 && <span className="flex items-center gap-1 text-danger"><AlertCircle className="size-3" /> {stats.failed} failed</span>}
+          {canWrite && (
+            <Button variant="outline" size="sm" className="ml-auto h-6 text-[10px] gap-1" onClick={onEnroll}>
+              <UserPlus className="size-3" /> Enroll More
+            </Button>
+          )}
+        </div>
+      )}
+      {loading ? (
+        <div className="flex items-center justify-center py-4 text-muted-foreground text-xs">
+          <Loader2 className="size-3.5 animate-spin mr-2" /> Loading enrollments...
+        </div>
+      ) : enrollments.length === 0 ? (
+        <div className="text-center py-4">
+          <p className="text-xs text-muted-foreground">No customers enrolled yet.</p>
+          {canWrite && (
+            <Button variant="outline" size="sm" className="mt-2 h-7 text-xs gap-1" onClick={onEnroll}>
+              <UserPlus className="size-3" /> Enroll Customers
+            </Button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-1">
+          {enrollments.map((e) => {
+            const Icon = statusIcon[e.status] ?? AlertCircle;
+            return (
+              <div key={e.id} className="flex items-center gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-surface-2 transition-colors">
+                <Icon className={cn("size-3.5 shrink-0", e.status === "active" ? "text-emerald-600" : e.status === "completed" ? "text-green-600" : e.status === "failed" ? "text-danger" : "text-muted-foreground")} />
+                <span className="flex-1 min-w-0 truncate font-medium">{e.contactId ?? e.leadId}</span>
+                <span className="text-muted-foreground">Step {e.currentStep + 1}</span>
+                <Badge variant={e.status === "active" ? "success" : "neutral"} className="text-[9px]">{e.status}</Badge>
+                {canWrite && e.status === "active" && (
+                  <Button variant="ghost" size="sm" className="size-6 p-0 shrink-0" onClick={() => onUnenroll(e.id)} title="Remove from sequence">
+                    <XCircle className="size-3 text-danger" />
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

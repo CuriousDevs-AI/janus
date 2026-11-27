@@ -603,6 +603,7 @@ class QuoteOut(BaseModel):
     id: str
     dealId: str
     number: str
+    version: int = 1
     status: str
     validUntil: date | None
     notes: str
@@ -611,6 +612,22 @@ class QuoteOut(BaseModel):
     createdByName: str | None = None
     items: list[QuoteItemOut] = []
     createdAt: datetime
+    updatedAt: datetime | None = None
+
+
+class QuoteVersionOut(BaseModel):
+    id: str
+    quoteId: str
+    version: int
+    snapshot: dict[str, object]
+    createdBy: str | None
+    createdAt: datetime
+
+
+class QuoteReviseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    notes: str = Field(default="", max_length=5000)
+    validUntil: date | None = None
 
 
 # ---------------------------------------------------------------------------
