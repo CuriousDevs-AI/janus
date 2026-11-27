@@ -76,7 +76,7 @@ export default function SequencesPage() {
 
   const leads = useApi<Lead[]>("/leads");
   const enrollments = useApi<SequenceEnrollment[]>(enrollmentsFor ? `/sequences/${enrollmentsFor}/enrollments` : null);
-  const statsMap = useApi<Record<string, EnrollmentStats>>(null);
+  const enrollStats = useApi<EnrollmentStats>(enrollmentsFor ? `/sequences/${enrollmentsFor}/stats` : null);
 
   const all = sequences.data ?? [];
   const filtered = all.filter((s) => {
@@ -175,6 +175,58 @@ export default function SequencesPage() {
     setEditing({ ...editing, steps });
   }
 
+  function openEnrollDialog(seq: EmailSequence) {
+    setEnrollTarget(seq);
+    setEnrollSearch("");
+    setSelectedLeadIds(new Set());
+  }
+
+  async function enrollLeads() {
+    if (!enrollTarget || selectedLeadIds.size === 0) return;
+    setEnrolling(true);
+    try {
+      await api(`/sequences/${enrollTarget.id}/enroll`, {
+        method: "POST",
+        body: JSON.stringify({ leadIds: Array.from(selectedLeadIds) }),
+      });
+      toast.success(`${selectedLeadIds.size} customer${selectedLeadIds.size !== 1 ? "s" : ""} enrolled`);
+      setEnrollTarget(null);
+      if (enrollmentsFor === enrollTarget.id) {
+        enrollments.reload();
+        enrollStats.reload();
+      }
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setEnrolling(false);
+    }
+  }
+
+  async function unenroll(seqId: string, enrollmentId: string) {
+    try {
+      await api(`/sequences/${seqId}/enrollments/${enrollmentId}`, { method: "DELETE" });
+      toast.success("Customer removed from sequence");
+      enrollments.reload();
+      enrollStats.reload();
+    } catch (e) {
+      toast.error(message(e));
+    }
+  }
+
+  function toggleEnrollmentPanel(seqId: string) {
+    if (enrollmentsFor === seqId) {
+      setEnrollmentsFor(null);
+    } else {
+      setEnrollmentsFor(seqId);
+    }
+  }
+
+  const filteredLeads = (leads.data ?? []).filter((l) => {
+    if (!enrollSearch) return true;
+    const q = enrollSearch.toLowerCase();
+    return l.contactName.toLowerCase().includes(q) || l.company.toLowerCase().includes(q) || (l.email ?? "").toLowerCase().includes(q);
+  });
+
   return (
     <div className="flex h-full flex-col">
       <PageHeader
@@ -272,6 +324,9 @@ export default function SequencesPage() {
                   <div className="flex items-center gap-4 px-4 py-2 text-xs text-muted-foreground">
                     <span className="flex items-center gap-1"><Mail className="size-3" /> {seq.steps.length} step{seq.steps.length !== 1 ? "s" : ""}</span>
                     <span className="flex items-center gap-1"><Clock className="size-3" /> {totalDuration(seq.steps)}</span>
+                    <button type="button" onClick={() => toggleEnrollmentPanel(seq.id)} className="flex items-center gap-1 hover:text-foreground transition-colors">
+                      <Users className="size-3" /> Enrollments
+                    </button>
                   </div>
 
                   {/* Step flow preview */}
