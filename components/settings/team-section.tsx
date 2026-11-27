@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { UserPlus } from "lucide-react";
 import { useApi } from "@/lib/api/use-api";
+import { api, message } from "@/lib/api/client";
 import { SectionCard } from "@/components/settings/section-ui";
 import { roleMeta, roleOrder } from "@/components/settings/role-meta";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
@@ -21,32 +22,47 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 import type { Role } from "@/lib/types";
 
-interface PendingInvite {
+interface ServerInvite {
   id: string;
   email: string;
   role: Role;
+  created_at: string;
 }
 
 export function TeamSection() {
+  const session = useSession();
   const { data } = useApi<{ id: string; name: string; email: string; role: Role; avatarColor: string; online: boolean }[]>("/team/members");
+  const invitationsApi = useApi<ServerInvite[]>("/invitations");
   const users = data ?? [];
-  const [invites, setInvites] = React.useState<PendingInvite[]>([]);
+  const invites = invitationsApi.data ?? [];
+  const canManage = can(session, "members:manage");
   const [open, setOpen] = React.useState(false);
   const [email, setEmail] = React.useState("");
   const [role, setRole] = React.useState<Role>("sales_agent");
+  const [sending, setSending] = React.useState(false);
 
-  function handleInvite() {
+  async function handleInvite() {
     if (!email.trim()) {
       toast.error("Enter an email address");
       return;
     }
-    setInvites((prev) => [...prev, { id: `invite-${prev.length}-${Date.now()}`, email: email.trim(), role }]);
-    toast.success("Invite sent", { description: `${email.trim()} was invited as ${roleMeta[role].label}.` });
-    setEmail("");
-    setRole("sales_agent");
-    setOpen(false);
+    setSending(true);
+    try {
+      await api("/invitations", { method: "POST", body: JSON.stringify({ email: email.trim(), role }) });
+      toast.success("Invite sent", { description: `${email.trim()} was invited as ${roleMeta[role].label}.` });
+      setEmail("");
+      setRole("sales_agent");
+      setOpen(false);
+      invitationsApi.reload();
+    } catch (err) {
+      toast.error(message(err));
+    } finally {
+      setSending(false);
+    }
   }
 
   return (
@@ -55,12 +71,14 @@ export function TeamSection() {
         title="Team members"
         description={`${users.length + invites.length} member${users.length + invites.length === 1 ? "" : "s"} in this workspace.`}
       >
-        <div className="mb-3 flex justify-end">
-          <Button size="sm" onClick={() => setOpen(true)}>
-            <UserPlus className="size-3.5" />
-            Invite member
-          </Button>
-        </div>
+        {canManage && (
+          <div className="mb-3 flex justify-end">
+            <Button size="sm" onClick={() => setOpen(true)}>
+              <UserPlus className="size-3.5" />
+              Invite member
+            </Button>
+          </div>
+        )}
         <Table>
           <TableHeader>
             <TableRow>
@@ -145,7 +163,9 @@ export function TeamSection() {
             <Button variant="secondary" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleInvite}>Send invite</Button>
+            <Button onClick={handleInvite} disabled={sending}>
+              {sending ? "Sending…" : "Send invite"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

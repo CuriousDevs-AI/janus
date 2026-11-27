@@ -58,6 +58,62 @@ class WorkspaceOut(BaseModel):
     defaultChannel: str
 
 
+class OrganizationProfileOut(BaseModel):
+    id: str
+    name: str
+    displayName: str
+    legalName: str
+    logoUrl: str
+    website: str
+    industry: str
+    companySize: str
+    country: str
+    address: str
+    timezone: str
+    defaultLanguage: str
+    dateFormat: str
+    currency: str
+    fiscalYearStart: str
+    contactEmail: str
+    contactPhone: str
+    businessModel: str
+    businessHours: BusinessHours
+    defaultChannel: str
+
+
+class OrganizationProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
+    displayName: str | None = Field(default=None, max_length=160)
+    legalName: str | None = Field(default=None, max_length=200)
+    logoUrl: str | None = Field(default=None, max_length=500)
+    website: str | None = Field(default=None, max_length=300)
+    industry: str | None = Field(default=None, max_length=120)
+    companySize: str | None = Field(default=None, max_length=80)
+    country: str | None = Field(default=None, max_length=80)
+    address: str | None = Field(default=None, max_length=500)
+    timezone: str | None = None
+    defaultLanguage: str | None = Field(default=None, max_length=10)
+    dateFormat: str | None = Field(default=None, max_length=20)
+    currency: str | None = Field(default=None, max_length=10)
+    fiscalYearStart: str | None = Field(default=None, pattern=r"^\d{2}-\d{2}$", max_length=10)
+    contactEmail: str | None = Field(default=None, max_length=320)
+    contactPhone: str | None = Field(default=None, max_length=30)
+    businessModel: str | None = Field(default=None, max_length=20)
+    businessHours: BusinessHours | None = None
+    defaultChannel: Literal["website_chat", "email", "whatsapp", "call"] | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError) as error:
+                raise ValueError("Unknown timezone") from error
+        return value
+
+
 class WorkspaceUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: (
@@ -138,11 +194,10 @@ class MemberOut(BaseModel):
     avatar_url: str | None
     role: str
     status: str
-    # Workspace access given on top of the role.
     extra_permissions: list[str] = []
-    # When they last signed in or used Janus in this company (a session refreshes every few
-    # minutes while open), from the audit log; None if never.
     last_active_at: datetime | None = None
+    suspended_at: datetime | None = None
+    suspended_by: str | None = None
 
 
 class AccessEvent(BaseModel):

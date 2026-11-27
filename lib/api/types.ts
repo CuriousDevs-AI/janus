@@ -686,3 +686,93 @@ export interface DuplicateGroup {
   entities: DuplicateEntity[];
   status: string;
 }
+
+// Analytics endpoints
+export interface RevenueTrendPoint {
+  month: string;
+  value: string;
+  deals: number;
+}
+
+export interface CycleTrendPoint {
+  month: string;
+  avgDays: string | null;
+  deals: number;
+}
+
+export interface ActivityKindStats {
+  kind: string;
+  count: number;
+  completed: number;
+}
+
+export interface AutomationAnalytics {
+  totalRuns: number;
+  successRate: string;
+  failedRuns: number;
+  approvalsTriggered: number;
+}
+
+// Message templates
+export type TemplateChannel = "email" | "whatsapp" | "instagram";
+export type TemplateStatus = "draft" | "active" | "ready" | "submitted" | "pending_review" | "approved" | "rejected" | "paused" | "disabled" | "archived";
+
+export interface WhatsAppButton {
+  type: string;
+  text: string;
+  url?: string;
+  phone_number?: string;
+}
+
+export interface WhatsAppComponents {
+  header?: { type: string; text?: string; url?: string };
+  body: string;
+  footer?: string;
+  buttons: WhatsAppButton[];
+}
+
+export interface MessageTemplate {
+  id: string;
+  name: string;
+  channel: TemplateChannel;
+  category: string | null;
+  language: string;
+  status: TemplateStatus;
+  description: string;
+  tags: string[];
+  subject: string;
+  preheader: string;
+  senderName: string;
+  senderEmail: string;
+  replyTo: string;
+  bodyHtml: string;
+  bodyText: string;
+  components: WhatsAppComponents | null;
+  whatsappComponents: WhatsAppComponents | null;
+  variables: string[];
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// Sequence enrollments
+export interface SequenceEnrollment {
+  id: string;
+  sequenceId: string;
+  leadId: string;
+  contactId: string | null;
+  currentStep: number;
+  status: string;
+  enrolledBy: string;
+  enrolledAt: string;
+  nextStepAt: string | null;
+  completedAt: string | null;
+}
+
+export interface EnrollmentStats {
+  sequenceId: string;
+  active: number;
+  completed: number;
+  failed: number;
+  total: number;
+}

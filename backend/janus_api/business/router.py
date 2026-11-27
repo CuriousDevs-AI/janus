@@ -1,8 +1,9 @@
 # ruff: noqa: E501
 
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import func, or_, select, update
 
 from janus_api.auth.service import Actor
@@ -19,6 +20,7 @@ from janus_api.org.service import membership
 
 router = APIRouter(prefix="/v1", tags=["Business management"])
 Owner = Annotated[Actor, Depends(require("workspaces:manage"))]
+SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
 Reports = Annotated[Actor, Depends(require("reports:read"))]
 Agents = Annotated[Actor, Depends(require("agents:manage"))]
 Automations = Annotated[Actor, Depends(require("automations:manage"))]
@@ -103,6 +105,32 @@ async def export_business(actor: Owner, db: Db, request: Request) -> Response:
 @router.get("/business/reports/summary", response_model=schemas.ReportSummary)
 async def report_summary(actor: Reports, db: Db) -> schemas.ReportSummary:
     return await service.report_summary(db, actor.session.tenant_id)
+
+
+# --- Business settings persistence ---
+
+
+@router.get("/business/settings", response_model=list[schemas.BusinessSettingsOut])
+async def all_settings(actor: SettingsManager, db: Db) -> list[schemas.BusinessSettingsOut]:
+    return await service.get_all_settings(db, actor.session.tenant_id)
+
+
+@router.get("/business/settings/{category}", response_model=schemas.BusinessSettingsOut)
+async def get_settings(category: str, actor: SettingsManager, db: Db) -> schemas.BusinessSettingsOut:
+    return await service.get_settings(db, actor.session.tenant_id, category)
+
+
+@router.put("/business/settings/{category}", response_model=schemas.BusinessSettingsOut)
+async def update_settings(
+    category: str,
+    data: schemas.BusinessSettingsUpdate,
+    actor: SettingsManager,
+    db: Db,
+    request: Request,
+) -> schemas.BusinessSettingsOut:
+    return await service.update_settings(
+        db, actor.session.tenant_id, actor.user.id, category, data, request_ip(request)
+    )
 
 
 # Starting points for a workflow. Every template starts by hand. Its steps describe the work; Janus
@@ -230,9 +258,12 @@ CORE_ACTIONS = [
     {"type": "condition", "label": "Condition", "module": "logic"},
     {"type": "approval", "label": "Request approval", "module": "business"},
     {"type": "create_task", "label": "Create project task", "module": "projects_delivery"},
-    {"type": "create_task", "label": "Create CRM follow-up task", "module": "crm_sales"},
-    {"type": "update_record", "label": "Update record", "module": "crm_sales"},
     {"type": "send_notification", "label": "Post in Team Chat", "module": "communication"},
+    {"type": "update_lead_stage", "label": "Change lead stage", "module": "crm_sales"},
+    {"type": "assign_owner", "label": "Assign lead owner", "module": "crm_sales"},
+    {"type": "create_activity", "label": "Create CRM activity", "module": "crm_sales"},
+    {"type": "add_tag", "label": "Tag lead", "module": "crm_sales"},
+    {"type": "create_deal", "label": "Create deal from lead", "module": "crm_sales"},
 ]
 TRIGGERS: list[dict[str, object]] = [
     {"type": "manual", "label": "Run by hand"},
@@ -253,6 +284,40 @@ TRIGGERS: list[dict[str, object]] = [
         "module": "finance_accounting",
     },
 ]
+
+
+@router.get("/business/automation-analytics")
+async def automation_analytics(
+    actor: CurrentActor,
+    db: Db,
+    days: Annotated[int, Query(ge=1, le=366)] = 30,
+) -> dict[str, Any]:
+    start = datetime.now(UTC) - timedelta(days=days)
+    rows = (
+        await db.execute(
+            select(AutomationExecution.status, func.count(AutomationExecution.id))
+            .where(
+                AutomationExecution.tenant_id == actor.session.tenant_id,
+                AutomationExecution.created_at >= start,
+            )
+            .group_by(AutomationExecution.status)
+        )
+    ).all()
+    counts: dict[str, int] = {str(r[0]): int(r[1]) for r in rows}
+    total = sum(counts.values())
+    completed = counts.get("completed", 0)
+    failed = counts.get("failed", 0)
+    success_rate = f"{completed / total * 100:.1f}" if total > 0 else "0.0"
+    return {
+        "total": total,
+        "completed": completed,
+        "failed": failed,
+        "pending": counts.get("pending", 0) + counts.get("queued", 0),
+        "cancelled": counts.get("cancelled", 0),
+        "approved": counts.get("approved", 0),
+        "successRate": success_rate,
+        "byStatus": counts,
+    }
 
 
 @router.get("/business/automation-catalog")
@@ -569,7 +634,7 @@ async def save_workflow_draft(
 
 @router.post("/business/automations/{workflow_id}/publish", response_model=schemas.WorkflowOut)
 async def publish_workflow(
-    workflow_id: int, payload: dict[str, Any], actor: Automations, db: Db, request: Request
+    workflow_id: int, payload: schemas.PublishPayload, actor: Automations, db: Db, request: Request
 ) -> schemas.WorkflowOut:
     item = await db.scalar(
         select(AutomationWorkflow)
@@ -595,7 +660,7 @@ async def publish_workflow(
         tenant_id=actor.session.tenant_id,
         user_id=actor.user.id,
         ip=request_ip(request),
-        details={"workflow_id": workflow_id, "change_note": payload.get("changeNote", "")},
+        details={"workflow_id": workflow_id, "change_note": payload.changeNote},
     )
     return service.workflow_out(item)
 
@@ -604,7 +669,7 @@ async def publish_workflow(
     "/business/automations/{workflow_id}/test", response_model=schemas.ExecutionOut, status_code=202
 )
 async def test_workflow(
-    workflow_id: int, payload: dict[str, Any], actor: Automations, db: Db, request: Request
+    workflow_id: int, payload: schemas.TestPayload, actor: Automations, db: Db, request: Request
 ) -> schemas.ExecutionOut:
     workflow = await db.scalar(
         select(AutomationWorkflow).where(
@@ -622,7 +687,7 @@ async def test_workflow(
         tenant_id=actor.session.tenant_id,
         workflow_id=workflow.id,
         status="dry_run",
-        event={"trigger": "test", "step_id": payload.get("stepId")},
+        event={"trigger": "test", "step_id": payload.stepId},
         result={
             "side_effects": False,
             "message": "Dry run completed without sending or changing business records.",

@@ -76,7 +76,10 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
         <span className="size-1.5 rounded-full bg-warning" aria-hidden />
         {item}
       </li>)}</ul>
-      <Link href={`/portfolio?view=companies&company=${company.id}`} className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Edit company details<ArrowRight className="size-3.5" aria-hidden /></Link>
+      <div className="mt-3 flex flex-wrap gap-4">
+        <Link href={`/portfolio?view=companies&company=${company.id}`} className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Edit company details<ArrowRight className="size-3.5" aria-hidden /></Link>
+        <Link href="/settings?tab=workspace&view=settings&section=org-profile" className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Organization profile<ArrowRight className="size-3.5" aria-hidden /></Link>
+      </div>
     </section>}
 
     <section className={card} aria-label="Needs you">

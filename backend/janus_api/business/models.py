@@ -96,6 +96,23 @@ class AutomationExecution(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class BusinessSettings(Base):
+    """Persisted per-tenant settings by category (ai, knowledge, automation, notifications, etc.)."""
+
+    __tablename__ = "business_settings"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "category", name="uq_business_settings_tenant_category"),
+        Index("ix_business_settings_tenant_id", "tenant_id"),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    category: Mapped[str] = mapped_column(String(40))
+    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class SavedReport(Base):
     """A library report kept under the business's own name, with the period it opens on. Everyone
     in the business who can read reports sees it."""

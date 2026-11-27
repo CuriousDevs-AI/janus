@@ -4,14 +4,15 @@ import { useState } from "react";
 import {
   Mail, Plus, Pencil, Trash2, Play, Pause, RefreshCw,
   ArrowRight, Clock, Zap, Eye, ChevronDown, ChevronUp,
-  Copy,
+  Copy, Users, UserPlus, XCircle, CheckCircle2, AlertCircle,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
-import type { EmailSequence, EmailTemplate } from "@/lib/api/types";
+import type { EmailSequence, EmailTemplate, Lead, SequenceEnrollment, EnrollmentStats } from "@/lib/api/types";
 import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -22,6 +23,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 
 type StepDraft = { templateId: string; delayDays: number; delayHours: number };
 type Draft = { id?: string; name: string; description: string; steps: StepDraft[]; active: boolean };
@@ -66,6 +68,15 @@ export default function SequencesPage() {
   const [view, setView] = useLocalView();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [enrollTarget, setEnrollTarget] = useState<EmailSequence | null>(null);
+  const [enrollSearch, setEnrollSearch] = useState("");
+  const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set());
+  const [enrolling, setEnrolling] = useState(false);
+  const [enrollmentsFor, setEnrollmentsFor] = useState<string | null>(null);
+
+  const leads = useApi<Lead[]>("/leads");
+  const enrollments = useApi<SequenceEnrollment[]>(enrollmentsFor ? `/sequences/${enrollmentsFor}/enrollments` : null);
+  const statsMap = useApi<Record<string, EnrollmentStats>>(null);
 
   const all = sequences.data ?? [];
   const filtered = all.filter((s) => {

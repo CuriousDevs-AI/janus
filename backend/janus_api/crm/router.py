@@ -1,11 +1,10 @@
+import os
 from datetime import datetime, timedelta
 from typing import Annotated, Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-import os
-from urllib.parse import quote
-
-from fastapi import APIRouter, Depends, Header, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, UploadFile
 from sqlalchemy import select
 
 from janus_api.auth.models import User
@@ -33,7 +32,11 @@ from janus_api.crm import (
     sequences,
     service,
     tags,
+    template_service,
     web_forms,
+)
+from janus_api.crm import (
+    template_schemas as tpl_schemas,
 )
 from janus_api.crm.models import ContactEntry, Lead
 
@@ -41,6 +44,7 @@ IST = ZoneInfo("Asia/Kolkata")
 router = APIRouter(prefix="/v1", tags=["CRM"])
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Writer = Annotated[Actor, Depends(require("leads:write"))]
+Admin = Annotated[Actor, Depends(require("settings:manage"))]
 # Owners and managers hand leads to their team.
 Assigner = Annotated[Actor, Depends(require("leads:assign"))]
 Limit = Annotated[int, Query(ge=1, le=100)]
@@ -1021,16 +1025,129 @@ async def upload_attachment(
     db: Db,
     file: UploadFile,
 ) -> schemas.AttachmentOut:
-    content = await file.read()
+    _ALLOWED_ENTITY_TYPES = {"customer", "lead", "deal", "contact"}
+    if entity_type not in _ALLOWED_ENTITY_TYPES:
+        raise HTTPException(422, f"entity_type must be one of {sorted(_ALLOWED_ENTITY_TYPES)}")
+    _MAX_UPLOAD = 5 * 1024 * 1024
+    content = await file.read(_MAX_UPLOAD + 1)
+    if len(content) > _MAX_UPLOAD:
+        raise HTTPException(413, "File must be 5 MB or smaller")
+    filename = os.path.basename(file.filename or "unnamed")
     return await attachments.create_attachment(
         db,
         actor.session.tenant_id,
         actor.user.id,
         entity_type,
         entity_id,
-        file.filename or "unnamed",
+        filename,
         file.content_type or "application/octet-stream",
         content,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Omnichannel templates
+# ---------------------------------------------------------------------------
+
+
+@router.get("/templates", response_model=list[tpl_schemas.TemplateOut])
+async def list_templates(
+    actor: Reader,
+    db: Db,
+    channel: str | None = None,
+    status: str | None = None,
+    category: str | None = None,
+    folder: str | None = None,
+    search: str | None = None,
+    include_archived: bool = False,
+) -> list[tpl_schemas.TemplateOut]:
+    return await template_service.list_templates(
+        db,
+        actor.session.tenant_id,
+        channel=channel,
+        status=status,
+        category=category,
+        folder=folder,
+        search=search,
+        include_archived=include_archived,
+    )
+
+
+@router.get("/templates/summary", response_model=tpl_schemas.TemplateSummary)
+async def get_template_summary(actor: Reader, db: Db) -> tpl_schemas.TemplateSummary:
+    return await template_service.get_summary(db, actor.session.tenant_id)
+
+
+@router.get("/templates/variables")
+async def get_template_variables() -> list[dict]:
+    return tpl_schemas.CRM_VARIABLES
+
+
+@router.get("/templates/languages")
+async def get_template_languages() -> dict[str, str]:
+    return tpl_schemas.SUPPORTED_LANGUAGES
+
+
+@router.post("/templates", response_model=tpl_schemas.TemplateOut, status_code=201)
+async def create_template(
+    actor: Admin,
+    db: Db,
+    data: tpl_schemas.TemplateCreateIn,
+) -> tpl_schemas.TemplateOut:
+    return await template_service.create_template(db, actor.session.tenant_id, actor.user.id, data)
+
+
+@router.patch("/templates/{template_id}", response_model=tpl_schemas.TemplateOut)
+async def update_template(
+    template_id: Identifier,
+    actor: Admin,
+    db: Db,
+    data: tpl_schemas.TemplateUpdateIn,
+) -> tpl_schemas.TemplateOut:
+    return await template_service.update_template(
+        db, actor.session.tenant_id, actor.user.id, template_id, data
+    )
+
+
+@router.post("/templates/{template_id}/duplicate", response_model=tpl_schemas.TemplateOut)
+async def duplicate_template(template_id: Identifier, actor: Admin, db: Db) -> tpl_schemas.TemplateOut:
+    return await template_service.duplicate_template(db, actor.session.tenant_id, actor.user.id, template_id)
+
+
+@router.post("/templates/{template_id}/archive", response_model=tpl_schemas.TemplateOut)
+async def archive_template(template_id: Identifier, actor: Admin, db: Db) -> tpl_schemas.TemplateOut:
+    return await template_service.archive_template(db, actor.session.tenant_id, actor.user.id, template_id)
+
+
+@router.post("/templates/{template_id}/restore", response_model=tpl_schemas.TemplateOut)
+async def restore_template(template_id: Identifier, actor: Admin, db: Db) -> tpl_schemas.TemplateOut:
+    return await template_service.restore_template(db, actor.session.tenant_id, actor.user.id, template_id)
+
+
+@router.delete("/templates/{template_id}", status_code=204)
+async def delete_template(template_id: Identifier, actor: Admin, db: Db) -> None:
+    await template_service.delete_template(db, actor.session.tenant_id, actor.user.id, template_id)
+
+
+@router.get("/templates/{template_id}/versions", response_model=list[tpl_schemas.TemplateVersionOut])
+async def get_template_versions(template_id: Identifier, actor: Reader, db: Db) -> list[tpl_schemas.TemplateVersionOut]:
+    return await template_service.get_versions(db, actor.session.tenant_id, template_id)
+
+
+@router.post(
+    "/templates/validate", response_model=tpl_schemas.TemplateValidationResult
+)
+async def validate_template(data: tpl_schemas.TemplateCreateIn) -> tpl_schemas.TemplateValidationResult:
+    return template_service.validate_template(
+        data.channel,
+        {
+            "name": data.name,
+            "category": data.category,
+            "language": data.language,
+            "subject": data.subject,
+            "bodyHtml": data.bodyHtml,
+            "components": data.components.model_dump() if data.components else None,
+        },
     )
 
 
@@ -1244,8 +1361,6 @@ async def dismiss_duplicate(
 # ---------------------------------------------------------------------------
 # CRM Workspaces
 # ---------------------------------------------------------------------------
-
-Admin = Annotated[Actor, Depends(require("settings:manage"))]
 
 
 @router.get("/crm-workspaces", response_model=list[schemas.CrmWorkspaceOut])

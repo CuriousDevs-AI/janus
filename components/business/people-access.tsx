@@ -79,14 +79,13 @@ const rolePermissions: Record<Role, PermissionKey[]> = {
   read_only: ["records:view"],
 };
 
-type ServerMember = { id: string; user_id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[] };
+type ServerMember = { id: string; user_id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[]; last_active_at?: string | null; suspended_at?: string | null; suspended_by?: string | null };
 
-/** A member as the server lists it. The server does not hold departments or workspace access yet. */
 function toAccessMember(member: ServerMember): AccessMember {
   const role = (roleOrder as string[]).includes(member.role) ? (member.role as Role) : "read_only";
-  // A Portfolio role (Group finance, Group analyst) reads the group's figures and has no workspace here.
   const portfolio = PORTFOLIO_ROLES.includes(member.role) && member.role !== "owner" && member.role !== "company_admin";
-  return { id: member.id, name: member.name, email: member.email, role, department: portfolio ? `Portfolio · ${roleLabel(member.role)}` : isManagementRole(role) ? "Management" : "Unassigned", status: member.status === "active" ? "Active" : "Suspended", businessAccess: role === "owner" || isManagementRole(role), workspaces: GRANTABLE_WORKSPACES.filter((key) => (member.extra_permissions ?? []).includes(WORKSPACE_PERMISSION[key])) as WorkspaceKey[], permissions: rolePermissions[role], lastActive: "Not yet" };
+  const lastActive = member.last_active_at ? new Date(member.last_active_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "Not yet";
+  return { id: member.id, name: member.name, email: member.email, role, department: portfolio ? `Portfolio · ${roleLabel(member.role)}` : isManagementRole(role) ? "Management" : "Unassigned", status: member.status === "active" ? "Active" : "Suspended", businessAccess: role === "owner" || isManagementRole(role), workspaces: GRANTABLE_WORKSPACES.filter((key) => (member.extra_permissions ?? []).includes(WORKSPACE_PERMISSION[key])) as WorkspaceKey[], permissions: rolePermissions[role], lastActive };
 }
 
 const initialRoles: RoleRecord[] = roleOrder.map((role) => ({ id: role, label: roleMeta[role].label, summary: roleMeta[role].summary, tone: roleMeta[role].tone as RoleRecord["tone"], permissions: rolePermissions[role], builtIn: true }));
@@ -116,8 +115,13 @@ export function BusinessPeopleAccess({ initialSection = "members" }: { initialSe
     return workspaceOptions.filter(([key]) => active.has(key));
   }, [storedWorkspace, workspacesApi.data]);
   const activeWorkspaceKeys = React.useMemo(() => new Set(activeWorkspaceOptions.map(([key]) => key)), [activeWorkspaceOptions]);
-  const [savedInvites, setInvites] = usePersistedState<PendingInvite[]>("janus.business-invites.v1", []);
-  const invites = savedInvites;
+  type ServerInvite = { id: string; email: string; role: string; inviter_id: string; created_at: string; expires_at: string; last_sent_at: string };
+  const invitationsApi = useApi<ServerInvite[]>("/invitations");
+  const invites: PendingInvite[] = React.useMemo(() => (invitationsApi.data ?? []).map((inv) => {
+    const role = (roleOrder as string[]).includes(inv.role) ? (inv.role as Role) : "read_only";
+    const expired = new Date(inv.expires_at) < new Date();
+    return { id: inv.id, name: "", email: inv.email, role, businessAccess: isManagementRole(role), workspaces: [], invitedAt: new Date(inv.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" }), status: expired ? "Expired" as const : "Pending" as const };
+  }), [invitationsApi.data]);
   const [roles, setRoles] = usePersistedState<RoleRecord[]>("janus.business-roles.v1", initialRoles);
   const [departments, setDepartments] = usePersistedState<string[]>("janus.business-departments.v1", () => [...new Set(useHrPeopleStore.getState().employees.filter((item) => item.status !== "archived").map((item) => item.department))]);
   const [notice, setNotice] = React.useState<string | null>(null);
@@ -134,11 +138,6 @@ export function BusinessPeopleAccess({ initialSection = "members" }: { initialSe
   const [departmentDialog, setDepartmentDialog] = React.useState(false);
   const [departmentName, setDepartmentName] = React.useState("");
 
-  /** Real accounts cannot change people or access yet, so the change is refused with a notice. */
-  function serverOnly(): boolean {
-    setNotice("People and access changes are not saved on the server yet, so nothing was changed.");
-    return true;
-  }
   function setMemberField<K extends keyof MemberForm>(field: K, value: MemberForm[K]) { setMemberForm((current) => ({ ...current, [field]: value })); }
   function toggleWorkspace(workspace: WorkspaceKey) { setMemberField("workspaces", memberForm.workspaces.includes(workspace) ? memberForm.workspaces.filter((item) => item !== workspace) : [...memberForm.workspaces, workspace]); }
   function toggleBusinessAccess() { if (memberForm.role === "owner") return; setMemberField("businessAccess", !memberForm.businessAccess); }
@@ -201,17 +200,43 @@ export function BusinessPeopleAccess({ initialSection = "members" }: { initialSe
     }
     closeMemberDialog();
   }
-  function removeMember(member: AccessMember) { if (serverOnly()) return; if (member.role === "owner") return; setRemoveTarget(member); }
-  function confirmRemoveMember() { if (serverOnly()) return; if (!removeTarget || removeTarget.role === "owner") return; setNotice(`${removeTarget.name} was removed.`); setRemoveTarget(null); }
-  function openOwnerSwitch() { if (serverOnly()) return; const candidate = members.find((member) => member.role !== "owner" && member.status === "Active"); setOwnerCandidateId(candidate?.id ?? ""); setOwnerSwitchOpen(true); }
-  function confirmOwnerSwitch() { if (serverOnly()) return; }
-  function openRoleEdit(role: RoleRecord) { if (serverOnly()) return; setEditingRoleId(role.id); setRoleForm({ name: role.label, summary: role.summary, permissions: role.permissions }); setRoleDialog("edit"); }
-  function openRoleNew() { if (serverOnly()) return; setEditingRoleId(null); setRoleForm({ name: "", summary: "", permissions: ["records:view"] }); setRoleDialog("new"); }
-  function saveRole(event: React.FormEvent) { if (serverOnly()) return; event.preventDefault(); if (!roleForm.name.trim() || roleForm.permissions.length === 0) return; if (roleDialog === "new") { setRoles((current) => [...current, { id: `custom-${Date.now()}`, label: roleForm.name.trim(), summary: roleForm.summary.trim() || "Custom business role", tone: "neutral", permissions: roleForm.permissions, builtIn: false }]); setNotice(`${roleForm.name.trim()} role created.`); } else if (editingRoleId) { setRoles((current) => current.map((role) => role.id === editingRoleId ? { ...role, label: roleForm.name.trim(), summary: roleForm.summary.trim(), permissions: roleForm.permissions } : role)); setNotice(`${roleForm.name.trim()} permissions were updated.`); } setRoleDialog(null); }
-  function deleteRole() { if (serverOnly()) return; if (!editingRoleId || roles.find((role) => role.id === editingRoleId)?.builtIn) return; setRoles((current) => current.filter((role) => role.id !== editingRoleId)); setRoleDialog(null); setNotice("Custom role removed."); }
-  function toggleMemberWorkspace(_memberId: string, _workspace: WorkspaceKey) { if (serverOnly()) return; }
-  function toggleMemberBusinessAccess(_memberId: string) { if (serverOnly()) return; }
-  function saveDepartment(event: React.FormEvent) { if (serverOnly()) return; event.preventDefault(); if (!departmentName.trim()) return; setDepartments((current) => [...current, departmentName.trim()]); setDepartmentName(""); setDepartmentDialog(false); setNotice("Department added."); }
+  function removeMember(member: AccessMember) { if (member.role === "owner") return; setRemoveTarget(member); }
+  async function confirmRemoveMember() {
+    if (!removeTarget || removeTarget.role === "owner") return;
+    try {
+      await api(`/members/${encodeURIComponent(removeTarget.id)}`, { method: "PATCH", body: JSON.stringify({ status: "disabled" }) });
+      await membersApi.reload();
+      setNotice(`${removeTarget.name} was suspended.`);
+    } catch (error: unknown) { setNotice(message(error)); }
+    setRemoveTarget(null);
+  }
+  function openOwnerSwitch() { const candidate = members.find((member) => member.role !== "owner" && member.status === "Active"); setOwnerCandidateId(candidate?.id ?? ""); setOwnerSwitchOpen(true); }
+  async function confirmOwnerSwitch() {
+    if (!ownerCandidateId) return;
+    try {
+      await api(`/members/${encodeURIComponent(ownerCandidateId)}`, { method: "PATCH", body: JSON.stringify({ role: "owner" }) });
+      await membersApi.reload();
+      setNotice("Ownership transferred successfully.");
+    } catch (error: unknown) { setNotice(message(error)); }
+    setOwnerSwitchOpen(false);
+  }
+  function openRoleEdit(role: RoleRecord) { setEditingRoleId(role.id); setRoleForm({ name: role.label, summary: role.summary, permissions: role.permissions }); setRoleDialog("edit"); }
+  function openRoleNew() { setEditingRoleId(null); setRoleForm({ name: "", summary: "", permissions: ["records:view"] }); setRoleDialog("new"); }
+  function saveRole(event: React.FormEvent) { event.preventDefault(); if (!roleForm.name.trim() || roleForm.permissions.length === 0) return; if (roleDialog === "new") { setRoles((current) => [...current, { id: `custom-${Date.now()}`, label: roleForm.name.trim(), summary: roleForm.summary.trim() || "Custom business role", tone: "neutral", permissions: roleForm.permissions, builtIn: false }]); setNotice(`${roleForm.name.trim()} role created.`); } else if (editingRoleId) { setRoles((current) => current.map((role) => role.id === editingRoleId ? { ...role, label: roleForm.name.trim(), summary: roleForm.summary.trim(), permissions: roleForm.permissions } : role)); setNotice(`${roleForm.name.trim()} permissions were updated.`); } setRoleDialog(null); }
+  function deleteRole() { if (!editingRoleId || roles.find((role) => role.id === editingRoleId)?.builtIn) return; setRoles((current) => current.filter((role) => role.id !== editingRoleId)); setRoleDialog(null); setNotice("Custom role removed."); }
+  async function toggleMemberWorkspace(memberId: string, workspace: WorkspaceKey) {
+    const member = members.find((m) => m.id === memberId);
+    if (!member) return;
+    const next = member.workspaces.includes(workspace) ? member.workspaces.filter((w) => w !== workspace) : [...member.workspaces, workspace];
+    try {
+      await api(`/members/${encodeURIComponent(memberId)}/workspace-access`, { method: "PUT", body: JSON.stringify({ permissions: next.filter((key) => GRANTABLE_WORKSPACES.includes(key)).map((key) => WORKSPACE_PERMISSION[key]) }) });
+      await membersApi.reload();
+    } catch (error: unknown) { setNotice(message(error)); }
+  }
+  async function toggleMemberBusinessAccess(_memberId: string) {
+    setNotice("Business Management access changes are managed through role assignment.");
+  }
+  function saveDepartment(event: React.FormEvent) { event.preventDefault(); if (!departmentName.trim()) return; setDepartments((current) => [...current, departmentName.trim()]); setDepartmentName(""); setDepartmentDialog(false); setNotice("Department added."); }
 
   return <div className="flex flex-col gap-5">
     <div><p className="text-[11px] font-medium uppercase tracking-wide text-accent">Business Management</p><div className="mt-1 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold tracking-tight">People & Access</h2><p className="mt-1 text-sm text-muted-foreground">Who can sign in to this company, what they can open and their role. Employee records are kept in <Link href="/workspace/hr-people?view=people&workspace=hr-people" className="text-accent underline-offset-2 hover:underline">HR &amp; People</Link>.</p></div><Button size="sm" onClick={openInvite}><UserPlus className="size-3.5" />Add person</Button></div></div>
@@ -219,7 +244,7 @@ export function BusinessPeopleAccess({ initialSection = "members" }: { initialSe
     <div className="flex items-start gap-3 rounded-lg border border-accent-border bg-accent-muted/60 px-4 py-3 text-xs"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-accent" /><p><strong>Access is independent.</strong> Select Business Management access and active department workspaces separately. People only see the areas that are checked for them.</p></div>
     {notice && <div role="status" className="rounded-lg border border-accent-border bg-accent-muted px-4 py-3 text-sm text-accent">{notice}</div>}
     {section === "members" && <MembersSection members={members} activeWorkspaceKeys={activeWorkspaceKeys} onInvite={openInvite} onEdit={openEdit} onRemove={removeMember} onSwitchOwner={openOwnerSwitch} />}
-    {section === "invitations" && <InvitationsSection invites={invites} activeWorkspaceKeys={activeWorkspaceKeys} onResend={(invite) => setNotice(`Invitation resent to ${invite.email}.`)} onCancel={(invite) => { setInvites((current) => current.filter((item) => item.id !== invite.id)); setNotice(`Invitation for ${invite.email} cancelled.`); }} />}
+    {section === "invitations" && <InvitationsSection invites={invites} activeWorkspaceKeys={activeWorkspaceKeys} onResend={async (invite) => { try { await api(`/invitations/${encodeURIComponent(invite.id)}/resend`, { method: "POST" }); setNotice(`Invitation resent to ${invite.email}.`); } catch (error) { setNotice(message(error)); } }} onCancel={async (invite) => { try { await api(`/invitations/${encodeURIComponent(invite.id)}`, { method: "DELETE" }); await invitationsApi.reload(); setNotice(`Invitation for ${invite.email} cancelled.`); } catch (error) { setNotice(message(error)); } }} />}
     {section === "access" && <WorkspaceAccessSection members={members} workspaces={activeWorkspaceOptions} onToggle={toggleMemberWorkspace} onToggleBusiness={toggleMemberBusinessAccess} onEdit={openEdit} />}
     {section === "roles" && <RolesPermissionsSection roles={roles} onNew={openRoleNew} onEdit={openRoleEdit} onDelete={(role) => { if (!role.builtIn) { setRoles((current) => current.filter((item) => item.id !== role.id)); setNotice(`${role.label} role removed.`); } }} />}
     {section === "departments" && <DepartmentsSection departments={departments} onAdd={() => setDepartmentDialog(true)} />}

@@ -32,6 +32,20 @@ async def update_workspace(
     )
 
 
+@router.get("/organization/profile", response_model=schemas.OrganizationProfileOut)
+async def org_profile(actor: CurrentActor, db: Db) -> schemas.OrganizationProfileOut:
+    return await service.get_org_profile(db, actor.session.tenant_id)
+
+
+@router.patch("/organization/profile", response_model=schemas.OrganizationProfileOut)
+async def update_org_profile(
+    data: schemas.OrganizationProfileUpdate, actor: SettingsManager, db: Db, request: Request
+) -> schemas.OrganizationProfileOut:
+    return await service.update_org_profile(
+        db, actor.session.tenant_id, actor.user.id, data, request_ip(request)
+    )
+
+
 @router.get("/members", response_model=list[schemas.MemberOut])
 async def members(
     actor: MemberManager, db: Db, after_id: AfterId = 0, limit: Limit = 100

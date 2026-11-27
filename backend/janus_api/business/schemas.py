@@ -171,3 +171,40 @@ class ReportSummary(BaseModel):
     pipelineValue: str
     dataSources: list[str]
     unavailable: list[str]
+
+
+# --- Business settings persistence ---
+
+SETTINGS_CATEGORIES = frozenset({
+    "general",
+    "team_defaults",
+    "channels",
+    "templates",
+    "ai",
+    "knowledge",
+    "automation",
+    "notifications",
+    "security",
+    "data_management",
+})
+
+
+class BusinessSettingsOut(BaseModel):
+    category: str
+    settings: dict[str, Any]
+    updatedAt: datetime | None = None
+
+
+class BusinessSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class PublishPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    changeNote: str = Field(default="", max_length=500)
+
+
+class TestPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stepId: int | None = None

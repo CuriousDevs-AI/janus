@@ -22,17 +22,30 @@ from janus_api.core.db import Base
 class Tenant(Base):
     __tablename__ = "tenants"
     name: Mapped[str] = mapped_column(String(160))
+    display_name: Mapped[str] = mapped_column(String(160), server_default="")
+    legal_name: Mapped[str] = mapped_column(String(200), server_default="")
+    logo_url: Mapped[str] = mapped_column(String(500), server_default="")
+    website: Mapped[str] = mapped_column(String(300), server_default="")
     timezone: Mapped[str] = mapped_column(default="Asia/Kolkata")
     industry: Mapped[str] = mapped_column(String(120), server_default="")
     company_size: Mapped[str] = mapped_column(String(80), server_default="")
-    # What kind of business it runs (trading, retail, import_export, ...); "" until chosen.
     business_model: Mapped[str] = mapped_column(String(20), server_default="")
-    # Opening hours, and the setup wizard's finished steps (a list) under "setup_steps".
+    country: Mapped[str] = mapped_column(String(80), server_default="India")
+    address: Mapped[str] = mapped_column(String(500), server_default="")
+    default_language: Mapped[str] = mapped_column(String(10), server_default="en")
+    date_format: Mapped[str] = mapped_column(String(20), server_default="DD/MM/YYYY")
+    currency: Mapped[str] = mapped_column(String(10), server_default="INR")
+    fiscal_year_start: Mapped[str] = mapped_column(String(10), server_default="04-01")
+    contact_email: Mapped[str] = mapped_column(String(320), server_default="")
+    contact_phone: Mapped[str] = mapped_column(String(30), server_default="")
     business_hours: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text('\'{"start":"09:00","end":"18:00"}\'::jsonb')
     )
     default_channel: Mapped[str] = mapped_column(String(20), server_default="whatsapp")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class Role(Base):
@@ -54,11 +67,12 @@ class Membership(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     role_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("roles.id"))
     status: Mapped[str] = mapped_column(default="active")
-    # Workspace access on top of the role, from org.service.GRANTABLE: a Finance agent's
-    # billing:manage, for one. Granted by someone who manages members and holds it.
     extra_permissions: Mapped[list[str]] = mapped_column(
         ARRAY(String), default=list, server_default="{}"
     )
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspended_by: Mapped[int | None] = mapped_column(BigInteger)
+    last_active_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Invitation(Base):

@@ -10,6 +10,7 @@ from janus_api.business.engine import enqueue_event as enqueue_event
 from janus_api.business.models import (
     AutomationExecution,
     AutomationWorkflow,
+    BusinessSettings,
     BusinessWorkspace,
     WorkspaceMember,
 )
@@ -403,4 +404,91 @@ async def report_summary(
         pipelineValue=str(Decimal(pipeline or 0)),
         dataSources=["CRM leads", "CRM deals"],
         unavailable=["expenses", "cash flow", "department metrics"],
+    )
+
+
+# --- Business settings persistence ---
+
+
+async def get_settings(
+    db: AsyncSession, tenant_id: int, category: str
+) -> schemas.BusinessSettingsOut:
+    if category not in schemas.SETTINGS_CATEGORIES:
+        raise ApiError("invalid_category", f"Unknown settings category: {category}", 400)
+    row = await db.scalar(
+        select(BusinessSettings).where(
+            BusinessSettings.tenant_id == tenant_id,
+            BusinessSettings.category == category,
+        )
+    )
+    return schemas.BusinessSettingsOut(
+        category=category,
+        settings=row.settings if row else {},
+        updatedAt=row.updated_at if row else None,
+    )
+
+
+async def get_all_settings(
+    db: AsyncSession, tenant_id: int
+) -> list[schemas.BusinessSettingsOut]:
+    rows = (
+        await db.scalars(
+            select(BusinessSettings).where(BusinessSettings.tenant_id == tenant_id)
+        )
+    ).all()
+    result = []
+    for category in sorted(schemas.SETTINGS_CATEGORIES):
+        row = next((r for r in rows if r.category == category), None)
+        result.append(
+            schemas.BusinessSettingsOut(
+                category=category,
+                settings=row.settings if row else {},
+                updatedAt=row.updated_at if row else None,
+            )
+        )
+    return result
+
+
+async def update_settings(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    category: str,
+    data: schemas.BusinessSettingsUpdate,
+    ip: str,
+) -> schemas.BusinessSettingsOut:
+    if category not in schemas.SETTINGS_CATEGORIES:
+        raise ApiError("invalid_category", f"Unknown settings category: {category}", 400)
+    row = await db.scalar(
+        select(BusinessSettings)
+        .where(
+            BusinessSettings.tenant_id == tenant_id,
+            BusinessSettings.category == category,
+        )
+        .with_for_update()
+    )
+    if row is None:
+        row = BusinessSettings(
+            tenant_id=tenant_id,
+            category=category,
+            settings=data.settings,
+            updated_by=user_id,
+        )
+        db.add(row)
+    else:
+        row.settings = data.settings
+        row.updated_by = user_id
+    await db.flush()
+    record(
+        db,
+        f"business.settings_{category}_updated",
+        tenant_id=tenant_id,
+        user_id=user_id,
+        ip=ip,
+        details={"category": category},
+    )
+    return schemas.BusinessSettingsOut(
+        category=category,
+        settings=row.settings,
+        updatedAt=row.updated_at,
     )

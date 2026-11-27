@@ -99,7 +99,7 @@ export const crmNavSections: NavSection[] = [
     items: [
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
       { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:write" },
-      { label: "Integrations", href: "/integrations", icon: Plug, requiredPermission: "settings:manage", demoOnly: true },
+      { label: "Integrations", href: "/integrations", icon: Plug, requiredPermission: "settings:manage" },
       { label: "Approvals", href: "/approvals", icon: ShieldCheck, requiredPermission: "approvals:manage" },
       { label: "Notifications", href: "/notifications", icon: Bell },
       { label: "Audit Logs", href: "/audit", icon: ScrollText, requiredPermission: "settings:manage" },
@@ -145,6 +145,7 @@ export const businessNavSections: NavSection[] = [
   {
     title: "Settings",
     items: [
+      { label: "Organization Profile", href: "/settings?tab=workspace&view=settings&section=org-profile", icon: Building2, requiredPermission: "settings:manage" },
       { label: "Business Settings", href: "/settings?tab=workspace&view=settings", icon: Settings2, requiredPermission: "settings:manage" },
     ],
   },

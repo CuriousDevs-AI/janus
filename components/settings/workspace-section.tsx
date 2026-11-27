@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowRight, Bell, ChevronDown, ChevronUp, Eye, EyeOff, Globe, GripVertical, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Pencil, Plus, Power, RefreshCw, Settings2, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, UsersRound, X } from "lucide-react";
+import { ArrowRight, Bell, Building2, ChevronDown, ChevronUp, Eye, EyeOff, Globe, GripVertical, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Pencil, Plus, Power, RefreshCw, Settings2, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, UsersRound, X } from "lucide-react";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { PrismColorPicker } from "@/components/shared/prism-color-picker";
@@ -28,6 +28,7 @@ import { useApi as apiUse } from "@/lib/api/use-api";
 import { scoped } from "@/lib/company";
 import { applyAppearance, clearAppearance, loadAndApplyAppearance } from "@/lib/appearance";
 import { CompanyProfileSection } from "@/components/settings/company-profile-section";
+import { OrgProfileSection } from "@/components/settings/org-profile-section";
 import { ProfileCard } from "@/components/settings/profile-card";
 import { BillingSection } from "@/components/settings/billing-section";
 import { formatCurrencyINR } from "@/lib/utils";
@@ -56,13 +57,15 @@ export function WorkspaceSection() {
   if (view === "workspaces") return <WorkspacesPanel />;
   if (view === "administration") return <AdministrationPanel section={requestedSection} />;
   if (view === "settings" && requestedSection === "billing") return <BillingSection />;
+  if (view === "settings" && requestedSection === "org-profile") return <OrgProfileSection />;
 
-  const settingsSections = [["profile", "Company Profile"], ["structure", "Organization Structure"], ["locale", "Hours & Timezone"], ["security", "Access & Security"], ["data", "Export Your Data"]];
+  const settingsSections = [["profile", "Company Profile"], ["org-profile", "Organization Profile"], ["structure", "Organization Structure"], ["locale", "Hours & Timezone"], ["security", "Access & Security"], ["data", "Export Your Data"]];
   return (
     <div className="flex flex-col gap-5">
       <SectionTabs items={settingsSections} value={settingsSection} onChange={setSettingsSection} />
       <main className="min-w-0">
           {settingsSection === "profile" && <CompanyProfileSection />}
+          {settingsSection === "org-profile" && <OrgProfileSection />}
           {settingsSection === "structure" && <SectionCard title="Organization structure" description="Organize your teams, departments and workspace ownership."><RealStructure /></SectionCard>}
           {settingsSection === "locale" && <LiveHours />}
           {settingsSection === "security" && <SectionCard title="Who can get in" description="Everyone with access to this business, from its member list. Check it whenever someone leaves."><LiveAccessReview /></SectionCard>}
@@ -78,6 +81,7 @@ function AdministrationPanel({ section }: { section: string | null }) {
 
   const sections = [
     { title: "Profile", description: "Your name, phone and sign-in email, and the companies you belong to.", href: "/settings?tab=workspace&view=administration&section=profile&workspace=business", icon: UserRound },
+    { title: "Organization Profile", description: "Company identity, contact details, timezone, currency and regional preferences.", href: "/settings?tab=workspace&view=settings&section=org-profile&workspace=business", icon: Building2 },
     { title: "People & Access", description: "Members, invitations, roles, permissions and workspace access.", href: "/settings?tab=team&workspace=business", icon: UsersRound },
     { title: "Notifications", description: "The Monday summary, alerts when a company needs you, and this browser's notifications.", href: "/settings?tab=notifications&workspace=business", icon: Bell },
     { title: "Security & Sessions", description: "Your password, and every device signed in as you.", href: "/settings?tab=security&workspace=business", icon: LockKeyhole },
