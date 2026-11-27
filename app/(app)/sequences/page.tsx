@@ -357,8 +357,11 @@ export default function SequencesPage() {
                       <Button variant="ghost" size="sm" className="h-7 text-xs flex-1 gap-1" onClick={() => toggle(seq)}>
                         {seq.active ? <><Pause className="size-3" /> Pause</> : <><Play className="size-3" /> Activate</>}
                       </Button>
-                      <Button variant="ghost" size="sm" className="h-7 text-xs flex-1 gap-1" onClick={() => setEditing({ id: seq.id, name: seq.name, description: seq.description ?? "", steps: seq.steps, active: seq.active })}>
-                        <Pencil className="size-3" /> Edit
+                      <Button variant="ghost" size="sm" className="h-7 text-xs flex-1 gap-1" onClick={() => openEnrollDialog(seq)}>
+                        <UserPlus className="size-3" /> Enroll
+                      </Button>
+                      <Button variant="ghost" size="sm" className="h-7 text-xs gap-1" onClick={() => setEditing({ id: seq.id, name: seq.name, description: seq.description ?? "", steps: seq.steps, active: seq.active })}>
+                        <Pencil className="size-3" />
                       </Button>
                       <Button variant="ghost" size="sm" className="h-7 text-xs gap-1" onClick={() => duplicate(seq)} disabled={busy}>
                         <Copy className="size-3" />
@@ -367,6 +370,18 @@ export default function SequencesPage() {
                         <Trash2 className="size-3 text-danger" />
                       </Button>
                     </div>
+                  )}
+
+                  {enrollmentsFor === seq.id && (
+                    <EnrollmentPanel
+                      sequenceId={seq.id}
+                      enrollments={enrollments.data ?? []}
+                      stats={enrollStats.data}
+                      loading={enrollments.loading}
+                      onUnenroll={(eid) => unenroll(seq.id, eid)}
+                      onEnroll={() => openEnrollDialog(seq)}
+                      canWrite={canWrite}
+                    />
                   )}
                 </article>
               );
@@ -391,6 +406,9 @@ export default function SequencesPage() {
                       <span>{totalDuration(seq.steps)}</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => toggleEnrollmentPanel(seq.id)} title="Enrollments">
+                        <Users className="size-3.5" />
+                      </Button>
                       <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => setExpandedId(expanded ? null : seq.id)}>
                         {expanded ? <ChevronUp className="size-3.5" /> : <Eye className="size-3.5" />}
                       </Button>
@@ -398,6 +416,9 @@ export default function SequencesPage() {
                         <>
                           <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => toggle(seq)} title={seq.active ? "Pause" : "Activate"}>
                             {seq.active ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+                          </Button>
+                          <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => openEnrollDialog(seq)} title="Enroll customers">
+                            <UserPlus className="size-3.5" />
                           </Button>
                           <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => setEditing({ id: seq.id, name: seq.name, description: seq.description ?? "", steps: seq.steps, active: seq.active })}>
                             <Pencil className="size-3.5" />
@@ -435,6 +456,17 @@ export default function SequencesPage() {
                         })}
                       </div>
                     </div>
+                  )}
+                  {enrollmentsFor === seq.id && (
+                    <EnrollmentPanel
+                      sequenceId={seq.id}
+                      enrollments={enrollments.data ?? []}
+                      stats={enrollStats.data}
+                      loading={enrollments.loading}
+                      onUnenroll={(eid) => unenroll(seq.id, eid)}
+                      onEnroll={() => openEnrollDialog(seq)}
+                      canWrite={canWrite}
+                    />
                   )}
                 </div>
               );
