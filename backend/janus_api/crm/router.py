@@ -798,6 +798,35 @@ async def dashboard_daily(
     return await reports.daily_trend(db, actor.session.tenant_id, days, crm_id=crm_id)
 
 
+@router.get("/dashboard/revenue-trend", response_model=list[schemas.RevenueTrendPoint])
+async def dashboard_revenue_trend(
+    actor: Reader,
+    db: Db,
+    months: Annotated[int, Query(ge=1, le=24)] = 12,
+    crm_id: int | None = None,
+) -> list[schemas.RevenueTrendPoint]:
+    return await reports.revenue_trend(db, actor.session.tenant_id, months, crm_id=crm_id)
+
+
+@router.get("/dashboard/cycle-trend", response_model=list[schemas.CycleTrendPoint])
+async def dashboard_cycle_trend(
+    actor: Reader,
+    db: Db,
+    months: Annotated[int, Query(ge=1, le=24)] = 12,
+    crm_id: int | None = None,
+) -> list[schemas.CycleTrendPoint]:
+    return await reports.cycle_trend(db, actor.session.tenant_id, months, crm_id=crm_id)
+
+
+@router.get("/dashboard/activity-stats", response_model=list[schemas.ActivityStatsOut])
+async def dashboard_activity_stats(
+    actor: Reader,
+    db: Db,
+    days: Annotated[int, Query(ge=1, le=366)] = 30,
+) -> list[schemas.ActivityStatsOut]:
+    return await reports.activity_stats(db, actor.session.tenant_id, days)
+
+
 # ---------------------------------------------------------------------------
 # Bulk operations
 # ---------------------------------------------------------------------------

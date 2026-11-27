@@ -4,16 +4,16 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { can } from "@/lib/permissions";
 import { TeamToday } from "@/components/crm/team-today";
 import { LostReasonsCard } from "@/components/crm/lost-reasons-card";
-import { AlertTriangle, ArrowUpRight, RefreshCw, TrendingUp } from "lucide-react";
+import { Activity, AlertTriangle, ArrowUpRight, Clock, IndianRupee, RefreshCw, TrendingUp } from "lucide-react";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
-import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useSession } from "@/components/auth/session-provider";
 import { PageHeader } from "@/components/shared/page-header";
 import { MetricCard } from "@/components/shared/metric-card";
 import { Button } from "@/components/ui/button";
 import { useApi } from "@/lib/api/use-api";
 import { useAllRows } from "@/lib/api/use-all-rows";
-import type { DashboardStats, DailyPoint, FunnelData, RepData, Deal, Lead, Source } from "@/lib/api/types";
+import type { DashboardStats, DailyPoint, FunnelData, RepData, Deal, Lead, Source, RevenueTrendPoint, CycleTrendPoint, ActivityKindStats } from "@/lib/api/types";
 import { followUpWords, isDue } from "@/components/crm/follow-up";
 import { formatCurrencyINR, formatDateTime, formatRelativeTime, cn } from "@/lib/utils";
 import { sourceLabel, sourceMeta, sourceChartColor } from "@/lib/lead-sources";
@@ -45,6 +45,9 @@ export default function DashboardPage() {
   const sources = useApi<Source[]>(
     canViewSources ? "/sources?limit=50&after_id=0" : null,
   );
+  const revenueTrend = useApi<RevenueTrendPoint[]>("/dashboard/revenue-trend?months=12");
+  const cycleTrend = useApi<CycleTrendPoint[]>("/dashboard/cycle-trend?months=12");
+  const activityStats = useApi<ActivityKindStats[]>("/dashboard/activity-stats?days=30");
 
   const leadRows = leads.data ?? [];
   const dealRows = deals.data ?? [];
@@ -93,15 +96,18 @@ export default function DashboardPage() {
   const reloadLeads = leads.reload;
   const reloadDeals = deals.reload;
   const reloadSources = sources.reload;
+  const reloadRevenue = revenueTrend.reload;
+  const reloadCycle = cycleTrend.reload;
+  const reloadActivity = activityStats.reload;
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval>;
-    const start = () => { timer = setInterval(() => { if (!document.hidden) { reloadStats(); reloadDaily(); reloadFunnel(); reloadReps(); reloadLeads(); reloadDeals(); reloadSources(); } }, 60_000); };
+    const start = () => { timer = setInterval(() => { if (!document.hidden) { reloadStats(); reloadDaily(); reloadFunnel(); reloadReps(); reloadLeads(); reloadDeals(); reloadSources(); reloadRevenue(); reloadCycle(); reloadActivity(); } }, 60_000); };
     const onVis = () => { clearInterval(timer); if (!document.hidden) start(); };
     start();
     document.addEventListener("visibilitychange", onVis);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVis); };
-  }, [reloadStats, reloadDaily, reloadFunnel, reloadReps, reloadLeads, reloadDeals, reloadSources]);
+  }, [reloadStats, reloadDaily, reloadFunnel, reloadReps, reloadLeads, reloadDeals, reloadSources, reloadRevenue, reloadCycle, reloadActivity]);
 
   const doRefresh = useCallback(() => {
     if (refreshing) return;
@@ -109,8 +115,8 @@ export default function DashboardPage() {
     pendingRef.current = true;
     setRefreshing(true);
     spinStart.current = Date.now();
-    reloadStats(); reloadDaily(); reloadFunnel(); reloadReps(); reloadLeads(); reloadDeals(); reloadSources();
-  }, [refreshing, stats.data, reloadStats, reloadDaily, reloadFunnel, reloadReps, reloadLeads, reloadDeals, reloadSources]);
+    reloadStats(); reloadDaily(); reloadFunnel(); reloadReps(); reloadLeads(); reloadDeals(); reloadSources(); reloadRevenue(); reloadCycle(); reloadActivity();
+  }, [refreshing, stats.data, reloadStats, reloadDaily, reloadFunnel, reloadReps, reloadLeads, reloadDeals, reloadSources, reloadRevenue, reloadCycle, reloadActivity]);
 
   return (
     <div className="mx-auto flex max-w-[1400px] flex-col gap-6 px-6 py-6">
@@ -320,6 +326,67 @@ export default function DashboardPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </section>
+      )}
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        {revenueTrend.data && revenueTrend.data.some((p) => p.wonDeals > 0) && (
+          <section className="rounded-lg border border-border bg-surface p-5">
+            <div className="flex items-center gap-2"><IndianRupee className="size-4 text-success" /><h2 className="text-[13px] font-semibold">Revenue trend</h2></div>
+            <p className="mt-1 text-[11px] text-muted-foreground">Won deal value by month, with cumulative total.</p>
+            <div className="mt-4 h-56" role="img" aria-label="Monthly revenue trend">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={revenueTrend.data.map((p) => ({ month: p.month.slice(5), revenue: Number(p.wonValue), cumulative: Number(p.cumulativeValue), deals: p.wonDeals }))} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
+                  <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} tickFormatter={(v) => `₹${Math.round(v / 100000)}L`} />
+                  <Tooltip formatter={(value, name) => [formatCurrencyINR(Number(value)), name === "cumulative" ? "Cumulative" : "Won"]} contentStyle={{ borderRadius: 8, borderColor: "var(--border)", background: "var(--surface)", fontSize: 12 }} />
+                  <Bar dataKey="revenue" fill="var(--success)" radius={[3, 3, 0, 0]} />
+                  <Line type="monotone" dataKey="cumulative" stroke="var(--accent)" strokeWidth={2} dot={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
+        )}
+
+        {cycleTrend.data && cycleTrend.data.some((p) => p.avgDays !== null) && (
+          <section className="rounded-lg border border-border bg-surface p-5">
+            <div className="flex items-center gap-2"><Clock className="size-4 text-info" /><h2 className="text-[13px] font-semibold">Sales cycle trend</h2></div>
+            <p className="mt-1 text-[11px] text-muted-foreground">Average days from lead to won deal, by month.</p>
+            <div className="mt-4 h-56" role="img" aria-label="Sales cycle trend">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={cycleTrend.data.map((p) => ({ month: p.month.slice(5), days: p.avgDays, deals: p.deals }))} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
+                  <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} unit="d" />
+                  <Tooltip formatter={(value, name) => [name === "deals" ? value : `${value} days`, name === "deals" ? "Deals" : "Avg cycle"]} contentStyle={{ borderRadius: 8, borderColor: "var(--border)", background: "var(--surface)", fontSize: 12 }} />
+                  <Line type="monotone" dataKey="days" stroke="var(--info)" strokeWidth={2.5} dot={{ r: 3 }} connectNulls />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
+        )}
+      </div>
+
+      {activityStats.data && activityStats.data.length > 0 && (
+        <section className="rounded-lg border border-border bg-surface p-5">
+          <div className="flex items-center gap-2"><Activity className="size-4 text-accent" /><h2 className="text-[13px] font-semibold">Activity breakdown</h2></div>
+          <p className="mt-1 text-[11px] text-muted-foreground">CRM activities logged in the last 30 days, by type.</p>
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {activityStats.data.map((stat) => {
+              const pct = stat.count > 0 ? Math.round((stat.completed / stat.count) * 100) : 0;
+              return (
+                <div key={stat.kind} className="rounded-lg border border-border bg-surface-2 p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{stat.kind}</p>
+                  <p className="mt-1 text-xl font-semibold tabular-nums">{stat.count}</p>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-3">
+                    <div className="h-full rounded-full bg-success transition-all" style={{ width: `${pct}%` }} />
+                  </div>
+                  <p className="mt-1 text-[10px] text-muted-foreground">{stat.completed} completed ({pct}%)</p>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

@@ -702,13 +702,14 @@ export interface DuplicateGroup {
 // Analytics endpoints
 export interface RevenueTrendPoint {
   month: string;
-  value: string;
-  deals: number;
+  wonDeals: number;
+  wonValue: string;
+  cumulativeValue: string;
 }
 
 export interface CycleTrendPoint {
   month: string;
-  avgDays: string | null;
+  avgDays: number | null;
   deals: number;
 }
 

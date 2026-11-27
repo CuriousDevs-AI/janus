@@ -806,6 +806,25 @@ class DailyPoint(BaseModel):
     wonValue: str
 
 
+class RevenueTrendPoint(BaseModel):
+    month: str
+    wonDeals: int
+    wonValue: str
+    cumulativeValue: str
+
+
+class CycleTrendPoint(BaseModel):
+    month: str
+    avgDays: float | None
+    deals: int
+
+
+class ActivityStatsOut(BaseModel):
+    kind: str
+    count: int
+    completed: int
+
+
 # ---------------------------------------------------------------------------
 # Contacts list
 # ---------------------------------------------------------------------------

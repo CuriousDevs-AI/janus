@@ -8,7 +8,7 @@ from sqlalchemy import Date, cast, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.crm import schemas
-from janus_api.crm.models import Deal, Lead
+from janus_api.crm.models import Activity, Deal, Lead
 
 
 def _ist_day(column: Any) -> Any:
@@ -23,9 +23,7 @@ async def dashboard_stats(
     if crm_id is not None:
         lead_f.append(Lead.crm_id == crm_id)
         deal_f.append(Deal.crm_id == crm_id)
-    total_leads = int(
-        await db.scalar(select(func.count(Lead.id)).where(*lead_f)) or 0
-    )
+    total_leads = int(await db.scalar(select(func.count(Lead.id)).where(*lead_f)) or 0)
     today = datetime.now(UTC).date()
     new_today = int(
         await db.scalar(
@@ -113,9 +111,7 @@ async def funnel_data(
         deal_f.append(Deal.crm_id == crm_id)
     rows = (
         await db.execute(
-            select(Lead.stage, func.count(Lead.id))
-            .where(*lead_f)
-            .group_by(Lead.stage)
+            select(Lead.stage, func.count(Lead.id)).where(*lead_f).group_by(Lead.stage)
         )
     ).all()
     stage_counts = {str(r[0]): int(r[1]) for r in rows}
@@ -269,11 +265,7 @@ async def daily_trend(
         lead_f.append(Lead.crm_id == crm_id)
         deal_f.append(Deal.crm_id == crm_id)
     lead_rows = (
-        await db.execute(
-            select(lead_day, func.count(Lead.id))
-            .where(*lead_f)
-            .group_by(lead_day)
-        )
+        await db.execute(select(lead_day, func.count(Lead.id)).where(*lead_f).group_by(lead_day))
     ).all()
     leads_by_day: dict[date, int] = {r[0]: int(r[1]) for r in lead_rows}
 
@@ -299,3 +291,123 @@ async def daily_trend(
         )
         for d in all_days
     ]
+
+
+async def revenue_trend(
+    db: AsyncSession,
+    tenant_id: int,
+    months: int = 12,
+    crm_id: int | None = None,
+) -> list[schemas.RevenueTrendPoint]:
+    deal_f = [Deal.tenant_id == tenant_id, Deal.stage == "won"]
+    if crm_id is not None:
+        deal_f.append(Deal.crm_id == crm_id)
+    month_col = func.to_char(func.timezone("Asia/Kolkata", Deal.updated_at), "YYYY-MM")
+    rows = (
+        await db.execute(
+            select(
+                month_col.label("month"),
+                func.count(Deal.id),
+                func.coalesce(func.sum(Deal.amount), 0),
+            )
+            .where(*deal_f)
+            .group_by("month")
+            .order_by("month")
+        )
+    ).all()
+    now = datetime.now(UTC)
+    all_months = []
+    for i in range(months - 1, -1, -1):
+        d = date(now.year, now.month, 1) - timedelta(days=i * 28)
+        all_months.append(d.strftime("%Y-%m"))
+    all_months = sorted(set(all_months))[-months:]
+    month_data: dict[str, tuple[int, Decimal]] = {
+        str(r[0]): (int(r[1]), Decimal(r[2])) for r in rows
+    }
+    cumulative = Decimal(0)
+    result = []
+    for m in all_months:
+        deals, value = month_data.get(m, (0, Decimal(0)))
+        cumulative += value
+        result.append(
+            schemas.RevenueTrendPoint(
+                month=m,
+                wonDeals=deals,
+                wonValue=format(value, ".2f"),
+                cumulativeValue=format(cumulative, ".2f"),
+            )
+        )
+    return result
+
+
+async def cycle_trend(
+    db: AsyncSession,
+    tenant_id: int,
+    months: int = 12,
+    crm_id: int | None = None,
+) -> list[schemas.CycleTrendPoint]:
+    deal_f = [Deal.tenant_id == tenant_id, Deal.stage == "won"]
+    if crm_id is not None:
+        deal_f.append(Deal.crm_id == crm_id)
+    month_col = func.to_char(func.timezone("Asia/Kolkata", Deal.updated_at), "YYYY-MM")
+    cycle_days = func.extract("epoch", Deal.updated_at - Lead.created_at) / 86400
+    rows = (
+        await db.execute(
+            select(
+                month_col.label("month"),
+                func.avg(cycle_days),
+                func.count(Deal.id),
+            )
+            .select_from(Deal)
+            .join(Lead, (Lead.id == Deal.lead_id) & (Lead.tenant_id == Deal.tenant_id))
+            .where(*deal_f)
+            .group_by("month")
+            .order_by("month")
+        )
+    ).all()
+    month_data: dict[str, tuple[float | None, int]] = {
+        str(r[0]): (round(float(r[1]), 1) if r[1] is not None else None, int(r[2])) for r in rows
+    }
+    now = datetime.now(UTC)
+    all_months = []
+    for i in range(months - 1, -1, -1):
+        d = date(now.year, now.month, 1) - timedelta(days=i * 28)
+        all_months.append(d.strftime("%Y-%m"))
+    all_months = sorted(set(all_months))[-months:]
+    return [
+        schemas.CycleTrendPoint(
+            month=m,
+            avgDays=month_data.get(m, (None, 0))[0],
+            deals=month_data.get(m, (None, 0))[1],
+        )
+        for m in all_months
+    ]
+
+
+async def activity_stats(
+    db: AsyncSession,
+    tenant_id: int,
+    days: int = 30,
+) -> list[schemas.ActivityStatsOut]:
+    start = datetime.now(UTC).date() - timedelta(days=days)
+    rows = (
+        await db.execute(
+            select(
+                Activity.kind,
+                func.count(Activity.id),
+                func.count(Activity.completed_at),
+            )
+            .where(
+                Activity.tenant_id == tenant_id,
+                _ist_day(Activity.created_at) >= start,
+            )
+            .group_by(Activity.kind)
+        )
+    ).all()
+    return sorted(
+        [
+            schemas.ActivityStatsOut(kind=str(r[0]), count=int(r[1]), completed=int(r[2]))
+            for r in rows
+        ],
+        key=lambda x: -x.count,
+    )

@@ -39,7 +39,7 @@ const CHANNEL_ICONS: Record<TemplateChannel, typeof Mail> = {
 export default function TemplatesPage() {
   const session = useSession();
   const canWrite = can(session, "settings:manage");
-  const templates = useApi<MessageTemplate[]>("/templates");
+  const templates = useApi<MessageTemplate[]>("/templates?include_archived=true");
   const stats = useApi<TemplateSummary>("/templates/summary");
   const [query, setQuery] = useState("");
   const [channelTab, setChannelTab] = useState<"all" | TemplateChannel>("all");
