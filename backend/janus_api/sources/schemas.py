@@ -24,6 +24,8 @@ Target = Literal[
     "campaign",
     "recording_url",
     "recording_reference",
+    # An existing member's email: that person owns the lead (imports, CRMs moving to Janus).
+    "owner_email",
 ]
 
 
@@ -238,3 +240,24 @@ class SourceMetrics(BaseModel):
 class TestResult(BaseModel):
     ok: bool
     checks: list[dict[str, object]]
+
+
+class CsvImportSetup(BaseModel):
+    """The columns of the file about to be imported, and the CRM workspace it goes into."""
+
+    model_config = ConfigDict(extra="forbid")
+    fieldMapping: list[FieldMapping] = Field(min_length=1, max_length=64)
+    crmId: int | None = None
+
+    @model_validator(mode="after")
+    def reachable(self) -> "CsvImportSetup":
+        targets = [item.mapsTo for item in self.fieldMapping]
+        if len(set(targets)) != len(targets):
+            raise ValueError("Map each Janus field from one column only.")
+        if not {"phone", "email"} & set(targets):
+            raise ValueError("Map a column to phone or email so each lead can be reached.")
+        return self
+
+
+class CsvImportSource(BaseModel):
+    sourceId: str

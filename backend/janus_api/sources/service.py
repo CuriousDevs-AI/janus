@@ -507,18 +507,31 @@ async def process_event(db: AsyncSession, receipt_id: int) -> None:
         else None
     )
     crm_id = connection.crm_id if connection else None
+    fields = mapped_fields(
+        contact_payload(event.preset, event.payload),
+        event.field_mapping,
+        flat=event.source == "csv_import",
+    )
+    # A row that names its owner (an active member) goes to them, not to the round-robin.
+    owner_id, owner_fixed = event.owner_id, False
+    named = fields.pop("owner_email", "").strip().casefold()
+    if named:
+        from janus_api.auth.service import user_id_for_email
+        from janus_api.org.service import active_member
+
+        named_id = await user_id_for_email(db, named)
+        if named_id is None or not await active_member(db, event.tenant_id, named_id):
+            raise ProcessingError("unknown_owner")
+        owner_id, owner_fixed = named_id, True
     contact_id, lead_id, result = await capture(
         db,
         event.tenant_id,
         receipt_id,
-        mapped_fields(
-            contact_payload(event.preset, event.payload),
-            event.field_mapping,
-            flat=event.source == "csv_import",
-        ),
-        event.owner_id,
+        fields,
+        owner_id,
         event.source,
         crm_id=crm_id,
+        owner_fixed=owner_fixed,
     )
     event.contact_id, event.lead_id, event.result = contact_id, lead_id, result
     event.status, event.processed_at, event.error_code = "processed", now(), None
@@ -685,3 +698,47 @@ async def upsert_channel_vote(
     row.updated_at = now()
     await db.flush()
     return schemas.ChannelVoteOut(channel=row.channel, notify=row.notify, requested=row.requested)
+
+
+CSV_IMPORT_NAME = "Leads CSV import"
+
+
+async def csv_import_source(
+    db: AsyncSession, tenant_id: int, user_id: int, data: schemas.CsvImportSetup
+) -> schemas.CsvImportSource:
+    """The company's own CSV source for the Leads import, set to this file's columns.
+
+    Each uploaded row keeps a copy of the mapping it arrived with, so changing the mapping for the
+    next file never changes rows already imported.
+    """
+    await lock_workspace(db, tenant_id, user_id, "sources:manage")
+    crm_id = await validate_crm_access(db, tenant_id, data.crmId)
+    connection = await db.scalar(
+        select(SourceConnection).where(
+            SourceConnection.tenant_id == tenant_id,
+            SourceConnection.kind == "csv",
+            SourceConnection.name == CSV_IMPORT_NAME,
+        )
+    )
+    mapping = [item.model_dump() for item in data.fieldMapping]
+    if connection is None:
+        connection = SourceConnection(
+            tenant_id=tenant_id,
+            crm_id=crm_id,
+            name=CSV_IMPORT_NAME,
+            description="Files imported from the Leads page.",
+            kind="csv",
+            preset="custom",
+            field_mapping=mapping,
+            public_key=random_token(),
+            owner_id=user_id,
+        )
+        db.add(connection)
+    else:
+        connection.field_mapping = mapping
+        connection.crm_id = crm_id
+        connection.status = "connected"
+        # The person importing owns the rows that do not name an owner.
+        connection.owner_id = user_id
+    await db.flush()
+    return schemas.CsvImportSource(sourceId=str(connection.id))

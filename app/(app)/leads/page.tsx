@@ -412,10 +412,13 @@ export default function LeadsPage() {
                   <Plus className="size-3.5" />
                   Add lead
                 </Button>
-                <Button size="sm" variant="secondary" onClick={() => setImporting(true)}>
-                  <FileSpreadsheet className="size-3.5" />
-                  Import CSV
-                </Button>
+                {/* Importing creates many leads at once: a job for people who manage sources. */}
+                {can(session, "sources:manage") && (
+                  <Button size="sm" variant="secondary" onClick={() => setImporting(true)}>
+                    <FileSpreadsheet className="size-3.5" />
+                    Import CSV
+                  </Button>
+                )}
               </>
             )}
           </>
@@ -638,7 +641,7 @@ export default function LeadsPage() {
       </div>
 
       <AddLeadDialog open={adding} onOpenChange={setAdding} onAdded={() => { setAfter("0"); setVersion((value) => value + 1); }} />
-      <ImportDialog open={importing} onOpenChange={setImporting} onDone={() => { setAfter("0"); setVersion((value) => value + 1); }} />
+      <ImportDialog open={importing} onOpenChange={setImporting} crmId={multiCrm && crmFilter !== "all" ? crmFilter : null} onDone={() => { setAfter("0"); setVersion((value) => value + 1); }} />
       <LeadDetailDrawer lead={drawerLead} open={Boolean(drawerLead)} onOpenChange={(open) => { if (!open) setDrawerLead(null); }} onUpdated={() => setVersion((value) => value + 1)} />
 
       <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>

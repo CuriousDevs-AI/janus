@@ -96,6 +96,7 @@ async def capture(
     source: str = "webhook",
     actor_id: int | None = None,
     crm_id: int | None = None,
+    owner_fixed: bool = False,
 ) -> tuple[int, int, str]:
     try:
         data = CapturedContact.model_validate(fields)
@@ -156,7 +157,7 @@ async def capture(
         from janus_api.crm.crm_workspace import ensure_default_crm
 
         crm_id = await ensure_default_crm(db, tenant_id, actor_id or 0)
-    if actor_id is None:
+    if actor_id is None and not owner_fixed:
         # Not typed in by a person (a source, an import, WhatsApp): a workspace on round-robin hands
         # it to the next person in turn. A lead someone types in stays theirs, whatever its label.
         turn = await next_in_rotation(db, tenant_id, crm_id)
