@@ -6,6 +6,7 @@ import {
   Clock, CalendarClock, MessageCircle, CheckCircle2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { istToIso } from "@/lib/today";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { Activity, ActivityKind } from "@/lib/api/types";
@@ -144,7 +145,10 @@ export function ActivityForm({
   const [description, setDescription] = useState("");
   const [outcome, setOutcome] = useState("");
   const [duration, setDuration] = useState("");
-  const [dueAt, setDueAt] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [dueTime, setDueTime] = useState("");
+  const [allDay, setAllDay] = useState(false);
+  const [priority, setPriority] = useState<"low" | "normal" | "high">("normal");
   const [busy, setBusy] = useState(false);
   const [contactSearch, setContactSearch] = useState("");
   const [pickedContactId, setPickedContactId] = useState("");
@@ -162,7 +166,6 @@ export function ActivityForm({
     setKind(k);
     setOutcome("");
     setDuration("");
-    setDueAt("");
   }
 
   async function save() {
@@ -174,12 +177,17 @@ export function ActivityForm({
       toast.error("Write something");
       return;
     }
-    if (!resolvedContactId) {
+    if (!resolvedContactId && kind !== "task") {
       toast.error("Select a customer");
       return;
     }
     setBusy(true);
     try {
+      let dueAtISO: string | null = null;
+      if (dueDate) {
+        // The picked date and time are India time; all-day items sit at 10 AM India time.
+        dueAtISO = istToIso(dueDate, allDay || !dueTime ? "10:00" : dueTime);
+      }
       await api<Activity>("/activities", {
         method: "POST",
         body: JSON.stringify({
@@ -188,10 +196,12 @@ export function ActivityForm({
           description: description.trim(),
           leadId: leadId || null,
           dealId: dealId || null,
-          contactId: resolvedContactId,
+          contactId: resolvedContactId || null,
           outcome: (cfg.hasOutcome && outcome) ? outcome : null,
           durationSeconds: (cfg.hasDuration && duration) ? parseInt(duration, 10) * 60 : null,
-          dueAt: (cfg.hasDueDate && dueAt) ? dueAt : null,
+          dueAt: dueAtISO,
+          allDay,
+          priority,
         }),
       });
       toast.success("Activity logged");
@@ -199,7 +209,10 @@ export function ActivityForm({
       setDescription("");
       setOutcome("");
       setDuration("");
-      setDueAt("");
+      setDueDate("");
+      setDueTime("");
+      setAllDay(false);
+      setPriority("normal");
       setPickedContactId("");
       setContactSearch("");
       onOpenChange(false);
@@ -373,15 +386,46 @@ export function ActivityForm({
             </div>
           )}
 
-          {/* Due date — only for tasks */}
-          {cfg.hasDueDate && (
-            <div>
-              <Label className="text-xs inline-flex items-center gap-1">
-                <CalendarClock className="size-3" /> Due date
-              </Label>
-              <Input type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} className="mt-1" />
+          {/* Due date & time — all types */}
+          <div>
+            <Label className="text-xs inline-flex items-center gap-1">
+              <CalendarClock className="size-3" /> When
+            </Label>
+            <div className="mt-1 flex items-center gap-2">
+              <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="flex-1" />
+              {!allDay && (
+                <Input type="time" value={dueTime} onChange={(e) => setDueTime(e.target.value)} className="w-28" />
+              )}
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap cursor-pointer">
+                <input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} className="rounded" />
+                All day
+              </label>
             </div>
-          )}
+          </div>
+
+          {/* Priority */}
+          <div>
+            <Label className="text-xs">Priority</Label>
+            <div className="mt-1 flex gap-1.5">
+              {(["low", "normal", "high"] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPriority(p)}
+                  className={cn(
+                    "rounded-md border px-3 py-1 text-xs font-medium capitalize transition-all",
+                    priority === p
+                      ? p === "high" ? "border-danger bg-danger/10 text-danger"
+                        : p === "low" ? "border-border bg-surface-2 text-muted-foreground"
+                        : "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-surface text-muted-foreground hover:bg-surface-2",
+                  )}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         <DialogFooter className="gap-2 sm:gap-0">
