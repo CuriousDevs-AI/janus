@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import Date, cast, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.crm.models import Deal, Lead
+from janus_api.crm.models import Contact, Deal, Lead
 
 
 @dataclass(frozen=True)
@@ -499,3 +499,19 @@ async def closed(
         won_value=Decimal(won_row[1]),
         cycle_days=float(won_row[2]) if won_row[2] is not None else None,
     )
+
+
+async def deal_customer(db: AsyncSession, tenant_id: int, deal_id: int) -> int | None:
+    """The customer (contact id) a deal belongs to, for other modules such as Finance."""
+    return await db.scalar(
+        select(Lead.contact_id)
+        .join(Deal, (Deal.lead_id == Lead.id) & (Deal.tenant_id == Lead.tenant_id))
+        .where(Deal.tenant_id == tenant_id, Deal.id == deal_id)
+    )
+
+
+async def customer_exists(db: AsyncSession, tenant_id: int, contact_id: int) -> bool:
+    found = await db.scalar(
+        select(Contact.id).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
+    )
+    return found is not None

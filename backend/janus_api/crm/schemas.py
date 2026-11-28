@@ -119,6 +119,7 @@ class ContactOut(BaseModel):
     email: str | None
     company: str
     whatsappOptIn: bool
+    emailOptIn: bool = False
     doNotContact: bool
     consentSource: str | None
     consentUpdatedAt: datetime | None
@@ -157,7 +158,10 @@ class ContactConsentUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     whatsappOptIn: bool = False
+    emailOptIn: bool = False
     doNotContact: bool = False
+    # Where the permission came from (website form, signed order, call recording…); required to
+    # grant any opt-in, so consent can be shown later (DPDP).
     consentSource: str | None = Field(default=None, max_length=80)
 
 

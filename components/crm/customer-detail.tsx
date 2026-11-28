@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ConsentDialog } from "@/components/crm/consent-dialog";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -371,13 +372,21 @@ export function CustomerDetailPanel({
   const [editSaving, setEditSaving] = useState(false);
 
   const c = detail.data?.contact;
+  const [consentOpen, setConsentOpen] = useState(false);
   if (!c) {
     return (
       <div className="flex h-full items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
-          <div className="size-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-          <span className="text-sm text-muted-foreground">Loading customer...</span>
-        </div>
+        {detail.error ? (
+          <div role="alert" className="flex flex-col items-center gap-3 text-center">
+            <span className="text-sm text-danger">{detail.error}</span>
+            <Button size="sm" variant="secondary" onClick={() => detail.reload()}>Retry</Button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3">
+            <div className="size-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <span className="text-sm text-muted-foreground">Loading customer...</span>
+          </div>
+        )}
       </div>
     );
   }
@@ -556,8 +565,12 @@ export function CustomerDetailPanel({
                     <Mail className="size-3.5" /> {c.email}
                   </a>
                 )}
-                {c.doNotContact && <Badge variant="danger" className="text-[10px]"><ShieldOff className="size-3" /> DNC</Badge>}
-                {c.whatsappOptIn && <Badge variant="success" className="text-[10px]"><MessageCircle className="size-3" /> WhatsApp</Badge>}
+                <button type="button" onClick={() => setConsentOpen(true)} className="inline-flex items-center gap-1" title="Contact consent">
+                  {c.doNotContact && <Badge variant="danger" className="text-[10px]"><ShieldOff className="size-3" /> DNC</Badge>}
+                  {c.whatsappOptIn && <Badge variant="success" className="text-[10px]"><MessageCircle className="size-3" /> WhatsApp</Badge>}
+                  {c.emailOptIn && <Badge variant="success" className="text-[10px]"><Mail className="size-3" /> Email</Badge>}
+                  {!c.doNotContact && !c.whatsappOptIn && !c.emailOptIn && <Badge variant="neutral" className="text-[10px]"><ShieldCheck className="size-3" /> No consent</Badge>}
+                </button>
               </div>
               <div className="mt-2.5">
                 <TagsManager entityType="contacts" entityId={contactId} tags={detail.data?.tags ?? []} onChanged={() => detail.reload()} />
@@ -590,6 +603,9 @@ export function CustomerDetailPanel({
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem onClick={() => router.push("/inbox")}>
                     <Send className="mr-2 size-3.5" /> Chat
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setConsentOpen(true)}>
+                    <ShieldCheck className="mr-2 size-3.5" /> Consent
                   </DropdownMenuItem>
                   {!isArchived && (
                     <DropdownMenuItem onClick={() => setArchiveOpen(true)}>
@@ -1286,6 +1302,7 @@ export function CustomerDetailPanel({
         </div>
       </Tabs>
 
+      <ConsentDialog key={`${c.id}-${c.consentUpdatedAt ?? ""}`} contact={c} open={consentOpen} onOpenChange={setConsentOpen} onSaved={() => detail.reload()} />
       <ActivityForm
         open={activityOpen}
         onOpenChange={setActivityOpen}

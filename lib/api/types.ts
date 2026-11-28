@@ -117,6 +117,8 @@ export interface Contact {
   email: string | null;
   company: string;
   whatsappOptIn: boolean;
+  /** Permission for marketing email (transactional email needs none). */
+  emailOptIn?: boolean;
   doNotContact: boolean;
   consentSource: string | null;
   consentUpdatedAt: string | null;

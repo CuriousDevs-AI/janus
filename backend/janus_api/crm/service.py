@@ -49,6 +49,7 @@ def _contact_out(c: Contact) -> ContactOut:
         email=c.email,
         company=c.company,
         whatsappOptIn=c.whatsapp_opt_in,
+        emailOptIn=bool(c.email_opt_in),
         doNotContact=c.do_not_contact,
         consentSource=c.consent_source,
         consentUpdatedAt=c.consent_updated_at,
@@ -742,10 +743,8 @@ async def update_contact_consent(
     contact_id: int,
     data: schemas.ContactConsentUpdate,
 ) -> ContactOut:
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-    if owners is not None:
-        visible = visible.where(Lead.owner_id.in_(owners))
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
+    visible = select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads())
     contact = await db.scalar(
         select(Contact)
         .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists())
@@ -753,13 +752,23 @@ async def update_contact_consent(
     )
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)
-    if data.doNotContact and data.whatsappOptIn:
+    if data.doNotContact and (data.whatsappOptIn or data.emailOptIn):
         raise ApiError(
             "consent_conflict",
             "A contact cannot be opted in and suppressed at the same time.",
             422,
         )
+    granting = (data.whatsappOptIn and not contact.whatsapp_opt_in) or (
+        data.emailOptIn and not contact.email_opt_in
+    )
+    if granting and not (data.consentSource or "").strip():
+        raise ApiError(
+            "consent_source_required",
+            "Say where the permission came from, such as the website form or a signed order.",
+            422,
+        )
     contact.whatsapp_opt_in = data.whatsappOptIn
+    contact.email_opt_in = data.emailOptIn
     contact.do_not_contact = data.doNotContact
     contact.consent_source = data.consentSource.strip() if data.consentSource else None
     contact.consent_updated_at = now()
@@ -772,6 +781,7 @@ async def update_contact_consent(
         details={
             "contact_id": contact.id,
             "whatsapp_opt_in": contact.whatsapp_opt_in,
+            "email_opt_in": contact.email_opt_in,
             "do_not_contact": contact.do_not_contact,
             "source": contact.consent_source or "",
         },

@@ -78,6 +78,8 @@ class FinanceInvoice(Base):
     customer: Mapped[str] = mapped_column(String(160))
     customer_company: Mapped[str] = mapped_column(String(160), default="")
     deal_ref: Mapped[str | None] = mapped_column(String(80))
+    # The CRM customer this invoice is for (migration 0126); None for old, unlinked invoices.
+    contact_id: Mapped[int | None] = mapped_column(BigInteger)
     invoice_date: Mapped[date] = mapped_column(Date)
     due_date: Mapped[date] = mapped_column(Date)
     same_state: Mapped[bool] = mapped_column(Boolean)

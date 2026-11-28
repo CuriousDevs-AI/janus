@@ -26,6 +26,7 @@ from janus_api.finance.models import (
     FinancePayment,
 )
 from janus_api.rules.service import ensure_open
+from janus_api.crm import overview as crm_overview
 
 router = APIRouter(prefix="/v1/finance", tags=["Finance"])
 Billing = Annotated[Actor, Depends(require("billing:manage"))]
@@ -51,6 +52,8 @@ class InvoiceCreate(BaseModel):
     customer: str = Field(min_length=2, max_length=160)
     customer_company: str = Field(default="", max_length=160)
     deal_ref: str | None = Field(default=None, max_length=80)
+    # The CRM customer, when known; taken from the deal when the invoice is raised from one.
+    contact_id: int | None = Field(default=None, gt=0)
     invoice_date: date
     due_date: date
     same_state: bool
@@ -426,6 +429,12 @@ async def create_invoice(
         response.status_code = 200
         return await _invoice_out(db, existing)
     await ensure_open(db, tenant_id, data.invoice_date)
+    # Link the invoice to its CRM customer: the one given, else the customer of its deal.
+    contact_id = data.contact_id
+    if contact_id is None and data.deal_ref and data.deal_ref.isdigit():
+        contact_id = await crm_overview.deal_customer(db, tenant_id, int(data.deal_ref))
+    if contact_id is not None and not await crm_overview.customer_exists(db, tenant_id, contact_id):
+        raise ApiError("customer_not_found", "That customer was not found.", 404)
     # Opening balances have their own series, so the invoice series stays continuous.
     count = await db.scalar(
         select(func.count())
@@ -438,6 +447,7 @@ async def create_invoice(
         customer=data.customer.strip(),
         customer_company=data.customer_company.strip(),
         deal_ref=data.deal_ref,
+        contact_id=contact_id,
         invoice_date=data.invoice_date,
         due_date=data.due_date,
         same_state=data.same_state,

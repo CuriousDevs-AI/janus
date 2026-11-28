@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import Numeric, func, or_, select
+from sqlalchemy import Numeric, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.names import document_key, party_key
@@ -902,11 +902,17 @@ ACCOUNT_LATEST = 10
 
 
 async def customer_account(
-    db: AsyncSession, tenant_id: int, deal_refs: set[str], names: list[str], today: date
+    db: AsyncSession,
+    tenant_id: int,
+    deal_refs: set[str],
+    names: list[str],
+    today: date,
+    contact_id: int | None = None,
 ) -> CustomerAccount | None:
-    """One CRM customer's invoices: those raised from one of their deals, and those to their
-    company or name (as `party_key` matches names). None when nothing matches. Opening balances
-    from before Janus count, since the customer owes them too."""
+    """One CRM customer's invoices: those linked to them by id, and, among invoices not yet linked
+    to anyone, those raised from one of their deals or to their company or name (as `party_key`
+    matches names). An invoice linked to another customer is never theirs, even at the same
+    company. None when nothing matches. Opening balances count, since the customer owes them too."""
     wanted = {party_key(name) for name in names if name.strip()}
     party = func.coalesce(func.nullif(FinanceInvoice.customer_company, ""), FinanceInvoice.customer)
     parties = [
@@ -916,11 +922,16 @@ async def customer_account(
         ).all()
         if wanted and party_key(str(name)) in wanted
     ]
-    matches = []
+    unlinked = []
     if parties:
-        matches.append(party.in_(parties))
+        unlinked.append(party.in_(parties))
     if deal_refs:
-        matches.append(FinanceInvoice.deal_ref.in_(sorted(deal_refs)))
+        unlinked.append(FinanceInvoice.deal_ref.in_(sorted(deal_refs)))
+    matches = []
+    if contact_id is not None:
+        matches.append(FinanceInvoice.contact_id == contact_id)
+    if unlinked:
+        matches.append(and_(FinanceInvoice.contact_id.is_(None), or_(*unlinked)))
     if not matches:
         return None
     paid = (
