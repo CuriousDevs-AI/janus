@@ -162,7 +162,7 @@ export default function DealsPage() {
   const clearFilters = () => { setQuery(""); setStageFilter("all"); setCloseFilter("all"); setCrmFilter("all"); };
 
   return (
-    <div className="flex h-full flex-col">
+    <div className={cn("flex h-full flex-col", view === "board" && "board-shell")}>
       <PageHeader
         title="Deal Pipeline"
         description="Track, manage and close your deals."

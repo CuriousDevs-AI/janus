@@ -396,7 +396,7 @@ export default function LeadsPage() {
   const dueCount = leadSummary.data?.dueSoon ?? 0;
 
   return (
-    <div className={cn("mx-auto flex flex-col", view === "board" ? "h-full" : "max-w-[1500px]")}>
+    <div className={cn("mx-auto flex flex-col", view === "board" ? "board-shell h-full" : "max-w-[1500px]")}>
       <PageHeader
         title="Leads"
         description="Every enquiry in one searchable pipeline."

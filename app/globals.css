@@ -233,6 +233,21 @@ body {
   min-height: 0;
 }
 
+/* Kanban boards fill the screen; each stage column scrolls on its own, so the board never grows
+   taller as leads or deals are added. Phones keep the page scroll: the header and filters would
+   leave the board too short there. */
+@media (min-width: 768px) {
+  .app-main:has(.board-shell) {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .app-main:has(.board-shell) > :last-child {
+    flex: 1;
+    min-height: 0;
+  }
+}
+
 .page-header {
   border-bottom: 1px solid var(--border);
   /* Content that follows should never touch the header line. */
