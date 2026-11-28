@@ -39,6 +39,9 @@ class CrmWorkspaceUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
     pipelineStages: list[dict[str, object]] | None = None
     winStage: str | None = Field(default=None, max_length=40)
+    # How new leads from sources get an owner, and who is in the round-robin.
+    assignmentMode: Literal["source_owner", "round_robin"] | None = None
+    assignmentMembers: list[str] | None = Field(default=None, max_length=200)
 
 
 class CrmWorkspaceOut(BaseModel):
@@ -50,6 +53,8 @@ class CrmWorkspaceOut(BaseModel):
     winStage: str
     isDefault: bool
     active: bool
+    assignmentMode: str = "source_owner"
+    assignmentMembers: list[str] = []
     leadCount: int = 0
     dealCount: int = 0
     memberCount: int = 0

@@ -21,7 +21,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from janus_api.core.db import Base
@@ -38,6 +38,10 @@ class CrmWorkspace(Base):
     win_stage: Mapped[str] = mapped_column(String(40), default="won", server_default="won")
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # How new leads from sources get an owner: "source_owner" or "round_robin" (migration 0125).
+    assignment_mode: Mapped[str] = mapped_column(String(20), server_default="source_owner")
+    assignment_members: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), server_default="{}")
+    assignment_cursor: Mapped[int] = mapped_column(Integer, server_default="-1")
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

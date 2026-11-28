@@ -67,6 +67,7 @@ import { SourceBadge } from "@/components/shared/source-badge";
 import { isDue, isOverdue } from "@/components/crm/follow-up";
 import { useApi } from "@/lib/api/use-api";
 import { LostReasonFields } from "@/components/crm/lost-reason-fields";
+import type { LostCategory } from "@/lib/lost-reasons";
 import { LeadDetailDrawer } from "@/components/crm/lead-detail";
 import { ImportDialog } from "@/components/crm/import-dialog";
 import { LeadsBoard } from "@/components/crm/leads-board";
@@ -110,6 +111,7 @@ export default function LeadsPage() {
   const [saving, setSaving] = useState(false);
   const [deletingLead, setDeletingLead] = useState(false);
   const [bulkUpdating, setBulkUpdating] = useState(false);
+  const [bulkLost, setBulkLost] = useState<{ category: LostCategory | ""; note: string } | null>(null);
   const [actionError, setActionError] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [deletingSelected, setDeletingSelected] = useState<Row[] | null>(null);
@@ -328,22 +330,35 @@ export default function LeadsPage() {
     }
   }
 
-  async function bulkUpdateStage(stage: string) {
-    const selected = loaded?.rows.filter(({ lead }) => selectedIds.includes(lead.id)) || [];
-    if (!selected.length) return;
+  async function claimLead(lead: Lead) {
+    try {
+      await api<Lead>(`/leads/${lead.id}/claim`, { method: "POST" });
+      toast.success(`${lead.contactName || "Lead"} is yours now`);
+      setVersion((value) => value + 1);
+    } catch (error) {
+      toast.error(message(error));
+    }
+  }
+
+  async function bulkUpdateStage(stage: string, lost?: { category: LostCategory; note: string }) {
+    const ids = selectedIds;
+    if (!ids.length) return;
+    // Losing needs a reason: ask once for all of them, then send one request.
+    if (stage === "lost" && !lost) {
+      setBulkLost({ category: "", note: "" });
+      return;
+    }
     setBulkUpdating(true);
     try {
-      await Promise.all(
-        selected.map((row) =>
-          api<Lead>(`/leads/${row.lead.id}`, {
-            method: "PATCH",
-            body: JSON.stringify(leadBody({ ...blankEditForm(row), stage })),
-          }),
-        ),
-      );
-      toast.success(`${selected.length} lead${selected.length === 1 ? "" : "s"} updated`, {
-        description: `Stage changed to ${label(stage)}.`,
+      const result = await api<{ affected: number }>("/leads/bulk-stage", {
+        method: "POST",
+        body: JSON.stringify({ leadIds: ids, stage, lostCategory: lost?.category ?? null, lostReason: lost?.note ?? "" }),
       });
+      const skipped = ids.length - result.affected;
+      toast.success(`${result.affected} lead${result.affected === 1 ? "" : "s"} moved to ${label(stage)}`, {
+        description: skipped > 0 ? `${skipped} skipped: converted leads move with their deal.` : undefined,
+      });
+      setBulkLost(null);
       setSelectedIds([]);
       setVersion((value) => value + 1);
     } catch (error) {
@@ -358,12 +373,14 @@ export default function LeadsPage() {
     setDeletingLead(true);
     setActionError("");
     try {
-      await Promise.all(
-        deletingSelected.map((row) =>
-          api<void>(`/leads/${row.lead.id}`, { method: "DELETE" }),
-        ),
-      );
-      toast.success(`${deletingSelected.length} lead${deletingSelected.length === 1 ? "" : "s"} deleted`);
+      const result = await api<{ affected: number }>("/leads/bulk-delete", {
+        method: "POST",
+        body: JSON.stringify({ leadIds: deletingSelected.map((row) => row.lead.id) }),
+      });
+      const skipped = deletingSelected.length - result.affected;
+      toast.success(`${result.affected} lead${result.affected === 1 ? "" : "s"} deleted`, {
+        description: skipped > 0 ? `${skipped} kept: they have a deal or are not yours to delete.` : undefined,
+      });
       setDeletingSelected(null);
       setSelectedIds([]);
       setVersion((value) => value + 1);
@@ -589,6 +606,7 @@ export default function LeadsPage() {
           setConvertingLead={setConvertingLead}
           setDeleting={setDeleting}
           setActionError={setActionError}
+          claim={canWrite ? (lead) => void claimLead(lead) : undefined}
         />
       )}
 
@@ -647,6 +665,29 @@ export default function LeadsPage() {
         <DialogContent><DialogHeader><DialogTitle>Assign {selectedIds.length} lead{selectedIds.length === 1 ? "" : "s"}</DialogTitle><DialogDescription>The person you choose owns these leads: they see them in My leads and are answerable for following them up.</DialogDescription></DialogHeader>
           <Select value={assignTo} onValueChange={setAssignTo}><SelectTrigger aria-label="Assign to"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">Nobody yet</SelectItem>{people.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select>
           <DialogFooter><Button type="button" variant="secondary" onClick={() => setAssigning(false)}>Cancel</Button><Button type="button" disabled={bulkUpdating} onClick={() => void assignSelected()}>{bulkUpdating ? "Assigning…" : "Assign"}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={bulkLost !== null} onOpenChange={(open) => !open && setBulkLost(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>Mark {selectedIds.length} lead{selectedIds.length === 1 ? "" : "s"} as lost</DialogTitle></DialogHeader>
+          {bulkLost && (
+            <LostReasonFields
+              id="bulk-lost"
+              category={bulkLost.category}
+              note={bulkLost.note}
+              onChange={(category, note) => setBulkLost({ category, note })}
+            />
+          )}
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setBulkLost(null)}>Cancel</Button>
+            <Button
+              type="button"
+              disabled={bulkUpdating || !bulkLost?.category || (bulkLost.category === "other" && !bulkLost.note.trim())}
+              onClick={() => bulkLost?.category && void bulkUpdateStage("lost", { category: bulkLost.category, note: bulkLost.note.trim() })}
+            >
+              {bulkUpdating ? "Saving…" : "Mark as lost"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
       <Dialog open={Boolean(deletingSelected)} onOpenChange={(open) => !open && setDeletingSelected(null)}>

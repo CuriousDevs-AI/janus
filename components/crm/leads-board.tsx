@@ -66,19 +66,20 @@ export function LeadsBoard({
 
   async function move(lead: Lead, stage: LeadStage) {
     if (!canWrite || busy || lead.stage === stage) return;
+    if (lead.stage === "converted") {
+      toast.info("This lead is now a deal. Track it on the deal.");
+      return;
+    }
+    // Converting needs a deal, and losing needs a reason: open the lead to finish either.
+    if (stage === "converted" || stage === "lost") {
+      toast.info(stage === "converted" ? "Create the deal to convert this lead." : "Say why it was lost.");
+      onLeadClick?.(lead);
+      return;
+    }
     setBusy(true);
     try {
-      await api(`/leads/${lead.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          name: lead.contactName,
-          phone: lead.phone,
-          email: lead.email,
-          company: lead.company,
-          requirement: lead.requirement,
-          stage,
-        }),
-      });
+      // Only the stage: every other field stays as it is on the server.
+      await api(`/leads/${lead.id}`, { method: "PATCH", body: JSON.stringify({ stage }) });
       toast.success(`Moved to ${leadStageMeta[stage]?.label ?? stage}`);
       onStageChanged();
     } catch (e) {
@@ -130,7 +131,7 @@ export function LeadsBoard({
                   <LeadCard
                     key={lead.id}
                     lead={lead}
-                    canDrag={canWrite && !busy}
+                    canDrag={canWrite && !busy && lead.stage !== "converted"}
                     canWrite={canWrite}
                     stages={BOARD_STAGES}
                     onMove={(s) => move(lead, s)}

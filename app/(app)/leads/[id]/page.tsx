@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
+import { can } from "@/lib/permissions";
 import { useApi } from "@/lib/api/use-api";
 import type { Activity, Contact, Deal, DealEvent, Lead, LeadEvent } from "@/lib/api/types";
 import { ActivityForm } from "@/components/crm/activity-form";
@@ -244,7 +245,9 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
   const notes = useApi<LeadNote[]>(`/leads/${encodeURIComponent(id)}/notes`);
   const leadActivities = useApi<Activity[]>(`/activities?lead_id=${id}&scope=mine&limit=20`);
   const leadEvents = useApi<LeadEvent[]>(`/leads/${encodeURIComponent(id)}/events?limit=50`);
-  const team = useApi<TeamMember[]>("/members?limit=100");
+  // The light directory every rep may read (the full /members list needs members:manage).
+  const directory = useApi<{ user_id: string; name: string }[]>("/members/directory");
+  const team = { data: directory.data?.map((m) => ({ id: m.user_id, user_id: String(m.user_id), name: m.name, role: "", status: "active" })) as TeamMember[] | undefined };
   const [editOpen, setEditOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -257,6 +260,16 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
       leadEvents.reload();
       return true;
     } catch (e) { toast.error(message(e)); return false; } finally { setBusy(false); }
+  }
+
+  async function claim() {
+    try {
+      await api(`/leads/${encodeURIComponent(id)}/claim`, { method: "POST" });
+      toast.success("This lead is yours now");
+      lead.reload();
+    } catch (e) {
+      toast.error(message(e));
+    }
   }
 
   async function assignOwner(ownerId: string | null) {
@@ -613,6 +626,15 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
               <div className="flex items-start justify-between gap-3">
                 <dt className="text-muted-foreground">Owner</dt>
                 <dd>
+                  {!can(session, "leads:assign") ? (
+                    leadData.ownerId ? (
+                      <span className="font-medium">{owner}</span>
+                    ) : can(session, "leads:write") ? (
+                      <button type="button" disabled={busy} onClick={() => void claim()} className="border border-accent/40 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-50">Claim</button>
+                    ) : (
+                      <span className="text-muted-foreground">Unassigned</span>
+                    )
+                  ) : (
                   <Select value={leadData.ownerId ?? "unassigned"} onValueChange={(v) => assignOwner(v === "unassigned" ? null : v)} disabled={busy}>
                     <SelectTrigger className="h-6 w-auto min-w-[100px] text-xs font-medium">
                       <SelectValue />
@@ -624,6 +646,7 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
                       ))}
                     </SelectContent>
                   </Select>
+                  )}
                 </dd>
               </div>
               <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Created</dt><dd className="text-right font-medium">{formatDateTime(leadData.createdAt)}</dd></div>

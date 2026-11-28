@@ -15,13 +15,17 @@ from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.business.service import enqueue_event
 from janus_api.core import paging
-from janus_api.crm import crm_access
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
-from janus_api.crm import schemas
+from janus_api.crm import crm_access, schemas
 from janus_api.crm.models import Activity, Contact, CustomerNote, Deal, Lead, LeadNote
 from janus_api.crm.schemas import CapturedContact, ContactOut, LeadOut, LeadSource, ManualLeadIn
-from janus_api.org.service import active_member, membership_for_user, reports_under, teammate_user_ids
+from janus_api.org.service import (
+    active_member,
+    membership_for_user,
+    reports_under,
+    teammate_user_ids,
+)
 from janus_api.sources.models import IngestReceipt, SourceConnection
 
 
@@ -54,6 +58,30 @@ def _contact_out(c: Contact) -> ContactOut:
         placeOfSupply=c.place_of_supply,
         archivedAt=c.archived_at,
     )
+
+
+async def next_in_rotation(db: AsyncSession, tenant_id: int, crm_id: int) -> int | None:
+    """The next active member of the workspace's round-robin, or None when it is not on.
+
+    The workspace row is locked while the turn moves on, so leads arriving at the same moment
+    go to different people; people who left the company are skipped.
+    """
+    from janus_api.crm.models import CrmWorkspace
+
+    ws = await db.scalar(
+        select(CrmWorkspace)
+        .where(CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.id == crm_id)
+        .with_for_update()
+    )
+    if ws is None or ws.assignment_mode != "round_robin" or not ws.assignment_members:
+        return None
+    members = list(ws.assignment_members)
+    for step in range(1, len(members) + 1):
+        index = (ws.assignment_cursor + step) % len(members)
+        if await active_member(db, tenant_id, members[index]):
+            ws.assignment_cursor = index
+            return members[index]
+    return None
 
 
 async def capture(
@@ -121,6 +149,12 @@ async def capture(
         from janus_api.crm.crm_workspace import ensure_default_crm
 
         crm_id = await ensure_default_crm(db, tenant_id, actor_id or 0)
+    if actor_id is None:
+        # Not typed in by a person (a source, an import, WhatsApp): a workspace on round-robin hands
+        # it to the next person in turn. A lead someone types in stays theirs, whatever its label.
+        turn = await next_in_rotation(db, tenant_id, crm_id)
+        if turn is not None:
+            owner_id = turn
     lead = Lead(
         tenant_id=tenant_id,
         crm_id=crm_id,
@@ -430,6 +464,10 @@ async def update_lead(
         data.requirementStatus if "requirementStatus" in sent else lead.requirement_status
     )
     new_stage = data.stage if "stage" in sent else lead.stage
+    if new_stage == "converted" and lead.stage != "converted":
+        raise ApiError(
+            "convert_with_deal", "A lead becomes converted when you create its deal.", 422
+        )
     if "stage" in sent:
         lost_category, lost_reason = data.lostCategory, data.lostReason
     else:
@@ -1757,18 +1795,20 @@ async def bulk_stage(
     permissions: list[str],
     data: schemas.BulkStageIn,
 ) -> schemas.BulkResult:
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
+    if data.stage == "converted":
+        raise ApiError(
+            "convert_with_deal", "A lead becomes converted when you create its deal.", 422
+        )
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
     ids = [int(x) for x in data.leadIds if x.isdigit()]
-    query = select(Lead).where(Lead.tenant_id == tenant_id, Lead.id.in_(ids)).with_for_update()
-    if owners is not None:
-        query = query.where(Lead.owner_id.in_(owners))
-    leads = (await db.scalars(query)).all()
+    query = select(Lead).where(*scope.leads(), Lead.id.in_(ids)).with_for_update()
+    leads = [lead for lead in (await db.scalars(query)).all() if lead.stage != "converted"]
     for lead in leads:
-        if lead.stage == "converted":
-            continue
         old_stage = lead.stage
         lead.stage = data.stage
         lead.last_activity_at = now()
+        if data.stage == "lost":
+            lead.next_follow_up_on = None
         set_lost(lead, data.stage, data.lostCategory, data.lostReason, lead.last_activity_at)
         record(
             db,
@@ -1792,11 +1832,12 @@ async def bulk_delete(
     permissions: list[str],
     data: schemas.BulkDeleteIn,
 ) -> schemas.BulkResult:
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
     ids = [int(x) for x in data.leadIds if x.isdigit()]
-    query = select(Lead).where(Lead.tenant_id == tenant_id, Lead.id.in_(ids)).with_for_update()
-    if owners is not None:
-        query = query.where(Lead.owner_id.in_(owners))
+    query = select(Lead).where(*scope.leads(), Lead.id.in_(ids)).with_for_update()
+    if scope.owners is not None:
+        # The shared pool can be claimed by anyone but deleted only by managers.
+        query = query.where(Lead.owner_id.is_not(None))
     leads = (await db.scalars(query)).all()
     # Only delete leads without deals.
     deleted = 0
@@ -1924,3 +1965,27 @@ async def customer_summary(
         needsAttention=int(row[6]),
         unassigned=int(row[7]),
     )
+
+
+async def claim_lead(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], lead_id: int
+) -> LeadOut:
+    """Take an unassigned lead. The first person to claim it gets it; anyone after is told so."""
+    lead = await _visible_lead(db, tenant_id, user_id, permissions, lead_id)
+    claimed = await db.scalar(
+        update(Lead)
+        .where(Lead.tenant_id == tenant_id, Lead.id == lead.id, Lead.owner_id.is_(None))
+        .values(owner_id=user_id)
+        .returning(Lead.id)
+    )
+    if claimed is None:
+        raise ApiError("already_claimed", "Someone has already taken this lead.", 409)
+    await _hand_over(db, tenant_id, [lead.id], user_id)
+    record(
+        db,
+        "lead.assigned",
+        user_id=user_id,
+        tenant_id=tenant_id,
+        details={"lead_id": lead.id, "leads": 1, "owner_id": user_id, "claimed": True},
+    )
+    return await get_lead(db, tenant_id, user_id, permissions, lead.id)

@@ -14,7 +14,11 @@ from janus_api.org.models import Membership
 async def visible_crm_ids(
     db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str]
 ) -> list[int] | None:
-    """CRM IDs this user may access, or None for all (admin/owner with leads:read_all)."""
+    """CRM workspaces this person may use, or None for all (company-wide readers).
+
+    The rule the workspace page states: a workspace with no members is open to everyone with CRM
+    access; once it has members, only they may use it.
+    """
     if "leads:read_all" in permissions:
         return None
     membership_id = await db.scalar(
@@ -24,23 +28,18 @@ async def visible_crm_ids(
             Membership.status == "active",
         )
     )
-    if membership_id is None:
-        return []
+    restricted = select(CrmMember.crm_id).where(CrmMember.tenant_id == tenant_id)
+    mine = select(CrmMember.crm_id).where(
+        CrmMember.tenant_id == tenant_id, CrmMember.membership_id == membership_id
+    )
     rows = (
         await db.execute(
-            select(CrmMember.crm_id).where(
-                CrmMember.tenant_id == tenant_id,
-                CrmMember.membership_id == membership_id,
+            select(CrmWorkspace.id).where(
+                CrmWorkspace.tenant_id == tenant_id,
+                or_(CrmWorkspace.id.not_in(restricted), CrmWorkspace.id.in_(mine)),
             )
         )
     ).scalars().all()
-    if not rows:
-        default = await db.scalar(
-            select(CrmWorkspace.id).where(
-                CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.is_default.is_(True)
-            )
-        )
-        return [default] if default else []
     return list(rows)
 
 
@@ -77,7 +76,8 @@ class CrmScope:
     def leads(self) -> list[Any]:
         f: list[Any] = [Lead.tenant_id == self.tenant_id, *self.workspace(Lead.crm_id)]
         if self.owners is not None:
-            f.append(Lead.owner_id.in_(self.owners))
+            # Unassigned leads are a shared pool: anyone in the workspace sees them and may claim one.
+            f.append(or_(Lead.owner_id.in_(self.owners), Lead.owner_id.is_(None)))
         return f
 
     def deals(self) -> list[Any]:
@@ -87,7 +87,8 @@ class CrmScope:
             f.append(
                 Deal.lead_id.in_(
                     select(Lead.id).where(
-                        Lead.tenant_id == self.tenant_id, Lead.owner_id.in_(self.owners)
+                        Lead.tenant_id == self.tenant_id,
+                        or_(Lead.owner_id.in_(self.owners), Lead.owner_id.is_(None)),
                     )
                 )
             )

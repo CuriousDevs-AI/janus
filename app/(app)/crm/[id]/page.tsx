@@ -369,6 +369,8 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
         </section>
       </div>
 
+      <LeadAssignmentSection workspace={ws} busy={busy} onSave={patchCrm} />
+
       {/* Details */}
       <section className="rounded-lg border border-border bg-surface">
         <div className="px-4 py-2.5 border-b border-border">
@@ -611,5 +613,90 @@ function PipelineStagesDialog({ open, onOpenChange, stages: init, winStage: init
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+
+/** Who gets a new lead from a source: the source's owner, or the next person in turn. */
+function LeadAssignmentSection({
+  workspace,
+  busy,
+  onSave,
+}: {
+  workspace: CrmWorkspace;
+  busy: boolean;
+  onSave: (body: Record<string, unknown>) => Promise<boolean>;
+}) {
+  const people = useApi<{ user_id: string; name: string }[]>("/members/directory");
+  const [mode, setMode] = useState<"source_owner" | "round_robin">(workspace.assignmentMode ?? "source_owner");
+  const [chosen, setChosen] = useState<string[]>(workspace.assignmentMembers ?? []);
+  const changed =
+    mode !== (workspace.assignmentMode ?? "source_owner") ||
+    chosen.join(",") !== (workspace.assignmentMembers ?? []).join(",");
+
+  function toggle(userId: string) {
+    setChosen((list) => (list.includes(userId) ? list.filter((x) => x !== userId) : [...list, userId]));
+  }
+
+  return (
+    <section className="rounded-lg border border-border bg-surface">
+      <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+        <h2 className="text-xs font-semibold">Lead assignment</h2>
+        <Button
+          size="sm"
+          className="h-7 text-xs"
+          disabled={busy || !changed || (mode === "round_robin" && chosen.length === 0)}
+          onClick={() => void onSave({ assignmentMode: mode, assignmentMembers: chosen })}
+        >
+          Save
+        </Button>
+      </div>
+      <div className="space-y-3 p-4 text-xs">
+        <p className="text-muted-foreground">
+          Leads typed in by hand stay with the person who adds them. This decides who gets leads that arrive from
+          sources (website, IndiaMART, WhatsApp, calls).
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {([
+            ["source_owner", "The source's owner"],
+            ["round_robin", "Round-robin, in turn"],
+          ] as const).map(([value, text]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setMode(value)}
+              className={cn(
+                "border px-3 py-1.5 font-medium",
+                mode === value ? "border-primary bg-primary text-primary-foreground" : "border-border bg-surface-2 text-muted-foreground",
+              )}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+        {mode === "round_robin" && (
+          <div>
+            <p className="mb-1.5 font-medium">Who takes turns</p>
+            <div className="flex flex-wrap gap-1.5">
+              {(people.data ?? []).map((person) => {
+                const on = chosen.includes(String(person.user_id));
+                return (
+                  <button
+                    key={person.user_id}
+                    type="button"
+                    onClick={() => toggle(String(person.user_id))}
+                    aria-pressed={on}
+                    className={cn("border px-2.5 py-1", on ? "border-accent bg-accent/10 text-accent" : "border-border text-muted-foreground")}
+                  >
+                    {person.name}
+                  </button>
+                );
+              })}
+            </div>
+            {chosen.length === 0 && <p className="mt-1.5 text-warning">Choose at least one person.</p>}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

@@ -697,6 +697,9 @@ export interface CrmWorkspace {
   winStage: string;
   isDefault: boolean;
   active: boolean;
+  /** How new leads from sources get an owner. */
+  assignmentMode?: "source_owner" | "round_robin";
+  assignmentMembers?: string[];
   memberCount?: number;
   leadCount?: number;
   dealCount?: number;

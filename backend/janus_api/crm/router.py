@@ -66,6 +66,13 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
 
 
+@router.post("/leads/{lead_id}/claim", response_model=schemas.LeadOut)
+async def claim_lead(lead_id: Identifier, actor: Writer, db: Db) -> schemas.LeadOut:
+    return await service.claim_lead(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, lead_id
+    )
+
+
 @router.get("/leads/summary", response_model=schemas.LeadSummaryOut)
 async def lead_summary(actor: Reader, db: Db, crm_id: int | None = None) -> schemas.LeadSummaryOut:
     return await service.lead_summary(

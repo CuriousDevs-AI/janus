@@ -82,6 +82,8 @@ export interface LeadsTableProps {
   crms: { id: string; name: string }[];
   openEdit: (row: Row) => void;
   quickStageChange: (row: Row, stage: string) => void;
+  /** Take an unassigned lead; absent when the viewer cannot change leads. */
+  claim?: (lead: Lead) => void;
   setDrawerLead: (lead: Lead) => void;
   setConvertingLead: (lead: Lead | null) => void;
   setDeleting: (row: Row | null) => void;
@@ -107,6 +109,7 @@ export function LeadsTable({
   setConvertingLead,
   setDeleting,
   setActionError,
+  claim,
 }: LeadsTableProps) {
   return (
     <div className="isolate overflow-x-auto">
@@ -178,7 +181,15 @@ export function LeadsTable({
                   if (key === "email") return <td key={key} className="max-w-[200px] truncate px-3 py-2 text-muted-foreground">{canEditRows ? <EditableValue onClick={() => openEdit(row)}>{lead.email || "—"}</EditableValue> : (lead.email || "—")}</td>;
                   if (key === "company") return <td key={key} className="max-w-[150px] truncate px-3 py-2 text-muted-foreground">{canEditRows ? <EditableValue onClick={() => openEdit(row)}>{lead.company || "—"}</EditableValue> : (lead.company || "—")}</td>;
                   if (key === "source") return <td key={key} className="whitespace-nowrap px-3 py-2"><SourceBadge source={lead.source} /></td>;
-                  if (key === "owner") return <td key={key} className="max-w-[140px] truncate px-3 py-2 text-muted-foreground">{lead.ownerId === userId ? userName : lead.ownerName || (lead.ownerId ? `#${lead.ownerId}` : "—")}</td>;
+                  if (key === "owner") return (
+                    <td key={key} className="max-w-[140px] truncate px-3 py-2 text-muted-foreground">
+                      {lead.ownerId
+                        ? (lead.ownerId === userId ? userName : lead.ownerName || `#${lead.ownerId}`)
+                        : claim
+                          ? <button type="button" onClick={(e) => { e.stopPropagation(); claim(lead); }} className="border border-accent/40 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10">Claim</button>
+                          : "Unassigned"}
+                    </td>
+                  );
                   if (key === "score") return <td key={key} className="whitespace-nowrap px-3 py-2"><LeadScoreBadge leadId={lead.id} /></td>;
                   return <td key={key} className="whitespace-nowrap px-3 py-2 text-muted-foreground">{formatDateTime(lead.createdAt)}</td>;
                 })}

@@ -84,6 +84,8 @@ def _out(ws: CrmWorkspace) -> schemas.CrmWorkspaceOut:
         description=ws.description,
         pipelineStages=ws.pipeline_stages,
         winStage=ws.win_stage,
+        assignmentMode=ws.assignment_mode or "source_owner",
+        assignmentMembers=[str(m) for m in (ws.assignment_members or [])],
         isDefault=ws.is_default,
         active=ws.active,
         createdAt=ws.created_at,
@@ -286,11 +288,26 @@ async def update_crm(
         ws.pipeline_stages = stages
         if data.winStage is not None:
             ws.win_stage = data.winStage
+    if data.assignmentMembers is not None:
+        from janus_api.org.service import active_member
+
+        members = list(dict.fromkeys(int(m) for m in data.assignmentMembers))
+        for member in members:
+            if not await active_member(db, tenant_id, member):
+                raise ApiError("not_in_company", "Everyone in the rotation must be in this company.", 422)
+        ws.assignment_members = members
+        ws.assignment_cursor = -1
+    if data.assignmentMode is not None:
+        if data.assignmentMode == "round_robin" and not (
+            data.assignmentMembers if data.assignmentMembers is not None else ws.assignment_members
+        ):
+            raise ApiError("empty_rotation", "Choose who takes turns before turning round-robin on.", 422)
+        ws.assignment_mode = data.assignmentMode
     ws.updated_at = now()
     await db.flush()
     record(
         db, "crm.workspace.updated", user_id=user_id, tenant_id=tenant_id,
-        details={"crm_id": ws.id},
+        details={"crm_id": ws.id, "fields": sorted(data.model_fields_set)},
     )
     return _out(ws)
 
