@@ -8,8 +8,9 @@ import {
   Sun, Sunrise, CalendarDays, ChevronLeft, ChevronRight,
   PhoneCall, MessageSquare,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { api, message } from "@/lib/api/client";
+import { APIError, api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { istDay as istDayAfter, istToIso, istWeekday } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
@@ -460,16 +461,7 @@ function TaskRow({
         )}
         {!a.completedAt && (
           <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-            {a.contactPhone && (
-              <a href={`tel:${a.contactPhone}`} className="flex size-7 items-center justify-center rounded-md hover:bg-surface-3" title="Call">
-                <PhoneCall className="size-3.5 text-success" />
-              </a>
-            )}
-            {a.contactPhone && (
-              <a href={`https://wa.me/${a.contactPhone.replace(/[^0-9]/g, "")}`} target="_blank" rel="noopener noreferrer" className="flex size-7 items-center justify-center rounded-md hover:bg-surface-3" title="WhatsApp">
-                <MessageSquare className="size-3.5 text-emerald-500" />
-              </a>
-            )}
+            <ContactActions activity={a} />
             <SnoozeMenu activityId={a.id} onDone={onReschedule} />
           </div>
         )}
@@ -747,6 +739,81 @@ function MorningSummaryToggle() {
       <Sunrise className="size-3.5" />
       9:30 summary: <span className="font-medium text-foreground">{on ? "On" : "Off"}</span>
     </button>
+  );
+}
+
+const CALL_SOON = "Calling turns on when a calling integration is connected in Integrations.";
+
+/**
+ * Reach the activity's customer: chat opens their conversation in Chats (inside Janus, so it is kept
+ * with the customer); calling stays off until a calling integration is connected.
+ */
+function ContactActions({ activity: a, labelled }: { activity: Activity; labelled?: boolean }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  if (!a.contactId) return null;
+
+  async function openChat(e: React.MouseEvent) {
+    e.stopPropagation();
+    setBusy(true);
+    try {
+      const conversation = await api<{ id: string }>("/whatsapp/conversations", {
+        method: "POST",
+        body: JSON.stringify({ contactId: a.contactId }),
+      });
+      router.push(`/inbox?c=${conversation.id}`);
+    } catch (err) {
+      if (err instanceof APIError && err.code === "whatsapp_not_connected") {
+        toast.error("Chats need WhatsApp Business connected first.", {
+          action: { label: "Open Chats", onClick: () => router.push("/inbox") },
+        });
+      } else {
+        toast.error(message(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (labelled) {
+    return (
+      <>
+        <Button size="sm" variant="secondary" disabled={busy} onClick={openChat}>
+          <MessageSquare className="mr-1 size-3.5 text-info" /> {busy ? "Opening…" : "Chat"}
+        </Button>
+        {a.contactPhone && (
+          <span title={CALL_SOON}>
+            <Button size="sm" variant="secondary" disabled aria-label={`Call (${CALL_SOON})`}>
+              <PhoneCall className="mr-1 size-3.5" /> Call
+            </Button>
+          </span>
+        )}
+      </>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        onClick={openChat}
+        disabled={busy}
+        className="flex size-7 items-center justify-center hover:bg-surface-3"
+        title={`Chat with ${a.contactName ?? "the customer"}`}
+        aria-label={`Chat with ${a.contactName ?? "the customer"}`}
+      >
+        <MessageSquare className="size-3.5 text-info" />
+      </button>
+      {a.contactPhone && (
+        <span
+          className="flex size-7 cursor-not-allowed items-center justify-center opacity-40"
+          title={CALL_SOON}
+          aria-label={`Call (${CALL_SOON})`}
+          aria-disabled="true"
+        >
+          <PhoneCall className="size-3.5" />
+        </span>
+      )}
+    </>
   );
 }
 
@@ -1043,16 +1110,7 @@ function BoardCard({
         {a.rescheduleCount > 0 && <Badge variant="warning" className="px-1 text-[9px]">{a.rescheduleCount}x</Badge>}
         {!a.completedAt && (
           <div className="ml-auto flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-            {a.contactPhone && (
-              <a href={`tel:${a.contactPhone}`} className="flex size-7 items-center justify-center hover:bg-surface-3" title="Call" aria-label={`Call ${a.contactName ?? ""}`}>
-                <PhoneCall className="size-3.5 text-success" />
-              </a>
-            )}
-            {a.contactPhone && (
-              <a href={`https://wa.me/${a.contactPhone.replace(/[^0-9]/g, "")}`} target="_blank" rel="noopener noreferrer" className="flex size-7 items-center justify-center hover:bg-surface-3" title="WhatsApp" aria-label="WhatsApp">
-                <MessageSquare className="size-3.5 text-emerald-500" />
-              </a>
-            )}
+            <ContactActions activity={a} />
             <SnoozeMenu activityId={a.id} onDone={onReschedule} />
           </div>
         )}
@@ -1697,11 +1755,7 @@ function ActivityDrawer({
                 <RefreshCw className="size-3.5 mr-1" /> Reopen
               </Button>
             )}
-            {a.contactPhone && (
-              <Button size="sm" variant="secondary" asChild>
-                <a href={`tel:${a.contactPhone}`}><PhoneCall className="size-3.5 mr-1" /> Call</a>
-              </Button>
-            )}
+            <ContactActions activity={a} labelled />
             <Button size="sm" variant="secondary" onClick={() => onEdit(a)}>Edit</Button>
             <div className="flex-1" />
             <Button size="sm" variant="destructive" onClick={del} disabled={busy === "delete"}>
