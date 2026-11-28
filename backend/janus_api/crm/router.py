@@ -584,6 +584,20 @@ async def activities_summary(
     )
 
 
+@router.get("/activities/analysis", response_model=schemas.ActivityAnalysisOut)
+async def activities_analysis(
+    actor: Reader,
+    db: Db,
+    scope: schemas.ActivityScope = "mine",
+    crm_id: int | None = None,
+    days: Annotated[int, Query(ge=1, le=366)] = 30,
+) -> schemas.ActivityAnalysisOut:
+    return await activities.analysis(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions,
+        scope=scope, crm_id=crm_id, days=days,
+    )
+
+
 @router.get("/activities/team", response_model=list[schemas.ActivityTeamMemberOut])
 async def activities_team(
     actor: Reader,
@@ -604,6 +618,13 @@ async def create_activity(
 ) -> schemas.ActivityOut:
     return await activities.create_activity(
         db, actor.session.tenant_id, actor.user.id, actor.permissions, data,
+    )
+
+
+@router.get("/activities/{activity_id}", response_model=schemas.ActivityOut)
+async def get_activity(activity_id: Identifier, actor: Reader, db: Db) -> schemas.ActivityOut:
+    return await activities.get_one(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id
     )
 
 

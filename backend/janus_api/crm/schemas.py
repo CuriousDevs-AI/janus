@@ -535,6 +535,9 @@ class ActivityIn(BaseModel):
     remindAt: datetime | None = None
     location: str = Field(default="", max_length=500)
     crmId: str | None = None
+    # It already happened (a call made, a meeting held): logged as done, not added as a to-do.
+    # Notes are always logged.
+    done: bool = False
 
 
 class ActivityUpdate(BaseModel):
@@ -620,6 +623,31 @@ class ActivitySummaryOut(BaseModel):
     later: int = 0
     noDate: int = 0
     doneToday: int = 0
+
+
+class ActivityKindStat(BaseModel):
+    kind: str
+    due: int
+    done: int
+    # Done in the period, planned or logged.
+    logged: int
+
+
+class ActivityAnalysisOut(BaseModel):
+    days: int
+    due: int
+    doneOnTime: int
+    doneLate: int
+    missed: int
+    onTimePct: int
+    completionPct: int
+    avgReschedules: float
+    callsLogged: int
+    callsConnected: int
+    connectPct: int
+    doneTotal: int
+    byKind: list[ActivityKindStat]
+    openByPriority: dict[str, int]
 
 
 class ActivityTeamMemberOut(BaseModel):

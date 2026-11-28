@@ -194,6 +194,15 @@ export default function ActivitiesPage() {
   const [logOpen, setLogOpen] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [drawerActivity, setDrawerActivity] = useState<Activity | null>(null);
+  const [editActivity, setEditActivity] = useState<Activity | null>(null);
+  // A reminder opens /activities?open=<id>: show that activity.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("open");
+    if (!id || !/^\d+$/.test(id)) return;
+    api<Activity>(`/activities/${id}`)
+      .then(setDrawerActivity)
+      .catch((e) => toast.error(message(e)));
+  }, []);
 
   const crmParam = multiCrm && crmFilter !== "all" ? `&crm_id=${crmFilter}` : "";
 
@@ -222,15 +231,6 @@ export default function ActivitiesPage() {
   };
 
   const counts = useMemo(() => summary.data ?? { overdue: 0, today: 0, upcoming: 0, later: 0, noDate: 0, doneToday: 0 }, [summary.data]);
-
-  const allActivities = useMemo(() => {
-    const all: Activity[] = [];
-    for (const b of BUCKET_ORDER) {
-      const data = bucketData[b]?.data;
-      if (data) all.push(...data);
-    }
-    return all;
-  }, [bucketData.overdue.data, bucketData.today.data, bucketData.upcoming.data, bucketData.later.data, bucketData.no_date.data]);
 
   const [calendarKey, setCalendarKey] = useState(0);
 
@@ -374,7 +374,7 @@ export default function ActivitiesPage() {
           <TeamView data={teamData.data ?? []} loading={teamData.loading} />
         )}
         {tab === "analysis" && (
-          <AnalysisView allActivities={allActivities} counts={counts} teamData={teamData.data} />
+          <AnalysisView params={`scope=${scope}${crmParam}`} counts={counts} teamData={teamData.data} />
         )}
       </div>
 
@@ -388,7 +388,18 @@ export default function ActivitiesPage() {
         activity={drawerActivity}
         onClose={() => setDrawerActivity(null)}
         onChange={reloadAll}
+        onEdit={(a) => { setDrawerActivity(null); setEditActivity(a); }}
       />
+      {editActivity && (
+        <ActivityForm
+          key={editActivity.id}
+          open
+          onOpenChange={(o) => { if (!o) setEditActivity(null); }}
+          contactId={editActivity.contactId ?? ""}
+          activity={editActivity}
+          onSaved={reloadAll}
+        />
+      )}
     </div>
   );
 }
@@ -1151,135 +1162,132 @@ function TeamView({ data, loading }: { data: ActivityTeamMember[]; loading: bool
    Analysis View — server-driven stats
    ═══════════════════════════════════════════════════════════════════════════ */
 
+interface ActivityAnalysis {
+  days: number;
+  due: number;
+  doneOnTime: number;
+  doneLate: number;
+  missed: number;
+  onTimePct: number;
+  completionPct: number;
+  avgReschedules: number;
+  callsLogged: number;
+  callsConnected: number;
+  connectPct: number;
+  doneTotal: number;
+  byKind: { kind: ActivityKind; due: number; done: number; logged: number }[];
+  openByPriority: Record<"high" | "normal" | "low", number>;
+}
+
+/** Follow-through over a period, counted by the server over everything in view (not one page). */
 function AnalysisView({
-  allActivities,
+  params,
   counts,
   teamData,
 }: {
-  allActivities: Activity[];
+  params: string;
   counts: ActivitySummary;
   teamData: ActivityTeamMember[] | undefined;
 }) {
-  const total = allActivities.length;
-  const completed = allActivities.filter((a) => a.completedAt).length;
-  const completionRate = total > 0 ? Math.round((completed / total) * 100) : 0;
-
-  const byKind = (["call", "meeting", "email", "task", "note"] as ActivityKind[]).map((kind) => {
-    const items = allActivities.filter((a) => a.kind === kind);
-    const done = items.filter((a) => a.completedAt).length;
-    return {
-      kind,
-      label: KIND_META[kind].label,
-      color: KIND_META[kind].color,
-      total: items.length,
-      done,
-      rate: items.length > 0 ? Math.round((done / items.length) * 100) : 0,
-    };
-  });
-
-  const byPriority = (["high", "normal", "low"] as const).map((p) => {
-    const items = allActivities.filter((a) => a.priority === p && !a.completedAt);
-    return { priority: p, count: items.length };
-  });
-
-  const avgReschedule = total > 0
-    ? (allActivities.reduce((sum, a) => sum + a.rescheduleCount, 0) / total).toFixed(1)
-    : "0";
+  const [days, setDays] = useState(30);
+  const result = useApi<ActivityAnalysis>(`/activities/analysis?${params}&days=${days}`);
+  const a = result.data;
 
   return (
     <div className="px-6 py-4 space-y-5">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <MetricCard label="Total open" value={String(counts.overdue + counts.today + counts.upcoming + counts.later + counts.noDate)} />
-        <MetricCard label="Completion rate" value={`${completionRate}%`} />
-        <MetricCard label="Overdue" value={String(counts.overdue)} className={counts.overdue > 0 ? "border-danger/30" : ""} />
-        <MetricCard label="Avg reschedules" value={avgReschedule} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          Work that was due in the last {days} days: done on time (by the end of its day), done late, or still open.
+        </p>
+        <div className="flex border border-border text-xs" role="radiogroup" aria-label="Period">
+          {[7, 30, 90].map((d) => (
+            <button
+              key={d}
+              type="button"
+              role="radio"
+              aria-checked={days === d}
+              onClick={() => setDays(d)}
+              className={cn("px-3 py-1", days === d ? "bg-surface-3 font-medium" : "text-muted-foreground hover:bg-surface-2")}
+            >
+              {d} days
+            </button>
+          ))}
+        </div>
       </div>
+      {result.error && <p role="alert" className="text-sm text-danger">{result.error}</p>}
+      {!a && !result.error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {a && (
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <MetricCard label="Done on time" value={`${a.onTimePct}%`} trend="flat" delta={`${a.doneOnTime} of ${a.due} due`} />
+            <MetricCard label="Done at all" value={`${a.completionPct}%`} trend="flat" delta={`${a.doneLate} late`} />
+            <MetricCard label="Missed (still open)" value={String(a.missed)} trend="flat" delta={`${counts.overdue} overdue now`} />
+            <MetricCard label="Calls connected" value={`${a.connectPct}%`} trend="flat" delta={`${a.callsConnected} of ${a.callsLogged} calls`} />
+          </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <section className="rounded-lg border border-border bg-surface p-5">
-          <div className="flex items-center gap-2 mb-4">
-            <BarChart3 className="size-4 text-accent" />
-            <h3 className="text-[13px] font-semibold">By type</h3>
-          </div>
-          <div className="space-y-3">
-            {byKind.map((k) => {
-              const Icon = KIND_META[k.kind].icon;
-              return (
-                <div key={k.kind} className="flex items-center gap-3">
-                  <div className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-2", k.color)}>
-                    <Icon className="size-3.5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium">{k.label}</span>
-                      <span className="text-muted-foreground">{k.done}/{k.total} ({k.rate}%)</span>
-                    </div>
-                    <div className="mt-1 h-2 rounded-full bg-surface-3">
-                      <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${k.rate}%` }} />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="rounded-lg border border-border bg-surface p-5">
-          <div className="flex items-center gap-2 mb-4">
-            <AlertTriangle className="size-4 text-warning" />
-            <h3 className="text-[13px] font-semibold">Open by priority</h3>
-          </div>
-          <div className="space-y-3">
-            {byPriority.map((p) => (
-              <div key={p.priority} className="flex items-center justify-between rounded-lg bg-surface-2/50 p-3">
-                <span className="text-xs font-medium capitalize">{p.priority} priority</span>
-                <Badge variant={p.priority === "high" ? "danger" : p.priority === "normal" ? "neutral" : "neutral"} className="text-xs">
-                  {p.count}
-                </Badge>
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section className="border border-border bg-surface p-5">
+              <div className="mb-4 flex items-center gap-2">
+                <BarChart3 className="size-4 text-muted-foreground" />
+                <h3 className="text-[13px] font-semibold">By type</h3>
               </div>
-            ))}
-          </div>
+              <table className="w-full text-left text-xs">
+                <thead className="text-muted-foreground">
+                  <tr>
+                    <th className="py-1 font-medium">Type</th>
+                    <th className="py-1 text-right font-medium">Due</th>
+                    <th className="py-1 text-right font-medium">Done</th>
+                    <th className="py-1 text-right font-medium">Logged in period</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {(["call", "meeting", "email", "task", "note"] as ActivityKind[]).map((kind) => {
+                    const row = a.byKind.find((k) => k.kind === kind) ?? { due: 0, done: 0, logged: 0 };
+                    return (
+                      <tr key={kind}>
+                        <td className="py-1.5">{KIND_META[kind].label}</td>
+                        <td className="py-1.5 text-right tabular-nums">{kind === "note" ? "—" : row.due}</td>
+                        <td className="py-1.5 text-right tabular-nums">{kind === "note" ? "—" : row.done}</td>
+                        <td className="py-1.5 text-right tabular-nums">{row.logged}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
 
-          <div className="mt-5 flex items-center gap-2 mb-4">
-            <TrendingUp className="size-4 text-accent" />
-            <h3 className="text-[13px] font-semibold">Summary</h3>
+            <section className="border border-border bg-surface p-5">
+              <div className="mb-4 flex items-center gap-2">
+                <TrendingUp className="size-4 text-muted-foreground" />
+                <h3 className="text-[13px] font-semibold">Open now</h3>
+              </div>
+              <dl className="grid grid-cols-[1fr_auto] gap-y-2 text-xs">
+                <dt>High priority</dt><dd className="text-right font-semibold tabular-nums">{a.openByPriority.high}</dd>
+                <dt>Normal</dt><dd className="text-right tabular-nums">{a.openByPriority.normal}</dd>
+                <dt>Low</dt><dd className="text-right tabular-nums">{a.openByPriority.low}</dd>
+                <dt>No date set</dt><dd className="text-right tabular-nums">{counts.noDate}</dd>
+                <dt>Average times moved (due work)</dt><dd className="text-right tabular-nums">{a.avgReschedules}</dd>
+                <dt>Everything done in period</dt><dd className="text-right tabular-nums">{a.doneTotal}</dd>
+              </dl>
+            </section>
           </div>
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between rounded-lg bg-surface-2/50 p-3">
-              <span className="text-xs font-medium">Done today</span>
-              <span className="text-sm font-semibold">{counts.doneToday}</span>
-            </div>
-            <div className="flex items-center justify-between rounded-lg bg-surface-2/50 p-3">
-              <span className="text-xs font-medium">Due this week</span>
-              <span className="text-sm font-semibold">{counts.today + counts.upcoming}</span>
-            </div>
-            <div className="flex items-center justify-between rounded-lg bg-surface-2/50 p-3">
-              <span className="text-xs font-medium">No date assigned</span>
-              <span className="text-sm font-semibold">{counts.noDate}</span>
-            </div>
-          </div>
-        </section>
-      </div>
+        </>
+      )}
 
       {teamData && teamData.length > 0 && (
-        <section className="rounded-lg border border-border bg-surface p-5">
-          <div className="flex items-center gap-2 mb-4">
-            <Users className="size-4 text-accent" />
-            <h3 className="text-[13px] font-semibold">Team performance</h3>
+        <section className="border border-border bg-surface p-5">
+          <div className="mb-4 flex items-center gap-2">
+            <Users className="size-4 text-muted-foreground" />
+            <h3 className="text-[13px] font-semibold">Team this week</h3>
           </div>
           <div className="space-y-2">
-            {teamData.map((m, i) => (
-              <div key={m.userId} className="flex items-center gap-3 rounded-lg bg-surface-2/50 p-2.5">
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent/10 text-[10px] font-bold text-accent">
-                  {i + 1}
-                </span>
+            {teamData.map((m) => (
+              <div key={m.userId} className="flex items-center gap-3 bg-surface-2/50 p-2.5">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-xs font-medium">{m.userName}</p>
                   <p className="text-[10px] text-muted-foreground">{m.doneWeek} done this week · {m.overdue} overdue</p>
                 </div>
-                <Badge variant={m.completionPct >= 70 ? "success" : m.completionPct >= 40 ? "warning" : "neutral"} className="text-[10px]">
-                  {m.completionPct}%
-                </Badge>
+                <span className="text-xs tabular-nums">{m.completionPct}%</span>
               </div>
             ))}
           </div>
@@ -1297,10 +1305,12 @@ function ActivityDrawer({
   activity,
   onClose,
   onChange,
+  onEdit,
 }: {
   activity: Activity | null;
   onClose: () => void;
   onChange: () => void;
+  onEdit: (a: Activity) => void;
 }) {
   const [busy, setBusy] = useState("");
 
@@ -1362,6 +1372,7 @@ function ActivityDrawer({
             {a.source !== "manual" && <Detail label="Source" value={a.source} />}
             {a.rescheduleCount > 0 && <Detail label="Rescheduled" value={`${a.rescheduleCount} times`} />}
             {a.location && <Detail label="Location" value={a.location} />}
+            {a.remindAt && !a.completedAt && <Detail label="Reminder" value={formatDateTime(a.remindAt)} />}
           </div>
           {a.description && (
             <div>
@@ -1394,6 +1405,7 @@ function ActivityDrawer({
                 <a href={`tel:${a.contactPhone}`}><PhoneCall className="size-3.5 mr-1" /> Call</a>
               </Button>
             )}
+            <Button size="sm" variant="secondary" onClick={() => onEdit(a)}>Edit</Button>
             <div className="flex-1" />
             <Button size="sm" variant="destructive" onClick={del} disabled={busy === "delete"}>
               Delete

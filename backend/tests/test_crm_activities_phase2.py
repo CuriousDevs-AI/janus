@@ -1,0 +1,196 @@
+"""Phase 2, activities: logged work is done, links follow visibility, reminders are sent once and
+move with the due time, automation tasks are made once and assigned, analysis comes from the
+database (docs/plans/crm-sales-readiness.md)."""
+
+import os
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+
+from janus_api.business.engine import Runner, _create_activity
+from janus_api.core.db import session_factory
+from janus_api.core.tenancy import set_context
+from janus_api.crm.reminders import run_once as remind_once
+from tests.conftest import Mailbox
+from tests.helpers import Account, accept_new, invite, signup
+
+
+@pytest.fixture
+async def worker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(os.environ["JANUS_TEST_WORKER_URL"])
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+def _at(hours: float) -> str:
+    return (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+
+
+async def _lead(client: httpx.AsyncClient, owner: Account, key: str) -> dict:
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": key},
+        json={"name": f"Buyer {key}", "phone": f"90011{abs(hash(key)) % 100000:05d}"},
+    )
+    assert made.status_code in (200, 201), made.text
+    return dict(made.json())
+
+
+async def test_logged_work_is_done_and_planned_work_is_open(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "logged-1")
+    base = {"leadId": lead["id"], "contactId": lead["customerId"]}
+
+    call = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={**base, "kind": "call", "subject": "Called about rates", "done": True,
+              "outcome": "connected", "dueAt": _at(-2)},
+    )
+    assert call.status_code == 201, call.text
+    assert call.json()["completedAt"] is not None
+
+    note = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={**base, "kind": "note", "subject": "Prefers WhatsApp"},
+    )
+    assert note.json()["completedAt"] is not None
+
+    planned = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={**base, "kind": "meeting", "subject": "Site visit", "dueAt": _at(30),
+              "location": "Bhiwandi warehouse"},
+    )
+    assert planned.json()["completedAt"] is None
+    assert planned.json()["location"] == "Bhiwandi warehouse"
+
+
+async def test_activities_link_only_to_what_the_person_may_see(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, owner, "linked-1")
+    claimed = await client.post(f"/v1/leads/{lead['id']}/claim", headers=owner.headers)
+    assert claimed.status_code in (200, 409), claimed.text
+    sneaky = await client.post(
+        "/v1/activities",
+        headers=rep,
+        json={"kind": "call", "subject": "x", "leadId": lead["id"],
+              "contactId": lead["customerId"]},
+    )
+    assert sneaky.status_code == 404
+
+
+async def test_reminders_are_checked_move_with_the_due_time_and_go_once(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "remind-1")
+    base = {"kind": "call", "subject": "Call back", "leadId": lead["id"],
+            "contactId": lead["customerId"]}
+
+    after = await client.post(
+        "/v1/activities", headers=owner.headers,
+        json={**base, "dueAt": _at(1), "remindAt": _at(2)},
+    )
+    assert after.status_code == 422 and after.json()["error"]["code"] == "reminder_after_due"
+    undated = await client.post(
+        "/v1/activities", headers=owner.headers, json={**base, "remindAt": _at(1)}
+    )
+    assert undated.json()["error"]["code"] == "reminder_needs_due"
+
+    made = await client.post(
+        "/v1/activities", headers=owner.headers,
+        json={**base, "dueAt": _at(1), "remindAt": _at(0.75)},
+    )
+    assert made.status_code == 201, made.text
+    activity_id = int(made.json()["id"])
+
+    # Moved a day later: the reminder moves a day too.
+    moved = await client.post(
+        f"/v1/activities/{activity_id}/reschedule", headers=owner.headers,
+        json={"dueAt": _at(25), "allDay": False},
+    )
+    assert moved.status_code == 200, moved.text
+    remind = datetime.fromisoformat(moved.json()["remindAt"])
+    assert abs((remind - datetime.now(UTC)).total_seconds() - 24.75 * 3600) < 120
+
+    # Make it due now; the worker sends it once.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE crm_activities SET remind_at = now() - interval '1 minute' WHERE id = :i"),
+            {"i": activity_id},
+        )
+    assert await remind_once(worker)
+    assert not await remind_once(worker)
+    async with admin_engine.connect() as db:
+        sent = await db.scalar(
+            text("SELECT reminded_at IS NOT NULL FROM crm_activities WHERE id = :i"),
+            {"i": activity_id},
+        )
+    assert sent
+
+
+async def test_an_automation_task_is_made_once_and_is_on_someones_list(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "auto-1")
+    run = SimpleNamespace(id=777, tenant_id=owner.tenant_id, event={"lead_id": int(lead["id"])})
+    who = Runner(owner.user_id, {"leads:write"})
+    config = {"activityType": "call", "subject": "Welcome call", "dueInDays": 1}
+    for _ in range(2):
+        async with session_factory()() as db, db.begin():
+            await set_context(db, tenant_id=owner.tenant_id, user_id=owner.user_id)
+            await _create_activity(db, run, 0, config, {}, who)  # type: ignore[arg-type]
+    async with admin_engine.connect() as db:
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT assigned_to, source, due_at IS NOT NULL FROM crm_activities"
+                    " WHERE tenant_id = :t AND lead_id = :l"
+                ),
+                {"t": owner.tenant_id, "l": int(lead["id"])},
+            )
+        ).all()
+    assert len(rows) == 1
+    assert rows[0][0] is not None and rows[0][1] == "automation" and rows[0][2]
+
+
+async def test_analysis_is_counted_by_the_database(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "analysis-1")
+    base = {"leadId": lead["id"], "contactId": lead["customerId"]}
+    done = await client.post(
+        "/v1/activities", headers=owner.headers,
+        json={**base, "kind": "call", "subject": "Due earlier", "dueAt": _at(-3)},
+    )
+    await client.post(
+        f"/v1/activities/{done.json()['id']}/complete", headers=owner.headers,
+        json={"outcome": "connected"},
+    )
+    await client.post(
+        "/v1/activities", headers=owner.headers,
+        json={**base, "kind": "task", "subject": "Missed", "dueAt": _at(-50)},
+    )
+    figures = (
+        await client.get("/v1/activities/analysis?scope=mine&days=30", headers=owner.headers)
+    ).json()
+    assert figures["due"] == 2 and figures["missed"] == 1
+    assert figures["doneOnTime"] + figures["doneLate"] == 1
+    assert figures["callsConnected"] == 1 and figures["completionPct"] == 50

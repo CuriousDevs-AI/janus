@@ -6,6 +6,7 @@ leads.next_follow_up_on is derived from the earliest open activity.
 """
 
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
 from sqlalchemy import and_, case, func, literal_column, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +52,60 @@ async def check_assignable(
         raise ApiError("forbidden", "That person is not in your team.", 403)
 
 
+async def _linked(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    lead_id: int | None,
+    deal_id: int | None,
+    contact_id: int | None,
+) -> tuple[Lead | None, Deal | None]:
+    """The lead, deal and customer an activity is about, each one this person may see (else 404).
+    A customer counts as seen when one of their leads is."""
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
+    lead = deal = None
+    if lead_id is not None:
+        lead = await db.scalar(select(Lead).where(*scope.leads(), Lead.id == lead_id))
+        if lead is None:
+            raise ApiError("not_found", "Lead not found.", 404)
+    if deal_id is not None:
+        deal = await db.scalar(select(Deal).where(*scope.deals(), Deal.id == deal_id))
+        if deal is None:
+            raise ApiError("not_found", "Deal not found.", 404)
+    if contact_id is not None:
+        seen = await db.scalar(
+            select(Contact.id).where(
+                Contact.tenant_id == tenant_id,
+                Contact.id == contact_id,
+                Contact.id.in_(select(Lead.contact_id).where(*scope.leads())),
+            )
+        )
+        if seen is None:
+            raise ApiError("not_found", "Customer not found.", 404)
+    return lead, deal
+
+
+def _follow_due(a: Activity, old_due: datetime | None) -> None:
+    """When the due time moves, the reminder moves with it (same time before) and is sent again."""
+    if a.remind_at is None:
+        return
+    if old_due is None or a.due_at is None:
+        a.remind_at = None
+    else:
+        a.remind_at = a.remind_at + (a.due_at - old_due)
+    a.reminded_at = None
+
+
+def _check_reminder(due_at: datetime | None, remind_at: datetime | None) -> None:
+    if remind_at is None:
+        return
+    if due_at is None:
+        raise ApiError("reminder_needs_due", "Set when it is due to be reminded of it.", 422)
+    if remind_at > due_at:
+        raise ApiError("reminder_after_due", "A reminder must come before it is due.", 422)
+
+
 def ist_day_start(day: date) -> datetime:
     """Midnight at the start of an India day, as a UTC datetime."""
     return datetime(day.year, day.month, day.day, tzinfo=IST).astimezone(timezone.utc)
@@ -61,13 +116,12 @@ def _ist_tomorrow() -> datetime:
 
 
 def _ist_week_end() -> datetime:
-    """End of IST week (next Monday 00:00 IST)."""
+    """End of "this week" in India: the coming Monday 00:00. On a Sunday the week ahead is the
+    one people mean, so it runs to the Monday after next and tomorrow is not "later"."""
     today_ist = _ist_today()
-    n = datetime.now(IST)
-    days_until_monday = (7 - n.weekday()) % 7
-    if days_until_monday == 0:
-        days_until_monday = 7
-    return today_ist + timedelta(days=days_until_monday)
+    weekday = datetime.now(IST).weekday()
+    days = 8 if weekday == 6 else 7 - weekday
+    return today_ist + timedelta(days=days)
 
 
 def _out(
@@ -296,6 +350,9 @@ async def activity_summary(
     scope: str = "mine",
     crm_id: int | None = None,
 ) -> schemas.ActivitySummaryOut:
+    if crm_id is not None:
+        # A workspace this person may not see is "not found".
+        await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
     if scope == "mine":
         owners = [user_id]
     else:
@@ -356,6 +413,110 @@ async def activity_summary(
         later=counts.get("later", 0),
         noDate=counts.get("no_date", 0),
         doneToday=done_today,
+    )
+
+
+async def analysis(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    *,
+    scope: str = "mine",
+    crm_id: int | None = None,
+    days: int = 30,
+) -> schemas.ActivityAnalysisOut:
+    """How follow-through went over the last `days`, counted in the database over everything this
+    person may see (not one page of rows).
+
+    Due in the period: planned work whose due time fell in it and has passed. Of those, done on
+    time (by the end of its due day in India), done late, or still open (missed). Logged notes and
+    calls that were never planned do not count as due work.
+    """
+    scope_ = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    filters: list[Any] = [*scope_.activities()]
+    if scope == "mine":
+        filters.append(Activity.assigned_to == user_id)
+    if crm_id is not None:
+        filters.append(Activity.crm_id == crm_id)
+    start = _ist_today() - timedelta(days=days - 1)
+    ts = now()
+    due_day_end = func.date_trunc(
+        "day", func.timezone("Asia/Kolkata", Activity.due_at)
+    ) + text("interval '1 day'")
+    done_local = func.timezone("Asia/Kolkata", Activity.completed_at)
+    planned = and_(
+        Activity.due_at.is_not(None),
+        Activity.due_at >= start,
+        Activity.due_at < ts,
+        Activity.kind != "note",
+    )
+    on_time = and_(Activity.completed_at.is_not(None), done_local < due_day_end)
+    row = (
+        await db.execute(
+            select(
+                func.count(Activity.id).filter(planned),
+                func.count(Activity.id).filter(planned, on_time),
+                func.count(Activity.id).filter(planned, Activity.completed_at.is_not(None)),
+                func.count(Activity.id).filter(planned, Activity.completed_at.is_(None)),
+                func.coalesce(func.avg(Activity.reschedule_count).filter(planned), 0),
+                func.count(Activity.id).filter(
+                    Activity.kind == "call", Activity.completed_at >= start
+                ),
+                func.count(Activity.id).filter(
+                    Activity.kind == "call",
+                    Activity.completed_at >= start,
+                    Activity.outcome.in_(("connected", "interested", "follow_up", "completed")),
+                ),
+                func.count(Activity.id).filter(Activity.completed_at >= start),
+            ).where(*filters)
+        )
+    ).one()
+    due, done_on_time, done, missed, avg_res, calls, connected, done_all = row
+    kinds = (
+        await db.execute(
+            select(
+                Activity.kind,
+                func.count(Activity.id).filter(planned),
+                func.count(Activity.id).filter(planned, Activity.completed_at.is_not(None)),
+                func.count(Activity.id).filter(Activity.completed_at >= start),
+            )
+            .where(*filters)
+            .group_by(Activity.kind)
+        )
+    ).all()
+    priorities: dict[str, int] = {
+        str(p): int(n)
+        for p, n in (
+            await db.execute(
+                select(Activity.priority, func.count(Activity.id))
+                .where(*filters, Activity.completed_at.is_(None))
+                .group_by(Activity.priority)
+            )
+        ).all()
+    }
+
+    def pct(part: int, whole: int) -> int:
+        return round(100 * part / whole) if whole else 0
+
+    return schemas.ActivityAnalysisOut(
+        days=days,
+        due=int(due),
+        doneOnTime=int(done_on_time),
+        doneLate=int(done) - int(done_on_time),
+        missed=int(missed),
+        onTimePct=pct(int(done_on_time), int(due)),
+        completionPct=pct(int(done), int(due)),
+        avgReschedules=round(float(avg_res), 1),
+        callsLogged=int(calls),
+        callsConnected=int(connected),
+        connectPct=pct(int(connected), int(calls)),
+        doneTotal=int(done_all),
+        byKind=[
+            schemas.ActivityKindStat(kind=k, due=int(d), done=int(dn), logged=int(lg))
+            for k, d, dn, lg in kinds
+        ],
+        openByPriority={p: int(priorities.get(p, 0)) for p in ("high", "normal", "low")},
     )
 
 
@@ -459,6 +620,17 @@ async def _get_activity(
     return a
 
 
+async def get_one(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], activity_id: int
+) -> schemas.ActivityOut:
+    """One activity this person may see (theirs, or within their reach), else 404."""
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
+    a = await db.scalar(select(Activity).where(*scope.activities(), Activity.id == activity_id))
+    if a is None:
+        raise ApiError("not_found", "Activity not found.", 404)
+    return await _enrich(db, a)
+
+
 async def _enrich(db: AsyncSession, a: Activity) -> schemas.ActivityOut:
     """Load names for a single activity."""
     owner = await db.get(User, a.owner_id) if a.owner_id else None
@@ -491,36 +663,26 @@ async def create_activity(
     data: schemas.ActivityIn,
 ) -> schemas.ActivityOut:
     contact_id: int | None = int(data.contactId) if data.contactId else None
-    if contact_id is not None:
-        contact = await db.scalar(
-            select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
-        )
-        if contact is None:
-            raise ApiError("not_found", "Customer not found.", 404)
-    elif data.kind != "task":
-        raise ApiError("validation_error", "Customer is required for this activity type.", 422)
-
     lead_id: int | None = int(data.leadId) if data.leadId else None
-    if lead_id is not None:
-        lead = await db.scalar(select(Lead).where(Lead.tenant_id == tenant_id, Lead.id == lead_id))
-        if lead is None:
-            raise ApiError("not_found", "Lead not found.", 404)
-        lead.last_activity_at = now()
-
     deal_id: int | None = int(data.dealId) if data.dealId else None
-    if deal_id is not None:
-        deal = await db.scalar(select(Deal).where(Deal.tenant_id == tenant_id, Deal.id == deal_id))
-        if deal is None:
-            raise ApiError("not_found", "Deal not found.", 404)
+    if contact_id is None and data.kind != "task":
+        raise ApiError("validation_error", "Customer is required for this activity type.", 422)
+    lead, deal = await _linked(db, tenant_id, user_id, permissions, lead_id, deal_id, contact_id)
+    if lead is not None:
+        lead.last_activity_at = now()
 
     assigned_to = int(data.assignedTo) if data.assignedTo else user_id
     await check_assignable(db, tenant_id, user_id, permissions, assigned_to)
 
+    # Something that already happened (a call made, a note) is logged done, not left as a to-do.
+    done = data.done or data.kind == "note"
+    if not done:
+        _check_reminder(data.dueAt, data.remindAt)
+    ts = now()
+
     crm_id: int | None = int(data.crmId) if data.crmId else None
-    if crm_id is None and lead_id is not None:
-        lead_obj = await db.scalar(select(Lead).where(Lead.id == lead_id, Lead.tenant_id == tenant_id))
-        if lead_obj and lead_obj.crm_id:
-            crm_id = lead_obj.crm_id
+    if crm_id is None:
+        crm_id = (lead.crm_id if lead else None) or (deal.crm_id if deal else None)
 
     a = Activity(
         tenant_id=tenant_id,
@@ -538,10 +700,12 @@ async def create_activity(
         priority=data.priority,
         outcome=data.outcome,
         duration_seconds=data.durationSeconds,
-        remind_at=data.remindAt,
+        remind_at=None if done else data.remindAt,
         source="manual",
         crm_id=crm_id,
         location=data.location.strip(),
+        completed_at=(min(data.dueAt, ts) if data.dueAt else ts) if done else None,
+        completed_by=user_id if done else None,
     )
     db.add(a)
     await db.flush()
@@ -576,6 +740,7 @@ async def update_activity(
         a.subject = data.subject.strip()
     if "description" in fields and data.description is not None:
         a.description = data.description.strip()
+    old_due = a.due_at
     if "dueAt" in fields:
         a.due_at = data.dueAt
     if "allDay" in fields and data.allDay is not None:
@@ -587,11 +752,18 @@ async def update_activity(
     if "durationSeconds" in fields:
         a.duration_seconds = data.durationSeconds
     if "remindAt" in fields:
-        a.remind_at = data.remindAt
+        a.remind_at, a.reminded_at = data.remindAt, None
+    elif "dueAt" in fields:
+        _follow_due(a, old_due)
+    if a.completed_at is None:
+        _check_reminder(a.due_at, a.remind_at)
     if "location" in fields and data.location is not None:
         a.location = data.location.strip()
     if "contactId" in fields:
-        a.contact_id = int(data.contactId) if data.contactId else None
+        new_contact = int(data.contactId) if data.contactId else None
+        if new_contact is not None and new_contact != a.contact_id:
+            await _linked(db, tenant_id, user_id, permissions, None, None, new_contact)
+        a.contact_id = new_contact
     if "assignedTo" in fields:
         new_assignee = int(data.assignedTo) if data.assignedTo else None
         if new_assignee is not None and new_assignee != a.assigned_to:
@@ -700,6 +872,7 @@ async def reschedule_activity(
     a.due_at = data.dueAt
     a.all_day = data.allDay
     a.reschedule_count = (a.reschedule_count or 0) + 1
+    _follow_due(a, old_due)
     await db.flush()
 
     record(

@@ -44,6 +44,7 @@ async def _compute(db: AsyncSession, tenant_id: int, lead: Lead) -> dict[str, ob
             select(func.count(Activity.id)).where(
                 Activity.tenant_id == tenant_id,
                 Activity.lead_id == lead.id,
+                Activity.deleted_at.is_(None),
             )
         )
         or 0

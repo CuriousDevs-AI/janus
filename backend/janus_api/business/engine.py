@@ -602,15 +602,18 @@ async def _create_activity(
     )
     if contact is None:
         raise StepError("record_missing", "The lead's contact no longer exists.")
+    # One activity per run and step: a retried step finds the one it already made.
     key = f"workflow-run-{run.id}-{index}"
     existing = await db.scalar(
-        select(Activity).where(
-            Activity.tenant_id == run.tenant_id,
-            Activity.lead_id == lead_id,
-            Activity.subject == key,
+        select(Activity.id).where(
+            Activity.tenant_id == run.tenant_id, Activity.source_key == key
         )
     )
     if existing is None:
+        due_days = config.get("dueInDays")
+        days = int(due_days) if isinstance(due_days, int) and 0 <= due_days <= 365 else 0
+        logged = kind == "note"
+        ts = now()
         activity = Activity(
             tenant_id=run.tenant_id,
             kind=kind,
@@ -618,9 +621,19 @@ async def _create_activity(
             lead_id=lead_id,
             contact_id=lead.contact_id,
             owner_id=who.user_id,
+            # The lead's owner does the work; an unassigned lead's task goes to the person the
+            # automation runs as, so it is always on someone's list.
+            assigned_to=lead.owner_id or who.user_id,
+            created_by=who.user_id,
+            crm_id=lead.crm_id,
+            source="automation",
+            source_key=key,
+            due_at=None if logged else ts + timedelta(days=days),
+            completed_at=ts if logged else None,
+            completed_by=who.user_id if logged else None,
         )
         db.add(activity)
-        lead.last_activity_at = now()
+        lead.last_activity_at = ts
         await db.flush()
         record(
             db,
@@ -632,6 +645,7 @@ async def _create_activity(
                 "kind": kind,
                 "subject": subject,
                 "lead_id": lead_id,
+                "source": "automation",
             },
         )
     return {

@@ -289,6 +289,10 @@ class Activity(Base):
     priority: Mapped[str] = mapped_column(String(10), default="normal", server_default="normal")
     all_day: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     remind_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the reminder went out; cleared when the reminder moves, so it is sent again.
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who made it when not a person: one key per automation step and run, so a retry adds nothing.
+    source_key: Mapped[str | None] = mapped_column(String(120))
     reschedule_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
     next_activity_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("crm_activities.id", ondelete="SET NULL"))
