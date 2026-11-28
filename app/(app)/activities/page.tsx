@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   Phone, Video, Mail, ClipboardList, StickyNote,
   CheckCircle2, RefreshCw, Plus, Building2, TrendingUp,
@@ -15,6 +15,7 @@ import { istDay as istDayAfter, istToIso, istWeekday } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
 import type { Activity, ActivityKind, ActivityBucket, ActivitySummary, ActivityTeamMember } from "@/lib/api/types";
 import { ActivityForm } from "@/components/crm/activity-form";
+import { QuickAddBar } from "@/components/crm/quick-add-bar";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState } from "@/components/shared/empty-state";
 import { MetricCard } from "@/components/shared/metric-card";
@@ -253,6 +254,7 @@ export default function ActivitiesPage() {
     function onKey(e: KeyboardEvent) {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === "n") { e.preventDefault(); setLogOpen(true); }
+      if (e.key === "q") { e.preventDefault(); document.getElementById("quick-add")?.focus(); }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -265,6 +267,7 @@ export default function ActivitiesPage() {
         description="Calls, meetings, emails and tasks — one place for everything"
         actions={
           <div className="flex items-center gap-2">
+            <MorningSummaryToggle />
             <Select value={scope} onValueChange={setScope}>
               <SelectTrigger className="w-28 h-8 text-xs"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -347,6 +350,7 @@ export default function ActivitiesPage() {
 
       {/* Content area */}
       <div className="flex-1 overflow-auto">
+        {(tab === "my_day" || tab === "board") && <QuickAddBar onAdded={reloadAll} />}
         {tab === "my_day" && (
           <MyDayView
             bucketData={bucketData}
@@ -368,7 +372,7 @@ export default function ActivitiesPage() {
           />
         )}
         {tab === "calendar" && (
-          <CalendarView query={calendarQuery} refreshKey={calendarKey} onOpen={setDrawerActivity} />
+          <CalendarView query={calendarQuery} refreshKey={calendarKey} onOpen={setDrawerActivity} onMoved={reloadAll} />
         )}
         {tab === "team" && (
           <TeamView data={teamData.data ?? []} loading={teamData.loading} />
@@ -663,6 +667,153 @@ function SnoozeMenu({ activityId, onDone }: { activityId: string; onDone: () => 
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
+   Moving an activity: drag on the board or calendar, swipe on a phone
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+const DRAG_TYPE = "application/x-janus-activity";
+
+interface Moving { id: string; dueAt: string | null; allDay: boolean }
+
+function dragData(a: Activity): string {
+  return JSON.stringify({ id: a.id, dueAt: a.dueAt, allDay: a.allDay } satisfies Moving);
+}
+
+function readDrag(e: React.DragEvent): Moving | null {
+  try {
+    const raw = e.dataTransfer.getData(DRAG_TYPE);
+    return raw ? (JSON.parse(raw) as Moving) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The India time of day an activity is set for ("16:30"), or null when it is all day / undated. */
+function timeOfDay(m: Moving): string | null {
+  if (!m.dueAt || m.allDay) return null;
+  return new Date(m.dueAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" });
+}
+
+/** Give it a new day (keeping its time) or a new day and time; null clears the date. */
+async function moveActivity(m: Moving, day: string | null, time?: string | null): Promise<void> {
+  if (day === null) {
+    await api(`/activities/${m.id}`, { method: "PATCH", body: JSON.stringify({ dueAt: null, allDay: false }) });
+    return;
+  }
+  const at = time === undefined ? timeOfDay(m) : time;
+  await api(`/activities/${m.id}/reschedule`, {
+    method: "POST",
+    body: JSON.stringify({ dueAt: istToIso(day, at ?? "10:00"), allDay: !at }),
+  });
+}
+
+/** Where a board column puts an activity dropped on it; null for columns you cannot drop on. */
+function columnDay(bucket: string): string | null | undefined {
+  const weekday = istWeekday();
+  if (bucket === "today") return istDayAfter(new Date(), 0);
+  if (bucket === "upcoming") return istDayAfter(new Date(), 1);
+  if (bucket === "later") return istDayAfter(new Date(), weekday === 0 ? 8 : 8 - weekday);
+  if (bucket === "no_date") return null;
+  return undefined;
+}
+
+/** Each person's own switch for the 9:30 email and push of what is due and overdue. */
+function MorningSummaryToggle() {
+  const setting = useApi<{ enabled: boolean }>("/activities/morning-summary");
+  const [busy, setBusy] = useState(false);
+  if (!setting.data) return null;
+  const on = setting.data.enabled;
+  async function flip() {
+    setBusy(true);
+    try {
+      await api("/activities/morning-summary", { method: "PUT", body: JSON.stringify({ enabled: !on }) });
+      toast.success(on ? "Morning summary off" : "You will get a summary at 9:30 each morning");
+      setting.reload();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      disabled={busy}
+      onClick={() => void flip()}
+      title="An email and notification at 9:30 AM with what is due today and overdue"
+      className="hidden h-8 items-center gap-1.5 border border-border px-2 text-xs text-muted-foreground hover:bg-surface-2 sm:inline-flex"
+    >
+      <Sunrise className="size-3.5" />
+      9:30 summary: <span className="font-medium text-foreground">{on ? "On" : "Off"}</span>
+    </button>
+  );
+}
+
+const SWIPE = 80;
+
+/**
+ * On a phone, swipe a row right to mark it done or left to move it to tomorrow (same time).
+ * Only touch moves it; a mouse or a short drag is an ordinary tap.
+ */
+function SwipeRow({ activity: a, onChanged, children }: { activity: Activity; onChanged: () => void; children: React.ReactNode }) {
+  const [dx, setDx] = useState(0);
+  const [start, setStart] = useState<{ x: number; y: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const open = !a.completedAt;
+
+  async function act(direction: "done" | "tomorrow") {
+    setBusy(true);
+    try {
+      if (direction === "done") {
+        await api(`/activities/${a.id}/complete`, { method: "POST", body: JSON.stringify({}) });
+        toast.success("Marked done");
+      } else {
+        await moveActivity({ id: a.id, dueAt: a.dueAt, allDay: a.allDay }, istDayAfter(new Date(), 1));
+        toast.success("Moved to tomorrow");
+      }
+      onChanged();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+      setDx(0);
+    }
+  }
+
+  return (
+    <div className="relative overflow-hidden">
+      {dx !== 0 && (
+        <div className={cn("absolute inset-0 flex items-center px-4 text-xs font-semibold", dx > 0 ? "justify-start bg-success/15 text-success" : "justify-end bg-surface-3 text-foreground")}>
+          {dx > 0 ? "Done" : "Tomorrow"}
+        </div>
+      )}
+      <div
+        style={{ transform: dx ? `translateX(${dx}px)` : undefined, touchAction: "pan-y" }}
+        className={cn("relative transition-transform", start && "transition-none", busy && "opacity-60")}
+        onPointerDown={(e) => { if (open && e.pointerType === "touch") setStart({ x: e.clientX, y: e.clientY }); }}
+        onPointerMove={(e) => {
+          if (!start) return;
+          const x = e.clientX - start.x;
+          if (Math.abs(e.clientY - start.y) > Math.abs(x)) { setStart(null); setDx(0); return; }
+          setDx(Math.max(-120, Math.min(120, x)));
+        }}
+        onPointerUp={() => {
+          if (!start) return;
+          setStart(null);
+          if (dx >= SWIPE) void act("done");
+          else if (dx <= -SWIPE) void act("tomorrow");
+          else setDx(0);
+        }}
+        onPointerCancel={() => { setStart(null); setDx(0); }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
    My Day View — grouped list by bucket
    ═══════════════════════════════════════════════════════════════════════════ */
 
@@ -711,7 +862,9 @@ function MyDayView({
             ) : (
               <div className="space-y-1.5">
                 {data.map((a) => (
-                  <TaskRow key={a.id} activity={a} onComplete={onComplete} onReschedule={onReschedule} onOpen={onOpen} />
+                  <SwipeRow key={a.id} activity={a} onChanged={onReschedule}>
+                    <TaskRow activity={a} onComplete={onComplete} onReschedule={onReschedule} onOpen={onOpen} />
+                  </SwipeRow>
                 ))}
                 <LoadMore state={bucketData[bucket]} shown={data.length} total={count} />
               </div>
@@ -785,11 +938,28 @@ function BoardView({
         const state = bucketData[bucket];
         const data = state?.data ?? [];
         const total = bucketTotal(bucket, counts);
+        const target = columnDay(bucket);
+        const droppable = target !== undefined;
         return (
           <section
             key={bucket}
             aria-label={meta.label}
-            className="flex max-h-[calc(100dvh-20rem)] min-h-64 w-[85vw] shrink-0 snap-start flex-col border border-border bg-surface-2/40 sm:w-72"
+            onDragOver={droppable ? (e) => { if (e.dataTransfer.types.includes(DRAG_TYPE)) { e.preventDefault(); e.currentTarget.dataset.over = "1"; } } : undefined}
+            onDragLeave={(e) => { delete e.currentTarget.dataset.over; }}
+            onDrop={droppable ? async (e) => {
+              e.preventDefault();
+              delete e.currentTarget.dataset.over;
+              const moving = readDrag(e);
+              if (!moving) return;
+              try {
+                await moveActivity(moving, target ?? null);
+                toast.success(target ? `Moved to ${meta.label.toLowerCase()}` : "Date cleared");
+                onReschedule();
+              } catch (err) {
+                toast.error(message(err));
+              }
+            } : undefined}
+            className="flex max-h-[calc(100dvh-20rem)] min-h-64 w-[85vw] shrink-0 snap-start flex-col border border-border bg-surface-2/40 data-[over]:border-accent data-[over]:bg-accent/5 sm:w-72"
           >
             <header className="flex items-center gap-2 border-b border-border bg-surface px-3 py-2.5">
               <Icon className={cn("size-3.5", meta.color)} />
@@ -843,7 +1013,11 @@ function BoardCard({
   const isOverdue = !a.completedAt && !!a.dueAt && new Date(a.dueAt) < new Date();
   const context = [a.leadName, a.dealName].filter(Boolean).join(" · ");
   return (
-    <article className={cn("group border border-border bg-surface p-2.5 transition-colors hover:border-accent/40", a.completedAt && "opacity-60")}>
+    <article
+      draggable={!a.completedAt}
+      onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, dragData(a)); e.dataTransfer.effectAllowed = "move"; }}
+      className={cn("group border border-border bg-surface p-2.5 transition-colors hover:border-accent/40", !a.completedAt && "md:cursor-grab", a.completedAt && "opacity-60")}
+    >
       <div className="flex items-start gap-2">
         <div className="pt-0.5">
           <CompleteButton activity={a} onComplete={onComplete} />
@@ -951,10 +1125,12 @@ function CalendarView({
   query,
   refreshKey,
   onOpen,
+  onMoved,
 }: {
   query: string;
   refreshKey: number;
   onOpen: (a: Activity) => void;
+  onMoved: () => void;
 }) {
   const [mode, setMode] = useState<"month" | "week">("month");
   const [anchor, setAnchor] = useState(() => new Date());
@@ -975,6 +1151,26 @@ function CalendarView({
     }
     return map;
   }, [result]);
+
+  async function drop(e: React.DragEvent, day: string, time?: string | null) {
+    e.preventDefault();
+    delete (e.currentTarget as HTMLElement).dataset.over;
+    const moving = readDrag(e);
+    if (!moving) return;
+    try {
+      await moveActivity(moving, day, time);
+      toast.success("Moved");
+      onMoved();
+    } catch (err) {
+      toast.error(message(err));
+    }
+  }
+  const over = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).dataset.over = "1";
+  };
+  const leave = (e: React.DragEvent) => { delete (e.currentTarget as HTMLElement).dataset.over; };
 
   function shift(step: number) {
     setAnchor((d) => mode === "month" ? new Date(d.getFullYear(), d.getMonth() + step, 1) : new Date(d.getFullYear(), d.getMonth(), d.getDate() + step * 7));
@@ -1027,8 +1223,13 @@ function CalendarView({
         )}
       </div>
 
-      {/* Tablets and up: the grid. */}
-      <div className="hidden overflow-hidden border border-border md:block">
+      {/* Tablets and up, week: hours down the side, drop on a slot to set day and time. */}
+      {mode === "week" && (
+        <WeekGrid days={days} byDay={byDay} todayKey={todayKey} onOpen={onOpen} over={over} leave={leave} drop={drop} />
+      )}
+
+      {/* Tablets and up, month: the grid; drop on a day to move it there (same time). */}
+      <div className={cn("hidden overflow-hidden border border-border", mode === "month" && "md:block")}>
         <div className="grid grid-cols-7 border-b border-border bg-surface-2">
           {WEEKDAYS.map((d) => (
             <div key={d} className="px-2 py-1.5 text-center text-[11px] font-semibold text-muted-foreground">{d}</div>
@@ -1043,8 +1244,11 @@ function CalendarView({
             return (
               <div
                 key={key}
+                onDragOver={over}
+                onDragLeave={leave}
+                onDrop={(e) => void drop(e, key)}
                 className={cn(
-                  "flex flex-col gap-1 bg-surface p-1.5",
+                  "flex flex-col gap-1 bg-surface p-1.5 data-[over]:bg-accent/10",
                   mode === "week" ? "min-h-[22rem]" : "min-h-28",
                   !inMonth && "bg-surface-2/60",
                   key === todayKey && "ring-1 ring-inset ring-accent",
@@ -1076,6 +1280,75 @@ function CalendarView({
   );
 }
 
+const HOURS = Array.from({ length: 15 }, (_, i) => i + 7); // 7 AM to 9 PM
+
+function hourOf(a: Activity): number {
+  const h = Number(new Date(a.dueAt!).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", hour12: false }));
+  return Math.min(Math.max(h, HOURS[0]), HOURS[HOURS.length - 1]);
+}
+
+/** The week by hour: all-day items on top, timed items in their hour (earlier or later ones at the
+ * first or last row), and every slot takes a dropped activity. */
+function WeekGrid({
+  days, byDay, todayKey, onOpen, over, leave, drop,
+}: {
+  days: Date[];
+  byDay: Record<string, Activity[]>;
+  todayKey: string;
+  onOpen: (a: Activity) => void;
+  over: (e: React.DragEvent) => void;
+  leave: (e: React.DragEvent) => void;
+  drop: (e: React.DragEvent, day: string, time?: string | null) => Promise<void>;
+}) {
+  return (
+    <div className="hidden max-h-[calc(100dvh-18rem)] overflow-auto border border-border md:block">
+      <div className="sticky top-0 z-10 grid grid-cols-[3.5rem_repeat(7,minmax(0,1fr))] border-b border-border bg-surface-2">
+        <div />
+        {days.map((d) => (
+          <div key={ymd(d)} className={cn("px-2 py-1.5 text-center text-[11px] font-semibold", ymd(d) === todayKey ? "text-accent" : "text-muted-foreground")}>
+            {d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric" })}
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-[3.5rem_repeat(7,minmax(0,1fr))] gap-px bg-border">
+        <div className="bg-surface-2 px-1 py-1 text-right text-[10px] text-muted-foreground">All day</div>
+        {days.map((d) => {
+          const key = ymd(d);
+          return (
+            <div key={key} onDragOver={over} onDragLeave={leave} onDrop={(e) => void drop(e, key, null)} className="min-h-10 space-y-1 bg-surface p-1 data-[over]:bg-accent/10">
+              {(byDay[key] ?? []).filter((a) => a.allDay).map((a) => <CalendarItem key={a.id} activity={a} onOpen={onOpen} compact />)}
+            </div>
+          );
+        })}
+        {HOURS.map((hour) => (
+          <Fragment key={hour}>
+            <div className="bg-surface-2 px-1 py-1 text-right text-[10px] tabular-nums text-muted-foreground">
+              {((hour + 11) % 12) + 1} {hour < 12 ? "AM" : "PM"}
+            </div>
+            {days.map((d) => {
+              const key = ymd(d);
+              const time = `${String(hour).padStart(2, "0")}:00`;
+              return (
+                <div
+                  key={key}
+                  onDragOver={over}
+                  onDragLeave={leave}
+                  onDrop={(e) => void drop(e, key, time)}
+                  className={cn("min-h-12 space-y-1 bg-surface p-1 data-[over]:bg-accent/10", key === todayKey && "bg-accent/[0.03]")}
+                >
+                  {(byDay[key] ?? []).filter((a) => !a.allDay && a.dueAt && hourOf(a) === hour).map((a) => (
+                    <CalendarItem key={a.id} activity={a} onOpen={onOpen} compact />
+                  ))}
+                </div>
+              );
+            })}
+          </Fragment>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function CalendarItem({ activity: a, onOpen, compact }: { activity: Activity; onOpen: (a: Activity) => void; compact?: boolean }) {
   const meta = KIND_META[a.kind];
   const Icon = meta.icon;
@@ -1087,6 +1360,8 @@ function CalendarItem({ activity: a, onOpen, compact }: { activity: Activity; on
     return (
       <button
         type="button"
+        draggable={!a.completedAt}
+        onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, dragData(a)); e.dataTransfer.effectAllowed = "move"; }}
         onClick={() => onOpen(a)}
         title={`${time} · ${meta.label}: ${a.subject}${a.contactName ? ` — ${a.contactName}` : ""}`}
         className={cn("flex w-full min-w-0 items-center gap-1.5 border-l-2 bg-surface-2/70 px-1.5 py-1 text-left text-[11px] hover:bg-surface-3", edge, a.completedAt && "line-through")}
@@ -1099,6 +1374,8 @@ function CalendarItem({ activity: a, onOpen, compact }: { activity: Activity; on
   return (
     <button
       type="button"
+      draggable={!a.completedAt}
+      onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, dragData(a)); e.dataTransfer.effectAllowed = "move"; }}
       onClick={() => onOpen(a)}
       className={cn("flex w-full min-w-0 flex-col gap-0.5 border-l-2 bg-surface-2/70 px-2 py-1.5 text-left hover:bg-surface-3", edge)}
     >
@@ -1313,6 +1590,9 @@ function ActivityDrawer({
   onEdit: (a: Activity) => void;
 }) {
   const [busy, setBusy] = useState("");
+  const history = useApi<{ id: string; text: string; userName: string | null; createdAt: string }[]>(
+    activity ? `/activities/${activity.id}/history` : null,
+  );
 
   if (!activity) return null;
   const a = activity;
@@ -1394,6 +1674,21 @@ function ActivityDrawer({
             Created {formatDateTime(a.createdAt)}
             {a.completedAt && <> · Completed {formatDateTime(a.completedAt)}</>}
           </div>
+          {(history.data?.length ?? 0) > 0 && (
+            <section>
+              <h3 className="mb-1.5 text-xs font-semibold">History</h3>
+              <ol className="space-y-1.5 border-l border-border pl-3">
+                {history.data!.map((h) => (
+                  <li key={h.id} className="text-xs">
+                    <span>{h.text}</span>
+                    <span className="block text-[11px] text-muted-foreground">
+                      {h.userName ? `${h.userName} · ` : ""}{formatDateTime(h.createdAt)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
           <div className="flex items-center gap-2 border-t border-border pt-4">
             {a.completedAt && (
               <Button size="sm" variant="secondary" onClick={reopen} disabled={busy === "reopen"}>

@@ -8,12 +8,13 @@ from sqlalchemy import text
 from janus_api.auth import models as auth_models
 from janus_api.business.engine import run_once as run_workflow_once
 from janus_api.business.report_mail import run_once as report_once
+from janus_api.channels.worker import run_once as outbound_once
 from janus_api.core.db import check_database_role, session_factory
+from janus_api.crm.morning import run_once as morning_once
+from janus_api.crm.reminders import run_once as remind_once
 from janus_api.portfolio.alerts import add_owner_defaults
 from janus_api.portfolio.alerts import run_once as alert_once
 from janus_api.portfolio.digest import run_once as digest_once
-from janus_api.channels.worker import run_once as outbound_once
-from janus_api.crm.reminders import run_once as remind_once
 from janus_api.whatsapp.worker import run_once as send_once
 from janus_api.worker.service import run_once
 
@@ -68,7 +69,11 @@ async def main() -> None:
                 alerted = await alert_once(factory)
                 reported = await report_once(factory)
                 reminded = await remind_once(factory)
-                if ingested or sent or outbound or ran or mailed or alerted or reported or reminded:
+                summarized = await morning_once(factory)
+                if (
+                    ingested or sent or outbound or ran or mailed or alerted or reported
+                    or reminded or summarized
+                ):
                     continue
             except Exception as error:
                 logging.getLogger("janus").error(

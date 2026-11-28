@@ -621,6 +621,28 @@ async def create_activity(
     )
 
 
+@router.get("/activities/morning-summary", response_model=schemas.MorningSummaryOut)
+async def get_morning_summary(actor: Reader, db: Db) -> schemas.MorningSummaryOut:
+    return await activities.morning_summary(db, actor.session.tenant_id, actor.user.id)
+
+
+@router.put("/activities/morning-summary", response_model=schemas.MorningSummaryOut)
+async def put_morning_summary(
+    data: schemas.MorningSummaryIn, actor: Reader, db: Db
+) -> schemas.MorningSummaryOut:
+    """Each person's own choice, so reading CRM is enough to change it."""
+    return await activities.set_morning_summary(db, actor.session.tenant_id, actor.user.id, data)
+
+
+@router.get("/activities/{activity_id}/history", response_model=list[schemas.ActivityHistoryEntry])
+async def activity_history(
+    activity_id: Identifier, actor: Reader, db: Db
+) -> list[schemas.ActivityHistoryEntry]:
+    return await activities.history(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id
+    )
+
+
 @router.get("/activities/{activity_id}", response_model=schemas.ActivityOut)
 async def get_activity(activity_id: Identifier, actor: Reader, db: Db) -> schemas.ActivityOut:
     return await activities.get_one(

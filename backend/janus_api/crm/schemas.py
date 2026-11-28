@@ -650,6 +650,24 @@ class ActivityAnalysisOut(BaseModel):
     openByPriority: dict[str, int]
 
 
+class ActivityHistoryEntry(BaseModel):
+    id: str
+    action: str
+    userName: str | None
+    # A short sentence: "Moved from 2 Dec, 4:00 PM to 3 Dec, 10:00 AM".
+    text: str
+    createdAt: datetime
+
+
+class MorningSummaryIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+class MorningSummaryOut(BaseModel):
+    enabled: bool
+
+
 class ActivityTeamMemberOut(BaseModel):
     userId: str
     userName: str

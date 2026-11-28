@@ -1008,3 +1008,112 @@ async def _sync_lead_follow_up(db: AsyncSession, tenant_id: int, lead_id: int) -
     # The India day it falls on: an all-day task at 10:00 IST is 04:30 UTC, still the same day,
     # but anything before 05:30 IST would otherwise land on the previous date.
     lead.next_follow_up_on = earliest.astimezone(IST).date() if earliest else None
+
+
+_FIELD_WORDS = {
+    "subject": "subject", "description": "details", "dueAt": "due time", "allDay": "all day",
+    "priority": "priority", "outcome": "outcome", "durationSeconds": "duration",
+    "remindAt": "reminder", "location": "location", "contactId": "customer",
+    "assignedTo": "who it is for",
+}
+
+
+def _ist_words(value: object) -> str:
+    """'2026-12-02 10:30:00+00:00' as '2 Dec, 4:00 PM' in India time; '' when it is not a time."""
+    if not value or not isinstance(value, str) or value == "None":
+        return "no date"
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    local = moment.astimezone(IST) if moment.tzinfo else moment
+    return local.strftime("%-d %b, %-I:%M %p")
+
+
+def _history_text(action: str, details: dict[str, Any]) -> str:
+    if action == "activity.created":
+        return "Created"
+    if action == "activity.updated":
+        fields = details.get("fields") or []
+        if not isinstance(fields, list):
+            fields = []
+        words = [_FIELD_WORDS.get(str(f), str(f)) for f in fields]
+        return f"Changed {', '.join(words)}" if words else "Edited"
+    if action == "activity.rescheduled":
+        return f"Moved from {_ist_words(details.get('from'))} to {_ist_words(details.get('to'))}"
+    if action == "activity.completed":
+        outcome = str(details.get("outcome") or "").replace("_", " ")
+        return f"Marked done{f' ({outcome})' if outcome else ''}"
+    if action == "activity.reopened":
+        return "Reopened"
+    if action == "activity.reminded":
+        return "Reminder sent"
+    return action.split(".", 1)[-1].replace("_", " ").capitalize()
+
+
+async def history(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], activity_id: int
+) -> list[schemas.ActivityHistoryEntry]:
+    """What happened to one activity, newest first, from the audit log."""
+    from janus_api.audit.models import AuditLog
+
+    await get_one(db, tenant_id, user_id, permissions, activity_id)
+    rows = (
+        await db.execute(
+            select(AuditLog, User.name)
+            .outerjoin(User, User.id == AuditLog.user_id)
+            .where(
+                AuditLog.tenant_id == tenant_id,
+                AuditLog.action.like("activity.%"),
+                AuditLog.action != "activity.deleted",
+                AuditLog.details["activity_id"].astext == str(activity_id),
+            )
+            .order_by(AuditLog.id.desc())
+            .limit(50)
+        )
+    ).all()
+    return [
+        schemas.ActivityHistoryEntry(
+            id=str(row.id),
+            action=row.action,
+            userName=name if row.action != "activity.reminded" else None,
+            text=_history_text(row.action, dict(row.details or {})),
+            createdAt=row.created_at,
+        )
+        for row, name in rows
+    ]
+
+
+async def morning_summary(
+    db: AsyncSession, tenant_id: int, user_id: int
+) -> schemas.MorningSummaryOut:
+    from janus_api.crm.models import ActivityDigest
+
+    row = await db.scalar(
+        select(ActivityDigest).where(
+            ActivityDigest.tenant_id == tenant_id, ActivityDigest.user_id == user_id
+        )
+    )
+    return schemas.MorningSummaryOut(enabled=row.enabled if row else True)
+
+
+async def set_morning_summary(
+    db: AsyncSession, tenant_id: int, user_id: int, data: schemas.MorningSummaryIn
+) -> schemas.MorningSummaryOut:
+    from sqlalchemy.dialects.postgresql import insert
+
+    from janus_api.crm.models import ActivityDigest
+
+    await db.execute(
+        insert(ActivityDigest)
+        .values(tenant_id=tenant_id, user_id=user_id, enabled=data.enabled)
+        .on_conflict_do_update(
+            constraint="uq_crm_activity_digests_person",
+            set_={"enabled": data.enabled, "updated_at": now()},
+        )
+    )
+    record(
+        db, "activity.morning_summary_set", user_id=user_id, tenant_id=tenant_id,
+        details={"enabled": data.enabled},
+    )
+    return schemas.MorningSummaryOut(enabled=data.enabled)

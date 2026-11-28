@@ -10,7 +10,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from janus_api.business.engine import Runner, _create_activity
 from janus_api.core.db import session_factory
@@ -51,8 +56,14 @@ async def test_logged_work_is_done_and_planned_work_is_open(
     call = await client.post(
         "/v1/activities",
         headers=owner.headers,
-        json={**base, "kind": "call", "subject": "Called about rates", "done": True,
-              "outcome": "connected", "dueAt": _at(-2)},
+        json={
+            **base,
+            "kind": "call",
+            "subject": "Called about rates",
+            "done": True,
+            "outcome": "connected",
+            "dueAt": _at(-2),
+        },
     )
     assert call.status_code == 201, call.text
     assert call.json()["completedAt"] is not None
@@ -67,8 +78,13 @@ async def test_logged_work_is_done_and_planned_work_is_open(
     planned = await client.post(
         "/v1/activities",
         headers=owner.headers,
-        json={**base, "kind": "meeting", "subject": "Site visit", "dueAt": _at(30),
-              "location": "Bhiwandi warehouse"},
+        json={
+            **base,
+            "kind": "meeting",
+            "subject": "Site visit",
+            "dueAt": _at(30),
+            "location": "Bhiwandi warehouse",
+        },
     )
     assert planned.json()["completedAt"] is None
     assert planned.json()["location"] == "Bhiwandi warehouse"
@@ -85,8 +101,12 @@ async def test_activities_link_only_to_what_the_person_may_see(
     sneaky = await client.post(
         "/v1/activities",
         headers=rep,
-        json={"kind": "call", "subject": "x", "leadId": lead["id"],
-              "contactId": lead["customerId"]},
+        json={
+            "kind": "call",
+            "subject": "x",
+            "leadId": lead["id"],
+            "contactId": lead["customerId"],
+        },
     )
     assert sneaky.status_code == 404
 
@@ -99,11 +119,16 @@ async def test_reminders_are_checked_move_with_the_due_time_and_go_once(
 ) -> None:
     owner = await signup(client, mailbox)
     lead = await _lead(client, owner, "remind-1")
-    base = {"kind": "call", "subject": "Call back", "leadId": lead["id"],
-            "contactId": lead["customerId"]}
+    base = {
+        "kind": "call",
+        "subject": "Call back",
+        "leadId": lead["id"],
+        "contactId": lead["customerId"],
+    }
 
     after = await client.post(
-        "/v1/activities", headers=owner.headers,
+        "/v1/activities",
+        headers=owner.headers,
         json={**base, "dueAt": _at(1), "remindAt": _at(2)},
     )
     assert after.status_code == 422 and after.json()["error"]["code"] == "reminder_after_due"
@@ -113,7 +138,8 @@ async def test_reminders_are_checked_move_with_the_due_time_and_go_once(
     assert undated.json()["error"]["code"] == "reminder_needs_due"
 
     made = await client.post(
-        "/v1/activities", headers=owner.headers,
+        "/v1/activities",
+        headers=owner.headers,
         json={**base, "dueAt": _at(1), "remindAt": _at(0.75)},
     )
     assert made.status_code == 201, made.text
@@ -121,7 +147,8 @@ async def test_reminders_are_checked_move_with_the_due_time_and_go_once(
 
     # Moved a day later: the reminder moves a day too.
     moved = await client.post(
-        f"/v1/activities/{activity_id}/reschedule", headers=owner.headers,
+        f"/v1/activities/{activity_id}/reschedule",
+        headers=owner.headers,
         json={"dueAt": _at(25), "allDay": False},
     )
     assert moved.status_code == 200, moved.text
@@ -177,15 +204,18 @@ async def test_analysis_is_counted_by_the_database(
     lead = await _lead(client, owner, "analysis-1")
     base = {"leadId": lead["id"], "contactId": lead["customerId"]}
     done = await client.post(
-        "/v1/activities", headers=owner.headers,
+        "/v1/activities",
+        headers=owner.headers,
         json={**base, "kind": "call", "subject": "Due earlier", "dueAt": _at(-3)},
     )
     await client.post(
-        f"/v1/activities/{done.json()['id']}/complete", headers=owner.headers,
+        f"/v1/activities/{done.json()['id']}/complete",
+        headers=owner.headers,
         json={"outcome": "connected"},
     )
     await client.post(
-        "/v1/activities", headers=owner.headers,
+        "/v1/activities",
+        headers=owner.headers,
         json={**base, "kind": "task", "subject": "Missed", "dueAt": _at(-50)},
     )
     figures = (
@@ -194,3 +224,98 @@ async def test_analysis_is_counted_by_the_database(
     assert figures["due"] == 2 and figures["missed"] == 1
     assert figures["doneOnTime"] + figures["doneLate"] == 1
     assert figures["callsConnected"] == 1 and figures["completionPct"] == 50
+
+
+async def test_history_says_what_happened_in_words(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, owner, "history-1")
+    made = (
+        await client.post(
+            "/v1/activities",
+            headers=owner.headers,
+            json={
+                "kind": "call",
+                "subject": "Call back",
+                "leadId": lead["id"],
+                "contactId": lead["customerId"],
+                "dueAt": _at(2),
+            },
+        )
+    ).json()
+    path = f"/v1/activities/{made['id']}"
+    await client.patch(path, headers=owner.headers, json={"priority": "high"})
+    await client.post(
+        f"{path}/reschedule", headers=owner.headers, json={"dueAt": _at(26), "allDay": False}
+    )
+    await client.post(f"{path}/complete", headers=owner.headers, json={"outcome": "connected"})
+    texts = [h["text"] for h in (await client.get(f"{path}/history", headers=owner.headers)).json()]
+    assert texts[0] == "Marked done (connected)"
+    assert texts[1].startswith("Moved from ") and texts[2] == "Changed priority"
+    assert texts[-1] == "Created"
+    assert (await client.get(f"{path}/history", headers=rep)).status_code == 404
+
+
+async def test_morning_summary_goes_once_a_day_and_can_be_turned_off(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    from janus_api.crm.morning import compose
+    from janus_api.crm.morning import run_once as morning_once
+
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "morning-1")
+    await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "kind": "call",
+            "subject": "Overdue call",
+            "leadId": lead["id"],
+            "contactId": lead["customerId"],
+            "dueAt": _at(-30),
+        },
+    )
+    subject, body = compose("Asha Rao", 1, 2, [("Overdue call", "Buyer", None, False)])
+    assert subject == "Your day: 2 due today, 1 overdue"
+    assert body.startswith("Good morning Asha,") and "- Overdue call (Buyer)" in body
+
+    off = await client.put(
+        "/v1/activities/morning-summary", headers=owner.headers, json={"enabled": False}
+    )
+    assert off.json() == {"enabled": False}
+    assert not await morning_once(worker)  # turned off: nothing to send
+
+    await client.put(
+        "/v1/activities/morning-summary", headers=owner.headers, json={"enabled": True}
+    )
+    async with admin_engine.connect() as db:
+        after_930 = await db.scalar(
+            text("SELECT (now() AT TIME ZONE 'Asia/Kolkata')::time >= time '09:30'")
+        )
+    if not after_930:
+        assert not await morning_once(worker)  # before 9:30 India time nobody is due
+        # Send it as the worker would after 9:30, so the sending path is checked at any hour.
+        from janus_api.crm.morning import send
+
+        claim = SimpleNamespace(
+            tenant_id=owner.tenant_id, user_id=owner.user_id, email="o@example.com", name="Owner"
+        )
+        async with worker() as db, db.begin():
+            await send(db, claim)
+    else:
+        assert await morning_once(worker)
+    assert not await morning_once(worker)  # once a day
+    async with admin_engine.connect() as db:
+        sent = await db.scalar(
+            text(
+                "SELECT last_sent_on = (now() AT TIME ZONE 'Asia/Kolkata')::date"
+                " FROM crm_activity_digests WHERE user_id = :u"
+            ),
+            {"u": owner.user_id},
+        )
+    assert sent

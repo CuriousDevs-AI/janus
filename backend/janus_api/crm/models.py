@@ -716,3 +716,17 @@ class DuplicateGroup(Base):
     merged_into_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ActivityDigest(Base):
+    """Whether one person wants the 9:30 morning summary in one company, and when it last went."""
+
+    __tablename__ = "crm_activity_digests"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", name="uq_crm_activity_digests_person"),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    last_sent_on: Mapped[date | None] = mapped_column(Date)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
