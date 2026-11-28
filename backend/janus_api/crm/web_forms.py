@@ -1,6 +1,8 @@
 """Web forms: embeddable lead capture forms with public submission."""
 
-from sqlalchemy import select
+from typing import Any
+
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -8,6 +10,13 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import schemas
 from janus_api.crm.models import WebForm
+
+
+async def _form_by_slug(db: AsyncSession, slug: str) -> Any:
+    """The company, creator and active flag of the form with this slug, in any company."""
+    return (
+        await db.execute(text("SELECT * FROM public.web_form_by_slug(:slug)"), {"slug": slug})
+    ).first()
 
 
 def _out(f: WebForm) -> schemas.WebFormOut:
@@ -45,8 +54,9 @@ async def create_form(
     data: schemas.WebFormIn,
     crm_id: int | None = None,
 ) -> schemas.WebFormOut:
-    existing = await db.scalar(select(WebForm).where(WebForm.slug == data.slug))
-    if existing:
+    # Slugs are unique across every company; RLS hides other companies' forms, so ask the
+    # database function that can see them all.
+    if await _form_by_slug(db, data.slug) is not None:
         raise ApiError("slug_taken", "A form with this slug already exists", 409)
 
     fields = [fc.model_dump() for fc in data.fieldsConfig]
@@ -108,17 +118,23 @@ async def submit_form(
     form_data: dict[str, str],
 ) -> tuple[int, int]:
     """Submit to a public form. Returns (tenant_id, lead_id)."""
+    # The visitor has no company yet: find the form's company first, then read it under RLS.
+    owner = await _form_by_slug(db, form_slug)
+    if owner is None or not owner.active:
+        raise ApiError("form_not_found", "Form not found or inactive", 404)
+
+    from janus_api.core.tenancy import set_context
+    await set_context(db, tenant_id=owner.tenant_id, user_id=owner.created_by)
+
     f = await db.scalar(
         select(WebForm).where(
+            WebForm.tenant_id == owner.tenant_id,
             WebForm.slug == form_slug,
             WebForm.active.is_(True),
         )
     )
     if not f:
         raise ApiError("form_not_found", "Form not found or inactive", 404)
-
-    from janus_api.core.tenancy import set_context
-    await set_context(db, tenant_id=f.tenant_id, user_id=f.created_by)
 
     mapped: dict[str, str] = {}
     for field_config in f.fields_config or []:
