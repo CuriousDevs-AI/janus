@@ -142,8 +142,15 @@ async def capture(
             email and contact.email and email != contact.email
         ):
             raise ProcessingError("contact_identity_conflict")
-        contact.name = data.name or contact.name
-        contact.company = data.company or contact.company
+        if actor_id is not None:
+            # A person typing the lead in means it: their name and company win.
+            contact.name = data.name or contact.name
+            contact.company = data.company or contact.company
+        else:
+            # A form, file or chat only fills gaps; a repeat enquiry ("Asha") never overwrites a
+            # name or company the team already has for this customer.
+            contact.name = contact.name or data.name
+            contact.company = contact.company or data.company
         contact.phone_e164 = contact.phone_e164 or phone
         contact.email = contact.email or email
     await db.flush()

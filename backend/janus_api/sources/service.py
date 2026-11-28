@@ -1,5 +1,5 @@
 from cryptography.fernet import InvalidToken
-from sqlalchemy import Date, and_, cast, func, select, true
+from sqlalchemy import Date, and_, cast, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -516,13 +516,13 @@ async def process_event(db: AsyncSession, receipt_id: int) -> None:
     owner_id, owner_fixed = event.owner_id, False
     named = fields.pop("owner_email", "").strip().casefold()
     if named:
-        from janus_api.auth.service import user_id_for_email
-        from janus_api.org.service import active_member
-
-        named_id = await user_id_for_email(db, named)
-        if named_id is None or not await active_member(db, event.tenant_id, named_id):
+        # Answers only for an active member of this company; the worker cannot read users.
+        named_id = await db.scalar(
+            text("SELECT app_member_for_email(:address)"), {"address": named}
+        )
+        if named_id is None:
             raise ProcessingError("unknown_owner")
-        owner_id, owner_fixed = named_id, True
+        owner_id, owner_fixed = int(named_id), True
     contact_id, lead_id, result = await capture(
         db,
         event.tenant_id,

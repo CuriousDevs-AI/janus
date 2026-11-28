@@ -18,7 +18,7 @@ async def test_every_tenant_table_has_row_level_security(admin_engine: AsyncEngi
     async with admin_engine.connect() as db:
         rows = await db.execute(
             text(
-                "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,"
+                "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, c.relispartition,"
                 " has_table_privilege('janus_app', c.oid, 'SELECT') AS app_reads"
                 " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
                 " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
@@ -35,7 +35,9 @@ async def test_every_tenant_table_has_row_level_security(admin_engine: AsyncEngi
         if t.relname not in SHARED_ON_PURPOSE and not (t.relrowsecurity and t.relforcerowsecurity)
     )
     assert unprotected == [], f"Tenant tables without forced RLS: {unprotected}"
-    unreadable = sorted(t.relname for t in tables if not t.app_reads)
+    # Partitions (the daily raw_events tables) are reached only through their parent, which is
+    # where Postgres checks privileges; they keep forced RLS but grant nothing directly.
+    unreadable = sorted(t.relname for t in tables if not t.app_reads and not t.relispartition)
     assert unreadable == [], f"Tenant tables janus_app cannot read: {unreadable}"
 
 

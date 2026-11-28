@@ -122,12 +122,8 @@ async def test_named_owner_gets_the_lead_and_skips_round_robin(
     assert "+919000001102" not in owners
 
 
-async def test_only_source_managers_can_import(
-    client: httpx.AsyncClient, mailbox: Mailbox
-) -> None:
+async def test_only_source_managers_can_import(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
     owner = await signup(client, mailbox)
     rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
-    denied = await client.put(
-        "/v1/sources/csv-import", headers=rep, json={"fieldMapping": MAPPING}
-    )
+    denied = await client.put("/v1/sources/csv-import", headers=rep, json={"fieldMapping": MAPPING})
     assert denied.status_code == 403

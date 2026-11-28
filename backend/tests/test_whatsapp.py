@@ -317,7 +317,7 @@ async def test_whatsapp_flow(
         assert (await webhook(incoming)).status_code == 200
         assert await ingest_once(worker)
         leads = (await client.get("/v1/leads", headers=owner.headers)).json()
-        assert len(leads) == 2 and leads[-1]["source"] == "whatsapp"
+        assert len(leads) == 2 and leads[0]["source"] == "whatsapp"  # newest first
         async with engine.begin() as db:
             assert (await db.execute(text("SELECT count(*) FROM whatsapp_messages"))).scalar() == 0
     finally:
