@@ -26,6 +26,7 @@ from janus_api.finance.books import router as finance_books_router
 from janus_api.finance.funds import router as finance_funds_router
 from janus_api.finance.records import router as finance_records_router
 from janus_api.finance.router import router as finance_router
+from janus_api.goals.router import router as goals_router
 from janus_api.hr.router import router as hr_router
 from janus_api.it.router import router as it_router
 from janus_api.operations.router import router as operations_router
@@ -42,6 +43,7 @@ from janus_api.support.router import router as support_router
 from janus_api.team.router import router as team_router
 from janus_api.timeline.router import router as timeline_router
 from janus_api.vault.router import router as vault_router
+from janus_api.channels.router import router as channels_router
 from janus_api.whatsapp.router import router as whatsapp_router
 
 
@@ -96,7 +98,9 @@ app.include_router(portfolio_router)
 app.include_router(billing_router)
 app.include_router(sources_router)
 app.include_router(crm_router)
+app.include_router(goals_router)
 app.include_router(whatsapp_router)
+app.include_router(channels_router)
 app.include_router(calls_router)
 app.include_router(calls_public_router)
 app.include_router(push_router)

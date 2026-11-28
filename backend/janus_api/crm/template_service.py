@@ -235,6 +235,12 @@ async def update_template(
     if data.variables is not None:
         t.variables = data.variables
     if data.status is not None:
+        if t.channel == "whatsapp" and data.status in ("approved", "paused", "disabled"):
+            raise ApiError(
+                "status_from_provider",
+                "WhatsApp template status can only be set by Meta. Submit the template to Meta for approval.",
+                422,
+            )
         t.status = data.status
 
     t.version += 1

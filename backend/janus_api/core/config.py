@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     janus_state_code: str = ""
     janus_address: str = ""
     meta_graph_version: str = Field(default="", pattern=r"^(?:v[0-9]{1,3}\.0)?$")
+    meta_app_id: str = ""
+    meta_app_secret: str = ""
+    meta_es_config_id: str = ""
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person

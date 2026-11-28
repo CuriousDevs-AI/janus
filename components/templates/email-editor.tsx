@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Code2, Eye } from "lucide-react";
+import { Code2, Eye, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,12 +20,15 @@ interface EmailData {
 
 export function EmailEditor({
   data,
+  category,
   onChange,
 }: {
   data: EmailData;
+  category?: string | null;
   onChange: (d: EmailData) => void;
 }) {
   const [mode, setMode] = useState<"visual" | "html">("visual");
+  const isMarketing = category === "marketing" || category === "follow_up" || category === "welcome";
 
   function update(key: keyof EmailData, value: string) {
     onChange({ ...data, [key]: value });
@@ -128,7 +131,26 @@ export function EmailEditor({
           placeholder="Plain text version for email clients that don't support HTML"
           className="text-sm"
         />
+        {!data.bodyText && data.bodyHtml && (
+          <p className="mt-1 text-[10px] text-warning flex items-center gap-1">
+            <Info className="size-3 shrink-0" /> No plain text version. Some email clients will show a blank body.
+          </p>
+        )}
       </div>
+
+      {/* Marketing compliance notice */}
+      {isMarketing && (
+        <div className="rounded-lg border border-border bg-surface-2 p-3 space-y-1.5">
+          <p className="text-xs font-medium flex items-center gap-1.5">
+            <Info className="size-3.5 text-info" /> Marketing email compliance
+          </p>
+          <ul className="text-[11px] text-muted-foreground space-y-0.5 ml-5 list-disc">
+            <li>A one-click unsubscribe header (RFC 8058) is added automatically when sent.</li>
+            <li>An unsubscribe link and your company address are appended to the footer.</li>
+            <li>Recipients who unsubscribe are added to the suppression list.</li>
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

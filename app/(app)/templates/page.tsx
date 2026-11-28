@@ -3,7 +3,8 @@
 import { useMemo, useState } from "react";
 import {
   FileText, Plus, Pencil, Trash2, Eye, Copy, Archive, RotateCcw,
-  Mail, MessageSquare, Camera, AlertTriangle, Search,
+  Mail, MessageSquare, Camera, AlertTriangle, Search, RefreshCw,
+  Send, Clock, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
@@ -145,6 +146,32 @@ export default function TemplatesPage() {
     }
   }
 
+  async function submitToMeta(t: MessageTemplate) {
+    setBusy(true);
+    try {
+      await api(`/channels/templates/${t.id}/submit`, { method: "POST" });
+      toast.success(`"${t.name}" submitted to Meta for approval`);
+      reload();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncFromMeta() {
+    setBusy(true);
+    try {
+      const result = await api("/channels/templates/sync", { method: "POST" });
+      toast.success(`Synced templates from Meta (${(result as { updated: number }).updated} updated)`);
+      reload();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const ChannelIcon = ({ channel }: { channel: TemplateChannel }) => {
     const Icon = CHANNEL_ICONS[channel];
     return <Icon className="size-3.5" />;
@@ -157,9 +184,14 @@ export default function TemplatesPage() {
         description="Omnichannel message templates for Email, WhatsApp and Instagram"
         actions={
           canWrite ? (
-            <Button size="sm" onClick={openCreate}>
-              <Plus className="size-3.5" /> Create Template
-            </Button>
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={syncFromMeta} disabled={busy}>
+                <RefreshCw className="size-3.5" /> Sync from Meta
+              </Button>
+              <Button size="sm" onClick={openCreate}>
+                <Plus className="size-3.5" /> Create Template
+              </Button>
+            </div>
           ) : undefined
         }
       />
@@ -299,6 +331,11 @@ export default function TemplatesPage() {
                             <DropdownMenuItem onClick={() => duplicate(t)}>
                               <Copy className="mr-2 size-3.5" /> Duplicate
                             </DropdownMenuItem>
+                            {t.channel === "whatsapp" && (t.status === "draft" || t.status === "rejected") && (
+                              <DropdownMenuItem onClick={() => submitToMeta(t)}>
+                                <Send className="mr-2 size-3.5" /> Submit to Meta
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuSeparator />
                             {t.status === "archived" ? (
                               <DropdownMenuItem onClick={() => restore(t)}>
@@ -358,27 +395,53 @@ export default function TemplatesPage() {
                 <div>
                   <WhatsAppPreview components={preview.components} />
                   {/* Approval status */}
-                  <div className="mt-4 rounded-lg border border-border bg-surface-2 p-3 space-y-1">
+                  <div className="mt-4 rounded-lg border border-border bg-surface-2 p-3 space-y-2">
                     <p className="text-xs font-medium">WhatsApp Approval Status</p>
                     {preview.providerTemplateId ? (
                       <>
                         <p className="text-xs text-muted-foreground">
                           Meta Template ID: <span className="font-mono">{preview.providerTemplateId}</span>
                         </p>
-                        <p className="text-xs text-muted-foreground">
-                          Provider Status: {preview.providerStatus ?? "Unknown"}
-                        </p>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-muted-foreground">Provider Status:</span>
+                          <Badge variant={
+                            preview.providerStatus === "APPROVED" ? "success" :
+                            preview.providerStatus === "REJECTED" ? "danger" :
+                            preview.providerStatus === "PAUSED" ? "warning" :
+                            "neutral"
+                          }>
+                            {preview.providerStatus ?? "Unknown"}
+                          </Badge>
+                        </div>
+                        {preview.qualityRating && (
+                          <p className="text-xs text-muted-foreground">
+                            Quality: <Badge variant="neutral">{preview.qualityRating}</Badge>
+                          </p>
+                        )}
                         {preview.rejectionReason && (
-                          <div className="flex items-start gap-1.5 mt-1">
-                            <AlertTriangle className="size-3 text-danger mt-0.5 shrink-0" />
+                          <div className="flex items-start gap-1.5 mt-1 rounded-md bg-danger/10 p-2">
+                            <XCircle className="size-3 text-danger mt-0.5 shrink-0" />
                             <p className="text-xs text-danger">{preview.rejectionReason}</p>
                           </div>
                         )}
+                        {preview.status === "approved" && (
+                          <p className="text-xs text-muted-foreground">
+                            <Clock className="inline size-3 mr-1" />
+                            Edit allowance: 1 edit per 24 hours, 10 per 30 days
+                          </p>
+                        )}
                       </>
                     ) : (
-                      <p className="text-xs text-muted-foreground">
-                        Connect your WhatsApp Business Account in Integrations to submit this template for Meta approval.
-                      </p>
+                      <div className="space-y-2">
+                        <p className="text-xs text-muted-foreground">
+                          This template has not been submitted to Meta yet.
+                        </p>
+                        {canWrite && (preview.status === "draft" || preview.status === "rejected") && (
+                          <Button size="sm" variant="outline" onClick={() => { setPreview(null); submitToMeta(preview); }}>
+                            <Send className="size-3 mr-1" /> Submit to Meta
+                          </Button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

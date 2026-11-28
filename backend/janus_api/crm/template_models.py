@@ -72,6 +72,14 @@ class MessageTemplate(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     quality_rating: Mapped[str | None] = mapped_column(String(20))
 
+    # Template family and format
+    parameter_format: Mapped[str] = mapped_column(String(20), server_default="positional")
+    family_key: Mapped[str | None] = mapped_column(String(512))
+    kind: Mapped[str] = mapped_column(String(20), server_default="template")
+    edits_today: Mapped[int] = mapped_column(Integer, server_default="0")
+    edits_month: Mapped[int] = mapped_column(Integer, server_default="0")
+    last_edit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     # Metadata
     version: Mapped[int] = mapped_column(Integer, server_default="1")
     usage_count: Mapped[int] = mapped_column(Integer, server_default="0")

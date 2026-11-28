@@ -364,6 +364,7 @@ export function TemplateEditorDialog({
                     bodyHtml: form.bodyHtml,
                     bodyText: form.bodyText,
                   }}
+                  category={form.category}
                   onChange={(d) =>
                     setForm((f) => ({
                       ...f,

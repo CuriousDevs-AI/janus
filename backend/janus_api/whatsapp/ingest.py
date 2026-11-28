@@ -81,7 +81,25 @@ async def receive(db: AsyncSession, key: str, request: Request) -> None:
         if not isinstance(changes, list):
             continue
         for change in changes:
-            if not isinstance(change, dict) or change.get("field") != "messages":
+            if not isinstance(change, dict):
+                continue
+            field = change.get("field", "")
+            # Route non-message webhooks (template status, quality, category)
+            if field in (
+                "message_template_status_update",
+                "message_template_quality_update",
+                "template_category_update",
+            ):
+                from janus_api.channels.webhooks import route_webhook_change
+
+                await route_webhook_change(
+                    db,
+                    source.tenant_id,
+                    field,
+                    change.get("value", {}),
+                )
+                continue
+            if field != "messages":
                 continue
             value = change.get("value", {})
             if (
