@@ -25,6 +25,52 @@ DEFAULT_STAGES = [
 ]
 
 
+def check_stages(raw: list[dict[str, object]], win_stage: str) -> list[dict[str, object]]:
+    """A pipeline the rest of CRM can rely on: unique slug keys, a label, a 0–100 probability,
+    and both the win stage and "lost" present."""
+    import re
+
+    stages: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for item in raw:
+        key = str(item.get("key", "")).strip()
+        label = str(item.get("label", "")).strip()
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", key) or not label or key in seen:
+            raise ApiError("invalid_pipeline", "Each stage needs a unique key and a name.", 422)
+        try:
+            probability = int(str(item.get("probability", 0)))
+        except ValueError as error:
+            raise ApiError("invalid_pipeline", "Probability must be a number.", 422) from error
+        if not 0 <= probability <= 100:
+            raise ApiError("invalid_pipeline", "Probability must be between 0 and 100.", 422)
+        seen.add(key)
+        stages.append(
+            {"key": key, "label": label, "color": str(item.get("color", "")), "probability": probability}
+        )
+    if win_stage not in seen or "lost" not in seen:
+        raise ApiError("invalid_pipeline", "The pipeline must keep its won and lost stages.", 422)
+    return stages
+
+
+async def stages_for(db: AsyncSession, tenant_id: int, crm_id: int | None) -> list[dict[str, object]]:
+    """The pipeline of this workspace, or of the default one; the one source of stage names,
+    order and probability for deals, the board and the forecast."""
+    query = select(CrmWorkspace.pipeline_stages).where(CrmWorkspace.tenant_id == tenant_id)
+    query = (
+        query.where(CrmWorkspace.id == crm_id)
+        if crm_id is not None
+        else query.where(CrmWorkspace.is_default.is_(True))
+    )
+    stages = await db.scalar(query)
+    return list(stages) if stages else list(DEFAULT_STAGES)
+
+
+async def check_deal_stage(db: AsyncSession, tenant_id: int, crm_id: int | None, stage: str) -> None:
+    keys = {str(s["key"]) for s in await stages_for(db, tenant_id, crm_id)}
+    if stage not in keys:
+        raise ApiError("invalid_stage", "That stage is not in this pipeline.", 422)
+
+
 def _slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return slug[:60] or "crm"
@@ -181,7 +227,7 @@ async def create_crm(
         )
         slug = f"{slug}-{count or 2}"
 
-    stages = data.pipelineStages or DEFAULT_STAGES
+    stages = check_stages(data.pipelineStages or DEFAULT_STAGES, "won")
     ws = CrmWorkspace(
         tenant_id=tenant_id,
         name=data.name.strip(),
@@ -218,10 +264,28 @@ async def update_crm(
         ws.name = data.name.strip()
     if data.description is not None:
         ws.description = data.description.strip()
-    if data.pipelineStages is not None:
-        ws.pipeline_stages = data.pipelineStages
-    if data.winStage is not None:
-        ws.win_stage = data.winStage
+    if data.pipelineStages is not None or data.winStage is not None:
+        stages = check_stages(
+            data.pipelineStages if data.pipelineStages is not None else ws.pipeline_stages,
+            data.winStage or ws.win_stage,
+        )
+        # A stage that still holds deals cannot disappear: those deals would fall off the board.
+        removed = {s["key"] for s in ws.pipeline_stages} - {s["key"] for s in stages}
+        if removed:
+            in_use = await db.scalar(
+                select(func.count(Deal.id)).where(
+                    Deal.tenant_id == tenant_id, Deal.crm_id == ws.id, Deal.stage.in_(removed)
+                )
+            )
+            if in_use:
+                raise ApiError(
+                    "stage_in_use",
+                    f"{in_use} deal(s) are still in a stage you removed. Move them first.",
+                    409,
+                )
+        ws.pipeline_stages = stages
+        if data.winStage is not None:
+            ws.win_stage = data.winStage
     ws.updated_at = now()
     await db.flush()
     record(

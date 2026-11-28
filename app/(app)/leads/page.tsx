@@ -64,7 +64,7 @@ import { cn } from "@/lib/utils";
 import { LEAD_STAGES as stages, stageLabel as label, stageBadgeVariant } from "@/lib/lead-stages";
 import { sourceMeta } from "@/lib/lead-sources";
 import { SourceBadge } from "@/components/shared/source-badge";
-import { isDue } from "@/components/crm/follow-up";
+import { isDue, isOverdue } from "@/components/crm/follow-up";
 import { useApi } from "@/lib/api/use-api";
 import { LostReasonFields } from "@/components/crm/lost-reason-fields";
 import { LeadDetailDrawer } from "@/components/crm/lead-detail";
@@ -76,7 +76,7 @@ import { useCrmContext } from "@/lib/hooks/use-crm-context";
 import type { Row, EditForm, OptionalColumn, SortKey } from "@/components/crm/leads/types";
 import { optionalColumns } from "@/components/crm/leads/types";
 import { blankEditForm, leadBody } from "@/components/crm/leads/lead-helpers";
-import { LeadQualityBar, LeadQualityAnalysis } from "@/components/crm/leads/leads-quality";
+import { LeadQualityBar, LeadQualityAnalysis, type LeadSummary } from "@/components/crm/leads/leads-quality";
 import { LeadsTable } from "@/components/crm/leads/leads-table";
 
 export default function LeadsPage() {
@@ -193,6 +193,7 @@ export default function LeadsPage() {
   const people = (members.data ?? []).filter((item) => item.status === "active").map((item) => ({ id: String(item.user_id), label: item.name }));
   const [assigning, setAssigning] = useState(false);
   const [assignTo, setAssignTo] = useState("none");
+  const leadSummary = useApi<LeadSummary>(`/leads/summary?_=1${crmParam}&v=${version}`);
   const filterOpts = useApi<{ stages: string[]; sources: string[]; owners: { id: string; name: string }[] }>(`/leads/filter-options?_=1${crmParam}`);
   const sources = filterOpts.data?.sources ?? [...new Set(loaded?.rows.map(({ lead }) => lead.source) || [])];
   const sourceCounts = useMemo(() => {
@@ -208,7 +209,7 @@ export default function LeadsPage() {
       if (ownerFilter === "mine" && lead.ownerId !== session.user.id) return false;
       if (ownerFilter === "none" && lead.ownerId) return false;
       if (followUpFilter === "has" && !lead.nextFollowUpOn) return false;
-      if (followUpFilter === "overdue" && !isDue(lead.nextFollowUpOn)) return false;
+      if (followUpFilter === "overdue" && !isOverdue(lead.nextFollowUpOn)) return false;
       if (followUpFilter === "none" && lead.nextFollowUpOn) return false;
       return true;
     }) || [];
@@ -374,7 +375,8 @@ export default function LeadsPage() {
   }
 
   const filtersActive = query.trim() || stageFilter !== "all" || sourceFilter !== "all" || dueOnly || ownerFilter !== "all" || crmFilter !== "all" || followUpFilter !== "all";
-  const dueCount = (loaded?.rows ?? []).filter(({ lead }) => isDue(lead.nextFollowUpOn) && !["won", "lost"].includes(lead.stage)).length;
+  // Counted on the server over every lead in view, not just this page.
+  const dueCount = leadSummary.data?.dueSoon ?? 0;
 
   return (
     <div className={cn("mx-auto flex flex-col", view === "board" ? "h-full" : "max-w-[1500px]")}>
@@ -540,7 +542,7 @@ export default function LeadsPage() {
       </div>
 
       {/* ── Stats strip ── */}
-      {loaded && !loaded.error && rows.length > 0 && view !== "quality" && <LeadQualityBar rows={rows} />}
+      {loaded && !loaded.error && rows.length > 0 && view !== "quality" && leadSummary.data && <LeadQualityBar summary={leadSummary.data} />}
 
       {!loaded ? (
         <div role="status" className="space-y-px px-6 pt-2">

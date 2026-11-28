@@ -6,19 +6,18 @@ import { cn } from "@/lib/utils";
 import { LEAD_STAGES as stages, stageLabel as label } from "@/lib/lead-stages";
 import { sourceMeta } from "@/lib/lead-sources";
 import { SourceBadge } from "@/components/shared/source-badge";
-import { isDue } from "@/components/crm/follow-up";
+import { isOverdue } from "@/components/crm/follow-up";
 import type { Row } from "./types";
 
-export function LeadQualityBar({ rows }: { rows: Row[] }) {
-  const leads = rows.map(({ lead }) => lead);
-  const total = leads.length;
-  const converted = leads.filter((l) => l.stage === "converted").length;
-  const conversion = total > 0 ? Math.round((converted / total) * 100) : 0;
-  const overdue = leads.filter((l) => isDue(l.nextFollowUpOn) && !["converted", "lost"].includes(l.stage)).length;
-  const stageNew = leads.filter((l) => l.stage === "new").length;
-  const active = leads.filter((l) => !["converted", "lost"].includes(l.stage)).length;
-  const qualified = leads.filter((l) => ["qualified", "converted"].includes(l.stage)).length;
-  const qualifyRate = total > 0 ? Math.round((qualified / total) * 100) : 0;
+/** /leads/summary: header counts over every lead in view, not one page. */
+export interface LeadSummary {
+  total: number; new: number; active: number; qualified: number; converted: number; lost: number;
+  overdue: number; dueToday: number; dueSoon: number; unassigned: number;
+  qualifyRate: number; conversionRate: number;
+}
+
+export function LeadQualityBar({ summary }: { summary: LeadSummary }) {
+  const { conversionRate: conversion, overdue, new: stageNew, active, qualifyRate } = summary;
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-6 py-2 text-[11px] text-muted-foreground">
@@ -51,7 +50,7 @@ export function LeadQualityAnalysis({ rows }: { rows: Row[] }) {
   const sourceRows = Object.entries(sourceCounts).sort((a, b) => b[1].total - a[1].total);
 
   const withFollowUp = leads.filter((l) => l.nextFollowUpOn && !["converted", "lost"].includes(l.stage)).length;
-  const overdue = leads.filter((l) => isDue(l.nextFollowUpOn) && !["converted", "lost"].includes(l.stage)).length;
+  const overdue = leads.filter((l) => isOverdue(l.nextFollowUpOn) && !["converted", "lost"].includes(l.stage)).length;
   const noFollowUp = leads.filter((l) => !l.nextFollowUpOn && !["converted", "lost"].includes(l.stage)).length;
   const withEmail = leads.filter((l) => l.email).length;
   const withCompany = leads.filter((l) => l.company).length;

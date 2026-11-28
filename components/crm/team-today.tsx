@@ -33,7 +33,7 @@ export function TeamToday({ leads, deals }: { leads: Lead[]; deals: Deal[] }) {
   for (const deal of deals) {
     const item = row(deal.ownerId, deal.ownerName);
     if (!["won", "lost"].includes(deal.stage)) item.pipeline += Number(deal.amount);
-    if (deal.stage === "won" && monthOf(deal.updatedAt) === month) { item.wonThisMonth += 1; item.wonValue += Number(deal.amount); }
+    if (deal.stage === "won" && deal.wonAt && monthOf(deal.wonAt) === month) { item.wonThisMonth += 1; item.wonValue += Number(deal.amount); }
   }
   const list = [...rows.values()].sort((a, b) => Number(a.key === "nobody") - Number(b.key === "nobody") || b.overdue - a.overdue || b.pipeline - a.pipeline);
   if (!list.length) return null;

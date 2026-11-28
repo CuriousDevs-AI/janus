@@ -32,9 +32,19 @@ class Activity:
     won_value: Decimal
 
 
+def _tz_day(column: Any, tz: str = "Asia/Kolkata") -> Any:
+    """The local date of a timestamp column in the given timezone."""
+    return cast(func.timezone(tz, column), Date)
+
+
 def _ist_day(column: Any) -> Any:
     """The India date of a timestamp column."""
-    return cast(func.timezone("Asia/Kolkata", column), Date)
+    return _tz_day(column)
+
+
+def _won_at_col() -> Any:
+    """The best available won timestamp: won_at if set, else updated_at for old data."""
+    return func.coalesce(Deal.won_at, Deal.updated_at)
 
 
 async def pipeline(db: AsyncSession, tenant_id: int, crm_id: int | None = None) -> Pipeline:
@@ -73,7 +83,7 @@ async def activity(
     deal_f = [
         Deal.tenant_id == tenant_id,
         Deal.stage == "won",
-        _ist_day(Deal.updated_at).between(start, end),
+        _ist_day(_won_at_col()).between(start, end),
     ]
     if crm_id is not None:
         lead_f.append(Lead.crm_id == crm_id)
@@ -122,7 +132,7 @@ async def daily(
     if crm_id is not None:
         lead_f.append(Lead.crm_id == crm_id)
         deal_f.append(Deal.crm_id == crm_id)
-    won_day = _ist_day(Deal.updated_at)
+    won_day = _ist_day(_won_at_col())
     leads: dict[date, int] = {
         day: int(count)
         for day, count in (
@@ -170,11 +180,15 @@ async def quiet_leads(
     db: AsyncSession, tenant_id: int, today: date, limit: int = 5, crm_id: int | None = None
 ) -> tuple[int, list[QuietLead]]:
     """Open leads nobody has touched for QUIET_DAYS or more: how many, and the longest-waiting."""
-    from datetime import UTC, datetime, time, timedelta
+    from datetime import datetime, time, timedelta
+    from zoneinfo import ZoneInfo
 
     from janus_api.crm.models import Contact
 
-    cutoff = datetime.combine(today - timedelta(days=QUIET_DAYS), time.max, UTC)
+    # The end of that India day, so "quiet for N days" counts whole India days.
+    cutoff = datetime.combine(
+        today - timedelta(days=QUIET_DAYS), time.max, ZoneInfo("Asia/Kolkata")
+    )
     quiet = [
         Lead.tenant_id == tenant_id,
         Lead.stage.not_in(("won", "lost")),
@@ -197,7 +211,7 @@ async def quiet_leads(
             name=row.name or "Unnamed lead",
             company=row.company,
             stage=row.stage,
-            days=(today - row.last_activity_at.date()).days,
+            days=(today - row.last_activity_at.astimezone(ZoneInfo("Asia/Kolkata")).date()).days,
         )
         for row in rows
     ]
@@ -283,7 +297,7 @@ async def reps(
         .where(
             *deal_f,
             Deal.stage == "won",
-            _ist_day(Deal.updated_at).between(start, end),
+            _ist_day(_won_at_col()).between(start, end),
         )
         .group_by(Lead.owner_id)
     )
@@ -372,7 +386,7 @@ async def won_deals(
     deal_f = [
         Deal.tenant_id == tenant_id,
         Deal.stage == "won",
-        _ist_day(Deal.updated_at).between(start, end),
+        _ist_day(_won_at_col()).between(start, end),
     ]
     if crm_id is not None:
         deal_f.append(Deal.crm_id == crm_id)
@@ -461,14 +475,14 @@ async def closed(
             select(
                 func.count(Deal.id),
                 func.coalesce(func.sum(Deal.amount), 0),
-                func.avg(func.extract("epoch", Deal.updated_at - Lead.created_at) / 86400),
+                func.avg(func.extract("epoch", _won_at_col() - Lead.created_at) / 86400),
             )
             .select_from(Deal)
             .join(Lead, (Lead.tenant_id == Deal.tenant_id) & (Lead.id == Deal.lead_id))
             .where(
                 *deal_f,
                 Deal.stage == "won",
-                _ist_day(Deal.updated_at).between(start, end),
+                _ist_day(_won_at_col()).between(start, end),
             )
         )
     ).one()

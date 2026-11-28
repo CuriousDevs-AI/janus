@@ -1,22 +1,27 @@
 """List contacts with search, tag filtering and pagination."""
 
+from typing import Any
+
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.crm import schemas
-from janus_api.crm.models import Contact, ContactTag, CrmTag
+from janus_api.crm.models import Contact, ContactTag, CrmTag, Lead
 
 
 async def list_contacts(
     db: AsyncSession,
     tenant_id: int,
     *,
+    visible_leads: list[Any] | None = None,
     search: str | None = None,
     tag_id: int | None = None,
     after_id: int = 0,
     limit: int = 50,
 ) -> list[schemas.ContactListRow]:
     q = select(Contact).where(Contact.tenant_id == tenant_id, Contact.id > after_id)
+    if visible_leads is not None:
+        q = q.where(Contact.id.in_(select(Lead.contact_id).where(*visible_leads)))
 
     if search:
         pattern = f"%{search}%"

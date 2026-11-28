@@ -49,44 +49,57 @@ export function barColor(stageColor: string) {
 
 export const AVAILABLE_COLORS = STAGE_COLORS;
 
-interface StoreData {
-  store_key: string;
-  version: number;
-  data: PipelineConfig | null;
+interface WorkspaceRow {
+  id: string;
+  isDefault: boolean;
+  pipelineStages: PipelineStage[];
 }
 
-export function usePipelineConfig(enabled = true) {
-  const store = useApi<StoreData>(enabled ? "/workspace-state/janus.pipeline.v1" : null);
+/**
+ * The pipeline of a CRM workspace (the default one unless `crmId` is given). This is the one
+ * source of stage names, order and probability: the board, deal pages and the forecast all read
+ * the same list, and saving here is checked by the server.
+ */
+export function usePipelineConfig(enabled = true, crmId?: string | null) {
+  const workspaces = useApi<WorkspaceRow[]>(enabled ? "/crm-workspaces" : null);
   const [saving, setSaving] = useState(false);
 
-  const config: PipelineConfig = useMemo(() => {
-    if (store.data?.data?.stages?.length) return store.data.data;
-    return { stages: DEFAULT_STAGES };
-  }, [store.data]);
+  const workspace = useMemo(() => {
+    const rows = workspaces.data ?? [];
+    return rows.find((w) => (crmId ? w.id === crmId : w.isDefault)) ?? rows[0];
+  }, [workspaces.data, crmId]);
 
-  const version = store.data?.version ?? 0;
+  const config: PipelineConfig = useMemo(
+    () => (workspace?.pipelineStages?.length ? { stages: workspace.pipelineStages } : { stages: DEFAULT_STAGES }),
+    [workspace],
+  );
 
   const stages = config.stages;
   const openStages = stages.filter((s) => s.key !== "won" && s.key !== "lost");
   const stageMap = useMemo(() => new Map(stages.map((s) => [s.key, s])), [stages]);
 
   const save = useCallback(async (newStages: PipelineStage[]) => {
+    if (!workspace) return;
     setSaving(true);
     try {
-      await api("/workspace-state/janus.pipeline.v1", {
-        method: "PUT",
-        body: JSON.stringify({ data: { stages: newStages }, expected_version: version }),
+      await api(`/crm-workspaces/${workspace.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ pipelineStages: newStages }),
       });
       toast.success("Pipeline stages saved");
-      store.reload();
+      workspaces.reload();
     } catch (e) {
       toast.error(message(e));
     } finally {
       setSaving(false);
     }
-  }, [version, store]);
+  }, [workspace, workspaces]);
 
-  return { stages, openStages, stageMap, config, save, saving, loading: !store.data && !store.error, reload: store.reload };
+  return {
+    stages, openStages, stageMap, config, save, saving,
+    loading: enabled && !workspaces.data && !workspaces.error,
+    reload: workspaces.reload,
+  };
 }
 
 export function toSlug(label: string): string {

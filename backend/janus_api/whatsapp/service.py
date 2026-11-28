@@ -12,6 +12,7 @@ from sqlalchemy.orm import aliased
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
+from janus_api.core import paging
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, digest, now, random_token
@@ -235,15 +236,31 @@ async def conversations(
         .join(Contact, Contact.id == Conversation.contact_id)
         .outerjoin(LeadOwner, LeadOwner.id == primary_lead)
         .outerjoin(AssignedUser, AssignedUser.id == Conversation.assigned_user_id)
-        .where(visible.exists())
+        # Visible when the person can see the customer's lead, or the chat is assigned to them.
+        .where(or_(visible.exists(), Conversation.assigned_user_id == actor.user.id))
     )
     if conversation_id is not None:
         query = query.where(Conversation.id == conversation_id)
     if contact_id is not None:
         query = query.where(Conversation.contact_id == contact_id)
+    # Latest message first; "Older" continues after the given chat in that same order.
+    keys = [
+        paging.SortKey(Conversation.last_message_at, descending=True),
+        paging.SortKey(Conversation.id, descending=True),
+    ]
     if before_id:
-        query = query.where(Conversation.id < before_id)
-    rows = (await db.execute(query.order_by(Conversation.id.desc()).limit(limit))).all()
+        anchor = (
+            await db.execute(
+                select(Conversation.last_message_at, Conversation.id).where(
+                    Conversation.tenant_id == actor.session.tenant_id,
+                    Conversation.id == before_id,
+                )
+            )
+        ).first()
+        if anchor is None:
+            raise paging.missing_anchor()
+        query = query.where(paging.after(keys, list(anchor)))
+    rows = (await db.execute(query.order_by(*paging.order_by(keys)).limit(limit))).all()
     conv_ids = [r[0].id for r in rows]
     tag_rows = (
         (
@@ -452,9 +469,12 @@ async def assign_conversation(
 ) -> schemas.ConversationOut:
     thread = await get_conversation(db, actor, conversation_id)
     if user_id is not None:
-        assignee = await db.get(User, user_id)
-        if assignee is None:
-            raise ApiError("user_not_found", "That team member was not found.", 404)
+        # Only an active member of this company, and only someone the assigner may give work to.
+        from janus_api.crm.activities import check_assignable
+
+        await check_assignable(
+            db, actor.session.tenant_id, actor.user.id, actor.permissions, user_id
+        )
     thread.assigned_user_id = user_id
     await db.flush()
     record(

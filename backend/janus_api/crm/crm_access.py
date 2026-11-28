@@ -1,9 +1,13 @@
 """CRM workspace visibility: which CRMs an actor may see."""
 
-from sqlalchemy import select
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.crm.models import CrmMember, CrmWorkspace
+from janus_api.core.errors import ApiError
+from janus_api.crm.models import Activity, CrmMember, CrmWorkspace, Deal, Lead
 from janus_api.org.models import Membership
 
 
@@ -47,3 +51,88 @@ async def can_access_crm(
     if ids is None:
         return True
     return crm_id in ids
+
+
+@dataclass(frozen=True)
+class CrmScope:
+    """What one person may see in CRM: whose records (owners) and which workspaces.
+
+    Every CRM read uses these filters, so a rep sees the same slice on every screen and a
+    workspace's members are the only ones who see its records. `None` means "no limit".
+    """
+
+    tenant_id: int
+    user_id: int
+    owners: list[int] | None
+    crm_ids: list[int] | None
+    # Records saved before workspaces existed have no crm_id; they belong to the default workspace.
+    include_no_crm: bool
+
+    def workspace(self, column: Any) -> list[Any]:
+        if self.crm_ids is None:
+            return []
+        allowed = column.in_(self.crm_ids)
+        return [or_(allowed, column.is_(None)) if self.include_no_crm else allowed]
+
+    def leads(self) -> list[Any]:
+        f: list[Any] = [Lead.tenant_id == self.tenant_id, *self.workspace(Lead.crm_id)]
+        if self.owners is not None:
+            f.append(Lead.owner_id.in_(self.owners))
+        return f
+
+    def deals(self) -> list[Any]:
+        """Deals whose lead this person may see (deal visibility follows the lead's owner)."""
+        f: list[Any] = [Deal.tenant_id == self.tenant_id, *self.workspace(Deal.crm_id)]
+        if self.owners is not None:
+            f.append(
+                Deal.lead_id.in_(
+                    select(Lead.id).where(
+                        Lead.tenant_id == self.tenant_id, Lead.owner_id.in_(self.owners)
+                    )
+                )
+            )
+        return f
+
+    def activities(self) -> list[Any]:
+        f: list[Any] = [
+            Activity.tenant_id == self.tenant_id,
+            Activity.deleted_at.is_(None),
+            *self.workspace(Activity.crm_id),
+        ]
+        if self.owners is not None:
+            f.append(Activity.assigned_to.in_(self.owners))
+        return f
+
+
+async def crm_scope(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    crm_id: int | None = None,
+) -> CrmScope:
+    """The scope for this person, narrowed to one workspace when `crm_id` is given.
+
+    Asking for a workspace the person may not see is "not found", never an empty answer that looks
+    like real zeros.
+    """
+    from janus_api.crm.service import visible_owners
+
+    owners = await visible_owners(db, tenant_id, user_id, permissions)
+    crm_ids = await visible_crm_ids(db, tenant_id, user_id, permissions)
+    default_id = await db.scalar(
+        select(CrmWorkspace.id).where(
+            CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.is_default.is_(True)
+        )
+    )
+    if crm_id is not None:
+        exists = await db.scalar(
+            select(CrmWorkspace.id).where(
+                CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.id == crm_id
+            )
+        )
+        if exists is None or (crm_ids is not None and crm_id not in crm_ids):
+            raise ApiError("not_found", "CRM workspace not found.", 404)
+        crm_ids = [crm_id]
+    include_no_crm = crm_ids is None or (default_id is not None and default_id in crm_ids)
+    return CrmScope(tenant_id, user_id, owners, crm_ids, include_no_crm)

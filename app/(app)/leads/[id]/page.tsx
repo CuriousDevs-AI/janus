@@ -27,7 +27,8 @@ import {
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { Contact, Deal, DealEvent, Lead, LeadEvent } from "@/lib/api/types";
+import type { Activity, Contact, Deal, DealEvent, Lead, LeadEvent } from "@/lib/api/types";
+import { ActivityForm } from "@/components/crm/activity-form";
 import { FollowUpBox, followUpWords, type LeadNote } from "@/components/crm/follow-up";
 import { useSession } from "@/components/auth/session-provider";
 import { LeadDeal } from "@/components/deals/deal-form";
@@ -241,6 +242,7 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
   const deal = useApi<Deal>(lead.data?.dealId ? `/deals/${encodeURIComponent(lead.data.dealId)}` : null);
   const dealEvents = useApi<DealEvent[]>(deal.data ? `/deals/${encodeURIComponent(deal.data.id)}/events?limit=50` : null);
   const notes = useApi<LeadNote[]>(`/leads/${encodeURIComponent(id)}/notes`);
+  const leadActivities = useApi<Activity[]>(`/activities?lead_id=${id}&scope=mine&limit=20`);
   const leadEvents = useApi<LeadEvent[]>(`/leads/${encodeURIComponent(id)}/events?limit=50`);
   const team = useApi<TeamMember[]>("/members?limit=100");
   const [editOpen, setEditOpen] = useState(false);
@@ -520,7 +522,30 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
             </div>
           </section>
 
-          {!isTerminal && <FollowUpBox leadId={leadData.id} onSaved={() => { notes.reload(); lead.reload(); }} />}
+          {!isTerminal && <FollowUpBox leadId={leadData.id} onSaved={() => { notes.reload(); lead.reload(); leadActivities.reload(); }} />}
+
+          {(leadActivities.data ?? []).length > 0 && (
+            <section className="rounded-xl border border-border bg-surface p-5 shadow-sm">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-sm font-semibold">Activities</h2>
+                <Link href="/activities" className="text-[11px] font-medium text-accent hover:underline">View all</Link>
+              </div>
+              <div className="mt-3 space-y-1.5">
+                {(leadActivities.data ?? []).map((a) => (
+                  <div key={a.id} className={`flex items-center gap-2.5 rounded-lg border border-border p-2.5 text-xs ${a.completedAt ? "opacity-50" : ""}`}>
+                    <span className={`inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-2 ${a.kind === "call" ? "text-emerald-500" : a.kind === "meeting" ? "text-blue-500" : a.kind === "email" ? "text-amber-500" : "text-muted-foreground"}`}>
+                      {a.kind === "call" ? <Phone className="size-3" /> : a.kind === "meeting" ? <CalendarClock className="size-3" /> : a.kind === "email" ? <Mail className="size-3" /> : <FileText className="size-3" />}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <span className="font-medium">{a.subject}</span>
+                      {a.dueAt && <span className="ml-2 text-muted-foreground">{new Date(a.dueAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })}</span>}
+                    </div>
+                    {a.completedAt ? <Badge variant="success" className="text-[9px]">Done</Badge> : a.priority === "high" ? <Badge variant="danger" className="text-[9px]">High</Badge> : null}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           <section className="rounded-xl border border-border bg-surface p-5 shadow-sm">
             <div className="flex items-center justify-between gap-3">

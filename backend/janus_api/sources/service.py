@@ -1,13 +1,15 @@
 from cryptography.fernet import InvalidToken
-from sqlalchemy import and_, func, select, true
+from sqlalchemy import Date, and_, cast, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
+from janus_api.core import calendar as cal
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import cipher, now, random_token
 from janus_api.crm.models import CrmWorkspace, Lead
 from janus_api.crm.service import capture
+from janus_api.org.overview import company_calendar
 from janus_api.org.service import lock_workspace
 from janus_api.sources import schemas
 from janus_api.sources.models import ChannelVote, IngestReceipt, RawEvent, SourceConnection
@@ -198,7 +200,9 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
             IngestReceipt.connection_id.in_(conn_ids),
         )
     )
-    today = now().date()
+    # "Today" is the company's day, not the server's UTC day.
+    clock = await company_calendar(db, tenant_id)
+    today = cal.today_in(clock.timezone)
     leads_today = await db.scalar(
         select(func.count(Lead.id))
         .join(IngestReceipt, Lead.receipt_id == IngestReceipt.id)
@@ -206,7 +210,7 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
             Lead.tenant_id == tenant_id,
             IngestReceipt.tenant_id == tenant_id,
             IngestReceipt.connection_id.in_(conn_ids),
-            func.date(Lead.created_at) == today,
+            cast(func.timezone(clock.timezone, Lead.created_at), Date) == today,
         )
     )
     failed = await db.scalar(

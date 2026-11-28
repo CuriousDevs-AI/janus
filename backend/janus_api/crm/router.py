@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -11,11 +11,13 @@ from janus_api.auth.models import User
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, require
+from janus_api.core.errors import ApiError
 from janus_api.crm import (
     account,
     activities,
     attachments,
     contacts_list,
+    crm_access,
     crm_workspace,
     custom_fields,
     deal_items,
@@ -38,17 +40,37 @@ from janus_api.crm import (
 from janus_api.crm import (
     template_schemas as tpl_schemas,
 )
-from janus_api.crm.models import ContactEntry, Lead
+from janus_api.crm.models import ContactEntry, CrmQuote, Deal, Lead
+from janus_api.org.overview import CompanyCalendar, company_calendar
 
 IST = ZoneInfo("Asia/Kolkata")
 router = APIRouter(prefix="/v1", tags=["CRM"])
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Writer = Annotated[Actor, Depends(require("leads:write"))]
+# Finding and merging duplicates looks across every rep's customers, so it needs company-wide reach.
+CompanyWide = Annotated[Actor, Depends(require("leads:read_all"))]
+GoalsManager = Annotated[Actor, Depends(require("goals:manage"))]
+
+
+async def _company_wide_writer(actor: CompanyWide) -> Actor:
+    if "leads:write" not in actor.permissions:
+        raise ApiError("forbidden", "You cannot change leads.", 403)
+    return actor
+
+
+CompanyWideWriter = Annotated[Actor, Depends(_company_wide_writer)]
 Admin = Annotated[Actor, Depends(require("settings:manage"))]
 # Owners and managers hand leads to their team.
 Assigner = Annotated[Actor, Depends(require("leads:assign"))]
 Limit = Annotated[int, Query(ge=1, le=100)]
 AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
+
+
+@router.get("/leads/summary", response_model=schemas.LeadSummaryOut)
+async def lead_summary(actor: Reader, db: Db, crm_id: int | None = None) -> schemas.LeadSummaryOut:
+    return await service.lead_summary(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
+    )
 
 
 @router.get("/leads", response_model=list[schemas.LeadOut])
@@ -186,9 +208,8 @@ async def add_lead_note(
 async def lead_events(
     lead_id: Identifier, actor: Reader, db: Db, limit: Limit = 50
 ) -> list[schemas.LeadEvent]:
-    return await service.lead_events(
-        db, actor.session.tenant_id, lead_id, limit
-    )
+    await _visible_lead(db, actor, lead_id)
+    return await service.lead_events(db, actor.session.tenant_id, lead_id, limit)
 
 
 @router.post("/leads/assign", response_model=schemas.AssignOut)
@@ -265,6 +286,15 @@ async def update_contact_consent(
         actor.permissions,
         contact_id,
         data,
+    )
+
+
+@router.get("/customers/summary", response_model=schemas.CustomerSummaryOut)
+async def customer_summary(
+    actor: Reader, db: Db, crm_id: int | None = None
+) -> schemas.CustomerSummaryOut:
+    return await service.customer_summary(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
     )
 
 
@@ -361,7 +391,13 @@ async def deals_list(
     crm_id: int | None = None,
 ) -> list[schemas.DealOut]:
     return await deals.list_deals(
-        db, actor, after_id, limit, stage=stage, owner_id=owner_id, crm_id=crm_id,
+        db,
+        actor,
+        after_id,
+        limit,
+        stage=stage,
+        owner_id=owner_id,
+        crm_id=crm_id,
     )
 
 
@@ -447,24 +483,63 @@ async def contact_detail_view(
 async def list_activities(
     actor: Reader,
     db: Db,
+    scope: str = "mine",
+    bucket: str | None = None,
     contact_id: Identifier | None = None,
     lead_id: Identifier | None = None,
     deal_id: Identifier | None = None,
-    after_id: AfterId = 0,
+    assignee_id: Identifier | None = None,
     limit: Limit = 50,
+    cursor: str | None = None,
     crm_id: int | None = None,
     kind: str | None = None,
+    q: str | None = None,
+    due_from: date | None = None,
+    due_to: date | None = None,
 ) -> list[schemas.ActivityOut]:
     return await activities.list_activities(
         db,
         actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        scope=scope,
+        bucket=bucket,
+        from_date=activities.ist_day_start(due_from) if due_from else None,
+        to_date=activities.ist_day_start(due_to + timedelta(days=1)) if due_to else None,
         contact_id=contact_id,
         lead_id=lead_id,
         deal_id=deal_id,
-        after_id=after_id,
-        limit=limit,
-        crm_id=crm_id,
+        assignee_id=assignee_id,
         kind=kind,
+        crm_id=crm_id,
+        q=q,
+        limit=limit,
+        cursor=cursor,
+    )
+
+
+@router.get("/activities/summary", response_model=schemas.ActivitySummaryOut)
+async def activities_summary(
+    actor: Reader,
+    db: Db,
+    scope: str = "mine",
+    crm_id: int | None = None,
+) -> schemas.ActivitySummaryOut:
+    return await activities.activity_summary(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions,
+        scope=scope, crm_id=crm_id,
+    )
+
+
+@router.get("/activities/team", response_model=list[schemas.ActivityTeamMemberOut])
+async def activities_team(
+    actor: Reader,
+    db: Db,
+    crm_id: int | None = None,
+) -> list[schemas.ActivityTeamMemberOut]:
+    return await activities.team_stats(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions,
+        crm_id=crm_id,
     )
 
 
@@ -475,10 +550,7 @@ async def create_activity(
     db: Db,
 ) -> schemas.ActivityOut:
     return await activities.create_activity(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        data,
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, data,
     )
 
 
@@ -490,11 +562,7 @@ async def update_activity(
     db: Db,
 ) -> schemas.ActivityOut:
     return await activities.update_activity(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        activity_id,
-        data,
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id, data,
     )
 
 
@@ -506,21 +574,48 @@ async def complete_activity(
     db: Db,
 ) -> schemas.ActivityOut:
     return await activities.complete_activity(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        activity_id,
-        data,
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id, data,
+    )
+
+
+@router.post("/activities/{activity_id}/reschedule", response_model=schemas.ActivityOut)
+async def reschedule_activity(
+    activity_id: Identifier,
+    data: schemas.ActivityRescheduleIn,
+    actor: Writer,
+    db: Db,
+) -> schemas.ActivityOut:
+    return await activities.reschedule_activity(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id, data,
+    )
+
+
+@router.post("/activities/{activity_id}/reopen", response_model=schemas.ActivityOut)
+async def reopen_activity(
+    activity_id: Identifier,
+    actor: Writer,
+    db: Db,
+) -> schemas.ActivityOut:
+    return await activities.reopen_activity(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id,
+    )
+
+
+@router.post("/activities/bulk")
+async def activities_bulk(
+    data: schemas.ActivityBulkIn,
+    actor: Writer,
+    db: Db,
+) -> dict:
+    return await activities.bulk_action(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, data,
     )
 
 
 @router.delete("/activities/{activity_id}", status_code=204)
 async def delete_activity(activity_id: Identifier, actor: Writer, db: Db) -> None:
     await activities.delete_activity(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        activity_id,
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id,
     )
 
 
@@ -542,6 +637,14 @@ async def create_tag(data: schemas.TagIn, actor: Writer, db: Db) -> schemas.TagO
 @router.delete("/tags/{tag_id}", status_code=204)
 async def delete_tag(tag_id: Identifier, actor: Writer, db: Db) -> None:
     await tags.delete_tag(db, actor.session.tenant_id, actor.user.id, tag_id)
+
+
+@router.get("/leads/{lead_id}/tags", response_model=list[schemas.TagOut])
+async def lead_tags(lead_id: Identifier, actor: Reader, db: Db) -> list[schemas.TagOut]:
+    """The lead's tags, for someone allowed to see the lead."""
+    tenant_id = actor.session.tenant_id
+    await service._visible_lead(db, tenant_id, actor.user.id, actor.permissions, lead_id)
+    return await tags.tags_for_lead(db, tenant_id, lead_id)
 
 
 @router.post("/leads/{lead_id}/tags", status_code=204)
@@ -638,6 +741,7 @@ async def delete_product(product_id: Identifier, actor: Writer, db: Db) -> None:
 
 @router.get("/deals/{deal_id}/items", response_model=list[schemas.DealItemOut])
 async def list_deal_items(deal_id: Identifier, actor: Reader, db: Db) -> list[schemas.DealItemOut]:
+    await deals.get(db, actor, deal_id)
     return await deal_items.list_items(db, actor.session.tenant_id, deal_id)
 
 
@@ -648,6 +752,7 @@ async def add_deal_item(
     actor: Writer,
     db: Db,
 ) -> schemas.DealItemOut:
+    await deals.get(db, actor, deal_id)
     return await deal_items.add_item(db, actor.session.tenant_id, actor.user.id, deal_id, data)
 
 
@@ -659,6 +764,7 @@ async def update_deal_item(
     actor: Writer,
     db: Db,
 ) -> schemas.DealItemOut:
+    await deals.get(db, actor, deal_id)
     return await deal_items.update_item(
         db,
         actor.session.tenant_id,
@@ -676,6 +782,7 @@ async def remove_deal_item(
     actor: Writer,
     db: Db,
 ) -> None:
+    await deals.get(db, actor, deal_id)
     await deal_items.remove_item(db, actor.session.tenant_id, actor.user.id, deal_id, item_id)
 
 
@@ -690,7 +797,13 @@ async def list_quotes(
     db: Db,
     deal_id: Identifier | None = None,
 ) -> list[schemas.QuoteOut]:
-    return await quotes.list_quotes(db, actor.session.tenant_id, deal_id=deal_id)
+    if deal_id is not None:
+        await deals.get(db, actor, deal_id)
+        return await quotes.list_quotes(db, actor.session.tenant_id, deal_id=deal_id)
+    # Only quotes on deals this person may see.
+    visible = set(await _visible_deal_ids(db, actor))
+    rows = await quotes.list_quotes(db, actor.session.tenant_id)
+    return [q for q in rows if int(q.dealId) in visible]
 
 
 @router.post("/deals/{deal_id}/quote", response_model=schemas.QuoteOut, status_code=201)
@@ -700,11 +813,13 @@ async def create_quote(
     actor: Writer,
     db: Db,
 ) -> schemas.QuoteOut:
+    await deals.get(db, actor, deal_id)
     return await quotes.create_quote(db, actor.session.tenant_id, actor.user.id, deal_id, data)
 
 
 @router.get("/quotes/{quote_id}", response_model=schemas.QuoteOut)
 async def get_quote(quote_id: Identifier, actor: Reader, db: Db) -> schemas.QuoteOut:
+    await _visible_quote(db, actor, quote_id)
     return await quotes.get_quote(db, actor.session.tenant_id, quote_id)
 
 
@@ -715,6 +830,7 @@ async def update_quote(
     actor: Writer,
     db: Db,
 ) -> schemas.QuoteOut:
+    await _visible_quote(db, actor, quote_id)
     return await quotes.update_quote_status(
         db,
         actor.session.tenant_id,
@@ -731,9 +847,8 @@ async def revise_quote(
     actor: Writer,
     db: Db,
 ) -> schemas.QuoteOut:
-    return await quotes.revise_quote(
-        db, actor.session.tenant_id, actor.user.id, quote_id, data
-    )
+    await _visible_quote(db, actor, quote_id)
+    return await quotes.revise_quote(db, actor.session.tenant_id, actor.user.id, quote_id, data)
 
 
 @router.get(
@@ -743,6 +858,7 @@ async def revise_quote(
 async def quote_versions(
     quote_id: Identifier, actor: Reader, db: Db
 ) -> list[schemas.QuoteVersionOut]:
+    await _visible_quote(db, actor, quote_id)
     return await quotes.list_versions(db, actor.session.tenant_id, quote_id)
 
 
@@ -751,11 +867,24 @@ async def quote_versions(
 # ---------------------------------------------------------------------------
 
 
+async def _report_scope(
+    db: Db, actor: Actor, crm_id: int | None
+) -> tuple[crm_access.CrmScope, CompanyCalendar]:
+    """What this person may see, and the company's clock: the same for every dashboard figure."""
+    tenant_id = actor.session.tenant_id
+    scope = await crm_access.crm_scope(
+        db, tenant_id, actor.user.id, actor.permissions, crm_id
+    )
+    return scope, await company_calendar(db, tenant_id)
+
+
 @router.get("/dashboard/stats", response_model=schemas.DashboardStats)
 async def dashboard_stats(
-    actor: Reader, db: Db, crm_id: int | None = None,
+    actor: Reader,
+    db: Db,
+    crm_id: int | None = None,
 ) -> schemas.DashboardStats:
-    return await reports.dashboard_stats(db, actor.session.tenant_id, crm_id=crm_id)
+    return await reports.dashboard_stats(db, *await _report_scope(db, actor, crm_id))
 
 
 @router.get("/dashboard/funnel", response_model=list[schemas.FunnelData])
@@ -765,7 +894,7 @@ async def dashboard_funnel(
     days: Annotated[int, Query(ge=1, le=366)] = 30,
     crm_id: int | None = None,
 ) -> list[schemas.FunnelData]:
-    return await reports.funnel_data(db, actor.session.tenant_id, days, crm_id=crm_id)
+    return await reports.funnel_data(db, *await _report_scope(db, actor, crm_id), days)
 
 
 @router.get("/dashboard/reps", response_model=list[schemas.RepPerformance])
@@ -775,7 +904,7 @@ async def dashboard_reps(
     days: Annotated[int, Query(ge=1, le=366)] = 30,
     crm_id: int | None = None,
 ) -> list[schemas.RepPerformance]:
-    return await reports.rep_performance(db, actor.session.tenant_id, days, crm_id=crm_id)
+    return await reports.rep_performance(db, *await _report_scope(db, actor, crm_id), days)
 
 
 @router.get("/dashboard/sources", response_model=list[schemas.SourceBreakdown])
@@ -785,7 +914,7 @@ async def dashboard_sources(
     days: Annotated[int, Query(ge=1, le=366)] = 30,
     crm_id: int | None = None,
 ) -> list[schemas.SourceBreakdown]:
-    return await reports.source_breakdown(db, actor.session.tenant_id, days, crm_id=crm_id)
+    return await reports.source_breakdown(db, *await _report_scope(db, actor, crm_id), days)
 
 
 @router.get("/dashboard/daily", response_model=list[schemas.DailyPoint])
@@ -795,7 +924,7 @@ async def dashboard_daily(
     days: Annotated[int, Query(ge=1, le=366)] = 30,
     crm_id: int | None = None,
 ) -> list[schemas.DailyPoint]:
-    return await reports.daily_trend(db, actor.session.tenant_id, days, crm_id=crm_id)
+    return await reports.daily_trend(db, *await _report_scope(db, actor, crm_id), days)
 
 
 @router.get("/dashboard/revenue-trend", response_model=list[schemas.RevenueTrendPoint])
@@ -805,7 +934,7 @@ async def dashboard_revenue_trend(
     months: Annotated[int, Query(ge=1, le=24)] = 12,
     crm_id: int | None = None,
 ) -> list[schemas.RevenueTrendPoint]:
-    return await reports.revenue_trend(db, actor.session.tenant_id, months, crm_id=crm_id)
+    return await reports.revenue_trend(db, *await _report_scope(db, actor, crm_id), months)
 
 
 @router.get("/dashboard/cycle-trend", response_model=list[schemas.CycleTrendPoint])
@@ -815,7 +944,7 @@ async def dashboard_cycle_trend(
     months: Annotated[int, Query(ge=1, le=24)] = 12,
     crm_id: int | None = None,
 ) -> list[schemas.CycleTrendPoint]:
-    return await reports.cycle_trend(db, actor.session.tenant_id, months, crm_id=crm_id)
+    return await reports.cycle_trend(db, *await _report_scope(db, actor, crm_id), months)
 
 
 @router.get("/dashboard/activity-stats", response_model=list[schemas.ActivityStatsOut])
@@ -823,8 +952,9 @@ async def dashboard_activity_stats(
     actor: Reader,
     db: Db,
     days: Annotated[int, Query(ge=1, le=366)] = 30,
+    crm_id: int | None = None,
 ) -> list[schemas.ActivityStatsOut]:
-    return await reports.activity_stats(db, actor.session.tenant_id, days)
+    return await reports.activity_stats(db, *await _report_scope(db, actor, crm_id), days)
 
 
 # ---------------------------------------------------------------------------
@@ -868,9 +998,14 @@ async def list_contacts(
     after_id: AfterId = 0,
     limit: Limit = 50,
 ) -> list[schemas.ContactListRow]:
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions
+    )
     return await contacts_list.list_contacts(
         db,
         actor.session.tenant_id,
+        # Only people with a lead this person may see; everyone for company-wide readers.
+        visible_leads=None if scope.owners is None and scope.crm_ids is None else scope.leads(),
         search=q,
         tag_id=tag_id,
         after_id=after_id,
@@ -885,6 +1020,7 @@ async def list_contacts(
 
 @router.get("/leads/{lead_id}/score", response_model=schemas.LeadScoreOut)
 async def lead_score(lead_id: Identifier, actor: Reader, db: Db) -> schemas.LeadScoreOut:
+    await _visible_lead(db, actor, lead_id)
     return await scoring.get_lead_score(db, actor.session.tenant_id, lead_id)
 
 
@@ -905,7 +1041,7 @@ async def get_forecast(
     period: str = Query(pattern=r"^\d{4}-\d{2}$"),
     crm_id: int | None = None,
 ) -> schemas.ForecastOut:
-    return await forecasting.get_forecast(db, actor.session.tenant_id, period, crm_id=crm_id)
+    return await forecasting.get_forecast(db, *await _report_scope(db, actor, crm_id), period)
 
 
 @router.get("/forecast/reps", response_model=list[schemas.RepAttainmentOut])
@@ -915,15 +1051,20 @@ async def forecast_reps(
     period: str = Query(pattern=r"^\d{4}-\d{2}$"),
     crm_id: int | None = None,
 ) -> list[schemas.RepAttainmentOut]:
-    return await forecasting.rep_attainment(db, actor.session.tenant_id, period, crm_id=crm_id)
+    return await forecasting.rep_attainment(db, *await _report_scope(db, actor, crm_id), period)
 
 
 @router.post("/targets", response_model=schemas.TargetOut, status_code=201)
 async def set_target(
-    data: schemas.TargetIn, actor: Writer, db: Db, crm_id: int | None = None
+    data: schemas.TargetIn, actor: GoalsManager, db: Db, crm_id: int | None = None
 ) -> schemas.TargetOut:
+    """Setting a target is a manager's decision, not every rep's (goals:manage)."""
     return await forecasting.set_target(
-        db, actor.session.tenant_id, actor.user.id, data, crm_id=crm_id,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        data,
+        crm_id=crm_id,
     )
 
 
@@ -1029,7 +1170,11 @@ async def download_attachment(
         return Response(status_code=404)
     with open(full_path, "rb") as f:
         data = f.read()
-    disposition = "inline" if a.content_type in IMAGE_TYPES or a.content_type == "application/pdf" else "inline"
+    disposition = (
+        "inline"
+        if a.content_type in IMAGE_TYPES or a.content_type == "application/pdf"
+        else "inline"
+    )
     name = quote(a.filename)
     return Response(
         content=data,
@@ -1161,18 +1306,30 @@ async def update_template(
 
 
 @router.post("/templates/{template_id}/duplicate", response_model=tpl_schemas.TemplateOut)
-async def duplicate_template(template_id: Identifier, actor: Admin, db: Db) -> tpl_schemas.TemplateOut:
-    return await template_service.duplicate_template(db, actor.session.tenant_id, actor.user.id, template_id)
+async def duplicate_template(
+    template_id: Identifier, actor: Admin, db: Db
+) -> tpl_schemas.TemplateOut:
+    return await template_service.duplicate_template(
+        db, actor.session.tenant_id, actor.user.id, template_id
+    )
 
 
 @router.post("/templates/{template_id}/archive", response_model=tpl_schemas.TemplateOut)
-async def archive_template(template_id: Identifier, actor: Admin, db: Db) -> tpl_schemas.TemplateOut:
-    return await template_service.archive_template(db, actor.session.tenant_id, actor.user.id, template_id)
+async def archive_template(
+    template_id: Identifier, actor: Admin, db: Db
+) -> tpl_schemas.TemplateOut:
+    return await template_service.archive_template(
+        db, actor.session.tenant_id, actor.user.id, template_id
+    )
 
 
 @router.post("/templates/{template_id}/restore", response_model=tpl_schemas.TemplateOut)
-async def restore_template(template_id: Identifier, actor: Admin, db: Db) -> tpl_schemas.TemplateOut:
-    return await template_service.restore_template(db, actor.session.tenant_id, actor.user.id, template_id)
+async def restore_template(
+    template_id: Identifier, actor: Admin, db: Db
+) -> tpl_schemas.TemplateOut:
+    return await template_service.restore_template(
+        db, actor.session.tenant_id, actor.user.id, template_id
+    )
 
 
 @router.delete("/templates/{template_id}", status_code=204)
@@ -1180,15 +1337,21 @@ async def delete_template(template_id: Identifier, actor: Admin, db: Db) -> None
     await template_service.delete_template(db, actor.session.tenant_id, actor.user.id, template_id)
 
 
-@router.get("/templates/{template_id}/versions", response_model=list[tpl_schemas.TemplateVersionOut])
-async def get_template_versions(template_id: Identifier, actor: Reader, db: Db) -> list[tpl_schemas.TemplateVersionOut]:
+@router.get(
+    "/templates/{template_id}/versions", response_model=list[tpl_schemas.TemplateVersionOut]
+)
+async def get_template_versions(
+    template_id: Identifier, actor: Reader, db: Db
+) -> list[tpl_schemas.TemplateVersionOut]:
     return await template_service.get_versions(db, actor.session.tenant_id, template_id)
 
 
-@router.post(
-    "/templates/validate", response_model=tpl_schemas.TemplateValidationResult
-)
-async def validate_template(data: tpl_schemas.TemplateCreateIn) -> tpl_schemas.TemplateValidationResult:
+@router.post("/templates/validate", response_model=tpl_schemas.TemplateValidationResult)
+async def validate_template(
+    data: tpl_schemas.TemplateCreateIn,
+    actor: Reader,
+    db: Db,
+) -> tpl_schemas.TemplateValidationResult:
     return template_service.validate_template(
         data.channel,
         {
@@ -1297,6 +1460,66 @@ async def delete_sequence(sequence_id: Identifier, actor: Writer, db: Db) -> Non
     await sequences.delete_sequence(db, actor.session.tenant_id, actor.user.id, sequence_id)
 
 
+@router.post(
+    "/sequences/{sequence_id}/enroll",
+    response_model=list[schemas.EnrollmentOut],
+    status_code=201,
+)
+async def enroll_in_sequence(
+    sequence_id: Identifier,
+    data: schemas.EnrollIn,
+    actor: Writer,
+    db: Db,
+) -> list[schemas.EnrollmentOut]:
+    return await sequences.enroll_leads(
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        sequence_id,
+        data,
+    )
+
+
+@router.get(
+    "/sequences/{sequence_id}/enrollments",
+    response_model=list[schemas.EnrollmentOut],
+)
+async def list_enrollments(
+    sequence_id: Identifier,
+    actor: Reader,
+    db: Db,
+) -> list[schemas.EnrollmentOut]:
+    return await sequences.list_enrollments(db, actor.session.tenant_id, sequence_id)
+
+
+@router.get(
+    "/sequences/{sequence_id}/stats",
+    response_model=schemas.EnrollmentStatsOut,
+)
+async def sequence_stats(
+    sequence_id: Identifier,
+    actor: Reader,
+    db: Db,
+) -> schemas.EnrollmentStatsOut:
+    return await sequences.enrollment_stats(db, actor.session.tenant_id, sequence_id)
+
+
+@router.delete("/sequences/{sequence_id}/enrollments/{enrollment_id}", status_code=204)
+async def unenroll_from_sequence(
+    sequence_id: Identifier,
+    enrollment_id: Identifier,
+    actor: Writer,
+    db: Db,
+) -> None:
+    await sequences.unenroll(
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        sequence_id,
+        enrollment_id,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Web forms
 # ---------------------------------------------------------------------------
@@ -1304,10 +1527,14 @@ async def delete_sequence(sequence_id: Identifier, actor: Writer, db: Db) -> Non
 
 @router.get("/web-forms", response_model=list[schemas.WebFormOut])
 async def list_web_forms(
-    actor: Reader, db: Db, crm_id: int | None = None,
+    actor: Reader,
+    db: Db,
+    crm_id: int | None = None,
 ) -> list[schemas.WebFormOut]:
     return await web_forms.list_forms(
-        db, actor.session.tenant_id, crm_id=crm_id,
+        db,
+        actor.session.tenant_id,
+        crm_id=crm_id,
     )
 
 
@@ -1319,7 +1546,11 @@ async def create_web_form(
     crm_id: int | None = None,
 ) -> schemas.WebFormOut:
     return await web_forms.create_form(
-        db, actor.session.tenant_id, actor.user.id, data, crm_id=crm_id,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        data,
+        crm_id=crm_id,
     )
 
 
@@ -1375,7 +1606,7 @@ async def submit_web_form(
 )
 async def find_entity_duplicates(
     entity_type: str,
-    actor: Reader,
+    actor: CompanyWide,
     db: Db,
 ) -> list[schemas.DuplicateGroupOut]:
     return await duplicates.find_duplicates(db, actor.session.tenant_id, entity_type)
@@ -1388,7 +1619,7 @@ async def find_entity_duplicates(
 async def merge_duplicates(
     group_id: Identifier,
     data: schemas.MergeIn,
-    actor: Writer,
+    actor: CompanyWideWriter,
     db: Db,
 ) -> schemas.MergeResult:
     return await duplicates.merge_contacts(
@@ -1403,7 +1634,7 @@ async def merge_duplicates(
 @router.post("/duplicates/{group_id}/dismiss", status_code=204)
 async def dismiss_duplicate(
     group_id: Identifier,
-    actor: Writer,
+    actor: CompanyWideWriter,
     db: Db,
 ) -> None:
     await duplicates.dismiss_duplicate(db, actor.session.tenant_id, actor.user.id, group_id)
@@ -1425,19 +1656,28 @@ async def list_crm_workspaces(actor: Reader, db: Db) -> list[schemas.CrmWorkspac
     status_code=201,
 )
 async def create_crm_workspace(
-    data: schemas.CrmWorkspaceIn, actor: Admin, db: Db,
+    data: schemas.CrmWorkspaceIn,
+    actor: Admin,
+    db: Db,
 ) -> schemas.CrmWorkspaceOut:
     return await crm_workspace.create_crm(
-        db, actor.session.tenant_id, actor.user.id, data,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        data,
     )
 
 
 @router.get("/crm-workspaces/{crm_id}", response_model=schemas.CrmWorkspaceOut)
 async def get_crm_workspace(
-    crm_id: Identifier, actor: Reader, db: Db,
+    crm_id: Identifier,
+    actor: Reader,
+    db: Db,
 ) -> schemas.CrmWorkspaceOut:
     return await crm_workspace.get_crm(
-        db, actor.session.tenant_id, crm_id,
+        db,
+        actor.session.tenant_id,
+        crm_id,
     )
 
 
@@ -1449,7 +1689,11 @@ async def update_crm_workspace(
     db: Db,
 ) -> schemas.CrmWorkspaceOut:
     return await crm_workspace.update_crm(
-        db, actor.session.tenant_id, actor.user.id, crm_id, data,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        crm_id,
+        data,
     )
 
 
@@ -1458,10 +1702,15 @@ async def update_crm_workspace(
     response_model=schemas.CrmWorkspaceOut,
 )
 async def archive_crm_workspace(
-    crm_id: Identifier, actor: Admin, db: Db,
+    crm_id: Identifier,
+    actor: Admin,
+    db: Db,
 ) -> schemas.CrmWorkspaceOut:
     return await crm_workspace.archive_crm(
-        db, actor.session.tenant_id, actor.user.id, crm_id,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        crm_id,
     )
 
 
@@ -1470,10 +1719,14 @@ async def archive_crm_workspace(
     response_model=list[schemas.CrmMemberOut],
 )
 async def list_crm_members(
-    crm_id: Identifier, actor: Reader, db: Db,
+    crm_id: Identifier,
+    actor: Reader,
+    db: Db,
 ) -> list[schemas.CrmMemberOut]:
     return await crm_workspace.list_members(
-        db, actor.session.tenant_id, crm_id,
+        db,
+        actor.session.tenant_id,
+        crm_id,
     )
 
 
@@ -1489,7 +1742,11 @@ async def add_crm_member(
     db: Db,
 ) -> schemas.CrmMemberOut:
     return await crm_workspace.add_member(
-        db, actor.session.tenant_id, actor.user.id, crm_id, data,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        crm_id,
+        data,
     )
 
 
@@ -1498,10 +1755,19 @@ async def add_crm_member(
     response_model=schemas.CrmMemberOut,
 )
 async def update_crm_member(
-    crm_id: Identifier, member_id: Identifier, data: schemas.CrmMemberUpdate, actor: Admin, db: Db,
+    crm_id: Identifier,
+    member_id: Identifier,
+    data: schemas.CrmMemberUpdate,
+    actor: Admin,
+    db: Db,
 ) -> schemas.CrmMemberOut:
     return await crm_workspace.update_member_role(
-        db, actor.session.tenant_id, actor.user.id, crm_id, member_id, data.role,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        crm_id,
+        member_id,
+        data.role,
     )
 
 
@@ -1510,10 +1776,17 @@ async def update_crm_member(
     status_code=204,
 )
 async def remove_crm_member(
-    crm_id: Identifier, member_id: Identifier, actor: Admin, db: Db,
+    crm_id: Identifier,
+    member_id: Identifier,
+    actor: Admin,
+    db: Db,
 ) -> None:
     await crm_workspace.remove_member(
-        db, actor.session.tenant_id, actor.user.id, crm_id, member_id,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        crm_id,
+        member_id,
     )
 
 
@@ -1621,7 +1894,9 @@ async def update_contact_entry(
     if data.status is not None:
         allowed = FEEDBACK_STATUSES if e.entry_type == "feedback" else ISSUE_STATUSES
         if data.status not in allowed:
-            raise ApiError("invalid_status", f"Status must be one of: {', '.join(sorted(allowed))}", 422)
+            raise ApiError(
+                "invalid_status", f"Status must be one of: {', '.join(sorted(allowed))}", 422
+            )
         e.status = data.status
         if data.status in ("closed", "fixed", "responded"):
             e.resolved_at = now()
@@ -1631,3 +1906,34 @@ async def update_contact_entry(
         e.assigned_to = data.assignedTo
     await db.flush()
     return _entry_out(e)
+
+
+# ---------------------------------------------------------------------------
+# Visibility guards shared by the routes above
+# ---------------------------------------------------------------------------
+
+
+async def _visible_lead(db: Db, actor: Actor, lead_id: int) -> Lead:
+    """The lead if this person may see it, else 404 (the same rule as the lead list)."""
+    return await service._visible_lead(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, lead_id
+    )
+
+
+async def _visible_deal_ids(db: Db, actor: Actor) -> list[int]:
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions
+    )
+    return list((await db.scalars(select(Deal.id).where(*scope.deals()))).all())
+
+
+async def _visible_quote(db: Db, actor: Actor, quote_id: int) -> None:
+    """404 unless the quote exists and its deal is one this person may see."""
+    deal_id = await db.scalar(
+        select(CrmQuote.deal_id).where(
+            CrmQuote.tenant_id == actor.session.tenant_id, CrmQuote.id == quote_id
+        )
+    )
+    if deal_id is None:
+        raise ApiError("not_found", "Quote not found.", 404)
+    await deals.get(db, actor, deal_id)

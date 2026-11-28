@@ -1,24 +1,27 @@
 import hashlib
 import json
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import cast
 
 import phonenumbers
 from pydantic import ValidationError
-from sqlalchemy import case, func, literal, select, text
+from sqlalchemy import case, func, literal, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.business.service import enqueue_event
+from janus_api.core import paging
+from janus_api.crm import crm_access
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
 from janus_api.crm import schemas
-from janus_api.crm.models import Contact, CustomerNote, Deal, Lead, LeadNote
+from janus_api.crm.models import Activity, Contact, CustomerNote, Deal, Lead, LeadNote
 from janus_api.crm.schemas import CapturedContact, ContactOut, LeadOut, LeadSource, ManualLeadIn
-from janus_api.org.service import active_member, teammate_user_ids
+from janus_api.org.service import active_member, membership_for_user, reports_under, teammate_user_ids
 from janus_api.sources.models import IngestReceipt, SourceConnection
 
 
@@ -227,8 +230,52 @@ async def visible_owners(
         return None
     owners = [user_id]
     if "leads:read_team" in permissions:
+        # Include teammates (flat team membership) + anyone under me in reporting line
         owners.extend(await teammate_user_ids(db, tenant_id, user_id))
-    return owners
+        mid = await membership_for_user(db, tenant_id, user_id)
+        if mid is not None:
+            subordinates = await reports_under(db, tenant_id, mid)
+            owners.extend(uid for uid in subordinates if uid not in owners)
+    return list(dict.fromkeys(owners))  # deduplicate, preserve order
+
+
+async def _hand_over(
+    db: AsyncSession, tenant_id: int, lead_ids: list[int], new_owner: int | None
+) -> None:
+    """A lead's deal and its open follow-up tasks go with the lead to its new owner."""
+    if not lead_ids:
+        return
+    await db.execute(
+        update(Deal)
+        .where(Deal.tenant_id == tenant_id, Deal.lead_id.in_(lead_ids))
+        .values(owner_id=new_owner)
+    )
+    if new_owner is not None:
+        await db.execute(
+            update(Activity)
+            .where(
+                Activity.tenant_id == tenant_id,
+                Activity.lead_id.in_(lead_ids),
+                Activity.source == "follow_up",
+                Activity.completed_at.is_(None),
+                Activity.deleted_at.is_(None),
+            )
+            .values(assigned_to=new_owner)
+        )
+
+
+def _lead_sort(sort: str | None) -> list[paging.SortKey]:
+    """The lead list's order; every option ends with the id so it is total."""
+    if sort == "follow_up":
+        return [paging.SortKey(Lead.next_follow_up_on), paging.SortKey(Lead.id)]
+    if sort == "last_activity":
+        return [
+            paging.SortKey(Lead.last_activity_at, descending=True),
+            paging.SortKey(Lead.id, descending=True),
+        ]
+    if sort == "oldest":
+        return [paging.SortKey(Lead.id)]
+    return [paging.SortKey(Lead.id, descending=True)]
 
 
 async def list_leads(
@@ -247,14 +294,22 @@ async def list_leads(
     crm_id: int | None = None,
     sort: str | None = None,
 ) -> list[LeadOut]:
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
-    query = select(Lead).where(Lead.tenant_id == tenant_id)
+    # Whose leads and which workspaces this person may see; a workspace they may not see is a 404.
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    query = select(Lead).where(*scope.leads())
+    keys = _lead_sort(sort)
     if after_id:
-        query = query.where(Lead.id > after_id)
-    if crm_id is not None:
-        query = query.where(Lead.crm_id == crm_id)
-    if owners is not None:
-        query = query.where(Lead.owner_id.in_(owners))
+        # Continue after that row in this sort's order, so pages never repeat or skip.
+        anchor = (
+            await db.execute(
+                select(*[k.column for k in keys]).where(
+                    Lead.tenant_id == tenant_id, Lead.id == after_id
+                )
+            )
+        ).first()
+        if anchor is None:
+            raise paging.missing_anchor()
+        query = query.where(paging.after(keys, list(anchor)))
     if lead_id is not None:
         query = query.where(Lead.id == lead_id)
     if stage is not None:
@@ -304,12 +359,7 @@ async def list_leads(
             )
             .outerjoin(User, User.id == Lead.owner_id)
             .with_only_columns(Lead, Contact, User)
-            .order_by(
-                Lead.next_follow_up_on.asc().nulls_last() if sort == "follow_up"
-                else Lead.last_activity_at.desc() if sort == "last_activity"
-                else Lead.id.asc() if sort == "oldest"
-                else Lead.id.desc()
-            )
+            .order_by(*paging.order_by(keys))
             .limit(limit)
         )
     ).all()
@@ -368,11 +418,28 @@ async def update_lead(
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)
 
+    # A field the client did not send keeps its current value: changing the stage from a board or
+    # a dropdown must not wipe the name, phone, requirement or its status.
+    sent = data.model_fields_set
+    raw_phone = data.phone if "phone" in sent else contact.phone_e164
+    raw_email = data.email if "email" in sent else contact.email
+    new_name = data.name if "name" in sent else (contact.name or "")
+    new_company = data.company if "company" in sent else (contact.company or "")
+    new_requirement = data.requirement if "requirement" in sent else (lead.requirement or "")
+    new_requirement_status = (
+        data.requirementStatus if "requirementStatus" in sent else lead.requirement_status
+    )
+    new_stage = data.stage if "stage" in sent else lead.stage
+    if "stage" in sent:
+        lost_category, lost_reason = data.lostCategory, data.lostReason
+    else:
+        lost_category, lost_reason = lead.lost_category, lead.lost_reason or ""
+
     try:
-        phone = normalize_phone(data.phone)
+        phone = normalize_phone(raw_phone)
     except ProcessingError as error:
         raise ApiError("invalid_phone", "Enter a valid phone number.", 422) from error
-    email = str(data.email).casefold() if data.email else None
+    email = str(raw_email).casefold() if raw_email else None
     if not phone and not email:
         raise ApiError("missing_contact_identity", "Add a phone number or email.", 422)
     if phone:
@@ -411,23 +478,23 @@ async def update_lead(
     old_requirement = lead.requirement or ""
     old_stage = lead.stage
 
-    contact.name = data.name.strip()
-    contact.phone_e164 = phone
-    contact.email = email
-    contact.company = data.company.strip()
-    lead.requirement = data.requirement.strip()
-    lead.requirement_status = data.requirementStatus
     if old_stage == "converted":
         raise ApiError(
             "lead_converted",
             "This lead was converted to a deal. Track progress on the deal instead.",
             409,
         )
-    lead.stage = data.stage
-    if data.stage == "lost":
+    contact.name = new_name.strip()
+    contact.phone_e164 = phone
+    contact.email = email
+    contact.company = new_company.strip()
+    lead.requirement = new_requirement.strip()
+    lead.requirement_status = new_requirement_status
+    lead.stage = new_stage
+    if new_stage == "lost":
         lead.next_follow_up_on = None
     lead.last_activity_at = now()
-    set_lost(lead, data.stage, data.lostCategory, data.lostReason, lead.last_activity_at)
+    set_lost(lead, new_stage, lost_category, lost_reason, lead.last_activity_at)
     await db.flush()
     changes: dict[str, str | int | bool] = {"lead_id": lead.id}
     if old_stage != lead.stage:
@@ -557,10 +624,8 @@ async def update_contact(
     contact_id: int,
     data: schemas.ContactUpdate,
 ) -> ContactOut:
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-    if owners is not None:
-        visible = visible.where(Lead.owner_id.in_(owners))
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
+    visible = select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads())
     contact = await db.scalar(
         select(Contact)
         .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists())
@@ -568,11 +633,14 @@ async def update_contact(
     )
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)
+    # Only what was sent changes; a field sent as null is cleared (GSTIN, terms, credit limit).
+    sent = data.model_fields_set
     try:
-        phone = normalize_phone(data.phone)
+        phone = normalize_phone(data.phone if "phone" in sent else contact.phone_e164)
     except ProcessingError as error:
         raise ApiError("invalid_phone", "Enter a valid phone number.", 422) from error
-    email = str(data.email).casefold() if data.email else None
+    raw_email = data.email if "email" in sent else contact.email
+    email = str(raw_email).casefold() if raw_email else None
     if not phone and not email:
         raise ApiError("missing_contact_identity", "Add a phone number or email.", 422)
     if phone:
@@ -603,18 +671,20 @@ async def update_contact(
                 "That email belongs to another contact.",
                 409,
             )
-    contact.name = data.name.strip()
+    if "name" in sent:
+        contact.name = data.name.strip()
     contact.phone_e164 = phone
     contact.email = email
-    contact.company = data.company.strip()
-    if data.paymentTerms is not None:
-        contact.payment_terms = data.paymentTerms
-    if data.creditLimit is not None:
+    if "company" in sent:
+        contact.company = data.company.strip()
+    if "paymentTerms" in sent:
+        contact.payment_terms = data.paymentTerms or None
+    if "creditLimit" in sent:
         contact.credit_limit = data.creditLimit
-    if data.gstin is not None:
-        contact.gstin = data.gstin
-    if data.placeOfSupply is not None:
-        contact.place_of_supply = data.placeOfSupply
+    if "gstin" in sent:
+        contact.gstin = (data.gstin or "").strip().upper() or None
+    if "placeOfSupply" in sent:
+        contact.place_of_supply = data.placeOfSupply or None
     await db.flush()
     record(
         db,
@@ -921,7 +991,7 @@ async def list_customers(
     include_archived: bool = False,
 ) -> list[schemas.CustomerListRow]:
     """Paged customer list with lead/deal summaries, respecting lead-owner visibility."""
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
 
     # Stage rank for furthest-stage aggregation.
     stage_rank = case(
@@ -952,16 +1022,12 @@ async def list_customers(
             Deal,
             (Deal.lead_id == Lead.id) & (Deal.tenant_id == Lead.tenant_id) & (Deal.stage != "lost"),
         )
-        .where(Lead.tenant_id == tenant_id)
+        .where(*scope.leads())
     )
     if not include_archived:
         base = base.where(Contact.archived_at.is_(None))
-    if crm_id is not None:
-        base = base.where(Lead.crm_id == crm_id)
     if owner_id is not None:
         base = base.where(Lead.owner_id == owner_id)
-    if owners is not None:
-        base = base.where(Lead.owner_id.in_(owners))
 
     # Text search across contact fields.
     if query:
@@ -990,13 +1056,24 @@ async def list_customers(
 
     sub = base.subquery()
 
-    # Pagination by contact_id.
-    outer = (
-        select(sub)
-        .where(sub.c.contact_id > after_id)
-        .order_by(sub.c.last_activity_at.desc().nullslast(), sub.c.contact_id)
-        .limit(limit)
-    )
+    # Most recently active first; pages continue after the given customer in that same order.
+    keys = [
+        paging.SortKey(sub.c.last_activity_at, descending=True),
+        paging.SortKey(sub.c.contact_id),
+    ]
+    outer = select(sub)
+    if after_id:
+        anchor = (
+            await db.execute(
+                select(sub.c.last_activity_at, sub.c.contact_id).where(
+                    sub.c.contact_id == after_id
+                )
+            )
+        ).first()
+        if anchor is None:
+            raise paging.missing_anchor()
+        outer = outer.where(paging.after(keys, list(anchor)))
+    outer = outer.order_by(*paging.order_by(keys)).limit(limit)
     rows = (await db.execute(outer)).all()
 
     # Reverse map stage rank to label.
@@ -1058,6 +1135,12 @@ _JOURNEY_ACTIONS = {
     "lead.deleted": "Lead deleted",
     "deal.created": "Converted to deal",
     "deal.updated": "Deal updated",
+    "deal.stage_changed": "Deal stage changed",
+    "deal.won": "Deal won",
+    "deal.lost": "Deal lost",
+    "deal.reopened": "Deal reopened",
+    "deal.amount_changed": "Deal amount changed",
+    "deal.close_date_changed": "Close date changed",
     "activity.created": "Activity logged",
     "activity.completed": "Activity completed",
     "contact.updated": "Contact updated",
@@ -1083,6 +1166,18 @@ def _journey_detail(action: str, details: dict) -> str:
         if from_s and to_s:
             return f"Deal: {from_s.replace('_', ' ').title()} → {to_s.replace('_', ' ').title()}"
         return f"Deal stage: {to_s or details.get('stage', '—')}"
+    if action == "deal.stage_changed":
+        return f"{details.get('from', '—').replace('_', ' ').title()} → {details.get('to', '—').replace('_', ' ').title()}"
+    if action == "deal.won":
+        return f"Amount: {details.get('amount', '—')}"
+    if action == "deal.lost":
+        return details.get("reason", "")
+    if action == "deal.reopened":
+        return f"Reopened from {details.get('from', '—')}"
+    if action == "deal.amount_changed":
+        return f"{details.get('from', '—')} → {details.get('to', '—')}"
+    if action == "deal.close_date_changed":
+        return f"{details.get('from', '—')} → {details.get('to', '—')}"
     if action == "lead.assigned":
         return f"{details.get('leads', 1)} lead(s) assigned"
     if action == "lead.followed_up":
@@ -1179,6 +1274,7 @@ async def contact_bulk_assign(
     ).all()
     for lead in leads:
         lead.owner_id = owner.id if owner else None
+    await _hand_over(db, tenant_id, [lead.id for lead in leads], owner.id if owner else None)
     await db.flush()
     record(
         db,
@@ -1232,10 +1328,8 @@ async def _visible_lead(
     db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], lead_id: int
 ) -> Lead:
     """The lead, if this person may see it; the same rule as the lead list."""
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
-    query = select(Lead).where(Lead.tenant_id == tenant_id, Lead.id == lead_id)
-    if owners is not None:
-        query = query.where(Lead.owner_id.in_(owners))
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
+    query = select(Lead).where(*scope.leads(), Lead.id == lead_id)
     lead = await db.scalar(query)
     if lead is None:
         raise ApiError("not_found", "Lead not found.", 404)
@@ -1305,6 +1399,52 @@ async def add_note(
         tenant_id=tenant_id,
         details={"lead_id": lead.id, "next": str(data.nextFollowUpOn or "")},
     )
+    # Writing a follow-up means the rep did follow up: the open follow-up task this replaces is done,
+    # so tasks do not pile up and the lead's date always matches the Task Center.
+    from janus_api.crm.activities import _sync_lead_follow_up
+
+    open_follow_ups = (
+        await db.scalars(
+            select(Activity).where(
+                Activity.tenant_id == tenant_id,
+                Activity.lead_id == lead.id,
+                Activity.source == "follow_up",
+                Activity.completed_at.is_(None),
+                Activity.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    for done in open_follow_ups:
+        done.completed_at = now()
+        done.completed_by = user_id
+        done.outcome = done.outcome or "completed"
+        done.outcome_note = note.body[:500]
+    if data.nextFollowUpOn:
+        from datetime import timedelta, timezone
+        ist = timezone(timedelta(hours=5, minutes=30))
+        due_dt = datetime.combine(data.nextFollowUpOn, datetime.min.time().replace(hour=10), tzinfo=ist)
+        contact_name = ""
+        if lead.contact_id:
+            c = await db.scalar(select(Contact).where(Contact.id == lead.contact_id, Contact.tenant_id == tenant_id))
+            contact_name = (c.name if c else "") or ""
+        a = Activity(
+            tenant_id=tenant_id,
+            kind="call",
+            subject=f"Follow up with {contact_name or 'lead'}",
+            description="",
+            lead_id=lead.id,
+            contact_id=lead.contact_id,
+            owner_id=user_id,
+            assigned_to=lead.owner_id or user_id,
+            created_by=user_id,
+            due_at=due_dt,
+            all_day=True,
+            source="follow_up",
+            crm_id=lead.crm_id,
+        )
+        db.add(a)
+        await db.flush()
+    await _sync_lead_follow_up(db, tenant_id, lead.id)
     author = await db.get(User, user_id)
     return schemas.NoteOut(
         id=str(note.id),
@@ -1344,6 +1484,7 @@ async def assign_leads(
         raise ApiError("not_found", "One of these leads no longer exists.", 404)
     for lead in leads:
         lead.owner_id = owner.id if owner else None
+    await _hand_over(db, tenant_id, [lead.id for lead in leads], owner.id if owner else None)
     await db.flush()
     record(
         db,
@@ -1460,9 +1601,13 @@ async def lead_detail(
 
     lead_out = await get_lead(db, tenant_id, user_id, permissions, lead_id)
     notes = await list_notes(db, tenant_id, user_id, permissions, lead_id, limit=50)
+    # Everything this person may see on the record (their own, their team's, or all), not only theirs.
     activities_list = await act_svc.list_activities(
         db,
         tenant_id,
+        user_id,
+        permissions,
+        scope="all",
         lead_id=lead_id,
         limit=50,
     )
@@ -1552,9 +1697,13 @@ async def contact_detail(
                 open_deal_value += deal.amount
 
     notes = await list_customer_notes(db, tenant_id, user_id, permissions, contact_id, limit=50)
+    # Everything this person may see on the record (their own, their team's, or all), not only theirs.
     activities_list = await act_svc.list_activities(
         db,
         tenant_id,
+        user_id,
+        permissions,
+        scope="all",
         contact_id=contact_id,
         limit=50,
     )
@@ -1667,3 +1816,111 @@ async def bulk_delete(
         details={"count": deleted},
     )
     return schemas.BulkResult(affected=deleted)
+
+
+ACTIVE_LEAD = ("converted", "lost")
+
+
+async def lead_summary(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], crm_id: int | None
+) -> schemas.LeadSummaryOut:
+    """Header counts over every lead this person may see, in the company's day."""
+    from janus_api.core import calendar as cal
+    from janus_api.org.overview import company_calendar
+
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    today = cal.today_in((await company_calendar(db, tenant_id)).timezone)
+    active = Lead.stage.not_in(ACTIVE_LEAD)
+    row = (
+        await db.execute(
+            select(
+                func.count(Lead.id),
+                func.count(Lead.id).filter(Lead.stage == "new"),
+                func.count(Lead.id).filter(active),
+                func.count(Lead.id).filter(Lead.stage.in_(("qualified", "converted"))),
+                func.count(Lead.id).filter(Lead.stage == "converted"),
+                func.count(Lead.id).filter(Lead.stage == "lost"),
+                func.count(Lead.id).filter(active, Lead.next_follow_up_on < today),
+                func.count(Lead.id).filter(active, Lead.next_follow_up_on == today),
+                func.count(Lead.id).filter(
+                    active, Lead.next_follow_up_on <= today + timedelta(days=1)
+                ),
+                func.count(Lead.id).filter(active, Lead.owner_id.is_(None)),
+            ).where(*scope.leads())
+        )
+    ).one()
+    total, new, act, qualified, converted, lost, overdue, due_today, due_soon, unassigned = (
+        int(v or 0) for v in row
+    )
+    return schemas.LeadSummaryOut(
+        total=total,
+        new=new,
+        active=act,
+        qualified=qualified,
+        converted=converted,
+        lost=lost,
+        overdue=overdue,
+        dueToday=due_today,
+        dueSoon=due_soon,
+        unassigned=unassigned,
+        qualifyRate=round(qualified / total * 100) if total else 0,
+        conversionRate=round(converted / total * 100) if total else 0,
+    )
+
+
+async def customer_summary(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], crm_id: int | None
+) -> schemas.CustomerSummaryOut:
+    """Header counts over every customer this person may see: one row per customer, then totals."""
+    from datetime import UTC, datetime
+
+    from janus_api.core import calendar as cal
+    from janus_api.org.overview import company_calendar
+
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    today = cal.today_in((await company_calendar(db, tenant_id)).timezone)
+    quiet_before = datetime.now(UTC) - timedelta(days=3)
+    active = Lead.stage.not_in(ACTIVE_LEAD)
+    open_deal = Deal.stage.not_in(("won", "lost"))
+    per_customer = (
+        select(
+            Lead.contact_id.label("contact_id"),
+            (func.bool_or(active) | func.bool_or(open_deal).is_(True)).label("active"),
+            func.bool_or(active & (Lead.next_follow_up_on < today)).label("overdue"),
+            func.bool_or(active & (Lead.next_follow_up_on == today)).label("due_today"),
+            func.count(Deal.id).filter(open_deal).label("open_deals"),
+            func.coalesce(func.sum(Deal.amount).filter(open_deal), 0).label("open_value"),
+            func.bool_or(active & (Lead.last_activity_at <= quiet_before)).label("quiet"),
+            func.bool_or(active & Lead.owner_id.is_(None)).label("unassigned"),
+        )
+        .select_from(Lead)
+        .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+        .outerjoin(Deal, (Deal.lead_id == Lead.id) & (Deal.tenant_id == Lead.tenant_id))
+        .where(*scope.leads(), Contact.archived_at.is_(None))
+        .group_by(Lead.contact_id)
+    ).subquery()
+    c = per_customer.c
+    row = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count().filter(c.active.is_(True)),
+                func.count().filter(c.overdue.is_(True)),
+                func.count().filter(c.due_today.is_(True)),
+                func.coalesce(func.sum(c.open_deals), 0),
+                func.coalesce(func.sum(c.open_value), 0),
+                func.count().filter(c.quiet.is_(True)),
+                func.count().filter(c.unassigned.is_(True)),
+            )
+        )
+    ).one()
+    return schemas.CustomerSummaryOut(
+        total=int(row[0]),
+        active=int(row[1]),
+        overdueFollowUps=int(row[2]),
+        dueToday=int(row[3]),
+        openDeals=int(row[4]),
+        openDealValue=format(Decimal(row[5]), ".2f"),
+        needsAttention=int(row[6]),
+        unassigned=int(row[7]),
+    )

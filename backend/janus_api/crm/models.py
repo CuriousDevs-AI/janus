@@ -29,9 +29,7 @@ from janus_api.core.db import Base
 
 class CrmWorkspace(Base):
     __tablename__ = "crm_workspaces"
-    __table_args__ = (
-        UniqueConstraint("tenant_id", "slug", name="uq_crm_workspaces_tenant_slug"),
-    )
+    __table_args__ = (UniqueConstraint("tenant_id", "slug", name="uq_crm_workspaces_tenant_slug"),)
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"), index=True)
     name: Mapped[str] = mapped_column(String(160))
     slug: Mapped[str] = mapped_column(String(60))
@@ -111,7 +109,9 @@ class Lead(Base):
     owner_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     requirement: Mapped[str] = mapped_column(String(4000), default="")
     requirement_status: Mapped[str] = mapped_column(
-        String(20), default="received", server_default="received",
+        String(20),
+        default="received",
+        server_default="received",
     )
     campaign: Mapped[str | None] = mapped_column(String(200))
     recording_reference: Mapped[str | None] = mapped_column(String(2048))
@@ -187,9 +187,36 @@ class Deal(Base):
     lost_reason: Mapped[str] = mapped_column(String(1000), default="")
     lost_category: Mapped[str | None] = mapped_column(String(30))
     lost_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    owner_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    won_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deal_type: Mapped[str] = mapped_column(String(20), default="new", server_default="new")
+    forecast_category: Mapped[str] = mapped_column(String(20), default="pipeline", server_default="pipeline")
+    forecast_category_locked: Mapped[bool] = mapped_column(default=False, server_default="false")
+    next_step: Mapped[str | None] = mapped_column(String(500))
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DealHistory(Base):
+    __tablename__ = "crm_deal_history"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "deal_id"],
+            ["deals.tenant_id", "deals.id"],
+            ondelete="CASCADE",
+            name="fk_deal_history_deal",
+        ),
+        Index("ix_deal_history_tenant_deal", "tenant_id", "deal_id"),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    deal_id: Mapped[int] = mapped_column(BigInteger)
+    field: Mapped[str] = mapped_column(String(30))
+    old_value: Mapped[str | None] = mapped_column(String(500))
+    new_value: Mapped[str | None] = mapped_column(String(500))
+    changed_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Activity(Base):
@@ -208,10 +235,11 @@ class Activity(Base):
         Index("ix_crm_activities_tenant_contact", "tenant_id", "contact_id"),
         Index("ix_crm_activities_tenant_lead", "tenant_id", "lead_id"),
         Index("ix_crm_activities_tenant_deal", "tenant_id", "deal_id"),
-        CheckConstraint(
-            "kind IN ('call', 'meeting', 'email', 'task', 'note')",
-            name="ck_crm_activities_kind",
-        ),
+        Index("ix_crm_activities_tenant_assigned_open", "tenant_id", "assigned_to", "completed_at", "due_at"),
+        Index("ix_crm_activities_tenant_due", "tenant_id", "due_at"),
+        CheckConstraint("kind IN ('call', 'meeting', 'email', 'task', 'note')", name="ck_crm_activities_kind"),
+        CheckConstraint("priority IN ('low', 'normal', 'high')", name="ck_crm_activities_priority"),
+        CheckConstraint("source IN ('manual', 'follow_up', 'sequence', 'automation', 'ai')", name="ck_crm_activities_source"),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
     kind: Mapped[str] = mapped_column(String(20))
@@ -219,12 +247,25 @@ class Activity(Base):
     description: Mapped[str] = mapped_column(Text, default="", server_default="")
     lead_id: Mapped[int | None] = mapped_column(BigInteger)
     deal_id: Mapped[int | None] = mapped_column(BigInteger)
-    contact_id: Mapped[int] = mapped_column(BigInteger)
+    contact_id: Mapped[int | None] = mapped_column(BigInteger)
     owner_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    assigned_to: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    completed_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     outcome: Mapped[str | None] = mapped_column(String(50))
+    outcome_note: Mapped[str] = mapped_column(Text, default="", server_default="")
     duration_seconds: Mapped[int | None] = mapped_column(Integer)
+    priority: Mapped[str] = mapped_column(String(10), default="normal", server_default="normal")
+    all_day: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    remind_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reschedule_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
+    next_activity_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("crm_activities.id", ondelete="SET NULL"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    crm_id: Mapped[int | None] = mapped_column(BigInteger)
+    location: Mapped[str] = mapped_column(String(500), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -523,6 +564,43 @@ class EmailSequence(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class SequenceEnrollment(Base):
+    __tablename__ = "crm_sequence_enrollments"
+    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    sequence_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("crm_email_sequences.id"))
+    lead_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("leads.id"))
+    contact_id: Mapped[int | None] = mapped_column(BigInteger)
+    current_step: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
+    enrolled_by: Mapped[int] = mapped_column(BigInteger)
+    enrolled_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    next_step_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "sequence_id", "lead_id", name="uq_enrollment_tenant_seq_lead"
+        ),
+        Index("ix_enrollment_worker", "tenant_id", "status", "next_step_at"),
+    )
+
+
+class SequenceStepExecution(Base):
+    __tablename__ = "crm_sequence_step_executions"
+    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    enrollment_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("crm_sequence_enrollments.id")
+    )
+    step_index: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    __table_args__ = (
+        UniqueConstraint("enrollment_id", "step_index", name="uq_step_exec_enrollment_step"),
+    )
+
+
 class WebForm(Base):
     __tablename__ = "crm_web_forms"
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
@@ -543,10 +621,9 @@ class WebForm(Base):
 
 class ContactEntry(Base):
     """Feedback or issue tracked against a contact."""
+
     __tablename__ = "contact_entries"
-    __table_args__ = (
-        Index("ix_contact_entries_contact", "tenant_id", "contact_id"),
-    )
+    __table_args__ = (Index("ix_contact_entries_contact", "tenant_id", "contact_id"),)
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
     contact_id: Mapped[int] = mapped_column(BigInteger)
     entry_type: Mapped[str] = mapped_column(String(20))

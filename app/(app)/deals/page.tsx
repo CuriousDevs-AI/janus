@@ -48,10 +48,10 @@ export default function DealsPage() {
   const crmParam = multiCrm && crmFilter !== "all" ? `&crm_id=${crmFilter}` : "";
   const canWrite = can(session, "leads:write");
   const canAdmin = can(session, "settings:manage");
-  const canReadTeam = can(session, "leads:read_team");
   const writable = canWrite;
 
-  const pipeline = usePipelineConfig(canAdmin || canReadTeam);
+  // Everyone reads the workspace pipeline; only admins may change it (checked again on the server).
+  const pipeline = usePipelineConfig(true, crmFilter !== "all" ? crmFilter : null);
   const { stages, stageMap } = pipeline;
   const stageOrder = stages.map((s) => s.key);
 

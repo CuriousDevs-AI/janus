@@ -81,6 +81,18 @@ interface CrmTag {
   color: string;
 }
 
+/** /customers/summary: header counts over every customer in view. */
+interface CustomerSummary {
+  total: number;
+  active: number;
+  overdueFollowUps: number;
+  dueToday: number;
+  openDeals: number;
+  openDealValue: string;
+  needsAttention: number;
+  unassigned: number;
+}
+
 interface CustomerRow {
   contactId: string;
   name: string;
@@ -218,14 +230,17 @@ export default function CustomersPage() {
   );
 
   const serverRows = useMemo(() => customers.data ?? [], [customers.data]);
+  // Header figures come from the server over every customer in view, not from this page of rows.
+  const summary = useApi<CustomerSummary>(`/customers/summary?_=1${crmParam}`);
   const loading = !customers.data && !customers.error;
   const loadError = customers.error;
 
   const reload = useCallback(() => {
     setRefreshing(true);
     customers.reload();
+    summary.reload();
     setTimeout(() => setRefreshing(false), 600);
-  }, [customers]);
+  }, [customers, summary]);
 
   function toggleSort(key: SortKey) {
     if (sortKey === key) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -278,40 +293,19 @@ export default function CustomersPage() {
     return list;
   }, [filtered, sortKey, sortDir]);
 
-  const [todayStr] = useState(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d.toISOString().slice(0, 10);
-  });
-  const [threeDayCutoff] = useState(() =>
-    new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
-  );
   const stats = useMemo(() => {
-    const active = serverRows.filter(
-      (r) => r.stage && !["won", "lost"].includes(r.stage),
-    );
+    const s = summary.data;
     return {
-      total: serverRows.length,
-      activeCount: active.length,
-      overdueFollowUps: serverRows.filter(
-        (r) => r.nextFollowUpOn && r.nextFollowUpOn < todayStr && !["won", "lost"].includes(r.stage),
-      ).length,
-      todayFollowUps: serverRows.filter(
-        (r) => r.nextFollowUpOn === todayStr,
-      ).length,
-      totalRev: serverRows.reduce((s, r) => s + Number(r.dealValue), 0),
-      totalDeals: serverRows.filter((r) => (r.dealCount ?? 0) > 0).length,
-      unassigned: serverRows.filter(
-        (r) => !r.ownerId && !["won", "lost"].includes(r.stage),
-      ).length,
-      needsAttCount: serverRows.filter(
-        (r) =>
-          r.lastActivityAt &&
-          r.lastActivityAt < threeDayCutoff &&
-          !["won", "lost"].includes(r.stage),
-      ).length,
+      total: s?.total ?? 0,
+      activeCount: s?.active ?? 0,
+      overdueFollowUps: s?.overdueFollowUps ?? 0,
+      todayFollowUps: s?.dueToday ?? 0,
+      totalRev: Number(s?.openDealValue ?? 0),
+      totalDeals: s?.openDeals ?? 0,
+      unassigned: s?.unassigned ?? 0,
+      needsAttCount: s?.needsAttention ?? 0,
     };
-  }, [serverRows, threeDayCutoff, todayStr]);
+  }, [summary.data]);
 
   const toggleSelect = (id: string) =>
     setSelectedIds((prev) => {

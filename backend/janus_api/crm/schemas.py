@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -135,6 +136,17 @@ class ContactUpdate(BaseModel):
     gstin: str | None = Field(default=None, max_length=15)
     placeOfSupply: str | None = Field(default=None, max_length=60)
 
+    @field_validator("gstin")
+    @classmethod
+    def gstin_format(cls, value: str | None) -> str | None:
+        """An Indian GSTIN: 2-digit state, 10-character PAN, entity number, 'Z', check character."""
+        if value is None or not value.strip():
+            return value
+        cleaned = value.strip().upper()
+        if not re.fullmatch(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]", cleaned):
+            raise ValueError("Enter a valid 15-character GSTIN, like 27ABCDE1234F1Z5.")
+        return cleaned
+
 
 class ContactConsentUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -226,7 +238,9 @@ class LeadUpdate(BaseModel):
     email: EmailStr | None = None
     company: str = Field(default="", max_length=200)
     requirement: str = Field(default="", max_length=4000)
-    requirementStatus: str = Field(default="received", pattern=r"^(received|evaluating|available|customizing|fulfilled)$")
+    requirementStatus: str = Field(
+        default="received", pattern=r"^(received|evaluating|available|customizing|fulfilled)$"
+    )
     stage: LeadStage = "new"
     lostCategory: LostCategory | None = None
     lostReason: LostNote = ""
@@ -288,6 +302,11 @@ class DealOut(BaseModel):
     lostCategory: LostCategory | None = None
     lostReason: str
     lostAt: datetime | None = None
+    wonAt: datetime | None = None
+    closedAt: datetime | None = None
+    dealType: str = "new"
+    forecastCategory: str = "pipeline"
+    nextStep: str | None = None
     requirement: str = ""
     requirementStatus: str = "received"
     version: int
@@ -421,6 +440,10 @@ ActivityKind = Literal["call", "meeting", "email", "task", "note"]
 ActivityOutcome = Literal[
     "connected",
     "no_answer",
+    "busy",
+    "switched_off",
+    "wrong_number",
+    "call_back_later",
     "left_voicemail",
     "interested",
     "not_interested",
@@ -428,6 +451,18 @@ ActivityOutcome = Literal[
     "completed",
     "cancelled",
 ]
+ActivityPriority = Literal["low", "normal", "high"]
+ActivitySource = Literal["manual", "follow_up", "sequence", "automation", "ai"]
+ActivityScope = Literal["mine", "team", "all"]
+ActivityBucket = Literal["overdue", "today", "upcoming", "later", "no_date", "done"]
+
+
+class ActivityNextStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: ActivityKind = "call"
+    subject: str = Field(default="", max_length=500)
+    dueAt: datetime | None = None
+    allDay: bool = False
 
 
 class ActivityIn(BaseModel):
@@ -437,25 +472,58 @@ class ActivityIn(BaseModel):
     description: str = Field(default="", max_length=5000)
     leadId: str | None = None
     dealId: str | None = None
-    contactId: str
+    contactId: str | None = None
     dueAt: datetime | None = None
+    allDay: bool = False
+    priority: ActivityPriority = "normal"
+    assignedTo: str | None = None
     outcome: ActivityOutcome | None = None
     durationSeconds: int | None = Field(default=None, ge=0, le=86400)
+    remindAt: datetime | None = None
+    location: str = Field(default="", max_length=500)
+    crmId: str | None = None
 
 
 class ActivityUpdate(BaseModel):
+    """PATCH body. Fields not in model_fields_set are skipped; fields explicitly
+    sent as null clear the value (dueAt, assignedTo, remindAt, contactId)."""
+
     model_config = ConfigDict(extra="forbid")
     subject: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=5000)
     dueAt: datetime | None = None
+    allDay: bool | None = None
+    priority: ActivityPriority | None = None
+    assignedTo: str | None = None
     outcome: ActivityOutcome | None = None
     durationSeconds: int | None = Field(default=None, ge=0, le=86400)
+    remindAt: datetime | None = None
+    location: str | None = Field(default=None, max_length=500)
+    contactId: str | None = None
 
 
 class ActivityCompleteIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     outcome: ActivityOutcome | None = None
+    note: str = Field(default="", max_length=5000)
     durationSeconds: int | None = Field(default=None, ge=0, le=86400)
+    next: ActivityNextStep | None = None
+
+
+class ActivityRescheduleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dueAt: datetime
+    allDay: bool = False
+
+
+class ActivityBulkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[str] = Field(min_length=1, max_length=50)
+    action: Literal["complete", "reassign", "reschedule", "delete"]
+    assigneeId: str | None = None
+    dueAt: datetime | None = None
+    allDay: bool = False
+    outcome: ActivityOutcome | None = None
 
 
 class ActivityOut(BaseModel):
@@ -466,15 +534,50 @@ class ActivityOut(BaseModel):
     leadId: str | None
     leadName: str | None = None
     dealId: str | None = None
-    contactId: str
+    dealName: str | None = None
+    contactId: str | None
     contactName: str | None = None
+    contactPhone: str | None = None
     ownerId: str | None
     ownerName: str | None = None
+    assignedTo: str | None = None
+    assigneeName: str | None = None
+    createdBy: str | None = None
+    completedBy: str | None = None
     dueAt: datetime | None
+    allDay: bool = False
     completedAt: datetime | None
     outcome: str | None
+    outcomeNote: str = ""
     durationSeconds: int | None
+    priority: str = "normal"
+    source: str = "manual"
+    rescheduleCount: int = 0
+    remindAt: datetime | None = None
+    nextActivityId: str | None = None
+    crmId: str | None = None
+    location: str = ""
     createdAt: datetime
+
+
+class ActivitySummaryOut(BaseModel):
+    overdue: int = 0
+    today: int = 0
+    upcoming: int = 0
+    later: int = 0
+    noDate: int = 0
+    doneToday: int = 0
+
+
+class ActivityTeamMemberOut(BaseModel):
+    userId: str
+    userName: str
+    open: int = 0
+    overdue: int = 0
+    doneToday: int = 0
+    doneWeek: int = 0
+    completionPct: int = 0
+    callsConnected: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -1064,6 +1167,37 @@ class SequenceOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Sequence enrollments
+# ---------------------------------------------------------------------------
+
+
+class EnrollIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    leadIds: list[str] = Field(min_length=1, max_length=100)
+
+
+class EnrollmentOut(BaseModel):
+    id: str
+    sequenceId: str
+    leadId: str
+    contactId: str | None
+    currentStep: int
+    status: str
+    enrolledBy: str
+    enrolledAt: datetime
+    nextStepAt: datetime | None
+    completedAt: datetime | None
+
+
+class EnrollmentStatsOut(BaseModel):
+    sequenceId: str
+    active: int
+    completed: int
+    failed: int
+    total: int
+
+
+# ---------------------------------------------------------------------------
 # Web forms
 # ---------------------------------------------------------------------------
 
@@ -1193,3 +1327,33 @@ class ContactEntryOut(BaseModel):
     createdBy: str | None
     resolvedAt: datetime | None
     createdAt: datetime
+
+
+class LeadSummaryOut(BaseModel):
+    """Counts for the lead list header, over every lead in view (not one page)."""
+
+    total: int
+    new: int
+    active: int
+    qualified: int
+    converted: int
+    lost: int
+    overdue: int
+    dueToday: int
+    dueSoon: int
+    unassigned: int
+    qualifyRate: int
+    conversionRate: int
+
+
+class CustomerSummaryOut(BaseModel):
+    """Counts for the customer list header, over every customer in view (not one page)."""
+
+    total: int
+    active: int
+    overdueFollowUps: int
+    dueToday: int
+    openDeals: int
+    openDealValue: str
+    needsAttention: int
+    unassigned: int

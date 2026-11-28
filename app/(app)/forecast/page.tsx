@@ -41,7 +41,8 @@ function shiftPeriod(p: string, delta: number) {
 
 export default function ForecastPage() {
   const session = useSession();
-  const canManage = can(session, "reports:read");
+  // Setting a target is for people who manage goals; the server checks the same permission.
+  const canManage = can(session, "goals:manage");
   const [period, setPeriod] = useState(currentPeriod);
   const [setTargetOpen, setSetTargetOpen] = useState(false);
   const [targetAmount, setTargetAmount] = useState("");
@@ -153,12 +154,12 @@ export default function ForecastPage() {
             <div className="rounded-lg border border-border bg-surface p-4">
               <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Weighted Pipeline</p>
               <p className="mt-2 text-xl font-bold tabular-nums text-accent">{formatCurrencyINR(pipelineVal)}</p>
-              <p className="mt-1 text-[11px] text-muted-foreground">Likely to close this period</p>
+              <p className="mt-1 text-[11px] text-muted-foreground">Open deals expected to close this month, by stage probability</p>
             </div>
             <div className="rounded-lg border border-border bg-surface p-4">
               <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Gap to Target</p>
-              <p className={`mt-2 text-xl font-bold tabular-nums ${Number(f.gap ?? 0) <= 0 ? "text-success" : "text-warning"}`}>
-                {Number(f.gap ?? 0) <= 0 ? "On Track" : formatCurrencyINR(Number(f.gap))}
+              <p className={`mt-2 text-xl font-bold tabular-nums ${targetVal <= 0 ? "text-muted-foreground" : Number(f.gap ?? 0) <= 0 ? "text-success" : "text-warning"}`}>
+                {targetVal <= 0 ? "No target set" : Number(f.gap ?? 0) <= 0 ? "On track" : formatCurrencyINR(Number(f.gap))}
               </p>
               {Number(f.gap ?? 0) > 0 && pipelineVal > 0 && (
                 <p className="mt-1 text-[11px] text-muted-foreground">
@@ -234,21 +235,21 @@ export default function ForecastPage() {
                 {(reps.data ?? []).map((r) => (
                   <TableRow key={r.ownerId} className="hover:bg-surface-2">
                     <TableCell className="font-medium">{r.name}</TableCell>
-                    <TableCell className="text-right">{formatCurrencyINR(Number(r.target))}</TableCell>
-                    <TableCell className="text-right">{formatCurrencyINR(Number(r.won))}</TableCell>
-                    <TableCell className="text-right">{formatCurrencyINR(Number(r.pipeline))}</TableCell>
+                    <TableCell className="text-right">{formatCurrencyINR(Number(r.targetAmount))}</TableCell>
+                    <TableCell className="text-right">{formatCurrencyINR(Number(r.wonAmount))}</TableCell>
+                    <TableCell className="text-right">{formatCurrencyINR(Number(r.weightedPipeline))}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-2">
                         <div className="hidden w-20 sm:block">
                           <div className="h-2 overflow-hidden rounded-full bg-surface-3">
                             <div
-                              className={`h-full rounded-full ${Number(r.attainmentPercent) >= 100 ? "bg-success" : Number(r.attainmentPercent) >= 50 ? "bg-accent" : "bg-amber-500"}`}
-                              style={{ width: `${Math.min(100, Number(r.attainmentPercent))}%` }}
+                              className={`h-full rounded-full ${Number(r.attainmentPct) >= 100 ? "bg-success" : Number(r.attainmentPct) >= 50 ? "bg-accent" : "bg-amber-500"}`}
+                              style={{ width: `${Math.min(100, Number(r.attainmentPct))}%` }}
                             />
                           </div>
                         </div>
-                        <Badge variant={Number(r.attainmentPercent) >= 100 ? "success" : Number(r.attainmentPercent) >= 50 ? "accent" : "neutral"}>
-                          {r.attainmentPercent}%
+                        <Badge variant={Number(r.attainmentPct) >= 100 ? "success" : Number(r.attainmentPct) >= 50 ? "accent" : "neutral"}>
+                          {r.attainmentPct}%
                         </Badge>
                       </div>
                     </TableCell>

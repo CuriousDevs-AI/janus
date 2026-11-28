@@ -9,11 +9,11 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { useApi } from "@/lib/api/use-api";
 import { api, message } from "@/lib/api/client";
-import type { Deal, DealEvent, Activity, RequirementStatus } from "@/lib/api/types";
+import type { Deal, DealEvent, DealItem, Activity, RequirementStatus } from "@/lib/api/types";
 import { RecordDocuments } from "@/components/shared/record-documents";
 import { todayIso } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
-import { WhatsAppButton } from "@/components/inbox/whatsapp-button";
+import { DealItemsEditor } from "@/components/crm/deal-items";
 import { DealForm } from "@/components/deals/deal-form";
 import { ActivityForm } from "@/components/crm/activity-form";
 import { dealStageMeta } from "@/lib/status-meta";
@@ -25,7 +25,7 @@ import { Input } from "@/components/ui/input";
 import { usePipelineConfig, barColor } from "@/lib/hooks/use-pipeline-config";
 import {
   ArrowLeft, RefreshCw, Phone, Video, Mail, ClipboardList, StickyNote,
-  CalendarClock, CheckCircle2, Clock, Plus, ExternalLink, Building2,
+  CalendarClock, CheckCircle2, Clock, Plus, Building2,
   User, IndianRupee, Inbox, Package, Settings,
 } from "lucide-react";
 
@@ -45,18 +45,19 @@ const REQ_STATUS: Record<string, { label: string; icon: typeof Phone; bg: string
   fulfilled: { label: "Fulfilled", icon: CheckCircle2, bg: "bg-emerald-50 dark:bg-emerald-950", border: "border-emerald-200 dark:border-emerald-700", text: "text-emerald-600 dark:text-emerald-400" },
 };
 
-const journeyColors: Record<string, string> = {
-  "lead.captured": "bg-accent",
-  "lead.updated": "bg-info",
-  "lead.assigned": "bg-muted-foreground",
-  "lead.followed_up": "bg-warning",
-  "deal.created": "bg-success",
-  "deal.updated": "bg-success",
-  "activity.created": "bg-accent",
-  "activity.completed": "bg-success",
-  "contact.updated": "bg-muted-foreground",
-  "contact.note_added": "bg-muted-foreground",
+const JOURNEY_META: Record<string, { icon: typeof Phone; bg: string; fg: string }> = {
+  "lead.captured": { icon: Plus, bg: "bg-accent", fg: "text-white" },
+  "lead.updated": { icon: RefreshCw, bg: "bg-blue-500", fg: "text-white" },
+  "lead.assigned": { icon: User, bg: "bg-slate-500", fg: "text-white" },
+  "lead.followed_up": { icon: CalendarClock, bg: "bg-amber-500", fg: "text-white" },
+  "deal.created": { icon: IndianRupee, bg: "bg-emerald-500", fg: "text-white" },
+  "deal.updated": { icon: RefreshCw, bg: "bg-emerald-500", fg: "text-white" },
+  "activity.created": { icon: ClipboardList, bg: "bg-accent", fg: "text-white" },
+  "activity.completed": { icon: CheckCircle2, bg: "bg-emerald-500", fg: "text-white" },
+  "contact.updated": { icon: User, bg: "bg-slate-400", fg: "text-white" },
+  "contact.note_added": { icon: StickyNote, bg: "bg-slate-400", fg: "text-white" },
 };
+const JOURNEY_DEFAULT = { icon: Clock, bg: "bg-muted-foreground", fg: "text-white" };
 
 const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const inDays = (days: number) => {
@@ -119,7 +120,8 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
     result.data ? `/deals/${id}/events?limit=50${eventCursors.length ? `&before_id=${eventCursors.at(-1)}` : ""}` : null,
   );
 
-  const activities = useApi<Activity[]>(result.data ? `/activities?deal_id=${id}&limit=50` : null);
+  const activities = useApi<Activity[]>(result.data ? `/activities?deal_id=${id}&scope=mine&limit=50` : null);
+  const dealItems = useApi<DealItem[]>(result.data ? `/deals/${id}/items` : null);
 
   const journey = useApi<JourneyEvent[]>(
     result.data ? `/contacts/${encodeURIComponent(result.data.customerId)}/journey?limit=50` : null,
@@ -129,7 +131,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
   const deal = result.data;
   const [refreshing, setRefreshing] = useState(false);
   const [actOpen, setActOpen] = useState(false);
-  const [tab, setTab] = useState<"overview" | "history" | "documents">("overview");
+  const [tab, setTab] = useState<"overview" | "items" | "history" | "documents">("overview");
 
   // Follow-up state
   const [followBody, setFollowBody] = useState("");
@@ -139,7 +141,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
   async function refresh() {
     setRefreshing(true);
     try {
-      await Promise.all([result.reload(), history.reload(), activities.reload(), journey.reload()]);
+      await Promise.all([result.reload(), history.reload(), activities.reload(), journey.reload(), dealItems.reload()]);
     } finally {
       setTimeout(() => setRefreshing(false), 400);
     }
@@ -262,12 +264,6 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                   <Plus className="size-3.5" /> Log activity
                 </Button>
               )}
-              <Button size="sm" variant="secondary" asChild>
-                <Link href={`/leads/${deal.leadId}`} className="gap-1.5">
-                  <ExternalLink className="size-3.5" /> Open lead
-                </Link>
-              </Button>
-              {deal.phone && <WhatsAppButton contactId={deal.customerId} />}
               {isWon && financeOn && can(session, "billing:manage") && (
                 <Button size="sm" asChild>
                   <Link href={`/workspace/finance-accounting?view=invoices&workspace=finance-accounting&deal=${deal.id}`}>
@@ -313,7 +309,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
 
           {/* Tabs */}
           <div className="flex gap-1 border-b border-border">
-            {(["overview", "history", "documents"] as const).map((t) => (
+            {(["overview", "items", "history", "documents"] as const).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -324,111 +320,175 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                     : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
-                {t === "overview" ? "Overview" : t === "history" ? "History" : "Documents"}
+                {t === "overview" ? "Overview" : t === "items" ? `Items${dealItems.data?.length ? ` (${dealItems.data.length})` : ""}` : t === "history" ? "History" : "Documents"}
               </button>
             ))}
           </div>
 
           {/* Overview tab */}
           {tab === "overview" && (
-            <div className="grid gap-5 md:grid-cols-2">
-              {/* Left: Deal form + Follow-up */}
-              <div className="flex flex-col gap-5">
-                <section className="rounded-lg border border-border bg-surface p-4">
-                  <h2 className="mb-4 text-sm font-semibold">Deal details</h2>
-                  {canWrite ? (
-                    <DealForm
-                      key={`${deal.id}-${deal.version}`}
-                      deal={deal}
-                      onSaved={() => {
-                        refresh();
-                        setEventCursors([]);
-                        toast.success("Deal saved");
-                      }}
-                    />
-                  ) : (
-                    <dl className="space-y-3 text-sm">
-                      <div>
-                        <dt className="text-muted-foreground">Expected close</dt>
-                        <dd>{deal.expectedCloseAt || "Not set"}</dd>
-                      </div>
-                      {deal.stage === "lost" && (deal.lostCategory || deal.lostReason) && (
-                        <div>
-                          <dt className="text-muted-foreground">Why it was lost</dt>
-                          <dd>{lostWords(deal.lostCategory, deal.lostReason)}</dd>
-                        </div>
-                      )}
-                    </dl>
-                  )}
-                  <p className="mt-4 text-xs text-muted-foreground">
-                    Updated {formatDateTime(deal.updatedAt)}
-                  </p>
-                </section>
-
-                {/* Requirement from lead */}
-                {deal.requirement && (() => {
-                  const rs = REQ_STATUS[deal.requirementStatus] ?? REQ_STATUS.received;
-                  const StatusIcon = rs.icon;
-                  return (
-                    <section className="rounded-lg border border-border bg-surface p-4">
-                      <div className="flex items-center justify-between mb-2">
-                        <h2 className="text-sm font-semibold">Requirement</h2>
-                        <span className={cn("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", rs.bg, rs.border, rs.text)}>
-                          <StatusIcon className="size-3" />
-                          {rs.label}
-                        </span>
-                      </div>
-                      <p className="text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">{deal.requirement}</p>
-                    </section>
-                  );
-                })()}
-
-                {/* Follow-up box */}
-                {canWrite && deal.stage !== "won" && deal.stage !== "lost" && (
-                  <section className="rounded-lg border border-accent/30 bg-accent/5 p-4">
-                    <div className="flex items-center gap-2">
-                      <CalendarClock className="size-4 text-accent" />
-                      <h2 className="text-sm font-semibold text-accent">Log a follow-up</h2>
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      What happened on the call or meeting, and when to follow up next.
-                    </p>
-                    <Textarea
-                      value={followBody}
-                      onChange={(e) => setFollowBody(e.target.value)}
-                      maxLength={2000}
-                      className="mt-3 min-h-20 text-sm"
-                      placeholder="Spoke to the buyer. They want a quote for 500 cartons by Friday."
-                    />
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-muted-foreground">Next follow-up</span>
-                      {FOLLOW_UP_CHOICES.map(([label, pick]) => {
-                        const val = pick();
-                        return (
-                          <button
-                            key={label}
-                            type="button"
-                            onClick={() => setFollowDate(val)}
-                            className={cn(
-                              "rounded-full border px-2.5 py-1 text-xs",
-                              followDate === val
-                                ? "border-accent bg-accent-muted text-accent"
-                                : "border-border text-muted-foreground hover:text-foreground",
-                            )}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                      <Input
-                        type="date"
-                        value={followDate ?? ""}
-                        min={todayIst()}
-                        onChange={(e) => setFollowDate(e.target.value || null)}
-                        className="h-8 w-[150px] text-xs"
+            <div className="flex flex-col gap-5">
+              {/* Top row: Deal details + Activities side by side */}
+              <div className="grid gap-5 md:grid-cols-5">
+                {/* Left 3/5: Deal details + Requirement */}
+                <div className="flex flex-col gap-5 md:col-span-3">
+                  <section className="rounded-lg border border-border bg-surface p-4">
+                    <h2 className="mb-4 text-sm font-semibold">Deal details</h2>
+                    {canWrite ? (
+                      <DealForm
+                        key={`${deal.id}-${deal.version}`}
+                        deal={deal}
+                        onSaved={() => {
+                          refresh();
+                          setEventCursors([]);
+                          toast.success("Deal saved");
+                        }}
                       />
+                    ) : (
+                      <dl className="space-y-3 text-sm">
+                        <div>
+                          <dt className="text-muted-foreground">Expected close</dt>
+                          <dd>{deal.expectedCloseAt || "Not set"}</dd>
+                        </div>
+                        {deal.stage === "lost" && (deal.lostCategory || deal.lostReason) && (
+                          <div>
+                            <dt className="text-muted-foreground">Why it was lost</dt>
+                            <dd>{lostWords(deal.lostCategory, deal.lostReason)}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    )}
+                    <p className="mt-4 text-xs text-muted-foreground">
+                      Updated {formatDateTime(deal.updatedAt)}
+                    </p>
+                  </section>
+
+                  {deal.requirement && (() => {
+                    const rs = REQ_STATUS[deal.requirementStatus] ?? REQ_STATUS.received;
+                    const StatusIcon = rs.icon;
+                    return (
+                      <section className="rounded-lg border border-border bg-surface p-4">
+                        <div className="flex items-center justify-between mb-2">
+                          <h2 className="text-sm font-semibold">Requirement</h2>
+                          <span className={cn("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", rs.bg, rs.border, rs.text)}>
+                            <StatusIcon className="size-3" />
+                            {rs.label}
+                          </span>
+                        </div>
+                        <p className="text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">{deal.requirement}</p>
+                      </section>
+                    );
+                  })()}
+                </div>
+
+                {/* Right 2/5: Activities */}
+                <div className="md:col-span-2">
+                  <section className="rounded-lg border border-border bg-surface p-4">
+                    <div className="mb-4 flex items-center justify-between">
+                      <h2 className="text-sm font-semibold">Activities</h2>
+                      {canWrite && activities.data && activities.data.length > 0 && (
+                        <Button size="sm" variant="ghost" onClick={() => setActOpen(true)} className="h-7 gap-1 text-xs">
+                          <Plus className="size-3" /> Add
+                        </Button>
+                      )}
                     </div>
-                    <div className="mt-3 flex items-center justify-between gap-2">
+                    {activities.error && <p className="text-sm text-danger">{activities.error}</p>}
+                    {!activities.data && !activities.error && <p className="text-sm text-muted-foreground">Loading…</p>}
+                    {activities.data?.length === 0 && (
+                      <div className="py-6 text-center">
+                        <ClipboardList className="mx-auto size-8 text-muted-foreground/40" />
+                        <p className="mt-2 text-sm text-muted-foreground">No activities yet</p>
+                        {canWrite && (
+                          <Button size="sm" variant="secondary" onClick={() => setActOpen(true)} className="mt-3 gap-1.5">
+                            <Plus className="size-3.5" /> Log first activity
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {activities.data && activities.data.length > 0 && (
+                      <ol className="space-y-3">
+                        {activities.data.slice(0, 8).map((act) => {
+                          const Icon = ACTIVITY_ICONS[act.kind] ?? ClipboardList;
+                          const color = ACTIVITY_COLORS[act.kind] ?? "bg-slate-400";
+                          return (
+                            <li key={act.id} className="flex gap-3">
+                              <div className="flex flex-col items-center">
+                                <div className={cn("flex size-6 items-center justify-center rounded-full text-white", color)}>
+                                  <Icon className="size-3" />
+                                </div>
+                                <div className="mt-1 flex-1 border-l border-border" />
+                              </div>
+                              <div className="min-w-0 flex-1 pb-3">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-sm font-medium">{act.subject}</span>
+                                  {act.completedAt && <CheckCircle2 className="size-3.5 text-emerald-500" />}
+                                  {act.dueAt && !act.completedAt && (
+                                    <span className="flex items-center gap-0.5 text-xs text-muted-foreground">
+                                      <Clock className="size-3" />
+                                      {new Date(act.dueAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                                    </span>
+                                  )}
+                                </div>
+                                {act.description && (
+                                  <p className="mt-0.5 text-xs text-muted-foreground line-clamp-2">{act.description}</p>
+                                )}
+                                <p className="mt-1 text-[11px] text-muted-foreground">
+                                  {formatRelativeTime(act.createdAt)}
+                                  {act.ownerName && ` · ${act.ownerName}`}
+                                  {act.outcome && ` · ${act.outcome.replace(/_/g, " ")}`}
+                                </p>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                  </section>
+                </div>
+              </div>
+
+              {/* Follow-up box — full width */}
+              {canWrite && deal.stage !== "won" && deal.stage !== "lost" && (
+                <section className="rounded-lg border border-accent/30 bg-accent/5 p-4">
+                  <div className="flex items-center gap-2">
+                    <CalendarClock className="size-4 text-accent" />
+                    <h2 className="text-sm font-semibold text-accent">Log a follow-up</h2>
+                  </div>
+                  <Textarea
+                    value={followBody}
+                    onChange={(e) => setFollowBody(e.target.value)}
+                    maxLength={2000}
+                    className="mt-3 min-h-16 text-sm"
+                    placeholder="Spoke to the buyer. They want a quote for 500 cartons by Friday."
+                  />
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">Next follow-up</span>
+                    {FOLLOW_UP_CHOICES.map(([label, pick]) => {
+                      const val = pick();
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => setFollowDate(val)}
+                          className={cn(
+                            "rounded-full border px-2.5 py-1 text-xs",
+                            followDate === val
+                              ? "border-accent bg-accent-muted text-accent"
+                              : "border-border text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                    <Input
+                      type="date"
+                      value={followDate ?? ""}
+                      min={todayIst()}
+                      onChange={(e) => setFollowDate(e.target.value || null)}
+                      className="h-8 w-[150px] text-xs"
+                    />
+                    <div className="ml-auto flex items-center gap-3">
                       <span className="text-xs text-muted-foreground">
                         {followDate ? `Next: ${followUpWords(followDate)}` : "No follow-up date"}
                       </span>
@@ -440,102 +500,43 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                         {followSaving ? "Saving…" : "Save follow-up"}
                       </Button>
                     </div>
-                  </section>
-                )}
-              </div>
-
-              {/* Right: Activities + Recent history */}
-              <div className="flex flex-col gap-5">
-                {/* Activities */}
-                <section className="rounded-lg border border-border bg-surface p-4">
-                  <div className="mb-4">
-                    <h2 className="text-sm font-semibold">Activities</h2>
                   </div>
-                  {activities.error && <p className="text-sm text-danger">{activities.error}</p>}
-                  {!activities.data && !activities.error && <p className="text-sm text-muted-foreground">Loading…</p>}
-                  {activities.data?.length === 0 && (
-                    <div className="py-6 text-center">
-                      <ClipboardList className="mx-auto size-8 text-muted-foreground/40" />
-                      <p className="mt-2 text-sm text-muted-foreground">No activities yet</p>
-                      {canWrite && (
-                        <Button size="sm" variant="secondary" onClick={() => setActOpen(true)} className="mt-3 gap-1.5">
-                          <Plus className="size-3.5" /> Log first activity
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                  {activities.data && activities.data.length > 0 && (
-                    <ol className="space-y-3">
-                      {activities.data.slice(0, 10).map((act) => {
-                        const Icon = ACTIVITY_ICONS[act.kind] ?? ClipboardList;
-                        const color = ACTIVITY_COLORS[act.kind] ?? "bg-slate-400";
+                </section>
+              )}
+
+              {/* Bottom row: Journey + Recent changes side by side */}
+              <div className="grid gap-5 md:grid-cols-2">
+                {journeyEvents.length > 0 && (
+                  <section className="rounded-lg border border-border bg-surface p-4">
+                    <h2 className="mb-4 text-sm font-semibold">Journey</h2>
+                    <ol className="relative">
+                      <div className="absolute left-3 top-0 bottom-0 w-px bg-border" />
+                      {journeyEvents.slice(0, 8).map((event, idx) => {
+                        const meta = JOURNEY_META[event.action] ?? JOURNEY_DEFAULT;
+                        const Icon = meta.icon;
+                        const isLast = idx === Math.min(journeyEvents.length, 8) - 1;
                         return (
-                          <li key={act.id} className="flex gap-3">
-                            <div className="flex flex-col items-center">
-                              <div className={cn("flex size-7 items-center justify-center rounded-full text-white", color)}>
-                                <Icon className="size-3.5" />
-                              </div>
-                              <div className="mt-1 flex-1 border-l border-border" />
+                          <li key={`${event.action}-${event.createdAt}-${idx}`} className={cn("relative flex gap-3 pl-0", !isLast && "pb-4")}>
+                            <div className={cn("relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full", meta.bg)}>
+                              <Icon className={cn("size-3", meta.fg)} />
                             </div>
-                            <div className="min-w-0 flex-1 pb-3">
-                              <div className="flex items-center gap-2">
-                                <span className="text-sm font-medium">{act.subject}</span>
-                                {act.completedAt && <CheckCircle2 className="size-3.5 text-emerald-500" />}
-                                {act.dueAt && !act.completedAt && (
-                                  <span className="flex items-center gap-0.5 text-xs text-muted-foreground">
-                                    <Clock className="size-3" />
-                                    {new Date(act.dueAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
-                                  </span>
-                                )}
-                              </div>
-                              {act.description && (
-                                <p className="mt-0.5 text-xs text-muted-foreground line-clamp-2">{act.description}</p>
+                            <div className="min-w-0 flex-1 pt-0.5">
+                              <p className="text-xs font-medium text-foreground leading-tight">{event.label}</p>
+                              {event.detail && (
+                                <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{event.detail}</p>
                               )}
-                              <p className="mt-1 text-[11px] text-muted-foreground">
-                                {formatRelativeTime(act.createdAt)}
-                                {act.ownerName && ` · ${act.ownerName}`}
-                                {act.outcome && ` · ${act.outcome.replace(/_/g, " ")}`}
+                              <p className="mt-0.5 text-[10px] text-muted-foreground/70">
+                                {formatRelativeTime(event.createdAt)}
+                                {event.userName && ` · ${event.userName}`}
                               </p>
                             </div>
                           </li>
                         );
                       })}
                     </ol>
-                  )}
-                </section>
-
-                {/* Journey timeline */}
-                {journeyEvents.length > 0 && (
-                  <section className="rounded-lg border border-border bg-surface p-4">
-                    <h2 className="mb-4 text-sm font-semibold">Journey</h2>
-                    <ol className="space-y-0">
-                      {journeyEvents.map((event, idx) => (
-                        <li key={`${event.action}-${event.createdAt}-${idx}`} className="flex gap-3">
-                          <div className="flex flex-col items-center">
-                            {idx < journeyEvents.length - 1 && (
-                              <div className="absolute mt-3 h-full w-px bg-border" />
-                            )}
-                            <div
-                              className={`relative z-10 mt-0.5 size-2.5 shrink-0 rounded-full ${journeyColors[event.action] ?? "bg-muted-foreground"}`}
-                            />
-                          </div>
-                          <div className="min-w-0 flex-1 pb-3">
-                            <p className="text-xs font-medium text-foreground">{event.label}</p>
-                            {event.detail && (
-                              <p className="text-[11px] text-muted-foreground">{event.detail}</p>
-                            )}
-                            <p className="text-[10px] text-muted-foreground/70">
-                              {formatRelativeTime(event.createdAt)}
-                              {event.userName && ` · ${event.userName}`}
-                            </p>
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
                   </section>
                 )}
 
-                {/* Recent deal history */}
                 <section className="rounded-lg border border-border bg-surface p-4">
                   <h2 className="mb-4 text-sm font-semibold">Recent changes</h2>
                   {history.error && <p className="text-sm text-danger">{history.error}</p>}
@@ -572,6 +573,28 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                 </section>
               </div>
             </div>
+          )}
+
+          {/* Items tab */}
+          {tab === "items" && (
+            <section className="rounded-lg border border-border bg-surface p-4">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold">Line Items</h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">Products and services for this deal</p>
+                </div>
+              </div>
+              {dealItems.error && <p className="text-sm text-danger">{dealItems.error}</p>}
+              {!dealItems.data && !dealItems.error && <p className="text-sm text-muted-foreground">Loading…</p>}
+              {dealItems.data && (
+                <DealItemsEditor
+                  dealId={id}
+                  items={dealItems.data}
+                  onChanged={() => { dealItems.reload(); result.reload(); }}
+                  readOnly={!canWrite}
+                />
+              )}
+            </section>
           )}
 
           {/* History tab */}

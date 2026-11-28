@@ -13,9 +13,9 @@ import { MetricCard } from "@/components/shared/metric-card";
 import { Button } from "@/components/ui/button";
 import { useApi } from "@/lib/api/use-api";
 import { useAllRows } from "@/lib/api/use-all-rows";
-import type { DashboardStats, DailyPoint, FunnelData, RepData, Deal, Lead, Source, RevenueTrendPoint, CycleTrendPoint, ActivityKindStats } from "@/lib/api/types";
-import { followUpWords, isDue } from "@/components/crm/follow-up";
-import { formatCurrencyINR, formatDateTime, formatRelativeTime, cn } from "@/lib/utils";
+import type { DashboardStats, DailyPoint, FunnelData, RepData, Deal, Lead, Source, RevenueTrendPoint, CycleTrendPoint, ActivityKindStats, ActivitySummary } from "@/lib/api/types";
+import { followUpWords, isDue, isOverdue } from "@/components/crm/follow-up";
+import { formatCurrencyINR, formatDate, formatDateTime, formatRelativeTime, cn } from "@/lib/utils";
 import { sourceLabel, sourceMeta, sourceChartColor } from "@/lib/lead-sources";
 import { SourceBadge } from "@/components/shared/source-badge";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -48,6 +48,7 @@ export default function DashboardPage() {
   const revenueTrend = useApi<RevenueTrendPoint[]>("/dashboard/revenue-trend?months=12");
   const cycleTrend = useApi<CycleTrendPoint[]>("/dashboard/cycle-trend?months=12");
   const activityStats = useApi<ActivityKindStats[]>("/dashboard/activity-stats?days=30");
+  const actSummary = useApi<ActivitySummary>("/activities/summary?scope=mine");
 
   const leadRows = leads.data ?? [];
   const dealRows = deals.data ?? [];
@@ -183,7 +184,7 @@ export default function DashboardPage() {
           )}
           {leadRows.length > 0 && (
             <div className="min-h-[200px] divide-y divide-border">
-              {[...leadRows].reverse().slice(0, 6).map((lead) => {
+              {[...leadRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 6).map((lead) => {
                 const content = (
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{lead.contactName || `Lead #${lead.id}`}</p>
@@ -221,7 +222,7 @@ export default function DashboardPage() {
                     </div>
                     <div className="shrink-0 text-right">
                       <p className="text-sm font-semibold">{formatCurrencyINR(Number(deal.amount))}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">{deal.expectedCloseAt ? formatDateTime(deal.expectedCloseAt) : "No close date"}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">{deal.expectedCloseAt ? formatDate(deal.expectedCloseAt) : "No close date"}</p>
                     </div>
                   </>
                 );
@@ -263,7 +264,10 @@ export default function DashboardPage() {
           <div className="flex items-center gap-2"><CuriousdevsLogo className="size-4 text-accent" /><h2 className="text-[13px] font-semibold">AI operating insights</h2></div>
           <p className="mt-1 text-[11px] text-muted-foreground">The next actions Janus would surface for the sales owner.</p>
           <div className="mt-4 space-y-3">
-            {(() => {
+            {actSummary.data && (actSummary.data.overdue > 0 || actSummary.data.today > 0) ? <div className="rounded-md border border-warning/30 bg-warning-muted/30 p-3">
+                <div className="flex items-center justify-between gap-2"><p className="text-xs font-semibold">{actSummary.data.overdue > 0 ? `${actSummary.data.overdue} overdue` : ""}{actSummary.data.overdue > 0 && actSummary.data.today > 0 ? " · " : ""}{actSummary.data.today > 0 ? `${actSummary.data.today} due today` : ""}</p><Link href="/activities" className="text-[11px] font-medium text-accent hover:underline">Task Center</Link></div>
+                <p className="mt-1 text-[11px] text-muted-foreground">{actSummary.data.upcoming > 0 ? `${actSummary.data.upcoming} more coming this week. ` : ""}Open the Task Center to work through them.</p>
+              </div> : (() => {
               const due = leadRows.filter((lead) => isDue(lead.nextFollowUpOn) && !["won", "lost"].includes(lead.stage)).sort((a, b) => String(a.nextFollowUpOn).localeCompare(String(b.nextFollowUpOn)));
               return due.length ? <div className="rounded-md border border-warning/30 bg-warning-muted/30 p-3">
                 <div className="flex items-center justify-between gap-2"><p className="text-xs font-semibold">{due.length} follow-up{due.length === 1 ? "" : "s"} due</p><Link href="/leads?workspace=crm-sales" className="text-[11px] font-medium text-accent hover:underline">All leads</Link></div>
@@ -439,7 +443,7 @@ export default function DashboardPage() {
             <div className="mt-4 space-y-3">
               {(() => {
                 const withFollowUp = leadRows.filter((l) => l.nextFollowUpOn);
-                const overdue = withFollowUp.filter((l) => isDue(l.nextFollowUpOn) && !["won", "lost"].includes(l.stage));
+                const overdue = withFollowUp.filter((l) => isOverdue(l.nextFollowUpOn) && !["won", "lost"].includes(l.stage));
                 const noActivity = leadRows.filter((l) => l.lastActivityAt === l.createdAt && !["won", "lost"].includes(l.stage));
                 const totalActive = leadRows.filter((l) => !["won", "lost"].includes(l.stage)).length;
                 const followUpRate = totalActive > 0 ? Math.round((withFollowUp.filter((l) => !["won", "lost"].includes(l.stage)).length / totalActive) * 100) : 0;

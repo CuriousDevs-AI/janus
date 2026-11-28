@@ -255,6 +255,9 @@ export interface Deal {
   version: number;
   createdAt: string;
   updatedAt: string;
+  /** When the deal was won; won figures are dated by this, never by the last edit. */
+  wonAt?: string | null;
+  closedAt?: string | null;
 }
 export interface DealEvent {
   id: string;
@@ -275,6 +278,10 @@ export interface LeadEvent {
 }
 
 export type ActivityKind = "call" | "meeting" | "email" | "task" | "note";
+export type ActivityPriority = "low" | "normal" | "high";
+export type ActivitySource = "manual" | "follow_up" | "sequence" | "automation" | "ai";
+export type ActivityScope = "mine" | "team" | "all";
+export type ActivityBucket = "overdue" | "today" | "upcoming" | "later" | "no_date" | "done";
 export interface Activity {
   id: string;
   kind: ActivityKind;
@@ -283,15 +290,48 @@ export interface Activity {
   leadId: string | null;
   leadName: string | null;
   dealId: string | null;
-  contactId: string;
+  dealName: string | null;
+  contactId: string | null;
   contactName: string | null;
+  contactPhone: string | null;
   ownerId: string | null;
   ownerName: string | null;
+  assignedTo: string | null;
+  assigneeName: string | null;
+  createdBy: string | null;
+  completedBy: string | null;
   dueAt: string | null;
+  allDay: boolean;
   completedAt: string | null;
   outcome: string | null;
+  outcomeNote: string;
   durationSeconds: number | null;
+  priority: ActivityPriority;
+  source: ActivitySource;
+  rescheduleCount: number;
+  remindAt: string | null;
+  nextActivityId: string | null;
+  crmId: string | null;
+  location: string;
   createdAt: string;
+}
+export interface ActivitySummary {
+  overdue: number;
+  today: number;
+  upcoming: number;
+  later: number;
+  noDate: number;
+  doneToday: number;
+}
+export interface ActivityTeamMember {
+  userId: string;
+  userName: string;
+  open: number;
+  overdue: number;
+  doneToday: number;
+  doneWeek: number;
+  completionPct: number;
+  callsConnected: number;
 }
 
 export interface CrmTag {
@@ -557,13 +597,14 @@ export interface ForecastData {
   }>;
 }
 
+/** One person's month, exactly as /forecast/reps sends it. */
 export interface RepAttainment {
   ownerId: string;
   name: string;
-  target: string;
-  won: string;
-  pipeline: string;
-  attainmentPercent: string;
+  targetAmount: string;
+  wonAmount: string;
+  weightedPipeline: string;
+  attainmentPct: string;
 }
 
 export interface CustomFieldDef {
@@ -617,15 +658,26 @@ export interface EmailSequence {
   active: boolean;
 }
 
+export interface WebFormFieldConfig {
+  name: string;
+  label: string;
+  type: string;
+  required: boolean;
+  mapTo?: string | null;
+}
+
 export interface WebForm {
   id: string;
   name: string;
   slug: string;
-  fieldsConfig: Record<string, boolean>;
+  fieldsConfig: WebFormFieldConfig[];
   redirectUrl: string | null;
   notifyEmail: string | null;
   active: boolean;
   submissionCount: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CrmBrief {
@@ -792,6 +844,41 @@ export interface TemplateValidationResult {
   valid: boolean;
   errors: string[];
   warnings: string[];
+}
+
+// Channel connections
+export interface ChannelConnection {
+  id: string;
+  channel: string;
+  provider: string;
+  name: string;
+  status: string;
+  phoneNumberId: string | null;
+  wabaId: string | null;
+  displayPhone: string | null;
+  verifiedName: string | null;
+  connectionMode: string | null;
+  phoneQuality: string | null;
+  messagingLimit: string | null;
+  sendingDomain: string | null;
+  senderEmail: string | null;
+  senderName: string | null;
+  spfVerified: boolean;
+  dkimVerified: boolean;
+  dmarcVerified: boolean;
+  webhookVerifiedAt: string | null;
+  createdAt: string;
+}
+
+export interface SendingDomain {
+  id: string;
+  domain: string;
+  verified: boolean;
+  spfOk: boolean;
+  dkimOk: boolean;
+  dmarcOk: boolean;
+  dnsRecords: { type: string; name: string; value: string }[];
+  checkedAt: string | null;
 }
 
 // Sequence enrollments
