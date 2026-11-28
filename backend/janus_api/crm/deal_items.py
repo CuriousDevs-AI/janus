@@ -71,7 +71,7 @@ async def _open_deal(db: AsyncSession, actor: Actor, deal_id: int) -> Deal:
     if deal.stage in ("won", "lost"):
         raise ApiError(
             "deal_closed",
-            "This deal is closed, so its items are fixed. Reopen it to change them.",
+            "This deal is closed, so its pricing is fixed. Reopen it to change it.",
             409,
         )
     return deal
@@ -115,7 +115,7 @@ async def add_item(
         gst_rate=rate,
     )
     if not item.description:
-        raise ApiError("item_needs_description", "Describe the item or choose a product.", 422)
+        raise ApiError("item_needs_description", "Describe the line or choose one from the catalogue.", 422)
     db.add(item)
     await db.flush()
     await _recalc(db, actor, deal)
@@ -140,7 +140,7 @@ async def update_item(
         .with_for_update()
     )
     if item is None:
-        raise ApiError("not_found", "Deal item not found.", 404)
+        raise ApiError("not_found", "Pricing line not found.", 404)
     sent = data.model_fields_set
     if data.description is not None:
         item.description = data.description.strip() or item.description
@@ -179,7 +179,7 @@ async def remove_item(db: AsyncSession, actor: Actor, deal_id: int, item_id: int
         )
     )
     if item is None:
-        raise ApiError("not_found", "Deal item not found.", 404)
+        raise ApiError("not_found", "Pricing line not found.", 404)
     await db.delete(item)
     await db.flush()
     await _recalc(db, actor, deal)

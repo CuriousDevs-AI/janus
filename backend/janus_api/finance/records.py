@@ -539,8 +539,8 @@ async def invoice_from_quote(
     if missing:
         raise ApiError(
             "hsn_missing",
-            f"Add an HSN or SAC code to line {', '.join(missing)} of the quote's deal, revise and"
-            " accept it again, then invoice.",
+            f"Add an HSN or SAC code to line {', '.join(missing)} on the deal's Pricing tab, revise"
+            " the quote and accept it again, then invoice.",
             422,
         )
     lines = [

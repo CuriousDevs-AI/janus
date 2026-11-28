@@ -133,7 +133,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
   const deal = result.data;
   const [refreshing, setRefreshing] = useState(false);
   const [actOpen, setActOpen] = useState(false);
-  const [tab, setTab] = useState<"overview" | "items" | "quotes" | "history" | "documents">("overview");
+  const [tab, setTab] = useState<"overview" | "pricing" | "quotes" | "history" | "documents">("overview");
 
   // Follow-up state
   const [followBody, setFollowBody] = useState("");
@@ -317,7 +317,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
 
           {/* Tabs */}
           <div className="flex gap-1 border-b border-border">
-            {(["overview", "items", "quotes", "history", "documents"] as const).map((t) => (
+            {(["overview", "pricing", "quotes", "history", "documents"] as const).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -328,7 +328,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                     : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
-                {t === "overview" ? "Overview" : t === "items" ? `Items${dealItems.data?.length ? ` (${dealItems.data.length})` : ""}` : t === "quotes" ? "Quotes" : t === "history" ? "History" : "Documents"}
+                {t === "overview" ? "Overview" : t === "pricing" ? `Pricing${dealItems.data?.length ? ` (${dealItems.data.length})` : ""}` : t === "quotes" ? "Quotes" : t === "history" ? "History" : "Documents"}
               </button>
             ))}
           </div>
@@ -590,13 +590,13 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
             </div>
           )}
 
-          {/* Items tab */}
-          {tab === "items" && (
+          {/* Pricing tab: what the deal is for, line by line */}
+          {tab === "pricing" && (
             <section className="rounded-lg border border-border bg-surface p-4">
               <div className="mb-4 flex items-center justify-between">
                 <div>
-                  <h2 className="text-sm font-semibold">Line Items</h2>
-                  <p className="mt-0.5 text-xs text-muted-foreground">Products and services for this deal</p>
+                  <h2 className="text-sm font-semibold">Pricing</h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">What this deal is for, line by line: products, services, plans or fees.</p>
                 </div>
               </div>
               {dealItems.error && <p className="text-sm text-danger">{dealItems.error}</p>}

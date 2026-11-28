@@ -110,7 +110,7 @@ export function DealQuotes({
     setBusy(quote.id);
     try {
       const next = await api<CrmQuote>(`/quotes/${quote.id}/revise`, { method: "POST", body: JSON.stringify({}) });
-      toast.success(`${quote.number} is now version ${next.version}, with the deal's current items`);
+      toast.success(`${quote.number} is now version ${next.version}, with the deal's current pricing`);
       quotes.reload();
     } catch (e) {
       toast.error(message(e));
@@ -125,7 +125,7 @@ export function DealQuotes({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold">Quotes</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">Priced offers with GST, made from the deal&apos;s items.</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">Priced offers with GST, made from the deal&apos;s pricing.</p>
         </div>
         {canWrite && !dealClosed && (
           <Button size="sm" className="gap-1.5" disabled={!setup.data || items === 0} onClick={() => setCreating(true)}>
@@ -134,7 +134,7 @@ export function DealQuotes({
         )}
       </div>
       {canWrite && !dealClosed && setup.data && items === 0 && (
-        <p className="mb-3 text-xs text-muted-foreground">Add items on the Items tab to quote them.</p>
+        <p className="mb-3 text-xs text-muted-foreground">Add what you are selling on the Pricing tab to quote it.</p>
       )}
       {quotes.error && <p role="alert" className="text-sm text-danger">{quotes.error}</p>}
       {!quotes.data && !quotes.error && <p className="text-sm text-muted-foreground">Loading…</p>}
@@ -180,7 +180,7 @@ export function DealQuotes({
                     <table className="w-full text-left text-xs">
                       <thead className="text-muted-foreground">
                         <tr>
-                          <th className="py-1 pr-2 font-medium">Item</th>
+                          <th className="py-1 pr-2 font-medium">Description</th>
                           <th className="py-1 pr-2 font-medium">HSN/SAC</th>
                           <th className="py-1 pr-2 text-right font-medium">Qty</th>
                           <th className="py-1 pr-2 text-right font-medium">Rate</th>
@@ -325,7 +325,7 @@ function NewQuote({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>New quote</DialogTitle>
-          <DialogDescription>From the deal&apos;s {setup.items} item{setup.items === 1 ? "" : "s"}, with GST at each item&apos;s rate.</DialogDescription>
+          <DialogDescription>From the deal&apos;s {setup.items} pricing line{setup.items === 1 ? "" : "s"}, with GST at each line&apos;s rate.</DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
           <fieldset className="space-y-2">
@@ -366,7 +366,7 @@ function NewQuote({
           </div>
           {setup.missingHsn > 0 && (
             <p className="text-xs text-warning">
-              {setup.missingHsn} item{setup.missingHsn === 1 ? " has" : "s have"} no HSN/SAC code. Add {setup.missingHsn === 1 ? "it" : "them"} before invoicing.
+              {setup.missingHsn} line{setup.missingHsn === 1 ? " has" : "s have"} no HSN/SAC code. Add {setup.missingHsn === 1 ? "it" : "them"} before invoicing.
             </p>
           )}
         </div>
@@ -406,7 +406,7 @@ function InvoiceFromQuote({ quote, onClose, onDone }: { quote: CrmQuote; onClose
         <DialogHeader>
           <DialogTitle>Invoice for {quote.number}</DialogTitle>
           <DialogDescription>
-            A tax invoice with this quote&apos;s customer, items, HSN codes and GST: {rupees(quote.total)}.
+            A tax invoice with this quote&apos;s customer, lines, HSN codes and GST: {rupees(quote.total)}.
           </DialogDescription>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-3">

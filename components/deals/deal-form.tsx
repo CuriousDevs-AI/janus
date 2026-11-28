@@ -121,7 +121,7 @@ export function DealForm({
               placeholder="0.00"
             />
             {amountFromItems && (
-              <p id="deal-amount-note" className="text-xs text-muted-foreground">From the deal&apos;s items, before GST.</p>
+              <p id="deal-amount-note" className="text-xs text-muted-foreground">From the deal&apos;s pricing, before GST.</p>
             )}
           </div>
           <div className="space-y-1.5">

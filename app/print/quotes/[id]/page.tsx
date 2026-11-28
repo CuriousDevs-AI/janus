@@ -96,7 +96,7 @@ export default function QuotePrint({ params }: { params: Promise<{ id: string }>
           <thead>
             <tr className="border-y border-black/30">
               <th className="py-2 pr-2 font-semibold">#</th>
-              <th className="py-2 pr-2 font-semibold">Item</th>
+              <th className="py-2 pr-2 font-semibold">Description</th>
               <th className="py-2 pr-2 font-semibold">HSN/SAC</th>
               <th className="py-2 pr-2 text-right font-semibold">Qty</th>
               <th className="py-2 pr-2 text-right font-semibold">Rate</th>

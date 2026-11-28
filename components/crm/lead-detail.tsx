@@ -374,7 +374,7 @@ function DealItemsSection({ dealId }: { dealId: string }) {
   if (!items.data) return null;
   return (
     <div>
-      <h4 className="text-sm font-medium mb-2">Line Items</h4>
+      <h4 className="text-sm font-medium mb-2">Pricing</h4>
       <DealItemsEditor dealId={dealId} items={items.data} onChanged={() => items.reload()} />
     </div>
   );

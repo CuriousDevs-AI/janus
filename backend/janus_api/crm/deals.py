@@ -253,7 +253,7 @@ async def update(
         if has_items is not None:
             raise ApiError(
                 "amount_from_items",
-                "This deal's value comes from its items. Change the items to change it.",
+                "This deal's value comes from its pricing. Change the pricing lines to change it.",
                 422,
             )
     before = (

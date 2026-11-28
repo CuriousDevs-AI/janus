@@ -256,7 +256,7 @@ async def create_quote(
         raise ApiError("deal_closed", "This deal is closed. Reopen it to quote again.", 409)
     items = await deal_items.items_of(db, tenant_id, deal_id)
     if not items:
-        raise ApiError("quote_needs_items", "Add the items you are quoting for first.", 422)
+        raise ApiError("quote_needs_items", "Add what you are quoting for on the deal's Pricing tab first.", 422)
     same = data.sameState
     if same is None:
         same = (await setup(db, actor, deal_id)).sameState
@@ -373,7 +373,7 @@ async def revise_quote(
         raise ApiError("deal_closed", "This deal is closed. Reopen it to revise its quote.", 409)
     items = await deal_items.items_of(db, tenant_id, quote.deal_id)
     if not items:
-        raise ApiError("quote_needs_items", "The deal has no items to quote.", 422)
+        raise ApiError("quote_needs_items", "The deal has no pricing lines to quote.", 422)
     old_items = (
         await db.scalars(
             select(CrmQuoteItem).where(CrmQuoteItem.quote_id == quote.id).order_by(CrmQuoteItem.id)

@@ -69,11 +69,14 @@ export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUs
         </p>
       )}
 
-      {/* Expected close — prominent color */}
+      {/* Expected close: plain text like the rest of the card; "overdue" says it in words. */}
       {deal.expectedCloseAt && (
-        <div className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium", overdue ? "bg-warning/10 text-warning" : "bg-accent/10 text-accent")}>
+        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <CalendarClock className="size-3 shrink-0" />
-          {deal.expectedCloseAt.slice(5)}{overdue ? " · overdue" : ""}
+          <span>
+            Close {new Date(`${deal.expectedCloseAt}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+            {overdue && <span className="font-medium text-foreground"> · overdue</span>}
+          </span>
         </div>
       )}
 

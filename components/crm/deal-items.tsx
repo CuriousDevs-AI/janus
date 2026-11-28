@@ -131,7 +131,7 @@ export function DealItemsEditor({
           });
         }
       }
-      toast.success("Items saved");
+      toast.success("Pricing saved");
       onChanged?.();
     } catch (e) {
       toast.error(message(e));
@@ -145,14 +145,20 @@ export function DealItemsEditor({
     <div className="space-y-3">
       {closed && !readOnly && (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Lock className="size-3.5" /> This deal is closed, so its items are fixed. Reopen it to change them.
+          <Lock className="size-3.5" /> This deal is closed, so its pricing is fixed. Reopen it to change it.
         </p>
       )}
+      {lines.length === 0 && (
+        <p className="py-4 text-sm text-muted-foreground">
+          Nothing priced yet. Add each product, service, plan or fee to quote it with GST.
+        </p>
+      )}
+      {lines.length > 0 && (
       <div className="overflow-x-auto">
         <Table className={locked ? "min-w-[640px]" : "min-w-[900px]"}>
           <TableHeader>
             <TableRow>
-              {!locked && <TableHead className="w-[180px]">Product</TableHead>}
+              {!locked && <TableHead className="w-[180px]">From catalogue</TableHead>}
               <TableHead className="min-w-[160px]">Description</TableHead>
               <TableHead className="w-24">HSN/SAC</TableHead>
               <TableHead className="w-20">Qty</TableHead>
@@ -164,21 +170,14 @@ export function DealItemsEditor({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {lines.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">
-                  No items yet. Add what you are selling to quote it with GST.
-                </TableCell>
-              </TableRow>
-            )}
             {lines.map((line, idx) => (
               <TableRow key={line.id ?? `new-${idx}`}>
                 {!locked && (
                   <TableCell>
                     <Select value={line.productId} onValueChange={(v) => updateLine(idx, "productId", v)}>
-                      <SelectTrigger className="h-8 text-xs" aria-label="Product"><SelectValue placeholder="Select" /></SelectTrigger>
+                      <SelectTrigger className="h-8 text-xs" aria-label="From catalogue"><SelectValue placeholder="Select" /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value={CUSTOM}>Custom item</SelectItem>
+                        <SelectItem value={CUSTOM}>Typed in</SelectItem>
                         {(products.data ?? []).filter((p) => p.active).map((p) => (
                           <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                         ))}
@@ -235,7 +234,7 @@ export function DealItemsEditor({
                 </TableCell>
                 {!locked && (
                   <TableCell>
-                    <Button variant="ghost" size="sm" className="size-7 p-0" aria-label="Remove item" onClick={() => setLines(lines.filter((_, i) => i !== idx))}>
+                    <Button variant="ghost" size="sm" className="size-7 p-0" aria-label="Remove line" onClick={() => setLines(lines.filter((_, i) => i !== idx))}>
                       <Trash2 className="size-3.5 text-muted-foreground" />
                     </Button>
                   </TableCell>
@@ -252,18 +251,19 @@ export function DealItemsEditor({
           </TableBody>
         </Table>
       </div>
+      )}
       {missingHsn > 0 && lines.length > 0 && (
         <p className="text-xs text-warning">
-          {missingHsn} item{missingHsn === 1 ? " has" : "s have"} no HSN/SAC code. A quote is fine without one, but a GST invoice needs it.
+          {missingHsn} line{missingHsn === 1 ? " has" : "s have"} no HSN/SAC code. A quote is fine without one, but a GST invoice needs it.
         </p>
       )}
       {badHsn && <p className="text-xs text-danger">An HSN/SAC code has 4 to 8 digits.</p>}
       {!locked && (
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={addLine} className="gap-1">
-            <Plus className="size-3.5" /> Add item
+            <Plus className="size-3.5" /> Add line
           </Button>
-          <Button size="sm" onClick={() => void save()} disabled={busy || badHsn}>{busy ? "Saving…" : "Save items"}</Button>
+          <Button size="sm" onClick={() => void save()} disabled={busy || badHsn}>{busy ? "Saving…" : "Save pricing"}</Button>
         </div>
       )}
     </div>

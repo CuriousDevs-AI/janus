@@ -243,9 +243,9 @@ function LeadCard({
         <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{lead.requirement}</p>
       )}
 
-      {/* Follow-up date — prominent */}
+      {/* Follow-up date: plain text like the rest of the card; the words say when it is due. */}
       {lead.nextFollowUpOn && (
-        <div className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium", due ? "bg-warning/10 text-warning" : "bg-accent/10 text-accent")}>
+        <div className={cn("flex items-center gap-1.5 text-[11px]", due ? "font-medium text-foreground" : "text-muted-foreground")}>
           <CalendarClock className="size-3 shrink-0" />
           {followUpWords(lead.nextFollowUpOn)}
         </div>
