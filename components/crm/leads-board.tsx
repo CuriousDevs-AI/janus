@@ -6,6 +6,7 @@ import {
   Eye,
   CalendarClock,
   Clock,
+  FileText,
   Mail,
   MoreVertical,
   Phone,
@@ -20,7 +21,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import { Badge } from "@/components/ui/badge";
 import { cn, formatRelativeTime } from "@/lib/utils";
-import { followUpWords, isDue } from "@/components/crm/follow-up";
+import { followUpWords, isDue, isOverdue } from "@/components/crm/follow-up";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -176,6 +177,7 @@ function LeadCard({
 }) {
   const name = lead.contactName?.trim() || lead.phone || lead.email || `Lead #${lead.id}`;
   const due = isDue(lead.nextFollowUpOn);
+  const late = isOverdue(lead.nextFollowUpOn);
   const ownerName = lead.ownerId === sessionUserId ? sessionUserName : lead.ownerName || "Unassigned";
 
   return (
@@ -222,39 +224,45 @@ function LeadCard({
       </div>
 
       {/* Source badge */}
-      <SourceBadge source={lead.source} />
+      <SourceBadge source={lead.source} plain />
 
       {/* Contact: phone + email */}
       {lead.phone && (
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Phone className="size-3 shrink-0" />
+        <div className="flex items-center gap-1.5 text-xs text-foreground/80">
+          <Phone className="size-3 shrink-0 text-success" />
           <span className="tabular-nums">{lead.phone}</span>
         </div>
       )}
       {lead.email && (
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Mail className="size-3 shrink-0" />
+        <div className="flex items-center gap-1.5 text-xs text-foreground/80">
+          <Mail className="size-3 shrink-0 text-info" />
           <span className="truncate">{lead.email}</span>
         </div>
       )}
 
       {/* Requirement preview */}
       {lead.requirement && (
-        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{lead.requirement}</p>
+        <p className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
+          <FileText className="mt-0.5 size-3 shrink-0 text-warning" />
+          <span className="line-clamp-2">{lead.requirement}</span>
+        </p>
       )}
 
-      {/* Follow-up date: plain text like the rest of the card; the words say when it is due. */}
+      {/* Follow-up: coloured text and icon, no fill. Red when missed, amber today or tomorrow. */}
       {lead.nextFollowUpOn && (
-        <div className={cn("flex items-center gap-1.5 text-[11px]", due ? "font-medium text-foreground" : "text-muted-foreground")}>
-          <CalendarClock className="size-3 shrink-0" />
+        <div className={cn(
+          "flex items-center gap-1.5 text-[11px]",
+          late ? "font-semibold text-danger" : due ? "font-medium text-warning" : "text-foreground/80",
+        )}>
+          <CalendarClock className={cn("size-3 shrink-0", !late && !due && "text-info")} />
           {followUpWords(lead.nextFollowUpOn)}
         </div>
       )}
 
       {/* Footer: owner + time */}
       <div className="flex items-center justify-between gap-2 border-t border-border/40 pt-2">
-        <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-muted-foreground">
-          <User className="size-3.5 shrink-0" />
+        <div className={cn("flex items-center gap-1.5 min-w-0 text-[11px]", lead.ownerId ? "text-foreground/80" : "font-medium text-warning")}>
+          <User className={cn("size-3.5 shrink-0", lead.ownerId && "text-violet-500 dark:text-violet-400")} />
           <span className="truncate">{ownerName}</span>
         </div>
         <span className="flex items-center gap-0.5 text-[10px] text-muted-foreground shrink-0">

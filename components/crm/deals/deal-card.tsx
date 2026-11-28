@@ -55,8 +55,8 @@ export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUs
       </div>
 
       {deal.phone && (
-        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <Phone className="size-3 shrink-0" />
+        <div className="flex items-center gap-1.5 text-[11px] text-foreground/80">
+          <Phone className="size-3 shrink-0 text-success" />
           <span className="tabular-nums">{deal.phone}</span>
         </div>
       )}
@@ -65,24 +65,24 @@ export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUs
 
       {deal.nextStep && (
         <p className="line-clamp-2 text-[11px] text-foreground/80" title={deal.nextStep}>
-          <span className="text-muted-foreground">Next: </span>{deal.nextStep}
+          <span className="font-medium text-accent">Next: </span>{deal.nextStep}
         </p>
       )}
 
       {/* Expected close: plain text like the rest of the card; "overdue" says it in words. */}
       {deal.expectedCloseAt && (
-        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <CalendarClock className="size-3 shrink-0" />
+        <div className={cn("flex items-center gap-1.5 text-[11px]", overdue ? "font-semibold text-danger" : "text-foreground/80")}>
+          <CalendarClock className={cn("size-3 shrink-0", !overdue && "text-info")} />
           <span>
             Close {new Date(`${deal.expectedCloseAt}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
-            {overdue && <span className="font-medium text-foreground"> · overdue</span>}
+            {overdue && " · overdue"}
           </span>
         </div>
       )}
 
       <div className="flex items-center justify-between gap-2 border-t border-border/40 pt-1.5">
-        <div className="flex items-center gap-1.5 min-w-0 text-[10px] text-muted-foreground">
-          <User className="size-3.5 shrink-0 text-muted-foreground" />
+        <div className={cn("flex items-center gap-1.5 min-w-0 text-[10px]", deal.ownerId ? "text-foreground/80" : "font-medium text-warning")}>
+          <User className={cn("size-3.5 shrink-0", deal.ownerId && "text-violet-500 dark:text-violet-400")} />
           <span className="truncate">{ownerDisplay}</span>
         </div>
         <span className="flex items-center gap-0.5 text-[10px] text-muted-foreground shrink-0">
