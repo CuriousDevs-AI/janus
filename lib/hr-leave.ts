@@ -42,19 +42,39 @@ export function leaveYear(date: string, yearStart: string) {
   return { start, end: iso(next) };
 }
 
-export function entitlement(typeId: LeaveType, settings: HrPolicySettings, adjustments: HrLeaveAdjustment[] = []) {
-  const type = settings.leaveTypes.find((item) => item.id === typeId);
-  if (!type || type.days === null) return Infinity;
-  return Math.max(0, type.days + adjustments.reduce((sum, item) => sum + item.days, 0));
+/** Months remaining from `from` to `end` (inclusive of both months), capped at 12. */
+function monthsIn(from: string, end: string): number {
+  const fy = Number(from.slice(0, 4));
+  const fm = Number(from.slice(5, 7));
+  const ey = Number(end.slice(0, 4));
+  const em = Number(end.slice(5, 7));
+  return Math.min(12, Math.max(0, (ey - fy) * 12 + em - fm + 1));
 }
 
-export function leaveBalance(requests: HrLeaveRequest[], employeeId: string, type: LeaveType, settings: HrPolicySettings, today: string, ignoreId?: string, adjustments: HrLeaveAdjustment[] = []) {
+export function entitlement(typeId: LeaveType, settings: HrPolicySettings, adjustments: HrLeaveAdjustment[] = [], joiningDate?: string, today?: string) {
+  const type = settings.leaveTypes.find((item) => item.id === typeId);
+  if (!type || type.days === null) return Infinity;
+  const base = type.days + adjustments.reduce((sum, item) => sum + item.days, 0);
+  if (joiningDate && today) {
+    // Employee has not yet joined -- zero entitlement.
+    if (joiningDate > today) return 0;
+    // Pro-rate when the employee joined during the current leave year.
+    const year = leaveYear(today, settings.yearStart);
+    if (joiningDate > year.start) {
+      const months = monthsIn(joiningDate, year.end);
+      return Math.max(0, Math.round((base * months) / 12));
+    }
+  }
+  return Math.max(0, base);
+}
+
+export function leaveBalance(requests: HrLeaveRequest[], employeeId: string, type: LeaveType, settings: HrPolicySettings, today: string, ignoreId?: string, adjustments: HrLeaveAdjustment[] = [], joiningDate?: string) {
   const year = leaveYear(today, settings.yearStart);
   const mine = requests.filter((item) => item.employeeId === employeeId && item.type === type && item.id !== ignoreId && item.from >= year.start && item.from <= year.end);
   const used = mine.filter((item) => item.status === "approved").reduce((sum, item) => sum + item.days, 0);
   const pending = mine.filter((item) => item.status === "pending" || item.status === "needs_clarification").reduce((sum, item) => sum + item.days, 0);
   const mineAdjustments = adjustments.filter((item) => item.employeeId === employeeId && item.typeId === type && item.at.slice(0, 10) >= year.start && item.at.slice(0, 10) <= year.end);
-  const total = entitlement(type, settings, mineAdjustments);
+  const total = entitlement(type, settings, mineAdjustments, joiningDate, today);
   return { total, used, pending, remaining: total - used - pending, adjusted: mineAdjustments.reduce((sum, item) => sum + item.days, 0) };
 }
 

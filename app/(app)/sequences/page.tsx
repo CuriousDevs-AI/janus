@@ -378,6 +378,7 @@ export default function SequencesPage() {
                       enrollments={enrollments.data ?? []}
                       stats={enrollStats.data}
                       loading={enrollments.loading}
+                      leads={leads.data ?? []}
                       onUnenroll={(eid) => unenroll(seq.id, eid)}
                       onEnroll={() => openEnrollDialog(seq)}
                       canWrite={canWrite}
@@ -463,6 +464,7 @@ export default function SequencesPage() {
                       enrollments={enrollments.data ?? []}
                       stats={enrollStats.data}
                       loading={enrollments.loading}
+                      leads={leads.data ?? []}
                       onUnenroll={(eid) => unenroll(seq.id, eid)}
                       onEnroll={() => openEnrollDialog(seq)}
                       canWrite={canWrite}
@@ -599,6 +601,7 @@ function EnrollmentPanel({
   enrollments,
   stats,
   loading,
+  leads,
   onUnenroll,
   onEnroll,
   canWrite,
@@ -607,6 +610,7 @@ function EnrollmentPanel({
   enrollments: SequenceEnrollment[];
   stats: EnrollmentStats | undefined;
   loading: boolean;
+  leads: Lead[];
   onUnenroll: (enrollmentId: string) => void;
   onEnroll: () => void;
   canWrite: boolean;
@@ -617,6 +621,7 @@ function EnrollmentPanel({
     failed: AlertCircle,
     paused: Pause,
   };
+  const leadMap = new Map(leads.map((l) => [l.id, l]));
 
   return (
     <div className="border-t border-border bg-surface-2/30 px-4 py-3">
@@ -650,10 +655,14 @@ function EnrollmentPanel({
         <div className="space-y-1">
           {enrollments.map((e) => {
             const Icon = statusIcon[e.status] ?? AlertCircle;
+            const lead = leadMap.get(e.leadId);
             return (
               <div key={e.id} className="flex items-center gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-surface-2 transition-colors">
                 <Icon className={cn("size-3.5 shrink-0", e.status === "active" ? "text-emerald-600" : e.status === "completed" ? "text-green-600" : e.status === "failed" ? "text-danger" : "text-muted-foreground")} />
-                <span className="flex-1 min-w-0 truncate font-medium">{e.contactId ?? e.leadId}</span>
+                <div className="flex-1 min-w-0">
+                  <span className="truncate font-medium block">{lead?.contactName ?? `Lead #${e.leadId}`}</span>
+                  {lead && <span className="truncate text-[10px] text-muted-foreground block">{lead.company}{lead.email ? ` · ${lead.email}` : ""}</span>}
+                </div>
                 <span className="text-muted-foreground">Step {e.currentStep + 1}</span>
                 <Badge variant={e.status === "active" ? "success" : "neutral"} className="text-[9px]">{e.status}</Badge>
                 {canWrite && e.status === "active" && (

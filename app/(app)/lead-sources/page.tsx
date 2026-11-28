@@ -4,7 +4,7 @@ import { can } from "@/lib/permissions";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, BellOff, Check, ChevronDown,
-  Clock, ExternalLink, Lock, MessageSquare, Pause, Play, Plug, Plus, RefreshCw,
+  ClipboardList, Clock, ExternalLink, Lock, MessageSquare, Pause, Play, Plug, Plus, RefreshCw,
   Search, Send, Settings2, Zap,
 } from "lucide-react";
 import { useSession } from "@/components/auth/session-provider";
@@ -12,6 +12,7 @@ import { api } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { Source, SourceMetrics } from "@/lib/api/types";
 import { sourceKindLabel, sourceOptions, comingSoonSources } from "@/lib/lead-source-options";
+import { WebFormsSection } from "@/components/crm/web-forms-section";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatDateTime, cn } from "@/lib/utils";
@@ -156,9 +157,13 @@ function UpcomingChannelCard({ name, description, Icon, vote, onVote }: {
   );
 }
 
+type Tab = "sources" | "web-forms";
+
 export default function LeadSourcesPage() {
   const session = useSession();
   const allowed = can(session, "sources:manage") && Boolean(session.user.email_verified_at);
+  const canWrite = can(session, "sources:manage");
+  const [tab, setTab] = useState<Tab>("sources");
   const [after, setAfter] = useState("0");
   const sources = useApi<Source[]>(allowed ? `/sources?limit=100&after_id=${after}` : null);
   const metrics = useApi<SourceMetrics>(allowed ? "/sources/metrics" : null);
@@ -302,44 +307,74 @@ export default function LeadSourcesPage() {
           <p className="text-xs text-muted-foreground">Capture, route and manage leads from every channel</p>
         </div>
         <div className="flex items-center gap-2">
-          {allowed && sourceRows.length > 0 && (
+          {tab === "sources" && allowed && sourceRows.length > 0 && (
             <Button variant="ghost" size="sm" disabled={refreshing} onClick={doRefresh} className="min-w-[7rem]">
               <RefreshCw className={cn("size-3", refreshing && "animate-spin")} />
               {refreshing ? "Refreshing…" : "Refresh"}
             </Button>
           )}
-          {allowed && (
+          {tab === "sources" && allowed && (
             <Button size="sm" variant="secondary" asChild>
               <Link href={csvSources.length > 0 ? `/lead-sources/${csvSources[0].id}` : "/lead-sources/new?kind=csv"}>
                 <ArrowUpRight className="size-3.5" /> Import CSV
               </Link>
             </Button>
           )}
-          {allowed ? (
+          {tab === "sources" && (allowed ? (
             <Button size="sm" asChild>
               <Link href="/lead-sources/new"><Plus className="size-3.5" /> Add source</Link>
             </Button>
           ) : (
             <Button size="sm" variant="secondary" disabled><Lock className="size-3" /> Add source</Button>
-          )}
+          ))}
         </div>
       </div>
 
-      {!can(session, "sources:manage") && (
+      {/* ── Tabs ── */}
+      <div className="flex gap-0 border-b border-border px-6">
+        <button
+          type="button"
+          onClick={() => setTab("sources")}
+          className={cn(
+            "flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium transition-colors -mb-px border-b-2",
+            tab === "sources" ? "border-accent text-accent" : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Plug className="size-3.5" /> Sources
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("web-forms")}
+          className={cn(
+            "flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium transition-colors -mb-px border-b-2",
+            tab === "web-forms" ? "border-accent text-accent" : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <ClipboardList className="size-3.5" /> Web Forms
+        </button>
+      </div>
+
+      {tab === "web-forms" && (
+        <div className="px-6 pb-24 pt-4">
+          <WebFormsSection canWrite={canWrite} />
+        </div>
+      )}
+
+      {tab === "sources" && !can(session, "sources:manage") && (
         <p className="px-6 pb-4 pt-4 text-sm text-muted-foreground">Ask an owner or admin to configure lead sources.</p>
       )}
-      {unverified && (
+      {tab === "sources" && unverified && (
         <p role="status" className="mx-6 mt-4 border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm">
           Verify your email to set up lead sources. Use the link in the email Janus sent you, or send it again from the banner at the top.
         </p>
       )}
-      {sources.error && !refreshing && (
+      {tab === "sources" && sources.error && !refreshing && (
         <p role="alert" className="mx-6 mt-4 border border-danger/30 bg-danger/10 px-4 py-2.5 text-sm text-danger">
           Could not load sources: {sources.error}. Refresh to try again.
         </p>
       )}
 
-      <div className="flex flex-col gap-6 px-6 pb-24 pt-4">
+      {tab === "sources" && <div className="flex flex-col gap-6 px-6 pb-24 pt-4">
         {/* ── Metrics strip ── */}
         {allowed && m && (
           <div className="flex flex-wrap items-center gap-x-8 gap-y-3 border-b border-border/50 pb-4">
@@ -591,7 +626,7 @@ export default function LeadSourcesPage() {
             })}
           </div>
         </section>
-      </div>
+      </div>}
     </div>
   );
 }

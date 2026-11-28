@@ -1,4 +1,4 @@
-import { Globe, Key, Megaphone, MessageCircle, Phone, ShoppingBag, Webhook, type LucideIcon } from "lucide-react";
+import { ClipboardList, Globe, Key, Megaphone, MessageCircle, Phone, ShoppingBag, Webhook, type LucideIcon } from "lucide-react";
 
 /** The kinds of lead source Janus connects today, each with where it is set up. */
 export const sourceOptions: readonly (readonly [name: string, description: string, icon: LucideIcon, href: string])[] = [
@@ -6,6 +6,7 @@ export const sourceOptions: readonly (readonly [name: string, description: strin
   ["Custom Webhook", "Receive leads from forms, ads, Zapier, Make or your own tools.", Webhook, "/lead-sources/new?kind=webhook&preset=custom"],
   ["Phone Calls & Missed Calls", "Turn new caller numbers into leads with recordings attached.", Phone, "/lead-sources/new?kind=webhook&preset=exotel&calls=1"],
   ["REST API", "Create leads from your own product with a scoped API key.", Key, "/lead-sources/new?kind=api_key"],
+  ["Web Forms", "Embeddable lead capture forms with field config and embed code.", ClipboardList, "/web-forms"],
 ];
 
 /** Sources Janus does not connect yet: shown as such, never as connectable. */

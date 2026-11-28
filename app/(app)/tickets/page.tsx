@@ -124,16 +124,22 @@ function TicketsPageContent() {
         }
       />
 
-      {tickets.length > 0 && (
-        <div className="grid gap-2 px-6 pb-3 sm:grid-cols-5">
-          {([
-            ["Open", String(tickets.filter((t) => t.status === "open" || t.status === "in_progress").length), "Awaiting resolution", "bg-accent"],
-            ["Avg Resolution", "4.2h", "Mean time to resolve", "bg-emerald-500"],
-            ["SLA Compliance", "94%", "Within SLA targets", "bg-indigo-500"],
-            ["CSAT Score", "4.6/5", "Customer satisfaction", "bg-purple-500"],
-            ["Escalation Rate", "8%", "Escalated to senior staff", "bg-amber-500"],
-          ] as const).map(([title, value, detail, dot]) => (
-            <div key={title} className="rounded-xl border border-border bg-surface p-3">
+      {tickets.length > 0 && (() => {
+        const open = tickets.filter((t) => t.status === "open" || t.status === "in_progress").length;
+        const resolved = tickets.filter((t) => t.status === "resolved" || t.status === "closed").length;
+        const escalated = tickets.filter((t) => t.status === "escalated").length;
+        const escalationRate = tickets.length ? Math.round((escalated / tickets.length) * 100) : 0;
+        const resolutionRate = tickets.length ? Math.round((resolved / tickets.length) * 100) : 0;
+        const cards: [string, string, string, string][] = [
+          ["Open", String(open), "Awaiting resolution", "bg-accent"],
+          ["Resolved", String(resolved), `${resolutionRate}% of all tickets`, "bg-emerald-500"],
+          ["Escalated", String(escalated), `${escalationRate}% escalation rate`, "bg-amber-500"],
+          ["High / Urgent", String(tickets.filter((t) => t.priority === "high" || t.priority === "urgent").length), "Need attention", "bg-red-500"],
+          ["Total", String(tickets.length), "All time", "bg-indigo-500"],
+        ];
+        return <div className="grid gap-2 px-6 pb-3 sm:grid-cols-5">
+          {cards.map(([title, value, detail, dot]) => (
+            <div key={title} className="rounded-lg border border-border bg-surface p-3">
               <div className="flex items-center gap-1.5">
                 <span className={`size-1.5 rounded-full ${dot}`} />
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</span>
@@ -144,8 +150,8 @@ function TicketsPageContent() {
               </div>
             </div>
           ))}
-        </div>
-      )}
+        </div>;
+      })()}
 
       <div className="px-6 pb-4">
         <Link
