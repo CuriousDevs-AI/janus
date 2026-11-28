@@ -930,8 +930,10 @@ function BoardView({
   onReschedule: () => void;
   onOpen: (a: Activity) => void;
 }) {
+  // scroll-px matches px, so snapping keeps the gap from the sidebar instead of pulling the first
+  // column to the edge.
   return (
-    <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 py-4 md:px-6">
+    <div className="flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 py-4 md:scroll-px-6 md:px-6">
       {BUCKET_ORDER.map((bucket) => {
         const meta = BUCKET_META[bucket];
         const Icon = meta.icon;
