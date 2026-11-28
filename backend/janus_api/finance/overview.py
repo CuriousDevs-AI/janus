@@ -872,6 +872,20 @@ async def invoiced_deals(db: AsyncSession, tenant_id: int) -> set[str]:
     return {str(ref) for ref in rows if ref}
 
 
+async def invoices_for_quotes(
+    db: AsyncSession, tenant_id: int, quote_ids: list[int]
+) -> dict[int, tuple[int, str]]:
+    """The invoice raised from each of these CRM quotes, as (invoice id, number)."""
+    if not quote_ids:
+        return {}
+    rows = await db.execute(
+        select(FinanceInvoice.quote_id, FinanceInvoice.id, FinanceInvoice.number).where(
+            FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id.in_(quote_ids)
+        )
+    )
+    return {int(q): (int(i), str(n)) for q, i, n in rows.all()}
+
+
 @dataclass(frozen=True)
 class AccountInvoice:
     id: int

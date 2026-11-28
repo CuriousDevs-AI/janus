@@ -15,6 +15,8 @@ import { todayIso } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
 import { DealItemsEditor } from "@/components/crm/deal-items";
 import { DealForm } from "@/components/deals/deal-form";
+import { DealQuotes } from "@/components/deals/deal-quotes";
+import { DealCredit } from "@/components/deals/deal-credit";
 import { ActivityForm } from "@/components/crm/activity-form";
 import { dealStageMeta } from "@/lib/status-meta";
 import { formatCurrencyINR, formatDateTime, formatRelativeTime, cn } from "@/lib/utils";
@@ -120,7 +122,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
     result.data ? `/deals/${id}/events?limit=50${eventCursors.length ? `&before_id=${eventCursors.at(-1)}` : ""}` : null,
   );
 
-  const activities = useApi<Activity[]>(result.data ? `/activities?deal_id=${id}&scope=mine&limit=50` : null);
+  const activities = useApi<Activity[]>(result.data ? `/activities?deal_id=${id}&scope=all&limit=50` : null);
   const dealItems = useApi<DealItem[]>(result.data ? `/deals/${id}/items` : null);
 
   const journey = useApi<JourneyEvent[]>(
@@ -131,7 +133,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
   const deal = result.data;
   const [refreshing, setRefreshing] = useState(false);
   const [actOpen, setActOpen] = useState(false);
-  const [tab, setTab] = useState<"overview" | "items" | "history" | "documents">("overview");
+  const [tab, setTab] = useState<"overview" | "items" | "quotes" | "history" | "documents">("overview");
 
   // Follow-up state
   const [followBody, setFollowBody] = useState("");
@@ -246,9 +248,15 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                     </p>
                   </div>
                 )}
+                {deal.nextStep && (
+                  <div className="max-w-xs">
+                    <span className="text-xs text-muted-foreground">Next step</span>
+                    <p className="truncate text-sm font-medium">{deal.nextStep}</p>
+                  </div>
+                )}
                 {nextActivity && (
                   <div>
-                    <span className="text-xs text-muted-foreground">Next step</span>
+                    <span className="text-xs text-muted-foreground">Next activity</span>
                     <p className="flex items-center gap-1 text-sm font-medium text-accent">
                       <CalendarClock className="size-3.5" />
                       {nextActivity.subject}
@@ -309,7 +317,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
 
           {/* Tabs */}
           <div className="flex gap-1 border-b border-border">
-            {(["overview", "items", "history", "documents"] as const).map((t) => (
+            {(["overview", "items", "quotes", "history", "documents"] as const).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -320,7 +328,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                     : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
-                {t === "overview" ? "Overview" : t === "items" ? `Items${dealItems.data?.length ? ` (${dealItems.data.length})` : ""}` : t === "history" ? "History" : "Documents"}
+                {t === "overview" ? "Overview" : t === "items" ? `Items${dealItems.data?.length ? ` (${dealItems.data.length})` : ""}` : t === "quotes" ? "Quotes" : t === "history" ? "History" : "Documents"}
               </button>
             ))}
           </div>
@@ -338,6 +346,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                       <DealForm
                         key={`${deal.id}-${deal.version}`}
                         deal={deal}
+                        amountFromItems={(dealItems.data?.length ?? 0) > 0}
                         onSaved={() => {
                           refresh();
                           setEventCursors([]);
@@ -362,6 +371,12 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                       Updated {formatDateTime(deal.updatedAt)}
                     </p>
                   </section>
+
+                  <DealCredit
+                    deal={deal}
+                    canAssign={can(session, "leads:assign")}
+                    onChanged={() => { result.reload(); history.reload(); }}
+                  />
 
                   {deal.requirement && (() => {
                     const rs = REQ_STATUS[deal.requirementStatus] ?? REQ_STATUS.received;
@@ -588,13 +603,25 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
               {!dealItems.data && !dealItems.error && <p className="text-sm text-muted-foreground">Loading…</p>}
               {dealItems.data && (
                 <DealItemsEditor
+                  key={dealItems.data.map((i) => `${i.id}:${i.lineTotal}:${i.hsn}:${i.gstRate}`).join("|")}
                   dealId={id}
                   items={dealItems.data}
                   onChanged={() => { dealItems.reload(); result.reload(); }}
                   readOnly={!canWrite}
+                  closed={isWon || isLost}
                 />
               )}
             </section>
+          )}
+
+          {tab === "quotes" && (
+            <DealQuotes
+              dealId={id}
+              dealClosed={isWon || isLost}
+              canWrite={canWrite}
+              canInvoice={financeOn && can(session, "billing:manage")}
+              onDealChanged={() => { result.reload(); history.reload(); dealItems.reload(); }}
+            />
           )}
 
           {/* History tab */}

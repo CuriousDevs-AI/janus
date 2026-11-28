@@ -256,6 +256,11 @@ export interface Deal {
   lostAt?: string | null;
   requirement: string;
   requirementStatus: RequirementStatus;
+  dealType?: DealType;
+  forecastCategory?: string;
+  /** True when a person set the forecast category; otherwise the stage decides it. */
+  forecastCategoryLocked?: boolean;
+  nextStep?: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -344,12 +349,35 @@ export interface CrmTag {
   color: string;
 }
 
+export type DealType = "new" | "renewal" | "upsell" | "cross_sell";
+export type GstSlab = 0 | 3 | 5 | 12 | 18 | 28;
+export const GST_SLABS: GstSlab[] = [0, 3, 5, 12, 18, 28];
+
+export interface DealSplit {
+  userId: string;
+  name: string;
+  sharePct: string;
+  amount: string;
+}
+
+export interface QuoteSetup {
+  sameState: boolean | null;
+  sellerGstin: string | null;
+  sellerState: string | null;
+  buyerGstin: string | null;
+  buyerState: string | null;
+  missingHsn: number;
+  items: number;
+}
+
 export interface CrmProduct {
   id: string;
   name: string;
   sku: string | null;
   description: string;
   unitPrice: string;
+  /** HSN (goods) or SAC (services) code. */
+  hsn?: string | null;
   taxPct: string;
   unit: string;
   active: boolean;
@@ -364,6 +392,9 @@ export interface DealItem {
   quantity: string;
   unitPrice: string;
   discountPct: string;
+  hsn?: string | null;
+  gstRate?: GstSlab;
+  /** Taxable value: after discount, before GST. */
   lineTotal: string;
   createdAt: string;
 }
@@ -376,7 +407,19 @@ export interface CrmQuote {
   status: "draft" | "sent" | "accepted" | "rejected" | "expired";
   validUntil: string | null;
   notes: string;
+  /** CGST + SGST when true, IGST when false; null on quotes made before GST was worked out. */
+  sameState?: boolean | null;
+  taxable?: string;
+  cgst?: string;
+  sgst?: string;
+  igst?: string;
   total: string;
+  dealName?: string | null;
+  customerName?: string | null;
+  sentAt?: string | null;
+  acceptedAt?: string | null;
+  invoiceId?: string | null;
+  invoiceNumber?: string | null;
   createdBy: string | null;
   createdByName: string | null;
   createdAt: string;
@@ -387,6 +430,7 @@ export interface CrmQuote {
 export interface QuoteItem {
   id: string;
   description: string;
+  hsn?: string | null;
   quantity: string;
   unitPrice: string;
   discountPct: string;

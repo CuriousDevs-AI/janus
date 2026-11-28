@@ -4,7 +4,7 @@ import { can } from "@/lib/permissions";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, message } from "@/lib/api/client";
-import type { Deal, Lead } from "@/lib/api/types";
+import type { Deal, DealType, Lead } from "@/lib/api/types";
 import type { DealStage } from "@/lib/types";
 import { dealStageOrder, dealStageMeta } from "@/lib/status-meta";
 import { useSession } from "@/components/auth/session-provider";
@@ -21,16 +21,34 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 
+const DEAL_TYPES: { value: DealType; label: string }[] = [
+  { value: "new", label: "New business" },
+  { value: "renewal", label: "Renewal" },
+  { value: "upsell", label: "Upsell" },
+  { value: "cross_sell", label: "Cross-sell" },
+];
+const FORECAST: { value: string; label: string }[] = [
+  { value: "auto", label: "From the stage" },
+  { value: "pipeline", label: "Pipeline" },
+  { value: "best_case", label: "Best case" },
+  { value: "commit", label: "Commit" },
+  { value: "omitted", label: "Leave out" },
+];
+const FIELD = "h-8 w-full rounded-md border border-input bg-surface-2 px-2 text-sm focus:ring-2 focus:ring-ring";
+
 export function DealForm({
   deal,
   leadId,
   customerName,
   onSaved,
+  amountFromItems = false,
 }: {
   deal?: Deal;
   leadId?: string;
   customerName?: string;
   onSaved: (deal: Deal) => void;
+  /** The deal has line items, so its value comes from them and cannot be typed. */
+  amountFromItems?: boolean;
 }) {
   const [stage, setStage] = useState<DealStage>(deal?.stage ?? "new");
   const [lostCategory, setLostCategory] = useState<LostCategory | "">(deal?.lostCategory ?? (deal?.lostReason ? "other" : ""));
@@ -56,7 +74,14 @@ export function DealForm({
                 expectedCloseAt: data.get("expectedCloseAt") || null,
                 lostCategory: stage === "lost" ? lostCategory || null : null,
                 lostReason: stage === "lost" ? lostReason : "",
-                ...(deal ? { version: deal.version } : {}),
+                ...(deal
+                  ? {
+                      version: deal.version,
+                      dealType: data.get("dealType"),
+                      nextStep: String(data.get("nextStep") ?? "").trim() || null,
+                      forecastCategory: data.get("forecastCategory"),
+                    }
+                  : {}),
               }),
             },
           );
@@ -90,9 +115,14 @@ export function DealForm({
               max="999999999999.99"
               step="0.01"
               required
+              readOnly={amountFromItems}
+              aria-describedby={amountFromItems ? "deal-amount-note" : undefined}
               defaultValue={deal?.amount ? String(Number(deal.amount)) : ""}
               placeholder="0.00"
             />
+            {amountFromItems && (
+              <p id="deal-amount-note" className="text-xs text-muted-foreground">From the deal&apos;s items, before GST.</p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="deal-close">Expected close</Label>
@@ -119,6 +149,39 @@ export function DealForm({
             ))}
           </select>
         </div>
+        {deal && (
+          <>
+            <div className="space-y-1.5">
+              <Label htmlFor="deal-next-step">Next step</Label>
+              <Input
+                id="deal-next-step"
+                name="nextStep"
+                maxLength={500}
+                defaultValue={deal.nextStep ?? ""}
+                placeholder="Send revised rates by Friday"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="deal-type">Type</Label>
+                <select id="deal-type" name="dealType" defaultValue={deal.dealType ?? "new"} className={FIELD}>
+                  {DEAL_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="deal-forecast">Forecast</Label>
+                <select
+                  id="deal-forecast"
+                  name="forecastCategory"
+                  defaultValue={deal.forecastCategoryLocked ? deal.forecastCategory : "auto"}
+                  className={FIELD}
+                >
+                  {FORECAST.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                </select>
+              </div>
+            </div>
+          </>
+        )}
         {stage === "lost" && (
           <LostReasonFields
             id="deal-loss"

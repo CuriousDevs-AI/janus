@@ -1,5 +1,7 @@
 """CRM product catalog: items a company sells, used as line items on deals and quotes."""
 
+from decimal import Decimal
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +19,7 @@ def _out(p: CrmProduct) -> schemas.ProductOut:
         description=p.description,
         unitPrice=format(p.unit_price, ".2f"),
         unit=p.unit,
+        hsn=p.hsn,
         taxPct=format(p.tax_pct, ".2f"),
         active=p.active,
         createdAt=p.created_at,
@@ -49,7 +52,8 @@ async def create_product(
         description=data.description.strip(),
         unit_price=data.unitPrice,
         unit=data.unit.strip(),
-        tax_pct=data.taxPct,
+        hsn=data.hsn,
+        tax_pct=Decimal(data.taxPct),
     )
     db.add(p)
     await db.flush()
@@ -88,7 +92,9 @@ async def update_product(
     if data.unit is not None:
         p.unit = data.unit.strip()
     if data.taxPct is not None:
-        p.tax_pct = data.taxPct
+        p.tax_pct = Decimal(data.taxPct)
+    if "hsn" in data.model_fields_set:
+        p.hsn = data.hsn
     if data.active is not None:
         p.active = data.active
     await db.flush()

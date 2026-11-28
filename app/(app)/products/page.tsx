@@ -10,7 +10,7 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
-import type { CrmProduct } from "@/lib/api/types";
+import { GST_SLABS, type CrmProduct } from "@/lib/api/types";
 import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -89,13 +89,13 @@ export default function ProductsPage() {
       if (editing.id) {
         await api(`/products/${editing.id}`, {
           method: "PATCH",
-          body: JSON.stringify({ name: editing.name, sku: editing.sku || null, description: editing.description ?? "", unitPrice: editing.unitPrice ?? "0", taxPct: editing.taxPct ?? "0", unit: editing.unit ?? "unit" }),
+          body: JSON.stringify({ name: editing.name, sku: editing.sku || null, description: editing.description ?? "", unitPrice: editing.unitPrice ?? "0", taxPct: Number(editing.taxPct ?? 18), hsn: editing.hsn?.trim() || null, unit: editing.unit ?? "unit" }),
         });
         toast.success("Product updated");
       } else {
         await api("/products", {
           method: "POST",
-          body: JSON.stringify({ name: editing.name, sku: editing.sku || null, description: editing.description ?? "", unitPrice: editing.unitPrice ?? "0", taxPct: editing.taxPct ?? "0", unit: editing.unit ?? "unit" }),
+          body: JSON.stringify({ name: editing.name, sku: editing.sku || null, description: editing.description ?? "", unitPrice: editing.unitPrice ?? "0", taxPct: Number(editing.taxPct ?? 18), hsn: editing.hsn?.trim() || null, unit: editing.unit ?? "unit" }),
         });
         toast.success("Product created");
       }
@@ -143,7 +143,7 @@ export default function ProductsPage() {
           <div className="flex items-center gap-2">
             <Button size="sm" variant="secondary" onClick={() => products.reload()} aria-label="Refresh"><RefreshCw className="size-3.5" /></Button>
             {canWrite && (
-              <Button size="sm" onClick={() => setEditing({ name: "", unit: "unit", unitPrice: "0", taxPct: "0", description: "" })}>
+              <Button size="sm" onClick={() => setEditing({ name: "", unit: "unit", unitPrice: "0", taxPct: "18", hsn: "", description: "" })}>
                 <Plus className="size-3.5" /> Add Product
               </Button>
             )}
@@ -212,7 +212,7 @@ export default function ProductsPage() {
             description={query || categoryFilter !== "all" ? "Try a different search or category filter." : "Add your products and services to use in deals and quotes. Products can be in-house manufactured, externally sourced or services billed by time."}
             action={
               canWrite && !query ? (
-                <Button size="sm" onClick={() => setEditing({ name: "", unit: "unit", unitPrice: "0", taxPct: "0", description: "" })}>
+                <Button size="sm" onClick={() => setEditing({ name: "", unit: "unit", unitPrice: "0", taxPct: "18", hsn: "", description: "" })}>
                   <Plus className="size-3.5 mr-1" /> Add Product
                 </Button>
               ) : undefined
@@ -383,8 +383,25 @@ export default function ProductsPage() {
                   <Input type="number" value={editing.unitPrice ?? "0"} onChange={(e) => setEditing({ ...editing, unitPrice: e.target.value })} />
                 </div>
                 <div>
-                  <Label>Tax %</Label>
-                  <Input type="number" value={editing.taxPct ?? "0"} onChange={(e) => setEditing({ ...editing, taxPct: e.target.value })} />
+                  <Label htmlFor="product-gst">GST rate</Label>
+                  <select
+                    id="product-gst"
+                    value={String(Number(editing.taxPct ?? 18))}
+                    onChange={(e) => setEditing({ ...editing, taxPct: e.target.value })}
+                    className="h-8 w-full border border-input bg-surface-2 px-2 text-sm"
+                  >
+                    {GST_SLABS.map((r) => <option key={r} value={r}>{r}%</option>)}
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="product-hsn">HSN / SAC code</Label>
+                  <Input
+                    id="product-hsn"
+                    inputMode="numeric"
+                    placeholder="9403 (goods) or 998314 (services)"
+                    value={editing.hsn ?? ""}
+                    onChange={(e) => setEditing({ ...editing, hsn: e.target.value.replace(/\D/g, "").slice(0, 8) })}
+                  />
                 </div>
               </div>
               {editing.unitPrice && Number(editing.unitPrice) > 0 && Number(editing.taxPct) > 0 && (

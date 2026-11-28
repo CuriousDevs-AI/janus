@@ -1,6 +1,7 @@
 """The first pipeline shares a lead's contact and ownership; one deal per lead."""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import cast
 
 from sqlalchemy import Select, select
@@ -14,9 +15,8 @@ from janus_api.business.service import enqueue_event
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import crm_access, crm_workspace, schemas
-from janus_api.crm.models import Contact, Deal, DealHistory, Lead
+from janus_api.crm.models import Contact, Deal, DealHistory, DealItem, DealSplit, Lead
 from janus_api.crm.service import set_lost, visible_owners
-
 
 FORECAST_CATEGORY_FROM_STAGE: dict[str, str] = {
     "new": "pipeline",
@@ -40,6 +40,27 @@ def _record_history(
         tenant_id=tenant_id, deal_id=deal_id, field=field,
         old_value=old, new_value=new, changed_by=user_id,
     ))
+
+
+def set_amount(
+    db: AsyncSession, deal: Deal, user_id: int, amount: Decimal, reason: str, when: datetime
+) -> bool:
+    """Move the deal's value, as a new version with its history; False when it did not change."""
+    old, new = format(deal.amount, ".2f"), format(amount, ".2f")
+    if old == new:
+        return False
+    deal.amount = amount
+    deal.version += 1
+    deal.updated_at = when
+    _record_history(db, deal.tenant_id, deal.id, user_id, "amount", old, new)
+    record(
+        db,
+        "deal.amount_changed",
+        user_id=user_id,
+        tenant_id=deal.tenant_id,
+        details={"deal_id": deal.id, "from": old, "to": new, "reason": reason},
+    )
+    return True
 
 
 def _apply_stage_change(deal: Deal, new_stage: str, when: datetime) -> None:
@@ -100,6 +121,7 @@ def output(deal: Deal, lead: Lead, contact: Contact, owner: User | None = None) 
             closedAt=deal.closed_at,
             dealType=deal.deal_type,
             forecastCategory=deal.forecast_category,
+            forecastCategoryLocked=deal.forecast_category_locked,
             nextStep=deal.next_step,
             version=deal.version,
             createdAt=deal.created_at,
@@ -212,11 +234,28 @@ async def create(
 
 
 async def update(
-    db: AsyncSession, actor: Actor, deal_id: int, data: schemas.DealUpdate
+    db: AsyncSession,
+    actor: Actor,
+    deal_id: int,
+    data: schemas.DealUpdate,
+    *,
+    amount_from_quote: bool = False,
 ) -> schemas.DealOut:
     deal, lead, contact, owner = await get(db, actor, deal_id, lock=True)
     if deal.version != data.version:
         raise ApiError("stale_deal", "This deal changed. Refresh it before saving again.", 409)
+    if not amount_from_quote and format(data.amount, ".2f") != format(deal.amount, ".2f"):
+        has_items = await db.scalar(
+            select(DealItem.id).where(
+                DealItem.tenant_id == deal.tenant_id, DealItem.deal_id == deal.id
+            ).limit(1)
+        )
+        if has_items is not None:
+            raise ApiError(
+                "amount_from_items",
+                "This deal's value comes from its items. Change the items to change it.",
+                422,
+            )
     before = (
         deal.name,
         deal.amount,
@@ -233,7 +272,39 @@ async def update(
         data.lostCategory,
         data.lostReason,
     )
+    sent = data.model_fields_set
+    details_before = (deal.deal_type, deal.next_step, deal.forecast_category,
+                      deal.forecast_category_locked)
+    if "dealType" in sent and data.dealType:
+        deal.deal_type = data.dealType
+    if "nextStep" in sent:
+        deal.next_step = (data.nextStep or "").strip() or None
+    if "forecastCategory" in sent and data.forecastCategory:
+        if data.forecastCategory == "auto":
+            deal.forecast_category_locked = False
+            deal.forecast_category = FORECAST_CATEGORY_FROM_STAGE.get(data.stage, "pipeline")
+        else:
+            deal.forecast_category, deal.forecast_category_locked = data.forecastCategory, True
+    details_after = (deal.deal_type, deal.next_step, deal.forecast_category,
+                     deal.forecast_category_locked)
+    details_changed = details_before != details_after
+    if details_changed:
+        uid, tid = actor.user.id, actor.session.tenant_id
+        for field, i in (("deal_type", 0), ("next_step", 1), ("forecast_category", 2)):
+            old_v, new_v = details_before[i], details_after[i]
+            _record_history(db, tid, deal.id, uid, field,
+                            str(old_v) if old_v else None, str(new_v) if new_v else None)
+        record(db, "deal.details_changed", user_id=uid, tenant_id=tid, details={
+            "deal_id": deal.id,
+            "deal_type": deal.deal_type,
+            "next_step": deal.next_step or "",
+            "forecast_category": deal.forecast_category,
+        })
     if before == after:
+        if details_changed:
+            deal.version += 1
+            deal.updated_at = now()
+            await db.flush()
         return output(deal, lead, contact, owner)
     if data.stage != deal.stage:
         await crm_workspace.check_deal_stage(
@@ -341,6 +412,8 @@ async def events(
                 "deal.created", "deal.updated", "deal.stage_changed",
                 "deal.won", "deal.lost", "deal.reopened",
                 "deal.close_date_changed", "deal.amount_changed",
+                "deal.details_changed", "deal.owner_changed", "deal.splits_changed",
+                "quote.created", "quote.status_changed", "quote.revised",
             ]),
             AuditLog.details["deal_id"].astext == str(deal_id),
         )
@@ -362,3 +435,150 @@ async def events(
         )
         for row, user_name in rows
     ]
+
+
+async def change_owner(
+    db: AsyncSession, actor: Actor, deal_id: int, data: schemas.DealOwnerIn
+) -> schemas.DealOut:
+    """Hand the deal to someone else. The deal follows its lead, so the lead, the deal and their
+    open follow-ups move together, exactly as when the lead is reassigned."""
+    from janus_api.crm.service import assign_leads
+
+    deal, lead, _contact, _owner = await get(db, actor, deal_id, lock=True)
+    old_owner = deal.owner_id or lead.owner_id
+    new_owner = int(data.ownerId) if data.ownerId else None
+    if old_owner == new_owner:
+        return output(*await get(db, actor, deal_id))
+    await assign_leads(
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        schemas.AssignIn(leadIds=[str(lead.id)], ownerId=data.ownerId),
+    )
+    deal.version += 1
+    deal.updated_at = now()
+    # Credit was agreed with the old owner; the new owner starts with all of it.
+    split_rows = (
+        await db.scalars(
+            select(DealSplit).where(
+                DealSplit.tenant_id == deal.tenant_id, DealSplit.deal_id == deal.id
+            )
+        )
+    ).all()
+    for split in split_rows:
+        await db.delete(split)
+    if split_rows:
+        record(
+            db,
+            "deal.splits_changed",
+            user_id=actor.user.id,
+            tenant_id=deal.tenant_id,
+            details={"deal_id": deal.id, "from": "split", "to": "all to the new owner"},
+        )
+    _record_history(
+        db, deal.tenant_id, deal.id, actor.user.id, "owner",
+        str(old_owner) if old_owner else None, str(new_owner) if new_owner else None,
+    )
+    record(
+        db,
+        "deal.owner_changed",
+        user_id=actor.user.id,
+        tenant_id=deal.tenant_id,
+        details={"deal_id": deal.id, "from": old_owner or "", "to": new_owner or ""},
+    )
+    await db.flush()
+    # The owner is joined from the lead; read again so the answer shows the new one.
+    db.expire(lead)
+    return output(*await get(db, actor, deal_id))
+
+
+async def splits(db: AsyncSession, actor: Actor, deal_id: int) -> list[schemas.SplitOut]:
+    deal, lead, _c, owner = await get(db, actor, deal_id)
+    rows = (
+        await db.execute(
+            select(DealSplit, User.name)
+            .join(User, User.id == DealSplit.user_id)
+            .where(DealSplit.tenant_id == deal.tenant_id, DealSplit.deal_id == deal.id)
+            .order_by(DealSplit.share_pct.desc(), DealSplit.id)
+        )
+    ).all()
+    if not rows:
+        # No split: the whole deal is the owner's.
+        owner_id = deal.owner_id or lead.owner_id
+        if owner_id is None:
+            return []
+        return [
+            schemas.SplitOut(
+                userId=str(owner_id),
+                name=owner.name if owner else "",
+                sharePct="100.00",
+                amount=format(deal.amount, ".2f"),
+            )
+        ]
+    return [
+        schemas.SplitOut(
+            userId=str(split.user_id),
+            name=name,
+            sharePct=format(split.share_pct, ".2f"),
+            amount=format((deal.amount * split.share_pct / 100).quantize(Decimal("0.01")), "f"),
+        )
+        for split, name in rows
+    ]
+
+
+async def set_splits(
+    db: AsyncSession, actor: Actor, deal_id: int, data: schemas.SplitsIn
+) -> list[schemas.SplitOut]:
+    """Replace who gets credit. Shares add up to 100, each person once, each an active member;
+    the deal's owner always keeps a share."""
+    from janus_api.org import overview as org
+
+    deal, lead, _c, _o = await get(db, actor, deal_id, lock=True)
+    tenant_id = actor.session.tenant_id
+    people = [int(s.userId) for s in data.splits]
+    if len(set(people)) != len(people):
+        raise ApiError("split_repeated", "Each person can have one share.", 422)
+    if data.splits and sum(s.sharePct for s in data.splits) != Decimal(100):
+        raise ApiError("split_total", "The shares must add up to 100%.", 422)
+    owner_id = deal.owner_id or lead.owner_id
+    if data.splits and owner_id is not None and owner_id not in people:
+        raise ApiError("split_owner", "The deal's owner must keep a share.", 422)
+    for person in people:
+        if await org.active_role(db, tenant_id, person) is None:
+            raise ApiError(
+                "invalid_member", "Choose people who are active members of this company.", 422
+            )
+    before = await splits(db, actor, deal_id)
+    for split in (
+        await db.scalars(
+            select(DealSplit).where(DealSplit.tenant_id == tenant_id, DealSplit.deal_id == deal.id)
+        )
+    ).all():
+        await db.delete(split)
+    await db.flush()
+    # A single 100% share to the owner is the same as no split.
+    if not (len(data.splits) == 1 and people[0] == owner_id):
+        for s in data.splits:
+            db.add(
+                DealSplit(
+                    tenant_id=tenant_id,
+                    deal_id=deal.id,
+                    user_id=int(s.userId),
+                    share_pct=s.sharePct,
+                    created_by=actor.user.id,
+                )
+            )
+    await db.flush()
+    after = await splits(db, actor, deal_id)
+    record(
+        db,
+        "deal.splits_changed",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        details={
+            "deal_id": deal.id,
+            "from": ", ".join(f"{s.name} {s.sharePct}%" for s in before),
+            "to": ", ".join(f"{s.name} {s.sharePct}%" for s in after),
+        },
+    )
+    return after

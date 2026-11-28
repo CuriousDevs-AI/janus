@@ -794,19 +794,14 @@ async def delete_product(product_id: Identifier, actor: Writer, db: Db) -> None:
 
 @router.get("/deals/{deal_id}/items", response_model=list[schemas.DealItemOut])
 async def list_deal_items(deal_id: Identifier, actor: Reader, db: Db) -> list[schemas.DealItemOut]:
-    await deals.get(db, actor, deal_id)
-    return await deal_items.list_items(db, actor.session.tenant_id, deal_id)
+    return await deal_items.list_items(db, actor, deal_id)
 
 
 @router.post("/deals/{deal_id}/items", response_model=schemas.DealItemOut, status_code=201)
 async def add_deal_item(
-    deal_id: Identifier,
-    data: schemas.DealItemIn,
-    actor: Writer,
-    db: Db,
+    deal_id: Identifier, data: schemas.DealItemIn, actor: Writer, db: Db
 ) -> schemas.DealItemOut:
-    await deals.get(db, actor, deal_id)
-    return await deal_items.add_item(db, actor.session.tenant_id, actor.user.id, deal_id, data)
+    return await deal_items.add_item(db, actor, deal_id, data)
 
 
 @router.put("/deals/{deal_id}/items/{item_id}", response_model=schemas.DealItemOut)
@@ -817,26 +812,33 @@ async def update_deal_item(
     actor: Writer,
     db: Db,
 ) -> schemas.DealItemOut:
-    await deals.get(db, actor, deal_id)
-    return await deal_items.update_item(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        deal_id,
-        item_id,
-        data,
-    )
+    return await deal_items.update_item(db, actor, deal_id, item_id, data)
 
 
 @router.delete("/deals/{deal_id}/items/{item_id}", status_code=204)
 async def remove_deal_item(
-    deal_id: Identifier,
-    item_id: Identifier,
-    actor: Writer,
-    db: Db,
+    deal_id: Identifier, item_id: Identifier, actor: Writer, db: Db
 ) -> None:
-    await deals.get(db, actor, deal_id)
-    await deal_items.remove_item(db, actor.session.tenant_id, actor.user.id, deal_id, item_id)
+    await deal_items.remove_item(db, actor, deal_id, item_id)
+
+
+@router.put("/deals/{deal_id}/owner", response_model=schemas.DealOut)
+async def change_deal_owner(
+    deal_id: Identifier, data: schemas.DealOwnerIn, actor: Assigner, db: Db
+) -> schemas.DealOut:
+    return await deals.change_owner(db, actor, deal_id, data)
+
+
+@router.get("/deals/{deal_id}/splits", response_model=list[schemas.SplitOut])
+async def deal_splits(deal_id: Identifier, actor: Reader, db: Db) -> list[schemas.SplitOut]:
+    return await deals.splits(db, actor, deal_id)
+
+
+@router.put("/deals/{deal_id}/splits", response_model=list[schemas.SplitOut])
+async def set_deal_splits(
+    deal_id: Identifier, data: schemas.SplitsIn, actor: Assigner, db: Db
+) -> list[schemas.SplitOut]:
+    return await deals.set_splits(db, actor, deal_id, data)
 
 
 # ---------------------------------------------------------------------------
@@ -849,70 +851,52 @@ async def list_quotes(
     actor: Reader,
     db: Db,
     deal_id: Identifier | None = None,
+    status: schemas.QuoteStatus | None = None,
 ) -> list[schemas.QuoteOut]:
-    if deal_id is not None:
-        await deals.get(db, actor, deal_id)
-        return await quotes.list_quotes(db, actor.session.tenant_id, deal_id=deal_id)
-    # Only quotes on deals this person may see.
-    visible = set(await _visible_deal_ids(db, actor))
-    rows = await quotes.list_quotes(db, actor.session.tenant_id)
-    return [q for q in rows if int(q.dealId) in visible]
+    return await quotes.list_quotes(db, actor, deal_id, status)
+
+
+@router.get("/deals/{deal_id}/quote-setup", response_model=schemas.QuoteSetup)
+async def quote_setup(deal_id: Identifier, actor: Reader, db: Db) -> schemas.QuoteSetup:
+    return await quotes.setup(db, actor, deal_id)
 
 
 @router.post("/deals/{deal_id}/quote", response_model=schemas.QuoteOut, status_code=201)
 async def create_quote(
-    deal_id: Identifier,
-    data: schemas.QuoteCreateIn,
-    actor: Writer,
-    db: Db,
+    deal_id: Identifier, data: schemas.QuoteCreateIn, actor: Writer, db: Db
 ) -> schemas.QuoteOut:
-    await deals.get(db, actor, deal_id)
-    return await quotes.create_quote(db, actor.session.tenant_id, actor.user.id, deal_id, data)
+    return await quotes.create_quote(db, actor, deal_id, data)
 
 
 @router.get("/quotes/{quote_id}", response_model=schemas.QuoteOut)
 async def get_quote(quote_id: Identifier, actor: Reader, db: Db) -> schemas.QuoteOut:
-    await _visible_quote(db, actor, quote_id)
-    return await quotes.get_quote(db, actor.session.tenant_id, quote_id)
+    return await quotes.get_quote(db, actor, quote_id)
 
 
 @router.patch("/quotes/{quote_id}", response_model=schemas.QuoteOut)
 async def update_quote(
-    quote_id: Identifier,
-    data: schemas.QuoteStatusUpdate,
-    actor: Writer,
-    db: Db,
+    quote_id: Identifier, data: schemas.QuoteStatusUpdate, actor: Writer, db: Db
 ) -> schemas.QuoteOut:
-    await _visible_quote(db, actor, quote_id)
-    return await quotes.update_quote_status(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        quote_id,
-        data,
-    )
+    return await quotes.update_quote_status(db, actor, quote_id, data)
 
 
 @router.post("/quotes/{quote_id}/revise", response_model=schemas.QuoteOut, status_code=201)
 async def revise_quote(
-    quote_id: Identifier,
-    data: schemas.QuoteReviseIn,
-    actor: Writer,
-    db: Db,
+    quote_id: Identifier, data: schemas.QuoteReviseIn, actor: Writer, db: Db
 ) -> schemas.QuoteOut:
-    await _visible_quote(db, actor, quote_id)
-    return await quotes.revise_quote(db, actor.session.tenant_id, actor.user.id, quote_id, data)
+    return await quotes.revise_quote(db, actor, quote_id, data)
 
 
-@router.get(
-    "/quotes/{quote_id}/versions",
-    response_model=list[schemas.QuoteVersionOut],
-)
+@router.get("/quotes/{quote_id}/document", response_model=schemas.QuoteDocument)
+async def quote_document(quote_id: Identifier, actor: Reader, db: Db) -> schemas.QuoteDocument:
+    return await quotes.document(db, actor, quote_id)
+
+
+@router.get("/quotes/{quote_id}/versions", response_model=list[schemas.QuoteVersionOut])
 async def quote_versions(
     quote_id: Identifier, actor: Reader, db: Db
 ) -> list[schemas.QuoteVersionOut]:
-    await _visible_quote(db, actor, quote_id)
-    return await quotes.list_versions(db, actor.session.tenant_id, quote_id)
+    return await quotes.list_versions(db, actor, quote_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1971,22 +1955,3 @@ async def _visible_lead(db: Db, actor: Actor, lead_id: int) -> Lead:
     return await service._visible_lead(
         db, actor.session.tenant_id, actor.user.id, actor.permissions, lead_id
     )
-
-
-async def _visible_deal_ids(db: Db, actor: Actor) -> list[int]:
-    scope = await crm_access.crm_scope(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions
-    )
-    return list((await db.scalars(select(Deal.id).where(*scope.deals()))).all())
-
-
-async def _visible_quote(db: Db, actor: Actor, quote_id: int) -> None:
-    """404 unless the quote exists and its deal is one this person may see."""
-    deal_id = await db.scalar(
-        select(CrmQuote.deal_id).where(
-            CrmQuote.tenant_id == actor.session.tenant_id, CrmQuote.id == quote_id
-        )
-    )
-    if deal_id is None:
-        raise ApiError("not_found", "Quote not found.", 404)
-    await deals.get(db, actor, deal_id)

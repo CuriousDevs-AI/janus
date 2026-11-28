@@ -243,7 +243,7 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
   const deal = useApi<Deal>(lead.data?.dealId ? `/deals/${encodeURIComponent(lead.data.dealId)}` : null);
   const dealEvents = useApi<DealEvent[]>(deal.data ? `/deals/${encodeURIComponent(deal.data.id)}/events?limit=50` : null);
   const notes = useApi<LeadNote[]>(`/leads/${encodeURIComponent(id)}/notes`);
-  const leadActivities = useApi<Activity[]>(`/activities?lead_id=${id}&scope=mine&limit=20`);
+  const leadActivities = useApi<Activity[]>(`/activities?lead_id=${id}&scope=all&limit=20`);
   const leadEvents = useApi<LeadEvent[]>(`/leads/${encodeURIComponent(id)}/events?limit=50`);
   // The light directory every rep may read (the full /members list needs members:manage).
   const directory = useApi<{ user_id: string; name: string }[]>("/members/directory");

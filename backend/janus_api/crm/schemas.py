@@ -19,6 +19,10 @@ from pydantic import (
 # ---------------------------------------------------------------------------
 
 
+# HSN (goods) or SAC (services): 4 to 8 digits. GST slabs as Finance accepts them.
+Hsn = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{4,8}$")]
+GstSlab = Literal[0, 3, 5, 12, 18, 28]
+
 class CrmBrief(BaseModel):
     id: str
     name: str
@@ -295,8 +299,41 @@ class DealValues(BaseModel):
         return self
 
 
+DealType = Literal["new", "renewal", "upsell", "cross_sell"]
+ForecastCategory = Literal["auto", "pipeline", "best_case", "commit", "omitted"]
+
+
 class DealUpdate(DealValues):
     version: int = Field(ge=1, le=2**31 - 1)
+    # Optional: not sent means unchanged. forecastCategory "auto" lets the stage decide it again.
+    dealType: DealType | None = None
+    nextStep: str | None = Field(default=None, max_length=500)
+    forecastCategory: ForecastCategory | None = None
+
+
+class DealOwnerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ownerId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
+
+
+class SplitIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    userId: str = Field(pattern=r"^\d{1,18}$")
+    sharePct: Decimal = Field(gt=0, le=100, max_digits=5, decimal_places=2)
+
+
+class SplitsIn(BaseModel):
+    """Everyone who gets credit for the deal; the shares add up to 100. Empty: all to the owner."""
+
+    model_config = ConfigDict(extra="forbid")
+    splits: list[SplitIn] = Field(default_factory=list, max_length=10)
+
+
+class SplitOut(BaseModel):
+    userId: str
+    name: str
+    sharePct: str
+    amount: str
 
 
 class DealOut(BaseModel):
@@ -320,6 +357,8 @@ class DealOut(BaseModel):
     closedAt: datetime | None = None
     dealType: str = "new"
     forecastCategory: str = "pipeline"
+    # True when a person set the forecast category; otherwise the stage decides it.
+    forecastCategoryLocked: bool = False
     nextStep: str | None = None
     requirement: str = ""
     requirementStatus: str = "received"
@@ -628,7 +667,8 @@ class ProductIn(BaseModel):
     description: str = Field(default="", max_length=5000)
     unitPrice: Decimal = Field(default=Decimal(0), ge=0, max_digits=14, decimal_places=2)
     unit: str = Field(default="unit", max_length=20)
-    taxPct: Decimal = Field(default=Decimal(18), ge=0, le=100, max_digits=5, decimal_places=2)
+    hsn: Hsn | None = None
+    taxPct: GstSlab = 18
 
 
 class ProductUpdate(BaseModel):
@@ -638,7 +678,8 @@ class ProductUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=5000)
     unitPrice: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     unit: str | None = Field(default=None, max_length=20)
-    taxPct: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
+    hsn: Hsn | None = None
+    taxPct: GstSlab | None = None
     active: bool | None = None
 
 
@@ -649,6 +690,7 @@ class ProductOut(BaseModel):
     description: str
     unitPrice: str
     unit: str
+    hsn: str | None = None
     taxPct: str
     active: bool
     createdAt: datetime
@@ -666,6 +708,9 @@ class DealItemIn(BaseModel):
     quantity: Decimal = Field(default=Decimal(1), gt=0, max_digits=10, decimal_places=2)
     unitPrice: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
     discountPct: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=5, decimal_places=2)
+    # Not sent: the product's (or 18% and no code).
+    hsn: Hsn | None = None
+    gstRate: GstSlab | None = None
 
 
 class DealItemUpdate(BaseModel):
@@ -674,6 +719,8 @@ class DealItemUpdate(BaseModel):
     quantity: Decimal | None = Field(default=None, gt=0, max_digits=10, decimal_places=2)
     unitPrice: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     discountPct: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
+    hsn: Hsn | None = None
+    gstRate: GstSlab | None = None
 
 
 class DealItemOut(BaseModel):
@@ -684,6 +731,8 @@ class DealItemOut(BaseModel):
     quantity: str
     unitPrice: str
     discountPct: str
+    hsn: str | None = None
+    gstRate: int = 18
     lineTotal: str
     createdAt: datetime
 
@@ -704,15 +753,20 @@ class QuoteCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     validUntil: date | None = None
     notes: str = Field(default="", max_length=5000)
+    # Within the seller's state (CGST + SGST) or not (IGST). Needed only when Janus cannot tell
+    # from the company's GSTIN and the customer's GSTIN or state.
+    sameState: bool | None = None
 
 
 class QuoteItemOut(BaseModel):
     id: str
     description: str
+    hsn: str | None = None
     quantity: str
     unitPrice: str
     discountPct: str
     taxPct: str
+    # Taxable value of the line (after discount, before GST).
     lineTotal: str
 
 
@@ -724,12 +778,54 @@ class QuoteOut(BaseModel):
     status: str
     validUntil: date | None
     notes: str
+    sameState: bool | None = None
+    taxable: str = "0.00"
+    cgst: str = "0.00"
+    sgst: str = "0.00"
+    igst: str = "0.00"
     total: str
+    dealName: str | None = None
+    customerName: str | None = None
+    sentAt: datetime | None = None
+    acceptedAt: datetime | None = None
+    invoiceId: str | None = None
+    invoiceNumber: str | None = None
     createdBy: str | None
     createdByName: str | None = None
     items: list[QuoteItemOut] = []
     createdAt: datetime
     updatedAt: datetime | None = None
+
+
+class QuoteParty(BaseModel):
+    name: str | None
+    company: str | None = None
+    gstin: str | None
+    address: str | None = None
+    state: str | None
+    stateCode: str | None
+    email: str | None = None
+    phone: str | None = None
+
+
+class QuoteDocument(BaseModel):
+    """A quote as it is printed: the quote, who it is from and who it is for, as recorded."""
+
+    quote: "QuoteOut"
+    seller: QuoteParty
+    buyer: QuoteParty
+
+
+class QuoteSetup(BaseModel):
+    """What a new quote for this deal will use: whether GST is within one state, and why."""
+
+    sameState: bool | None
+    sellerGstin: str | None
+    sellerState: str | None
+    buyerGstin: str | None
+    buyerState: str | None
+    missingHsn: int
+    items: int
 
 
 class QuoteVersionOut(BaseModel):

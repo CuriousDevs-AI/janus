@@ -19,6 +19,7 @@ from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.crm import overview as crm_overview
 from janus_api.finance.models import (
     FinanceCreditNote,
     FinanceInvoice,
@@ -26,7 +27,6 @@ from janus_api.finance.models import (
     FinancePayment,
 )
 from janus_api.rules.service import ensure_open
-from janus_api.crm import overview as crm_overview
 
 router = APIRouter(prefix="/v1/finance", tags=["Finance"])
 Billing = Annotated[Actor, Depends(require("billing:manage"))]
@@ -402,15 +402,15 @@ async def list_invoices(
     return result
 
 
-@router.post("/invoices", response_model=InvoiceOut, status_code=201)
-async def create_invoice(
-    data: InvoiceCreate,
-    actor: Billing,
+async def _raise_invoice(
     db: Db,
-    request: Request,
-    response: Response,
-    idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
-) -> InvoiceOut:
+    actor: Actor,
+    data: InvoiceCreate,
+    idempotency_key: str,
+    ip: str | None,
+    quote_id: int | None = None,
+) -> tuple[FinanceInvoice, bool]:
+    """The invoice, and whether it already existed (a replay of the same request)."""
     tenant_id = actor.session.tenant_id
     if data.due_date < data.invoice_date:
         raise ApiError("due_before_invoice", "The due date cannot be before the invoice date.", 422)
@@ -426,8 +426,7 @@ async def create_invoice(
             existing.customer == data.customer.strip()
             and existing.total_paise == taxable + cgst + sgst + igst
         )
-        response.status_code = 200
-        return await _invoice_out(db, existing)
+        return existing, True
     await ensure_open(db, tenant_id, data.invoice_date)
     # Link the invoice to its CRM customer: the one given, else the customer of its deal.
     contact_id = data.contact_id
@@ -448,6 +447,7 @@ async def create_invoice(
         customer_company=data.customer_company.strip(),
         deal_ref=data.deal_ref,
         contact_id=contact_id,
+        quote_id=quote_id,
         invoice_date=data.invoice_date,
         due_date=data.due_date,
         same_state=data.same_state,
@@ -481,12 +481,97 @@ async def create_invoice(
         "finance.invoice_created",
         user_id=actor.user.id,
         tenant_id=tenant_id,
-        ip=request_ip(request),
+        ip=ip,
         details={
             "invoice": row.number,
             "total_paise": row.total_paise,
             "customer": (row.customer_company or row.customer)[:160],
+            **({"quote_id": quote_id} if quote_id else {}),
         },
+    )
+    return row, False
+
+
+@router.post("/invoices", response_model=InvoiceOut, status_code=201)
+async def create_invoice(
+    data: InvoiceCreate,
+    actor: Billing,
+    db: Db,
+    request: Request,
+    response: Response,
+    idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
+) -> InvoiceOut:
+    row, replayed = await _raise_invoice(db, actor, data, idempotency_key, request_ip(request))
+    if replayed:
+        response.status_code = 200
+    return await _invoice_out(db, row)
+
+
+class FromQuoteIn(BaseModel):
+    invoice_date: date
+    due_date: date
+
+
+@router.post("/invoices/from-quote/{quote_id}", response_model=InvoiceOut, status_code=201)
+async def invoice_from_quote(
+    quote_id: int,
+    data: FromQuoteIn,
+    actor: Billing,
+    db: Db,
+    request: Request,
+    response: Response,
+) -> InvoiceOut:
+    """The tax invoice for an accepted CRM quote: its customer, lines, HSN codes and GST, exactly.
+    One invoice per quote; asking again returns the one already raised."""
+    tenant_id = actor.session.tenant_id
+    already = await db.scalar(
+        select(FinanceInvoice).where(
+            FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id == quote_id
+        )
+    )
+    if already is not None:
+        response.status_code = 200
+        return await _invoice_out(db, already)
+    quote = await crm_overview.quote_for_invoice(db, tenant_id, quote_id)
+    if quote is None:
+        raise ApiError("quote_not_accepted", "Only an accepted quote can be invoiced.", 409)
+    missing = [str(n) for n, line in enumerate(quote.lines, 1) if not line.hsn]
+    if missing:
+        raise ApiError(
+            "hsn_missing",
+            f"Add an HSN or SAC code to line {', '.join(missing)} of the quote's deal, revise and"
+            " accept it again, then invoice.",
+            422,
+        )
+    lines = [
+        LineIn(
+            item=(line.description if len(line.description.strip()) >= 2 else f"Item {n}"),
+            hsn=str(line.hsn),
+            qty=line.quantity,
+            rate_paise=line.rate_paise,
+            gst_rate=line.gst_rate,
+        )
+        for n, line in enumerate(quote.lines, 1)
+        if line.rate_paise > 0
+    ]
+    if not lines:
+        raise ApiError("quote_empty", "This quote has nothing to invoice.", 422)
+    row, _ = await _raise_invoice(
+        db,
+        actor,
+        InvoiceCreate(
+            customer=quote.customer if len(quote.customer.strip()) >= 2 else "Customer",
+            customer_company=quote.company,
+            deal_ref=str(quote.deal_id),
+            contact_id=quote.contact_id,
+            invoice_date=data.invoice_date,
+            due_date=data.due_date,
+            same_state=quote.same_state,
+            lines=lines,
+        ),
+        f"quote:{quote.id}",
+        request_ip(request),
+        quote_id=quote.id,
     )
     return await _invoice_out(db, row)
 

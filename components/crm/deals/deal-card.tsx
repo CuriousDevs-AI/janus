@@ -63,6 +63,12 @@ export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUs
 
       <p className="text-sm font-bold tabular-nums">{formatCurrencyINR(Number(deal.amount), false)}</p>
 
+      {deal.nextStep && (
+        <p className="line-clamp-2 text-[11px] text-foreground/80" title={deal.nextStep}>
+          <span className="text-muted-foreground">Next: </span>{deal.nextStep}
+        </p>
+      )}
+
       {/* Expected close — prominent color */}
       {deal.expectedCloseAt && (
         <div className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium", overdue ? "bg-warning/10 text-warning" : "bg-accent/10 text-accent")}>

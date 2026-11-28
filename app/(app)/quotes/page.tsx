@@ -21,6 +21,18 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import Link from "next/link";
+import { GstLines } from "@/components/deals/deal-quotes";
+import { istDay } from "@/lib/today";
+
+/** Where a quote can go next; the server enforces the same rules. */
+const NEXT_STATUS: Record<string, string[]> = {
+  draft: ["sent", "accepted", "rejected"],
+  sent: ["accepted", "rejected", "expired"],
+  accepted: [],
+  rejected: [],
+  expired: [],
+};
 
 type StatusFilter = "all" | "draft" | "sent" | "accepted" | "rejected" | "expired";
 type SortKey = "date" | "total" | "number";
@@ -103,10 +115,11 @@ export default function QuotesPage() {
     }
   }
 
+  // Sent and valid for at most another week (India's calendar days).
+  const [today, weekOut] = useMemo(() => [istDay(), istDay(new Date(), 7)], []);
   function isExpiring(q: CrmQuote): boolean {
     if (!q.validUntil || q.status !== "sent") return false;
-    const days = Math.ceil((new Date(q.validUntil).getTime() - Date.now()) / 86400000);
-    return days >= 0 && days <= 7;
+    return q.validUntil >= today && q.validUntil <= weekOut;
   }
 
   return (
@@ -185,9 +198,9 @@ export default function QuotesPage() {
               <TableHeader>
                 <TableRow className="bg-surface-2">
                   <TableHead>Quote #</TableHead>
-                  <TableHead>Items</TableHead>
-                  <TableHead className="text-right">Subtotal</TableHead>
-                  <TableHead className="text-right">Tax</TableHead>
+                  <TableHead>Customer and deal</TableHead>
+                  <TableHead className="text-right">Taxable</TableHead>
+                  <TableHead className="text-right">GST</TableHead>
                   <TableHead className="text-right">Total</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Valid Until</TableHead>
@@ -197,7 +210,7 @@ export default function QuotesPage() {
               </TableHeader>
               <TableBody>
                 {filtered.map((q) => {
-                  const subtotal = q.items.reduce((s, item) => s + Number(item.quantity) * Number(item.unitPrice) * (1 - Number(item.discountPct) / 100), 0);
+                  const subtotal = Number(q.taxable ?? q.total);
                   const tax = Number(q.total) - subtotal;
                   const badge = STATUS_BADGE[q.status] ?? STATUS_BADGE.draft;
                   const expiring = isExpiring(q);
@@ -209,8 +222,11 @@ export default function QuotesPage() {
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-xs">{q.items.length} item{q.items.length !== 1 ? "s" : ""}</span>
-                          <span className="text-[10px] text-muted-foreground line-clamp-1">{q.items.map((i) => i.description).join(", ")}</span>
+                          <span className="text-xs font-medium">{q.customerName ?? "—"}</span>
+                          <Link href={`/deals/${q.dealId}`} className="text-[10px] text-muted-foreground line-clamp-1 hover:text-accent hover:underline">
+                            {q.dealName ?? "Deal"} · {q.items.length} item{q.items.length !== 1 ? "s" : ""}
+                          </Link>
+                          {q.invoiceNumber && <span className="text-[10px] text-success">Invoiced {q.invoiceNumber}</span>}
                         </div>
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-sm">{formatCurrencyINR(subtotal)}</TableCell>
@@ -239,12 +255,12 @@ export default function QuotesPage() {
                               <Send className="size-3 mr-1" /> Send
                             </Button>
                           )}
-                          {canWrite && q.status === "sent" && (
+                          {canWrite && (q.status === "sent" || q.status === "draft") && (
                             <Button variant="outline" size="sm" className="h-7 text-xs px-2" onClick={() => setStatusChange({ id: q.id, status: "accepted" })}>
                               <CheckCircle2 className="size-3 mr-1" /> Accept
                             </Button>
                           )}
-                          {canWrite && (q.status === "draft" || q.status === "rejected") && (
+                          {canWrite && q.status !== "accepted" && (
                             <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => setRevising(q)} title="Create new revision">
                               <RotateCcw className="size-3.5" />
                             </Button>
@@ -289,6 +305,7 @@ export default function QuotesPage() {
                   <TableHeader>
                     <TableRow className="bg-surface-2">
                       <TableHead>Description</TableHead>
+                      <TableHead>HSN/SAC</TableHead>
                       <TableHead className="text-right">Qty</TableHead>
                       <TableHead className="text-right">Unit Price</TableHead>
                       <TableHead className="text-right">Disc %</TableHead>
@@ -300,7 +317,8 @@ export default function QuotesPage() {
                     {preview.items.map((item) => (
                       <TableRow key={item.id}>
                         <TableCell className="text-sm font-medium">{item.description}</TableCell>
-                        <TableCell className="text-right text-sm tabular-nums">{item.quantity}</TableCell>
+                        <TableCell className="text-sm">{item.hsn ?? <span className="text-warning">Missing</span>}</TableCell>
+                        <TableCell className="text-right text-sm tabular-nums">{Number(item.quantity)}</TableCell>
                         <TableCell className="text-right text-sm tabular-nums">{formatCurrencyINR(Number(item.unitPrice))}</TableCell>
                         <TableCell className="text-right text-sm tabular-nums">{Number(item.discountPct) > 0 ? `${item.discountPct}%` : "—"}</TableCell>
                         <TableCell className="text-right text-sm tabular-nums">{Number(item.taxPct) > 0 ? `${item.taxPct}%` : "—"}</TableCell>
@@ -310,21 +328,18 @@ export default function QuotesPage() {
                   </TableBody>
                 </Table>
               </div>
-              <div className="flex items-center justify-between border-t border-border pt-3">
-                <span className="text-sm text-muted-foreground">{preview.items.length} line item{preview.items.length !== 1 ? "s" : ""}</span>
-                <div className="text-right">
-                  <span className="text-sm text-muted-foreground mr-3">Grand Total</span>
-                  <span className="text-xl font-bold tabular-nums">{formatCurrencyINR(Number(preview.total))}</span>
-                </div>
+              <div className="flex flex-wrap items-start justify-between gap-4 border-t border-border pt-3">
+                <Link href={`/print/quotes/${preview.id}`} target="_blank" className="text-sm text-accent hover:underline">Print / save PDF</Link>
+                <div className="w-full max-w-xs"><GstLines quote={preview} /></div>
               </div>
             </div>
           )}
           <DialogFooter className="gap-2">
-            {canWrite && preview && preview.status !== "accepted" && preview.status !== "expired" && (
+            {canWrite && preview && (NEXT_STATUS[preview.status] ?? []).length > 0 && (
               <Select value="" onValueChange={(v) => { setStatusChange({ id: preview.id, status: v }); setPreview(null); }}>
                 <SelectTrigger className="w-40"><SelectValue placeholder="Change status..." /></SelectTrigger>
                 <SelectContent>
-                  {["draft", "sent", "accepted", "rejected", "expired"].filter((s) => s !== preview.status).map((s) => (
+                  {(NEXT_STATUS[preview.status] ?? []).map((s) => (
                     <SelectItem key={s} value={s} className="capitalize">{s}</SelectItem>
                   ))}
                 </SelectContent>
@@ -342,6 +357,9 @@ export default function QuotesPage() {
             <DialogDescription>This action will change the quote&apos;s workflow state.</DialogDescription>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">Change status to <strong className="capitalize text-foreground">{statusChange?.status}</strong>?</p>
+          {statusChange?.status === "accepted" && (
+            <p className="text-xs text-muted-foreground">The deal is marked won at the quote&apos;s value before GST. An accepted quote is final.</p>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setStatusChange(null)}>Cancel</Button>
             <Button onClick={updateStatus} disabled={busy}>{busy ? "Updating..." : "Confirm"}</Button>
@@ -354,7 +372,7 @@ export default function QuotesPage() {
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>Revise Quote</DialogTitle>
-            <DialogDescription>Create a new revision of {revising?.number}? The current version will be saved in the history.</DialogDescription>
+            <DialogDescription>Make a new revision of {revising?.number} from the deal&apos;s current items? The current version is kept in the history.</DialogDescription>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
             Current version: <strong>v{revising?.version ?? 1}</strong> → New version: <strong>v{(revising?.version ?? 1) + 1}</strong>

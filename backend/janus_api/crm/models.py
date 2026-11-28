@@ -359,6 +359,8 @@ class CrmProduct(Base):
         Numeric(14, 2), default=Decimal(0), server_default="0"
     )
     unit: Mapped[str] = mapped_column(String(20), default="unit", server_default="unit")
+    # HSN for goods or SAC for services: required on a GST invoice.
+    hsn: Mapped[str | None] = mapped_column(String(8))
     tax_pct: Mapped[Decimal] = mapped_column(
         Numeric(5, 2), default=Decimal(18), server_default="18"
     )
@@ -396,6 +398,29 @@ class DealItem(Base):
     discount_pct: Mapped[Decimal] = mapped_column(
         Numeric(5, 2), default=Decimal(0), server_default="0"
     )
+    hsn: Mapped[str | None] = mapped_column(String(8))
+    gst_rate: Mapped[int] = mapped_column(Integer, default=18, server_default="18")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DealSplit(Base):
+    """Credit for a deal: each person's share, together 100."""
+
+    __tablename__ = "crm_deal_splits"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "deal_id"],
+            ["deals.tenant_id", "deals.id"],
+            ondelete="CASCADE",
+            name="fk_crm_deal_splits_deal",
+        ),
+        UniqueConstraint("tenant_id", "deal_id", "user_id", name="uq_crm_deal_splits_person"),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    deal_id: Mapped[int] = mapped_column(BigInteger)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    share_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -421,6 +446,14 @@ class CrmQuote(Base):
     valid_until: Mapped[date | None] = mapped_column(Date)
     notes: Mapped[str] = mapped_column(Text, default="", server_default="")
     total: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
+    # GST: CGST + SGST within the seller's state, IGST across states. None: not decided (old quotes).
+    same_state: Mapped[bool | None] = mapped_column(Boolean)
+    taxable: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
+    cgst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
+    sgst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
+    igst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -435,6 +468,7 @@ class CrmQuoteItem(Base):
         ForeignKey("crm_quotes.id", ondelete="CASCADE"),
     )
     description: Mapped[str] = mapped_column(String(500))
+    hsn: Mapped[str | None] = mapped_column(String(8))
     quantity: Mapped[Decimal] = mapped_column(
         Numeric(10, 2), default=Decimal(1), server_default="1"
     )
@@ -454,6 +488,7 @@ class CrmQuoteVersion(Base):
     __table_args__ = (
         UniqueConstraint("quote_id", "version", name="uq_crm_quote_versions_quote_version"),
     )
+    tenant_id: Mapped[int] = mapped_column(BigInteger)
     quote_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("crm_quotes.id", ondelete="CASCADE")
     )
