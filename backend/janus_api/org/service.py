@@ -40,9 +40,16 @@ PERMISSIONS = {
     "hr:approve",
     "hr:manage",
     "announcements:post",
+    "goals:manage",
+    "forecast:submit",
+    "forecast:adjust",
+    "forecast:read_all",
     "portfolio:read",
     "portfolio:finance",
     "portfolio:share",
+    "templates:manage",
+    "channels:manage",
+    "messages:send_marketing",
 }
 
 # What every member holds whatever their role: their own HR (profile, leave, attendance, pay).
@@ -73,6 +80,10 @@ SYSTEM_ROLES = {
     # Reads this company's figures (migration 0083); sharing it stays the Owner's.
     "admin": sorted(PERMISSIONS - {"billing:manage", "portfolio:share"}),
     "manager": [
+        "forecast:adjust",
+        "forecast:read_all",
+        "forecast:submit",
+        "goals:manage",
         "leads:read_own",
         "leads:read_team",
         "leads:write",
@@ -82,7 +93,7 @@ SYSTEM_ROLES = {
         "hr:team",
         "hr:approve",
     ],
-    "agent": ["leads:read_own", "leads:write"],
+    "agent": ["forecast:submit", "leads:read_own", "leads:write"],
     # Portfolio access an Owner shares across their companies (migration 0048).
     "group_finance": ["portfolio:finance", "portfolio:read", "reports:read"],
     "group_analyst": ["portfolio:read", "reports:read"],
@@ -429,13 +440,20 @@ async def update_membership(
         member.suspended_at = None
         member.suspended_by = None
     member.role_id, member.status = next_role.id, next_status
+    if "manager_id" in data.model_fields_set:
+        member.manager_id = data.manager_id
     record(
         db,
         "membership.updated",
         tenant_id=tenant_id,
         user_id=actor_id,
         ip=ip,
-        details={"membership_id": member.id, "status": next_status, "role": next_role.name},
+        details={
+            "membership_id": member.id,
+            "status": next_status,
+            "role": next_role.name,
+            **({"manager_id": data.manager_id} if "manager_id" in data.model_fields_set else {}),
+        },
     )
     return (await member_outputs(db, [(member, next_role)]))[0]
 
@@ -610,6 +628,7 @@ async def member_outputs(
             role=role.name,
             status=member.status,
             extra_permissions=sorted(member.extra_permissions or []),
+            manager_id=str(member.manager_id) if member.manager_id else None,
             last_active_at=active.get(member.user_id),
             suspended_at=member.suspended_at,
             suspended_by=str(member.suspended_by) if member.suspended_by else None,
@@ -765,7 +784,12 @@ async def get_team(db: AsyncSession, tenant_id: int, team_id: int) -> Team:
 
 def team_output(team: Team, member_count: int) -> schemas.TeamOut:
     return schemas.TeamOut(
-        id=str(team.id), name=team.name, description=team.description, member_count=member_count
+        id=str(team.id),
+        name=team.name,
+        description=team.description,
+        parent_id=str(team.parent_id) if team.parent_id else None,
+        lead_id=str(team.lead_id) if team.lead_id else None,
+        member_count=member_count,
     )
 
 
@@ -1251,3 +1275,94 @@ async def withdraw_invitations(db: AsyncSession, tenant_id: int, ids: Iterable[i
         )
     ).all():
         invite.revoked_at = now()
+
+
+# ---------------------------------------------------------------------------
+# Reporting lines
+# ---------------------------------------------------------------------------
+
+
+async def reports_under(
+    db: AsyncSession, tenant_id: int, membership_id: int, *, direct_only: bool = False
+) -> list[int]:
+    """User IDs of everyone who reports under a membership, via manager_id chain.
+
+    With direct_only=True, only immediate reports. Otherwise walks the full tree.
+    """
+    if direct_only:
+        return list(
+            (await db.scalars(
+                select(Membership.user_id).where(
+                    Membership.tenant_id == tenant_id,
+                    Membership.manager_id == membership_id,
+                    Membership.status == "active",
+                )
+            )).all()
+        )
+
+    # BFS to walk the full reporting tree
+    result: list[int] = []
+    queue = [membership_id]
+    seen: set[int] = {membership_id}
+    while queue:
+        children = (await db.execute(
+            select(Membership.id, Membership.user_id).where(
+                Membership.tenant_id == tenant_id,
+                Membership.manager_id.in_(queue),
+                Membership.status == "active",
+            )
+        )).all()
+        queue = []
+        for mid, uid in children:
+            result.append(uid)
+            if mid not in seen:
+                seen.add(mid)
+                queue.append(mid)
+    return result
+
+
+async def manager_chain(
+    db: AsyncSession, tenant_id: int, membership_id: int
+) -> list[int]:
+    """Membership IDs from the given member's manager up to the top of the chain."""
+    chain: list[int] = []
+    current = membership_id
+    seen: set[int] = set()
+    while current and current not in seen:
+        seen.add(current)
+        mgr = await db.scalar(
+            select(Membership.manager_id).where(
+                Membership.tenant_id == tenant_id,
+                Membership.id == current,
+            )
+        )
+        if mgr is None:
+            break
+        chain.append(mgr)
+        current = mgr
+    return chain
+
+
+async def team_tree(db: AsyncSession, tenant_id: int) -> dict[int, list[int]]:
+    """Map of team_id -> child team_ids, using Team.parent_id."""
+    rows = (await db.execute(
+        select(Team.id, Team.parent_id).where(Team.tenant_id == tenant_id)
+    )).all()
+    tree: dict[int, list[int]] = {}
+    for tid, pid in rows:
+        if pid is not None:
+            tree.setdefault(pid, []).append(tid)
+    return tree
+
+
+async def membership_for_user(
+    db: AsyncSession, tenant_id: int, user_id: int
+) -> int | None:
+    """The membership ID for a user in a tenant, or None."""
+    return await db.scalar(
+        select(Membership.id).where(
+            Membership.tenant_id == tenant_id,
+            Membership.user_id == user_id,
+            Membership.status == "active",
+        )
+    )

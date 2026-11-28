@@ -476,7 +476,13 @@ async def test_the_digest_setting_and_what_it_says(
     # The digest reports the week ending yesterday, so the records move into it.
     async with admin_engine.begin() as connection:
         await connection.execute(text("UPDATE leads SET created_at = now() - interval '1 day'"))
-        await connection.execute(text("UPDATE deals SET updated_at = now() - interval '1 day'"))
+        # A deal counts as won on the day it was won (won_at), not on its last edit.
+        await connection.execute(
+            text(
+                "UPDATE deals SET updated_at = now() - interval '1 day',"
+                " won_at = now() - interval '1 day', closed_at = now() - interval '1 day'"
+            )
+        )
     preview = (await client.get("/v1/portfolio/digest/preview", headers=owner.headers)).json()
     assert preview["subject"] == "Your week across 1 company"
     assert "Mumbai Traders" in preview["body"]

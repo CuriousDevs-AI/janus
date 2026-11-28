@@ -1,4 +1,10 @@
-"""Money as people in India write it."""
+"""Money as people in India write it.
+
+All money on the server is either Decimal (CRM: rupees with 2 decimals) or int (Finance: paise).
+Never float. Convert only through this module.
+"""
+
+from decimal import Decimal, ROUND_HALF_UP
 
 
 def inr_exact(paise: int) -> str:
@@ -10,3 +16,16 @@ def inr_exact(paise: int) -> str:
     groups = [head[max(0, end - 2) : end] for end in range(len(head), 0, -2)][::-1]
     grouped = ",".join([*groups, tail]) if head else tail
     return f"{sign}₹{grouped}" + (f".{part:02d}" if part else "")
+
+
+def rupees_to_paise(rupees: Decimal) -> int:
+    return int((rupees * 100).to_integral_value(ROUND_HALF_UP))
+
+
+def paise_to_rupees(paise: int) -> Decimal:
+    return Decimal(paise) / 100
+
+
+def fmt(d: Decimal | int) -> str:
+    """Format a Decimal as a string with two decimal places, for JSON."""
+    return format(Decimal(d), ".2f")

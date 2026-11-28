@@ -16,7 +16,7 @@ import { useApi } from "@/lib/api/use-api";
 import { mayOpenWorkspace, roleLabel } from "@/lib/access";
 import { workspaceDefinitions } from "@/lib/workspace-config";
 
-type Member = { id: string; user_id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[]; last_active_at?: string | null };
+type Member = { id: string; user_id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[]; manager_id?: string | null; last_active_at?: string | null };
 type Role = { id: string; name: string; permissions: string[] };
 type Invitation = { id: string; email: string; role: string; created_at: string; expires_at: string; last_sent_at: string };
 type Team = { id: string; name: string; description: string; member_count: number };
@@ -135,7 +135,7 @@ function MembersTab({ members, roles, assignable, me }: { members: Loaded<Member
   const [granting, setGranting] = React.useState<Member | null>(null);
   const list = (members.data ?? []).filter((item) => `${item.name} ${item.email} ${roleLabel(item.role)}`.toLowerCase().includes(query.toLowerCase()))
     .sort((a, b) => roleOrder.indexOf(a.role) - roleOrder.indexOf(b.role) || a.name.localeCompare(b.name));
-  async function change(member: Member, body: Record<string, string>, done: string) {
+  async function change(member: Member, body: Record<string, string | number | null>, done: string) {
     setBusy(member.id);
     try { await api(`/members/${member.id}`, { method: "PATCH", body: JSON.stringify(body) }); toast.success(done); members.reload(); }
     catch (error) { toast.error(message(error)); } finally { setBusy(null); }
@@ -155,6 +155,13 @@ function MembersTab({ members, roles, assignable, me }: { members: Loaded<Member
             <p className="flex flex-wrap items-center gap-2 text-sm font-medium">{member.name}{self && <Badge variant="neutral">You</Badge>}{off && <Badge variant="warning">Switched off</Badge>}</p>
             <p className="truncate text-xs text-muted-foreground">{member.email} · {ago(member.last_active_at)}</p>
             <p className="mt-1 text-xs text-muted-foreground">{where}{member.extra_permissions?.length ? ` · extra: ${member.extra_permissions.map((key) => extras.find(([value]) => value === key)?.[1] ?? key).join(", ")}` : ""}</p>
+            {canEdit && !off && <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span>Reports to</span>
+              <select aria-label={`Manager of ${member.name}`} className="h-6 rounded border border-input bg-surface-2 px-1.5 text-xs" value={member.manager_id ?? ""} disabled={busy !== null} onChange={(event) => { const mgr = event.target.value; void change(member, { manager_id: mgr || null }, mgr ? `${member.name} now reports to ${list.find((m) => m.id === mgr)?.name ?? "their manager"}.` : `Cleared manager for ${member.name}.`); }}>
+                <option value="">None</option>
+                {list.filter((m) => m.id !== member.id && m.status === "active").map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
+            </div>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {canEdit && !off ? <select aria-label={`Role of ${member.name}`} className="h-8 rounded-md border border-input bg-surface-2 px-2 text-xs" value={member.role} disabled={busy !== null} onChange={(event) => { const next = event.target.value; if (window.confirm(`Make ${member.name} ${roleLabel(next)}? ${roleText[next] ?? ""}`)) void change(member, { role: next }, `${member.name} is now ${roleLabel(next)}.`); }}>
@@ -240,7 +247,7 @@ function RolesTab({ roles, members, loading }: { roles: Role[]; members: Member[
         <div className="flex items-center justify-between gap-2"><p className="flex items-center gap-1.5 text-sm font-semibold"><ShieldCheck className="size-3.5 text-accent" />{roleLabel(role.name)}</p><span className="text-xs text-muted-foreground">{holders.length} {holders.length === 1 ? "person" : "people"}</span></div>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">{roleText[role.name] ?? ""}</p>
         <p className="mt-2 text-xs"><Opens permissions={role.permissions} label /></p>
-        <p className="mt-1 text-xs"><span className="font-medium">Can:</span> <span className="text-muted-foreground">{[role.permissions.includes("members:manage") && "invite and manage people", role.permissions.includes("approvals:manage") && "decide approvals", role.permissions.includes("portfolio:finance") ? "see the company's money" : role.permissions.includes("portfolio:read") && "see the company's figures", role.permissions.includes("settings:manage") && "change settings", role.permissions.includes("billing:manage") && "handle billing and Finance"].filter(Boolean).join(", ") || "work in what it opens"}</span></p>
+        <p className="mt-1 text-xs"><span className="font-medium">Can:</span> <span className="text-muted-foreground">{[role.permissions.includes("members:manage") && "invite and manage people", role.permissions.includes("approvals:manage") && "decide approvals", role.permissions.includes("portfolio:finance") ? "see the company's money" : role.permissions.includes("portfolio:read") && "see the company's figures", role.permissions.includes("settings:manage") && "change settings", role.permissions.includes("billing:manage") && "handle billing and Finance", role.permissions.includes("goals:manage") && "set goals and targets", role.permissions.includes("forecast:adjust") && "adjust forecasts", role.permissions.includes("forecast:submit") && !role.permissions.includes("forecast:adjust") && "submit forecast calls", role.permissions.includes("forecast:read_all") && "view all forecasts"].filter(Boolean).join(", ") || "work in what it opens"}</span></p>
         {holders.length > 0 && <p className="mt-1 truncate text-xs text-muted-foreground">{holders.map((item) => item.name).join(", ")}</p>}
       </li>;
     })}</ul>}

@@ -176,13 +176,12 @@ class MembershipUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: MemberStatus | None = None
     role: SystemRole | None = None
+    manager_id: int | None = None
 
     @model_validator(mode="after")
     def nonempty_patch(self) -> Self:
-        if not self.model_fields_set or any(
-            getattr(self, key) is None for key in self.model_fields_set
-        ):
-            raise ValueError("Supply status or role, not null")
+        if not self.model_fields_set:
+            raise ValueError("Supply at least one field to update")
         return self
 
 
@@ -195,6 +194,7 @@ class MemberOut(BaseModel):
     role: str
     status: str
     extra_permissions: list[str] = []
+    manager_id: str | None = None
     last_active_at: datetime | None = None
     suspended_at: datetime | None = None
     suspended_by: str | None = None
@@ -231,19 +231,21 @@ class TeamCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Name
     description: str = Field(default="", max_length=1000)
+    parent_id: int | None = None
+    lead_id: int | None = None
 
 
 class TeamUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Name | None = None
     description: str | None = Field(default=None, max_length=1000)
+    parent_id: int | None = None
+    lead_id: int | None = None
 
     @model_validator(mode="after")
     def nonempty_patch(self) -> Self:
-        if not self.model_fields_set or any(
-            getattr(self, key) is None for key in self.model_fields_set
-        ):
-            raise ValueError("Supply name or description, not null")
+        if not self.model_fields_set:
+            raise ValueError("Supply at least one field to update")
         return self
 
 
@@ -251,4 +253,6 @@ class TeamOut(BaseModel):
     id: str
     name: str
     description: str
+    parent_id: str | None = None
+    lead_id: str | None = None
     member_count: int

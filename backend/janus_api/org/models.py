@@ -70,6 +70,7 @@ class Membership(Base):
     extra_permissions: Mapped[list[str]] = mapped_column(
         ARRAY(String), default=list, server_default="{}"
     )
+    manager_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("memberships.id"))
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     suspended_by: Mapped[int | None] = mapped_column(BigInteger)
     last_active_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -99,6 +100,8 @@ class Team(Base):
         Index("uq_team_tenant_name", "tenant_id", func.lower(text("name")), unique=True),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"), index=True)
+    parent_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("teams.id"))
+    lead_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("memberships.id"))
     name: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(String(1000), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -1,16 +1,23 @@
-"""The periods the Portfolio reports on, and rupee amounts as the API sends them."""
+"""The periods the Portfolio reports on, and rupee amounts as the API sends them.
 
-from datetime import date, datetime, timedelta
+Date and period math delegates to core/calendar.py so it respects the tenant's fiscal_year_start
+and timezone. The defaults (April, Asia/Kolkata) match the original hard-coded behavior.
+"""
+
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from zoneinfo import ZoneInfo
 
+from janus_api.core import calendar as cal
 from janus_api.portfolio import schemas
 
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
+DEFAULT_TZ = "Asia/Kolkata"
+DEFAULT_FY_START = "04-01"
+
 
 def today_ist() -> date:
-    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    return cal.today_in(DEFAULT_TZ)
 
 
 def _months_back(day: date, months: int) -> date:
@@ -18,30 +25,36 @@ def _months_back(day: date, months: int) -> date:
     return date(index // 12, index % 12 + 1, 1)
 
 
-def period_for(key: str, today: date) -> schemas.Period:
+def period_for(
+    key: str, today: date, fiscal_year_start: str = DEFAULT_FY_START
+) -> schemas.Period:
     """The period to date, and the same number of days at the start of the period before it.
 
-    Quarters and years follow the Indian financial year, which starts on 1 April. Comparing to date
+    Quarters and years follow the tenant's fiscal year (default: 1 April). Comparing to date
     against the same days before keeps a half-finished month from looking like a fall.
     """
+    fm = int(fiscal_year_start.split("-")[0])
+
     if key == "week":
-        # The seven days ending today, against the seven before: what the weekly digest reports.
         start = today - timedelta(days=6)
         before = start - timedelta(days=7)
         label = "Last 7 days"
     elif key == "fy":
-        start = date(today.year if today.month >= 4 else today.year - 1, 4, 1)
-        before = date(start.year - 1, 4, 1)
+        start = cal.fy_start_date(today, fm)
+        before = cal.fy_start_date(start - timedelta(days=1), fm)
+        # A label people read ("FY 2026-27"); cal.fy_key ("FY2026-27") is the machine key.
         label = f"FY {start.year}-{str(start.year + 1)[2:]}"
     elif key == "quarter":
-        start = date(today.year, (today.month - 1) // 3 * 3 + 1, 1)
+        start = cal.quarter_start(today, fm)
         before = _months_back(start, 3)
-        quarter = (start.month - 4) % 12 // 3 + 1
-        label = f"Q{quarter} ({MONTHS[start.month - 1]}-{MONTHS[(start.month + 1) % 12]})"
+        q = cal.quarter_of(today, fm)
+        last_month_of_q = (start.month + 2 - 1) % 12  # 0-indexed for MONTHS
+        label = f"Q{q} ({MONTHS[start.month - 1]}-{MONTHS[last_month_of_q]})"
     else:
-        start = today.replace(day=1)
+        start = cal.month_start(today)
         before = _months_back(start, 1)
         label = f"{MONTHS[start.month - 1]} {start.year}"
+
     elapsed = (today - start).days + 1
     return schemas.Period(
         key=key,
@@ -49,7 +62,6 @@ def period_for(key: str, today: date) -> schemas.Period:
         start=start.isoformat(),
         end=today.isoformat(),
         previousStart=before.isoformat(),
-        # Inclusive, like end: the same count of days into the period before, never past its end.
         previousEnd=(min(before + timedelta(days=elapsed), start) - timedelta(days=1)).isoformat(),
     )
 
@@ -63,7 +75,6 @@ def rupees(value: Decimal | int, *, paise: bool = False) -> str:
 def inr(value: str | Decimal | int | None) -> str:
     """Rupees the way the Portfolio page writes them: ₹12,500, ₹4.2L, ₹1.3Cr."""
     amount = Decimal(value or 0)
-    # A loss reads −₹3L, never ₹-3L.
     if amount < 0 and inr(-amount) != "₹0":
         return f"−{inr(-amount)}"
     for size, unit in ((Decimal(10**7), "Cr"), (Decimal(10**5), "L")):

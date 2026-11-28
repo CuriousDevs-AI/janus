@@ -48,7 +48,10 @@ UNSUPPORTED_REASONS = {
         "Use a Projects & Delivery task or a Team Chat message instead."
     ),
 }
-EVENT_TRIGGERS = ("lead_created", "ticket_created", "spend_requested", "credit_note_raised")
+EVENT_TRIGGERS = (
+    "lead_created", "ticket_created", "spend_requested", "credit_note_raised",
+    "deal_won", "deal_lost", "deal_stage_changed", "deal_reopened",
+)
 # The fields of the record a run is about, by record: {"lead": {"name": ...}}.
 Values = dict[str, dict[str, Any]]
 TOKEN = re.compile(r"\{\{\s*([a-z_]+)\.([a-z_]+)\s*\}\}")
