@@ -123,11 +123,22 @@ class ContactOut(BaseModel):
     doNotContact: bool
     consentSource: str | None
     consentUpdatedAt: datetime | None
+    accountId: str | None = None
     paymentTerms: str | None = None
     creditLimit: int | None = None
     gstin: str | None = None
     placeOfSupply: str | None = None
     archivedAt: datetime | None = None
+
+
+def check_gstin(value: str | None) -> str | None:
+    """An Indian GSTIN: 2-digit state, 10-character PAN, entity number, 'Z', check character."""
+    if value is None or not value.strip():
+        return value
+    cleaned = value.strip().upper()
+    if not re.fullmatch(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]", cleaned):
+        raise ValueError("Enter a valid 15-character GSTIN, like 27ABCDE1234F1Z5.")
+    return cleaned
 
 
 class ContactUpdate(BaseModel):
@@ -145,13 +156,7 @@ class ContactUpdate(BaseModel):
     @field_validator("gstin")
     @classmethod
     def gstin_format(cls, value: str | None) -> str | None:
-        """An Indian GSTIN: 2-digit state, 10-character PAN, entity number, 'Z', check character."""
-        if value is None or not value.strip():
-            return value
-        cleaned = value.strip().upper()
-        if not re.fullmatch(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]", cleaned):
-            raise ValueError("Enter a valid 15-character GSTIN, like 27ABCDE1234F1Z5.")
-        return cleaned
+        return check_gstin(value)
 
 
 class ContactConsentUpdate(BaseModel):
@@ -1366,3 +1371,56 @@ class CustomerSummaryOut(BaseModel):
     openDealValue: str
     needsAttention: int
     unassigned: int
+
+
+class AccountIn(BaseModel):
+    """A company customer. Only fields sent are changed; null clears an optional field."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    gstin: str | None = Field(default=None, max_length=15)
+    placeOfSupply: str | None = Field(default=None, max_length=60)
+    paymentTerms: str | None = Field(default=None, max_length=30)
+    creditLimit: int | None = Field(default=None, ge=0)
+    industry: str | None = Field(default=None, max_length=80)
+    website: str | None = Field(default=None, max_length=200)
+    ownerId: str | None = None
+
+    @field_validator("gstin")
+    @classmethod
+    def gstin_format(cls, value: str | None) -> str | None:
+        return check_gstin(value)
+
+
+class AccountRow(BaseModel):
+    id: str
+    name: str
+    gstin: str | None
+    ownerId: str | None
+    ownerName: str | None
+    contacts: int
+    openDeals: int
+    openValue: str
+    wonValue: str
+    lastActivityAt: datetime | None
+
+
+class AccountContact(BaseModel):
+    id: str
+    name: str
+    phone: str | None
+    email: str | None
+
+
+class AccountOut(AccountRow):
+    placeOfSupply: str | None
+    paymentTerms: str | None
+    creditLimit: int | None
+    industry: str
+    website: str
+    people: list[AccountContact]
+
+
+class ContactAccountLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    accountId: str | None = None

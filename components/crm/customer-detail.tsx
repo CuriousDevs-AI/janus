@@ -551,7 +551,12 @@ export function CustomerDetailPanel({
               </div>
               {c.company && (
                 <p className="mt-0.5 flex items-center gap-1 text-sm text-muted-foreground">
-                  <Building2 className="size-3.5" /> {c.company}
+                  <Building2 className="size-3.5" />
+                  {c.accountId ? (
+                    <Link href={`/customers/companies/${c.accountId}`} className="hover:text-foreground hover:underline">{c.company}</Link>
+                  ) : (
+                    c.company
+                  )}
                 </p>
               )}
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">

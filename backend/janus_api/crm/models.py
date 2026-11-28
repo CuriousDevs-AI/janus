@@ -68,6 +68,29 @@ class CrmMember(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class CrmAccount(Base):
+    """A company customer; its people are contacts with this account_id (migration 0127)."""
+
+    __tablename__ = "crm_accounts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name_key", name="uq_crm_accounts_tenant_name"),
+        UniqueConstraint("tenant_id", "id", name="uq_crm_accounts_tenant_id"),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    name_key: Mapped[str] = mapped_column(String(200))
+    gstin: Mapped[str | None] = mapped_column(String(15))
+    place_of_supply: Mapped[str | None] = mapped_column(String(60))
+    payment_terms: Mapped[str | None] = mapped_column(String(30))
+    credit_limit: Mapped[int | None] = mapped_column(BigInteger)
+    industry: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    website: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    owner_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Contact(Base):
     __tablename__ = "contacts"
     __table_args__ = (
@@ -83,6 +106,7 @@ class Contact(Base):
     whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     do_not_contact: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    account_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("crm_accounts.id"))
     consent_source: Mapped[str | None] = mapped_column(String(80))
     consent_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payment_terms: Mapped[str | None] = mapped_column(String(30))

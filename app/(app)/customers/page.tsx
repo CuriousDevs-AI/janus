@@ -29,6 +29,7 @@ import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import { PageHeader } from "@/components/shared/page-header";
+import { CustomerViewSwitch } from "@/components/crm/customer-view-switch";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -401,6 +402,7 @@ export default function CustomersPage() {
           </Button>
         }
       />
+      <CustomerViewSwitch />
 
       {loadError && (
         <p

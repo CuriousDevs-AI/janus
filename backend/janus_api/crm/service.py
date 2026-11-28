@@ -8,6 +8,7 @@ from typing import cast
 import phonenumbers
 from pydantic import ValidationError
 from sqlalchemy import case, func, literal, select, text, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
@@ -50,6 +51,7 @@ def _contact_out(c: Contact) -> ContactOut:
         company=c.company,
         whatsappOptIn=c.whatsapp_opt_in,
         emailOptIn=bool(c.email_opt_in),
+        accountId=str(c.account_id) if c.account_id else None,
         doNotContact=c.do_not_contact,
         consentSource=c.consent_source,
         consentUpdatedAt=c.consent_updated_at,
@@ -144,6 +146,10 @@ async def capture(
         contact.phone_e164 = contact.phone_e164 or phone
         contact.email = contact.email or email
     await db.flush()
+    if contact.company and contact.account_id is None:
+        from janus_api.crm.accounts import link_to_company
+
+        await link_to_company(db, tenant_id, contact, actor_id)
     if owner_id is not None and not await active_member(db, tenant_id, owner_id):
         owner_id = None
     if crm_id is None:
@@ -716,6 +722,9 @@ async def update_contact(
     contact.email = email
     if "company" in sent:
         contact.company = data.company.strip()
+        from janus_api.crm.accounts import link_to_company
+
+        await link_to_company(db, tenant_id, contact, user_id)
     if "paymentTerms" in sent:
         contact.payment_terms = data.paymentTerms or None
     if "creditLimit" in sent:
@@ -1058,7 +1067,10 @@ async def list_customers(
             func.count(Lead.id).label("lead_count"),
             func.count(Deal.id).label("deal_count"),
             func.coalesce(func.sum(Deal.amount), 0).label("deal_value"),
-            func.max(Deal.stage).label("deal_stage"),
+            # The stage of the customer's most recently updated deal (not the alphabetical max).
+            func.array_agg(aggregate_order_by(Deal.stage, Deal.updated_at.desc()))[1].label(
+                "deal_stage"
+            ),
             func.max(stage_rank).label("max_stage_rank"),
             func.max(Lead.last_activity_at).label("last_activity_at"),
             func.min(Lead.next_follow_up_on).label("next_follow_up_on"),

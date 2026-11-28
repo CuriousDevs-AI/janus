@@ -89,3 +89,73 @@ async def test_an_invoice_from_a_deal_belongs_to_that_customer_only(
     ).json()
     assert mine["invoices"] == 1
     assert theirs["invoices"] == 0
+
+
+async def test_people_at_one_company_share_one_account(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    for key, phone, company in (
+        ("a-1", "9000001101", "Acme Traders"),
+        ("a-2", "9000001102", "acme  traders"),
+    ):
+        made = await client.post(
+            "/v1/leads",
+            headers={**owner.headers, "Idempotency-Key": key},
+            json={"name": f"Buyer {key}", "phone": phone, "company": company},
+        )
+        assert made.status_code == 201, made.text
+
+    companies = (await client.get("/v1/accounts", headers=owner.headers)).json()
+    assert [(c["name"], c["contacts"]) for c in companies] == [("Acme Traders", 2)]
+    acme = companies[0]["id"]
+
+    bad = await client.patch(f"/v1/accounts/{acme}", headers=owner.headers, json={"gstin": "123"})
+    assert bad.status_code == 422
+    renamed = await client.patch(
+        f"/v1/accounts/{acme}",
+        headers=owner.headers,
+        json={
+            "name": "Acme Traders Pvt Ltd",
+            "gstin": "27abcde1234f1z5",
+            "paymentTerms": "30 days",
+        },
+    )
+    assert renamed.status_code == 200, renamed.text
+    body = renamed.json()
+    assert body["gstin"] == "27ABCDE1234F1Z5" and len(body["people"]) == 2
+
+    person = body["people"][0]["id"]
+    contact = (await client.get(f"/v1/contacts/{person}/detail", headers=owner.headers)).json()
+    assert contact["contact"]["company"] == "Acme Traders Pvt Ltd"
+
+    out = await client.put(
+        f"/v1/contacts/{person}/company", headers=owner.headers, json={"accountId": None}
+    )
+    assert out.status_code == 204
+    after = (await client.get(f"/v1/accounts/{acme}", headers=owner.headers)).json()
+    assert len(after["people"]) == 1
+
+
+async def test_a_rep_sees_only_companies_of_people_they_can_see(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "own-co"},
+        json={"name": "Owner buyer", "phone": "9000001201", "company": "Owner Co"},
+    )
+    await client.post(
+        "/v1/leads",
+        headers={**rep, "Idempotency-Key": "rep-co"},
+        json={"name": "Rep buyer", "phone": "9000001202", "company": "Rep Co"},
+    )
+    seen = [c["name"] for c in (await client.get("/v1/accounts", headers=rep)).json()]
+    assert seen == ["Rep Co"]
+    hidden = [c for c in (await client.get("/v1/accounts", headers=owner.headers)).json()]
+    owner_co = next(c["id"] for c in hidden if c["name"] == "Owner Co")
+    assert (await client.get(f"/v1/accounts/{owner_co}", headers=rep)).status_code == 404

@@ -14,6 +14,7 @@ from janus_api.core.deps import Db, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import (
     account,
+    accounts,
     activities,
     attachments,
     contacts_list,
@@ -293,6 +294,51 @@ async def update_contact_consent(
         actor.permissions,
         contact_id,
         data,
+    )
+
+
+@router.get("/accounts", response_model=list[schemas.AccountRow])
+async def list_accounts(
+    actor: Reader,
+    db: Db,
+    q: str | None = None,
+    after_id: AfterId = 0,
+    limit: Limit = 50,
+    crm_id: int | None = None,
+) -> list[schemas.AccountRow]:
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
+    )
+    return await accounts.list_accounts(db, scope, q, after_id, limit)
+
+
+@router.get("/accounts/{account_id}", response_model=schemas.AccountOut)
+async def get_account(account_id: Identifier, actor: Reader, db: Db) -> schemas.AccountOut:
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions
+    )
+    return await accounts.get_account(db, scope, account_id)
+
+
+@router.patch("/accounts/{account_id}", response_model=schemas.AccountOut)
+async def update_account(
+    account_id: Identifier, data: schemas.AccountIn, actor: Writer, db: Db
+) -> schemas.AccountOut:
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions
+    )
+    return await accounts.update_account(db, scope, actor.user.id, account_id, data)
+
+
+@router.put("/contacts/{contact_id}/company", status_code=204)
+async def set_contact_company(
+    contact_id: Identifier, data: schemas.ContactAccountLink, actor: Writer, db: Db
+) -> None:
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions
+    )
+    await accounts.set_contact_account(
+        db, scope, actor.user.id, contact_id, int(data.accountId) if data.accountId else None
     )
 
 
