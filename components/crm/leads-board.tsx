@@ -18,6 +18,7 @@ import { leadStageMeta } from "@/lib/status-meta";
 import type { LeadStage } from "@/lib/types";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
+import { Badge } from "@/components/ui/badge";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import { followUpWords, isDue } from "@/components/crm/follow-up";
 import {
@@ -115,18 +116,17 @@ export function LeadsBoard({
                 if (lead) void move(lead, stage);
               }}
               className={cn(
-                "flex min-w-[260px] flex-1 flex-col border transition-colors",
-                style.border,
+                "flex min-w-[260px] flex-1 flex-col border border-border bg-surface-2/40 transition-colors",
                 dragOverStage === stage ? "ring-2 ring-accent/40" : "",
               )}
             >
-              <div className={cn("flex items-center gap-2 px-3 py-2.5 shrink-0", style.headerBg)}>
+              <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 py-2.5">
                 <span className={cn("size-2.5 shrink-0 rounded-full", style.dot)} />
-                <h2 className="flex-1 text-xs font-bold uppercase tracking-wider">{meta.label}</h2>
-                <span className={cn("inline-flex size-5 items-center justify-center text-[10px] font-bold tabular-nums", style.countBg, style.countText)}>{items.length}</span>
+                <h2 className="flex-1 text-xs font-semibold">{meta.label}</h2>
+                <Badge variant="neutral" className="text-[10px] tabular-nums">{items.length}</Badge>
               </div>
 
-              <div className={cn("flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2", style.bg)}>
+              <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
                 {items.map((lead) => (
                   <LeadCard
                     key={lead.id}

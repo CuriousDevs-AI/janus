@@ -22,7 +22,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { usePipelineConfig, barColor } from "@/lib/hooks/use-pipeline-config";
 import { useCrmContext } from "@/lib/hooks/use-crm-context";
-import { columnBg, columnBorder } from "@/components/crm/deals/constants";
+import { Badge } from "@/components/ui/badge";
 import { DealCard } from "@/components/crm/deals/deal-card";
 import { StageSettingsDialog } from "@/components/crm/deals/stage-settings-dialog";
 import { DealDetailSheet } from "@/components/crm/deals/deal-detail-sheet";
@@ -336,8 +336,6 @@ export default function DealsPage() {
               {stages.map((stage) => {
                 const items = filtered.filter((d) => d.stage === stage.key);
                 const stageVal = items.reduce((s, d) => s + Number(d.amount), 0);
-                const colBg = columnBg(stage.color);
-                const colBorder = columnBorder(stage.color);
                 return (
                   <section
                     key={stage.key}
@@ -346,16 +344,15 @@ export default function DealsPage() {
                     onDragLeave={() => setDragOverStage(null)}
                     onDrop={(e) => { e.preventDefault(); setDragOverStage(null); const deal = deals.find((d) => d.id === e.dataTransfer.getData("text/plain")); if (deal) void move(deal, stage.key); }}
                     className={cn(
-                      "flex min-w-[250px] flex-1 flex-col border transition-colors",
-                      colBorder,
+                      "flex min-w-[250px] flex-1 flex-col border border-border bg-surface-2/40 transition-colors",
                       dragOverStage === stage.key && "ring-2 ring-accent/40",
                     )}
                   >
                     {/* Column header */}
-                    <div className={cn("flex items-center gap-2 px-3 py-2.5 shrink-0", colBg)}>
+                    <div className="flex shrink-0 items-center gap-2 bg-surface px-3 py-2.5">
                       <span className={cn("size-2.5 shrink-0 rounded-full", stage.color)} />
-                      <h2 className="flex-1 text-xs font-bold uppercase tracking-wider">{stage.label}</h2>
-                      <span className={cn("inline-flex size-5 items-center justify-center text-[10px] font-bold tabular-nums text-white", stage.color)}>{items.length}</span>
+                      <h2 className="flex-1 text-xs font-semibold">{stage.label}</h2>
+                      <Badge variant="neutral" className="text-[10px] tabular-nums">{items.length}</Badge>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <button type="button" className="rounded-md p-0.5 text-muted-foreground/50 hover:text-muted-foreground"><MoreHorizontal className="size-3.5" /></button>
@@ -372,13 +369,13 @@ export default function DealsPage() {
                     </div>
 
                     {/* Value sub-header */}
-                    <div className={cn("flex items-baseline justify-between px-3 py-1.5 border-b shrink-0", colBorder, colBg)}>
+                    <div className="flex shrink-0 items-baseline justify-between border-b border-border bg-surface px-3 pb-2">
                       <span className="text-sm font-bold tabular-nums">{formatCurrencyINR(stageVal)}</span>
                       <span className="text-[10px] text-muted-foreground">{items.length} deal{items.length !== 1 ? "s" : ""}</span>
                     </div>
 
                     {/* Cards */}
-                    <div className={cn("flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2", colBg)}>
+                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
                       {items.map((deal) => (
                         <DealCard key={deal.id} deal={deal} writable={writable} busy={busy} today={today} sessionUserId={session.user.id} sessionUserName={session.user.name} stageColor={stage.color} stages={stages} onEdit={() => setEditing(deal)} onMove={(s) => move(deal, s)} onDragStart={(e) => { e.dataTransfer.setData("text/plain", deal.id); e.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => setDragOverStage(null)} />
                       ))}
