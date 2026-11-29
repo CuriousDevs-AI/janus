@@ -255,9 +255,7 @@ def upgrade() -> None:
     op.create_check_constraint(
         "ck_crm_quote_items_kind", "crm_quote_items", "kind IN ('item', 'charge')"
     )
-    op.create_check_constraint(
-        "ck_crm_quote_items_gst", "crm_quote_items", f"tax_pct IN ({RATES})"
-    )
+    op.create_check_constraint("ck_crm_quote_items_gst", "crm_quote_items", f"tax_pct IN ({RATES})")
     op.create_check_constraint(
         "ck_crm_quote_items_discount_kind", "crm_quote_items", "discount_kind IN ('pct', 'amount')"
     )
