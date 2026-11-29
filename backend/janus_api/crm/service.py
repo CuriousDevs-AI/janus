@@ -785,6 +785,7 @@ async def update_contact(
     contact.email = email
     if sent & {"name", "phone", "email", "company"}:
         await background.scan_duplicates_later(db, tenant_id)
+    if "company" in sent:
         contact.company = data.company.strip()
         from janus_api.crm.accounts import link_to_company
 
