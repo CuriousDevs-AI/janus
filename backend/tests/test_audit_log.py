@@ -148,7 +148,7 @@ async def test_csv_export_is_filtered_and_audited(
     body = exported.json()
     assert body["filename"].startswith("janus-audit-log-") and body["filename"].endswith(".csv")
     rows = list(csv.DictReader(io.StringIO(body["csv"])))
-    assert [row["What"] for row in rows] == ["Updated the organization profile"]
+    assert [row["What"] for row in rows] == ["Updated the company profile"]
     assert rows[0]["Details"] == "What changed: legal name, business hours"
     assert rows[0]["Email"] == "owner@example.com"
     assert body["truncated"] is False

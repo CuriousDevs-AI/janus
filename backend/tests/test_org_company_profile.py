@@ -100,7 +100,7 @@ async def test_owner_renames_admin_edits_the_rest_in_one_record(
     assert company["registration"]["email"] == "accounts@mumbaitraders.in"
     assert company["registration"]["directors"][0]["name"] == "Asha Rao"
 
-    audit = (await client.get("/v1/audit/events?area=settings", headers=owner.headers)).json()
+    audit = (await client.get("/v1/audit/events?area=settings", headers=owner.headers)).json()["events"]
     words = [event["what"] for event in audit]
     assert "Renamed the company" in words and "Updated the company profile" in words
 
@@ -166,7 +166,7 @@ async def test_locations_are_typed_checked_and_kept_per_company(
     # Numbers are never reused, so stock kept against an old one is not moved to the new one.
     assert again.json()["id"] == 3
 
-    audit = (await client.get("/v1/audit/events?area=settings", headers=owner.headers)).json()
+    audit = (await client.get("/v1/audit/events?area=settings", headers=owner.headers)).json()["events"]
     words = {event["what"] for event in audit}
     assert {
         "Added a company location",
