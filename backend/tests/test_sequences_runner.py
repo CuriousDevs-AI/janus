@@ -1,0 +1,313 @@
+# ruff: noqa: F811  (shared fixtures are imported, then used by name)
+"""Sequences, P0-4: the worker carries steps out as the restricted janus_worker role. A step puts
+exactly one message in the chat outbox (key seq:{enrollment}:{step}) however often it runs; email
+steps thread and carry the unsubscribe headers; call steps become the owner's activity and the
+sequence waits for them; the send window and do-not-contact are checked at send time."""
+
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from janus_api.crm import sequences_runner
+from janus_api.crm.sequences_runner import run_once
+from janus_api.whatsapp.worker import run_once as send_once
+from tests.test_chat_email import FakeSmtp, _mailbox, smtp  # noqa: F401
+from tests.test_customer_chats import number  # noqa: F401
+from tests.test_sequences import CALL, Kit, kit  # noqa: F401
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+async def _drain(k: Kit) -> int:
+    ran = 0
+    while await run_once(k.n.worker):
+        ran += 1
+        assert ran < 50
+    return ran
+
+
+async def _due_now(k: Kit) -> None:
+    await k.sql(
+        "UPDATE crm_sequence_enrollments SET next_step_at = now() - interval '1 second' "
+        "WHERE status = 'active' AND wait_activity_id IS NULL"
+    )
+
+
+async def _outbound(k: Kit) -> list[Any]:
+    async with k.n.admin.connect() as db:
+        from sqlalchemy import text
+
+        rows = await db.execute(
+            text(
+                "SELECT id, kind, body, client_key, payload, sender_id FROM whatsapp_messages "
+                "WHERE direction = 'outbound' ORDER BY id"
+            )
+        )
+        return list(rows.all())
+
+
+async def test_a_whatsapp_text_inside_the_window_goes_exactly_once(kit: Kit) -> None:
+    # The customer wrote in, so their 24-hour window is open: plain text may go.
+    await kit.n.customer_says("919800002001", "Hello, I need 40 chairs")
+    lead = next(
+        x
+        for x in (await kit.client.get("/v1/leads", headers=kit.owner.headers)).json()
+        if x["phone"] == "+919800002001"
+    )
+    seq = await kit.sequence(
+        [
+            {
+                "kind": "whatsapp",
+                "config": {"text": "Hi {{contact.first_name}}, {{owner.name}} here."},
+            }
+        ]
+    )
+    added = await kit.enroll(seq["id"], lead["id"])
+    eid = added["added"][0]["enrollmentId"]
+    assert await _drain(kit) == 1
+    # Running again, or crashing and retrying, adds nothing: the enrolment moved on.
+    await kit.sql("UPDATE crm_sequence_enrollments SET status = 'active', current_step = 0")
+    await _due_now(kit)
+    await _drain(kit)
+    rows = await _outbound(kit)
+    assert len(rows) == 1
+    assert rows[0].kind == "text" and rows[0].client_key == f"seq:{eid}:0"
+    assert rows[0].body == "Hi Buyer, Owner here."
+    assert rows[0].payload["workflow_name"] == "Sequence: Welcome drip"
+    assert await send_once(kit.n.worker)
+    assert kit.n.sent[-1]["text"]["body"] == "Hi Buyer, Owner here."
+    chat = await kit.n.chat(kit.owner.headers, "919800002001")
+    timeline = await kit.n.timeline(kit.owner.headers, chat["id"])
+    out = next(r for r in timeline if r["direction"] == "outbound")
+    assert out["automation"] == "Sequence: Welcome drip"
+    person = (await kit.people(seq["id"]))[0]
+    assert person["status"] == "completed"
+    listed = (await kit.client.get("/v1/sequences", headers=kit.owner.headers)).json()
+    assert listed[0]["counts"]["whatsappSent"] == 1
+
+
+async def test_outside_the_window_an_approved_template_goes(kit: Kit) -> None:
+    template = await kit.template("follow_up", body="Hi {{1}}, any update on {{2}}?")
+    seq = await kit.sequence(
+        [
+            {
+                "kind": "whatsapp",
+                "templateId": template,
+                "config": {
+                    "text": "Only if they wrote today",
+                    "parameters": ["contact.first_name", "contact.company"],
+                },
+            }
+        ]
+    )
+    lead = await kit.lead("Ravi Kumar", "9800002002")
+    await kit.sql("UPDATE contacts SET company = 'Ravi Steels' WHERE phone_e164 = '+919800002002'")
+    await kit.enroll(seq["id"], lead["id"])
+    assert await _drain(kit) == 1
+    rows = await _outbound(kit)
+    assert rows[0].kind == "template" and rows[0].body == "Hi Ravi, any update on Ravi Steels?"
+    params = rows[0].payload["template"]["components"][0]["parameters"]
+    assert [p["text"] for p in params] == ["Ravi", "Ravi Steels"]
+    # Without an opt-in the template step is skipped (with the reason), not sent.
+    quiet = await kit.lead("Quiet", "9800002003", opt_in=False)
+    seq2 = await kit.sequence(
+        [{"kind": "whatsapp", "config": {"text": "Hello"}}, CALL], name="Text first"
+    )
+    await kit.enroll(seq2["id"], quiet["id"])
+    await _drain(kit)
+    report = (
+        await kit.client.get(f"/v1/sequences/{seq2['id']}/report", headers=kit.owner.headers)
+    ).json()
+    assert report["steps"][0]["skipped"] == 1 and report["steps"][1]["tasksCreated"] == 1
+
+
+async def test_email_steps_thread_and_carry_the_unsubscribe_link(
+    kit: Kit, smtp: type[FakeSmtp]
+) -> None:
+    box = await _mailbox(kit.client, kit.owner)
+    first = await kit.template(
+        "Intro",
+        channel="email",
+        subject="Chairs for {{contact.company}}",
+        body="Hi {{contact.first_name}},\nPrices attached.",
+    )
+    second = await kit.template("Nudge", channel="email", subject="ignored", body="Any questions?")
+    seq = await kit.sequence(
+        [
+            {"kind": "email", "templateId": first},
+            {"kind": "email", "templateId": second, "config": {"threaded": True}},
+        ],
+        settings={
+            "windowStart": "00:00",
+            "windowEnd": "23:59",
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "mailboxId": box["id"],
+        },
+    )
+    lead = await kit.lead("Asha Rao", "9800002004", "asha@buyer.example")
+    await kit.sql(
+        "UPDATE contacts SET company = 'Rao Interiors' WHERE email = 'asha@buyer.example'"
+    )
+    await kit.enroll(seq["id"], lead["id"])
+    assert await _drain(kit) == 2
+    rows = [r for r in await _outbound(kit) if r.kind == "email"]
+    assert [r.payload["subject"] for r in rows] == [
+        "Chairs for Rao Interiors",
+        "Re: Chairs for Rao Interiors",
+    ]
+    assert rows[1].payload["in_reply_to"] == rows[0].payload["message_id"]
+    for r in rows:
+        assert "/unsubscribe/" in r.payload["text"]
+        assert r.payload["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+        assert r.payload["headers"]["List-Unsubscribe"].startswith("<http")
+    assert rows[0].payload["text"].startswith("Hi Asha,\nPrices attached.")
+    while await send_once(kit.n.worker):
+        pass
+    assert [m["Subject"] for m in smtp.sent] == [
+        "Chairs for Rao Interiors",
+        "Re: Chairs for Rao Interiors",
+    ]
+
+
+async def test_a_call_step_waits_until_the_call_is_logged(kit: Kit) -> None:
+    await kit.n.customer_says("919800002005", "Call me please")
+    lead = next(
+        x
+        for x in (await kit.client.get("/v1/leads", headers=kit.owner.headers)).json()
+        if x["phone"] == "+919800002005"
+    )
+    seq = await kit.sequence(
+        [
+            {
+                "kind": "call",
+                "config": {
+                    "subject": "Call {{contact.first_name}}",
+                    "instructions": "Ask about size",
+                },
+            },
+            {"kind": "whatsapp", "delayMinutes": 0, "config": {"text": "Thanks for the call!"}},
+        ]
+    )
+    await kit.enroll(seq["id"], lead["id"])
+    assert await _drain(kit) == 1
+    queue = (await kit.client.get("/v1/sequences/queue", headers=kit.owner.headers)).json()
+    assert len(queue) == 1 and queue[0]["subject"] == "Call Buyer"
+    assert queue[0]["instructions"].startswith("Ask about size")
+    activity = await kit.sql(
+        "SELECT kind, source, source_key, assigned_to FROM crm_activities WHERE id = :i",
+        i=int(queue[0]["activityId"]),
+    )
+    assert activity.kind == "call" and activity.source == "sequence"
+    assert activity.source_key.startswith("seq:")
+    # Waiting: nothing more happens until the call is logged.
+    await kit.sql("UPDATE crm_sequence_enrollments SET next_step_at = now()")
+    assert await _drain(kit) == 0
+    assert [r for r in await _outbound(kit)] == []
+    person = (await kit.people(seq["id"]))[0]
+    assert person["waitingOnTask"] is True
+    logged = await kit.client.post(
+        f"/v1/sequence-tasks/{queue[0]['activityId']}/outcome",
+        headers=kit.owner.headers,
+        json={"outcome": "connected", "note": "Wants 40"},
+    )
+    assert logged.status_code == 200 and logged.json() == {"status": "continues"}
+    assert await _drain(kit) >= 1
+    await _due_now(kit)
+    await _drain(kit)
+    rows = await _outbound(kit)
+    assert [r.body for r in rows] == ["Thanks for the call!"]
+    report = (
+        await kit.client.get(f"/v1/sequences/{seq['id']}/report", headers=kit.owner.headers)
+    ).json()
+    assert report["steps"][0]["tasksCreated"] == 1 and report["steps"][0]["tasksDone"] == 1
+
+
+async def test_not_interested_stops_the_sequence(kit: Kit) -> None:
+    lead = await kit.lead("Nope", "9800002006")
+    seq = await kit.sequence([CALL, {"kind": "whatsapp", "config": {"text": "x"}}])
+    await kit.enroll(seq["id"], lead["id"])
+    await _drain(kit)
+    task = (await kit.client.get("/v1/sequences/queue", headers=kit.owner.headers)).json()[0]
+    done = await kit.client.post(
+        f"/v1/sequence-tasks/{task['activityId']}/outcome",
+        headers=kit.owner.headers,
+        json={"outcome": "not_interested"},
+    )
+    assert done.json() == {"status": "stopped"}
+    person = (await kit.people(seq["id"]))[0]
+    assert person["stopReason"] == "not_interested"
+
+
+async def test_outside_the_send_window_the_step_moves_to_the_next_morning(kit: Kit) -> None:
+    lead = await kit.lead("Night", "9800002007")
+    now_ist = datetime.now(IST)
+    # A window that is certainly closed now: one hour that started two hours ago.
+    start = (now_ist - timedelta(hours=2)).strftime("%H:00")
+    end = (now_ist - timedelta(hours=1)).strftime("%H:00")
+    if end <= start:
+        pytest.skip("Too close to midnight for this window")
+    seq = await kit.sequence(
+        [CALL], settings={"windowStart": start, "windowEnd": end, "days": [0, 1, 2, 3, 4, 5, 6]}
+    )
+    await kit.enroll(seq["id"], lead["id"])
+    await _due_now(kit)
+    assert await _drain(kit) == 1
+    person = (await kit.people(seq["id"]))[0]
+    moved = datetime.fromisoformat(person["nextStepAt"]).astimezone(IST)
+    assert moved.date() == (now_ist + timedelta(days=1)).date()
+    assert moved.strftime("%H:%M") == start
+    assert person["currentStep"] == 0
+
+
+async def test_do_not_contact_set_after_enrolling_stops_at_send_time(kit: Kit) -> None:
+    lead = await kit.lead("Later DND", "9800002008")
+    seq = await kit.sequence([{"kind": "whatsapp", "config": {"text": "Hello"}}])
+    await kit.enroll(seq["id"], lead["id"])
+    await kit.sql("UPDATE contacts SET do_not_contact = true WHERE phone_e164 = '+919800002008'")
+    assert await _drain(kit) == 1
+    assert await _outbound(kit) == []
+    person = (await kit.people(seq["id"]))[0]
+    assert person["status"] == "stopped" and person["stopReason"] == "dnd"
+
+
+async def test_a_missing_template_pauses_the_person_and_says_why(kit: Kit) -> None:
+    template = await kit.template("vanishing")
+    lead = await kit.lead("Pause me", "9800002009")
+    seq = await kit.sequence(
+        [
+            {
+                "kind": "whatsapp",
+                "templateId": template,
+                "config": {"parameters": ["contact.first_name"]},
+            }
+        ]
+    )
+    await kit.enroll(seq["id"], lead["id"])
+    kit.templates.clear()  # Meta no longer lists it as approved.
+    assert await _drain(kit) == 1
+    person = (await kit.people(seq["id"]))[0]
+    assert person["status"] == "paused" and person["pauseReason"] == "template_unavailable"
+    assert await _outbound(kit) == []
+
+
+async def test_the_worker_only_ever_touches_its_claimed_company(
+    kit: Kit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lead = await kit.lead("Mine", "9800002010")
+    seq = await kit.sequence([CALL])
+    await kit.enroll(seq["id"], lead["id"])
+    # The worker role cannot read sequence rows without a company context.
+    async with kit.n.worker() as db:
+        from sqlalchemy import text
+
+        seen = await db.scalar(text("SELECT count(*) FROM crm_sequence_enrollments"))
+        assert seen == 0
+    monkeypatch.setattr(sequences_runner, "_next_sweep", 0.0)
+    assert await _drain(kit) == 1
+    assert not await sequences_runner.sweep_once(kit.n.worker)
+    tasks = await kit.sql(
+        "SELECT count(*), min(tenant_id) FROM crm_activities WHERE source = 'sequence'"
+    )
+    assert tuple(tasks) == (1, kit.owner.tenant_id)

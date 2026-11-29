@@ -32,7 +32,6 @@ from janus_api.crm import (
     reports,
     schemas,
     scoring,
-    sequences,
     service,
     tags,
     template_service,
@@ -1501,102 +1500,6 @@ async def render_email_template(
 ) -> schemas.TemplateRenderOut:
     return await email_templates.render_template(
         db, actor.session.tenant_id, template_id, data.context
-    )
-
-
-# ---------------------------------------------------------------------------
-# Email sequences
-# ---------------------------------------------------------------------------
-
-
-@router.get("/sequences", response_model=list[schemas.SequenceOut])
-async def list_sequences(actor: Reader, db: Db) -> list[schemas.SequenceOut]:
-    return await sequences.list_sequences(db, actor.session.tenant_id)
-
-
-@router.post("/sequences", response_model=schemas.SequenceOut, status_code=201)
-async def create_sequence(
-    data: schemas.SequenceIn,
-    actor: Writer,
-    db: Db,
-) -> schemas.SequenceOut:
-    return await sequences.create_sequence(db, actor.session.tenant_id, actor.user.id, data)
-
-
-@router.patch("/sequences/{sequence_id}", response_model=schemas.SequenceOut)
-async def update_sequence(
-    sequence_id: Identifier,
-    data: schemas.SequenceUpdate,
-    actor: Writer,
-    db: Db,
-) -> schemas.SequenceOut:
-    return await sequences.update_sequence(
-        db, actor.session.tenant_id, actor.user.id, sequence_id, data
-    )
-
-
-@router.delete("/sequences/{sequence_id}", status_code=204)
-async def delete_sequence(sequence_id: Identifier, actor: Writer, db: Db) -> None:
-    await sequences.delete_sequence(db, actor.session.tenant_id, actor.user.id, sequence_id)
-
-
-@router.post(
-    "/sequences/{sequence_id}/enroll",
-    response_model=list[schemas.EnrollmentOut],
-    status_code=201,
-)
-async def enroll_in_sequence(
-    sequence_id: Identifier,
-    data: schemas.EnrollIn,
-    actor: Writer,
-    db: Db,
-) -> list[schemas.EnrollmentOut]:
-    return await sequences.enroll_leads(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        sequence_id,
-        data,
-    )
-
-
-@router.get(
-    "/sequences/{sequence_id}/enrollments",
-    response_model=list[schemas.EnrollmentOut],
-)
-async def list_enrollments(
-    sequence_id: Identifier,
-    actor: Reader,
-    db: Db,
-) -> list[schemas.EnrollmentOut]:
-    return await sequences.list_enrollments(db, actor.session.tenant_id, sequence_id)
-
-
-@router.get(
-    "/sequences/{sequence_id}/stats",
-    response_model=schemas.EnrollmentStatsOut,
-)
-async def sequence_stats(
-    sequence_id: Identifier,
-    actor: Reader,
-    db: Db,
-) -> schemas.EnrollmentStatsOut:
-    return await sequences.enrollment_stats(db, actor.session.tenant_id, sequence_id)
-
-
-@router.delete("/sequences/{sequence_id}/enrollments/{enrollment_id}", status_code=204)
-async def unenroll_from_sequence(
-    sequence_id: Identifier,
-    enrollment_id: Identifier,
-    actor: Writer,
-    db: Db,
-) -> None:
-    await sequences.unenroll(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        sequence_id,
-        enrollment_id,
     )
 
 
