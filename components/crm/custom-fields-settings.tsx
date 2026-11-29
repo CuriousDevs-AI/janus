@@ -45,8 +45,7 @@ export function CustomFieldsSettings() {
 
   function startEdit(f: CustomFieldDef) {
     setEditing(f);
-    const opts = f.fieldOptions;
-    setOptions(Array.isArray(opts) ? opts.join(", ") : "");
+    setOptions((f.options ?? []).join(", "));
   }
 
   async function save() {

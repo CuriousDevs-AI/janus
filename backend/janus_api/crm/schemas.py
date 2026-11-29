@@ -1111,7 +1111,8 @@ class CustomFieldDefIn(BaseModel):
     entityType: CustomFieldEntityType
     fieldName: str = Field(min_length=1, max_length=100)
     fieldType: CustomFieldType
-    fieldOptions: dict[str, object] | None = None
+    # A dropdown's choices, as a list ("Cotton", "Silk"); older callers sent {"options": [...]}.
+    fieldOptions: list[str] | dict[str, object] | None = None
     required: bool = False
     sortOrder: int = Field(default=0, ge=0)
 
@@ -1120,7 +1121,7 @@ class CustomFieldDefUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     fieldName: str | None = Field(default=None, min_length=1, max_length=100)
     fieldType: CustomFieldType | None = None
-    fieldOptions: dict[str, object] | None = None
+    fieldOptions: list[str] | dict[str, object] | None = None
     required: bool | None = None
     sortOrder: int | None = Field(default=None, ge=0)
     active: bool | None = None
@@ -1132,6 +1133,8 @@ class CustomFieldDefOut(BaseModel):
     fieldName: str
     fieldType: str
     fieldOptions: dict[str, object] | None
+    # The dropdown's choices, ready to show.
+    options: list[str] = []
     required: bool
     sortOrder: int
     active: bool

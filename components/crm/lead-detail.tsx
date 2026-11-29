@@ -29,6 +29,7 @@ import { ActivityForm } from "./activity-form";
 import { TagsManager } from "./tags-manager";
 import { DealItemsEditor } from "./deal-items";
 import { RecordDocuments } from "@/components/shared/record-documents";
+import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { todayIso } from "@/lib/today";
 
 const STAGES = ["new", "contacted", "qualified", "converted", "lost"] as const;
@@ -236,6 +237,7 @@ function LeadDetailContent({
                 </div>
               </>
             )}
+            <CustomFieldsCard entity="lead" id={lead.id} />
           </TabsContent>
 
           <TabsContent value="notes" className="px-5 pb-5 mt-0">

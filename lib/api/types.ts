@@ -752,9 +752,21 @@ export interface CustomFieldDef {
   fieldName: string;
   fieldType: string;
   fieldOptions: unknown;
+  /** A dropdown's choices. */
+  options: string[];
   required: boolean;
   sortOrder: number;
   active: boolean;
+}
+
+/** One custom field's value on a lead, customer or deal. */
+export interface CustomFieldValue {
+  fieldDefId: string;
+  fieldName: string;
+  fieldType: string;
+  valueText: string | null;
+  valueNumber: string | null;
+  valueDate: string | null;
 }
 
 export interface CustomFieldValue {

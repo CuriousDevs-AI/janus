@@ -11,6 +11,7 @@ import { useApi } from "@/lib/api/use-api";
 import { api, message } from "@/lib/api/client";
 import type { Deal, DealEvent, DealItem, Activity, RequirementStatus } from "@/lib/api/types";
 import { RecordDocuments } from "@/components/shared/record-documents";
+import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { todayIso } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
 import { DealItemsEditor } from "@/components/crm/deal-items";
@@ -587,6 +588,7 @@ export default function DealPage({ params }: { params: Promise<{ id: string }> }
                   )}
                 </section>
               </div>
+              <CustomFieldsCard entity="deal" id={deal.id} />
             </div>
           )}
 

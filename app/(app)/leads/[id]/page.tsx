@@ -1,5 +1,6 @@
 "use client";
 
+import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { ContactConversation } from "@/components/chat/contact-conversation";
 import { CustomerCalls } from "@/components/calls/customer-call";
 import React, { cloneElement, use, useState, type ReactNode } from "react";
@@ -587,6 +588,7 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
               {leadData.requirement || "No requirement recorded yet."}
             </p>
           </section>
+          <CustomFieldsCard entity="lead" id={String(leadData.id)} />
         </div>
 
         <aside className="flex min-w-0 flex-col gap-5">

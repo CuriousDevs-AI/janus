@@ -28,6 +28,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ActivityForm } from "./activity-form";
 import { TagsManager } from "./tags-manager";
 import { RecordDocuments } from "@/components/shared/record-documents";
+import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { todayIso } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
@@ -988,6 +989,7 @@ export function CustomerDetailPanel({
                 )}
               </div>
             </div>
+            <div className="mt-5"><CustomFieldsCard entity="contact" id={contactId} /></div>
           </TabsContent>
 
           {/* ── Activity (merged: activities + follow-ups + notes) ── */}
