@@ -5,6 +5,7 @@ import {
   Building2,
   CalendarClock,
   Handshake,
+  PanelRightClose,
   Sparkles,
   ChevronDown,
   ExternalLink,
@@ -39,9 +40,12 @@ const priorityOptions = [
 export function InfoPanel({
   thread,
   onChanged,
+  onCollapse,
 }: {
   thread: WhatsAppConversation;
   onChanged: () => void;
+  /** Hides the panel (the chat gets the width); a slim rail brings it back. */
+  onCollapse?: () => void;
 }) {
   const session = useSession();
   const canWrite = can(session, "leads:write");
@@ -177,40 +181,48 @@ export function InfoPanel({
 
   return (
     <div className="flex h-full flex-col overflow-y-auto">
-      {/* Customer card */}
-      <div className="border-b border-border p-4">
-        <div className="flex flex-col items-center gap-2 text-center">
-          <CustomerAvatar
-            name={thread.name || thread.phone || "Customer"}
-            color="#4169e1"
-            size="lg"
-          />
-          <div>
-            <Link
-              href={`/customers/${thread.contactId}`}
-              className="text-sm font-semibold hover:text-accent"
-            >
-              {thread.name || thread.phone}
-            </Link>
-            {thread.company && (
-              <p className="mt-0.5 flex items-center justify-center gap-1 text-xs text-muted-foreground">
-                <Building2 className="size-3" />
-                {thread.company}
-              </p>
-            )}
-            {thread.phone && (
-              <p className="mt-0.5 flex items-center justify-center gap-1 text-xs text-muted-foreground">
-                <Phone className="size-3" />
-                {thread.phone}
-              </p>
-            )}
-          </div>
+      {/* Customer card: one compact row, so the useful parts start higher */}
+      <div className="flex items-start gap-2.5 border-b border-border px-3 py-3">
+        <CustomerAvatar name={thread.name || thread.phone || thread.email || "Customer"} color="#4169e1" />
+        <div className="min-w-0 flex-1">
           <Link
             href={`/customers/${thread.contactId}`}
-            className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
+            className="block truncate text-sm font-semibold hover:text-accent"
+            title={thread.name || thread.phone || ""}
           >
-            View full profile <ExternalLink className="size-2.5" />
+            {thread.name || thread.phone || thread.email}
           </Link>
+          {thread.company && (
+            <p className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
+              <Building2 className="size-3 shrink-0" /> <span className="truncate">{thread.company}</span>
+            </p>
+          )}
+          {(thread.phone || thread.email) && (
+            <p className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
+              <Phone className="size-3 shrink-0" /> <span className="truncate">{thread.phone || thread.email}</span>
+            </p>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center">
+          <Link
+            href={`/customers/${thread.contactId}`}
+            aria-label="Open the full customer profile"
+            title="Full profile"
+            className="flex size-7 items-center justify-center text-muted-foreground hover:bg-surface-2 hover:text-accent"
+          >
+            <ExternalLink className="size-3.5" />
+          </Link>
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              aria-label="Hide customer details"
+              title="Hide (more room for the chat)"
+              className="flex size-7 items-center justify-center text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+            >
+              <PanelRightClose className="size-3.5" />
+            </button>
+          )}
         </div>
       </div>
 

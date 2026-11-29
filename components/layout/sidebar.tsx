@@ -22,6 +22,8 @@ import {
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { cn } from "@/lib/utils";
+import { useCollapsed } from "@/lib/use-collapsed";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { OPERATIONAL_WORKSPACES, workspaceDefinitions } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
@@ -361,15 +363,48 @@ export function SidebarNav({
 
 export function Sidebar() {
   const { workspaceId } = useWorkspace();
+  const pathname = usePathname();
+  // Chats needs the width for the list, the conversation and the customer: it starts compact.
+  const onChats = pathname === "/inbox" || pathname.startsWith("/inbox/");
+  const [collapsed, toggle] = useCollapsed(onChats ? "janus.sidebar.chats" : "janus.sidebar", onChats);
+  // "[" opens or closes it from anywhere except while typing.
+  React.useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "[" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const el = event.target as HTMLElement | null;
+      if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
+      toggle();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggle]);
+  const Icon = collapsed ? PanelLeftOpen : PanelLeftClose;
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
   return (
     <TooltipProvider delayDuration={200}>
       <aside
         className={cn(
-          "hidden shrink-0 flex-col border-r border-border bg-surface md:flex",
-          workspaceId === "team-chat" ? "w-[320px]" : "w-[258px]",
+          "hidden shrink-0 flex-col border-r border-border bg-surface transition-[width] duration-200 md:flex",
+          collapsed ? "w-[60px]" : workspaceId === "team-chat" ? "w-[320px]" : "w-[258px]",
         )}
       >
-        <SidebarNav />
+        <SidebarNav collapsed={collapsed} />
+        <div className={cn("mt-auto flex border-t border-border p-2", collapsed ? "justify-center" : "justify-end")}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={toggle}
+                aria-label={label}
+                aria-expanded={!collapsed}
+                className="flex size-8 items-center justify-center text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+              >
+                <Icon className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{label} ( [ )</TooltipContent>
+          </Tooltip>
+        </div>
       </aside>
     </TooltipProvider>
   );

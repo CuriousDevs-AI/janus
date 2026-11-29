@@ -15,6 +15,7 @@ import {
   Mail,
   Maximize2,
   MessageCircle,
+  PanelRightOpen,
   Paperclip,
   Minimize2,
   Phone,
@@ -49,6 +50,7 @@ import { useChatEvents, type ChatEvent } from "@/lib/chat-stream";
 import { VARIABLE_LABELS, fillVariables, windowLeft } from "@/lib/chat-words";
 import { QuickRepliesManager } from "@/components/chat/quick-replies-manager";
 import { istDay } from "@/lib/today";
+import { useCollapsed } from "@/lib/use-collapsed";
 import { ChatLine, isInternal } from "@/components/chat/chat-line";
 import {
   DropdownMenu,
@@ -116,7 +118,9 @@ function Inbox() {
   const [search, setSearch] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [view, setView] = useState<ChatView>("mine");
-  const [showInfo, setShowInfo] = useState(true);
+  // The customer panel: hidden or shown, remembered (hide it for a wider conversation).
+  const [infoHidden, toggleInfo] = useCollapsed("janus.chat.customer.hidden", false);
+  const showInfo = !infoHidden;
   // Search runs on the server over every chat, a moment after typing stops.
   useEffect(() => {
     const timer = setTimeout(() => { setSearch(query.trim()); setBefore("0"); }, 300);
@@ -402,7 +406,7 @@ function Inbox() {
                 tick={ticks[selected] ?? 0}
                 onChanged={reload}
                 showInfo={showInfo}
-                onToggleInfo={() => setShowInfo((v) => !v)}
+                onToggleInfo={toggleInfo}
               />
             </div>
           </div>
@@ -752,8 +756,24 @@ function ConversationView({
 
       {/* ── Panel C: Customer info ── */}
       {showInfo && thread && (
-        <aside className="hidden h-full w-[280px] shrink-0 border-l border-border bg-surface lg:block">
-          <InfoPanel thread={thread} onChanged={handleChanged} />
+        <aside className="hidden h-full w-[280px] shrink-0 border-l border-border bg-surface lg:block 2xl:w-[300px]">
+          <InfoPanel thread={thread} onChanged={handleChanged} onCollapse={onToggleInfo} />
+        </aside>
+      )}
+      {!showInfo && thread && (
+        <aside className="hidden h-full w-10 shrink-0 flex-col items-center gap-2 border-l border-border bg-surface py-3 lg:flex">
+          <button
+            type="button"
+            onClick={onToggleInfo}
+            aria-label="Show customer details"
+            title="Show customer details"
+            className="flex size-8 items-center justify-center text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+          >
+            <PanelRightOpen className="size-4" />
+          </button>
+          <span className="flex size-7 items-center justify-center bg-accent-muted text-[11px] font-semibold text-accent" title={thread.name || thread.phone || ""}>
+            {(thread.name || thread.phone || "?").trim().charAt(0).toUpperCase()}
+          </span>
         </aside>
       )}
     </div>
