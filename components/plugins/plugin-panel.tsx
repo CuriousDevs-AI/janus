@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, formatDateTime } from "@/lib/utils";
+import { FAMILY, FamilyConnect, FamilyConnection } from "./forms-family";
 import { AVAILABILITY_LABEL, HEALTH_LABEL, HealthDot, IndiaBadge } from "./plugin-meta";
 import { MarketplaceConnect, MarketplaceDetailsPanel } from "./marketplace";
 import { SyncLog } from "./sync-log";
@@ -114,6 +115,8 @@ export function PluginPanel({
             </>
           ) : plugin.category === "Marketplaces" ? (
             <MarketplaceConnect plugin={plugin} crms={crms} onConnected={reload} />
+          ) : FAMILY.has(plugin.key) ? (
+            <FamilyConnect plugin={plugin} crms={crms} />
           ) : plugin.methods.some((m) => m.method === "upload") ? (
             <UploadForm crms={crms} onDone={reload} />
           ) : (
@@ -280,7 +283,9 @@ function ApiKeys({ sourceId }: { sourceId: string }) {
 }
 
 function ConnectionCard({ connection, number, onChanged }: { connection: PluginConnection; number?: WhatsAppConnection; onChanged: () => void }) {
-  const [open, setOpen] = useState(false);
+  const family = FAMILY.has(connection.plugin);
+  // Back from signing in with Google or Typeform: this account opens to finish its setup.
+  const [open, setOpen] = useState(() => family && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("setup") === connection.id);
   const [renaming, setRenaming] = useState(false);
   const [label, setLabel] = useState(connection.label);
   const [confirming, setConfirming] = useState(false);
@@ -333,6 +338,7 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
 
           {chat && number && <NumbersManager numbers={[number]} onChanged={onChanged} />}
           {connection.category === "Marketplaces" && <MarketplaceDetailsPanel connection={connection} onChanged={onChanged} />}
+          {family && <FamilyConnection connection={connection} onChanged={onChanged} />}
           {endpoint?.kind === "webhook" && endpoint.ingestUrl && connection.category !== "Marketplaces" && (
             <div className="flex flex-col gap-2">
               <SecretValue title="URL to paste" value={endpoint.ingestUrl} />
@@ -370,7 +376,7 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
             )}
             <Button size="sm" variant="ghost" onClick={() => setRenaming((v) => !v)}>Rename</Button>
             {connection.status === "disconnected" ? (
-              !chat && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api(`${base}/reconnect`, { method: "POST" }), "Reconnected.")}>Reconnect</Button>
+              !chat && !family && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api(`${base}/reconnect`, { method: "POST" }), "Reconnected.")}>Reconnect</Button>
             ) : (
               <Button size="sm" variant="destructive" onClick={() => setConfirming(true)}>Disconnect</Button>
             )}

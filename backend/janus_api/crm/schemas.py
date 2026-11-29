@@ -1235,12 +1235,29 @@ class WebFormFieldConfig(BaseModel):
     mapTo: str | None = None
 
 
+_THANK_YOU = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^\s\x00-\x1f\x7f]*)?$")
+
+
+def thank_you_url(value: str | None) -> str | None:
+    """A web form's thank-you page: an absolute http(s) address (the company's own site), never
+    javascript: or a relative path. Blank clears it."""
+    if value is None or not value.strip():
+        return None
+    value = value.strip()
+    if len(value) > 500 or not _THANK_YOU.fullmatch(value):
+        raise ValueError("Give the full thank-you page address, like https://www.example.in/thanks")
+    return value
+
+
+ThankYouUrl = Annotated[str | None, AfterValidator(thank_you_url)]
+
+
 class WebFormIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=200)
     slug: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9][a-z0-9\-]*$")
     fieldsConfig: list[WebFormFieldConfig] = Field(default_factory=list)
-    redirectUrl: str | None = Field(default=None, max_length=500)
+    redirectUrl: ThankYouUrl = None
     notifyEmail: EmailStr | None = None
 
 
@@ -1248,7 +1265,7 @@ class WebFormUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=200)
     fieldsConfig: list[WebFormFieldConfig] | None = None
-    redirectUrl: str | None = None
+    redirectUrl: ThankYouUrl = None
     notifyEmail: EmailStr | None = None
     active: bool | None = None
 
@@ -1276,6 +1293,8 @@ class WebFormSubmitOut(BaseModel):
     receiptId: str
     duplicate: bool = False
     message: str = "Thank you for your submission"
+    # Where the visitor goes next, when the form has a thank-you page.
+    redirectUrl: str | None = None
 
 
 # ---------------------------------------------------------------------------

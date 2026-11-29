@@ -107,8 +107,8 @@ async def update_form(
         f.name = data.name
     if data.fieldsConfig is not None:
         f.fields_config = [fc.model_dump() for fc in data.fieldsConfig]
-    if data.redirectUrl is not None:
-        f.redirect_url = data.redirectUrl
+    if "redirectUrl" in data.model_fields_set:
+        f.redirect_url = data.redirectUrl  # blank or null clears the thank-you page
     if data.notifyEmail is not None:
         f.notify_email = data.notifyEmail
     if data.active is not None:
@@ -220,4 +220,88 @@ async def submit_form(
     return f.tenant_id, receipt
 
 
+async def thank_you_page(db: AsyncSession, form_slug: str) -> str | None:
+    """The form's thank-you page, checked again (it may have been saved before addresses were
+    checked), so a submission never redirects anywhere unsafe."""
+    owner = await _form_by_slug(db, form_slug)
+    if owner is None:
+        return None
+    value = await db.scalar(
+        select(WebForm.redirect_url).where(
+            WebForm.tenant_id == owner.tenant_id, WebForm.slug == form_slug
+        )
+    )
+    try:
+        return schemas.thank_you_url(value)
+    except ValueError:
+        return None
+
+
 CANONICAL_FIELDS = {"name", "email", "phone", "company", "requirement", "campaign"}
+INPUT_TYPES = {"text", "email", "tel", "number", "url", "date"}
+
+
+async def embed(db: AsyncSession, tenant_id: int, form_id: int) -> dict[str, str]:
+    """HTML to paste on the company's website. It is a plain HTML form: it works with
+    JavaScript switched off (the browser posts it, Janus answers with the thank-you page or a
+    short thank-you note). With JavaScript the small script sends it in the background and shows
+    the answer in place. No secrets: the form is public, protected by a per-visitor limit and a
+    hidden trap field for bots."""
+    import html
+
+    from janus_api.core.config import get_settings
+
+    f = await db.scalar(
+        select(WebForm).where(WebForm.tenant_id == tenant_id, WebForm.id == form_id)
+    )
+    if f is None:
+        raise ApiError("form_not_found", "Web form not found", 404)
+    base = str(get_settings().public_api_url).rstrip("/")
+    action = html.escape(f"{base}/v1/web-forms/{f.slug}/submit", quote=True)
+    lines = [f'<form action="{action}" method="POST" accept-charset="UTF-8" data-janus-form>']
+    for field in f.fields_config or []:
+        name = html.escape(str(field.get("name", "")), quote=True)
+        label = html.escape(str(field.get("label") or name))
+        required = " required" if field.get("required") else ""
+        kind = str(field.get("type") or "text")
+        if kind == "textarea":
+            control = f'<textarea name="{name}" maxlength="4000"{required}></textarea>'
+        else:
+            kind = kind if kind in INPUT_TYPES else "text"
+            control = f'<input name="{name}" type="{kind}" maxlength="320"{required}>'
+        lines.append(f"  <p><label>{label}<br>{control}</label></p>")
+    lines += [
+        '  <p hidden aria-hidden="true"><label>Leave this empty '
+        '<input name="_janus_hp" tabindex="-1" autocomplete="off"></label></p>',
+        '  <p><button type="submit">Send</button></p>',
+        '  <p role="status" aria-live="polite"></p>',
+        "</form>",
+        "<script>",
+        "(() => {",
+        "  const form = document.currentScript.previousElementSibling;",
+        "  const status = form.querySelector('[role=\"status\"]');",
+        "  const button = form.querySelector('button');",
+        "  let key;",
+        "  form.addEventListener('submit', async (event) => {",
+        "    event.preventDefault();",
+        "    key = key || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));",
+        "    button.disabled = true; status.textContent = 'Sending…';",
+        "    try {",
+        # A simple cross-site request (form encoding, Accept only): no CORS preflight needed.
+        "      const body = new URLSearchParams(new FormData(form));",
+        "      body.set('_janus_key', key);",
+        "      const response = await fetch(form.action, { method: 'POST', credentials: 'omit',",
+        "        headers: { Accept: 'application/json' }, body });",
+        "      const result = await response.json();",
+        "      if (!response.ok) throw new Error(result.error && result.error.message);",
+        "      if (result.redirectUrl) { window.location.href = result.redirectUrl; return; }",
+        "      status.textContent = 'Thank you. We will be in touch soon.';",
+        "      form.reset(); key = undefined;",
+        "    } catch (error) {",
+        "      status.textContent = error.message || 'Could not send. Please try again.';",
+        "    } finally { button.disabled = false; }",
+        "  });",
+        "})();",
+        "</script>",
+    ]
+    return {"html": "\n".join(lines), "action": f"{base}/v1/web-forms/{f.slug}/submit"}

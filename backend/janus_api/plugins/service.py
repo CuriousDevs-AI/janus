@@ -23,6 +23,8 @@ from janus_api.org.service import active_member, lock_workspace
 from janus_api.plugins import registry, schemas, words
 from janus_api.plugins.catalog import CATEGORIES, Plugin
 from janus_api.plugins.models import PluginConnection, PluginRoute
+from janus_api.plugins.providers import forms_family
+from janus_api.sources.ingest import OWN_RECEIVER
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
 from janus_api.sources.presets import CANONICAL, MARKETPLACE_PRESETS, PRESETS, TOKEN_IN_URL
 from janus_api.whatsapp.models import WhatsAppConnection
@@ -336,7 +338,9 @@ def _health(
             else "Waiting for the first forwarded email: set the forward in your mailbox."
         )
     elif plugin.status == "needs_attention":
-        reasons.append(plugin.last_error or "Needs attention.")
+        reasons.append(
+            forms_family.attention_words(plugin) or plugin.last_error or "Needs attention."
+        )
     if plugin.token_expires_at is not None:
         if plugin.token_expires_at <= now():
             reasons.append("The sign-in has expired: connect it again.")
@@ -383,7 +387,10 @@ def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
             ingestUrl=intake_base(source),
             auth="url_token",
         )
-    if source.kind == "webhook":
+    if source.kind == "webhook" and source.preset in OWN_RECEIVER:
+        # Janus reads the sheet itself, or registered its own signed webhook: nothing to paste.
+        auth = "provider"
+    elif source.kind == "webhook":
         auth = (
             "hmac"
             if source.preset == "custom"
@@ -401,7 +408,9 @@ def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
         sourceId=str(source.id),
         kind=source.kind,
         preset=source.preset,
-        ingestUrl=f"{base}/v1/ingest/{path}/{source.public_key}" if path else None,
+        ingestUrl=f"{base}/v1/ingest/{path}/{source.public_key}"
+        if path and source.preset not in OWN_RECEIVER
+        else None,
         auth=auth,
         headerName="X-Janus-Token" if auth == "header" else None,
         allowedOrigins=list(source.allowed_origins or []),
@@ -577,6 +586,10 @@ async def connect(
             f"Connect {spec.name} with its own steps on this page (keys, URL or email).",
             422,
         )
+    if spec.key in forms_family.PLUGINS:
+        raise ApiError(
+            "use_sign_in", f"Connect {spec.name} with its Sign in button on this page.", 422
+        )
     if spec.endpoint not in LEAD_ENDPOINTS:
         raise ApiError(
             "use_number_setup",
@@ -687,6 +700,8 @@ async def disconnect(db: AsyncSession, actor: Actor, connection_id: int, ip: str
         from janus_api.whatsapp.service import disconnect_number
 
         await disconnect_number(db, actor, number.connection_id, ip)
+    if plugin.plugin in forms_family.PLUGINS:
+        await forms_family.on_disconnect(db, plugin)
     for source in await _sources(db, plugin):
         source.status = "disconnected"
     plugin.status = "disconnected"
@@ -707,6 +722,9 @@ async def reconnect(
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
     plugin = await get_plugin(db, tenant_id, connection_id)
+    refusal = forms_family.reconnect_refusal(plugin)
+    if refusal:
+        raise ApiError("sign_in_again", refusal, 422)
     sources = await _sources(db, plugin)
     if not sources or any(s.kind == "oauth" for s in sources):
         raise ApiError(
@@ -737,7 +755,14 @@ async def rotate_secret(
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
     plugin = await get_plugin(db, tenant_id, connection_id)
-    source = next((s for s in await _sources(db, plugin) if s.kind == "webhook"), None)
+    source = next(
+        (
+            s
+            for s in await _sources(db, plugin)
+            if s.kind == "webhook" and s.preset not in OWN_RECEIVER
+        ),
+        None,
+    )
     if source is None:
         raise ApiError("invalid_source", "Only webhook connections have a token.", 422)
     secret = random_token()
@@ -815,8 +840,10 @@ async def test(
                 else "Not checked yet: finish the webhook step.",
             )
         )
+    if plugin.plugin in forms_family.PLUGINS:
+        checks.extend(await forms_family.test_checks(db, plugin))
     for source in sources:
-        if source.kind == "webhook":
+        if source.kind == "webhook" and source.preset not in OWN_RECEIVER:
             from janus_api.sources.service import webhook_secret
 
             try:

@@ -27,12 +27,21 @@ PLUGINS = (
         endpoint="webhook",
         preset="google_ads_lead_form",
         repeat_default="open_lead",
-        fields=(FormField("label", "Name", placeholder="Google Ads – Diwali campaign"),),
+        fields=(FormField("label", "Name of this form", placeholder="Google Ads – Diwali form"),),
         steps=(
-            "In Google Ads, open the lead form asset and choose Export leads → Webhook.",
-            "Paste the webhook URL below, and the key below as the Google Key.",
-            "Click Send test data: Google's test lead is acknowledged without creating a lead.",
+            "Connect once per lead form: each form gets its own URL and key, its own health and "
+            "its own CRM switches (name it after the form).",
+            "In Google Ads open Assets → Lead forms, open the form, and under Lead delivery "
+            "choose Webhook integration (Export leads from Google Ads).",
+            "Paste the webhook URL Janus shows into Webhook URL, and the key into Key.",
+            "Click Send test data. Google marks it as a test (is_test), so Janus answers OK "
+            "without making a lead; the form's health turns green with the first real lead.",
+            "Answers to your own questions (budget, city, course…) are kept in the lead's "
+            "requirement. Leads arrive in seconds; one sent twice is still one lead (lead_id).",
         ),
+        note="Leads already in Google Ads from before can be downloaded as CSV there and brought "
+        "in with Spreadsheet import. Reading leads through the Google Ads API comes later: it "
+        "needs Google to grant Janus a developer token.",
         docs_url="https://developers.google.com/google-ads/webhook/docs/implementation",
     ),
     Plugin(

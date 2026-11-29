@@ -126,9 +126,7 @@ for _key, _label, _source in (
         "Connect it in Business Management → Plugins.",
         source=_source,
     )
-MARKETPLACE_PRESETS = frozenset(
-    k for k, p in PRESETS.items() if p.group == "Marketplaces"
-)
+MARKETPLACE_PRESETS = frozenset(k for k, p in PRESETS.items() if p.group == "Marketplaces")
 
 # Providers that cannot send a header: their token rides in the callback URL (and is redacted
 # from logs). Everyone else sends X-Janus-Token.
@@ -144,7 +142,10 @@ def source_value(kind: str, preset: str) -> str:
         return "website"
     if kind == "api_key":
         return "api"
-    spec = PRESETS[preset]
+    # Plugins with their own receiver or poller (Google Sheets, Typeform) are not presets here.
+    spec = PRESETS.get(preset)
+    if spec is None:
+        return "webhook"
     if spec.source:
         return spec.source
     return "phone_call" if spec.group == "Calls" else "webhook"
@@ -181,4 +182,35 @@ def contact_payload(preset: str, payload: dict[str, object]) -> dict[str, object
     campaign = payload.get("campaign_id")
     if isinstance(campaign, (str, int)) and not isinstance(campaign, bool):
         result["campaign"] = str(campaign)
+    # Everything else the person typed (city, job title, the form's own questions) goes into the
+    # requirement, labelled as Google's column_name has it, so nothing they answered is lost.
+    labels = {c.get("column_id"): c.get("column_name") for c in columns}
+    extra = [
+        f"{labels.get(key) or key.replace('_', ' ').capitalize()}: {value.strip()}"
+        for key, value in values.items()
+        if key not in GOOGLE_CONTACT_COLUMNS and value.strip()
+    ]
+    if extra:
+        result["requirement"] = " · ".join(extra)[:4000]
+    if values.get("CITY"):
+        result["city"] = values["CITY"]
+    form = payload.get("form_id")
+    if isinstance(form, (str, int)) and not isinstance(form, bool):
+        result["form_id"] = str(form)
     return result
+
+
+# Lead form columns that are lead fields of their own; the rest go into the requirement.
+# https://developers.google.com/google-ads/webhook/docs/implementation
+GOOGLE_CONTACT_COLUMNS = frozenset(
+    {
+        "FULL_NAME",
+        "FIRST_NAME",
+        "LAST_NAME",
+        "PHONE_NUMBER",
+        "WORK_PHONE",
+        "EMAIL",
+        "WORK_EMAIL",
+        "COMPANY_NAME",
+    }
+)

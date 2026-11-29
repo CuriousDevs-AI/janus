@@ -43,21 +43,22 @@ function checksToConfig(checks: Record<string, boolean>): WebFormFieldConfig[] {
 }
 
 function EmbedCode({ form }: { form: WebForm }) {
-  const baseUrl = typeof window !== "undefined" ? window.location.origin : "";
-  const fields = form.fieldsConfig;
-  const html = `<form action="${baseUrl}/api/v1/web-forms/${form.slug}/submit" method="POST">
-${fields.map((f) => `  <label>${f.label}<input name="${f.name}" type="${f.type === "textarea" ? "text" : f.type}" ${f.required ? "required" : ""} /></label>`).join("\n")}
-  <button type="submit">Submit</button>
-</form>`;
-
+  // Made by Janus with its public address, so the form posts straight to Janus from any site.
+  const embed = useApi<{ html: string }>(`/web-forms/${form.id}/embed`);
+  if (embed.error) return <p role="alert" className="text-xs text-danger">{embed.error}</p>;
+  if (!embed.data) return <p role="status" className="text-xs text-muted-foreground">Making the embed code…</p>;
+  const html = embed.data.html;
   return (
     <div className="space-y-2">
-      <p className="text-xs text-muted-foreground">Copy this HTML to embed on your website:</p>
+      <p className="text-xs text-muted-foreground">
+        Paste this HTML where the form should appear on your website. It works even with JavaScript switched off.
+        {form.redirectUrl ? ` After sending, visitors go to ${form.redirectUrl}.` : " Set a thank-you page (Redirect URL) to send visitors there after they submit."}
+      </p>
       <pre className="border border-border bg-surface-2 p-3 text-xs font-mono overflow-auto max-h-40 whitespace-pre-wrap">{html}</pre>
       <Button
         size="sm"
         variant="secondary"
-        onClick={() => { navigator.clipboard.writeText(html); toast.success("Embed code copied"); }}
+        onClick={() => { void navigator.clipboard.writeText(html).then(() => toast.success("Embed code copied"), () => toast.error("Select and copy the code manually.")); }}
       >
         <Copy className="size-3.5" /> Copy
       </Button>

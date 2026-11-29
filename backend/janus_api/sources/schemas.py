@@ -112,7 +112,8 @@ class ConnectionOut(BaseModel):
     name: str
     description: str
     connectionKind: Literal["webhook", "embed", "api_key", "csv", "oauth"] = "webhook"
-    # A key of sources.presets.PRESETS (marketplace accounts made in Plugins included).
+    # A key of sources.presets.PRESETS, or a plugin endpoint made in Plugins: marketplace
+    # accounts, and those Janus feeds itself (google_sheets, typeform). Listed, never created here.
     preset: str = "custom"
     status: Literal["connected", "available", "disconnected"]
     fieldMapping: list[FieldMapping]

@@ -101,8 +101,9 @@ async def test_catalogue_is_complete_and_honest(
         "Automation tools",
         "Bring your data",
     ]
-    # Marketplaces are built (tests/test_marketplaces.py); these are still being built.
-    for key in ("meta_lead_ads", "google_sheets"):
+    # Marketplaces (tests/test_marketplaces.py) and the forms family (tests/test_forms_family.py)
+    # are built; this one is still being built.
+    for key in ("meta_lead_ads",):
         assert by_key[key]["availability"] == "coming_next", key
         assert not any(m["available"] for m in by_key[key]["methods"])
     assert by_key["razorpay"]["availability"] == "later"
