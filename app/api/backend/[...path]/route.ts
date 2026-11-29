@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { analyticsRoutes } from "@/lib/api/routes/analytics";
+import { auditRoutes } from "@/lib/api/routes/audit";
+import { businessRoutes } from "@/lib/api/routes/business";
+import { companyRoutes } from "@/lib/api/routes/company";
+import { peopleRoutes } from "@/lib/api/routes/people";
+import { securityRoutes } from "@/lib/api/routes/security";
 import { automationsRoutes } from "@/lib/api/routes/automations";
 import { knowledgeRoutes } from "@/lib/api/routes/knowledge";
 import { quotesRoutes } from "@/lib/api/routes/quotes";
@@ -7,7 +12,8 @@ import { sequencesRoutes } from "@/lib/api/routes/sequences";
 import { sessionCookieNames } from "@/lib/session-cookies";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
-const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes];
+const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
+  ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
 const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification"]);

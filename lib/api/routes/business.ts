@@ -1,0 +1,10 @@
+/**
+ * Extra API paths the browser may call for Business Management (workspaces, approvals, billing, notes,
+ * profile), on top of the main allowlist in
+ * app/api/backend/[...path]/route.ts. One file per area, so parallel work never edits the same
+ * line. Each pattern is matched against the whole path after /api/backend/ (no leading slash).
+ */
+export const businessRoutes: RegExp[] = [
+  // Changing the sign-in email and the profile photo (the main list only had password and switch).
+  /^me\/(change-email|avatar)$/,
+];
