@@ -80,7 +80,7 @@ const READ: Record<string, string[]> = {
   "janus.feedback.v1": ["leads:read_team"],
   "janus.locations.v1": [],
   "janus.workflow-rules.v1": ["settings:manage", "billing:manage", "stock:adjust"],
-  "janus.it.v1": ["settings:manage"],
+  "janus.it.v1": ["it:manage"],
   "janus.record-documents.v1": [],
   "janus.crm-records.v1": ["leads:read_team"],
 };
@@ -94,7 +94,7 @@ const WRITE: Record<string, string> = {
   "janus.feedback.v1": "leads:read_team",
   "janus.locations.v1": "settings:manage",
   "janus.workflow-rules.v1": "settings:manage",
-  "janus.it.v1": "settings:manage",
+  "janus.it.v1": "it:manage",
   "janus.record-documents.v1": "settings:manage",
   "janus.crm-records.v1": "leads:read_team",
 };
