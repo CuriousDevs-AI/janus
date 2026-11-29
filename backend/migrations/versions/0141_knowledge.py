@@ -14,13 +14,13 @@
   their passages. /v1/portfolio/knowledge now reads and writes this store.
 
 Revision ID: 0141
-Revises: 0137
+Revises: 0140
 """
 
 from alembic import op
 
 revision: str = "0141"
-down_revision: str = "0137"
+down_revision: str = "0140"
 branch_labels = None
 depends_on = None
 

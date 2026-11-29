@@ -15,14 +15,14 @@
 - Indexes so each period filter is a range scan on the date column, not a scan of every row.
 
 Revision ID: 0142
-Revises: 0137
+Revises: 0141
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0142"
-down_revision: str = "0137"
+down_revision: str = "0141"
 branch_labels = None
 depends_on = None
 
@@ -153,7 +153,8 @@ def upgrade() -> None:
     op.execute("GRANT SELECT, INSERT, DELETE ON crm_lead_stage_history TO janus_app")
     op.execute("GRANT SELECT, INSERT ON crm_lead_stage_history TO janus_worker")
     # The worker emails the sales reports, which read split credit, deal stage history and quotes.
-    op.execute("GRANT SELECT ON crm_deal_splits, crm_deal_history, crm_quotes TO janus_worker")
+    # crm_quotes is the worker's through 0139. goals: a rep's monthly target in the report email.
+    op.execute("GRANT SELECT ON crm_deal_splits, crm_deal_history, goals TO janus_worker")
 
     _backfill()
     _triggers()
@@ -402,7 +403,7 @@ def downgrade() -> None:
     ):
         op.execute(f"DROP TRIGGER IF EXISTS {trigger} ON {table}")
         op.execute(f"DROP FUNCTION IF EXISTS public.{function}()")
-    op.execute("REVOKE SELECT ON crm_deal_splits, crm_deal_history, crm_quotes FROM janus_worker")
+    op.execute("REVOKE SELECT ON crm_deal_splits, crm_deal_history, goals FROM janus_worker")
     op.drop_table("crm_lead_stage_history")
     op.drop_table("chat_waits")
     op.drop_constraint("ck_leads_first_touch_kind", "leads", type_="check")

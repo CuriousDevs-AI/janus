@@ -18,7 +18,7 @@ public accept/decline link, expiry and reminders.
 - claim_quote_expiry() / claim_quote_reminder(): the worker takes one due quote at a time.
 
 Revision ID: 0139
-Revises: 0137
+Revises: 0138
 """
 
 import sqlalchemy as sa
@@ -26,7 +26,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0139"
-down_revision: str = "0137"
+down_revision: str = "0138"
 branch_labels = None
 depends_on = None
 

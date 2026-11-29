@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from janus_api.business import engine
 from janus_api.business.engine import run_once
-from janus_api.core.tenancy import set_context
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 from tests.test_crm_deals_quotes import _deal, _items
@@ -382,19 +381,7 @@ async def test_quote_triggers_give_the_quote_its_deal_and_its_lead(
         f"/v1/quotes/{quote.json()['id']}", headers=owner.headers, json={"status": "sent"}
     )
     assert sent.status_code == 200, sent.text
-    [(tenant_id, lead_id)] = await _sql(
-        admin_engine, "SELECT tenant_id, lead_id FROM deals WHERE id = :id", id=int(deal_id)
-    )
-    # The Quotes module fires these as it changes a quote, in its own transaction (here, the
-    # worker's).
-    async with worker() as db, db.begin():
-        await set_context(db, tenant_id=tenant_id)
-        await engine.enqueue_event(
-            db,
-            tenant_id,
-            "quote_sent",
-            {"quote_id": int(quote.json()["id"]), "deal_id": int(deal_id), "lead_id": lead_id},
-        )
+    # Sending the quote fires quote_sent from the Quotes module, in the same transaction.
     assert await _drain(worker) == 1
     [run] = await _runs(client, owner.headers, workflow)
     assert run["status"] == "completed", run
@@ -402,7 +389,7 @@ async def test_quote_triggers_give_the_quote_its_deal_and_its_lead(
         await client.get(f"/v1/team/spaces/{channel.json()['id']}/messages", headers=owner.headers)
     ).json()
     assert [m["body"] for m in posted] == [
-        "Q-0001 (₹2,134.71, Sent) for Order quote-1, Buyer quote-1"
+        "QT/26-27/0001 (₹2,134.71, Sent) for Order quote-1, Buyer quote-1"
     ]
 
 

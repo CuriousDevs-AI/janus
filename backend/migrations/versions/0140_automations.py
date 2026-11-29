@@ -14,7 +14,7 @@ Workflows switched on before this migration get version 1 from what they hold no
 the person who made them, so they keep running unchanged.
 
 Revision ID: 0140
-Revises: 0137
+Revises: 0139
 """
 
 import sqlalchemy as sa
@@ -22,7 +22,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0140"
-down_revision: str = "0137"
+down_revision: str = "0139"
 branch_labels = None
 depends_on = None
 
@@ -169,11 +169,10 @@ def upgrade() -> None:
     )
     op.execute("GRANT INSERT, UPDATE ON deals TO janus_worker")
     op.execute("GRANT USAGE ON SEQUENCE deals_id_seq TO janus_worker")
-    op.execute("GRANT SELECT ON crm_quotes TO janus_worker")
+    # The worker reads crm_quotes for {{quote.*}} through 0139, which grants it.
 
 
 def downgrade() -> None:
-    op.execute("REVOKE SELECT ON crm_quotes FROM janus_worker")
     op.execute("REVOKE USAGE ON SEQUENCE deals_id_seq FROM janus_worker")
     op.execute("REVOKE INSERT, UPDATE ON deals FROM janus_worker")
     op.execute(
