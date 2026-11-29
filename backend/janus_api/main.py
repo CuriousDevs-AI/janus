@@ -19,6 +19,7 @@ from janus_api.business.router import router as business_router
 from janus_api.calls.router import public as calls_public_router
 from janus_api.calls.router import router as calls_router
 from janus_api.channels.router import router as channels_router
+from janus_api.core import redact
 from janus_api.core.db import check_database_role
 from janus_api.core.errors import install_errors
 from janus_api.crm.analytics_router import router as crm_analytics_router
@@ -37,6 +38,7 @@ from janus_api.it.router import router as it_router
 from janus_api.knowledge.router import router as knowledge_router
 from janus_api.operations.router import router as operations_router
 from janus_api.org.router import router as org_router
+from janus_api.plugins.router import router as plugins_router
 from janus_api.portfolio.router import router as portfolio_router
 from janus_api.projects.effort import router as effort_router
 from janus_api.projects.planning import router as planning_router
@@ -81,6 +83,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         handler.setFormatter(logging.Formatter("%(message)s"))
         logger.addHandler(handler)
     logger.propagate = False
+    redact.install()
     await check_database_role()
     from janus_api.portfolio.summary import start_warm_up, stop_warm_up
 
@@ -110,6 +113,7 @@ app.include_router(crm_analytics_router)
 app.include_router(goals_router)
 app.include_router(whatsapp_router)
 app.include_router(channels_router)
+app.include_router(plugins_router)
 app.include_router(calls_router)
 app.include_router(calls_public_router)
 app.include_router(push_router)

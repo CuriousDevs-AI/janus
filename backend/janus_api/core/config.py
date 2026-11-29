@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     migration_database_url: str = ""
     jwt_secret: SecretStr = Field(min_length=32)
     encryption_key: SecretStr = SecretStr("")
+    # Several Fernet keys, comma separated, newest first: the first encrypts, all decrypt.
+    encryption_keys: SecretStr = SecretStr("")
     environment: Literal["development", "production", "test"] = "development"
     email_backend: Literal["console", "smtp"] = "console"
     email_from: str = "Janus by CuriousDevs <hello@localhost>"
