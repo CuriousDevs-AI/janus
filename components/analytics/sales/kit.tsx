@@ -79,13 +79,15 @@ export type Good = "up" | "down" | "none";
  * A headline figure. Clicking the value lists the records behind it; the comparison line shows
  * the previous value and the change, green when it moved the good way.
  */
-export function Kpi({ label, definition, value, numeric, previous, previousText, good = "up", drill, detail, loading }: {
+export function Kpi({ label, definition, value, numeric, previous, previousText, previousRange, good = "up", drill, detail, loading }: {
   label: string;
   definition: string;
   value: string;
   numeric?: number | null;
   previous?: number | null;
   previousText?: string;
+  /** The comparison period, so the previous value lists its own records. */
+  previousRange?: { from: string; to: string };
   good?: Good;
   drill?: DrillTarget;
   detail?: string;
@@ -112,7 +114,7 @@ export function Kpi({ label, definition, value, numeric, previous, previousText,
             {delta === null ? "No base" : `${delta > 0 ? "+" : ""}${delta}%`}
             <span className="sr-only">{better === true ? " (better)" : better === false ? " (worse)" : ""}</span>
           </span>
-          <span>vs {previousText ?? DASH}</span>
+          <span>vs {drill && previousRange ? <button type="button" onClick={() => openDrill({ ...drill, title: `${drill.title} (comparison period)`, range: previousRange })} className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" aria-label={`${label} in the comparison period: ${previousText ?? DASH}. Show the records`}>{previousText ?? DASH}</button> : previousText ?? DASH}</span>
         </p>
       )}
     </div>
