@@ -492,6 +492,7 @@ async def test_headline_figures_for_owner_manager_and_rep(
         "contactedFast": 3,
         "contactedFastPct": 27.3,
         "notContacted": 3,  # L4, L6, L14: still New, nobody reached them
+        "contactedUnlogged": 0,  # every lead past New has a call, chat or meeting logged
         "dealsWon": 2,
         "wonValue": "175000.00",
         "dealsLost": 1,

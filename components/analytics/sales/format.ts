@@ -34,6 +34,8 @@ export function minutes(value: number | null | undefined): string {
 
 export function days(value: number | null | undefined): string {
   if (value === null || value === undefined) return DASH;
+  if (value === 0) return "Same day";
+  if (value < 1) return "Under a day";
   return `${value.toFixed(value < 10 && value % 1 !== 0 ? 1 : 0)} ${value === 1 ? "day" : "days"}`;
 }
 

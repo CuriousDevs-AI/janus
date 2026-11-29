@@ -9,15 +9,17 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { BarChart3, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, BarChart3, CheckCircle2, Info, SlidersHorizontal } from "lucide-react";
+import { can } from "@/lib/permissions";
+import { useSession } from "@/components/auth/session-provider";
 import { useApi } from "@/lib/api/use-api";
 import { useCrmContext } from "@/lib/hooks/use-crm-context";
-import type { AgentLine, AnalyticsFunnel, AnalyticsMeta, AnalyticsPipeline, AnalyticsReps, AnalyticsResponse, AnalyticsSummary, AnalyticsTrend, LossLine, RepLine, SourceLine } from "@/lib/api/analytics-types";
+import type { AgentLine, AnalyticsFunnel, AnalyticsHighlight, AnalyticsMeta, AnalyticsPipeline, AnalyticsReps, AnalyticsResponse, AnalyticsSummary, AnalyticsTarget, AnalyticsTrend, LossLine, RepLine, SourceLine, TrendMetric } from "@/lib/api/analytics-types";
 import { PageHeader } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import { BarList, Heatmap, StackedBars, TrendChart, VizStyles } from "./charts";
+import { BarList, Heatmap, StackedBars, TrendChart, VizStyles, type TrendKind } from "./charts";
 import { PRESETS, daysBetween, filterQuery, presetOf, presetRange, rangeLabel, readFilters, type AnalyticsFilters, type Preset } from "./filters";
 import { DASH, count, days, inr, minutes, pct } from "./format";
 import { AnalyticsProvider, Card, CsvButton, Definition, DrillLink, Kpi, useAnalytics, type DrillTarget } from "./kit";
@@ -185,6 +187,24 @@ function bucketFor(from: string, to: string): "day" | "week" | "month" {
 }
 
 // ── Overview ──
+const TRENDS: Record<TrendMetric, { label: string; kind: TrendKind }> = {
+  leads: { label: "New leads", kind: "count" },
+  contacted_fast: { label: "Contacted ≤ 1 h", kind: "pct" },
+  won_deals: { label: "Deals won", kind: "count" },
+  won_value: { label: "Won value", kind: "money" },
+  win_rate: { label: "Win rate", kind: "pct" },
+  avg_deal: { label: "Average deal", kind: "money" },
+  cycle: { label: "Sales cycle", kind: "days" },
+};
+
+/** One figure over the period, for a card's trend line. */
+function useSpark(metric: TrendMetric, onOpen: (m: TrendMetric) => void) {
+  const { filters } = useAnalytics();
+  const trend = usePart<AnalyticsTrend>("trend", `&metric=${metric}&bucket=${bucketFor(filters.from, filters.to)}&cmp=none`);
+  const values = trend.data?.points.map((p) => (p.value === null ? null : Number(p.value)));
+  return values ? { values, onOpen: () => onOpen(metric) } : undefined;
+}
+
 function OverviewTab({ onTab }: { onTab: (tab: Tab) => void }) {
   const summary = usePart<AnalyticsSummary>("summary");
   const s = summary.data;
@@ -192,28 +212,48 @@ function OverviewTab({ onTab }: { onTab: (tab: Tab) => void }) {
   const b = s?.before ?? null;
   const loading = summary.loading && !s;
   const prevRange = s ? previousRange(s) : undefined;
+  const [metric, setMetric] = React.useState<TrendMetric>("leads");
+  const chart = React.useRef<HTMLDivElement>(null);
+  const open = React.useCallback((m: TrendMetric) => {
+    setMetric(m);
+    chart.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, []);
+  const spark = {
+    leads: useSpark("leads", open),
+    contacted: useSpark("contacted_fast", open),
+    won: useSpark("won_deals", open),
+    value: useSpark("won_value", open),
+    rate: useSpark("win_rate", open),
+    avg: useSpark("avg_deal", open),
+    cycle: useSpark("cycle", open),
+  };
   return (
     <div className="flex flex-col gap-4">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <HighlightsCard />
+        <TargetCard />
+      </div>
       {summary.error && <Card title="Headline figures" error={summary.error} onRetry={summary.reload} />}
       <div className={cn("grid grid-cols-2 gap-2 lg:grid-cols-4", summary.loading && s && "opacity-60")}>
-        <Kpi label="New leads" definition="leads_in" loading={loading} value={count(c?.leadsIn)} numeric={c?.leadsIn} previous={b?.leadsIn} previousText={count(b?.leadsIn)} drill={{ metric: "leads_in", title: "New leads" }} previousRange={prevRange} />
-        <Kpi label="Contacted ≤ 1 h" definition="contacted_fast" loading={loading} value={pct(c?.contactedFastPct)} numeric={c?.contactedFastPct} previous={b?.contactedFastPct ?? (b ? null : undefined)} previousText={pct(b?.contactedFastPct)} detail={c ? `${count(c.contactedFast)} of ${count(c.leadsIn)}` : undefined} drill={{ metric: "contacted_fast", title: "Contacted within 1 hour" }} previousRange={prevRange} />
-        <Kpi label="Deals won" definition="deals_won" loading={loading} value={count(c?.dealsWon)} numeric={c?.dealsWon} previous={b?.dealsWon} previousText={count(b?.dealsWon)} drill={{ metric: "deals_won", title: "Deals won" }} previousRange={prevRange} />
-        <Kpi label="Won value" definition="won_value" loading={loading} value={inr(c?.wonValue)} numeric={c ? Number(c.wonValue) : null} previous={b ? Number(b.wonValue) : undefined} previousText={inr(b?.wonValue)} drill={{ metric: "won_value", title: "Won value" }} previousRange={prevRange} />
-        <Kpi label="Win rate" definition="win_rate" loading={loading} value={pct(c?.winRate)} numeric={c?.winRate} previous={b?.winRate ?? (b ? null : undefined)} previousText={pct(b?.winRate)} detail={c ? `${count(c.dealsWon)} won · ${count(c.dealsLost)} lost` : undefined} drill={{ metric: "deals_lost", title: "Deals lost" }} previousRange={prevRange} />
+        <Kpi label="New leads" definition="leads_in" loading={loading} value={count(c?.leadsIn)} numeric={c?.leadsIn} previous={b?.leadsIn} previousText={count(b?.leadsIn)} drill={{ metric: "leads_in", title: "New leads" }} previousRange={prevRange} spark={spark.leads} />
+        <Kpi label="Contacted ≤ 1 h" definition="contacted_fast" loading={loading} value={pct(c?.contactedFastPct)} numeric={c?.contactedFastPct} previous={b?.contactedFastPct ?? (b ? null : undefined)} previousText={pct(b?.contactedFastPct)} detail={c ? `${count(c.contactedFast)} of ${count(c.leadsIn)}` : undefined} drill={{ metric: "contacted_fast", title: "Contacted within 1 hour" }} previousRange={prevRange} spark={spark.contacted} />
+        <Kpi label="Deals won" definition="deals_won" loading={loading} value={count(c?.dealsWon)} numeric={c?.dealsWon} previous={b?.dealsWon} previousText={count(b?.dealsWon)} drill={{ metric: "deals_won", title: "Deals won" }} previousRange={prevRange} spark={spark.won} />
+        <Kpi label="Won value" definition="won_value" loading={loading} value={inr(c?.wonValue)} numeric={c ? Number(c.wonValue) : null} previous={b ? Number(b.wonValue) : undefined} previousText={inr(b?.wonValue)} drill={{ metric: "won_value", title: "Won value" }} previousRange={prevRange} spark={spark.value} />
+        <Kpi label="Win rate" definition="win_rate" loading={loading} value={pct(c?.winRate)} numeric={c?.winRate} previous={b?.winRate ?? (b ? null : undefined)} previousText={pct(b?.winRate)} detail={c ? `${count(c.dealsWon)} won · ${count(c.dealsLost)} lost` : undefined} drill={{ metric: "deals_lost", title: "Deals lost" }} previousRange={prevRange} spark={spark.rate} />
         <Kpi label="Open pipeline" definition="open_pipeline" loading={loading} value={inr(s?.now.openValue, true)} detail={s ? `${count(s.now.openDeals)} deals · weighted ${inr(s.now.weightedValue, true)} · now` : undefined} drill={{ metric: "open_pipeline", title: "Open deals" }} previousRange={prevRange} />
-        <Kpi label="Average deal" definition="avg_deal" loading={loading} value={inr(c?.avgDeal)} numeric={c?.avgDeal ? Number(c.avgDeal) : null} previous={b ? (b.avgDeal ? Number(b.avgDeal) : null) : undefined} previousText={inr(b?.avgDeal)} />
-        <Kpi label="Sales cycle" definition="cycle" good="down" loading={loading} value={days(c?.cycleMedianDays)} numeric={c?.cycleMedianDays} previous={b ? b.cycleMedianDays : undefined} previousText={days(b?.cycleMedianDays)} detail={c?.cycleMeanDays !== null && c?.cycleMeanDays !== undefined ? `Average ${days(c.cycleMeanDays)}` : undefined} />
+        <Kpi label="Average deal" definition="avg_deal" loading={loading} value={inr(c?.avgDeal)} numeric={c?.avgDeal ? Number(c.avgDeal) : null} previous={b ? (b.avgDeal ? Number(b.avgDeal) : null) : undefined} previousText={inr(b?.avgDeal)} spark={spark.avg} />
+        <Kpi label="Sales cycle" definition="cycle" good="down" loading={loading} value={days(c?.cycleMedianDays)} numeric={c?.cycleMedianDays} previous={b ? b.cycleMedianDays : undefined} previousText={days(b?.cycleMedianDays)} detail={c?.cycleMeanDays !== null && c?.cycleMeanDays !== undefined ? `Average${c.cycleMeanDays < 1 ? ": " : " "}${c.cycleMeanDays < 1 ? days(c.cycleMeanDays).toLowerCase() : days(c.cycleMeanDays)}` : undefined} spark={spark.cycle} />
       </div>
-      {s && <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {s && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         <MiniFigure label="Not yet contacted" definition="not_contacted" value={c!.notContacted} warn drill={{ metric: "not_contacted", title: "Not yet contacted" }} />
-        <MiniFigure label="Leads dropped" definition="leads_dropped" value={c!.leadsDropped} drill={{ metric: "leads_dropped", title: "Leads dropped" }} />
+        <MiniFigure label="Contacted, not logged" definition="contacted_unlogged" value={c!.contactedUnlogged} warn drill={{ metric: "contacted_unlogged", title: "Marked contacted, nothing logged" }} />
         <MiniFigure label="Overdue follow-ups" definition="overdue_followups" value={s.now.overdueFollowUps} warn drill={{ metric: "overdue_followups", title: "Overdue follow-ups" }} />
         <MiniFigure label="Overdue tasks" definition="overdue_activities" value={s.now.overdueActivities} warn drill={{ metric: "overdue_activities", title: "Overdue tasks" }} />
+        <MiniFigure label="Leads dropped" definition="leads_dropped" value={c!.leadsDropped} drill={{ metric: "leads_dropped", title: "Leads dropped" }} />
       </div>}
-      {prevRange && <p className="text-xs text-muted-foreground">Compared with {rangeLabel(prevRange.from, prevRange.to)}. Open pipeline, overdue follow-ups and tasks are as of now.</p>}
+      {prevRange && <p className="text-xs text-muted-foreground">Compared with {rangeLabel(prevRange.from, prevRange.to)}. Open pipeline, overdue follow-ups and tasks are as of now. Click a card&apos;s line to open its chart.</p>}
       <div className="grid gap-4 lg:grid-cols-2">
-        <TrendCard />
+        <div ref={chart} className="min-w-0 scroll-mt-24"><TrendCard metric={metric} onMetric={setMetric} /></div>
         <FunnelCard />
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
@@ -224,27 +264,95 @@ function OverviewTab({ onTab }: { onTab: (tab: Tab) => void }) {
   );
 }
 
+const TONES = {
+  bad: { icon: AlertTriangle, className: "text-amber-700 dark:text-amber-400", word: "Needs attention" },
+  good: { icon: CheckCircle2, className: "text-success", word: "Going well" },
+  info: { icon: Info, className: "text-accent", word: "Worth knowing" },
+} as const;
+
+/** What changed and what needs attention, in plain sentences; each opens its records. */
+function HighlightsCard() {
+  const found = usePart<AnalyticsHighlight[]>("highlights");
+  const { openDrill } = useAnalytics();
+  const rows = found.data ?? [];
+  return (
+    <Card title="What changed" description="Worked out from the figures below, worst news first. Click one to see its records."
+      loading={found.loading && !found.data} error={found.error} onRetry={found.reload}
+      empty={found.data && rows.length === 0 ? "Nothing stands out: no big changes, and nothing waiting." : false}>
+      <ul className="flex flex-col divide-y divide-border">
+        {rows.map((h, i) => {
+          const tone = TONES[h.tone];
+          const Icon = tone.icon;
+          const body = <><Icon className={cn("mt-0.5 size-4 shrink-0", tone.className)} aria-hidden /><span className="sr-only">{tone.word}: </span><span className="min-w-0 text-sm">{h.text}</span></>;
+          return <li key={i} className="py-2 first:pt-0 last:pb-0">
+            {h.metric
+              ? <button type="button" onClick={() => openDrill({ metric: h.metric!, bucket: h.bucket ?? undefined, title: h.text })} className="flex w-full items-start gap-2 text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{body}</button>
+              : <p className="flex items-start gap-2">{body}</p>}
+          </li>;
+        })}
+      </ul>
+    </Card>
+  );
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** This calendar month against its target: won so far, on track, needed per day, closing. */
+function TargetCard() {
+  const target = usePart<AnalyticsTarget>("target");
+  const session = useSession();
+  const t = target.data;
+  const month = t ? MONTHS[Number(t.monthStart.slice(5, 7)) - 1] : "This month";
+  const of = t?.targetOf === "person" ? "Personal target" : t?.targetOf === "people" ? "Team members' targets" : t?.targetOf === "workspace" ? "Workspace target" : "Company target";
+  const share = t?.pctOfTarget ?? 0;
+  const pace = t?.onTrackPct ?? 0;
+  const daysLeft = t ? t.daysTotal - t.daysGone + 1 : 0;
+  return (
+    <Card title={`${month} so far`} definition="target" description={t ? `Day ${t.daysGone} of ${t.daysTotal}. Won value before GST.` : undefined}
+      loading={target.loading && !t} error={target.error} onRetry={target.reload}>
+      {t && <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <DrillLink target={{ metric: "won_value", title: `Won in ${month}`, range: { from: t.monthStart, to: t.today } }} className="text-2xl font-semibold">{inr(t.won)}</DrillLink>
+          <span className="text-sm text-muted-foreground">{t.target ? <>of {inr(t.target)} · {pct(t.pctOfTarget)}<span className="block text-right text-xs">{of}</span></> : `${count(t.wonDeals)} ${t.wonDeals === 1 ? "deal" : "deals"} won`}</span>
+        </div>
+        {t.target && <div className="relative h-3 w-full" style={{ background: "var(--viz-track)" }} role="img" aria-label={`${pct(t.pctOfTarget)} of the target won; on track for ${pct(t.onTrackPct)}`}>
+          <div className="h-3" style={{ width: `${Math.min(100, share)}%`, background: share >= 100 ? "var(--viz-3)" : "var(--viz-1)" }} />
+          <div className="absolute top-[-3px] h-[18px] w-[2px]" style={{ left: `calc(${Math.min(100, pace)}% - 1px)`, background: "var(--foreground)" }} title={`On track for ${inr(Math.round(Number(t.onTrack)), true)}`} />
+        </div>}
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+          <div><dt className="text-xs text-muted-foreground">On track for</dt><dd className="font-medium tabular-nums">{inr(Math.round(Number(t.onTrack)), true)}{t.onTrackPct !== null && <span className={cn("ml-1 text-xs", (t.onTrackPct ?? 0) >= 100 ? "text-success" : "text-amber-700 dark:text-amber-400")}>{pct(t.onTrackPct)}</span>}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">{t.target ? "Needed per day" : "Days left"}</dt><dd className="font-medium tabular-nums">{t.target ? (Number(t.neededPerDay ?? 0) === 0 ? "Target reached" : `${inr(Math.ceil(Number(t.neededPerDay)), true)} · ${daysLeft} ${daysLeft === 1 ? "day" : "days"} left`) : daysLeft}</dd></div>
+          <div className="col-span-2 flex items-center justify-between gap-2 border-t border-border pt-2">
+            <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">Closing by {Number(t.monthEnd.slice(8, 10))} {month.slice(0, 3)}<Definition id="closing" /></dt>
+            <dd className="text-right tabular-nums"><DrillLink target={{ metric: "closing", title: `Expected to close in ${month}` }} className="font-medium">{count(t.closingDeals)} {t.closingDeals === 1 ? "deal" : "deals"} · {inr(t.closingValue, true)}</DrillLink><span className="block text-xs text-muted-foreground">weighted {inr(t.closingWeighted, true)}</span></dd>
+          </div>
+        </dl>
+        {!t.target && <p className="text-xs text-muted-foreground">No bookings target covers these figures this month. {can(session, "goals:manage") ? <Link href="/forecast?workspace=crm-sales" className="text-accent underline-offset-4 hover:underline">Set one on Forecast</Link> : "A manager can set one on Forecast."}</p>}
+      </div>}
+    </Card>
+  );
+}
+
 function MiniFigure({ label, definition, value, drill, warn }: { label: string; definition: string; value: number; drill: DrillTarget; warn?: boolean }) {
   return (
     <div className="flex items-center justify-between gap-2 border border-border bg-surface px-3 py-2">
-      <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><span className="truncate">{label}</span><Definition id={definition} /></span>
+      <span className="flex min-w-0 items-center gap-1.5 text-xs leading-snug text-muted-foreground"><span className="min-w-0">{label}</span><Definition id={definition} /></span>
       <DrillLink target={drill} className={cn("text-sm font-semibold", warn && value > 0 && "text-amber-700 dark:text-amber-400")}>{count(value)}</DrillLink>
     </div>
   );
 }
 
-function TrendCard() {
+function TrendCard({ metric, onMetric }: { metric: TrendMetric; onMetric: (m: TrendMetric) => void }) {
   const { filters } = useAnalytics();
-  const [metric, setMetric] = React.useState<"leads" | "won_value" | "won_deals">("leads");
   const bucket = bucketFor(filters.from, filters.to);
   const trend = usePart<AnalyticsTrend>("trend", `&metric=${metric}&bucket=${bucket}`);
-  const labels = { leads: "New leads", won_value: "Won value", won_deals: "Deals won" };
-  const empty = trend.data && trend.data.points.every((p) => Number(p.value) === 0 && Number(p.previous ?? 0) === 0);
+  const info = TRENDS[metric];
+  const empty = trend.data && trend.data.points.every((p) => !Number(p.value ?? 0) && !Number(p.previous ?? 0));
   return (
-    <Card title={`${labels[metric]} by ${bucket}`} description="Every day, week or month is shown, including those with none."
-      action={<select aria-label="Trend" className={selectClass} value={metric} onChange={(e) => setMetric(e.target.value as typeof metric)}><option value="leads">New leads</option><option value="won_value">Won value</option><option value="won_deals">Deals won</option></select>}
+    <Card title={`${info.label} by ${bucket}`} description={info.kind === "count" || info.kind === "money" ? "Every day, week or month is shown, including those with none." : "Gaps are where there was nothing to measure."}
+      action={<select aria-label="Trend" className={selectClass} value={metric} onChange={(e) => onMetric(e.target.value as TrendMetric)}>{(Object.keys(TRENDS) as TrendMetric[]).map((m) => <option key={m} value={m}>{TRENDS[m].label}</option>)}</select>}
       loading={trend.loading && !trend.data} error={trend.error} onRetry={trend.reload} empty={empty ? "Nothing in this period or the one before." : false}>
-      {trend.data && <TrendChart points={trend.data.points} bucket={trend.data.bucket} money={metric === "won_value"} label={labels[metric]} />}
+      {trend.data && <TrendChart points={trend.data.points} bucket={trend.data.bucket} kind={info.kind} label={info.label} />}
     </Card>
   );
 }
@@ -397,7 +505,7 @@ function PipelineTab() {
       <Card title="Open pipeline by stage" definition="open_pipeline" description="As of now, before GST. Weighted uses each stage's probability." loading={pipeline.loading && !p} error={pipeline.error} onRetry={pipeline.reload} empty={p && p.stages.length === 0 ? "No open deals right now." : false}
         action={p && <CsvButton name="pipeline" header={["Stage", "Deals", "Value (₹)", "Weighted (₹)"]} rows={() => p.stages.map((s) => [s.label, s.deals, s.value, s.weighted])} />}>
         {p && <>
-          <BarList format={(n) => inr(n, true)} rows={p.stages.map((s) => ({ key: s.stage, label: s.label, value: Number(s.value), note: `${count(s.deals)} ${s.deals === 1 ? "deal" : "deals"} · weighted ${inr(s.weighted, true)}`, drill: { metric: "stage", bucket: s.stage, title: `Open at ${s.label}` } }))} />
+          <BarList format={(n) => inr(n, true)} rows={p.stages.map((s) => ({ key: s.stage, label: s.inPipeline ? s.label : `${s.label} (not a pipeline stage)`, value: Number(s.value), note: s.inPipeline ? `${count(s.deals)} ${s.deals === 1 ? "deal" : "deals"} · weighted ${inr(s.weighted, true)}` : `${count(s.deals)} ${s.deals === 1 ? "deal" : "deals"} · weighted as zero until moved to a stage the pipeline has`, drill: { metric: "stage", bucket: s.stage, title: `Open at ${s.label}` } }))} />
           <p className="mt-3 text-xs text-muted-foreground">
             <DrillLink target={{ metric: "slipped", title: "Close date passed" }} className="font-medium text-foreground">{count(p.slipped)}</DrillLink> open {p.slipped === 1 ? "deal has" : "deals have"} a close date already past, and{" "}
             <DrillLink target={{ metric: "undated", title: "No close date" }} className="font-medium text-foreground">{count(p.undated)}</DrillLink> {p.undated === 1 ? "has" : "have"} none.

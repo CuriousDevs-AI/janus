@@ -4,5 +4,5 @@
  * line. Each pattern is matched against the whole path after /api/backend/ (no leading slash).
  */
 export const analyticsRoutes: RegExp[] = [
-  /^crm\/analytics\/(meta|summary|funnel|pipeline|sources|reps|losses|response|trend|drill)$/,
+  /^crm\/analytics\/(meta|summary|funnel|pipeline|sources|reps|losses|response|trend|drill|highlights|target)$/,
 ];

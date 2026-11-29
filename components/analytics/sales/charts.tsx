@@ -11,7 +11,7 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 import type { HeatCell, TrendPoint } from "@/lib/api/analytics-types";
 import { cn } from "@/lib/utils";
 import { dayLabel } from "./filters";
-import { count, inr, minutes } from "./format";
+import { count, days, inr, minutes } from "./format";
 import { useAnalytics, type DrillTarget } from "./kit";
 
 /** Colour roles for every chart, light and dark (the dark steps are chosen for the dark surface). */
@@ -98,11 +98,15 @@ function bucketLabel(bucket: string, kind: "day" | "week" | "month"): string {
   return dayLabel(bucket, false);
 }
 
-/** The metric over the period (solid) against the comparison period (dashed), zero-filled. */
-export function TrendChart({ points, bucket, money, label }: { points: TrendPoint[]; bucket: "day" | "week" | "month"; money: boolean; label: string }) {
-  const data = points.map((p) => ({ name: bucketLabel(p.bucket, bucket), bucket: p.bucket, now: Number(p.value), before: p.previous === null ? null : Number(p.previous), beforeBucket: p.previousBucket }));
+export type TrendKind = "count" | "money" | "pct" | "days";
+
+/** The metric over the period (solid) against the comparison period (dashed). Counts are
+ * zero-filled; a share, average or median leaves a gap where there was nothing to measure. */
+export function TrendChart({ points, bucket, kind, label }: { points: TrendPoint[]; bucket: "day" | "week" | "month"; kind: TrendKind; label: string }) {
+  const data = points.map((p) => ({ name: bucketLabel(p.bucket, bucket), bucket: p.bucket, now: p.value === null ? null : Number(p.value), before: p.previous === null ? null : Number(p.previous), beforeBucket: p.previousBucket }));
   const hasBefore = data.some((d) => d.before !== null);
-  const fmt = (n: number) => (money ? inr(n, true) : count(n));
+  const money = kind === "money";
+  const fmt = (n: number | null) => n === null ? "nothing to measure" : kind === "money" ? inr(n, true) : kind === "pct" ? `${n.toFixed(n % 1 === 0 ? 0 : 1)}%` : kind === "days" ? days(n) : count(n);
   return (
     <div>
       <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Legend">
@@ -114,7 +118,7 @@ export function TrendChart({ points, bucket, money, label }: { points: TrendPoin
           <LineChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
             <CartesianGrid stroke="var(--viz-grid)" vertical={false} />
             <XAxis dataKey="name" tick={{ fill: "var(--muted-foreground)", fontSize: 11 }} axisLine={{ stroke: "var(--viz-grid)" }} tickLine={false} minTickGap={16} />
-            <YAxis tick={{ fill: "var(--muted-foreground)", fontSize: 11 }} axisLine={false} tickLine={false} width={money ? 64 : 36} allowDecimals={false} tickFormatter={(v: number) => fmt(v)} />
+            <YAxis tick={{ fill: "var(--muted-foreground)", fontSize: 11 }} axisLine={false} tickLine={false} width={money || kind === "days" ? 64 : 40} allowDecimals={kind !== "count"} domain={kind === "pct" ? [0, 100] : [0, "auto"]} tickFormatter={(v: number) => kind === "days" ? `${v} d` : fmt(v)} />
             <Tooltip cursor={{ stroke: "var(--viz-grid)", strokeWidth: 1 }}
               content={({ active, payload }) => {
                 if (!active || !payload?.length) return null;
@@ -125,7 +129,7 @@ export function TrendChart({ points, bucket, money, label }: { points: TrendPoin
                 </div>;
               }} />
             {hasBefore && <Line type="monotone" dataKey="before" stroke="var(--viz-muted)" strokeWidth={2} strokeDasharray="4 4" dot={false} isAnimationActive={false} />}
-            <Line type="monotone" dataKey="now" stroke="var(--viz-1)" strokeWidth={2} dot={data.length <= 31 ? { r: 3, strokeWidth: 2, stroke: "var(--surface)", fill: "var(--viz-1)" } : false} activeDot={{ r: 5, strokeWidth: 2, stroke: "var(--surface)" }} isAnimationActive={false} />
+            <Line type="monotone" dataKey="now" connectNulls={false} stroke="var(--viz-1)" strokeWidth={2} dot={data.length <= 31 || kind !== "count" ? { r: 3, strokeWidth: 2, stroke: "var(--surface)", fill: "var(--viz-1)" } : false} activeDot={{ r: 5, strokeWidth: 2, stroke: "var(--surface)" }} isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
       </div>

@@ -79,7 +79,7 @@ export type Good = "up" | "down" | "none";
  * A headline figure. Clicking the value lists the records behind it; the comparison line shows
  * the previous value and the change, green when it moved the good way.
  */
-export function Kpi({ label, definition, value, numeric, previous, previousText, previousRange, good = "up", drill, detail, loading }: {
+export function Kpi({ label, definition, value, numeric, previous, previousText, previousRange, good = "up", drill, detail, loading, spark }: {
   label: string;
   definition: string;
   value: string;
@@ -92,11 +92,17 @@ export function Kpi({ label, definition, value, numeric, previous, previousText,
   drill?: DrillTarget;
   detail?: string;
   loading?: boolean;
+  /** A small line of the figure over the period; clicking it opens the full chart. */
+  spark?: { values: (number | null)[]; onOpen: () => void };
 }) {
   const { openDrill } = useAnalytics();
   const delta = previous === undefined ? null : change(numeric ?? null, previous);
-  const better = delta === null || delta === 0 || good === "none" ? null : (delta > 0) === (good === "up");
-  const Arrow = delta === null || delta === 0 ? Minus : delta > 0 ? ArrowUpRight : ArrowDownRight;
+  // From nothing to something has no percentage: say "up from 0" instead.
+  const fromZero = delta === null && previous === 0 && (numeric ?? 0) > 0;
+  const direction = delta !== null ? delta : fromZero ? 1 : 0;
+  const better = direction === 0 || good === "none" ? null : (direction > 0) === (good === "up");
+  const Arrow = direction === 0 ? Minus : direction > 0 ? ArrowUpRight : ArrowDownRight;
+  const changeText = delta !== null ? `${delta > 0 ? "+" : ""}${delta}%` : fromZero ? "Up from" : previous === null ? "Nothing to compare" : "No change";
   return (
     <div className="flex min-w-0 flex-col gap-1 border border-border bg-surface p-4">
       <p className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -111,13 +117,45 @@ export function Kpi({ label, definition, value, numeric, previous, previousText,
         <p className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
           <span className={cn("inline-flex items-center gap-0.5 font-medium", better === true && "text-success", better === false && "text-danger")}>
             <Arrow className="size-3" aria-hidden />
-            {delta === null ? "No base" : `${delta > 0 ? "+" : ""}${delta}%`}
+            {changeText}
             <span className="sr-only">{better === true ? " (better)" : better === false ? " (worse)" : ""}</span>
           </span>
-          <span>vs {drill && previousRange ? <button type="button" onClick={() => openDrill({ ...drill, title: `${drill.title} (comparison period)`, range: previousRange })} className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" aria-label={`${label} in the comparison period: ${previousText ?? DASH}. Show the records`}>{previousText ?? DASH}</button> : previousText ?? DASH}</span>
+          {previous !== null && <span>{fromZero ? "" : "vs "}{drill && previousRange ? <button type="button" onClick={() => openDrill({ ...drill, title: `${drill.title} (comparison period)`, range: previousRange })} className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" aria-label={`${label} in the comparison period: ${previousText ?? DASH}. Show the records`}>{previousText ?? DASH}</button> : previousText ?? DASH}</span>}
         </p>
       )}
+      {spark && !loading && <Sparkline values={spark.values} label={label} onOpen={spark.onOpen} />}
     </div>
+  );
+}
+
+/** The figure over the period as a thin line; gaps where there was nothing to measure. */
+export function Sparkline({ values, label, onOpen }: { values: (number | null)[]; label: string; onOpen: () => void }) {
+  const known = values.filter((v): v is number => v !== null);
+  if (values.length < 2 || known.length === 0) return null;
+  const max = Math.max(...known), min = Math.min(0, ...known);
+  const span = max - min || 1;
+  const x = (i: number) => (i / (values.length - 1)) * 100;
+  const y = (v: number) => 26 - ((v - min) / span) * 24;
+  const runs: string[] = [];
+  let run: string[] = [];
+  values.forEach((v, i) => {
+    if (v === null) { if (run.length) runs.push(run.join(" ")); run = []; return; }
+    run.push(`${x(i).toFixed(2)},${y(v).toFixed(2)}`);
+  });
+  if (run.length) runs.push(run.join(" "));
+  const last = values.length - 1 - [...values].reverse().findIndex((v) => v !== null);
+  return (
+    <button type="button" onClick={onOpen} aria-label={`${label} over the period: open the chart`} title="Open the chart"
+      className="mt-1 block w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+      <svg viewBox="0 0 100 28" preserveAspectRatio="none" className="h-7 w-full" aria-hidden>
+        {/* The line stretches with the card, so a lone point is drawn as a short dash, not a dot. */}
+        {runs.map((points, i) => {
+          const [px, py] = points.split(" ")[0].split(",").map(Number);
+          const shown = points.includes(" ") ? points : `${Math.max(0, px - 1.5)},${py} ${Math.min(100, px + 1.5)},${py}`;
+          return <polyline key={i} points={shown} fill="none" stroke="var(--viz-1)" strokeWidth={i === runs.length - 1 && last === values.length - 1 ? 2 : 1.5} vectorEffect="non-scaling-stroke" />;
+        })}
+      </svg>
+    </button>
   );
 }
 

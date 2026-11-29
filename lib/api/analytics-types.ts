@@ -21,6 +21,8 @@ export interface PeriodFigures {
   contactedFast: number;
   contactedFastPct: number | null;
   notContacted: number;
+  /** Moved to Contacted or further with no call, chat or email by a person logged. */
+  contactedUnlogged: number;
   dealsWon: number;
   wonValue: string;
   dealsLost: number;
@@ -42,7 +44,8 @@ export interface AnalyticsSummary {
 export interface FunnelStep { key: string; label: string; count: number; previous: number | null; pctOfLeads: number | null; pctOfPrevious: number | null }
 export interface AnalyticsFunnel { period: Period; previous: Period | null; steps: FunnelStep[]; lost: number; lostPrevious: number | null }
 
-export interface StageLine { stage: string; label: string; deals: number; value: string; weighted: string }
+/** inPipeline false: a stage the workspace's pipeline does not have (old data), weighted as zero. */
+export interface StageLine { stage: string; label: string; deals: number; value: string; weighted: string; inPipeline: boolean }
 export interface AnalyticsPipeline { stages: StageLine[]; slipped: number; undated: number }
 
 export interface SourceLine {
@@ -76,8 +79,25 @@ export interface AnalyticsResponse {
   waitingNow: number; oldestWaitMinutes: number | null; agents: AgentLine[]; heatmap: HeatCell[];
 }
 
-export interface TrendPoint { bucket: string; value: string; previousBucket: string | null; previous: string | null }
-export interface AnalyticsTrend { metric: string; bucket: "day" | "week" | "month"; points: TrendPoint[] }
+/** value is null for a share, average or median in a bucket with nothing to measure. */
+export interface TrendPoint { bucket: string; value: string | null; previousBucket: string | null; previous: string | null }
+export type TrendMetric = "leads" | "contacted_fast" | "won_deals" | "won_value" | "win_rate" | "avg_deal" | "cycle";
+export interface AnalyticsTrend { metric: TrendMetric; bucket: "day" | "week" | "month"; points: TrendPoint[] }
+
+/** A plain sentence on what changed or needs attention; metric/bucket open its records. */
+export interface AnalyticsHighlight { tone: "good" | "bad" | "info"; text: string; metric: string | null; bucket: string | null }
+
+/** This calendar month so far against the bookings target, and what is due to close. */
+export interface AnalyticsTarget {
+  monthStart: string; monthEnd: string; today: string;
+  won: string; wonDeals: number;
+  target: string | null; targetOf: "person" | "people" | "workspace" | "company" | "";
+  pctOfTarget: number | null;
+  daysTotal: number; daysGone: number;
+  onTrack: string; onTrackPct: number | null;
+  neededPerDay: string | null;
+  closingDeals: number; closingValue: string; closingWeighted: string;
+}
 
 export interface DrillRow { id: string; kind: "lead" | "deal" | "activity" | "chat"; title: string; detail: string; owner: string | null; at: string | null; stage: string | null; amount: string | null; minutes: number | null; href: string }
 export interface AnalyticsDrill { metric: string; bucket: string | null; kind: DrillRow["kind"]; total: number; rows: DrillRow[]; nextAfterId: string | null }

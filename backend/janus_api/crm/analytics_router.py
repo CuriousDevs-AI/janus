@@ -181,6 +181,7 @@ class PeriodFigures(BaseModel):
     contactedFast: int
     contactedFastPct: float | None
     notContacted: int
+    contactedUnlogged: int
     dealsWon: int
     wonValue: str
     dealsLost: int
@@ -214,6 +215,7 @@ def _figures(s: engine.Summary) -> PeriodFigures:
         contactedFast=s.contacted_fast,
         contactedFastPct=engine.pct(s.contacted_fast, s.leads_in),
         notContacted=s.not_contacted,
+        contactedUnlogged=s.contacted_unlogged,
         dealsWon=s.deals_won,
         wonValue=engine.money(s.won_value),
         dealsLost=s.deals_lost,
@@ -297,6 +299,7 @@ class StageOut(BaseModel):
     deals: int
     value: str
     weighted: str
+    inPipeline: bool
 
 
 class PipelineOut(BaseModel):
@@ -316,6 +319,7 @@ async def pipeline(c: Context, db: Db) -> PipelineOut:
                 deals=s.deals,
                 value=engine.money(s.value),
                 weighted=engine.money(s.weighted),
+                inPipeline=s.in_pipeline,
             )
             for s in lines
         ],
@@ -596,7 +600,8 @@ async def response(c: Context, db: Db, compare: CompareQ = "previous") -> Respon
 # ── Trend ──
 class TrendPoint(BaseModel):
     bucket: date
-    value: str
+    # None for a share, average or median in a bucket with nothing to measure.
+    value: str | None
     previousBucket: date | None
     previous: str | None
 
@@ -607,15 +612,26 @@ class TrendOut(BaseModel):
     points: list[TrendPoint]
 
 
-def _fmt(metric: str, value: Decimal) -> str:
-    return engine.money(value) if metric == "won_value" else str(int(value))
+TrendMetric = Literal[
+    "leads", "contacted_fast", "won_deals", "won_value", "win_rate", "avg_deal", "cycle"
+]
+
+
+def _fmt(metric: str, value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    if metric in ("won_value", "avg_deal"):
+        return engine.money(value)
+    if metric in ("contacted_fast", "win_rate", "cycle"):
+        return format(Decimal(value).quantize(Decimal("0.1")), "f")
+    return str(int(value))
 
 
 @router.get("/trend", response_model=TrendOut)
 async def trend(
     c: Context,
     db: Db,
-    metric: Literal["leads", "won_deals", "won_value"] = "leads",
+    metric: TrendMetric = "leads",
     bucket: Literal["day", "week", "month"] = "day",
     compare: CompareQ = "previous",
 ) -> TrendOut:
@@ -636,6 +652,70 @@ async def trend(
             )
         )
     return TrendOut(metric=metric, bucket=bucket, points=points)
+
+
+# ── What changed ──
+class HighlightOut(BaseModel):
+    tone: Literal["good", "bad", "info"]
+    text: str
+    metric: str | None
+    bucket: str | None
+
+
+@router.get("/highlights", response_model=list[HighlightOut])
+async def highlights(c: Context, db: Db, compare: CompareQ = "previous") -> list[HighlightOut]:
+    """Up to five plain sentences on what changed and what needs attention, worst first."""
+    before_f = c.f.compared(compare)
+    found = await engine.highlights(db, c, c.at(before_f) if before_f else None, source_label)
+    return [HighlightOut(tone=h.tone, text=h.text, metric=h.metric, bucket=h.bucket) for h in found]
+
+
+# ── This month ──
+class TargetOut(BaseModel):
+    monthStart: date
+    monthEnd: date
+    today: date
+    won: str
+    wonDeals: int
+    target: str | None
+    targetOf: str
+    pctOfTarget: float | None
+    daysTotal: int
+    daysGone: int
+    onTrack: str
+    onTrackPct: float | None
+    neededPerDay: str | None
+    closingDeals: int
+    closingValue: str
+    closingWeighted: str
+
+
+@router.get("/target", response_model=TargetOut)
+async def target(c: Context, db: Db) -> TargetOut:
+    """This calendar month so far against the bookings target, and what is due to close."""
+    t = await engine.target(db, c)
+
+    def share(part: Decimal) -> float | None:
+        return round(float(part * 100 / t.target), 1) if t.target else None
+
+    return TargetOut(
+        monthStart=t.month_start,
+        monthEnd=t.month_end,
+        today=t.today,
+        won=engine.money(t.won),
+        wonDeals=t.won_deals,
+        target=engine.money(t.target) if t.target is not None else None,
+        targetOf=t.target_of,
+        pctOfTarget=share(t.won),
+        daysTotal=t.days_total,
+        daysGone=t.days_gone,
+        onTrack=engine.money(t.on_track),
+        onTrackPct=share(t.on_track),
+        neededPerDay=engine.money(t.needed_per_day) if t.needed_per_day is not None else None,
+        closingDeals=t.closing_deals,
+        closingValue=engine.money(t.closing_value),
+        closingWeighted=engine.money(t.closing_weighted),
+    )
 
 
 # ── Drill-down ──

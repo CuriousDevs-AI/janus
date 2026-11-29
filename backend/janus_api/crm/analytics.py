@@ -144,6 +144,23 @@ DEFINITIONS: dict[str, tuple[str, str]] = {
         "contact is the first chat or email message a person sent, or the first call, meeting "
         "or email logged as done on the lead. Automatic messages do not count.",
     ),
+    "contacted_unlogged": (
+        "Marked contacted, nothing logged",
+        "Leads that came in during the period and were moved to Contacted or further, but with "
+        "no call, meeting, email or chat reply from a person recorded. Speed to lead cannot "
+        "count them until the contact is logged.",
+    ),
+    "target": (
+        "This month's target",
+        "Won value so far this month against the bookings target set in Goals (the person's, "
+        "the workspace's or the company's, as the filters show). On track: won so far ÷ days "
+        "gone × days in the month.",
+    ),
+    "closing": (
+        "Closing this month",
+        "Open deals whose expected close date is from today to the month's end, at full value "
+        "and weighted by their stage's probability.",
+    ),
     "not_contacted": (
         "Not yet contacted",
         "Leads that came in during the period, still at New, with no call, meeting, email or "
@@ -606,6 +623,11 @@ def not_contacted_ids(c: Ctx) -> IdSet:
     return leads_in_ids(c).where(FIRST_TOUCH.is_(None), Lead.stage == "new")
 
 
+def contacted_unlogged_ids(c: Ctx, st: Stages) -> IdSet:
+    """The period's leads moved to Contacted or further with no contact by a person recorded."""
+    return funnel_ids(c, "contacted", st).where(FIRST_TOUCH.is_(None))
+
+
 def leads_dropped_ids(c: Ctx) -> IdSet:
     return select(Lead.id).where(
         *lead_where(c),
@@ -842,6 +864,7 @@ class Summary:
     leads_in: int
     contacted_fast: int
     not_contacted: int
+    contacted_unlogged: int
     deals_won: int
     won_value: Decimal
     deals_lost: int
@@ -850,7 +873,8 @@ class Summary:
     cycle_mean: float | None
 
 
-async def period_summary(db: AsyncSession, c: Ctx) -> Summary:
+async def period_summary(db: AsyncSession, c: Ctx, st: Stages | None = None) -> Summary:
+    st = st or await stages(db, c.tenant_id)
     won = deals_won_ids(c)
     cycle_days = extract("epoch", Deal.won_at - Lead.created_at) / 86400
     cycle = (
@@ -864,6 +888,7 @@ async def period_summary(db: AsyncSession, c: Ctx) -> Summary:
         leads_in=await _count(db, leads_in_ids(c)),
         contacted_fast=await _count(db, contacted_fast_ids(c)),
         not_contacted=await _count(db, not_contacted_ids(c)),
+        contacted_unlogged=await _count(db, contacted_unlogged_ids(c, st)),
         deals_won=await _count(db, won),
         won_value=await _won_value(db, c, won),
         deals_lost=await _count(db, deals_lost_ids(c)),
@@ -927,6 +952,9 @@ class StageLine:
     deals: int
     value: Decimal
     weighted: Decimal
+    # False when a deal sits at a stage its workspace's pipeline does not have (old data): it
+    # has no probability, so it adds nothing to the weighted figure until it is moved.
+    in_pipeline: bool = True
 
 
 async def pipeline(db: AsyncSession, c: Ctx) -> tuple[list[StageLine], int, int]:
@@ -955,6 +983,8 @@ async def pipeline(db: AsyncSession, c: Ctx) -> tuple[list[StageLine], int, int]
         line.weighted += Decimal(amount) * st.probability.get(crm_id, st.probability[None]).get(
             key, Decimal(0)
         )
+        if key not in st.order.get(crm_id, st.order[None]):
+            line.in_pipeline = False
     rank = {k: i for i, k in enumerate(st.order[None])}
     ordered = sorted(lines.values(), key=lambda s: (rank.get(s.stage, 99), s.stage))
     slipped = await _count(db, slipped_ids(c))
@@ -1462,7 +1492,17 @@ async def heatmap(db: AsyncSession, c: Ctx) -> list[tuple[int, int, int, float |
 
 # ── Trend ──
 Bucket = Literal["day", "week", "month"]
-TREND_METRICS = ("leads", "won_deals", "won_value")
+TREND_METRICS = (
+    "leads",
+    "contacted_fast",
+    "won_deals",
+    "won_value",
+    "win_rate",
+    "avg_deal",
+    "cycle",
+)
+# Ratios and medians have no value in a bucket with nothing to divide: None, never zero.
+RATIO_METRICS = ("contacted_fast", "win_rate", "avg_deal", "cycle")
 
 
 def _buckets(start: date, end: date, bucket: Bucket) -> list[date]:
@@ -1480,28 +1520,185 @@ def _buckets(start: date, end: date, bucket: Bucket) -> list[date]:
 
 async def trend(
     db: AsyncSession, c: Ctx, metric: str, bucket: Bucket
-) -> list[tuple[date, Decimal]]:
-    """The metric per bucket over the period, every bucket present (zero when nothing)."""
+) -> list[tuple[date, Decimal | None]]:
+    """The metric per bucket over the period, every bucket present. Counts and sums are zero
+    when nothing happened; a share, an average or a median is None when there was nothing to
+    measure."""
     if metric not in TREND_METRICS:
         raise ApiError("not_found", "Unknown trend.", 404)
     tz = c.clock.timezone
-    if metric == "leads":
+
+    async def by(query: Any) -> dict[date, Decimal]:
+        return {
+            row[0].date(): Decimal(row[1])
+            for row in (await db.execute(query)).all()
+            if row[1] is not None
+        }
+
+    def leads(ids: IdSet) -> Any:
         key = func.date_trunc(bucket, func.timezone(tz, Lead.created_at))
-        query = (
+        return (
             select(key, func.count(Lead.id))
-            .where(Lead.id.in_(leads_in_ids(c)), Lead.tenant_id == c.tenant_id)
+            .where(Lead.id.in_(ids), Lead.tenant_id == c.tenant_id)
             .group_by(key)
         )
-    else:
-        key = func.date_trunc(bucket, func.timezone(tz, Deal.won_at))
-        measure = func.count(Deal.id) if metric == "won_deals" else func.sum(credited(c))
-        query = (
+
+    def deals(ids: IdSet, at: Any, measure: Any) -> Any:
+        key = func.date_trunc(bucket, func.timezone(tz, at))
+        return (
             select(key, measure)
-            .where(Deal.id.in_(deals_won_ids(c)), Deal.tenant_id == c.tenant_id)
+            .select_from(_deals_from())
+            .where(Deal.id.in_(ids), Deal.tenant_id == c.tenant_id)
             .group_by(key)
         )
-    found = {row[0].date(): Decimal(row[1] or 0) for row in (await db.execute(query)).all()}
-    return [(b, found.get(b, Decimal(0))) for b in _buckets(c.f.start, c.f.end, bucket)]
+
+    won = deals_won_ids(c)
+    buckets = _buckets(c.f.start, c.f.end, bucket)
+    if metric == "leads":
+        found = await by(leads(leads_in_ids(c)))
+        return [(b, found.get(b, Decimal(0))) for b in buckets]
+    if metric == "won_deals":
+        found = await by(deals(won, Deal.won_at, func.count(Deal.id)))
+        return [(b, found.get(b, Decimal(0))) for b in buckets]
+    if metric == "won_value":
+        found = await by(deals(won, Deal.won_at, func.sum(credited(c))))
+        return [(b, found.get(b, Decimal(0))) for b in buckets]
+    if metric == "cycle":
+        days_ = extract("epoch", Deal.won_at - Lead.created_at) / 86400
+        found = await by(deals(won, Deal.won_at, func.percentile_cont(0.5).within_group(days_)))
+        return [(b, round(found[b], 1) if b in found else None) for b in buckets]
+
+    def share(part: dict[date, Decimal], whole: dict[date, Decimal]) -> list[Any]:
+        return [
+            (b, round(part.get(b, Decimal(0)) * 100 / whole[b], 1) if whole.get(b) else None)
+            for b in buckets
+        ]
+
+    if metric == "contacted_fast":
+        return share(await by(leads(contacted_fast_ids(c))), await by(leads(leads_in_ids(c))))
+    wins = await by(deals(won, Deal.won_at, func.count(Deal.id)))
+    if metric == "win_rate":
+        losses_ = await by(deals(deals_lost_ids(c), Deal.lost_at, func.count(Deal.id)))
+        closed = {b: wins.get(b, Decimal(0)) + losses_.get(b, Decimal(0)) for b in buckets}
+        return share(wins, closed)
+    value = await by(deals(won, Deal.won_at, func.sum(credited(c))))
+    return [
+        (b, (value.get(b, Decimal(0)) / wins[b]).quantize(Decimal("0.01")) if wins.get(b) else None)
+        for b in buckets
+    ]
+
+
+# ── This month: target and what is closing ──
+@dataclass
+class Target:
+    month_start: date
+    month_end: date
+    today: date
+    won: Decimal
+    won_deals: int
+    target: Decimal | None
+    target_of: str  # "person", "people", "workspace", "company" or "" when none is set
+    days_total: int
+    days_gone: int
+    on_track: Decimal
+    needed_per_day: Decimal | None
+    closing_deals: int
+    closing_value: Decimal
+    closing_weighted: Decimal
+
+
+def closing_ids(c: Ctx, month_end: date) -> IdSet:
+    return open_deal_ids(c).where(
+        Deal.expected_close_at >= c.today, Deal.expected_close_at <= month_end
+    )
+
+
+async def _goal(db: AsyncSession, c: Ctx, month: str) -> tuple[Decimal | None, str]:
+    from janus_api.goals.models import Goal
+
+    def amount(kind: str, subject: int | None) -> Any:
+        return select(Goal.amount).where(
+            Goal.tenant_id == c.tenant_id,
+            Goal.metric == "bookings",
+            Goal.subject_kind == kind,
+            Goal.subject_id == subject if subject is not None else Goal.subject_id.is_(None),
+            Goal.period_key == month,
+        )
+
+    if c.owners is not None and not c.pool:
+        if not c.owners:
+            return None, ""
+        if len(c.owners) == 1:
+            got = await db.scalar(amount("person", c.owners[0]))
+            return (Decimal(got), "person") if got is not None else (None, "")
+        total = await db.scalar(
+            select(func.sum(Goal.amount)).where(
+                Goal.tenant_id == c.tenant_id,
+                Goal.metric == "bookings",
+                Goal.subject_kind == "person",
+                Goal.subject_id.in_(c.owners),
+                Goal.period_key == month,
+            )
+        )
+        return (Decimal(total), "people") if total is not None else (None, "")
+    crm_ids = c.scope.crm_ids
+    if crm_ids is not None and len(crm_ids) == 1:
+        got = await db.scalar(amount("workspace", crm_ids[0]))
+        if got is not None:
+            return Decimal(got), "workspace"
+    if c.owners is None:
+        got = await db.scalar(amount("company", None))
+        if got is not None:
+            return Decimal(got), "company"
+    return None, ""
+
+
+async def target(db: AsyncSession, c: Ctx, st: Stages | None = None) -> Target:
+    """This calendar month so far, for the people and workspace the filters cover."""
+    st = st or await stages(db, c.tenant_id)
+    start = c.today.replace(day=1)
+    end = cal.month_end(start)
+    m = c.at(replace(c.f, start=start, end=c.today))
+    won = deals_won_ids(m)
+    won_value = await _won_value(db, m, won)
+    goal, of = await _goal(db, m, cal.month_key(start))
+    days_total, days_gone = (end - start).days + 1, (c.today - start).days + 1
+    on_track = (won_value / days_gone * days_total).quantize(Decimal("0.01"))
+    left = days_total - days_gone + 1  # today still counts
+    needed = (
+        (max(goal - won_value, Decimal(0)) / left).quantize(Decimal("0.01"))
+        if goal is not None
+        else None
+    )
+    rows = (
+        await db.execute(
+            select(Deal.crm_id, Deal.stage, func.count(Deal.id), func.sum(credited(m)))
+            .where(Deal.tenant_id == c.tenant_id, Deal.id.in_(closing_ids(m, end)))
+            .group_by(Deal.crm_id, Deal.stage)
+        )
+    ).all()
+    closing, value, weighted = 0, Decimal(0), Decimal(0)
+    for crm_id, stage, n, amount_ in rows:
+        closing += int(n)
+        value += Decimal(amount_ or 0)
+        probs = st.probability.get(crm_id, st.probability[None])
+        weighted += Decimal(amount_ or 0) * probs.get(str(stage), Decimal(0))
+    return Target(
+        month_start=start,
+        month_end=end,
+        today=c.today,
+        won=won_value,
+        won_deals=await _count(db, won),
+        target=goal,
+        target_of=of,
+        days_total=days_total,
+        days_gone=days_gone,
+        on_track=on_track,
+        needed_per_day=needed,
+        closing_deals=closing,
+        closing_value=value.quantize(Decimal("0.01")),
+        closing_weighted=weighted.quantize(Decimal("0.01")),
+    )
 
 
 # ── Drill-down ──
@@ -1514,6 +1711,7 @@ def drill_set(c: Ctx, metric: str, bucket: str | None, st: Stages) -> tuple[Kind
         "leads_in": ("lead", leads_in_ids),
         "contacted_fast": ("lead", contacted_fast_ids),
         "not_contacted": ("lead", not_contacted_ids),
+        "contacted_unlogged": ("lead", lambda x: contacted_unlogged_ids(x, st)),
         "leads_dropped": ("lead", leads_dropped_ids),
         "overdue_followups": ("lead", overdue_followup_ids),
         "deals_won": ("deal", deals_won_ids),
@@ -1522,6 +1720,7 @@ def drill_set(c: Ctx, metric: str, bucket: str | None, st: Stages) -> tuple[Kind
         "open_pipeline": ("deal", open_deal_ids),
         "slipped": ("deal", slipped_ids),
         "undated": ("deal", undated_ids),
+        "closing": ("deal", lambda x: closing_ids(x, cal.month_end(x.today.replace(day=1)))),
         "overdue_activities": ("activity", overdue_activity_ids),
         "calls": ("activity", calls_ids),
         "connected": ("activity", connected_ids),
@@ -1772,3 +1971,237 @@ async def drill(
     kind, ids = drill_set(c, metric, bucket, st)
     total = await _count(db, ids)
     return kind, total, await drill_rows(db, c, kind, ids, after_id, limit, st)
+
+
+# ── What changed: plain sentences from the figures above ──
+@dataclass
+class Highlight:
+    tone: Literal["good", "bad", "info"]
+    text: str
+    metric: str | None  # the drill-down that lists its records
+    bucket: str | None = None
+    weight: int = 0  # higher comes first within its tone
+
+
+def rupees(value: Decimal) -> str:
+    """₹ the Indian way, short: ₹8,500 · ₹3.40 L · ₹1.25 Cr."""
+    n = Decimal(value or 0)
+    if abs(n) >= 10_000_000:
+        return f"₹{n / 10_000_000:.2f} Cr"
+    if abs(n) >= 100_000:
+        return f"₹{n / 100_000:.2f} L"
+    whole = f"{int(n.quantize(Decimal(1))):d}"
+    sign, digits = ("-", whole[1:]) if whole.startswith("-") else ("", whole)
+    if len(digits) > 3:
+        head, tail = digits[:-3], digits[-3:]
+        groups: list[str] = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        digits = ",".join(([head] if head else []) + groups + [tail])
+    return f"{sign}₹{digits}"
+
+
+def _plural(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def _moved(now: Decimal, before: Decimal) -> int | None:
+    """Whole-percent change, or None when there is no base to compare with."""
+    if before == 0:
+        return None
+    return int(((now - before) * 100 / before).to_integral_value())
+
+
+async def _by_source(db: AsyncSession, c: Ctx) -> dict[str, int]:
+    rows = (
+        await db.execute(
+            select(Lead.source, func.count(Lead.id))
+            .where(Lead.id.in_(leads_in_ids(c)), Lead.tenant_id == c.tenant_id)
+            .group_by(Lead.source)
+        )
+    ).all()
+    return {str(source): int(n) for source, n in rows}
+
+
+async def highlights(
+    db: AsyncSession, c: Ctx, before: Ctx | None, source_label: Callable[[str], str]
+) -> list[Highlight]:
+    """At most five things worth a manager's attention in this period, worst news first. Each
+    is worked out from the same figures and records the page shows; nothing is guessed."""
+    st = await stages(db, c.tenant_id)
+    now = await period_summary(db, c, st)
+    was = await period_summary(db, before, st) if before else None
+    out: list[Highlight] = []
+
+    # Leads coming in, and which source moved them.
+    if was is not None and max(now.leads_in, was.leads_in) >= 5:
+        moved = _moved(Decimal(now.leads_in), Decimal(was.leads_in))
+        if moved is not None and abs(moved) >= 20:
+            text = (
+                f"New leads {'up' if moved > 0 else 'down'} {abs(moved)}% on the period before "
+                f"({now.leads_in} against {was.leads_in})"
+            )
+            assert before is not None
+            here, there = await _by_source(db, c), await _by_source(db, before)
+            diffs = {k: here.get(k, 0) - there.get(k, 0) for k in set(here) | set(there)}
+            total = now.leads_in - was.leads_in
+            top = max(diffs, key=lambda k: diffs[k] * (1 if total > 0 else -1), default=None)
+            if top is not None and total and diffs[top] * total > 0 and diffs[top] / total >= 0.5:
+                text += f", mostly {source_label(top)} ({diffs[top]:+d})"
+            out.append(Highlight("good" if moved > 0 else "bad", text + ".", "leads_in", None, 3))
+
+    # Money won.
+    if was is not None and was.won_value > 0:
+        moved = _moved(now.won_value, was.won_value)
+        if moved is not None and abs(moved) >= 20:
+            out.append(
+                Highlight(
+                    "good" if moved > 0 else "bad",
+                    f"Won value {'up' if moved > 0 else 'down'} {abs(moved)}%: "
+                    f"{rupees(now.won_value)} against {rupees(was.won_value)}.",
+                    "won_value",
+                    None,
+                    4,
+                )
+            )
+
+    # Win rate, when enough deals closed in both periods to mean something.
+    if was is not None:
+        closed_now, closed_was = now.deals_won + now.deals_lost, was.deals_won + was.deals_lost
+        if closed_now >= 4 and closed_was >= 4:
+            rate_now = now.deals_won * 100 / closed_now
+            rate_was = was.deals_won * 100 / closed_was
+            if abs(rate_now - rate_was) >= 10:
+                out.append(
+                    Highlight(
+                        "good" if rate_now > rate_was else "bad",
+                        f"Win rate {round(rate_now)}%, from {round(rate_was)}% in the period "
+                        f"before ({now.deals_won} won, {now.deals_lost} lost).",
+                        "deals_lost",
+                        None,
+                        3,
+                    )
+                )
+
+    # Leads still waiting for anyone.
+    stale = await _count(
+        db, not_contacted_ids(c).where(Lead.created_at < c.now - timedelta(hours=24))
+    )
+    if stale:
+        out.append(
+            Highlight(
+                "bad",
+                f"{_plural(stale, 'new lead')} {'has' if stale == 1 else 'have'} waited over a "
+                "day without any contact.",
+                "not_contacted",
+                None,
+                9,
+            )
+        )
+
+    # Chats waiting right now.
+    waiting = await _count(db, waiting_now_ids(c))
+    if waiting:
+        out.append(
+            Highlight(
+                "bad",
+                f"{_plural(waiting, 'customer')} {'is' if waiting == 1 else 'are'} waiting for a "
+                "reply on chat right now.",
+                "waiting_now",
+                None,
+                8,
+            )
+        )
+
+    # Deals past their close date.
+    slipped = slipped_ids(c)
+    slipped_n = await _count(db, slipped)
+    if slipped_n:
+        value = await _won_value(db, c, slipped)
+        out.append(
+            Highlight(
+                "bad",
+                f"{_plural(slipped_n, 'open deal')} worth {rupees(value)} "
+                f"{'is' if slipped_n == 1 else 'are'} past {'its' if slipped_n == 1 else 'their'}"
+                " expected close date.",
+                "slipped",
+                None,
+                7,
+            )
+        )
+
+    # Follow-ups nobody did.
+    overdue = await _count(db, overdue_followup_ids(c))
+    if overdue:
+        out.append(
+            Highlight(
+                "bad",
+                f"{_plural(overdue, 'follow-up')} on open leads {'is' if overdue == 1 else 'are'} "
+                "overdue.",
+                "overdue_followups",
+                None,
+                6,
+            )
+        )
+
+    # Where the funnel loses most people.
+    steps = await funnel(db, c, st)
+    # Up to Proposal only: a recent period's proposals have not had time to be won yet.
+    keys = [k for k, _ in FUNNEL_STEPS if k != "won"]
+    labels = dict(FUNNEL_STEPS)
+    worst: tuple[float, str, str] | None = None
+    for prev, step in zip(keys, keys[1:], strict=False):
+        if steps[prev] >= 5:
+            rate = steps[step] / steps[prev]
+            if worst is None or rate < worst[0]:
+                worst = (rate, prev, step)
+    if worst is not None and worst[0] < 0.6:
+        rate, prev, step = worst
+        out.append(
+            Highlight(
+                "info",
+                f"Biggest drop in the funnel: {labels[prev]} to {labels[step]}. "
+                f"{round(rate * 100)}% move on ({steps[step]} of {steps[prev]}).",
+                "funnel",
+                prev,
+                5,
+            )
+        )
+
+    # Contacts that happened but were never logged.
+    contacted = steps["contacted"]
+    unlogged = now.contacted_unlogged
+    if unlogged >= 3 and unlogged * 4 >= contacted:
+        out.append(
+            Highlight(
+                "info",
+                f"{_plural(unlogged, 'lead')} {'was' if unlogged == 1 else 'were'} marked "
+                "contacted with no call, chat or email logged, so speed to lead leaves "
+                f"{'it' if unlogged == 1 else 'them'} out.",
+                "contacted_unlogged",
+                None,
+                4,
+            )
+        )
+
+    # Deals at a stage the pipeline no longer has.
+    lines, _, _ = await pipeline(db, c)
+    for line in lines:
+        if not line.in_pipeline:
+            out.append(
+                Highlight(
+                    "info",
+                    f"{_plural(line.deals, 'deal')} ({rupees(line.value)}) "
+                    f"{'is' if line.deals == 1 else 'are'} at “{line.label}”, a stage the pipeline"
+                    " does not have, so the weighted pipeline counts "
+                    f"{'it' if line.deals == 1 else 'them'} as zero.",
+                    "stage",
+                    line.stage,
+                    3,
+                )
+            )
+
+    order = {"bad": 0, "good": 1, "info": 2}
+    out.sort(key=lambda h: (order[h.tone], -h.weight))
+    return out[:5]
