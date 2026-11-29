@@ -27,6 +27,9 @@ RESULTS = {
     "not_routed": "Not switched on in any CRM when it arrived",
     "delivery_update": "Delivery update",
     "reaction": "Reaction",
+    "call_logged": "Call logged on the customer",
+    "call_skipped": "Call not filed: not a customer, and this account makes no lead of it",
+    "call_agent_noted": "Agent noted on the call",
 }
 
 

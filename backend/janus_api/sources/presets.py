@@ -68,6 +68,16 @@ PRESETS = {
         "direction=$direction. Set X-Janus-Token to the signing secret.",
         "https://docs.smartflo.tatatelebusiness.com/docs/webhook",
     ),
+    "ozonetel": Preset(
+        "Ozonetel",
+        "Calls",
+        (("call.customer", "phone"), ("call.recording_url", "recording_url")),
+        None,
+        "In CloudAgent, set the campaign's URL to Push (or Admin Settings → System Settings → "
+        "Callback URL) to the secret callback URL. Ozonetel posts a form field named data with "
+        "the call as JSON.",
+        "https://docs.ozonetel.com/docs/callback-url-config",
+    ),
     "google_ads_lead_form": Preset(
         "Google Ads Lead Form",
         "Forms/ads",
@@ -130,7 +140,7 @@ MARKETPLACE_PRESETS = frozenset(k for k, p in PRESETS.items() if p.group == "Mar
 
 # Providers that cannot send a header: their token rides in the callback URL (and is redacted
 # from logs). Everyone else sends X-Janus-Token.
-TOKEN_IN_URL = frozenset({"exotel", "knowlarity"})
+TOKEN_IN_URL = frozenset({"exotel", "knowlarity", "ozonetel"})
 
 
 def source_value(kind: str, preset: str) -> str:

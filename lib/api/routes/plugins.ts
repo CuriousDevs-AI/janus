@@ -4,7 +4,7 @@
  */
 export const pluginsRoutes: RegExp[] = [
   /^plugins\/(catalog|connections|routes)$/,
-  /^plugins\/connections\/\d+(\/(disconnect|reconnect|rotate-secret|test|events))?$/,
+  /^plugins\/connections\/\d+(\/(disconnect|reconnect|rotate-secret|test|events|mail|calls))?$/,
   /^plugins\/connections\/\d+\/events\/\d+\/retry$/,
   /^plugins\/routes\/\d+$/,
   // Marketplaces (IndiaMART, JustDial, TradeIndia, portal emails): connect, details, key, fetch.
@@ -16,4 +16,7 @@ export const pluginsRoutes: RegExp[] = [
   /^plugins\/typeform\/connections\/\d+(\/forms(\/[A-Za-z0-9]{1,32})?)?$/,
   // A Janus web form's embed HTML.
   /^web-forms\/\d+\/embed$/,
+  // Email inboxes: the ways this server offers, IMAP, and Microsoft 365 / Gmail sign-in.
+  /^plugins\/email\/(ways|imap)$/,
+  /^plugins\/email\/oauth\/(microsoft|gmail)\/(start|finish)$/,
 ];

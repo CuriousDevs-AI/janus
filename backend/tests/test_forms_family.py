@@ -187,7 +187,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[Fake]:
     f = Fake()
     monkeypatch.setattr(forms_oauth, "TRANSPORT", httpx.MockTransport(f.handler))
     settings = get_settings()
-    monkeypatch.setattr(settings, "google_client_id", SecretStr("google-client"))
+    monkeypatch.setattr(settings, "google_client_id", "google-client")
     monkeypatch.setattr(settings, "google_client_secret", SecretStr("google-secret"))
     monkeypatch.setattr(settings, "google_picker_api_key", "picker-key")
     monkeypatch.setattr(settings, "google_app_id", "123456789012")

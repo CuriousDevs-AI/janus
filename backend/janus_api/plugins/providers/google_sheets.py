@@ -196,7 +196,7 @@ class GoogleError(Exception):
 def configured() -> bool:
     s = get_settings()
     return bool(
-        s.google_client_id.get_secret_value()
+        s.google_client_id
         and s.google_client_secret.get_secret_value()
         and s.google_picker_api_key
         and s.google_app_id
@@ -219,7 +219,7 @@ def redirect_uri() -> str:
 
 def authorize_url(state: str, challenge: str, login_hint: str | None = None) -> str:
     params = {
-        "client_id": get_settings().google_client_id.get_secret_value(),
+        "client_id": get_settings().google_client_id,
         "redirect_uri": redirect_uri(),
         "response_type": "code",
         "scope": SCOPES,
@@ -239,7 +239,7 @@ def authorize_url(state: str, challenge: str, login_hint: str | None = None) -> 
 def _client_auth() -> dict[str, str]:
     s = get_settings()
     return {
-        "client_id": s.google_client_id.get_secret_value(),
+        "client_id": s.google_client_id,
         "client_secret": s.google_client_secret.get_secret_value(),
     }
 

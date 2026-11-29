@@ -331,7 +331,16 @@ def _health(
     ):
         return "disconnected", "Disconnected: nothing is received. Reconnect it to start again."
     reasons: list[str] = []
-    if number is not None and (number.webhook_verified_at is None or plugin.status != "connected"):
+    pulled = number is not None and (number.provider_config or {}).get("email_provider") in {
+        "imap_smtp",
+        "microsoft",
+        "gmail",
+    }
+    if pulled and plugin.status == "needs_attention":
+        reasons.append(plugin.last_error or "Janus cannot read this inbox: check its sign-in.")
+    elif number is not None and (
+        number.webhook_verified_at is None or plugin.status != "connected"
+    ):
         reasons.append(
             "Waiting for the provider's first check: finish the webhook step for this number."
             if number.channel == "whatsapp"
@@ -441,7 +450,10 @@ async def _connection_rows(
         n.plugin_connection_id: n
         for n in (
             await db.scalars(
-                select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id.in_(ids))
+                select(WhatsAppConnection).where(
+                    WhatsAppConnection.tenant_id == tenant_id,
+                    WhatsAppConnection.plugin_connection_id.in_(ids),
+                )
             )
         ).all()
     }
@@ -680,7 +692,10 @@ async def rename(
     for source in await _sources(db, plugin):
         source.name = data.label
     number = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id == plugin.id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == plugin.tenant_id,
+            WhatsAppConnection.plugin_connection_id == plugin.id,
+        )
     )
     if number is not None:
         number.label = data.label[:80]
@@ -694,7 +709,10 @@ async def disconnect(db: AsyncSession, actor: Actor, connection_id: int, ip: str
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
     plugin = await get_plugin(db, tenant_id, connection_id)
     number = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id == plugin.id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == plugin.tenant_id,
+            WhatsAppConnection.plugin_connection_id == plugin.id,
+        )
     )
     if number is not None:
         from janus_api.whatsapp.service import disconnect_number
@@ -704,6 +722,11 @@ async def disconnect(db: AsyncSession, actor: Actor, connection_id: int, ip: str
         await forms_family.on_disconnect(db, plugin)
     for source in await _sources(db, plugin):
         source.status = "disconnected"
+    from janus_api.plugins.mail import forget_sign_in
+
+    # Polling stops; a signed-in inbox's tokens are revoked (where the provider allows) and
+    # forgotten.
+    await forget_sign_in(db, plugin)
     plugin.status = "disconnected"
     plugin.updated_at = now()
     record(
@@ -814,7 +837,10 @@ async def test(
         )
     )
     number = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id == plugin.id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == plugin.tenant_id,
+            WhatsAppConnection.plugin_connection_id == plugin.id,
+        )
     )
     if number is not None:
         from janus_api.whatsapp.service import check_health
@@ -1153,7 +1179,10 @@ async def _after_route_change(
 ) -> None:
     """A chat number's CRM lives on its route; the number's own copy follows."""
     number = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id == plugin.id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == plugin.tenant_id,
+            WhatsAppConnection.plugin_connection_id == plugin.id,
+        )
     )
     if number is not None:
         first = await _first_route(db, plugin.id)

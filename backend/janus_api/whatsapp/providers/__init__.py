@@ -2,11 +2,13 @@
 
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher
+
+# Mailboxes read by IMAP, Microsoft 365 or Gmail (plugin "email_inbox"); they send like SMTP.
+from janus_api.plugins.providers.mail_send import EmailAccount
 from janus_api.whatsapp.models import WhatsAppConnection
 from janus_api.whatsapp.providers.base import Account, Health, Provider, Sent, Upload
 from janus_api.whatsapp.providers.bsp import AiSensy, Dialog360, DoubleTick, Gupshup, Interakt, Wati
 from janus_api.whatsapp.providers.cloud import CloudApi
-from janus_api.whatsapp.providers.email import EmailSmtp
 
 _REGISTRY: dict[str, Provider] = {
     "meta": CloudApi("meta"),
@@ -17,7 +19,9 @@ _REGISTRY: dict[str, Provider] = {
     "doubletick": DoubleTick(),
     "aisensy": AiSensy(),
     "interakt": Interakt(),
-    "email": EmailSmtp(),
+    # One email provider; provider_config["email_provider"] says how the inbox is connected:
+    # forwarding | imap_smtp (both send by SMTP) | microsoft | gmail.
+    "email": EmailAccount(),
 }
 
 LABELS = {

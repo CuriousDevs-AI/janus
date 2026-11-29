@@ -576,6 +576,15 @@ async def process_event(db: AsyncSession, receipt_id: int) -> None:
             else None
         )
         crm_id = connection.crm_id if connection else None
+    call = event.payload.get("call") if event.source == "phone_call" else None
+    if isinstance(call, dict) and call:
+        # A call from cloud telephony: a lead only for a new number (as the account says), and
+        # a call activity with its duration and recording either way.
+        from janus_api.plugins.calls import process_call
+
+        await process_call(db, event, receipt_id, fields, crm_id, payload)
+        event.status, event.processed_at, event.error_code = "processed", now(), None
+        return
     plan = await owner_plan(db, event, fields, payload, flat)
     # A row that names its owner (an active member) goes to them, not to the round-robin.
     named = fields.pop("owner_email", "").strip().casefold()

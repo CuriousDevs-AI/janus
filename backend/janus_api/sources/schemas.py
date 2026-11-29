@@ -47,6 +47,7 @@ class ConnectionCreate(BaseModel):
         "knowlarity",
         "myoperator",
         "tata_tele",
+        "ozonetel",
         "google_ads_lead_form",
         "zapier",
         "make",
@@ -112,8 +113,9 @@ class ConnectionOut(BaseModel):
     name: str
     description: str
     connectionKind: Literal["webhook", "embed", "api_key", "csv", "oauth"] = "webhook"
-    # A key of sources.presets.PRESETS, or a plugin endpoint made in Plugins: marketplace
-    # accounts, and those Janus feeds itself (google_sheets, typeform). Listed, never created here.
+    # A key of sources.presets.PRESETS (ozonetel and the other call providers included), or a
+    # plugin endpoint made in Plugins: marketplace accounts, and those Janus feeds itself
+    # (google_sheets, typeform). Listed, never created here.
     preset: str = "custom"
     status: Literal["connected", "available", "disconnected"]
     fieldMapping: list[FieldMapping]

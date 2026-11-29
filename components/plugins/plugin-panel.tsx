@@ -21,6 +21,8 @@ import { FAMILY, FamilyConnect, FamilyConnection } from "./forms-family";
 import { AVAILABILITY_LABEL, HEALTH_LABEL, HealthDot, IndiaBadge } from "./plugin-meta";
 import { MarketplaceConnect, MarketplaceDetailsPanel } from "./marketplace";
 import { SyncLog } from "./sync-log";
+import { CallSettingsPanel, MailStatusLine, WebhookDocs } from "./account-extras";
+import { EmailConnect } from "./email-connect";
 
 const selectClass = "h-8 w-full border border-border bg-surface px-2 text-xs text-foreground focus:border-accent focus:outline-none";
 
@@ -101,7 +103,9 @@ export function PluginPanel({
               {plugin.name}&apos;s own setup guide <ExternalLink className="size-3" />
             </a>
           )}
-          {chat ? (
+          {plugin.key === "email_inbox" ? (
+            <EmailConnect first={connections.length === 0} onConnected={reload} />
+          ) : chat ? (
             <>
               {plugin.methods.filter((m) => !m.available && m.reason).map((m) => (
                 <p key={m.method} className="text-xs text-muted-foreground">{m.reason}</p>
@@ -109,8 +113,8 @@ export function PluginPanel({
               <ConnectNumber
                 first={connections.length === 0}
                 onConnected={reload}
-                initialWay={plugin.key === "email_inbox" ? "email" : plugin.methods.find((m) => m.method === "oauth")?.available ? "facebook" : "provider"}
-                ways={plugin.key === "email_inbox" ? ["email"] : ["facebook", "provider", "meta"]}
+                initialWay={plugin.methods.find((m) => m.method === "oauth")?.available ? "facebook" : "provider"}
+                ways={["facebook", "provider", "meta"]}
               />
             </>
           ) : plugin.category === "Marketplaces" ? (
@@ -120,7 +124,7 @@ export function PluginPanel({
           ) : plugin.methods.some((m) => m.method === "upload") ? (
             <UploadForm crms={crms} onDone={reload} />
           ) : (
-            <ConnectForm plugin={plugin} crms={crms} onConnected={reload} />
+            <ConnectForm plugin={plugin} crms={crms} onConnected={reload} automation={plugin.category === "Automation tools"} />
           )}
         </section>
       )}
@@ -137,7 +141,7 @@ function CrmSelect({ crms, value, onChange, id }: { crms: CrmWorkspace[]; value:
   );
 }
 
-function ConnectForm({ plugin, crms, onConnected }: { plugin: Plugin; crms: CrmWorkspace[]; onConnected: () => void }) {
+function ConnectForm({ plugin, crms, onConnected, automation }: { plugin: Plugin; crms: CrmWorkspace[]; onConnected: () => void; automation: boolean }) {
   const [label, setLabel] = useState("");
   const [origins, setOrigins] = useState("");
   const [crmId, setCrmId] = useState(() => crms.find((c) => c.isDefault)?.id ?? crms[0]?.id ?? "");
@@ -171,7 +175,7 @@ function ConnectForm({ plugin, crms, onConnected }: { plugin: Plugin; crms: CrmW
     }
   }
 
-  if (made) return <ConnectedResult made={made} onAnother={() => setMade(null)} />;
+  if (made) return <ConnectedResult made={made} automation={automation} onAnother={() => setMade(null)} />;
   return (
     <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-3 border border-border p-3">
       <div className="grid gap-1.5">
@@ -197,7 +201,7 @@ function ConnectForm({ plugin, crms, onConnected }: { plugin: Plugin; crms: CrmW
   );
 }
 
-function ConnectedResult({ made, onAnother }: { made: PluginConnectionSecret; onAnother: () => void }) {
+function ConnectedResult({ made, automation, onAnother }: { made: PluginConnectionSecret; automation: boolean; onAnother: () => void }) {
   const auth = made.endpoint?.auth ?? "";
   return (
     <div className="flex flex-col gap-3 border border-success/40 bg-success-muted/30 p-3">
@@ -212,6 +216,8 @@ function ConnectedResult({ made, onAnother }: { made: PluginConnectionSecret; on
       )}
       {AUTH_WORDS[auth] && <p className="text-xs text-muted-foreground">{AUTH_WORDS[auth]}</p>}
       {made.endpoint?.kind === "embed" && <EmbedSnippet sourceId={made.endpoint.sourceId} />}
+      {automation && made.endpoint?.ingestUrl && <WebhookDocs url={made.endpoint.ingestUrl} auth={auth} secret={made.secret} />}
+      {made.category === "Telephony" && <p className="text-xs text-muted-foreground">Open the account below to choose which calls make a lead{made.plugin === "exotel" || made.plugin === "tata_tele" ? " and add API keys for the call log" : ""}.</p>}
       <Button size="sm" variant="ghost" className="self-start" onClick={onAnother}>Connect another</Button>
     </div>
   );
@@ -336,9 +342,11 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           )}
           {connection.tokenExpiresAt && <p className="text-xs text-muted-foreground">Sign-in expires {formatDateTime(connection.tokenExpiresAt)}.</p>}
 
+          {connection.plugin === "email_inbox" && <MailStatusLine connectionId={connection.id} />}
           {chat && number && <NumbersManager numbers={[number]} onChanged={onChanged} />}
           {connection.category === "Marketplaces" && <MarketplaceDetailsPanel connection={connection} onChanged={onChanged} />}
           {family && <FamilyConnection connection={connection} onChanged={onChanged} />}
+          {connection.category === "Telephony" && connection.status !== "disconnected" && <CallSettingsPanel connection={connection} />}
           {endpoint?.kind === "webhook" && endpoint.ingestUrl && connection.category !== "Marketplaces" && (
             <div className="flex flex-col gap-2">
               <SecretValue title="URL to paste" value={endpoint.ingestUrl} />
@@ -351,6 +359,7 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
               </Button>
               {rotated?.secret && <SecretValue title={rotated.secretKind === "signing_secret" ? "New signing secret" : "New token"} value={rotated.secret} once />}
               {rotated?.callbackUrl && endpoint.auth === "url_token" && <SecretValue title="New URL to paste" value={rotated.callbackUrl} once />}
+              {connection.category === "Automation tools" && <WebhookDocs url={endpoint.ingestUrl} auth={endpoint.auth} secret={rotated?.secret} />}
             </div>
           )}
           {endpoint?.kind === "embed" && (endpoint.allowedOrigins.length > 0

@@ -54,16 +54,27 @@ class Settings(BaseSettings):
     meta_es_config_id: str = ""
     # The verify token typed into the Meta app's webhook settings (app-level callback).
     meta_webhook_verify_token: str = ""
-    # Google (Sheets and Forms plugins): an OAuth web client in a Google Cloud project with the
-    # Sheets API and the Picker API on, a browser API key for the Picker (restricted to the
-    # Janus origin), and the project number (the Picker's app id). Empty: "waiting for setup".
-    google_client_id: SecretStr = SecretStr("")
+    # Google sign-in, shared by the Google plugins (Sheets, Forms and Gmail): an OAuth web client
+    # in a Google Cloud project with the Sheets API and the Picker API on, a browser API key for
+    # the Picker (restricted to the Janus origin), and the project number (the Picker's app id).
+    # The client id is public (it rides in the sign-in URL); the secret is not. Empty: "waiting
+    # for setup". Both redirect URIs (Plugins connect and email sign-in) go on the same client.
+    google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")
     google_picker_api_key: str = ""
     google_app_id: str = Field(default="", pattern=r"^[0-9]{0,20}$")
+    # Gmail also needs Google's restricted-scope verification and the yearly CASA assessment:
+    # gmail_approved stays off until both are done.
+    gmail_approved: bool = False
     # Typeform plugin: an app registered in Typeform's developer area.
     typeform_client_id: SecretStr = SecretStr("")
     typeform_client_secret: SecretStr = SecretStr("")
+    # Microsoft 365 / Outlook mail sign-in (Microsoft identity platform, multi-tenant app with
+    # delegated Mail.Read, Mail.Send, offline_access). Empty: the sign-in shows as waiting for
+    # approval. Other organisations' users can consent only once the app is publisher verified.
+    microsoft_client_id: str = ""
+    microsoft_client_secret: SecretStr = SecretStr("")
+    microsoft_tenant: str = Field(default="common", pattern=r"^[A-Za-z0-9.-]{1,100}$")
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person
