@@ -1129,15 +1129,6 @@ class AttachmentOut(BaseModel):
     sizeBytes: int
     uploadedBy: str
     createdAt: datetime
-
-
-# ---------------------------------------------------------------------------
-# Web forms
-# ---------------------------------------------------------------------------
-
-
-class WebFormFieldConfig(BaseModel):
-    name: str
     # 'file' (download at /attachments/{id}/file) or 'link' (open url).
     kind: str = "file"
     url: str | None = None
@@ -1158,6 +1149,15 @@ class AttachmentLinkIn(BaseModel):
     @classmethod
     def strip(cls, value: object) -> object:
         return value.strip() if isinstance(value, str) else value
+
+
+# ---------------------------------------------------------------------------
+# Web forms
+# ---------------------------------------------------------------------------
+
+
+class WebFormFieldConfig(BaseModel):
+    name: str
     label: str
     type: str = "text"
     required: bool = False

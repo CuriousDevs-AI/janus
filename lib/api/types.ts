@@ -746,6 +746,13 @@ export interface CrmAttachment {
   sizeBytes: number;
   uploadedBy: string;
   createdAt: string;
+  /** "file": an upload (download at /attachments/{id}/file); "link": a URL kept elsewhere. */
+  kind?: "file" | "link";
+  url?: string | null;
+  note?: string;
+  /** What the document is (Proposal, Contract, ...). */
+  category?: string | null;
+  uploadedByName?: string | null;
 }
 
 export interface WebFormFieldConfig {
@@ -754,13 +761,6 @@ export interface WebFormFieldConfig {
   type: string;
   required: boolean;
   mapTo?: string | null;
-  /** "file": an upload (download at /attachments/{id}/file); "link": a URL kept elsewhere. */
-  kind?: "file" | "link";
-  url?: string | null;
-  note?: string;
-  /** What the document is (Proposal, Contract, ...). */
-  category?: string | null;
-  uploadedByName?: string | null;
 }
 
 export interface WebForm {
