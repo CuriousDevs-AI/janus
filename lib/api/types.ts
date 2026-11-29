@@ -775,13 +775,6 @@ export interface EmailTemplate {
   updatedAt: string;
 }
 
-export interface EmailSequence {
-  id: string;
-  name: string;
-  description: string | null;
-  steps: Array<{ templateId: string; delayDays: number; delayHours: number }>;
-  active: boolean;
-}
 
 export interface WebFormFieldConfig {
   name: string;
@@ -899,12 +892,6 @@ export interface ActivityKindStats {
   completed: number;
 }
 
-export interface AutomationAnalytics {
-  totalRuns: number;
-  successRate: string;
-  failedRuns: number;
-  approvalsTriggered: number;
-}
 
 // Message templates
 export type TemplateChannel = "email" | "whatsapp" | "instagram";
@@ -1010,23 +997,4 @@ export interface SendingDomain {
 }
 
 // Sequence enrollments
-export interface SequenceEnrollment {
-  id: string;
-  sequenceId: string;
-  leadId: string;
-  contactId: string | null;
-  currentStep: number;
-  status: string;
-  enrolledBy: string;
-  enrolledAt: string;
-  nextStepAt: string | null;
-  completedAt: string | null;
-}
 
-export interface EnrollmentStats {
-  sequenceId: string;
-  active: number;
-  completed: number;
-  failed: number;
-  total: number;
-}

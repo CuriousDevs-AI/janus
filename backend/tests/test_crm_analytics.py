@@ -394,8 +394,10 @@ async def _seed(admin: AsyncEngine, tenant: int, people: dict[str, int]) -> dict
                         "t": tenant,
                         "w": wa,
                         "c": c,
-                        "u": None if auto else people[who],
-                        "k": f"wf:1:{c}" if auto else f"r-{c}-{at}",
+                        # Automatic sends look like a sequence's: sent as the owner, keyed
+                        # "seq:..."; they must not count as the person answering.
+                        "u": people[who],
+                        "k": f"seq:{c}:1" if auto else f"r-{c}-{at}",
                         "at": at,
                     },
                 )
