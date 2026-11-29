@@ -4,6 +4,9 @@
  * /api/backend/ (no leading slash). Append new CRM paths here.
  */
 export const crmRoutes: RegExp[] = [
+  // Links on a lead, deal or customer (kept with its files), and a deal's notes from every record.
+  /^attachments\/(customer|lead|deal|contact)\/\d+\/links$/,
+  /^deals\/\d+\/notes$/,
   // The product catalogue's header counts, and switching many products on or off in one request.
   /^products\/(summary|bulk-active)$/,
 ];

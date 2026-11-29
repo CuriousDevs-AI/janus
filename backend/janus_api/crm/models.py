@@ -535,6 +535,12 @@ class CrmAttachment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+    # 'file' is an upload kept on disk; 'link' is a URL (filename holds its title), migration 0182.
+    kind: Mapped[str] = mapped_column(String(10), default="file", server_default="file")
+    url: Mapped[str | None] = mapped_column(String(2048))
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # What the document is (Proposal, Contract, ...), as the person filed it.
+    category: Mapped[str | None] = mapped_column(String(40))
 class WebForm(Base):
     __tablename__ = "crm_web_forms"
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)

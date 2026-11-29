@@ -1186,6 +1186,9 @@ async def download_attachment(
 
 
 @router.delete("/attachments/{attachment_id}", status_code=204)
+    if a.kind == "link":
+        # A link has no file here; the screen opens its URL.
+        return Response(status_code=404)
 async def delete_attachment(
     attachment_id: Identifier,
     actor: Writer,
@@ -1233,6 +1236,27 @@ async def upload_attachment(
     filename = os.path.basename(file.filename or "unnamed")
     return await attachments.create_attachment(
         db,
+@router.post(
+    "/attachments/{entity_type}/{entity_id}/links",
+    response_model=schemas.AttachmentOut,
+    status_code=201,
+)
+async def add_attachment_link(
+    entity_type: str,
+    entity_id: Identifier,
+    data: schemas.AttachmentLinkIn,
+    actor: Writer,
+    db: Db,
+) -> schemas.AttachmentOut:
+    """A link to a document kept elsewhere, on a lead, deal or customer this person may see."""
+    if entity_type not in {"customer", "lead", "deal", "contact"}:
+        raise HTTPException(422, "entity_type must be one of customer, contact, deal, lead")
+    await ensure_visible(db, actor, entity_type, entity_id)
+    return await attachments.create_link(
+        db, actor.session.tenant_id, actor.user.id, entity_type, entity_id, data
+    )
+
+
         actor.session.tenant_id,
         actor.user.id,
         entity_type,

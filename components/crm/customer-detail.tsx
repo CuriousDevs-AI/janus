@@ -27,10 +27,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ActivityForm } from "./activity-form";
 import { TagsManager } from "./tags-manager";
-import { RecordDocuments } from "@/components/shared/record-documents";
+import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
-import { todayIso } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 
@@ -1211,7 +1210,7 @@ export function CustomerDetailPanel({
           </TabsContent>
 
           <TabsContent value="docs" className="mt-0 p-6">
-            <RecordDocuments recordKind="customer" recordId={contactId} addedBy={c.name || "CRM"} today={todayIso()} />
+            <CrmDocuments entity="contact" id={contactId} />
           </TabsContent>
 
           {/* ── Account ── */}

@@ -1138,6 +1138,26 @@ class AttachmentOut(BaseModel):
 
 class WebFormFieldConfig(BaseModel):
     name: str
+    # 'file' (download at /attachments/{id}/file) or 'link' (open url).
+    kind: str = "file"
+    url: str | None = None
+    note: str = ""
+    category: str | None = None
+    uploadedByName: str | None = None
+
+
+class AttachmentLinkIn(BaseModel):
+    """A link to a document kept elsewhere (Drive, OneDrive, a portal), filed on a CRM record."""
+
+    title: str = Field(min_length=3, max_length=255)
+    url: str = Field(min_length=10, max_length=2048, pattern=r"^https?://\S+$")
+    note: str = Field(default="", max_length=2000)
+    category: str | None = Field(default=None, max_length=40)
+
+    @field_validator("title", "url", "note", mode="before")
+    @classmethod
+    def strip(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
     label: str
     type: str = "text"
     required: bool = False
