@@ -8,13 +8,10 @@ import { useApi } from "@/lib/api/use-api";
 import type { DuplicateGroup } from "@/lib/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 
-const ENTITY_TYPES = ["contact", "lead"] as const;
 
 export function DuplicateDetector() {
-  const [entityType, setEntityType] = useState<"contact" | "lead">("contact");
-  const groups = useApi<DuplicateGroup[]>(`/duplicates/${entityType}`);
+  const groups = useApi<DuplicateGroup[]>("/duplicates/contact");
   const [busy, setBusy] = useState<string | null>(null);
 
   const pending = (groups.data ?? []).filter((g) => g.status === "pending");
@@ -51,22 +48,7 @@ export function DuplicateDetector() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <div className="flex gap-1">
-          {ENTITY_TYPES.map((t) => (
-            <button
-              key={t}
-              onClick={() => setEntityType(t)}
-              className={cn(
-                "rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors",
-                entityType === t
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-surface-2 text-muted-foreground hover:bg-surface-3",
-              )}
-            >
-              {t === "contact" ? "customers" : `${t}s`}
-            </button>
-          ))}
-        </div>
+        <p className="text-xs text-muted-foreground">Customers who look like one person: the same email written differently, or the same name at the same company. Keep one and the other&apos;s leads, chats, calls, notes, tasks and invoices move to it.</p>
         <Button size="sm" variant="ghost" onClick={() => groups.reload()}>
           <RefreshCw className="size-3.5" />
         </Button>
@@ -80,7 +62,7 @@ export function DuplicateDetector() {
 
       {pending.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
-          No duplicate {entityType}s detected.
+          No duplicate customers found. Janus checks again each time you open this page.
         </p>
       ) : (
         <div className="space-y-3">
@@ -89,11 +71,11 @@ export function DuplicateDetector() {
               <div className="flex items-center justify-between">
                 <div>
                   <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                    Match: {g.matchField}
+                    {g.matchField === "email" ? "Same email" : g.matchField === "name_company" ? "Same name at the same company" : `Same ${g.matchField}`}
                   </span>
                   <p className="mt-0.5 text-sm font-semibold">{g.matchValue}</p>
                 </div>
-                <Badge variant="neutral">{g.entityIds.length} records</Badge>
+                <Badge variant="neutral">{g.entityIds.length} customers</Badge>
               </div>
               <div className="mt-3 flex flex-col gap-2">
                 {(g.entities?.length ? g.entities : g.entityIds.map((id) => ({ id, name: `#${id}`, phone: null, email: null, company: null, leadCount: 0 }))).map((entity) => (

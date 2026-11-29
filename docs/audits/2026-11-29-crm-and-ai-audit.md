@@ -98,3 +98,19 @@ products 1–4, sequences 1–6, workflows 2–3, knowledge sources 2–11, lead
 22–23, targets/goals for Nov 2026 and 2027-03, CRM workspaces 5–6, team 1 "AUDIT RBAC Sales Team"
 (still active: it widens Arjun's scope), tags, custom fields, attachments 3–4, contact entries 3–5,
 quick replies 2–4. Workflow 2 and the agent schedule were left off/paused.
+
+## 5. CRM Management section (30 Nov 2026)
+
+Seven pages, tried as the owner (Vikram), an admin (Shalini), a sales manager (Arjun) and a rep
+(Priya), through the browser and the API.
+
+| # | Finding | Page | Who it hurts |
+|---|---|---|---|
+| M1 | Notifications is in everyone's menu but reads the company-wide Portfolio figures; managers and reps get "Your role does not include this company's notifications" (403). Nothing personal is shown: no follow-ups due, no new leads given to them. | Notifications | Every manager and rep |
+| M2 | Duplicates can never find anything: phone and email are unique per company, and detection only looks for the same phone or email. Lead duplicates are not looked for at all. Once groups exist, new duplicates are never added. | Duplicates | Owners, admins |
+| M3 | Custom fields can be defined but are never filled or shown: no screen uses the values, and the proxy does not even allow the values API. | Custom Fields, Leads, Customers | Everyone |
+| M4 | Integrations repeats Lead Sources as four cards whose `?type=` links Lead Sources ignores; "Connected Apps" points to Lead Sources, not WhatsApp & Email; the company AI key is not listed. | Integrations | Owners, admins |
+| M5 | "Usage" (billing:manage) is the AI Usage & Cost page again under another name and permission. | Usage | Owners |
+| M6 | Approvals reads the Portfolio figures, so only Portfolio roles see it; that matches its menu permission today, but a manager who approves quotes or leave has no list of what waits for them. | Approvals | Managers |
+
+Audit Logs works as intended: company-scoped, refused to managers and reps, areas and paging work.
