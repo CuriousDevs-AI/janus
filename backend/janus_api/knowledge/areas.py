@@ -26,7 +26,7 @@ AREAS: dict[str, tuple[str, str | None, str]] = {
     "finance-accounting": ("Finance", "billing:manage", "billing:manage"),
     "projects-delivery": ("Projects", "projects:manage", "projects:manage"),
     "operations-inventory": ("Operations", "stock:adjust", "stock:adjust"),
-    "it-infrastructure": ("IT", "settings:manage", "settings:manage"),
+    "it-infrastructure": ("IT", "it:manage", "it:manage"),
 }
 # Department chats name their topic; this is the workspace whose knowledge they use.
 TOPIC_AREA = {

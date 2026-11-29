@@ -333,4 +333,8 @@ WORDS: dict[str, str] = {
     "auth.member_session_ended": "Signed out someone's device",
     "auth.member_signed_out": "Signed someone out of every device",
     "organization.security_policy_updated": "Changed the sign-in policy",
+    # Roles
+    "role.created": "Created a role",
+    "role.updated": "Changed a role",
+    "role.deleted": "Deleted a role",
 }

@@ -32,7 +32,7 @@ STORE_PERMISSIONS: dict[str, str] = {
     "janus.feedback.v1": "leads:read_team",
     "janus.locations.v1": "settings:manage",
     "janus.workflow-rules.v1": "settings:manage",
-    "janus.it.v1": "settings:manage",
+    "janus.it.v1": "it:manage",
     "janus.record-documents.v1": "settings:manage",
     "janus.crm-records.v1": "leads:read_team",
     "janus.pipeline.v1": "settings:manage",
@@ -50,7 +50,7 @@ READ_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "janus.feedback.v1": ("leads:read_team",),
     "janus.locations.v1": (),
     "janus.workflow-rules.v1": ("settings:manage", "billing:manage", "stock:adjust"),
-    "janus.it.v1": ("settings:manage",),
+    "janus.it.v1": ("it:manage",),
     "janus.record-documents.v1": (),
     # On a live account this holds support data (tickets, their emails, ticket activity); leads,
     # deals and chats come from their own APIs, which scope them to each person.

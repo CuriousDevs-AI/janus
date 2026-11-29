@@ -60,7 +60,7 @@ PREFIXES: dict[str, tuple[str, ...]] = {
     ),
     "chats": ("whatsapp", "channel", "chat"),
     "money": ("finance", "billing", "vendor_bank"),
-    "people": ("invitation", "membership", "team"),
+    "people": ("invitation", "membership", "team", "role"),
     "hr": ("hr",),
     "settings": (
         "business",
