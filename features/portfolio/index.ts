@@ -15,9 +15,9 @@ export { Intelligence, type DepartmentChat } from "@/features/portfolio/componen
 export { KnowledgeCard } from "@/features/portfolio/components/intelligence-setup";
 export { WorkInbox } from "@/features/portfolio/components/work-inbox";
 // Business Settings shows and edits the same company record the Portfolio does.
-export { CompanyEditor, PeopleList, entityNames } from "@/features/portfolio/components/company-editor";
+export { BusinessModelSelect, CompanyEditor, PeopleList, entityNames, roleNames } from "@/features/portfolio/components/company-editor";
 export { businessModels } from "@/features/portfolio/lib/business";
-export type { PortfolioRegistration } from "@/features/portfolio/types";
+export type { EntityType, LeaderRole, PortfolioPersonRecord, PortfolioRegistration } from "@/features/portfolio/types";
 export { RATE_MINIMUM } from "@/features/portfolio/lib/rates";
 export { Advisor } from "@/features/portfolio/components/advisor";
 export { KeyRatios } from "@/features/portfolio/components/key-ratios";
