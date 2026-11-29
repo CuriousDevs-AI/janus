@@ -768,6 +768,31 @@ class ProductOut(BaseModel):
     createdAt: datetime
 
 
+class ProductSummaryOut(BaseModel):
+    """Counts over the whole catalogue, for the page header (the list itself is paged)."""
+
+    total: int
+    active: int
+    inactive: int
+    missingSku: int
+    missingHsn: int
+    averagePrice: str
+
+
+class ProductBulkActiveIn(BaseModel):
+    """Switch many products on or off in one request."""
+
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[str, StringConstraints(pattern=r"^\d{1,18}$")]] = Field(
+        min_length=1, max_length=500
+    )
+    active: bool
+
+
+class ProductBulkActiveOut(BaseModel):
+    updated: int
+
+
 # ---------------------------------------------------------------------------
 # Deal items
 # ---------------------------------------------------------------------------

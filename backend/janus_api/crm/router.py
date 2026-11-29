@@ -830,9 +830,43 @@ async def untag_contact(
 async def list_products(
     actor: Reader,
     db: Db,
+    response: Response,
     all: bool = False,
+    status: products.ProductStatus | None = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    kind: products.ProductKind | None = None,
+    # Without a limit, the active catalogue up to 500 items (what the quote and deal pickers use).
+    limit: Annotated[int, Query(ge=1, le=500)] = 500,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
 ) -> list[schemas.ProductOut]:
-    return await products.list_products(db, actor.session.tenant_id, active_only=not all)
+    """A page of the catalogue by name; X-Total-Count says how many match in all. `all=true`
+    (older callers) is the same as status=all."""
+    rows, total = await products.list_products(
+        db,
+        actor.session.tenant_id,
+        status=status or ("all" if all else "active"),
+        q=q,
+        kind=kind,
+        limit=limit,
+        offset=offset,
+    )
+    response.headers["X-Total-Count"] = str(total)
+    return rows
+
+
+@router.get("/products/summary", response_model=schemas.ProductSummaryOut)
+async def product_summary(actor: Reader, db: Db) -> schemas.ProductSummaryOut:
+    return await products.summary(db, actor.session.tenant_id)
+
+
+@router.post("/products/bulk-active", response_model=schemas.ProductBulkActiveOut)
+async def bulk_product_active(
+    data: schemas.ProductBulkActiveIn, actor: PricingManager, db: Db
+) -> schemas.ProductBulkActiveOut:
+    updated = await products.set_active(
+        db, actor.session.tenant_id, actor.user.id, [int(i) for i in data.ids], data.active
+    )
+    return schemas.ProductBulkActiveOut(updated=updated)
 
 
 @router.post("/products", response_model=schemas.ProductOut, status_code=201)
