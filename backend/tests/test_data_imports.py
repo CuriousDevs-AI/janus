@@ -10,7 +10,12 @@ from typing import Any
 import httpx
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from janus_api.core import blobstore
 from janus_api.imports import reader
@@ -179,7 +184,9 @@ async def test_large_csv_is_read_in_the_worker_and_imported_with_progress(
     assert done["status"] == "completed_with_errors"
     assert done["rowsDone"] == 2502
     assert done["counts"][0]["created"] == 2500
-    assert await count(admin_engine, "SELECT count(*) FROM leads WHERE source = 'csv_import'") == 2500
+    assert (
+        await count(admin_engine, "SELECT count(*) FROM leads WHERE source = 'csv_import'") == 2500
+    )
     assert await count(admin_engine, "SELECT count(*) FROM leads WHERE stage = 'lost'") == 834
     assert (
         await count(
@@ -224,7 +231,9 @@ async def test_saved_template_maps_the_next_file_and_duplicates_merge_or_skip(
 ) -> None:
     owner = await signup(client, mailbox)
     first = await upload(
-        client, owner, csv_bytes([["Grahak", "Sampark Mobile"], ["Asha", "9811122334"]]),
+        client,
+        owner,
+        csv_bytes([["Grahak", "Sampark Mobile"], ["Asha", "9811122334"]]),
         system="telecrm",
     )
     await drain(worker)
@@ -232,7 +241,10 @@ async def test_saved_template_maps_the_next_file_and_duplicates_merge_or_skip(
     # "Sampark Mobile" is not a known column: the admin maps it, and the mapping is kept.
     assert detail["parts"][0]["mapping"]["Sampark Mobile"] == ""
     await settle(
-        client, owner, worker, first["id"],
+        client,
+        owner,
+        worker,
+        first["id"],
         mappings=[{"Grahak": "name", "Sampark Mobile": "phone"}],
     )
     await run(client, owner, worker, first["id"])
@@ -267,7 +279,9 @@ async def test_saved_template_maps_the_next_file_and_duplicates_merge_or_skip(
     assert done["counts"][0]["merged"] == 1
     async with admin_engine.connect() as db:
         asha = (
-            await db.execute(text("SELECT name, company FROM contacts WHERE phone_e164 = '+919811122334'"))
+            await db.execute(
+                text("SELECT name, company FROM contacts WHERE phone_e164 = '+919811122334'")
+            )
         ).one()
     assert tuple(asha) == ("Asha", "Asha Textiles")
     assert await count(admin_engine, "SELECT count(*) FROM leads") == 2
@@ -281,7 +295,9 @@ async def test_saved_template_maps_the_next_file_and_duplicates_merge_or_skip(
     assert after["status"] == "undone"
     async with admin_engine.connect() as db:
         company = (
-            await db.execute(text("SELECT company FROM contacts WHERE phone_e164 = '+919811122334'"))
+            await db.execute(
+                text("SELECT company FROM contacts WHERE phone_e164 = '+919811122334'")
+            )
         ).scalar_one()
     assert company == ""
     assert await count(admin_engine, "SELECT count(*) FROM contacts") == 1
@@ -297,7 +313,9 @@ async def test_undo_keeps_what_the_team_worked_on(
 ) -> None:
     owner = await signup(client, mailbox)
     made = await upload(
-        client, owner, csv_bytes([["Name", "Phone"], ["Asha", "9811122334"], ["Ravi", "9822233445"]])
+        client,
+        owner,
+        csv_bytes([["Name", "Phone"], ["Asha", "9811122334"], ["Ravi", "9822233445"]]),
     )
     await drain(worker)
     await settle(client, owner, worker, made["id"])
@@ -305,7 +323,9 @@ async def test_undo_keeps_what_the_team_worked_on(
     leads = (await client.get("/v1/leads", headers=owner.headers)).json()
     asha = next(lead for lead in leads if lead["contactName"] == "Asha")
     note = await client.post(
-        f"/v1/leads/{asha['id']}/notes", headers=owner.headers, json={"body": "Called, wants samples"}
+        f"/v1/leads/{asha['id']}/notes",
+        headers=owner.headers,
+        json={"body": "Called, wants samples"},
     )
     assert note.status_code in (200, 201), note.text
     await client.post(f"/v1/imports/{made['id']}/undo", headers=owner.headers)
@@ -334,15 +354,38 @@ async def test_tally_excel_companies_zoho_deals_and_notes(
     sheet.append(["Mumbai Traders"])
     sheet.append(["List of Ledgers"])
     sheet.append([])
-    sheet.append(["Name of Ledger", "Under", "GSTIN/UIN", "State", "Contact Person", "Mobile No.",
-                  "Opening Balance"])
-    sheet.append(["Gupta & Sons", "Sundry Debtors", "27AAPFU0939F1ZV", "", "Rakesh Gupta",
-                  9811122334, "12,500 Dr"])
+    sheet.append(
+        [
+            "Name of Ledger",
+            "Under",
+            "GSTIN/UIN",
+            "State",
+            "Contact Person",
+            "Mobile No.",
+            "Opening Balance",
+        ]
+    )
+    sheet.append(
+        [
+            "Gupta & Sons",
+            "Sundry Debtors",
+            "27AAPFU0939F1ZV",
+            "",
+            "Rakesh Gupta",
+            9811122334,
+            "12,500 Dr",
+        ]
+    )
     sheet.append(["Shree Ganesh Traders", "Sundry Debtors", "BADGSTIN", "Gujarat", "", None, ""])
     data = io.BytesIO()
     book.save(data)
     made = await upload(
-        client, owner, data.getvalue(), system="tally_ledgers", obj="companies", name="ledgers.xlsx",
+        client,
+        owner,
+        data.getvalue(),
+        system="tally_ledgers",
+        obj="companies",
+        name="ledgers.xlsx",
         content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
     await drain(worker)
@@ -355,35 +398,54 @@ async def test_tally_excel_companies_zoho_deals_and_notes(
     await run(client, owner, worker, made["id"])
     async with admin_engine.connect() as db:
         accounts = (
-            await db.execute(text("SELECT name, gstin, place_of_supply FROM crm_accounts ORDER BY id"))
+            await db.execute(
+                text("SELECT name, gstin, place_of_supply FROM crm_accounts ORDER BY id")
+            )
         ).all()
     assert [tuple(a) for a in accounts] == [
         ("Gupta & Sons", "27AAPFU0939F1ZV", "Maharashtra (27)"),
         ("Shree Ganesh Traders", None, "Gujarat (24)"),
     ]
-    assert await count(admin_engine, "SELECT count(*) FROM contacts WHERE name = 'Rakesh Gupta'") == 1
+    assert (
+        await count(admin_engine, "SELECT count(*) FROM contacts WHERE name = 'Rakesh Gupta'") == 1
+    )
 
     # Zoho deals export, linked to customers by Zoho's record id.
     contacts = await upload(
-        client, owner,
-        csv_bytes([["Record Id", "First Name", "Last Name", "Email", "Account Name"],
-                   ["zc1", "Rakesh", "Gupta", "rakesh@gupta.in", "Gupta & Sons"]]),
-        system="zoho_crm", obj="customers", name="Contacts.csv",
+        client,
+        owner,
+        csv_bytes(
+            [
+                ["Record Id", "First Name", "Last Name", "Email", "Account Name"],
+                ["zc1", "Rakesh", "Gupta", "rakesh@gupta.in", "Gupta & Sons"],
+            ]
+        ),
+        system="zoho_crm",
+        obj="customers",
+        name="Contacts.csv",
     )
     await drain(worker)
     await settle(client, owner, worker, contacts["id"])
     await run(client, owner, worker, contacts["id"])
     deals = await upload(
-        client, owner,
-        csv_bytes([["Record Id", "Deal Name", "Amount", "Stage", "Contact Name.id", "Closing Date"],
-                   ["zd1", "Annual cotton supply", "₹1,20,000", "Closed Won", "zc1", "31/03/2025"],
-                   ["zd2", "Second order", "2.5L", "Needs Analysis", "zc1", ""],
-                   ["zd3", "Orphan", "100", "Qualification", "nobody", ""]]),
-        system="zoho_crm", obj="deals", name="Deals.csv",
+        client,
+        owner,
+        csv_bytes(
+            [
+                ["Record Id", "Deal Name", "Amount", "Stage", "Contact Name.id", "Closing Date"],
+                ["zd1", "Annual cotton supply", "₹1,20,000", "Closed Won", "zc1", "31/03/2025"],
+                ["zd2", "Second order", "2.5L", "Needs Analysis", "zc1", ""],
+                ["zd3", "Orphan", "100", "Qualification", "nobody", ""],
+            ]
+        ),
+        system="zoho_crm",
+        obj="deals",
+        name="Deals.csv",
     )
     await drain(worker)
-    ready = await settle(client, owner, worker, deals["id"],
-                         stageMap={"deals": {"needs analysis": "qualified"}})
+    ready = await settle(
+        client, owner, worker, deals["id"], stageMap={"deals": {"needs analysis": "qualified"}}
+    )
     stages = {s["value"]: s["target"] for s in ready["preview"][0]["stages"]}
     assert stages["Closed Won"] == "won" and stages["Needs Analysis"] == "qualified"
     done = await run(client, owner, worker, deals["id"])
@@ -391,26 +453,50 @@ async def test_tally_excel_companies_zoho_deals_and_notes(
     assert done["counts"][0]["created"] == 2 and done["counts"][0]["errors"] == 1
     async with admin_engine.connect() as db:
         rows = (
-            await db.execute(text("SELECT d.name, d.amount, d.stage, c.email FROM deals d "
-                                  "JOIN leads l ON l.id = d.lead_id JOIN contacts c ON "
-                                  "c.id = l.contact_id ORDER BY d.id"))
+            await db.execute(
+                text(
+                    "SELECT d.name, d.amount, d.stage, c.email FROM deals d "
+                    "JOIN leads l ON l.id = d.lead_id JOIN contacts c ON "
+                    "c.id = l.contact_id ORDER BY d.id"
+                )
+            )
         ).all()
     assert [(r[0], int(r[1]), r[2], r[3]) for r in rows] == [
         ("Annual cotton supply", 120000, "won", "rakesh@gupta.in"),
         ("Second order", 250000, "qualified", "rakesh@gupta.in"),
     ]
     notes = await upload(
-        client, owner,
-        csv_bytes([["Id", "Note Title", "Note Content", "Parent Id"],
-                   ["zn1", "Visit", "Met at Surat office", "zd1"]]),
-        system="zoho_crm", obj="activities", name="Notes.csv",
+        client,
+        owner,
+        csv_bytes(
+            [
+                ["Id", "Note Title", "Note Content", "Parent Id"],
+                ["zn1", "Visit", "Met at Surat office", "zd1"],
+            ]
+        ),
+        system="zoho_crm",
+        obj="activities",
+        name="Notes.csv",
     )
     await drain(worker)
-    await settle(client, owner, worker, notes["id"],
-                 mappings=[{"Id": "external_id", "Note Title": "subject",
-                            "Note Content": "body", "Parent Id": "related_external_id"}])
+    await settle(
+        client,
+        owner,
+        worker,
+        notes["id"],
+        mappings=[
+            {
+                "Id": "external_id",
+                "Note Title": "subject",
+                "Note Content": "body",
+                "Parent Id": "related_external_id",
+            }
+        ],
+    )
     await run(client, owner, worker, notes["id"])
-    assert await count(admin_engine, "SELECT count(*) FROM lead_notes WHERE body LIKE '%Surat%'") == 1
+    assert (
+        await count(admin_engine, "SELECT count(*) FROM lead_notes WHERE body LIKE '%Surat%'") == 1
+    )
 
 
 async def test_only_admins_import_and_one_company_never_sees_another(

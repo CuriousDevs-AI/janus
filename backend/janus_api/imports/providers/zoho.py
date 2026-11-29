@@ -88,7 +88,8 @@ ACTIVITY_TYPE = {"Tasks": "Task", "Calls": "Call", "Events": "Meeting", "Notes":
 # "Id" (the CSV's first column), which the importer reads as the old system's record id.
 RENAME = {"Account_Name": "Account Id", "Contact_Name": "Contact Id"}
 POLL_SECONDS = 15
-BUDGET = http.Budget(limit=20, window=10)
+# Zoho limits concurrency and daily credits, not requests a second; this keeps a steady pace.
+BUDGET = http.Budget(limit=30, window=10)
 
 
 def redirect_uri() -> str:

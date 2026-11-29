@@ -804,7 +804,7 @@ async def do_lead(
     existing: Contact | bool | None = None
     if linked.get("contacts"):
         existing = await ctx.db.get(Contact, linked["contacts"])
-    elif linked.get("seen"):
+    elif "seen" in linked:
         existing = True
     if existing is None:
         existing = await find_contact(ctx, phone, email)
@@ -895,7 +895,7 @@ async def do_customer(
     existing: Contact | bool | None = None
     if linked.get("contacts"):
         existing = await ctx.db.get(Contact, linked["contacts"])
-    elif linked.get("seen"):
+    elif "seen" in linked:
         existing = True
     if existing is None:
         existing = await find_contact(ctx, phone, email)
@@ -1104,7 +1104,7 @@ async def _deal_contact(
         found = await find_external(ctx, contact_ext)
         if found.get("contacts"):
             return await ctx.db.get(Contact, found["contacts"])
-        if found.get("seen"):
+        if "seen" in found:
             return True
     phone, email = identity(values, warnings)
     contact = await find_contact(ctx, phone, email)
@@ -1114,7 +1114,7 @@ async def _deal_contact(
     account_id = None
     if company_ext:
         found = await find_external(ctx, company_ext)
-        if found.get("seen"):
+        if "seen" in found:
             return True
         account_id = found.get("crm_accounts")
     company = clean(values.get("company"), 200)
@@ -1163,7 +1163,7 @@ async def do_deal(
 ) -> str:
     ext = values.get("external_id")
     linked = await find_external(ctx, ext)
-    if linked.get("deals") or linked.get("seen"):
+    if linked.get("deals") or "seen" in linked:
         raise RowSkip(f"This deal was already imported from {ctx.system_name}.")
     amount = parse_amount(values.get("amount"))
     if values.get("amount") and amount is None:
@@ -1239,7 +1239,7 @@ async def _activity_target(
     related = values.get("related_external_id")
     if related:
         found = await find_external(ctx, related)
-        if found.get("seen"):
+        if "seen" in found:
             return None, None, None, True
         if found.get("deals"):
             deal = await ctx.db.get(Deal, found["deals"])
