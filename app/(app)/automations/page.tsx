@@ -34,7 +34,15 @@ const on = (item: Workflow) => item.status === "active";
  * deals, quotes and customer chats; elsewhere it lists them all. Run figures are counted on the
  * server for the last 7 days; test runs are not runs.
  */
+/** Workflows are built and run by people who manage automations; everyone else is told so, plainly. */
 export default function AutomationsPage() {
+  const session = useSession();
+  const allowed = session.permissions.includes("*") || session.permissions.includes("automations:manage") || session.permissions.includes("approvals:manage");
+  if (!allowed) return <AiPageShell page="workflows" title="Workflows" description="Work Janus does by itself the moment something happens."><p className="border border-border bg-surface-2 px-4 py-3 text-sm text-muted-foreground">Workflows are set up by the people who manage automations in your company. Ask your manager or an admin if you need one.</p></AiPageShell>;
+  return <WorkflowsPage />;
+}
+
+function WorkflowsPage() {
   const router = useRouter();
   const search = useSearchParams();
   const session = useSession();
