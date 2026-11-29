@@ -50,6 +50,10 @@ PERMISSIONS = {
     "templates:manage",
     "channels:manage",
     "messages:send_marketing",
+    # CRM finish (migration 0137): build sequences, approve quote discounts, manage knowledge.
+    "sequences:manage",
+    "quotes:approve",
+    "knowledge:manage",
 }
 
 # What every member holds whatever their role: their own HR (profile, leave, attendance, pay).
@@ -92,6 +96,9 @@ SYSTEM_ROLES = {
         "projects:manage",
         "hr:team",
         "hr:approve",
+        "automations:manage",
+        "sequences:manage",
+        "quotes:approve",
     ],
     "agent": ["forecast:submit", "leads:read_own", "leads:write"],
     # Portfolio access an Owner shares across their companies (migration 0048).

@@ -76,9 +76,9 @@ export const crmNavSections: NavSection[] = [
       { label: "Activities", href: "/activities", icon: CalendarCheck },
       { label: "Forecast", href: "/forecast", icon: TrendingUp, requiredPermission: "reports:read" },
       { label: "Templates", href: "/templates", icon: FileText, requiredPermission: "settings:manage" },
-      { label: "Sequences", href: "/sequences", icon: Mail, requiredPermission: "settings:manage" },
+      { label: "Sequences", href: "/sequences", icon: Mail, requiredPermission: "leads:write" },
       { label: "Quotes", href: "/quotes", icon: FileCheck2, requiredPermission: "leads:write" },
-      { label: "Analytics", href: "/analytics", icon: BarChart3, requiredPermission: "reports:read" },
+      { label: "Analytics", href: "/analytics", icon: BarChart3, requiredPermission: "leads:read_own" },
     ],
   },
   {
@@ -86,7 +86,7 @@ export const crmNavSections: NavSection[] = [
     items: [
       { label: "Janus Intelligence", href: "/ai?workspace=crm-sales", icon: CuriousdevsLogo },
       { label: "Agents", href: "/agents?workspace=crm-sales", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Knowledge", href: "/knowledge", icon: Database, requiredPermission: "agents:manage" },
+      { label: "Knowledge", href: "/knowledge", icon: Database, requiredPermission: "leads:read_own" },
       { label: "Automations", href: "/automations", icon: Workflow, requiredPermission: "automations:manage" },
       { label: "Memory", href: "/memory?workspace=crm-sales", icon: BrainCircuit, requiredPermission: "ai:manage", demoOnly: true },
       { label: "AI Dashboard", href: "/evaluations?workspace=crm-sales", icon: FlaskConical, requiredPermission: "ai:manage" },
