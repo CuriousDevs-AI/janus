@@ -1,0 +1,159 @@
+"""Daily CRM flows from the CRM & Sales audit: a written follow-up counts as contact, a decided
+deal or lost lead takes its reminders and next step with it, tasks Janus makes are due in working
+hours (B5); the hidden manual source is not found (B7); a rep's pipeline is the same on every
+screen (B14)."""
+
+from datetime import UTC, datetime
+
+import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from janus_api.crm import sequences_time as timing
+from tests.conftest import Mailbox
+from tests.helpers import accept_new, invite, signup
+
+
+async def _lead(client: httpx.AsyncClient, headers: dict[str, str], key: str, phone: str) -> dict:
+    created = await client.post(
+        "/v1/leads",
+        headers={**headers, "Idempotency-Key": key},
+        json={"name": f"Lead {key}", "phone": phone, "source": "manual"},
+    )
+    assert created.status_code == 201, created.text
+    return dict(created.json())
+
+
+async def _follow_up(client: httpx.AsyncClient, headers: dict[str, str], lead_id: str) -> None:
+    wrote = await client.post(
+        f"/v1/leads/{lead_id}/notes",
+        headers=headers,
+        json={"body": "Spoke to him, call back next week", "nextFollowUpOn": "2026-12-15"},
+    )
+    assert wrote.status_code in (200, 201), wrote.text
+
+
+async def _open_follow_ups(admin_engine: AsyncEngine, lead_id: str) -> int:
+    async with admin_engine.begin() as db:
+        return int(
+            await db.scalar(
+                text(
+                    "SELECT count(*) FROM crm_activities WHERE lead_id = :id"
+                    " AND completed_at IS NULL AND deleted_at IS NULL"
+                ),
+                {"id": int(lead_id)},
+            )
+            or 0
+        )
+
+
+async def test_a_written_follow_up_counts_as_contact(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "touch-1", "9000000501")
+    await _follow_up(client, owner.headers, lead["id"])
+    async with admin_engine.begin() as db:
+        row = (
+            await db.execute(
+                text("SELECT stage, first_touched_at, first_touch_kind FROM leads WHERE id = :id"),
+                {"id": int(lead["id"])},
+            )
+        ).one()
+    assert row[0] == "contacted" and row[1] is not None and row[2] == "follow_up"
+
+
+async def test_winning_a_deal_withdraws_its_reminders_and_next_step(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "won-2", "9000000502")
+    deal = (
+        await client.post(
+            f"/v1/leads/{lead['id']}/deal",
+            headers=owner.headers,
+            json={"name": "Order", "amount": "50000", "stage": "qualified"},
+        )
+    ).json()
+    await _follow_up(client, owner.headers, lead["id"])
+    assert await _open_follow_ups(admin_engine, lead["id"]) == 1
+    body = {"name": "Order", "amount": "50000", "stage": "qualified", "version": deal["version"]}
+    step = await client.put(
+        f"/v1/deals/{deal['id']}", headers=owner.headers, json={**body, "nextStep": "Send sample"}
+    )
+    assert step.status_code == 200, step.text
+    won = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=owner.headers,
+        json={**body, "stage": "won", "version": step.json()["version"]},
+    )
+    assert won.status_code == 200, won.text
+    assert won.json()["nextStep"] is None
+    assert await _open_follow_ups(admin_engine, lead["id"]) == 0
+    got = (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()
+    assert got.get("nextFollowUpOn") is None
+
+
+async def test_losing_a_lead_withdraws_its_reminders(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "lost-1", "9000000503")
+    await _follow_up(client, owner.headers, lead["id"])
+    lost = await client.post(
+        "/v1/leads/bulk-stage",
+        headers=owner.headers,
+        json={"leadIds": [lead["id"]], "stage": "lost", "lostCategory": "price"},
+    )
+    assert lost.status_code == 200, lost.text
+    assert await _open_follow_ups(admin_engine, lead["id"]) == 0
+
+
+def test_tasks_made_at_night_are_due_the_next_working_morning() -> None:
+    settings = timing.defaults("Asia/Kolkata", {})
+    # Saturday 23:00 IST (17:30 UTC) + 4 hours is Sunday night: due Monday at 09:30.
+    due = timing.next_window(datetime(2026, 12, 5, 21, 30, tzinfo=UTC), settings)
+    local = due.astimezone(timing.zone(settings))
+    assert (local.weekday(), local.hour, local.minute) == (0, 9, 30)
+
+
+async def test_the_hidden_manual_source_is_not_found_not_a_crash(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    await _lead(client, owner.headers, "manual-1", "9000000504")
+    async with admin_engine.begin() as db:
+        manual = await db.scalar(text("SELECT id FROM source_connections WHERE kind = 'manual'"))
+    assert manual is not None
+    assert (await client.get(f"/v1/sources/{manual}", headers=owner.headers)).status_code == 404
+
+
+async def test_a_reps_pipeline_leaves_out_the_unassigned_pool(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    mine = await _lead(client, rep, "pipe-1", "9000000505")
+    made = await client.post(
+        f"/v1/leads/{mine['id']}/deal", headers=rep, json={"name": "Mine", "amount": "7000"}
+    )
+    assert made.status_code == 200, made.text
+    pooled = await _lead(client, owner.headers, "pipe-2", "9000000506")
+    made = await client.post(
+        f"/v1/leads/{pooled['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Pool", "amount": "100000"},
+    )
+    assert made.status_code == 200, made.text
+    freed = await client.post(
+        "/v1/leads/assign", headers=owner.headers, json={"leadIds": [pooled["id"]], "ownerId": None}
+    )
+    assert freed.status_code == 200, freed.text
+    customers = (await client.get("/v1/customers/summary", headers=rep)).json()
+    stats = (await client.get("/v1/dashboard/stats", headers=rep)).json()
+    overview = (await client.get("/v1/crm/analytics/summary", headers=rep)).json()["now"]
+    assert customers["openDealValue"] == stats["pipelineValue"] == overview["openValue"]
+    assert customers["openDealValue"] == "7000.00"
+    # The owner, who hands leads out, sees both.
+    stats = (await client.get("/v1/dashboard/stats", headers=owner.headers)).json()
+    assert stats["pipelineValue"] == "107000.00"

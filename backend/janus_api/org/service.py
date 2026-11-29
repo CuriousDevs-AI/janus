@@ -99,6 +99,9 @@ SYSTEM_ROLES = {
         "automations:manage",
         "sequences:manage",
         "quotes:approve",
+        # Since migration 0124: sales managers write message templates and send marketing.
+        "templates:manage",
+        "messages:send_marketing",
     ],
     "agent": ["forecast:submit", "leads:read_own", "leads:write"],
     # Portfolio access an Owner shares across their companies (migration 0048).

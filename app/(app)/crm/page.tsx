@@ -9,7 +9,8 @@ import {
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import { sessionChanged } from "@/components/auth/session-provider";
+import { sessionChanged, useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 import type { CrmWorkspace } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/shared/page-header";
@@ -27,6 +28,8 @@ import {
 export default function CrmWorkspacesPage() {
   const workspaces = useApi<CrmWorkspace[]>("/crm-workspaces");
   const [creating, setCreating] = useState(false);
+  // Creating, editing and archiving workspaces is the company's setup (settings:manage).
+  const canManage = can(useSession(), "settings:manage");
   const [editing, setEditing] = useState<CrmWorkspace | null>(null);
   const [archiving, setArchiving] = useState<CrmWorkspace | null>(null);
   const [busy, setBusy] = useState(false);
@@ -93,11 +96,11 @@ export default function CrmWorkspacesPage() {
       <PageHeader
         title="CRM Workspaces"
         description="Manage separate CRM pipelines for different divisions. Customers are shared; leads, deals and pipeline stages are per-CRM."
-        actions={
+        actions={canManage ? (
           <Button size="sm" onClick={() => setCreating(true)}>
             <Plus className="size-3.5" /> New CRM
           </Button>
-        }
+        ) : undefined}
       />
 
       {all.length > 1 && (
@@ -188,10 +191,10 @@ export default function CrmWorkspacesPage() {
               <Button variant="ghost" size="sm" className="size-7 p-0" title="View" asChild>
                 <Link href={`/crm/${crm.id}`}><Eye className="size-3.5" /></Link>
               </Button>
-              <Button variant="ghost" size="sm" className="size-7 p-0" title="Edit" onClick={() => setEditing(crm)}>
+              {canManage && <Button variant="ghost" size="sm" className="size-7 p-0" title="Edit" onClick={() => setEditing(crm)}>
                 <Pencil className="size-3.5" />
-              </Button>
-              {!crm.isDefault && (
+              </Button>}
+              {canManage && !crm.isDefault && (
                 <Button variant="ghost" size="sm" className="size-7 p-0" title="Archive" onClick={() => setArchiving(crm)}>
                   <Trash2 className="size-3.5 text-danger" />
                 </Button>

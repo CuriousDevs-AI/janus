@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { JanusIntelligence } from "@/components/business/janus-intelligence";
 import { DepartmentIntelligence } from "@/components/business/department-chat";
+import { CrmAssistant } from "@/components/ai/crm-assistant";
 
 export default function AskYourBusinessPage() {
   return (
@@ -25,5 +26,7 @@ function AskYourBusinessPageInner() {
 
   if (portfolio) return <p className="px-6 py-8 text-sm text-muted-foreground" role="status">Opening the Portfolio&apos;s AI Assistant…</p>;
   if (workspaceId === "business") return <JanusIntelligence requested={searchParams.get("view")} />;
+  // CRM & Sales: answers from the person's own CRM scope, for every salesperson.
+  if (workspaceId === "crm-sales") return <CrmAssistant />;
   return <DepartmentIntelligence workspaceId={workspaceId} workspaceName={workspace.name} />;
 }

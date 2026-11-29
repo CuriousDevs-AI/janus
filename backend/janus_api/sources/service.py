@@ -138,7 +138,10 @@ async def connection_with_metrics(
 async def get_connection(db: AsyncSession, connection_id: int) -> SourceConnection:
     connection = await db.scalar(
         select(SourceConnection).where(
-            SourceConnection.id == connection_id, SourceConnection.tenant_id == current_tenant()
+            SourceConnection.id == connection_id,
+            SourceConnection.tenant_id == current_tenant(),
+            # The hidden source behind leads typed in by hand is Janus's own, not a connection.
+            SourceConnection.kind != "manual",
         )
     )
     if connection is None:

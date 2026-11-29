@@ -7,11 +7,11 @@ export const sourceOptions: readonly (readonly [name: string, description: strin
   ["Phone Calls & Missed Calls", "Turn new caller numbers into leads with recordings attached.", Phone, "/lead-sources/new?kind=webhook&preset=exotel&calls=1"],
   ["REST API", "Create leads from your own product with a scoped API key.", Key, "/lead-sources/new?kind=api_key"],
   ["Web Forms", "Embeddable lead capture forms with field config and embed code.", ClipboardList, "/web-forms"],
+  ["WhatsApp & Email", "Connect WhatsApp Business numbers and email inboxes: every new chat becomes a lead with an owner.", MessageCircle, "/lead-sources/whatsapp"],
 ];
 
 /** Sources Janus does not connect yet: shown as such, never as connectable. */
 export const comingSoonSources: readonly (readonly [name: string, description: string, icon: LucideIcon])[] = [
-  ["WhatsApp Business", "Connect Meta Cloud API for follow-ups and replies.", MessageCircle],
   ["Google Sheets", "Sync leads from a Google Sheet automatically on a schedule.", Globe],
   ["Meta Lead Ads", "Facebook and Instagram Instant Forms in one connection.", Megaphone],
   ["IndiaMART", "Pull enquiries using the seller's CRM API key.", ShoppingBag],

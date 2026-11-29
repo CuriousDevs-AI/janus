@@ -112,7 +112,7 @@ export default function QuotesPage() {
   const s = summary.data;
   const stats: [string, string, string][] = s
     ? [
-        ["Open offers", rupees(s.openValue), `${s.openCount} deal${s.openCount === 1 ? "" : "s"}, latest quote each`],
+        ["Open offers", rupees(s.openValue), `${s.openCount} sent, awaiting an answer`],
         ["Accepted this month", rupees(s.acceptedThisMonthValue), `${s.acceptedThisMonthCount} quote${s.acceptedThisMonthCount === 1 ? "" : "s"}`],
         ["Win rate", s.winRatePct === null ? "—" : `${s.winRatePct}%`, "Answered in the last 90 days"],
         ["Days to accept", s.avgDaysToAccept === null ? "—" : String(s.avgDaysToAccept), s.expiringSoon ? `${s.expiringSoon} expiring this week` : "From sending to yes"],

@@ -39,7 +39,7 @@ from janus_api.crm import (
 from janus_api.crm import (
     template_schemas as tpl_schemas,
 )
-from janus_api.crm.models import ContactEntry, CrmQuote, Deal, Lead
+from janus_api.crm.models import ContactEntry, Lead
 from janus_api.crm.record_access import ensure_visible
 from janus_api.org.overview import CompanyCalendar, company_calendar
 
@@ -929,7 +929,9 @@ async def dashboard_stats(
     db: Db,
     crm_id: int | None = None,
 ) -> schemas.DashboardStats:
-    return await reports.dashboard_stats(db, *await _report_scope(db, actor, crm_id))
+    return await reports.dashboard_stats(
+        db, *await _report_scope(db, actor, crm_id), pool="leads:assign" in actor.permissions
+    )
 
 
 @router.get("/dashboard/funnel", response_model=list[schemas.FunnelData])
@@ -1351,7 +1353,7 @@ async def get_template_languages() -> dict[str, str]:
 
 @router.post("/templates", response_model=tpl_schemas.TemplateOut, status_code=201)
 async def create_template(
-    actor: Admin,
+    actor: TemplatesManager,
     db: Db,
     data: tpl_schemas.TemplateCreateIn,
 ) -> tpl_schemas.TemplateOut:
@@ -1361,7 +1363,7 @@ async def create_template(
 @router.patch("/templates/{template_id}", response_model=tpl_schemas.TemplateOut)
 async def update_template(
     template_id: Identifier,
-    actor: Admin,
+    actor: TemplatesManager,
     db: Db,
     data: tpl_schemas.TemplateUpdateIn,
 ) -> tpl_schemas.TemplateOut:
@@ -1372,7 +1374,7 @@ async def update_template(
 
 @router.post("/templates/{template_id}/duplicate", response_model=tpl_schemas.TemplateOut)
 async def duplicate_template(
-    template_id: Identifier, actor: Admin, db: Db
+    template_id: Identifier, actor: TemplatesManager, db: Db
 ) -> tpl_schemas.TemplateOut:
     return await template_service.duplicate_template(
         db, actor.session.tenant_id, actor.user.id, template_id
@@ -1381,7 +1383,7 @@ async def duplicate_template(
 
 @router.post("/templates/{template_id}/archive", response_model=tpl_schemas.TemplateOut)
 async def archive_template(
-    template_id: Identifier, actor: Admin, db: Db
+    template_id: Identifier, actor: TemplatesManager, db: Db
 ) -> tpl_schemas.TemplateOut:
     return await template_service.archive_template(
         db, actor.session.tenant_id, actor.user.id, template_id
@@ -1390,7 +1392,7 @@ async def archive_template(
 
 @router.post("/templates/{template_id}/restore", response_model=tpl_schemas.TemplateOut)
 async def restore_template(
-    template_id: Identifier, actor: Admin, db: Db
+    template_id: Identifier, actor: TemplatesManager, db: Db
 ) -> tpl_schemas.TemplateOut:
     return await template_service.restore_template(
         db, actor.session.tenant_id, actor.user.id, template_id
@@ -1398,7 +1400,7 @@ async def restore_template(
 
 
 @router.delete("/templates/{template_id}", status_code=204)
-async def delete_template(template_id: Identifier, actor: Admin, db: Db) -> None:
+async def delete_template(template_id: Identifier, actor: TemplatesManager, db: Db) -> None:
     await template_service.delete_template(db, actor.session.tenant_id, actor.user.id, template_id)
 
 

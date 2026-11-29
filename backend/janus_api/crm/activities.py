@@ -992,6 +992,44 @@ async def bulk_action(
     return {"done": done, "total": len(ids)}
 
 
+# Reminders Janus or a rep's follow-up made; tasks a person wrote by hand are left to them.
+SYSTEM_FOLLOW_UPS = ("follow_up", "sequence", "automation", "ai")
+
+
+async def close_follow_ups(
+    db: AsyncSession,
+    tenant_id: int,
+    *,
+    lead_id: int | None,
+    deal_id: int | None,
+    why: str,
+) -> int:
+    """A deal won or lost, or a lead lost: its open follow-up reminders are withdrawn, so they
+    leave the Task Center and nobody calls a customer about a decided deal. Returns how many."""
+    links = [Activity.lead_id == lead_id] if lead_id else []
+    links += [Activity.deal_id == deal_id] if deal_id else []
+    if not links:
+        return 0
+    ts = now()
+    found = (
+        await db.scalars(
+            select(Activity).where(
+                Activity.tenant_id == tenant_id,
+                or_(*links),
+                Activity.source.in_(SYSTEM_FOLLOW_UPS),
+                Activity.completed_at.is_(None),
+                Activity.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    for activity in found:
+        activity.deleted_at, activity.outcome, activity.outcome_note = ts, "cancelled", why
+    if found and lead_id:
+        await db.flush()
+        await _sync_lead_follow_up(db, tenant_id, lead_id)
+    return len(found)
+
+
 async def _sync_lead_follow_up(db: AsyncSession, tenant_id: int, lead_id: int) -> None:
     """Keep leads.next_follow_up_on in sync with the earliest open activity date."""
     lead = await db.scalar(select(Lead).where(Lead.tenant_id == tenant_id, Lead.id == lead_id))

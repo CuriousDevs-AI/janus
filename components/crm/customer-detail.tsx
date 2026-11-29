@@ -29,6 +29,8 @@ import { ActivityForm } from "./activity-form";
 import { TagsManager } from "./tags-manager";
 import { RecordDocuments } from "@/components/shared/record-documents";
 import { todayIso } from "@/lib/today";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 
 const ACTIVITY_ICON: Record<string, typeof Phone> = {
   call: Phone, meeting: Video, email: Mail, task: ClipboardList, note: StickyNote,
@@ -353,6 +355,8 @@ export function CustomerDetailPanel({
   onBack: () => void;
 }) {
   const router = useRouter();
+  // A customer can be deleted only once its leads are gone, and deleting leads is an assigner's.
+  const canDelete = can(useSession(), "leads:assign");
   const detail = useApi<ContactDetail>(`/contacts/${contactId}/detail`);
   const account = useApi<CustomerAccount>(`/contacts/${contactId}/account`);
   const journey = useApi<JourneyEvent[]>(`/contacts/${contactId}/journey`);
@@ -622,6 +626,7 @@ export function CustomerDetailPanel({
                       <RotateCcw className="mr-2 size-3.5" /> Restore customer
                     </DropdownMenuItem>
                   )}
+                  {canDelete && <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     className="text-danger focus:text-danger"
@@ -629,6 +634,7 @@ export function CustomerDetailPanel({
                   >
                     <Trash2 className="mr-2 size-3.5" /> Delete customer
                   </DropdownMenuItem>
+                  </>}
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>

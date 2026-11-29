@@ -4,6 +4,8 @@ import * as React from "react";
 import { Banknote, CalendarOff, Clock, Coins, FileCheck2, Handshake, Landmark, PackageX, Receipt, Scale, Siren, Timer, TrendingDown, TriangleAlert, Users, Wallet } from "lucide-react";
 import { FilterChips } from "@/components/shared/stat-tile";
 import { AiNoCompany, AiPageShell } from "@/components/ai/ai-shell";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 import { Intelligence, usePortfolioApi, type DepartmentChat, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
 
 /**
@@ -53,13 +55,18 @@ const periods: { value: PortfolioPeriodKey; label: string }[] = [
 /** A department's chat on the company open now. A department without its own questions gets the owner's. */
 export function DepartmentIntelligence({ workspaceId, workspaceName }: { workspaceId: string; workspaceName: string }) {
   const department: DepartmentChat = departmentChats[workspaceId] ?? { name: workspaceName, placeholder: "Ask about this business's records…", questions: [["What needs my attention?", TriangleAlert], ["What approvals are waiting?", Clock]] };
+  const session = useSession();
+  // This assistant reads the company-wide figures (money, payroll), which only owners, admins and
+  // the Portfolio roles may see; anyone else is told so, instead of meeting an error.
+  const allowed = can(session, "portfolio:read");
   const [period, setPeriod] = React.useState<PortfolioPeriodKey>("month");
-  const summary = usePortfolioApi<PortfolioSummary>(`/portfolio/summary?period=${period}`, { keepPrevious: true });
+  const summary = usePortfolioApi<PortfolioSummary>(allowed ? `/portfolio/summary?period=${period}` : null, { keepPrevious: true });
   const company = summary.data?.companies.find((item) => item.current);
   return <AiPageShell page="assistant" title="AI Assistant"
     description={`Ask ${department.name} questions in plain words. Answers come from the records of ${company?.name ?? "your business"}, with the figure behind each one. Janus does not guess, and says when the records cannot answer.`}
     actions={<FilterChips label="Period" value={period} options={periods} onChange={setPeriod} />}>
-    {summary.error && !summary.data ? <p role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">Janus could not read this company&apos;s records: {summary.error}</p>
+    {!allowed ? <p className="border border-border bg-surface-2 px-4 py-3 text-sm text-muted-foreground">The {department.name} assistant answers from the company&apos;s overall figures, which your role does not include. Ask an owner or admin, or use the pages of this workspace.</p>
+      : summary.error && !summary.data ? <p role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">Janus could not read this company&apos;s records: {summary.error}</p>
       : !company ? <AiNoCompany loading={summary.loading} onRetry={summary.reload} />
       : <Intelligence key={workspaceId} list={[company]} company={company} period={summary.data?.period} department={department} />}
   </AiPageShell>;

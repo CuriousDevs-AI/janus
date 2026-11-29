@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageSquarePlus } from "lucide-react";
 import { toast } from "sonner";
@@ -12,6 +13,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 
 interface Started {
   chat: WhatsAppConversation;
@@ -42,6 +45,7 @@ export function NewChatButton({ onStarted }: { onStarted: () => void }) {
 
 function NewChatDialog({ onClose, onStarted }: { onClose: () => void; onStarted: () => void }) {
   const router = useRouter();
+  const session = useSession();
   const numbers = useApi<WhatsAppConnection[]>("/whatsapp/numbers");
   const usable = (numbers.data ?? []).filter(ready);
   const [picked, setNumberId] = useState("");
@@ -104,7 +108,10 @@ function NewChatDialog({ onClose, onStarted }: { onClose: () => void; onStarted:
             <p className="text-sm text-muted-foreground">Loading your numbers…</p>
           ) : usable.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No number or email inbox is ready to send yet. Connect one in Lead Sources → WhatsApp, then start chats from here.
+              No number or email inbox is ready to send yet.{" "}
+              {can(session, "sources:manage")
+                ? <>Connect one in <Link href="/lead-sources/whatsapp" className="text-accent hover:underline">Lead Sources → WhatsApp &amp; Email</Link>, then start chats from here.</>
+                : "Ask an owner or admin to connect the company's WhatsApp number or inbox, then start chats from here."}
             </p>
           ) : (
             <>

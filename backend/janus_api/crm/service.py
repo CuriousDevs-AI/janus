@@ -581,6 +581,10 @@ async def update_lead(
     lead.last_activity_at = now()
     set_lost(lead, new_stage, lost_category, lost_reason, lead.last_activity_at)
     await db.flush()
+    if new_stage == "lost" and old_stage != "lost":
+        from janus_api.crm.activities import close_follow_ups
+
+        await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
     changes: dict[str, str | int | bool] = {"lead_id": lead.id}
     if old_stage != lead.stage:
         changes["from_stage"] = old_stage
@@ -1468,6 +1472,9 @@ async def contact_bulk_stage(
             lead.lost_category = data.lostCategory
             lead.lost_reason = data.lostReason or ""
             lead.lost_at = now()
+            from janus_api.crm.activities import close_follow_ups
+
+            await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
         record(
             db,
             "lead.updated",
@@ -1932,6 +1939,10 @@ async def bulk_stage(
         if data.stage == "lost":
             lead.next_follow_up_on = None
         set_lost(lead, data.stage, data.lostCategory, data.lostReason, lead.last_activity_at)
+        if data.stage == "lost" and old_stage != "lost":
+            from janus_api.crm.activities import close_follow_ups
+
+            await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
         record(
             db,
             "lead.updated",
@@ -2045,6 +2056,10 @@ async def customer_summary(
     quiet_before = datetime.now(UTC) - timedelta(days=3)
     active = Lead.stage.not_in(ACTIVE_LEAD)
     open_deal = Deal.stage.not_in(("won", "lost"))
+    if scope.owners is not None and "leads:assign" not in permissions:
+        # A rep's pipeline is the deals credited to them, as on the Overview and in Analytics; the
+        # unassigned pool counts only for people who hand leads out.
+        open_deal = open_deal & func.coalesce(Deal.owner_id, Lead.owner_id).in_(scope.owners)
     per_customer = (
         select(
             Lead.contact_id.label("contact_id"),

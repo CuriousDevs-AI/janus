@@ -900,6 +900,7 @@ function UnifiedTimeline({
 
 /** From a WhatsApp chat: the same customer's email chat on one of the company's inboxes. */
 function OtherChannel({ thread }: { thread: WhatsAppConversation }) {
+  const session = useSession();
   const router = useRouter();
   const mailboxes = (useApi<WhatsAppConnection[]>("/whatsapp/numbers").data ?? []).filter(
     (n) => n.channel === "email" && n.status === "connected",
@@ -932,8 +933,10 @@ function OtherChannel({ thread }: { thread: WhatsAppConversation }) {
           </p>
         ) : mailboxes.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            Connect an email inbox in <Link href="/lead-sources/whatsapp" className="text-accent">Lead Sources → WhatsApp and email</Link> to
-            email customers from Chats, with replies coming back here.
+            {can(session, "sources:manage")
+              ? <>Connect an email inbox in <Link href="/lead-sources/whatsapp" className="text-accent">Lead Sources → WhatsApp &amp; Email</Link> to
+                email customers from Chats, with replies coming back here.</>
+              : "Ask an owner or admin to connect the company's email inbox to email customers from Chats."}
           </p>
         ) : (
           <>

@@ -976,6 +976,19 @@ class Record:
     labels: dict[str, str] = field(default_factory=dict)
 
 
+async def _working_due(db: AsyncSession, tenant_id: int, base: datetime, days: int) -> datetime:
+    """`days` working days after `base`, inside the company's working hours: a task a workflow
+    adds at 11 pm is due the next working morning, not in the middle of the night."""
+    from janus_api.crm import sequences_time as timing
+    from janus_api.org.models import Tenant
+
+    tenant = await db.get(Tenant, tenant_id)
+    settings = timing.defaults(
+        tenant.timezone if tenant else None, (tenant.business_hours if tenant else None) or {}
+    )
+    return timing.after_delay(base, days * 1440, settings)
+
+
 async def _user_name(db: AsyncSession, user_id: int | None) -> str:
     from janus_api.auth.models import User
 
@@ -1662,8 +1675,9 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     days = int(due_days) if isinstance(due_days, int) and 0 <= due_days <= 365 else 0
     logged = kind == "note"
     for_whom = await _user_name(db, lead.owner_id or call.who.user_id)
+    due = None if logged else await _working_due(db, call.run.tenant_id, now(), days)
     if call.test:
-        when = "" if logged else f", due {_day(now() + timedelta(days=days))}"
+        when = f", due {_day(due)}" if due else ""
         return {"detail": f"Would add a {kind} for {for_whom}: “{subject}”{when}", "output": {}}
     # One activity per run and step: a retried step finds the one it already made.
     existing = await db.scalar(
@@ -1688,7 +1702,7 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             crm_id=lead.crm_id,
             source="automation",
             source_key=call.key,
-            due_at=None if logged else ts + timedelta(days=days),
+            due_at=due,
             completed_at=ts if logged else None,
             completed_by=call.who.user_id if logged else None,
         )

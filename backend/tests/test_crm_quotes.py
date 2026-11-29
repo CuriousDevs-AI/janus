@@ -1113,14 +1113,51 @@ async def test_list_search_summary_and_duplicate(
     copy = await client.post(f"/v1/quotes/{a['id']}/duplicate", headers=owner.headers)
     assert copy.status_code == 201 and copy.json()["number"] == f"{SERIES}/0002"
     assert copy.json()["total"] == a["total"]
-    await _quote(client, owner.headers, second, sameState=True)
+    b = await _quote(client, owner.headers, second, sameState=True)
     found = (await client.get("/v1/quotes?q=sharma", headers=owner.headers)).json()
     assert found["total"] == 2 and {q["dealId"] for q in found["items"]} == {first}
     page = (await client.get("/v1/quotes?limit=2", headers=owner.headers)).json()
     assert page["total"] == 3 and page["nextCursor"] == "2"
     summary = (await client.get("/v1/quotes/summary", headers=owner.headers)).json()
-    # Three quotes on two deals: two open offers, each 2360.00.
+    # Drafts are not offers yet: nothing has gone to a customer.
+    assert summary["openCount"] == 0
+    for quote_id in (copy.json()["id"], b["id"]):
+        await _send_manual(client, owner.headers, quote_id)
+    summary = (await client.get("/v1/quotes/summary", headers=owner.headers)).json()
+    # Three quotes on two deals, the latest of each sent: two open offers, each 2360.00.
     assert summary["openCount"] == 2 and summary["openValue"] == "4720.00"
+
+
+async def test_accepting_one_quote_closes_the_deals_other_offers(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    deal_id = await _deal(client, owner.headers, "siblings-1")
+    await _item(client, owner.headers, deal_id, hsn="9403")
+    a = await _quote(client, owner.headers, deal_id, sameState=True)
+    b = (await client.post(f"/v1/quotes/{a['id']}/duplicate", headers=owner.headers)).json()
+    for quote_id in (a["id"], b["id"]):
+        await _send_manual(client, owner.headers, quote_id)
+    accepted = await _accept(client, owner.headers, b["id"])
+    assert accepted.status_code == 200, accepted.text
+    other = (await client.get(f"/v1/quotes/{a['id']}", headers=owner.headers)).json()
+    assert other["status"] == "cancelled"
+    assert other["cancelReason"] == f"Quote {b['number']} on this deal was accepted."
+    summary = (await client.get("/v1/quotes/summary", headers=owner.headers)).json()
+    assert summary["openCount"] == 0
+
+
+async def test_a_quote_made_on_a_reps_deal_belongs_to_the_rep(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    deal_id = await _deal(client, rep, "rep-deal-1")
+    await _item(client, owner.headers, deal_id, hsn="9403")
+    quote = await _quote(client, owner.headers, deal_id, sameState=True)
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+    assert quote["ownerId"] is not None and quote["ownerId"] == deal["ownerId"]
+    assert (await client.get(f"/v1/quotes/{quote['id']}", headers=rep)).status_code == 200
 
 
 async def test_a_rep_cannot_reach_another_reps_quotes(

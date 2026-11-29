@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from janus_api.auth.service import Actor
@@ -652,6 +652,42 @@ async def trend(
             )
         )
     return TrendOut(metric=metric, bucket=bucket, points=points)
+
+
+# ── The CRM assistant (Janus Intelligence in CRM & Sales) ──
+class AssistantIn(BaseModel):
+    question: str = Field(min_length=2, max_length=500)
+
+
+class AssistantItem(BaseModel):
+    label: str
+    detail: str
+    href: str
+
+
+class AssistantOut(BaseModel):
+    question: str
+    answer: str
+    mode: Literal["rules", "ai"]
+    intent: str | None
+    items: list[AssistantItem]
+    canAnswer: list[str]
+
+
+@router.post("/assistant", response_model=AssistantOut)
+async def assistant(data: AssistantIn, c: Context, db: Db) -> AssistantOut:
+    """A salesperson's question, answered from their own CRM (their scope), this month."""
+    from janus_api.crm import assistant as crm_assistant
+
+    found, mode = await crm_assistant.ask(db, c, data.question.strip())
+    return AssistantOut(
+        question=data.question.strip(),
+        answer=found.text,
+        mode=mode,
+        intent=found.intent,
+        items=[AssistantItem(label=i.label, detail=i.detail, href=i.href) for i in found.items],
+        canAnswer=crm_assistant.CAN_ANSWER,
+    )
 
 
 # ── What changed ──

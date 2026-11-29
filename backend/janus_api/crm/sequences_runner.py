@@ -225,7 +225,10 @@ async def _carry_out(
         deal_id = await db.scalar(
             select(Deal.id).where(Deal.tenant_id == e.tenant_id, Deal.lead_id == e.lead_id)
         )
-        due = now() + timedelta(hours=int(config.get("dueInHours") or 4))
+        # Due within the sequence's working hours, not at night or on a day off.
+        due = timing.next_window(
+            now() + timedelta(hours=int(config.get("dueInHours") or 4)), settings
+        )
         origin = f"From the sequence “{seq.name}”, step {step.position + 1}."
         made = await db.scalar(
             insert(Activity)

@@ -44,7 +44,7 @@ URLS_PER_MINUTE = 2
 MAX_PASSAGES = 2000
 SHOWN_PASSAGES = 300
 # One monthly budget, in US dollars, for the AI help in chats and the test box together.
-CHAT_FEATURES = ("chat_suggest", "chat_summary", "knowledge_test")
+CHAT_FEATURES = ("chat_suggest", "chat_summary", "knowledge_test", "crm_assistant")
 IST = ZoneInfo("Asia/Kolkata")
 
 

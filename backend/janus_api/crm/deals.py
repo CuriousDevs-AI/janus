@@ -334,6 +334,16 @@ async def update(
     if stage_changed:
         _apply_stage_change(deal, deal.stage, ts)
         _record_history(db, tenant_id, deal.id, user_id, "stage", old_stage, deal.stage)
+        if deal.stage in ("won", "lost"):
+            # A decided deal has no next step and nobody should be reminded to chase it.
+            if deal.next_step:
+                _record_history(db, tenant_id, deal.id, user_id, "next_step", deal.next_step, None)
+                deal.next_step = None
+            from janus_api.crm.activities import close_follow_ups
+
+            await close_follow_ups(
+                db, tenant_id, lead_id=lead.id, deal_id=deal.id, why=f"Deal {deal.stage}."
+            )
 
     new_amount = format(deal.amount, ".2f")
     if old_amount != new_amount:

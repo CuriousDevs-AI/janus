@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Date, cast, func, select, text
+from sqlalchemy import Date, and_, cast, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core import calendar as cal
@@ -46,10 +46,22 @@ def _deal_owner() -> Any:
 
 
 async def dashboard_stats(
-    db: AsyncSession, scope: CrmScope, clock: CompanyCalendar
+    db: AsyncSession, scope: CrmScope, clock: CompanyCalendar, *, pool: bool = True
 ) -> schemas.DashboardStats:
     lead_f = scope.leads()
     deal_f = scope.deals()
+    if scope.owners is not None and not pool:
+        # A rep's deals are those credited to them, as in Analytics; the unassigned pool counts
+        # only for people who hand leads out.
+        owned_leads = select(Lead.id).where(
+            Lead.tenant_id == scope.tenant_id, Lead.owner_id.in_(scope.owners)
+        )
+        deal_f.append(
+            or_(
+                Deal.owner_id.in_(scope.owners),
+                and_(Deal.owner_id.is_(None), Deal.lead_id.in_(owned_leads)),
+            )
+        )
     today = cal.today_in(clock.timezone)
     week_start = today - timedelta(days=today.weekday())
     month_start = cal.month_start(today)

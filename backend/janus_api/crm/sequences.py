@@ -39,6 +39,8 @@ from janus_api.org.models import Tenant
 from janus_api.whatsapp.models import Conversation, Message, WhatsAppConnection
 
 LIVE = ("active", "paused")
+# An email template is ready to send once published (no Meta review for email).
+EMAIL_READY = ("active", "approved")
 TEMPLATE_STATE = {
     "draft": "has not been sent to Meta for approval yet",
     "ready": "has not been sent to Meta for approval yet",
@@ -580,6 +582,17 @@ async def problems(
                         stepIndex=st.position,
                     )
                 )
+            elif template.status not in EMAIL_READY:
+                # A draft email template is still being written: publish it before it is sent.
+                out.append(
+                    s.Problem(
+                        code="template_not_ready",
+                        message=(
+                            f"Step {n}: template “{template.name}” is a draft; publish it first."
+                        ),
+                        stepIndex=st.position,
+                    )
+                )
         elif not str(config.get("subject") or "").strip():
             out.append(
                 s.Problem(
@@ -750,7 +763,9 @@ async def options(db: AsyncSession, who: Who) -> s.OptionsOut:
                 name=t.name,
                 channel=t.channel,
                 status=t.status,
-                approved=t.channel == "email" or t.status == "approved",
+                approved=t.status in EMAIL_READY
+                if t.channel == "email"
+                else t.status == "approved",
                 category=t.category,
                 language=t.language,
                 subject=t.subject or "",

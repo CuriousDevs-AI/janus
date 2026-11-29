@@ -879,7 +879,12 @@ async def summary(db: AsyncSession, actor: Actor) -> qs.QuoteSummary:
     open_row = (
         await db.execute(
             select(func.count(), func.coalesce(func.sum(latest.c.total_paise), 0)).where(
-                latest.c.status.in_(OPEN)
+                latest.c.status == "sent",
+                latest.c.deal_id.in_(
+                    select(Deal.id).where(
+                        Deal.tenant_id == latest.c.tenant_id, Deal.stage.not_in(("won", "lost"))
+                    )
+                ),
             )
         )
     ).one()
@@ -985,7 +990,7 @@ async def create_quote(
     db: AsyncSession, actor: Actor, deal_id: int, data: qs.QuoteCreateIn
 ) -> qs.QuoteOut:
     tenant_id = actor.session.tenant_id
-    deal, _lead, contact, _owner = await deals.get(db, actor, deal_id, lock=True)
+    deal, lead, contact, _owner = await deals.get(db, actor, deal_id, lock=True)
     if deal.stage in ("won", "lost"):
         raise ApiError("deal_closed", "This deal is closed. Reopen it to quote again.", 409)
     items = await deal_items.items_of(db, tenant_id, deal_id)
@@ -1013,7 +1018,8 @@ async def create_quote(
         bill_to=bill_to,
         ship_to=None,
         created_by=actor.user.id,
-        owner_id=actor.user.id,
+        # The deal's owner owns its quotes, whoever drafted one for them.
+        owner_id=deal.owner_id or lead.owner_id or actor.user.id,
     )
     quote.pos_state_code = place_of_supply(bill_to, None)
     _decide_state(quote, seller, data.sameState, keep_chosen=False)
@@ -1188,7 +1194,7 @@ async def duplicate_quote(db: AsyncSession, actor: Actor, quote_id: int) -> qs.Q
         ship_to=dict(source.ship_to) if source.ship_to else None,
         quote_discount_paise=source.quote_discount_paise,
         created_by=actor.user.id,
-        owner_id=actor.user.id,
+        owner_id=source.owner_id or actor.user.id,
     )
     db.add(quote)
     await db.flush()
@@ -1269,6 +1275,21 @@ async def accept(
     quote.accepted_version, quote.accepted_doc_sha256 = quote.version or 1, doc_sha
     quote.accepted_note = note or None
     quote.updated_at = ts
+    # The deal's other offers are spent: their links stop working and they leave Open offers.
+    siblings = (
+        await db.scalars(
+            select(CrmQuote)
+            .where(
+                CrmQuote.tenant_id == quote.tenant_id,
+                CrmQuote.deal_id == quote.deal_id,
+                CrmQuote.status.in_(OPEN),
+                CrmQuote.id != quote.id,
+            )
+            .with_for_update()
+        )
+    ).all()
+    for sibling in siblings:
+        _cancel(db, sibling, f"Quote {quote.number} on this deal was accepted.", user_id)
     await db.flush()
     await deals.update(
         db,
