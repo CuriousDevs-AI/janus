@@ -155,14 +155,14 @@ function TicketsPageContent() {
 
       <div className="px-6 pb-4">
         <Link
-          href="/integrations"
+          href="/plugins?workspace=business"
           className="group flex items-center justify-between gap-3 border border-accent-border bg-accent-muted px-4 py-3 transition-colors hover:border-accent"
         >
           <div className="flex items-center gap-3">
             <Radio className="size-4 shrink-0 text-accent" />
             <p className="text-[12.5px] text-foreground">
               New tickets arrive automatically from the same channels as leads — Website Chat, Email, WhatsApp and
-              other <span className="font-medium">Lead Sources</span>.
+              other <span className="font-medium">Lead Sources</span>. Open Plugins in Business Management to connect them.
             </p>
           </div>
           <ArrowRight className="size-4 shrink-0 text-accent transition-transform group-hover:translate-x-0.5" />

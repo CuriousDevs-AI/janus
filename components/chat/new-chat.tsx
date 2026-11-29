@@ -110,7 +110,7 @@ function NewChatDialog({ onClose, onStarted }: { onClose: () => void; onStarted:
             <p className="text-sm text-muted-foreground">
               No number or email inbox is ready to send yet.{" "}
               {can(session, "sources:manage")
-                ? <>Connect one in <Link href="/lead-sources/whatsapp" className="text-accent hover:underline">Lead Sources → WhatsApp &amp; Email</Link>, then start chats from here.</>
+                ? <>An owner or admin connects numbers in Business Management → Plugins (<Link href="/plugins?workspace=business&plugin=whatsapp" className="text-accent hover:underline">Open Plugins in Business Management</Link>), then start chats from here.</>
                 : "Ask an owner or admin to connect the company's WhatsApp number or inbox, then start chats from here."}
             </p>
           ) : (

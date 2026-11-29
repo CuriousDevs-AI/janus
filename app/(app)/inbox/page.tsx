@@ -934,7 +934,7 @@ function OtherChannel({ thread }: { thread: WhatsAppConversation }) {
         ) : mailboxes.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             {can(session, "sources:manage")
-              ? <>Connect an email inbox in <Link href="/lead-sources/whatsapp" className="text-accent">Lead Sources → WhatsApp &amp; Email</Link> to
+              ? <>Connect an email inbox in Business Management → Plugins (<Link href="/plugins?workspace=business&plugin=email_inbox" className="text-accent">Open Plugins in Business Management</Link>) to
                 email customers from Chats, with replies coming back here.</>
               : "Ask an owner or admin to connect the company's email inbox to email customers from Chats."}
           </p>

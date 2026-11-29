@@ -265,7 +265,7 @@ function WorkspacesPanel() {
                   <Link href="/crm?workspace=crm-sales" className="text-accent hover:underline">Pipeline, assignment &amp; members</Link>
                   <Link href="/quotes/settings?workspace=crm-sales" className="text-accent hover:underline">Quote settings</Link>
                   <Link href="/custom-fields?workspace=crm-sales" className="text-accent hover:underline">Custom fields</Link>
-                  <Link href="/integrations?workspace=crm-sales" className="text-accent hover:underline">Integrations</Link>
+                  <Link href="/lead-sources?workspace=crm-sales" className="text-accent hover:underline">Lead sources (in CRM &amp; Sales)</Link>
                 </span>}
               </span>
               <div className="flex items-center gap-2">

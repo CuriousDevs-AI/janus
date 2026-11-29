@@ -110,7 +110,6 @@ export const crmNavSections: NavSection[] = [
       { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
       { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage" },
-      { label: "Integrations", href: "/integrations", icon: Plug, requiredPermission: "settings:manage" },
     ],
   },
 ];
@@ -129,6 +128,8 @@ export const businessNavSections: NavSection[] = [
       { label: "Workspaces", href: "/settings?tab=workspace&view=workspaces", icon: Building2, requiredPermission: "settings:manage" },
       // Who changed what across the company: the same audit trail CRM & Sales shows.
       { label: "Audit Logs", href: "/audit?workspace=business", icon: ScrollText, requiredPermission: "settings:manage" },
+      // Everything Janus connects to, connected once for the company; workspaces switch it on.
+      { label: "Plugins", href: "/plugins?workspace=business", icon: Plug, requiredPermission: "sources:manage" },
     ],
   },
   aiAutomationSection("business"),

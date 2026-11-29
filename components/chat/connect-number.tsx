@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
-type Way = "facebook" | "provider" | "meta" | "email";
+export type Way = "facebook" | "provider" | "meta" | "email";
 
 interface SignupConfig { enabled: boolean; appId: string; configId: string; graphVersion: string }
 
@@ -56,9 +56,9 @@ function loadFacebook(appId: string, version: string): Promise<void> {
   });
 }
 
-export function ConnectNumber({ onConnected, first }: { onConnected: () => void; first: boolean }) {
+export function ConnectNumber({ onConnected, first, initialWay = "facebook", ways }: { onConnected: () => void; first: boolean; initialWay?: Way; ways?: Way[] }) {
   const config = useApi<SignupConfig>("/whatsapp/embedded-signup");
-  const [way, setWay] = useState<Way>("facebook");
+  const [way, setWay] = useState<Way>(initialWay);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<WhatsAppConnection | null>(null);
@@ -130,7 +130,7 @@ export function ConnectNumber({ onConnected, first }: { onConnected: () => void;
           ["provider", "Through your provider"],
           ["meta", "Meta Cloud API (own app)"],
           ["email", "Email inbox"],
-        ] as const).map(([key, text]) => (
+        ] as const).filter(([key]) => !ways || ways.includes(key)).map(([key, text]) => (
           <button
             key={key}
             type="button"

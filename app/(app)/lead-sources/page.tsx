@@ -1,647 +1,227 @@
 "use client";
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { can } from "@/lib/permissions";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import {
-  Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, BellOff, Check, ChevronDown,
-  ClipboardList, Clock, ExternalLink, Lock, MessageSquare, Pause, Play, Plug, Plus, RefreshCw,
-  Search, Send, Settings2, Zap,
-} from "lucide-react";
+import { toast } from "sonner";
+import { AlertTriangle, ClipboardList, Clock, Plug, RefreshCw, Settings2 } from "lucide-react";
 import { useSession } from "@/components/auth/session-provider";
-import { api } from "@/lib/api/client";
-import { useApi } from "@/lib/api/use-api";
-import type { Source, SourceMetrics } from "@/lib/api/types";
-import { sourceKindLabel, sourceOptions, comingSoonSources } from "@/lib/lead-source-options";
 import { WebFormsSection } from "@/components/crm/web-forms-section";
+import { PageHeader } from "@/components/shared/page-header";
+import { StatTile } from "@/components/shared/stat-tile";
+import { HEALTH_LABEL, HealthDot, pluginIcon } from "@/components/plugins/plugin-meta";
+import { RouteSettings } from "@/components/plugins/route-settings";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { formatDateTime, cn } from "@/lib/utils";
-import { sourceMeta } from "@/lib/lead-sources";
-
-interface ChannelVote { channel: string; notify: boolean; requested: boolean }
-
-type SortKey = "name" | "leads" | "lastEvent" | "status";
-type StatusFilter = "all" | "connected" | "paused" | "needs_setup";
-type TypeFilter = "all" | "webhook" | "embed" | "api_key" | "oauth";
-
-function relativeAgo(ts: number): string {
-  const sec = Math.round((Date.now() - ts) / 1000);
-  if (sec < 5) return "just now";
-  if (sec < 60) return `${sec}s ago`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min} min ago`;
-  return `${Math.floor(min / 60)}h ago`;
-}
-
-const MIN_SPIN_MS = 400;
-
-function HealthDot({ status }: { status: Source["healthStatus"] }) {
-  const colors: Record<string, string> = {
-    healthy: "bg-success",
-    warning: "bg-warning",
-    error: "bg-danger",
-    paused: "bg-muted-foreground/40",
-    needs_setup: "bg-warning",
-  };
-  const labels: Record<string, string> = {
-    healthy: "Healthy",
-    warning: "Warning",
-    error: "Errors",
-    paused: "Paused",
-    needs_setup: "Needs CRM",
-  };
-  const key = status || "healthy";
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <span className={cn("size-1.5 shrink-0 rounded-full", colors[key])} />
-      <span className="text-[11px] text-muted-foreground">{labels[key]}</span>
-    </span>
-  );
-}
-
-function MetricCard({ label, value, accent }: { label: string; value: string | number; accent?: boolean }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <span className={cn("text-lg font-semibold tabular-nums", accent && "text-accent")}>{typeof value === "number" ? value.toLocaleString("en-IN") : value}</span>
-      <span className="text-[11px] text-muted-foreground">{label}</span>
-    </div>
-  );
-}
-
-function UpcomingChannelCard({ name, description, Icon, vote, onVote }: {
-  name: string; description: string; Icon: React.ComponentType<{ className?: string }>;
-  vote: ChannelVote | undefined;
-  onVote: (channel: string, patch: { notify?: boolean; requested?: boolean; requestMessage?: string }) => void;
-}) {
-  const slug = name.toLowerCase().replace(/\s+/g, "-");
-  const notifyMe = vote?.notify ?? false;
-  const sent = vote?.requested ?? false;
-  const [showChat, setShowChat] = useState(false);
-  const [msg, setMsg] = useState("");
-
-  const toggleNotify = useCallback(() => {
-    onVote(slug, { notify: !notifyMe });
-  }, [slug, notifyMe, onVote]);
-
-  const submitRequest = useCallback(() => {
-    onVote(slug, { requested: true, requestMessage: msg });
-  }, [slug, msg, onVote]);
-
-  return (
-    <div className="group relative flex flex-col gap-3 border border-dashed border-border/70 bg-surface-2/20 p-4 transition-colors hover:border-border hover:bg-surface-2/40">
-      <div className="flex items-start gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center bg-surface-2 text-muted-foreground">
-          <Icon className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-medium">{name}</span>
-            <Badge variant="neutral" className="text-[10px]">Coming soon</Badge>
-          </div>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{description}</p>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={toggleNotify}
-          className={cn(
-            "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium transition-colors",
-            notifyMe
-              ? "bg-accent/10 text-accent"
-              : "bg-surface-2 text-muted-foreground hover:bg-surface-2/80 hover:text-foreground",
-          )}
-        >
-          {notifyMe ? <><BellOff className="size-3" /> Subscribed</> : <><Bell className="size-3" /> Notify me</>}
-        </button>
-        {sent ? (
-          <span className="inline-flex items-center gap-1.5 bg-success/10 px-2.5 py-1.5 text-[11px] font-medium text-success">
-            <Check className="size-3" /> Requested
-          </span>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setShowChat(!showChat)}
-            className="inline-flex items-center gap-1.5 bg-surface-2 px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-2/80 hover:text-foreground"
-          >
-            <MessageSquare className="size-3" /> {showChat ? "Close" : "Request this"}
-          </button>
-        )}
-      </div>
-
-      {showChat && !sent && (
-        <div className="flex flex-col gap-2 border border-border/50 bg-surface p-3">
-          <p className="text-[11px] text-muted-foreground">Tell us what you need from {name} — we prioritise based on requests</p>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={msg}
-              onChange={(e) => setMsg(e.target.value)}
-              placeholder={`e.g. "Need ${name} to auto-import enquiries daily"`}
-              className="flex-1 border border-border/50 bg-surface-2/50 px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60 focus:border-accent focus:outline-none"
-              onKeyDown={(e) => { if (e.key === "Enter" && msg.trim()) submitRequest(); }}
-            />
-            <button
-              type="button"
-              disabled={!msg.trim()}
-              onClick={submitRequest}
-              className="flex items-center gap-1 bg-accent px-3 py-1.5 text-[11px] font-medium text-white transition-opacity disabled:opacity-40"
-            >
-              <Send className="size-3" /> Send
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Switch } from "@/components/ui/switch";
+import { api, message } from "@/lib/api/client";
+import { useApi } from "@/lib/api/use-api";
+import type { CrmWorkspace, SourceMetrics } from "@/lib/api/types";
+import type { PluginCategory, PluginConnection, PluginRoute } from "@/lib/api/plugins-types";
+import { can } from "@/lib/permissions";
+import { cn, formatDateTime } from "@/lib/utils";
 
 type Tab = "sources" | "web-forms";
 
+/** Lead sources most Indian sales teams look for first: shown when not connected yet. */
+const WANTED = ["indiamart", "justdial", "meta_lead_ads", "google_ads", "whatsapp", "website_form", "exotel", "google_sheets"];
+
+/**
+ * CRM & Sales → Lead Sources: the switchboard. Accounts are connected once in Business Management
+ * → Plugins; here each one is switched on for a CRM, with its pipeline, stage, owner rule, label,
+ * mapping, filters and what a repeat enquiry does.
+ */
 export default function LeadSourcesPage() {
   const session = useSession();
-  const allowed = can(session, "sources:manage") && Boolean(session.user.email_verified_at);
-  const canWrite = can(session, "sources:manage");
+  const manager = can(session, "sources:manage");
+  const allowed = manager && Boolean(session.user.email_verified_at);
   const [tab, setTab] = useState<Tab>("sources");
-  const [after, setAfter] = useState("0");
-  const sources = useApi<Source[]>(allowed ? `/sources?limit=100&after_id=${after}` : null);
+  const catalog = useApi<PluginCategory[]>("/plugins/catalog");
+  const connections = useApi<PluginConnection[]>(allowed ? "/plugins/connections" : null);
+  const routes = useApi<PluginRoute[]>(allowed ? "/plugins/routes" : null);
+  const crms = useApi<CrmWorkspace[]>("/crm-workspaces");
   const metrics = useApi<SourceMetrics>(allowed ? "/sources/metrics" : null);
-  const sourceRows = useMemo(() => sources.data ?? [], [sources.data]);
-  const unverified = can(session, "sources:manage") && !session.user.email_verified_at;
+  const activeCrms = useMemo(() => (crms.data ?? []).filter((c) => c.active), [crms.data]);
+  const defaultCrm = activeCrms.find((c) => c.isDefault)?.id ?? activeCrms[0]?.id ?? "";
+  const [picked, setPicked] = useState<string | null>(null);
+  const crmId = picked ?? defaultCrm;
+  const crmName = activeCrms.find((c) => c.id === crmId)?.name ?? "this CRM";
+  const [editing, setEditing] = useState<PluginRoute | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
 
-  const votes = useApi<ChannelVote[]>("/channel-votes");
-  const reloadVotes = votes.reload;
-  const voteMap = new Map((votes.data ?? []).map((v) => [v.channel, v]));
-  const handleVote = useCallback(async (channel: string, patch: { notify?: boolean; requested?: boolean; requestMessage?: string }) => {
+  const plugins = useMemo(() => (catalog.data ?? []).flatMap((c) => c.plugins), [catalog.data]);
+  const leadPlugins = new Set(plugins.filter((p) => p.workspaces.includes("crm_sales")).map((p) => p.key));
+  const accounts = (connections.data ?? []).filter((c) => leadPlugins.has(c.plugin));
+  const allRoutes = routes.data ?? [];
+  const routeFor = (connection: PluginConnection) =>
+    allRoutes.find((r) => r.connectionId === connection.id && (r.crmId ?? defaultCrm) === crmId);
+  const onHere = accounts.filter((c) => routeFor(c)?.enabled);
+  const connectedKeys = new Set(accounts.filter((c) => c.status !== "disconnected").map((c) => c.plugin));
+  const missing = WANTED.map((key) => plugins.find((p) => p.key === key)).filter((p) => p && !connectedKeys.has(p.key));
+  const reload = () => { connections.reload(); routes.reload(); metrics.reload(); catalog.reload(); };
+
+  async function toggle(connection: PluginConnection, on: boolean) {
+    const route = routeFor(connection);
+    setBusy(connection.id);
     try {
-      await api<ChannelVote>("/channel-votes", {
-        method: "POST",
-        body: JSON.stringify({ channel, ...patch }),
-      });
-      reloadVotes();
-    } catch { /* silent */ }
-  }, [reloadVotes]);
-
-  // ── Filters and sorting ──
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
-  const [sortKey, setSortKey] = useState<SortKey>("leads");
-  const [sortAsc, setSortAsc] = useState(false);
-
-  const csvSources = useMemo(() => sourceRows.filter((s) => s.connectionKind === "csv"), [sourceRows]);
-  const connectionRows = useMemo(() => sourceRows.filter((s) => s.connectionKind !== "csv"), [sourceRows]);
-
-  const filtered = useMemo(() => {
-    let rows = connectionRows;
-    if (search) {
-      const q = search.toLowerCase();
-      rows = rows.filter((s) => s.name.toLowerCase().includes(q) || sourceKindLabel(s).toLowerCase().includes(q));
-    }
-    if (statusFilter === "connected") rows = rows.filter((s) => s.status === "connected");
-    else if (statusFilter === "paused") rows = rows.filter((s) => s.status !== "connected");
-    else if (statusFilter === "needs_setup") rows = rows.filter((s) => s.healthStatus === "needs_setup");
-    if (typeFilter !== "all") rows = rows.filter((s) => s.connectionKind === typeFilter);
-    const sorted = [...rows].sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === "name") cmp = a.name.localeCompare(b.name);
-      else if (sortKey === "leads") cmp = (a.capturedLeads ?? 0) - (b.capturedLeads ?? 0);
-      else if (sortKey === "lastEvent") cmp = (a.lastEventAt ?? "").localeCompare(b.lastEventAt ?? "");
-      else if (sortKey === "status") cmp = a.status.localeCompare(b.status);
-      return sortAsc ? cmp : -cmp;
-    });
-    return sorted;
-  }, [connectionRows, search, statusFilter, typeFilter, sortKey, sortAsc]);
-
-  // ── Refresh state ──
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState(false);
-  const [lastRefresh, setLastRefresh] = useState<number | null>(null);
-  const prevCounts = useRef<Map<string, number>>(new Map());
-  const [changedIds, setChangedIds] = useState<Set<string>>(new Set());
-  const spinStart = useRef(0);
-  const snapRef = useRef<Source[] | undefined>(undefined);
-  const pendingRef = useRef(false);
-
-  useEffect(() => {
-    if (!pendingRef.current) return;
-    if (sources.data === snapRef.current && !sources.error) return;
-    pendingRef.current = false;
-    const elapsed = Date.now() - spinStart.current;
-    const remaining = Math.max(0, MIN_SPIN_MS - elapsed);
-    const err = sources.error;
-    const data = sources.data;
-    setTimeout(() => {
-      setRefreshing(false);
-      if (err) {
-        setRefreshError(true);
+      if (route) {
+        await api(`/plugins/routes/${route.id}`, { method: "PATCH", body: JSON.stringify({ enabled: on }) });
       } else {
-        setRefreshError(false);
-        setLastRefresh(Date.now());
-        const changed = new Set<string>();
-        for (const s of data ?? []) {
-          const prev = prevCounts.current.get(s.id);
-          if (prev !== undefined && prev !== s.capturedLeads) changed.add(s.id);
-        }
-        if (changed.size) {
-          setChangedIds(changed);
-          setTimeout(() => setChangedIds(new Set()), 1200);
-        }
+        await api("/plugins/routes", { method: "POST", body: JSON.stringify({ connectionId: Number(connection.id), crmId: Number(crmId), enabled: true }) });
       }
-    }, remaining);
-  }, [sources.data, sources.error]);
-
-  useEffect(() => {
-    if (!sources.data) return;
-    const m = new Map<string, number>();
-    for (const s of sources.data) m.set(s.id, s.capturedLeads ?? 0);
-    prevCounts.current = m;
-  }, [sources.data]);
-
-  const [, bumpTick] = useReducer((c: number) => c + 1, 0);
-  const agoText = lastRefresh !== null ? relativeAgo(lastRefresh) : "";
-  useEffect(() => {
-    if (lastRefresh === null) return;
-    const timer = setInterval(bumpTick, 30_000);
-    return () => clearInterval(timer);
-  }, [lastRefresh]);
-
-  const reloadSources = sources.reload;
-  const reloadMetrics = metrics.reload;
-  useEffect(() => {
-    if (!allowed) return;
-    let timer: ReturnType<typeof setInterval>;
-    const start = () => { timer = setInterval(() => { if (!document.hidden) { reloadSources(); reloadMetrics(); } }, 60_000); };
-    const onVis = () => { clearInterval(timer); if (!document.hidden) start(); };
-    start();
-    document.addEventListener("visibilitychange", onVis);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVis); };
-  }, [allowed, reloadSources, reloadMetrics]);
-
-  const doRefresh = useCallback(() => {
-    if (refreshing) return;
-    snapRef.current = sources.data;
-    pendingRef.current = true;
-    setRefreshing(true);
-    setRefreshError(false);
-    spinStart.current = Date.now();
-    setAfter("0");
-    reloadSources();
-    reloadMetrics();
-  }, [refreshing, reloadSources, reloadMetrics, sources.data]);
-
-  const handleSort = (key: SortKey) => {
-    if (sortKey === key) setSortAsc(!sortAsc);
-    else { setSortKey(key); setSortAsc(false); }
-  };
+      toast.success(on ? `${connection.label} is on for ${crmName}.` : `${connection.label} is off for ${crmName}.`);
+      routes.reload();
+      connections.reload();
+    } catch (error) {
+      toast.error(message(error));
+    } finally {
+      setBusy(null);
+    }
+  }
 
   const m = metrics.data;
-
   return (
-    <div className="mx-auto flex max-w-[1200px] flex-col">
-      {/* ── Header ── */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-4">
-        <div>
-          <h1 className="text-lg font-semibold">Lead Sources</h1>
-          <p className="text-xs text-muted-foreground">Capture, route and manage leads from every channel</p>
-        </div>
-        <div className="flex items-center gap-2">
-          {tab === "sources" && allowed && sourceRows.length > 0 && (
-            <Button variant="ghost" size="sm" disabled={refreshing} onClick={doRefresh} className="min-w-[7rem]">
-              <RefreshCw className={cn("size-3", refreshing && "animate-spin")} />
-              {refreshing ? "Refreshing…" : "Refresh"}
-            </Button>
-          )}
-          {tab === "sources" && allowed && (
-            <Button size="sm" variant="secondary" asChild>
-              <Link href={csvSources.length > 0 ? `/lead-sources/${csvSources[0].id}` : "/lead-sources/new?kind=csv"}>
-                <ArrowUpRight className="size-3.5" /> Import CSV
-              </Link>
-            </Button>
-          )}
-          {tab === "sources" && (allowed ? (
-            <Button size="sm" asChild>
-              <Link href="/lead-sources/new"><Plus className="size-3.5" /> Add source</Link>
-            </Button>
-          ) : (
-            <Button size="sm" variant="secondary" disabled><Lock className="size-3" /> Add source</Button>
-          ))}
-        </div>
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title="Lead Sources"
+        description="Which connected accounts bring leads into each CRM, and how those leads land: pipeline, starting stage, who gets them, label and what a repeat enquiry does."
+        actions={allowed ? <>
+          <Button size="sm" variant="ghost" onClick={reload}><RefreshCw className="size-3.5" /> Refresh</Button>
+          <Button size="sm" variant="secondary" asChild><Link href="/plugins?workspace=business"><Plug className="size-3.5" /> Open Plugins in Business Management</Link></Button>
+        </> : undefined}
+      />
+      <div className="flex gap-0 border-b border-border px-4 sm:px-6">
+        {([["sources", "Sources", Plug], ["web-forms", "Web forms", ClipboardList]] as const).map(([key, text, Icon]) => (
+          <button key={key} type="button" onClick={() => setTab(key)}
+            className={cn("-mb-px flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-xs font-medium", tab === key ? "border-accent text-accent" : "border-transparent text-muted-foreground hover:text-foreground")}>
+            <Icon className="size-3.5" /> {text}
+          </button>
+        ))}
       </div>
 
-      {/* ── Tabs ── */}
-      <div className="flex gap-0 border-b border-border px-6">
-        <button
-          type="button"
-          onClick={() => setTab("sources")}
-          className={cn(
-            "flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium transition-colors -mb-px border-b-2",
-            tab === "sources" ? "border-accent text-accent" : "border-transparent text-muted-foreground hover:text-foreground",
+      {tab === "web-forms" && <div className="px-4 pb-24 pt-4 sm:px-6"><WebFormsSection canWrite={manager} /></div>}
+
+      {tab === "sources" && (
+        <div className="flex flex-col gap-5 px-4 pb-24 pt-4 sm:px-6">
+          {!manager && <p className="border border-border bg-surface-2 p-3 text-sm">Ask an owner or admin to connect lead sources and switch them on for your CRM.</p>}
+          {manager && !allowed && <p role="status" className="border border-warning/40 bg-warning/10 p-3 text-sm">Verify your email to manage lead sources. Use the link Janus sent you, or send it again from the banner at the top.</p>}
+          {(connections.error || routes.error) && <p role="alert" className="text-sm text-danger">Could not load lead sources: {connections.error || routes.error}</p>}
+
+          {allowed && m && (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <StatTile label="Leads today" value={m.leadsToday.toLocaleString("en-IN")} />
+              <StatTile label="Leads from sources" value={m.totalLeadsCaptured.toLocaleString("en-IN")} detail="All time, every CRM" />
+              <StatTile label="Failed events" value={m.failedEvents.toLocaleString("en-IN")} tone={m.failedEvents ? "warning" : undefined} />
+              <StatTile label="Not on in any CRM" value={String(m.sourcesNeedingAttention)} tone={m.sourcesNeedingAttention ? "warning" : undefined} />
+            </div>
           )}
-        >
-          <Plug className="size-3.5" /> Sources
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("web-forms")}
-          className={cn(
-            "flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium transition-colors -mb-px border-b-2",
-            tab === "web-forms" ? "border-accent text-accent" : "border-transparent text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <ClipboardList className="size-3.5" /> Web Forms
-        </button>
-      </div>
 
-      {tab === "web-forms" && (
-        <div className="px-6 pb-24 pt-4">
-          <WebFormsSection canWrite={canWrite} />
-        </div>
-      )}
-
-      {tab === "sources" && !can(session, "sources:manage") && (
-        <p className="px-6 pb-4 pt-4 text-sm text-muted-foreground">Ask an owner or admin to configure lead sources.</p>
-      )}
-      {tab === "sources" && unverified && (
-        <p role="status" className="mx-6 mt-4 border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm">
-          Verify your email to set up lead sources. Use the link in the email Janus sent you, or send it again from the banner at the top.
-        </p>
-      )}
-      {tab === "sources" && sources.error && !refreshing && (
-        <p role="alert" className="mx-6 mt-4 border border-danger/30 bg-danger/10 px-4 py-2.5 text-sm text-danger">
-          Could not load sources: {sources.error}. Refresh to try again.
-        </p>
-      )}
-
-      {tab === "sources" && <div className="flex flex-col gap-6 px-6 pb-24 pt-4">
-        {/* ── Metrics strip ── */}
-        {allowed && m && (
-          <div className="flex flex-wrap items-center gap-x-8 gap-y-3 border-b border-border/50 pb-4">
-            <MetricCard label="Active sources" value={m.activeSources} accent />
-            {m.pausedSources > 0 && <MetricCard label="Paused" value={m.pausedSources} />}
-            <MetricCard label="Total leads captured" value={m.totalLeadsCaptured} />
-            <MetricCard label="Leads today" value={m.leadsToday} />
-            {m.failedEvents > 0 && <MetricCard label="Failed events" value={m.failedEvents} />}
-            {m.sourcesNeedingAttention > 0 && (
-              <div className="flex items-center gap-1.5">
-                <AlertTriangle className="size-3.5 text-warning" />
-                <MetricCard label="Need attention" value={m.sourcesNeedingAttention} />
+          {allowed && (
+            <section className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Switched on for</h2>
+                {activeCrms.length > 1 ? (
+                  <select aria-label="CRM" value={crmId} onChange={(e) => setPicked(e.target.value)} className="h-8 border border-border bg-surface px-2 text-xs">
+                    {activeCrms.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                ) : <span className="text-xs font-medium">{crmName}</span>}
+                <span className="text-xs text-muted-foreground">{onHere.length} of {accounts.length} on</span>
               </div>
-            )}
-          </div>
-        )}
-
-        {/* ── Connected Sources Table ── */}
-        {connectionRows.length > 0 && (
-          <section>
-            <div className="mb-3 flex items-center gap-2">
-              <Activity className="size-3.5 text-muted-foreground" />
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Connected sources</h2>
-              <span className="text-[11px] text-muted-foreground">({connectionRows.length})</span>
-            </div>
-
-            {/* ── Toolbar ── */}
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[180px] max-w-xs">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="text"
-                  placeholder="Search sources…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="h-8 w-full border border-border bg-surface pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground/60 focus:border-accent focus:outline-none"
-                />
-              </div>
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                className="h-8 border border-border bg-surface px-2 text-xs text-foreground focus:outline-none"
-              >
-                <option value="all">All statuses</option>
-                <option value="connected">Active</option>
-                <option value="paused">Paused</option>
-                <option value="needs_setup">Needs CRM</option>
-              </select>
-              <select
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}
-                className="h-8 border border-border bg-surface px-2 text-xs text-foreground focus:outline-none"
-              >
-                <option value="all">All types</option>
-                <option value="webhook">Webhook</option>
-                <option value="embed">Website form</option>
-                <option value="api_key">REST API</option>
-              </select>
-              {(search || statusFilter !== "all" || typeFilter !== "all") && (
-                <button
-                  type="button"
-                  onClick={() => { setSearch(""); setStatusFilter("all"); setTypeFilter("all"); }}
-                  className="text-[11px] text-muted-foreground hover:text-foreground"
-                >
-                  Clear filters
-                </button>
-              )}
-            </div>
-
-            {/* ── Table ── */}
-            <div className="overflow-x-auto border border-border">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-border bg-surface-2">
-                  <tr>
-                    <SortTh label="Source name" sortKey="name" current={sortKey} asc={sortAsc} onSort={handleSort} />
-                    <th className="p-2.5 font-medium text-muted-foreground">Type</th>
-                    <th className="p-2.5 font-medium text-muted-foreground">Assigned CRM</th>
-                    <SortTh label="Status" sortKey="status" current={sortKey} asc={sortAsc} onSort={handleSort} />
-                    <SortTh label="Leads" sortKey="leads" current={sortKey} asc={sortAsc} onSort={handleSort} className="text-right" />
-                    <SortTh label="Last received" sortKey="lastEvent" current={sortKey} asc={sortAsc} onSort={handleSort} />
-                    <th className="p-2.5 font-medium text-muted-foreground">Health</th>
-                    <th className="p-2.5 font-medium text-muted-foreground">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.map((source) => {
-                    const sm = sourceMeta(source.source);
-                    const Icon = sm.icon;
-                    const href = source.connectionKind === "oauth" ? "/lead-sources/whatsapp" : `/lead-sources/${source.id}`;
-                    const highlight = changedIds.has(source.id);
-                    return (
-                      <tr key={source.id} className="border-t border-border/40 transition-colors hover:bg-surface-2/30">
-                        <td className="p-2.5">
-                          <Link href={href} className="inline-flex items-center gap-2 hover:text-accent">
-                            <span className={cn("flex size-7 shrink-0 items-center justify-center", sm.bg, sm.color)}>
-                              <Icon className="size-3.5" />
-                            </span>
-                            <span className="font-medium">{source.name}</span>
-                          </Link>
-                        </td>
-                        <td className="p-2.5 text-muted-foreground">{sourceKindLabel(source)}</td>
-                        <td className="p-2.5">
-                          {source.crmName ? (
-                            <span className="text-foreground">{source.crmName}</span>
-                          ) : (
-                            <span className="text-warning">Not assigned</span>
-                          )}
-                        </td>
-                        <td className="p-2.5">
-                          {source.status === "connected" ? (
-                            <span className="inline-flex items-center gap-1.5">
-                              <Play className="size-3 text-success" />
-                              <span>Active</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                              <Pause className="size-3" />
-                              <span>Paused</span>
-                            </span>
-                          )}
-                        </td>
-                        <td className={cn("p-2.5 text-right tabular-nums font-medium", highlight && "text-success transition-colors duration-1000")}>
-                          {(source.capturedLeads ?? 0).toLocaleString("en-IN")}
-                        </td>
-                        <td className="p-2.5 text-muted-foreground">
-                          {source.lastEventAt ? formatDateTime(source.lastEventAt) : "—"}
-                        </td>
-                        <td className="p-2.5">
-                          <HealthDot status={source.healthStatus} />
-                        </td>
-                        <td className="p-2.5">
-                          <div className="flex items-center gap-1">
-                            <Link href={href} className="p-1 text-muted-foreground hover:text-foreground" title="View & edit">
-                              <Settings2 className="size-3.5" />
-                            </Link>
-                            <Link href={href} className="p-1 text-muted-foreground hover:text-foreground" title="View events">
-                              <ExternalLink className="size-3.5" />
-                            </Link>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {filtered.length === 0 && (
-                    <tr>
-                      <td colSpan={8} className="p-6 text-center text-sm text-muted-foreground">
-                        {search || statusFilter !== "all" || typeFilter !== "all"
-                          ? "No sources match the current filters."
-                          : "No connected sources yet."}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* ── Pagination / status ── */}
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
-              {refreshError && (
-                <span className="text-danger">
-                  Couldn&apos;t refresh —{" "}
-                  <button type="button" onClick={doRefresh} className="underline hover:no-underline">Retry</button>
-                </span>
-              )}
-              {!refreshError && lastRefresh !== null && (
-                <span aria-live="polite" className="text-muted-foreground">Updated {agoText}</span>
-              )}
-              {connectionRows.length >= 100 && (
-                <button type="button" onClick={() => setAfter(sourceRows.at(-1)!.id)} className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground">
-                  Next page <ArrowRight className="size-3" />
-                </button>
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* ── Empty state ── */}
-        {sourceRows.length === 0 && !sources.loading && !sources.error && allowed && (
-          <div className="flex flex-col items-center gap-2 py-16">
-            <span className="flex size-12 items-center justify-center bg-accent/10 text-accent">
-              <Zap className="size-5" />
-            </span>
-            <p className="text-sm font-medium">No sources connected yet</p>
-            <p className="max-w-xs text-center text-xs text-muted-foreground">Connect your first lead source below — website forms, WhatsApp, phone calls, or APIs — and start capturing enquiries automatically.</p>
-            <Button size="sm" asChild className="mt-2">
-              <Link href="/lead-sources/new"><Plus className="size-3.5" /> Add your first source</Link>
-            </Button>
-          </div>
-        )}
-
-        {sources.loading && !refreshing && (
-          <p className="text-sm text-muted-foreground">Loading sources…</p>
-        )}
-
-        {/* ── Available integrations ── */}
-        <section>
-          <div className="mb-3 flex items-center gap-2">
-            <Plug className="size-3.5 text-muted-foreground" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Available integrations</h2>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {sourceOptions.map(([name, description, Icon, href]) =>
-              allowed ? (
-                <Link
-                  key={name}
-                  href={href}
-                  className="group flex items-start gap-3 border border-transparent p-3 transition-all hover:border-accent/30 hover:bg-accent/5"
-                >
-                  <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center bg-surface-2 text-muted-foreground transition-colors group-hover:bg-accent/10 group-hover:text-accent">
-                    <Icon className="size-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-medium group-hover:text-accent">{name}</span>
-                      <ArrowRight className="size-3 text-transparent transition-colors group-hover:text-accent" />
-                    </div>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{description}</p>
-                  </div>
-                </Link>
-              ) : (
-                <div key={name} className="flex items-start gap-3 p-3 opacity-40" aria-disabled="true">
-                  <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center bg-surface-2 text-muted-foreground">
-                    <Icon className="size-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <span className="text-sm font-medium text-muted-foreground">{name}</span>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{description}</p>
-                  </div>
-                  <Lock className="mt-1 size-3 shrink-0 text-muted-foreground" />
+              {connections.loading && !connections.data && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+              {connections.data && accounts.length === 0 && (
+                <div className="flex flex-col items-start gap-2 border border-dashed border-border p-4">
+                  <p className="text-sm font-medium">Nothing is connected yet</p>
+                  <p className="text-xs text-muted-foreground">Connect your website form, WhatsApp number, call provider or ads in Business Management → Plugins, then switch them on here.</p>
+                  <Button size="sm" asChild><Link href="/plugins?workspace=business">Open Plugins in Business Management</Link></Button>
                 </div>
-              ),
-            )}
-          </div>
-        </section>
+              )}
+              <ul className="flex flex-col border-t border-border">
+                {accounts.map((connection) => {
+                  const route = routeFor(connection);
+                  const Icon = pluginIcon(connection.plugin, connection.category);
+                  const elsewhere = connection.routes.filter((r) => r.enabled && (r.crmId ?? defaultCrm) !== crmId).map((r) => r.crmName);
+                  const disconnected = connection.status === "disconnected";
+                  return (
+                    <li key={connection.id} className="flex flex-wrap items-center gap-3 border-b border-border py-3">
+                      <span className="flex size-8 shrink-0 items-center justify-center bg-surface-2 text-muted-foreground"><Icon className="size-4" /></span>
+                      <div className="min-w-0 flex-1 basis-56">
+                        <p className="text-sm font-medium">{connection.label} <span className="text-xs font-normal text-muted-foreground">· {connection.pluginName}</span></p>
+                        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <HealthDot health={connection.health} /> {HEALTH_LABEL[connection.health]}
+                          {connection.health !== "connected" && <> · {connection.healthReason}</>}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {route ? `${route.leads.toLocaleString("en-IN")} ${route.leads === 1 ? "lead" : "leads"} here` : "Not set up for this CRM"}
+                          {connection.lastEventAt && ` · last received ${formatDateTime(connection.lastEventAt)}`}
+                          {elsewhere.length > 0 && ` · also on in ${elsewhere.join(", ")}`}
+                        </p>
+                        {disconnected && (
+                          <p className="mt-1 text-xs text-warning">{connection.label} is disconnected. An owner or admin reconnects it in Business Management → Plugins.</p>
+                        )}
+                      </div>
+                      {connection.singleRoute ? (
+                        <span className="text-xs text-muted-foreground">{route ? "Chats filed here" : `Chats filed in ${connection.routes[0]?.crmName ?? "the default CRM"}`}</span>
+                      ) : (
+                        <label className="flex items-center gap-2 text-xs">
+                          <Switch
+                            checked={Boolean(route?.enabled)}
+                            disabled={busy === connection.id || (disconnected && !route?.enabled)}
+                            onCheckedChange={(on) => void toggle(connection, on)}
+                            aria-label={`${connection.label} on for ${crmName}`}
+                          />
+                          {route?.enabled ? "On" : "Off"}
+                        </label>
+                      )}
+                      <Button size="sm" variant="ghost" disabled={!route && !connection.singleRoute} onClick={() => setEditing(route ?? allRoutes.find((r) => r.connectionId === connection.id) ?? null)}>
+                        <Settings2 className="size-3.5" /> Settings
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
 
-        {/* ── Coming soon ── */}
-        <section>
-          <div className="mb-3 flex items-center gap-2">
-            <Clock className="size-3.5 text-muted-foreground" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Coming soon</h2>
-            <span className="text-[10px] text-muted-foreground">Vote to help us prioritise</span>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {comingSoonSources.map(([name, description, Icon]) => {
-              const slug = name.toLowerCase().replace(/\s+/g, "-");
-              return (
-                <UpcomingChannelCard key={name} name={name} description={description} Icon={Icon} vote={voteMap.get(slug)} onVote={handleVote} />
-              );
-            })}
-          </div>
-        </section>
-      </div>}
+          {missing.length > 0 && (
+            <section className="flex flex-col gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Not connected yet</h2>
+              <ul className="grid gap-2 sm:grid-cols-2">
+                {missing.map((plugin) => plugin && (
+                  <li key={plugin.key} className="flex items-start gap-2 border border-border p-3 text-xs">
+                    {plugin.availability === "available" ? <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" /> : <Clock className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />}
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      {plugin.availability === "available" ? (
+                        <p>{plugin.name} is not connected yet — {allowed ? "connect it in Business Management → Plugins." : "ask an owner or admin to connect it in Business Management → Plugins."}</p>
+                      ) : (
+                        <p>{plugin.name} is coming next to Janus. {plugin.availabilityNote.split(". ")[0].replace(/\.$/, "")}.</p>
+                      )}
+                      {allowed && plugin.availability === "available" && (
+                        <Button size="sm" variant="secondary" className="self-start" asChild>
+                          <Link href={`/plugins?workspace=business&plugin=${plugin.key}`}>Open Plugins in Business Management</Link>
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      )}
+
+      <Sheet open={editing !== null} onOpenChange={(open) => { if (!open) setEditing(null); }}>
+        <SheetContent className="sm:max-w-lg">
+          {editing && (
+            <>
+              <SheetHeader>
+                <SheetTitle>{editing.connectionLabel}</SheetTitle>
+                <SheetDescription>{editing.pluginName} · {editing.crmName}</SheetDescription>
+              </SheetHeader>
+              <SheetBody>
+                <RouteSettings route={editing} crms={activeCrms} onSaved={() => { setEditing(null); routes.reload(); connections.reload(); }} />
+              </SheetBody>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
     </div>
-  );
-}
-
-function SortTh({ label, sortKey: key, current, asc, onSort, className }: {
-  label: string; sortKey: SortKey; current: SortKey; asc: boolean;
-  onSort: (key: SortKey) => void; className?: string;
-}) {
-  const active = current === key;
-  return (
-    <th className={cn("p-2.5 font-medium text-muted-foreground", className)}>
-      <button type="button" onClick={() => onSort(key)} className="inline-flex items-center gap-1 hover:text-foreground">
-        {label}
-        {active && <ChevronDown className={cn("size-3", asc && "rotate-180")} />}
-      </button>
-    </th>
   );
 }

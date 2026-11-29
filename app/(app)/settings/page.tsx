@@ -6,7 +6,6 @@ import {
   Building2,
   Users,
   ShieldCheck,
-  Radio,
   Database,
   Bell,
   Lock,
@@ -21,7 +20,6 @@ import { cn } from "@/lib/utils";
 const WorkspaceSection = React.lazy(() => import("@/components/settings/workspace-section").then((m) => ({ default: m.WorkspaceSection })));
 const TeamSection = React.lazy(() => import("@/components/settings/team-section").then((m) => ({ default: m.TeamSection })));
 const RolesSection = React.lazy(() => import("@/components/settings/roles-section").then((m) => ({ default: m.RolesSection })));
-const ChannelsSection = React.lazy(() => import("@/components/settings/channels-section").then((m) => ({ default: m.ChannelsSection })));
 const AISection = React.lazy(() => import("@/components/settings/ai-section").then((m) => ({ default: m.AISection })));
 const KnowledgeSection = React.lazy(() => import("@/components/settings/knowledge-section").then((m) => ({ default: m.KnowledgeSection })));
 const NotificationsSection = React.lazy(() => import("@/components/settings/notifications-section").then((m) => ({ default: m.NotificationsSection })));
@@ -37,7 +35,6 @@ type SettingsTab =
   | "workspace"
   | "team"
   | "roles"
-  | "channels"
   | "ai"
   | "knowledge"
   | "automation"
@@ -50,7 +47,6 @@ const TABS: { value: SettingsTab; label: string; icon: LucideIcon | React.Compon
   { value: "workspace", label: "Workspace", icon: Building2 },
   { value: "team", label: "Team", icon: Users },
   { value: "roles", label: "Roles", icon: ShieldCheck },
-  { value: "channels", label: "Channels", icon: Radio },
   { value: "ai", label: "AI", icon: CuriousdevsLogo },
   { value: "knowledge", label: "Knowledge", icon: Database },
   { value: "notifications", label: "Notifications", icon: Bell },
@@ -182,7 +178,6 @@ function SettingsPageInner() {
             {activeTab === "workspace" && <WorkspaceSection key={`${searchParams.get("view") ?? "default"}-${searchParams.get("section") ?? ""}`} />}
             {activeTab === "team" && (businessMode ? <LivePeopleAccess /> : <TeamSection />)}
             {activeTab === "roles" && (businessMode ? <LivePeopleAccess initialSection="roles" /> : <RolesSection />)}
-            {activeTab === "channels" && <ChannelsSection />}
             {activeTab === "ai" && <AISection />}
             {activeTab === "knowledge" && <KnowledgeSection />}
             {activeTab === "notifications" && <NotificationsSection />}

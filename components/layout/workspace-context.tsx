@@ -22,6 +22,7 @@ function workspaceFromPath(pathname: string): WorkspaceId {
   if (pathname === "/portfolio" || pathname.startsWith("/portfolio/")) return "portfolio";
   if (pathname === "/team" || pathname.startsWith("/team/")) return "team-chat";
   if (pathname === "/setup") return "business";
+  if (pathname === "/plugins" || pathname.startsWith("/plugins/")) return "business";
   if (pathname === "/settings" || pathname.startsWith("/settings/")) return "business";
   if (["/ai", "/agents", "/memory", "/evaluations"].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) return "business";
   return "crm-sales";
