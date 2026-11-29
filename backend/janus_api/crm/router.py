@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -1596,26 +1597,63 @@ async def delete_web_form(form_id: Identifier, actor: SourcesManager, db: Db) ->
     )
 
 
+@router.get("/web-forms/{form_id}/embed")
+async def web_form_embed(form_id: Identifier, actor: SourcesManager, db: Db) -> dict[str, str]:
+    return await web_forms.embed(db, actor.session.tenant_id, form_id)
+
+
 @router.post(
     "/web-forms/{slug}/submit",
     response_model=schemas.WebFormSubmitOut,
     status_code=201,
+    openapi_extra={
+        "requestBody": {
+            "content": {
+                "application/json": {"schema": schemas.WebFormSubmitIn.model_json_schema()},
+                "application/x-www-form-urlencoded": {"schema": {"type": "object"}},
+            }
+        }
+    },
 )
-async def submit_web_form(
-    slug: str,
-    data: schemas.WebFormSubmitIn,
-    db: Db,
-    request: Request,
-) -> schemas.WebFormSubmitOut:
-    _tenant_id, receipt = await web_forms.submit_form(
-        db,
-        slug,
-        data.data,
-        ip=request_ip(request),
-        idempotency_key=request.headers.get("Idempotency-Key"),
-    )
+async def submit_web_form(slug: str, db: Db, request: Request) -> Response:
+    """A public submission. JSON ({"data": {...}}) from apps and scripts, or a plain HTML form
+    post from the embed snippet (works without JavaScript): the browser is then sent to the
+    form's thank-you page, or shown a short thank-you note. Same quota, size limit and bot trap
+    either way."""
+    from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+    from janus_api.crm.web_form_posts import read_submission, thank_you_html
+    from janus_api.sources.schemas import ReceiptOut
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,99}", slug):
+        raise ApiError("form_not_found", "Form not found or inactive", 404)
+    answers, browser, key = await read_submission(request)
+    # Script calls from another site read the answer; nothing private is in it.
+    cors = {"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"}
+    try:
+        if answers.pop("_janus_hp", ""):
+            # A bot filled the hidden field: thank it and keep nothing.
+            receipt = ReceiptOut(id="0", duplicate=True)
+        else:
+            _tenant_id, receipt = await web_forms.submit_form(
+                db, slug, answers, ip=request_ip(request), idempotency_key=key
+            )
+    except ApiError as error:
+        if browser == "page":
+            return HTMLResponse(thank_you_html(error.message, ok=False), error.status, cors)
+        return JSONResponse(
+            {"error": {"code": error.code, "message": error.message}}, error.status, cors
+        )
+    page = await web_forms.thank_you_page(db, slug)
+    if browser == "page":
+        if page:
+            return RedirectResponse(page, 303, cors)
+        return HTMLResponse(thank_you_html("Thank you. We will be in touch soon."), 200, cors)
     # The lead is made by the worker a moment later; the receipt is the visitor's proof.
-    return schemas.WebFormSubmitOut(receiptId=receipt.id, duplicate=receipt.duplicate)
+    out = schemas.WebFormSubmitOut(
+        receiptId=receipt.id, duplicate=receipt.duplicate, redirectUrl=page
+    )
+    return JSONResponse(out.model_dump(), 201, cors)
 
 
 # ---------------------------------------------------------------------------
