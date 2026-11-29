@@ -717,6 +717,8 @@ def list_presets() -> list[schemas.PresetOut]:
             }
         )
         for key, preset in PRESETS.items()
+        # Marketplaces are connected in Plugins, with their own receivers.
+        if preset.group != "Marketplaces"
     ]
 
 

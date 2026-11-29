@@ -115,3 +115,39 @@ export interface PluginRoute {
   leads: number;
   lastEventAt: string | null;
 }
+
+/** A marketplace account's ways in and how its leads are arriving (backend plugins/marketplaces/). */
+export interface MarketplaceDetails {
+  connectionId: string;
+  plugin: string;
+  push: boolean;
+  email: boolean;
+  pull: boolean;
+  guided: boolean;
+  /** The full private URL: only right after connecting or making a new one. */
+  intakeUrl: string | null;
+  intakeHint: string | null;
+  guidedEmail: { subject: string; body: string } | null;
+  keyHint: string | null;
+  pollEnabled: boolean;
+  lastCallAt: string | null;
+  lastOkAt: string | null;
+  nextAt: string | null;
+  blockedUntil: string | null;
+  problem: string | null;
+  backfillFrom: string | null;
+  reachedAt: string | null;
+  backfillPercent: number | null;
+  keyAliveUntil: string | null;
+  pulled: number;
+  pullOnly: number;
+  pushed: number;
+  pushedAt: string | null;
+  emails: number;
+  emailedAt: string | null;
+  unmapped: number;
+  maxBackfillDays: number | null;
+  warnings: string[];
+}
+
+export interface MarketplaceConnected extends PluginConnectionSecret { marketplace: MarketplaceDetails }

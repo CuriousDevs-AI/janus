@@ -12,6 +12,7 @@ from janus_api.audit.service import purge_expired as purge_expired_audit
 from janus_api.auth import models as auth_models
 from janus_api.business.engine import run_once as run_workflow_once
 from janus_api.business.report_mail import run_once as report_once
+from janus_api.core import redact
 from janus_api.core.db import check_database_role, session_factory
 from janus_api.crm.morning import run_once as morning_once
 from janus_api.crm.quotes_jobs import expire_once as quote_expire_once
@@ -20,6 +21,7 @@ from janus_api.crm.reminders import run_once as remind_once
 from janus_api.crm.sequences_runner import run_once as sequence_once
 from janus_api.crm.sequences_runner import sweep_once as sequence_sweep
 from janus_api.knowledge.worker import index_once as knowledge_once
+from janus_api.plugins.marketplaces.poller import poll_once as marketplace_poll_once
 from janus_api.portfolio.alerts import add_owner_defaults
 from janus_api.portfolio.alerts import run_once as alert_once
 from janus_api.portfolio.digest import run_once as digest_once
@@ -60,6 +62,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     ],
     "quotes": [("quote_expiry", quote_expire_once), ("quote_reminders", quote_remind_once)],
     "knowledge": [("knowledge_index", knowledge_once)],
+    # IndiaMART and TradeIndia pull keys: one rate-limited provider call per run.
+    "marketplaces": [("marketplace_pull", marketplace_poll_once)],
 }
 
 
@@ -79,6 +83,8 @@ assert auth_models  # Register the users table referenced by lead ownership fore
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    # Pull keys ride in provider query strings (IndiaMART, TradeIndia); httpx logs URLs.
+    redact.install()
     await check_database_role()
     factory = session_factory()
     async with factory() as db:

@@ -41,6 +41,7 @@ from janus_api.it.router import router as it_router
 from janus_api.knowledge.router import router as knowledge_router
 from janus_api.operations.router import router as operations_router
 from janus_api.org.router import router as org_router
+from janus_api.plugins.marketplaces.router import router as marketplaces_router
 from janus_api.plugins.router import router as plugins_router
 from janus_api.portfolio.router import router as portfolio_router
 from janus_api.projects.effort import router as effort_router
@@ -119,6 +120,7 @@ app.include_router(goals_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(whatsapp_router)
 app.include_router(channels_router)
 app.include_router(plugins_router)
+app.include_router(marketplaces_router)
 app.include_router(calls_router)
 app.include_router(calls_public_router)
 app.include_router(push_router)

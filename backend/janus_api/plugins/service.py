@@ -24,7 +24,7 @@ from janus_api.plugins import registry, schemas, words
 from janus_api.plugins.catalog import CATEGORIES, Plugin
 from janus_api.plugins.models import PluginConnection, PluginRoute
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
-from janus_api.sources.presets import CANONICAL, PRESETS, TOKEN_IN_URL
+from janus_api.sources.presets import CANONICAL, MARKETPLACE_PRESETS, PRESETS, TOKEN_IN_URL
 from janus_api.whatsapp.models import WhatsAppConnection
 
 LEAD_ENDPOINTS = {"webhook", "embed", "api_key", "csv"}
@@ -372,6 +372,17 @@ def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
         "api_key": "api",
         "oauth": "whatsapp",
     }.get(source.kind)
+    if source.kind == "webhook" and source.preset in MARKETPLACE_PRESETS:
+        from janus_api.plugins.marketplaces.service import intake_base
+
+        # Its own intake (plugins/marketplaces); the token is in the path, shown once.
+        return schemas.EndpointOut(
+            sourceId=str(source.id),
+            kind=source.kind,
+            preset=source.preset,
+            ingestUrl=intake_base(source),
+            auth="url_token",
+        )
     if source.kind == "webhook":
         auth = (
             "hmac"
@@ -436,6 +447,9 @@ async def _connection_rows(
     )
     names, default = await _crm_names(db, tenant_id)
     stats = await _stats(db, tenant_id, [s.id for s in sources])
+    from janus_api.plugins.marketplaces.service import health_notes
+
+    notes = await health_notes(db, tenant_id, plugins)
     out = []
     for plugin in plugins:
         spec = registry.PLUGINS.get(plugin.plugin)
@@ -447,6 +461,10 @@ async def _connection_rows(
                 stat[key] += value
         number = numbers.get(plugin.id)
         health, reason = _health(plugin, spec, mine, number, own_routes, stat)
+        if notes.get(plugin.id) and health != "disconnected":
+            # What the provider's own rules need from the admin (marketplaces).
+            earlier = reason if health == "needs_attention" else ""
+            health, reason = "needs_attention", " ".join([earlier, *notes[plugin.id]]).strip()
         out.append(
             schemas.ConnectionOut(
                 id=str(plugin.id),
@@ -534,6 +552,10 @@ async def validate_crm(db: AsyncSession, tenant_id: int, crm_id: int | None) -> 
 
 
 def _callback(source: SourceConnection, secret: str | None) -> str | None:
+    if source.preset in MARKETPLACE_PRESETS:
+        from janus_api.plugins.marketplaces.service import intake_url
+
+        return intake_url(source, secret) if secret else None
     url = _endpoint(source).ingestUrl
     if url and secret and source.kind == "webhook" and source.preset in TOKEN_IN_URL:
         return f"{url}?token={secret}"
@@ -549,6 +571,12 @@ async def connect(
     availability, note = registry.availability(spec, get_settings())
     if availability != "available":
         raise ApiError("plugin_unavailable", note or f"{spec.name} cannot be connected yet.", 422)
+    if spec.key in MARKETPLACE_PRESETS:
+        raise ApiError(
+            "use_marketplace_setup",
+            f"Connect {spec.name} with its own steps on this page (keys, URL or email).",
+            422,
+        )
     if spec.endpoint not in LEAD_ENDPOINTS:
         raise ApiError(
             "use_number_setup",

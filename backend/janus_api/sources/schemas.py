@@ -106,21 +106,14 @@ class ConnectionUpdate(ConnectionCreate):
 
 class ConnectionOut(BaseModel):
     id: str
-    source: Literal["webhook", "phone_call", "website", "api", "csv_import", "whatsapp"] = "webhook"
+    source: Literal[
+        "webhook", "phone_call", "website", "api", "csv_import", "whatsapp", "indiamart", "email"
+    ] = "webhook"
     name: str
     description: str
     connectionKind: Literal["webhook", "embed", "api_key", "csv", "oauth"] = "webhook"
-    preset: Literal[
-        "custom",
-        "exotel",
-        "knowlarity",
-        "myoperator",
-        "tata_tele",
-        "google_ads_lead_form",
-        "zapier",
-        "make",
-        "pabbly",
-    ] = "custom"
+    # A key of sources.presets.PRESETS (marketplace accounts made in Plugins included).
+    preset: str = "custom"
     status: Literal["connected", "available", "disconnected"]
     fieldMapping: list[FieldMapping]
     webhookUrl: str | None = None

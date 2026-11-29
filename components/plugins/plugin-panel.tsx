@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, formatDateTime } from "@/lib/utils";
 import { AVAILABILITY_LABEL, HEALTH_LABEL, HealthDot, IndiaBadge } from "./plugin-meta";
+import { MarketplaceConnect, MarketplaceDetailsPanel } from "./marketplace";
 import { SyncLog } from "./sync-log";
 
 const selectClass = "h-8 w-full border border-border bg-surface px-2 text-xs text-foreground focus:border-accent focus:outline-none";
@@ -111,6 +112,8 @@ export function PluginPanel({
                 ways={plugin.key === "email_inbox" ? ["email"] : ["facebook", "provider", "meta"]}
               />
             </>
+          ) : plugin.category === "Marketplaces" ? (
+            <MarketplaceConnect plugin={plugin} crms={crms} onConnected={reload} />
           ) : plugin.methods.some((m) => m.method === "upload") ? (
             <UploadForm crms={crms} onDone={reload} />
           ) : (
@@ -329,7 +332,8 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           {connection.tokenExpiresAt && <p className="text-xs text-muted-foreground">Sign-in expires {formatDateTime(connection.tokenExpiresAt)}.</p>}
 
           {chat && number && <NumbersManager numbers={[number]} onChanged={onChanged} />}
-          {endpoint?.kind === "webhook" && endpoint.ingestUrl && (
+          {connection.category === "Marketplaces" && <MarketplaceDetailsPanel connection={connection} onChanged={onChanged} />}
+          {endpoint?.kind === "webhook" && endpoint.ingestUrl && connection.category !== "Marketplaces" && (
             <div className="flex flex-col gap-2">
               <SecretValue title="URL to paste" value={endpoint.ingestUrl} />
               <p className="text-xs text-muted-foreground">
