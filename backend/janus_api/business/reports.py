@@ -19,7 +19,16 @@ from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.business.advisor import AdvisorOut, advise
 from janus_api.business.models import ReportPins, ReportSchedule, SavedReport
-from janus_api.business.report_figures import AGENT_NAMES, ALL_NAMES, Figures, all_figures, figures
+from janus_api.business.report_figures import (
+    AGENT_NAMES,
+    ALL_NAMES,
+    SALES_REPORTS,
+    Figures,
+    all_figures,
+    figures,
+    sales_for,
+    with_books,
+)
 from janus_api.business.report_mail import current, deliver, next_due
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
@@ -143,7 +152,17 @@ async def read_figures(actor: Reports, db: Db, period: PeriodKey = "month") -> F
     seen = await current(db, actor.user.id, tenant_id, period)
     if seen is None:
         return FiguresOut(readable=False)
-    return FiguresOut(readable=True, period=seen[1], figures=all_figures(seen[0]))
+    shown = all_figures(seen[0])
+    # Sales reports come from CRM's analytics engine under this person's CRM scope, so they say
+    # exactly what Sales Analytics says.
+    for report in SALES_REPORTS:
+        found = await sales_for(db, report, tenant_id, actor.user.id, actor.permissions, period)
+        # Without CRM team access (a Portfolio analyst) the company figures stay as they were.
+        if found is not None:
+            shown[report] = (
+                with_books(found, shown.get(report)) if report == "sales-summary" else found
+            )
+    return FiguresOut(readable=True, period=seen[1], figures=shown)
 
 
 @router.get("/business/advisor", response_model=AdvisorOut)

@@ -18,11 +18,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-const STAGE_WEIGHTS: Record<string, number> = {
-  new: 5, contacted: 10, qualified: 20, demo: 40,
-  proposal: 60, negotiation: 75, approval: 90,
-};
-
 function periodLabel(p: string) {
   const [y, m] = p.split("-");
   return new Date(Number(y), Number(m) - 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
@@ -189,9 +184,9 @@ export default function ForecastPage() {
             </TableHeader>
             <TableBody>
               {(() => {
-                const breakdown = f?.stageBreakdown ?? Object.entries(STAGE_WEIGHTS).map(([stage, weight]) => ({
-                  stage, count: 0, value: "0", weight, weightedValue: "0",
-                }));
+                // Only the stages the forecast returned; no invented rows or weights.
+                const breakdown = f?.stageBreakdown ?? [];
+                if (!breakdown.length) return <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">No open deals are expected to close in this month.</TableCell></TableRow>;
                 const maxVal = Math.max(...breakdown.map((s) => Number(s.value)), 1);
                 return breakdown.map((s) => (
                   <TableRow key={s.stage}>

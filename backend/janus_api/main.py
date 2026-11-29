@@ -21,6 +21,7 @@ from janus_api.calls.router import router as calls_router
 from janus_api.channels.router import router as channels_router
 from janus_api.core.db import check_database_role
 from janus_api.core.errors import install_errors
+from janus_api.crm.analytics_router import router as crm_analytics_router
 from janus_api.crm.quotes_router import public as quotes_public_router
 from janus_api.crm.quotes_router import router as quotes_router
 from janus_api.crm.router import router as crm_router
@@ -105,6 +106,7 @@ app.include_router(crm_router)
 app.include_router(sequences_router)
 app.include_router(quotes_router)
 app.include_router(quotes_public_router)
+app.include_router(crm_analytics_router)
 app.include_router(goals_router)
 app.include_router(whatsapp_router)
 app.include_router(channels_router)

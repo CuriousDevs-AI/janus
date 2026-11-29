@@ -17,6 +17,7 @@ from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import crm_access, schemas
+from janus_api.crm.analytics import CONNECTED_OUTCOMES
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 from janus_api.crm.service import visible_owners
 
@@ -466,7 +467,7 @@ async def analysis(
                 func.count(Activity.id).filter(
                     Activity.kind == "call",
                     Activity.completed_at >= start,
-                    Activity.outcome.in_(("connected", "interested", "follow_up", "completed")),
+                    Activity.outcome.in_(CONNECTED_OUTCOMES),
                 ),
                 func.count(Activity.id).filter(Activity.completed_at >= start),
             ).where(*filters)
@@ -563,7 +564,7 @@ async def team_stats(
                 .filter(Activity.completed_at.is_not(None))
                 .label("completed"),
                 func.count(Activity.id)
-                .filter(Activity.kind == "call", Activity.outcome == "connected")
+                .filter(Activity.kind == "call", Activity.outcome.in_(CONNECTED_OUTCOMES))
                 .label("calls_connected"),
             )
             .join(User, User.id == Activity.assigned_to)

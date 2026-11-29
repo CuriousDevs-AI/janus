@@ -1,0 +1,45 @@
+/** How Sales Analytics writes numbers: Indian grouping, rupees, minutes as h/m, honest dashes. */
+
+export const DASH = "—";
+
+export function inr(value: string | number | null | undefined, compact = false): string {
+  if (value === null || value === undefined || value === "") return DASH;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DASH;
+  if (compact) {
+    if (Math.abs(n) >= 1e7) return `₹${(n / 1e7).toFixed(2)} Cr`;
+    if (Math.abs(n) >= 1e5) return `₹${(n / 1e5).toFixed(2)} L`;
+  }
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: n % 1 === 0 ? 0 : 2, minimumFractionDigits: 0 }).format(n);
+}
+
+export function count(value: number | null | undefined): string {
+  if (value === null || value === undefined) return DASH;
+  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(value);
+}
+
+export function pct(value: number | null | undefined): string {
+  return value === null || value === undefined ? DASH : `${value.toFixed(value % 1 === 0 ? 0 : 1)}%`;
+}
+
+/** Minutes as "45 min", "3 h 10 min", "2 d 4 h". */
+export function minutes(value: number | null | undefined): string {
+  if (value === null || value === undefined) return DASH;
+  if (value < 1) return "< 1 min";
+  if (value < 60) return `${Math.round(value)} min`;
+  if (value < 60 * 24) { const h = Math.floor(value / 60); const m = Math.round(value % 60); return m ? `${h} h ${m} min` : `${h} h`; }
+  const d = Math.floor(value / 1440); const h = Math.round((value % 1440) / 60);
+  return h ? `${d} d ${h} h` : `${d} d`;
+}
+
+export function days(value: number | null | undefined): string {
+  if (value === null || value === undefined) return DASH;
+  return `${value.toFixed(value < 10 && value % 1 !== 0 ? 1 : 0)} ${value === 1 ? "day" : "days"}`;
+}
+
+/** Change against the comparison period, as a signed percentage; null when it cannot be said. */
+export function change(now: number | null | undefined, before: number | null | undefined): number | null {
+  if (now === null || now === undefined || before === null || before === undefined) return null;
+  if (before === 0) return now === 0 ? 0 : null;
+  return Math.round(((now - before) / Math.abs(before)) * 100);
+}
