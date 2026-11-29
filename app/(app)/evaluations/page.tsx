@@ -11,9 +11,21 @@ import { useApi } from "@/lib/api/use-api";
 import { can } from "@/lib/permissions";
 import { Badge } from "@/components/ui/badge";
 import type { PortfolioAsked } from "@/features/portfolio";
+import type { SavedTurn } from "@/components/ai/saved-chat";
 
 type Feature = { feature: string; name: string; calls: number; failed: number; medianMs: number | null; slowestMs: number | null; helpful: number; notHelpful: number };
 type Quality = { month: string; features: Feature[] };
+/** One answer the viewer was given, from Janus Intelligence (Portfolio) or the CRM assistant. */
+type Answer = { id: string; question: string; answer: string; where: string; cites: number; grounded: boolean; createdAt: string };
+
+/** A CRM assistant turn: "rules" answers are worked out from the CRM's own figures; an AI answer
+ *  is grounded when it lists the records it used. */
+function fromCrm(turn: SavedTurn): Answer {
+  const meta = turn.meta as { mode?: "rules" | "ai"; items?: unknown[] };
+  const cites = Array.isArray(meta.items) ? meta.items.length : 0;
+  const mode = meta.mode ?? "rules";
+  return { id: `crm-${turn.id}`, question: turn.question, answer: turn.answer, where: mode === "ai" ? "CRM assistant · AI" : "CRM assistant · from your figures", cites, grounded: mode === "rules" || cites > 0, createdAt: turn.createdAt };
+}
 
 const percent = (part: number, whole: number) => whole ? `${Math.round((part / whole) * 100)}%` : "—";
 const ms = (value: number | null) => value === null ? "—" : value < 1000 ? `${value} ms` : `${(value / 1000).toFixed(1)} s`;
@@ -30,8 +42,12 @@ export default function AIDashboardPage() {
   const manage = can(session, "ai:manage");
   const quality = useApi<Quality>(manage ? "/ai/quality" : null);
   const history = useApi<PortfolioAsked[]>("/portfolio/intelligence/history");
+  const crmChat = useApi<SavedTurn[]>("/ai/chats/crm-sales");
   const features = quality.data?.features ?? [];
-  const answers = history.data ?? [];
+  const answers: Answer[] = [
+    ...(history.data ?? []).map((item) => ({ id: `p-${item.id}`, question: item.question, answer: item.answer, where: item.model, cites: item.sources.length, grounded: item.grounded, createdAt: item.createdAt })),
+    ...(crmChat.data ?? []).map(fromCrm),
+  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   const calls = features.reduce((sum, f) => sum + f.calls, 0);
   const failed = features.reduce((sum, f) => sum + f.failed, 0);
   const up = features.reduce((sum, f) => sum + f.helpful, 0);
@@ -75,16 +91,16 @@ export default function AIDashboardPage() {
 
       <section className="rounded-lg border border-border bg-surface">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold">Your model answers</h2>
+          <h2 className="text-sm font-semibold">Your answers</h2>
           <span className="text-xs text-muted-foreground">{answers.length ? `${percent(grounded, answers.length)} cite your records (${grounded} of ${answers.length})` : "Only you see these"}</span>
         </div>
-        {history.loading && !answers.length ? <p className="px-4 py-3 text-sm text-muted-foreground" role="status">Reading your answers…</p>
-          : !answers.length ? <p className="px-4 py-4 text-sm text-muted-foreground">None yet. Ask with a model in <Link href={assistant} className="text-accent hover:underline">Janus Intelligence</Link>; each answer shows here with whether it cited your records.</p>
-          : <ul className="divide-y divide-border">{[...answers].reverse().slice(0, 20).map((item) => <li key={item.id} className="flex flex-col gap-1 px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+        {(history.loading || crmChat.loading) && !answers.length ? <p className="px-4 py-3 text-sm text-muted-foreground" role="status">Reading your answers…</p>
+          : !answers.length ? <p className="px-4 py-4 text-sm text-muted-foreground">None yet. Ask in <Link href={assistant} className="text-accent hover:underline">Janus Intelligence</Link> or the <Link href="/ai?workspace=crm-sales" className="text-accent hover:underline">CRM assistant</Link>; each answer shows here with whether it cited your records.</p>
+          : <ul className="divide-y divide-border">{answers.slice(0, 20).map((item) => <li key={item.id} className="flex flex-col gap-1 px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between sm:gap-4">
             <div className="min-w-0"><p className="font-medium">{item.question}</p><p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{item.answer}</p></div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              <Badge variant={item.grounded ? "success" : "warning"}>{item.grounded ? `Cites ${item.sources.length}` : "Cites nothing"}</Badge>
-              <span>{item.model}</span>
+              <Badge variant={item.grounded ? "success" : "warning"}>{item.cites ? `Cites ${item.cites}` : item.grounded ? "From your figures" : "Cites nothing"}</Badge>
+              <span>{item.where}</span>
             </div>
           </li>)}</ul>}
       </section>
