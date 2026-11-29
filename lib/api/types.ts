@@ -632,50 +632,6 @@ export interface CustomerAccount {
   lastInvoiceOn: string | null;
 }
 
-export interface DashboardStats {
-  totalLeads: number;
-  newLeadsToday: number;
-  newLeadsWeek: number;
-  openDeals: number;
-  pipelineValue: string;
-  wonValue: string;
-  wonDeals: number;
-  lostDeals: number;
-  conversionRate: string;
-  avgCycleDays: string | null;
-}
-
-export interface FunnelData {
-  stage: string;
-  count: number;
-  value: string;
-}
-
-export interface RepData {
-  ownerId: string | null;
-  name: string;
-  leads: number;
-  wonDeals: number;
-  wonValue: string;
-  openLeads: number;
-  conversionRate: string;
-}
-
-export interface SourceBreakdown {
-  source: string;
-  leads: number;
-  won: number;
-  wonValue: string;
-  conversionRate: string;
-}
-
-export interface DailyPoint {
-  date: string;
-  leads: number;
-  wonDeals: number;
-  wonValue: string;
-}
-
 export interface CustomerListRow {
   contactId: string;
   name: string;
@@ -791,19 +747,6 @@ export interface CrmAttachment {
   uploadedBy: string;
   createdAt: string;
 }
-
-export interface EmailTemplate {
-  id: string;
-  name: string;
-  subject: string;
-  bodyHtml: string;
-  variables: string[];
-  category: string | null;
-  active: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
 
 export interface WebFormFieldConfig {
   name: string;
