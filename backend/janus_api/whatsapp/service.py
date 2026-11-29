@@ -17,6 +17,7 @@ from janus_api.core import blobstore, paging
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, digest, now, random_token
+from janus_api.core.tenancy import current_tenant
 from janus_api.crm.crm_access import crm_scope
 from janus_api.crm.models import Contact, CrmWorkspace, Deal, Lead
 from janus_api.crm.service import get_contact
@@ -48,13 +49,14 @@ def decrypt(value: str) -> str:
 
 
 async def all_numbers(db: AsyncSession) -> list[WhatsAppConnection]:
-    """The company's numbers, default first (RLS keeps it to this company)."""
+    """The company's numbers, default first. Filtered to the request's company explicitly, not
+    only by RLS, so a role that bypasses RLS still cannot see another company's numbers."""
     return list(
         (
             await db.scalars(
-                select(WhatsAppConnection).order_by(
-                    WhatsAppConnection.is_default.desc(), WhatsAppConnection.id
-                )
+                select(WhatsAppConnection)
+                .where(WhatsAppConnection.tenant_id == current_tenant())
+                .order_by(WhatsAppConnection.is_default.desc(), WhatsAppConnection.id)
             )
         ).all()
     )
@@ -62,7 +64,7 @@ async def all_numbers(db: AsyncSession) -> list[WhatsAppConnection]:
 
 async def number(db: AsyncSession, number_id: int | None = None) -> WhatsAppConnection:
     """One number by its id, or the company's default number."""
-    query = select(WhatsAppConnection)
+    query = select(WhatsAppConnection).where(WhatsAppConnection.tenant_id == current_tenant())
     if number_id is not None:
         query = query.where(WhatsAppConnection.connection_id == number_id)
     else:
@@ -1803,7 +1805,11 @@ async def disconnect_number(db: AsyncSession, actor: Actor, number_id: int, ip: 
         other = await db.scalar(
             select(WhatsAppConnection)
             .join(SourceConnection, SourceConnection.id == WhatsAppConnection.connection_id)
-            .where(SourceConnection.status == "connected")
+            .where(
+                SourceConnection.status == "connected",
+                SourceConnection.tenant_id == row.tenant_id,
+                WhatsAppConnection.tenant_id == row.tenant_id,
+            )
             .order_by(WhatsAppConnection.id)
             .limit(1)
         )

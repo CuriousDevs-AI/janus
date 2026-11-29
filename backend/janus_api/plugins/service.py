@@ -421,7 +421,10 @@ async def _connection_rows(
         n.plugin_connection_id: n
         for n in (
             await db.scalars(
-                select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id.in_(ids))
+                select(WhatsAppConnection).where(
+                    WhatsAppConnection.tenant_id == tenant_id,
+                    WhatsAppConnection.plugin_connection_id.in_(ids),
+                )
             )
         ).all()
     }
@@ -639,7 +642,10 @@ async def rename(
     for source in await _sources(db, plugin):
         source.name = data.label
     number = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id == plugin.id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == plugin.tenant_id,
+            WhatsAppConnection.plugin_connection_id == plugin.id,
+        )
     )
     if number is not None:
         number.label = data.label[:80]
@@ -653,7 +659,10 @@ async def disconnect(db: AsyncSession, actor: Actor, connection_id: int, ip: str
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
     plugin = await get_plugin(db, tenant_id, connection_id)
     number = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id == plugin.id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == plugin.tenant_id,
+            WhatsAppConnection.plugin_connection_id == plugin.id,
+        )
     )
     if number is not None:
         from janus_api.whatsapp.service import disconnect_number
@@ -761,7 +770,10 @@ async def test(
         )
     )
     number = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id == plugin.id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == plugin.tenant_id,
+            WhatsAppConnection.plugin_connection_id == plugin.id,
+        )
     )
     if number is not None:
         from janus_api.whatsapp.service import check_health
@@ -1098,7 +1110,10 @@ async def _after_route_change(
 ) -> None:
     """A chat number's CRM lives on its route; the number's own copy follows."""
     number = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.plugin_connection_id == plugin.id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == plugin.tenant_id,
+            WhatsAppConnection.plugin_connection_id == plugin.id,
+        )
     )
     if number is not None:
         first = await _first_route(db, plugin.id)

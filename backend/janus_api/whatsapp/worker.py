@@ -45,7 +45,8 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         account = (
             await db.scalars(
                 select(WhatsAppConnection).where(
-                    WhatsAppConnection.connection_id == message.connection_id
+                    WhatsAppConnection.tenant_id == message.tenant_id,
+                    WhatsAppConnection.connection_id == message.connection_id,
                 )
             )
         ).one()
@@ -207,7 +208,8 @@ async def fetch_media_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         account = (
             await db.scalars(
                 select(WhatsAppConnection).where(
-                    WhatsAppConnection.connection_id == thread.connection_id
+                    WhatsAppConnection.tenant_id == thread.tenant_id,
+                    WhatsAppConnection.connection_id == thread.connection_id,
                 )
             )
         ).one()
@@ -255,7 +257,8 @@ async def reassign_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         account = (
             await db.scalars(
                 select(WhatsAppConnection).where(
-                    WhatsAppConnection.connection_id == thread.connection_id
+                    WhatsAppConnection.tenant_id == thread.tenant_id,
+                    WhatsAppConnection.connection_id == thread.connection_id,
                 )
             )
         ).one()
@@ -295,7 +298,8 @@ async def sla_alert_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         account = (
             await db.scalars(
                 select(WhatsAppConnection).where(
-                    WhatsAppConnection.connection_id == thread.connection_id
+                    WhatsAppConnection.tenant_id == thread.tenant_id,
+                    WhatsAppConnection.connection_id == thread.connection_id,
                 )
             )
         ).one()

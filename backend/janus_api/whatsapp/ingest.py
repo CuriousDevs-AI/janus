@@ -55,7 +55,10 @@ async def resolve(db: AsyncSession, key: str) -> tuple[SourceConnection, WhatsAp
     ).one()
     account = (
         await db.scalars(
-            select(WhatsAppConnection).where(WhatsAppConnection.connection_id == source.id)
+            select(WhatsAppConnection).where(
+                WhatsAppConnection.tenant_id == source.tenant_id,
+                WhatsAppConnection.connection_id == source.id,
+            )
         )
     ).one()
     return source, account
@@ -310,7 +313,8 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     account = (
         await db.scalars(
             select(WhatsAppConnection).where(
-                WhatsAppConnection.connection_id == receipt.connection_id
+                WhatsAppConnection.tenant_id == receipt.tenant_id,
+                WhatsAppConnection.connection_id == receipt.connection_id,
             )
         )
     ).one()

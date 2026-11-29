@@ -73,7 +73,10 @@ async def _context(db: AsyncSession, thread: Conversation, limit: int = 30) -> t
     """(channel name, CRM facts, transcript) for one chat. Notes and system lines stay out."""
     contact = await db.get(Contact, thread.contact_id)
     account = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.connection_id == thread.connection_id)
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == thread.tenant_id,
+            WhatsAppConnection.connection_id == thread.connection_id,
+        )
     )
     lead = await db.get(Lead, thread.lead_id) if thread.lead_id else None
     deal = (
