@@ -74,6 +74,7 @@ export function CrmAssistant() {
     id: turn.id, q: turn.q, pending: turn.pending, error: turn.error,
     body: turn.a && <AnswerBody answer={turn.a} onAsk={(text) => void ask(text)} />,
     copy: turn.a ? [turn.a.answer, ...turn.a.items.map((item) => `${item.label}: ${item.detail}`)].join("\n") : undefined,
+    feedback: turn.a?.mode === "ai" ? "crm_assistant" : undefined,
   }));
 
   return (

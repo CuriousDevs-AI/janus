@@ -154,3 +154,102 @@ async def summary(db: AsyncSession, month: str | None) -> UsageSummary:
         budgets=budgets,
         recent=[gateway.usage_out(row) for row in recent],
     )
+
+
+# ── Quality: how each AI feature holds up, for the whole company ──
+class FeatureQuality(BaseModel):
+    feature: str
+    name: str
+    calls: int
+    failed: int
+    medianMs: int | None
+    slowestMs: int | None
+    helpful: int
+    notHelpful: int
+
+
+class Quality(BaseModel):
+    month: str
+    features: list[FeatureQuality]
+
+
+async def quality(db: AsyncSession, month: str | None) -> Quality:
+    """Per AI feature this month: calls, failures, typical and slow (95th percentile) reply
+    times, and what people said about its answers. Counts only: no question or answer is read."""
+    from sqlalchemy import text
+
+    label, start, end = month_bounds(month)
+    window = [AIUsage.created_at >= start, AIUsage.created_at < end]
+    done = AIUsage.status != "pending"
+    timed = AIUsage.latency_ms.is_not(None) & (AIUsage.status == "succeeded")
+    rows = (
+        await db.execute(
+            select(
+                AIUsage.feature,
+                func.count().filter(done),
+                func.count().filter(AIUsage.status == "failed"),
+                func.percentile_cont(0.5).within_group(AIUsage.latency_ms).filter(timed),
+                func.percentile_cont(0.95).within_group(AIUsage.latency_ms).filter(timed),
+            )
+            .where(*window)
+            .group_by(AIUsage.feature)
+        )
+    ).all()
+    votes = {
+        str(r[0]): (int(r[1]), int(r[2]))
+        for r in (
+            await db.execute(
+                text(
+                    "SELECT feature, count(*) FILTER (WHERE helpful),"
+                    " count(*) FILTER (WHERE NOT helpful) FROM ai_feedback"
+                    " WHERE created_at >= :start AND created_at < :end GROUP BY feature"
+                ),
+                {"start": start, "end": end},
+            )
+        ).all()
+    }
+    seen: dict[str, FeatureQuality] = {}
+    for feature, calls, failed, median, slowest in rows:
+        if feature == "connection_test":
+            continue
+        up, down = votes.get(str(feature), (0, 0))
+        seen[str(feature)] = FeatureQuality(
+            feature=str(feature),
+            name=feature_name(str(feature)),
+            calls=int(calls),
+            failed=int(failed),
+            medianMs=round(median) if median is not None else None,
+            slowestMs=round(slowest) if slowest is not None else None,
+            helpful=up,
+            notHelpful=down,
+        )
+    for feature, (up, down) in votes.items():
+        if feature not in seen:
+            seen[feature] = FeatureQuality(
+                feature=feature,
+                name=feature_name(feature),
+                calls=0,
+                failed=0,
+                medianMs=None,
+                slowestMs=None,
+                helpful=up,
+                notHelpful=down,
+            )
+    ordered = sorted(seen.values(), key=lambda q: (-q.calls, q.name))
+    return Quality(month=label, features=ordered)
+
+
+FEEDBACK_FEATURES = tuple(f for f in FEATURES if f != "connection_test")
+
+
+async def feedback(
+    db: AsyncSession, tenant_id: int, user_id: int, feature: str, helpful: bool
+) -> None:
+    from sqlalchemy import text
+
+    await db.execute(
+        text(
+            "INSERT INTO ai_feedback (tenant_id, user_id, feature, helpful) VALUES (:t, :u, :f, :h)"
+        ),
+        {"t": tenant_id, "u": user_id, "f": feature, "h": helpful},
+    )

@@ -182,6 +182,7 @@ export function Intelligence({ list: all, period, company, department, offset, w
   const chatTurns: ChatTurn[] = shown.map((turn) => ({
     id: turn.id, q: turn.q, pending: turn.pending, error: turn.error,
     body: turn.rules ? <RulesAnswer answer={turn.rules} /> : turn.ai ? <ModelAnswer answer={turn.ai} /> : undefined,
+    feedback: turn.ai ? "portfolio_question" : undefined,
     copy: turn.ai ? turn.ai.answer : turn.rules ? [turn.rules.text, ...(turn.rules.rows ?? []).map(([label, value]) => `${label.replace(/^↳\s*/, "")}: ${value}`)].join("\n") : undefined,
   }));
   const offered: Suggestion[] = department ? department.questions.map(([text, icon]) => ({ text, icon }))

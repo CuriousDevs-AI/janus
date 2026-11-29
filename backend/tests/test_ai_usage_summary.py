@@ -49,3 +49,36 @@ async def test_a_busy_month_is_counted_in_full_with_its_budgets(
     assert len(s["recent"]) == 25
     newest = await client.get("/v1/ai/usage?limit=1&order=newest", headers=owner.headers)
     assert newest.json()[0]["id"] == s["recent"][0]["id"]
+
+
+async def test_quality_scores_every_feature_from_counts_and_feedback(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    async with admin_engine.begin() as db:
+        tenant = await db.scalar(text("SELECT id FROM tenants ORDER BY id DESC LIMIT 1"))
+        await db.execute(
+            text(
+                "INSERT INTO ai_usage (tenant_id, provider, model, feature, status, latency_ms)"
+                " SELECT :t, 'groq', 'llama', 'crm_assistant',"
+                " CASE WHEN n <= 9 THEN 'succeeded' ELSE 'failed' END, n * 100"
+                " FROM generate_series(1, 10) n"
+            ),
+            {"t": tenant},
+        )
+    for helpful in (True, True, False):
+        said = await client.post(
+            "/v1/ai/feedback", headers=rep, json={"feature": "crm_assistant", "helpful": helpful}
+        )
+        assert said.status_code == 204, said.text
+    bad = await client.post("/v1/ai/feedback", headers=rep, json={"feature": "x", "helpful": True})
+    assert bad.status_code == 422
+    # Company-wide scores are for whoever manages the AI.
+    assert (await client.get("/v1/ai/quality", headers=rep)).status_code == 403
+    q = (await client.get("/v1/ai/quality", headers=owner.headers)).json()
+    crm = next(f for f in q["features"] if f["feature"] == "crm_assistant")
+    assert (crm["calls"], crm["failed"], crm["helpful"], crm["notHelpful"]) == (10, 1, 2, 1)
+    assert crm["medianMs"] == 500

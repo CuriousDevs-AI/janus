@@ -63,6 +63,31 @@ async def usage_month(
     return await usage_summary.summary(db, month)
 
 
+@router.get("/quality", response_model=usage_summary.Quality)
+async def ai_quality(
+    actor: AIManager,
+    db: Db,
+    month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None,
+) -> usage_summary.Quality:
+    """How each AI feature holds up for the whole company: counts only, no questions."""
+    return await usage_summary.quality(db, month)
+
+
+class FeedbackIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    feature: Literal[usage_summary.FEEDBACK_FEATURES]  # type: ignore[valid-type]
+    helpful: bool
+
+
+@router.post("/feedback", status_code=204)
+async def ai_feedback(data: FeedbackIn, actor: CurrentActor, db: Db) -> Response:
+    """Whether an AI answer helped. Only the verdict is kept, never the question or answer."""
+    await usage_summary.feedback(
+        db, actor.session.tenant_id, actor.user.id, data.feature, data.helpful
+    )
+    return Response(status_code=204)
+
+
 @router.get("/usage", response_model=list[schemas.UsageOut])
 async def usage(
     actor: AIManager,

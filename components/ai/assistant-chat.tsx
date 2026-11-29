@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, ArrowUp, Check, Copy, Download, MessageSquarePlus } from "lucide-react";
+import { AlertTriangle, ArrowUp, Check, Copy, Download, MessageSquarePlus, ThumbsDown, ThumbsUp } from "lucide-react";
+import { api } from "@/lib/api/client";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,9 @@ import { cn } from "@/lib/utils";
 export type Suggestion = { text: string; icon?: React.ComponentType<{ className?: string }> };
 
 /** One question and its answer, drawn by the workspace that answered it. */
-export type ChatTurn = { id: string; q: string; pending?: boolean; error?: string; body?: React.ReactNode; copy?: string };
+/** One question and its answer, drawn by the workspace that answered it. `feedback` names the AI
+ * feature that wrote it, so people can say whether it helped (shown only for AI-written answers). */
+export type ChatTurn = { id: string; q: string; pending?: boolean; error?: string; body?: React.ReactNode; copy?: string; feedback?: string };
 
 export function AssistantChat({
   name, subtitle, welcome, suggestions, turns, onAsk, onNewChat, model, sidebar, sidebarFooter,
@@ -114,7 +117,7 @@ export function AssistantChat({
                   {turn.pending && <Thinking text={thinking} />}
                   {turn.error && <p className="flex items-start gap-2 text-danger"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />{turn.error}</p>}
                   {turn.body}
-                  {turn.copy && !turn.pending && <CopyAnswer text={turn.copy} />}
+                  {turn.copy && !turn.pending && <div className="mt-2 flex flex-wrap items-center gap-1"><CopyAnswer text={turn.copy} />{turn.feedback && <Feedback feature={turn.feedback} />}</div>}
                 </div>
               </div>
             </li>)}</ol>}
@@ -153,6 +156,22 @@ function Welcome({ welcome, suggestions, onAsk, locked }: { welcome: { title: st
   </div>;
 }
 
+/** Whether an AI answer helped. Only the verdict is kept, never the question or the answer; the
+ * AI Dashboard scores each feature from these. */
+function Feedback({ feature }: { feature: string }) {
+  const [said, setSaid] = React.useState<boolean | null>(null);
+  const say = async (helpful: boolean) => {
+    setSaid(helpful);
+    try { await api("/ai/feedback", { method: "POST", body: JSON.stringify({ feature, helpful }) }); }
+    catch { setSaid(null); toast.error("Could not send that. Try again."); }
+  };
+  if (said !== null) return <span className="px-1.5 text-[11px] text-muted-foreground">{said ? "Glad it helped." : "Thanks, noted."}</span>;
+  return <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground">Helpful?
+    <button type="button" onClick={() => void say(true)} className="rounded-md p-1 hover:bg-surface hover:text-foreground" aria-label="Yes, it helped"><ThumbsUp className="size-3" /></button>
+    <button type="button" onClick={() => void say(false)} className="rounded-md p-1 hover:bg-surface hover:text-foreground" aria-label="No, it did not help"><ThumbsDown className="size-3" /></button>
+  </span>;
+}
+
 /** Copies an answer, so it can go into a message or a note. */
 function CopyAnswer({ text }: { text: string }) {
   const [copied, setCopied] = React.useState(false);
@@ -160,7 +179,7 @@ function CopyAnswer({ text }: { text: string }) {
     try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }
     catch { toast.error("Could not copy. Select the answer and copy it instead."); }
   };
-  return <button type="button" onClick={() => void copy()} className="mt-2 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground">{copied ? <><Check className="size-3" aria-hidden />Copied</> : <><Copy className="size-3" aria-hidden />Copy answer</>}</button>;
+  return <button type="button" onClick={() => void copy()} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground">{copied ? <><Check className="size-3" aria-hidden />Copied</> : <><Copy className="size-3" aria-hidden />Copy answer</>}</button>;
 }
 
 function Thinking({ text }: { text: string }) {
