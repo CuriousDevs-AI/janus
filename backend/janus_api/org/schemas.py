@@ -12,19 +12,9 @@ from pydantic import (
     model_validator,
 )
 
-SystemRole = Literal[
-    "owner",
-    "admin",
-    "manager",
-    "agent",
-    "group_finance",
-    "group_analyst",
-    "group_admin",
-    "company_admin",
-    "finance_manager",
-    "operations_manager",
-]
 MemberStatus = Literal["active", "disabled"]
+# A built-in role (owner, admin, manager, ...) or one of the company's own roles, by its name.
+RoleName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
@@ -148,7 +138,7 @@ class WorkspaceUpdate(BaseModel):
 class InvitationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: EmailStr
-    role: SystemRole
+    role: RoleName
 
 
 class InvitationOut(BaseModel):
@@ -175,7 +165,7 @@ class InvitationReceipt(BaseModel):
 class MembershipUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: MemberStatus | None = None
-    role: SystemRole | None = None
+    role: RoleName | None = None
     manager_id: int | None = None
 
     @model_validator(mode="after")
@@ -216,6 +206,37 @@ class WorkspaceAccess(BaseModel):
 class RoleOut(BaseModel):
     id: str
     name: str
+    permissions: list[str]
+    # Built-in roles are Janus's and read-only; the others are the company's own.
+    builtIn: bool = True
+    # Active people holding the role.
+    members: int = 0
+
+
+RoleLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=60)]
+
+
+class RoleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: RoleLabel
+    permissions: list[str] = Field(default_factory=list, max_length=80)
+
+
+class RoleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: RoleLabel | None = None
+    permissions: list[str] | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def nonempty_patch(self) -> Self:
+        if self.name is None and self.permissions is None:
+            raise ValueError("Supply a name or permissions to change")
+        return self
+
+
+class PermissionsOut(BaseModel):
+    """Every permission a custom role may hold (the server refuses any other)."""
+
     permissions: list[str]
 
 

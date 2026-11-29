@@ -114,6 +114,11 @@ WORDS = {
     "activity.bulk_reassign": "Bulk-reassigned activities",
     "activity.bulk_reschedule": "Bulk-rescheduled activities",
     "activity.bulk_delete": "Bulk-deleted activities",
+    # Roles
+    "role.created": "Created a role",
+    "role.updated": "Changed a role",
+    "role.deleted": "Deleted a role",
+    "invitation.resent": "Sent an invitation again",
 }
 AREAS: dict[str, Area] = {
     "auth": "sign-in",
@@ -129,6 +134,7 @@ AREAS: dict[str, Area] = {
     "billing": "money",
     "invitation": "people",
     "membership": "people",
+    "role": "people",
     "team": "people",
     "hr": "people",
     "business": "settings",

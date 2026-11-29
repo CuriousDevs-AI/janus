@@ -14,6 +14,7 @@ MemberReader = Annotated[
     Actor, Depends(require_any("leads:assign", "leads:read_team", "members:manage"))
 ]
 SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
+RoleManager = Annotated[Actor, Depends(require("roles:manage"))]
 Limit = Annotated[int, Query(ge=1, le=100)]
 AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
 
@@ -78,7 +79,44 @@ async def update_member(
 
 @router.get("/roles", response_model=list[schemas.RoleOut])
 async def roles(actor: CurrentActor, db: Db) -> list[schemas.RoleOut]:
-    return await service.list_roles(db)
+    """Janus's built-in roles, then the company's own, with how many people hold each."""
+    return await service.list_roles(db, actor.session.tenant_id)
+
+
+@router.get("/roles/permissions", response_model=schemas.PermissionsOut)
+async def role_permissions(actor: RoleManager) -> schemas.PermissionsOut:
+    return schemas.PermissionsOut(permissions=sorted(service.ROLE_PERMISSIONS))
+
+
+@router.post("/roles", status_code=201, response_model=schemas.RoleOut)
+async def create_role(
+    data: schemas.RoleCreate, actor: RoleManager, db: Db, request: Request
+) -> schemas.RoleOut:
+    """A role of the company's own, from the permissions Janus knows."""
+    return await service.create_role(
+        db, actor.session.tenant_id, actor.user.id, data, request_ip(request)
+    )
+
+
+@router.patch("/roles/{role_id}", response_model=schemas.RoleOut)
+async def update_role(
+    role_id: Identifier, data: schemas.RoleUpdate, actor: RoleManager, db: Db, request: Request
+) -> schemas.RoleOut:
+    """Renames or changes one of the company's own roles. Built-in roles are read-only."""
+    return await service.update_role(
+        db, actor.session.tenant_id, actor.user.id, role_id, data, request_ip(request)
+    )
+
+
+@router.delete("/roles/{role_id}", status_code=204)
+async def delete_role(
+    role_id: Identifier, actor: RoleManager, db: Db, request: Request
+) -> Response:
+    """Deletes one of the company's own roles that nobody holds."""
+    await service.delete_role(
+        db, actor.session.tenant_id, actor.user.id, role_id, request_ip(request)
+    )
+    return Response(status_code=204)
 
 
 @router.post("/invitations", status_code=201, response_model=schemas.InvitationReceipt)
