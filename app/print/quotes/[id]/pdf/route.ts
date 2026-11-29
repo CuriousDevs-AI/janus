@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { sessionCookieNames } from "@/lib/session-cookies";
 
 /**
  * The quote's PDF for a signed-in person, passed through as bytes (the JSON bridge at
@@ -7,7 +8,7 @@ import type { NextRequest } from "next/server";
 export async function GET(request: NextRequest, ctx: RouteContext<"/print/quotes/[id]/pdf">) {
   const { id } = await ctx.params;
   if (!/^\d{1,18}$/.test(id)) return new Response("Not found", { status: 404 });
-  const access = request.cookies.get("janus_access")?.value;
+  const access = request.cookies.get(sessionCookieNames(request.url).accessCookie)?.value;
   if (!access) return Response.redirect(new URL("/login", request.url), 303);
   const version = request.nextUrl.searchParams.get("version");
   const query = version && /^\d{1,4}$/.test(version) ? `?version=${version}` : "";
