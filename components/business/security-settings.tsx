@@ -51,7 +51,7 @@ export function SecuritySettings() {
       {!canPolicy && !canPeople ? <SectionCard><p className="text-sm text-muted-foreground">Only the Owner and admins can see this company&apos;s sign-in rules.</p></SectionCard> : <>
         <PolicyCard canEdit={canPolicy} />
         {canPeople ? <CompanySessions /> : <SectionCard title="Signed-in devices"><p className="text-sm text-muted-foreground">Only people who manage members can see and sign out others&apos; devices.</p></SectionCard>}
-        <p className="text-xs text-muted-foreground">Your own password, two-step sign-in and devices are in <Link href="/settings?tab=security&workspace=business" className="text-accent hover:underline">My account → Security &amp; Sessions</Link>.</p>
+        <p className="text-xs text-muted-foreground">Your own password, two-step sign-in and devices are in <Link href="/account?tab=security&workspace=business" className="text-accent hover:underline">My account → Security &amp; sessions</Link>.</p>
       </>}
     </div>
   </div>;

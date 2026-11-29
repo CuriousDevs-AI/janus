@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useEffect, useCallback } from "react";
-import { Building2, FileSpreadsheet, Inbox, Keyboard, LayoutGrid, Plus, UserPlus, Zap } from "lucide-react";
+import { Building2, FileSpreadsheet, Keyboard, LayoutGrid, NotebookPen, Plus } from "lucide-react";
 import { businessHome, portfolioHome } from "@/lib/company";
 import { useRouter } from "next/navigation";
 import { useUIStore } from "@/lib/stores/ui-store";
@@ -85,27 +85,25 @@ export function CommandPalette() {
             <CommandInput placeholder="Type a command or search…" />
             <CommandList>
               <CommandEmpty>No results found.</CommandEmpty>
-              {canWriteLeads && <CommandGroup heading="Quick actions">
-                <CommandItem onSelect={() => { setOpen(false); window.dispatchEvent(new CustomEvent("janus:add-lead")); }}>
+              {/* Adding leads belongs to CRM & Sales: offered there only, to people who may. */}
+              {canWriteLeads && workspaceId === "crm-sales" && <CommandGroup heading="Quick actions">
+                <CommandItem onSelect={() => { go("/leads?workspace=crm-sales&add=lead"); }}>
                   <Plus className="size-4" />Add new lead<CommandShortcut>N</CommandShortcut>
                 </CommandItem>
-                <CommandItem onSelect={() => { setOpen(false); window.dispatchEvent(new CustomEvent("janus:import-leads")); }}>
+                <CommandItem onSelect={() => { go("/leads?workspace=crm-sales&add=import"); }}>
                   <FileSpreadsheet className="size-4" />Import CSV
                 </CommandItem>
               </CommandGroup>}
+              {/* The pages below are this workspace's own menu, with the permissions it checks. */}
               <CommandGroup heading="Quick access">
-                <CommandItem onSelect={() => go("/work")}>
-                  <Inbox className="size-4" />Work Inbox
+                <CommandItem onSelect={() => go(`/work?workspace=${workspaceId}`)}>
+                  <NotebookPen className="size-4" />My notes
                 </CommandItem>
-                <CommandItem onSelect={() => go("/leads")}>
-                  <UserPlus className="size-4" />Leads
-                </CommandItem>
-                <CommandItem onSelect={() => go("/deals")}>
-                  <Zap className="size-4" />Deals
-                </CommandItem>
-                <CommandItem onSelect={() => go("/dashboard")}>
-                  <LayoutGrid className="size-4" />Dashboard
-                </CommandItem>
+                {navSections.flatMap((section) => section.items).filter((item) => item.essential).slice(0, 4).map((item) => (
+                  <CommandItem key={`quick:${item.href}`} onSelect={() => go(appendWorkspace(item.href, workspaceId))}>
+                    <item.icon className="size-4" />{item.label}
+                  </CommandItem>
+                ))}
               </CommandGroup>
               {session.tenants.length > 0 && <CommandGroup heading="Switch company">
                 {workspaceId !== "portfolio" && session.tenants.some((item) => PORTFOLIO_ROLES.includes(item.role)) && <CommandItem onSelect={() => { setOpen(false); router.push(portfolioHome); }}><LayoutGrid className="size-4" />Portfolio · all companies</CommandItem>}

@@ -77,12 +77,15 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (needsPlan && pathname !== "/choose-plan") router.replace(`/choose-plan?next=${encodeURIComponent(pathname)}`);
   }, [needsPlan, pathname, router]);
-  // Until setup is done, only the portfolio and choose-plan pages are reachable.
-  const setupPages = ["/choose-plan", "/portfolio", "/verify-email", "/account"];
+  // Until setup is done, only the setup itself and the pages its steps send you to are reachable:
+  // the Portfolio (where the wizard is), choosing a plan, your account, inviting people (People &
+  // Access) and connecting lead sources.
+  const setupPages = ["/choose-plan", "/portfolio", "/verify-email", "/account", "/setup", "/lead-sources"];
   const onSetupPage = setupPages.some((prefix) => pathname === prefix || pathname.startsWith(prefix + "/"));
   React.useEffect(() => {
-    if (setupDone === false && !onSetupPage) router.replace("/portfolio?view=companies");
-  }, [setupDone, onSetupPage, router]);
+    const peopleStep = pathname === "/settings" && new URLSearchParams(window.location.search).get("tab") === "team";
+    if (setupDone === false && !onSetupPage && !peopleStep) router.replace("/portfolio?view=companies");
+  }, [setupDone, onSetupPage, pathname, router]);
   // Choosing a plan fills the screen, before any workspace.
   if (pathname === "/choose-plan") return <main className="h-dvh overflow-y-auto">{children}</main>;
   return (

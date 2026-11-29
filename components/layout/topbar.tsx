@@ -43,10 +43,10 @@ export function Topbar() {
   const pathname = usePathname();
   const onTeam = pathname === "/team";
 
-  const storeAvatar = useProfileStore((s) => s.avatarUrl);
-  const displayName = useProfileStore((s) => s.displayName) || session.user.name;
-  const avatarUrl = storeAvatar || generateAvatarSvg(displayName);
-  const profileTitle = useProfileStore((s) => s.title);
+  // Your name, photo and title come from your account, the same in every browser.
+  const displayName = session.user.name;
+  const avatarUrl = session.user.avatar_url || generateAvatarSvg(displayName);
+  const profileTitle = session.user.title ?? "";
   const { status, customStatus, statusEmoji } = useMyStatus();
   const setStatus = useProfileStore((s) => s.setStatus);
 

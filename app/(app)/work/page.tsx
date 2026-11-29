@@ -6,6 +6,7 @@ import {
   NOTE_COLORS,
   type PersonalTask,
   type NoteColor,
+  useMyNotes,
 } from "@/lib/stores/personal-tasks-store";
 import { todayIso } from "@/lib/today";
 import {
@@ -39,7 +40,9 @@ import { Button } from "@/components/ui/button";
 
 type TabId = "mynotes" | "quick" | "reminders";
 
-export default function WorkInboxPage() {
+/** My notes: your own notes, tasks and reminders, kept on the server and private to you. */
+export default function MyNotesPage() {
+  const notesStatus = useMyNotes();
   const today = todayIso();
   const [tab, setTab] = React.useState<TabId>("quick");
   const [focusMode, setFocusMode] = React.useState(false);
@@ -60,7 +63,9 @@ export default function WorkInboxPage() {
       <div className="px-6 pt-6 pb-0">
         <div className="flex items-end justify-between">
           <div className="flex items-center gap-3">
-            <h1 className="text-lg font-semibold tracking-tight text-foreground">Work</h1>
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">My notes</h1>
+            {notesStatus === "loading" && <span className="text-[10px] text-muted-foreground">Reading your notes…</span>}
+            {notesStatus === "error" && <button type="button" onClick={() => void usePersonalTasksStore.getState().load()} className="text-[10px] text-danger underline">Could not read your notes. Try again</button>}
             {overdueCount > 0 && (
               <span className="flex items-center gap-1 rounded-full bg-danger/10 px-2 py-0.5 text-[10px] font-medium text-danger">
                 <Clock className="size-2.5" />{overdueCount} overdue
@@ -77,7 +82,7 @@ export default function WorkInboxPage() {
             </button>
             <div className="flex items-center gap-1 text-[10px] text-muted-foreground/40">
               <Lock className="size-3" />
-              Private to you
+              Private to you, kept in your account
             </div>
           </div>
         </div>
@@ -103,7 +108,7 @@ export default function WorkInboxPage() {
         <div className="mt-3 flex gap-0 border-b border-border">
           {([
             { id: "quick" as TabId, label: "Quick Notes", icon: Pencil, count: quickCount },
-            { id: "mynotes" as TabId, label: "My Notes", icon: StickyNote, count: myNotesCount },
+            { id: "mynotes" as TabId, label: "Tasks", icon: StickyNote, count: myNotesCount },
             { id: "reminders" as TabId, label: "Reminders", icon: Bell, count: remindersCount },
           ]).map((t) => (
             <button

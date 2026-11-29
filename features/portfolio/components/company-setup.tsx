@@ -28,7 +28,6 @@ const steps: Array<{ id: WizardStep; apiId: string; label: string; description: 
   { id: "connections", apiId: "data_connections", label: "Connect data", description: "Connect a source when you are ready. This step is optional for the first session." },
 ];
 const profileStorageKey = scoped("janus.setup.profile");
-const activationStorageKey = scoped("janus.setup.active-workspace");
 
 export function CompanySetup() {
   const router = useRouter();
@@ -64,8 +63,8 @@ export function CompanySetup() {
         setCompanySize(profile.companySize || nextSetup.companySize);
         setTimezone(profile.timezone || nextSetup.timezone || "Asia/Kolkata");
         setWorkspaces(items);
-        const storedActivation = window.localStorage.getItem(activationStorageKey);
-        setActiveWorkspace(storedActivation === "none" ? null : storedActivation || (nextSetup.completedSteps.includes("workspaces") ? items.find((item) => item.status === "active")?.type ?? null : null));
+        // Which workspace the setup switched on comes from the server, not from this browser.
+        setActiveWorkspace(nextSetup.completedSteps.includes("workspaces") ? items.find((item) => item.status === "active" && item.type !== "crm_sales")?.type ?? items.find((item) => item.status === "active")?.type ?? null : null);
         const first = steps.find((item) => !nextSetup.completedSteps.includes(item.apiId));
         setStep(first?.id ?? "profile");
         setLoading(false);
@@ -126,7 +125,7 @@ export function CompanySetup() {
         const created = await api<Workspace>("/workspaces", { method: "POST", body: JSON.stringify({ type, name: definition?.name }) });
         setWorkspaces((items) => [...items, created]);
       }
-      setActiveWorkspace(type); window.localStorage.setItem(activationStorageKey, type); window.dispatchEvent(new Event("janus:workspace-activation"));
+      setActiveWorkspace(type);
       await updateStep("workspaces");
       toast.success(`${workspaceDefinitions.find((item) => item.id.replaceAll("-", "_") === type)?.name ?? "Workspace"} activated`);
       setStep("members");
@@ -134,7 +133,7 @@ export function CompanySetup() {
   }
 
   async function skipWorkspace() {
-    setActiveWorkspace(null); window.localStorage.setItem(activationStorageKey, "none"); window.dispatchEvent(new Event("janus:workspace-activation"));
+    setActiveWorkspace(null);
     await updateStep("workspaces"); setStep("members"); toast.success("You can activate a workspace later from Business → Workspaces");
   }
 
