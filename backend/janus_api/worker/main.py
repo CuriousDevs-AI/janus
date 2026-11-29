@@ -14,6 +14,8 @@ from janus_api.business.report_mail import run_once as report_once
 from janus_api.core.db import check_database_role, session_factory
 from janus_api.crm.morning import run_once as morning_once
 from janus_api.crm.reminders import run_once as remind_once
+from janus_api.crm.sequences_runner import run_once as sequence_once
+from janus_api.crm.sequences_runner import sweep_once as sequence_sweep
 from janus_api.portfolio.alerts import add_owner_defaults
 from janus_api.portfolio.alerts import run_once as alert_once
 from janus_api.portfolio.digest import run_once as digest_once
@@ -45,6 +47,7 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     ],
     # Workflow runs (and their waits) in their own lane, so a slow report never delays them.
     "automations": [("workflows", run_workflow_once)],
+    "sequences": [("sequence_steps", sequence_once), ("sequence_stops", sequence_sweep)],
     "business": [
         ("digest", digest_once),
         ("alerts", alert_once),

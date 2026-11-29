@@ -248,6 +248,16 @@ def build(account: Account, payload: dict[str, Any], media: Upload | None) -> Em
     if payload.get("in_reply_to"):
         message["In-Reply-To"] = str(payload["in_reply_to"])
         message["References"] = str(payload.get("references") or payload["in_reply_to"])
+    # Only the RFC 8058 unsubscribe pair may be added, never a value that could start a new line.
+    given = payload.get("headers")
+    extra: dict[str, Any] = given if isinstance(given, dict) else {}
+    one_click = extra.get("List-Unsubscribe-Post") == "List-Unsubscribe=One-Click"
+    for name in ("List-Unsubscribe", "List-Unsubscribe-Post"):
+        value = extra.get(name)
+        if isinstance(value, str) and value and "\r" not in value and "\n" not in value:
+            if name == "List-Unsubscribe-Post" and not one_click:
+                continue
+            message[name] = value
     message.set_content(str(payload.get("text") or ""))
     if media is not None:
         maintype, _, subtype = (media.mime or "application/octet-stream").partition("/")

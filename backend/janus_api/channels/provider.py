@@ -1,8 +1,8 @@
 """Channel provider contract — one implementation per channel/provider pair.
 
-Every outbound flow (inbox, sequences, automations, broadcasts) goes through
-the provider returned by get_provider(). The sandbox provider simulates every
-real provider so that all flows are testable end to end without credentials.
+Used for template management (submitting templates to Meta, syncing their status). Messages
+themselves go out through the chat queue (whatsapp_messages and whatsapp/worker.py). The
+sandbox provider simulates every real provider so these flows are testable without credentials.
 """
 
 from __future__ import annotations

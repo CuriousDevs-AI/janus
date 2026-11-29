@@ -620,55 +620,6 @@ class EmailTemplate(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class EmailSequence(Base):
-    __tablename__ = "crm_email_sequences"
-    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    name: Mapped[str] = mapped_column(String(200))
-    description: Mapped[str | None] = mapped_column(Text)
-    steps: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list, server_default="[]")
-    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
-    created_by: Mapped[int] = mapped_column(BigInteger)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class SequenceEnrollment(Base):
-    __tablename__ = "crm_sequence_enrollments"
-    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    sequence_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("crm_email_sequences.id"))
-    lead_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("leads.id"))
-    contact_id: Mapped[int | None] = mapped_column(BigInteger)
-    current_step: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
-    enrolled_by: Mapped[int] = mapped_column(BigInteger)
-    enrolled_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    next_step_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    __table_args__ = (
-        UniqueConstraint(
-            "tenant_id", "sequence_id", "lead_id", name="uq_enrollment_tenant_seq_lead"
-        ),
-        Index("ix_enrollment_worker", "tenant_id", "status", "next_step_at"),
-    )
-
-
-class SequenceStepExecution(Base):
-    __tablename__ = "crm_sequence_step_executions"
-    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    enrollment_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("crm_sequence_enrollments.id")
-    )
-    step_index: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")
-    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    result: Mapped[dict[str, object] | None] = mapped_column(JSONB)
-    __table_args__ = (
-        UniqueConstraint("enrollment_id", "step_index", name="uq_step_exec_enrollment_step"),
-    )
-
-
 class WebForm(Base):
     __tablename__ = "crm_web_forms"
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)

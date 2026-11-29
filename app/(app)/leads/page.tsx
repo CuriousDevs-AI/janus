@@ -23,6 +23,7 @@ import {
   Settings2,
   Trash2,
   UserPlus,
+  Workflow,
   X,
   Zap,
 } from "lucide-react";
@@ -31,6 +32,7 @@ import { api, message } from "@/lib/api/client";
 import type { Lead } from "@/lib/api/types";
 import { useSession } from "@/components/auth/session-provider";
 import { AddLeadDialog } from "@/components/leads/add-lead-dialog";
+import { AddToSequenceDialog } from "@/components/sequences/add-to-sequence-dialog";
 import { PageHeader } from "@/components/shared/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -114,6 +116,7 @@ export default function LeadsPage() {
   const [bulkLost, setBulkLost] = useState<{ category: LostCategory | ""; note: string } | null>(null);
   const [actionError, setActionError] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [sequencing, setSequencing] = useState(false);
   const [deletingSelected, setDeletingSelected] = useState<Row[] | null>(null);
   const [visibleColumns, setVisibleColumnsRaw] = useState<Record<OptionalColumn, boolean>>(() => {
     try {
@@ -718,6 +721,7 @@ export default function LeadsPage() {
           <span className="flex items-center gap-1.5 pr-2 text-xs"><span className="inline-flex size-5 items-center justify-center rounded bg-accent text-[10px] font-bold text-accent-foreground">{selectedIds.length}</span><span className="text-muted-foreground">selected</span></span>
           <div className="h-5 w-px bg-border" />
           {canAssign && <button type="button" disabled={bulkUpdating} onClick={() => setAssigning(true)} className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><UserPlus className="size-3" />Assign</button>}
+          <button type="button" disabled={bulkUpdating} onClick={() => setSequencing(true)} className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><Workflow className="size-3" />Add to sequence</button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" disabled={bulkUpdating} className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><ArrowUpDown className="size-3" />Move stage</button>
@@ -733,6 +737,7 @@ export default function LeadsPage() {
           <button type="button" onClick={() => setSelectedIds([])} className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"><X className="size-3.5" /></button>
         </div>
       )}
+      <AddToSequenceDialog open={sequencing} onOpenChange={setSequencing} leadIds={selectedIds} />
     </div>
   );
 }
