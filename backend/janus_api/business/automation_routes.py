@@ -341,10 +341,13 @@ async def _check_owner(db: Db, tenant_id: int, owner_id: int | None) -> None:
 
 
 @router.get("/business/automation-catalog")
-async def automation_catalog(actor: Automations, db: Db) -> dict[str, Any]:
+async def automation_catalog(
+    actor: Automations, db: Db, module: Annotated[str | None, Query(max_length=40)] = None
+) -> dict[str, Any]:
     """What the editor offers, from the runner's own registry: how a workflow can start (and the
     record each gives), every step (what it needs, who may run it), the fields of each record
-    for text and If/else rules, and the choices those fields take."""
+    for text and If/else rules, and the choices those fields take. With `module`, only that
+    workspace's triggers (and starting by hand): HR does not offer a deal being won."""
     from janus_api.crm import crm_workspace
     from janus_api.crm.models import CrmWorkspace
 
@@ -397,6 +400,7 @@ async def automation_catalog(actor: Automations, db: Db) -> dict[str, Any]:
                 "filters": list(spec.get("filters", ())),
             }
             for key, spec in engine.TRIGGERS.items()
+            if not module or spec["module"] in (module, "")
         ],
         "actions": steps,
         "fields": {
@@ -850,7 +854,9 @@ async def move_automation(
 async def automations(
     actor: Automations, db: Db, module: Annotated[str | None, Query(max_length=40)] = None
 ) -> list[schemas.WorkflowOut]:
-    """The company's workflows; `module=crm_sales` keeps those that start from or act on CRM."""
+    """The company's workflows. With `module` (a workspace's kind, such as crm_sales), only that
+    workspace's: those made in it, and older ones made nowhere in particular whose trigger or
+    steps belong to it. Business Management, without `module`, sees them all."""
     items = list(
         (
             await db.scalars(
@@ -865,14 +871,32 @@ async def automations(
         ).all()
     )
     if module:
-        items = [i for i in items if module in modules_of(i.trigger or {}, i.actions or [])]
+        kinds = await _workspace_kinds(db, actor.session.tenant_id)
+        items = [
+            i
+            for i in items
+            if (kinds.get(i.workspace_id) == module)
+            or (i.workspace_id is None and module in modules_of(i.trigger or {}, i.actions or []))
+        ]
     return await workflows_out(db, items)
+
+
+async def _workspace_kinds(db: Db, tenant_id: int) -> dict[int | None, str]:
+    rows = await db.execute(
+        select(BusinessWorkspace.id, BusinessWorkspace.workspace_type).where(
+            BusinessWorkspace.tenant_id == tenant_id
+        )
+    )
+    return {int(r[0]): str(r[1]) for r in rows.all()}
 
 
 @router.post("/business/automations", response_model=schemas.WorkflowOut, status_code=201)
 async def create_automation(
     data: schemas.WorkflowCreate, actor: Automations, db: Db, request: Request
 ) -> schemas.WorkflowOut:
+    if data.workspaceId is None and data.workspace:
+        kinds = await _workspace_kinds(db, actor.session.tenant_id)
+        data.workspaceId = next((k for k, v in kinds.items() if v == data.workspace), None)
     await service.ensure_workspace_access(
         db, actor.session.tenant_id, actor.user.id, data.workspaceId
     )

@@ -24,6 +24,7 @@ import { WorkflowVersions } from "@/components/business/workflow-versions";
 import { WorkflowTest } from "@/components/business/workflow-test";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { workflowModule } from "@/components/automations/automation-meta";
 import { insertStep, messagesCustomers, moveStep, normalizeSteps, pathKey, pathLabel, removeStep, stepAt, updateStep, walkSteps, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type TestResult, type Workflow, type WorkflowNotice, type WorkflowStep } from "@/lib/api/automations-types";
 
 type Tab = "editor" | "runs" | "versions" | "settings";
@@ -43,7 +44,9 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
   const session = useSession();
   const tab: Tab = TABS.some(([key]) => key === search.get("tab")) ? (search.get("tab") as Tab) : "editor";
   const workflowApi = useApi<Workflow>(`/business/automations/${id}`);
-  const catalogApi = useApi<AutomationCatalog>("/business/automation-catalog");
+  // Only this workspace's triggers (and starting by hand); Business offers them all.
+  const triggerModule = workflowModule(workspaceId);
+  const catalogApi = useApi<AutomationCatalog>(`/business/automation-catalog${triggerModule ? `?module=${triggerModule}` : ""}`);
   const foldersApi = useApi<Folder[]>("/business/automation-folders");
   const noticesApi = useApi<WorkflowNotice[]>("/business/automation-notices");
   const catalog = catalogApi.data;

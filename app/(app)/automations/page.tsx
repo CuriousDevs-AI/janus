@@ -18,12 +18,15 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useApi } from "@/lib/api/use-api";
 import { api, message } from "@/lib/api/client";
+import { firstTrigger, workflowModule } from "@/components/automations/automation-meta";
 import { RunsWaiting, StarterCards, StarterSetup, whenItStarts, type WorkflowStarter } from "@/components/business/workflow-starters";
 import { when, type AutomationCatalog, type Workflow, type WorkflowNotice, type WorkflowRun, type WorkflowStats } from "@/lib/api/automations-types";
 
 type FolderRow = { id: string; name: string; count?: number };
 type Row = Workflow & { stats?: WorkflowStats };
 const MODULE_NAMES: Record<string, string> = { communication: "Team Chat", crm_sales: "CRM & Sales", hr_people: "HR & People", finance_accounting: "Finance", projects_delivery: "Projects", customer_support: "Support", operations_inventory: "Operations", it_infrastructure: "IT" };
+// The names templates use for the workspaces they touch.
+const MODULE_LABEL: Record<string, string> = { crm_sales: "CRM & Sales", hr_people: "HR & People", finance_accounting: "Finance & Accounting", projects_delivery: "Projects & Delivery", customer_support: "Customer Support & Success", operations_inventory: "Operations & Inventory", it_infrastructure: "IT & Infrastructure", communication: "Team Chat" };
 const on = (item: Workflow) => item.status === "active";
 
 /**
@@ -37,12 +40,15 @@ export default function AutomationsPage() {
   const session = useSession();
   const { workspaceId } = useWorkspace();
   const inCrm = workspaceId === "crm-sales";
+  // Each workspace lists its own workflows and offers its own triggers; Business sees them all.
+  const area = workflowModule(workspaceId);
+  const moduleName = area ? MODULE_NAMES[area] : null;
   const canApprove = session.permissions.includes("*") || session.permissions.includes("approvals:manage");
-  const workflows = useApi<Workflow[]>(`/business/automations${inCrm ? "?module=crm_sales" : ""}`);
+  const workflows = useApi<Workflow[]>(`/business/automations${area ? `?module=${area}` : ""}`);
   const stats = useApi<WorkflowStats[]>("/business/automations/stats?days=7");
   const folders = useApi<FolderRow[]>("/business/automation-folders");
   const templates = useApi<WorkflowStarter[]>("/business/automation-templates");
-  const catalog = useApi<AutomationCatalog>("/business/automation-catalog");
+  const catalog = useApi<AutomationCatalog>(`/business/automation-catalog${area ? `?module=${area}` : ""}`);
   const notices = useApi<WorkflowNotice[]>("/business/automation-notices");
   const waiting = useApi<WorkflowRun[]>("/business/automations/executions?status=pending_approval&limit=50");
   const [starter, setStarter] = React.useState<WorkflowStarter | null>(null);
@@ -67,7 +73,7 @@ export default function AutomationsPage() {
   const visibleIds = new Set(rows.map((item) => item.id));
   const shownNotices = (notices.data ?? []).filter((item) => visibleIds.has(item.workflowId));
   const shownWaiting = (waiting.data ?? []).filter((run) => visibleIds.has(run.workflowId));
-  const starters = (templates.data ?? []).filter((item) => !inCrm || (item.modules ?? []).includes("CRM & Sales"));
+  const starters = (templates.data ?? []).filter((item) => !area || (item.modules ?? []).includes(MODULE_LABEL[area] ?? ""));
   const folderRows = folders.data ?? [];
   const totals = rows.reduce((sum, item) => ({ runs: sum.runs + (item.stats?.runs ?? 0), failed: sum.failed + (item.stats?.failed ?? 0), waiting: sum.waiting + (item.stats?.waiting ?? 0) }), { runs: 0, failed: 0, waiting: 0 });
   const attention = (item: Row) => Boolean(item.problems.length || item.stats?.failed || item.stats?.waiting || item.pausedReason);
@@ -114,7 +120,7 @@ export default function AutomationsPage() {
     if (!newName.trim()) return;
     setSaving(true);
     try {
-      const out = await api<Workflow>("/business/automations", { method: "POST", body: JSON.stringify({ name: newName.trim(), description: newDescription.trim(), trigger: { type: inCrm ? "lead_created" : "manual" }, actions: [], requiresApproval: false, folderId: newFolderId ? Number(newFolderId) : null }) });
+      const out = await api<Workflow>("/business/automations", { method: "POST", body: JSON.stringify({ name: newName.trim(), description: newDescription.trim(), trigger: { type: (area && firstTrigger[area]) || "manual" }, actions: [], requiresApproval: false, folderId: newFolderId ? Number(newFolderId) : null, ...(area ? { workspace: area } : {}) }) });
       setCreateOpen(false); setNewName(""); setNewDescription(""); setCreateError(null);
       router.push(`/automations/${out.id}?workspace=${workspaceId}`);
     } catch (error) { setCreateError(message(error)); } finally { setSaving(false); }
@@ -128,13 +134,13 @@ export default function AutomationsPage() {
   const dismissNotices = async () => { try { await api("/business/automation-notices/read", { method: "POST" }); notices.reload(); } catch (error) { toast.error(message(error)); } };
 
   const loading = workflows.loading && !workflows.data;
-  return <AiPageShell page="workflows" title={inCrm ? "CRM workflows" : "Workflows"} description={inCrm ? "Work Janus does the moment something happens in sales: a lead comes in, a deal moves or is won, a quote is sent or answered, a customer writes. Each one can check the record, wait, and then act." : "Work Janus does for you the moment something happens: a lead comes in, a deal is won, a quote is sent, a ticket opens, money is asked for or a customer writes."} actions={<div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="secondary" onClick={() => setTemplatesOpen(true)}><Folder className="size-3.5" />Templates</Button><Button size="sm" onClick={() => { setCreateError(null); setCreateOpen(true); }}><Plus className="size-3.5" />Create workflow</Button></div>}>
+  return <AiPageShell page="workflows" title={inCrm ? "CRM workflows" : moduleName ? `${moduleName} workflows` : "Workflows"} description={inCrm ? "Work Janus does the moment something happens in sales: a lead comes in, a deal moves or is won, a quote is sent or answered, a customer writes. Each one can check the record, wait, and then act." : moduleName ? (catalog.data && catalog.data.triggers.every((t) => t.type === "manual") ? `${moduleName}'s own workflows. Nothing in ${moduleName} can start one by itself yet, so they start by hand; each can still check records, wait, and act.` : `${moduleName}'s own workflows: work Janus does the moment something happens here. Each can check the record, wait, and then act.`) : "Every workflow in the company, from every workspace: work Janus does the moment something happens: a lead comes in, a deal is won, a quote is sent, a ticket opens, money is asked for or a customer writes."} actions={<div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="secondary" onClick={() => setTemplatesOpen(true)}><Folder className="size-3.5" />Templates</Button><Button size="sm" onClick={() => { setCreateError(null); setCreateOpen(true); }}><Plus className="size-3.5" />Create workflow</Button></div>}>
     <div className="grid min-h-0 flex-1 border border-border bg-surface md:grid-cols-[200px_minmax(0,1fr)]">
       <aside className="border-b border-border px-4 py-4 md:border-b-0 md:border-r">
         <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Folders</p>
         <div className="md:hidden"><select aria-label="Folder" value={folder} onChange={(event) => setFolder(event.target.value)} className="h-9 w-full border border-input bg-surface px-3 text-sm"><option value="all">All workflows ({rows.length})</option>{folderRows.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.count ?? 0})</option>)}</select></div>
         <div className="hidden gap-1 md:grid">
-          <FolderButton active={folder === "all"} label={inCrm ? "All CRM workflows" : "All workflows"} count={rows.length} onClick={() => setFolder("all")} />
+          <FolderButton active={folder === "all"} label={inCrm ? "All CRM workflows" : moduleName ? `All ${moduleName} workflows` : "All workflows"} count={rows.length} onClick={() => setFolder("all")} />
           {folderRows.map((item) => <div key={item.id} className="group flex items-center gap-1"><div className="min-w-0 flex-1"><FolderButton active={folder === item.id} label={item.name} count={item.count} onClick={() => setFolder(item.id)} /></div><button type="button" aria-label={`Delete folder ${item.name}`} className="p-1 text-muted-foreground opacity-0 hover:text-danger focus:opacity-100 group-hover:opacity-100" onClick={() => deleteFolder(item)}><Trash2 className="size-3.5" /></button></div>)}
           <Button variant="ghost" size="sm" className="justify-start text-xs" onClick={() => setFolderOpen(true)}><Plus className="size-3.5" />New folder</Button>
         </div>

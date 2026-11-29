@@ -773,6 +773,20 @@ async def test_a_workflow_adds_the_lead_to_a_sequence_once(
         "items"
     ]
     assert [p["leadId"] for p in people] == [lead["id"]]
+    # A test run tells the truth about a lead already in the sequence, and adds nobody.
+    tested = await client.post(
+        f"/v1/business/automations/{workflow}/test",
+        headers=owner.headers,
+        json={"recordType": "lead", "recordId": int(lead["id"])},
+    )
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["steps"][0]["detail"] == (
+        "Would add nothing: the lead is already in the sequence “Welcome drip”"
+    )
+    people = (await client.get(f"/v1/sequences/{sid}/enrollments", headers=owner.headers)).json()[
+        "items"
+    ]
+    assert len(people) == 1
 
 
 def test_every_step_has_a_worker_test_and_the_helpers_say_things_plainly() -> None:

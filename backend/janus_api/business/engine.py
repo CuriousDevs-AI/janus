@@ -1956,7 +1956,7 @@ def _chat(action: str) -> Any:
 async def _enroll_in_sequence(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     """Add the run's lead to a sequence, with the same checks as adding them by hand. A lead
     already in it counts as done, so a retried run adds nothing."""
-    from janus_api.crm.sequences import Who, enroll_from_workflow, load
+    from janus_api.crm.sequences import enroll_from_workflow
 
     raw = call.config.get("sequenceId")
     try:
@@ -1966,9 +1966,30 @@ async def _enroll_in_sequence(db: AsyncSession, call: StepCall) -> dict[str, Any
     lead_id = _lead_id(call)
     try:
         if call.test:
-            who = Who(call.run.tenant_id, call.who.user_id, sorted(call.who.permissions))
-            seq = await load(db, who, sequence_id)
-            return {"detail": f"Would add the lead to the sequence “{seq.name}”", "output": {}}
+            # The real step, undone: the test says exactly what a run would do, a lead already
+            # in the sequence included, and changes nothing.
+            savepoint = await db.begin_nested()
+            try:
+                done = await enroll_from_workflow(
+                    db,
+                    tenant_id=call.run.tenant_id,
+                    user_id=call.who.user_id,
+                    permissions=call.who.permissions,
+                    sequence_id=sequence_id,
+                    lead_id=lead_id,
+                )
+            finally:
+                await savepoint.rollback()
+            detail = str(done["detail"])
+            if detail.startswith("Added to"):
+                detail = "Would add the lead to" + detail.removeprefix("Added to")
+            elif detail.startswith("Already in"):
+                detail = "Would add nothing: the lead is already in" + detail.removeprefix(
+                    "Already in"
+                )
+            else:
+                detail = "Would not add it. " + detail
+            return {"detail": detail, "output": {}}
         return await enroll_from_workflow(
             db,
             tenant_id=call.run.tenant_id,

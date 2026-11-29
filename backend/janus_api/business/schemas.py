@@ -179,6 +179,8 @@ class WorkflowCreate(BaseModel):
     trigger: dict[str, Any] = Field(default_factory=dict)
     actions: list[Any] = Field(default_factory=list, max_length=100)
     workspaceId: int | None = None
+    # The workspace it is made in, by kind ("crm_sales", "hr_people"…): it belongs there.
+    workspace: str | None = Field(default=None, max_length=40, pattern=r"^[a-z_]+$")
     folderId: int | None = None
     requiresApproval: bool = True
     ownerId: int | None = None
