@@ -35,16 +35,8 @@ export const aiOpsStats = {
   aiHandled: 842,
   humanHandoffs: 96,
   toolActions: 1284,
-  automationSuccessRate: 97.2,
   aiErrors: 14,
   avgFirstResponseSeconds: 8,
-};
-
-export const automationStats = {
-  totalRuns30d: 132,
-  successRate: 95.4,
-  failedRuns30d: 6,
-  approvalsTriggered30d: 14,
 };
 
 const labels = { healthy: "Healthy", expansion: "Expansion", at_risk: "At Risk", high_risk: "High Risk", inactive: "Inactive" } as const;
@@ -81,6 +73,5 @@ export function buildCrmStats(input: StatsInput, share: number) {
     supportMetrics,
     ticketVolumeTrend: ticketVolumeTrend.map((point) => ({ ...point, value: Math.round(point.value * Math.max(0.3, share)) })),
     aiOpsStats,
-    automationStats,
   };
 }

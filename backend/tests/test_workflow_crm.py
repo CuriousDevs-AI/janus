@@ -1,0 +1,759 @@
+"""CRM workflows in the worker, under its restricted login: every CRM step, If/else branches, Wait
+steps, deal and quote triggers with their records, lead trigger filters, test runs that keep
+nothing, and runs people can act on (retry, cancel, reject), failure notices and auto-pause."""
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+from janus_api.business import engine
+from janus_api.business.engine import run_once
+from janus_api.core.tenancy import set_context
+from tests.conftest import Mailbox
+from tests.helpers import Account, accept_new, invite, signup
+from tests.test_crm_deals_quotes import _deal, _items
+from tests.test_workflow_runner import worker
+
+assert worker  # The worker's restricted login, shared with the runner tests.
+
+# Steps with a worker-role test in this file; chat steps are in test_chat_automation.py.
+TESTED_HERE = {
+    "condition",
+    "wait",
+    "approval",
+    "send_notification",
+    "create_task",
+    "update_lead_stage",
+    "assign_owner",
+    "create_activity",
+    "add_tag",
+    "create_deal",
+}
+
+
+@pytest.fixture(autouse=True)
+async def clear_tags(admin_engine: AsyncEngine) -> AsyncIterator[None]:
+    """Lead tags are per company; the shared clean-up does not clear them, so this does."""
+    yield
+    async with admin_engine.begin() as conn:
+        await conn.execute(text("TRUNCATE crm_tags CASCADE"))
+
+
+def _step(step_id: str, action: str, config: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {"id": step_id, "action": action, "config": config, **more}
+
+
+async def _flow(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    name: str,
+    trigger: dict[str, Any],
+    actions: list[dict[str, Any]],
+    *,
+    publish: bool = True,
+    **extra: Any,
+) -> str:
+    made = await client.post(
+        "/v1/business/automations",
+        headers=headers,
+        json={
+            "name": name,
+            "trigger": trigger,
+            "actions": actions,
+            "requiresApproval": False,
+            **extra,
+        },
+    )
+    assert made.status_code == 201, made.text
+    if publish:
+        published = await client.post(
+            f"/v1/business/automations/{made.json()['id']}/publish", headers=headers, json={}
+        )
+        assert published.status_code == 200, published.text
+    return str(made.json()["id"])
+
+
+async def _lead(client: httpx.AsyncClient, owner: Account, key: str, **body: Any) -> dict[str, Any]:
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": key},
+        json={"name": f"Buyer {key}", "phone": f"98{abs(hash(key)) % 10**8:08d}", **body},
+    )
+    assert made.status_code in (200, 201), made.text
+    return dict(made.json())
+
+
+async def _runs(
+    client: httpx.AsyncClient, headers: dict[str, str], workflow: str, **query: str
+) -> list[dict[str, Any]]:
+    listed = await client.get(
+        f"/v1/business/automations/{workflow}/runs", headers=headers, params=query
+    )
+    assert listed.status_code == 200, listed.text
+    return list(listed.json())
+
+
+async def _drain(worker: async_sessionmaker[AsyncSession]) -> int:
+    ran = 0
+    while await run_once(worker):
+        ran += 1
+    return ran
+
+
+async def _member(client: httpx.AsyncClient, owner: Account, email: str) -> dict[str, Any]:
+    members = (await client.get("/v1/members", headers=owner.headers)).json()
+    return dict(next(item for item in members if item["email"] == email))
+
+
+async def _sql(admin_engine: AsyncEngine, statement: str, **values: Any) -> list[Any]:
+    async with admin_engine.begin() as conn:
+        result = await conn.execute(text(statement), values)
+        return list(result.all()) if result.returns_rows else []
+
+
+async def test_crm_steps_and_branches_run_in_the_worker_as_the_manager_who_published(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "priya@example.com", "manager")
+    )
+    priya = await _member(client, owner, "priya@example.com")
+    walk_in = [
+        {
+            "field": "lead.source",
+            "op": "eq",
+            "value": "manual",
+            "valueLabel": "Added by a team member",
+        }
+    ]
+    workflow = await _flow(
+        client,
+        manager,
+        "Walk-in leads",
+        {"type": "lead_created"},
+        [
+            _step(
+                "check",
+                "condition",
+                {"match": "all", "rules": walk_in},
+                yes=[
+                    _step("assign", "assign_owner", {"ownerId": priya["user_id"]}),
+                    _step("stage", "update_lead_stage", {"stage": "contacted"}),
+                    _step("tag", "add_tag", {"tagName": "Walk-in"}),
+                    _step(
+                        "call",
+                        "create_activity",
+                        {"activityType": "call", "subject": "Call {{lead.name}}", "dueInDays": 1},
+                    ),
+                    _step(
+                        "deal",
+                        "create_deal",
+                        {"name": "{{lead.company}} racks", "amount": "250000"},
+                    ),
+                ],
+                no=[_step("other", "add_tag", {"tagName": "Not walk-in"})],
+            )
+        ],
+    )
+    shown = (await client.get(f"/v1/business/automations/{workflow}", headers=manager)).json()
+    assert shown["runAs"]["name"] == "Member" and shown["liveVersion"] == 1
+
+    lead = await _lead(client, owner, "walk-1", company="Ramesh Traders")
+    assert await _drain(worker) == 1
+    [run] = await _runs(client, manager, workflow)
+    assert run["status"] == "completed", run
+    assert run["actedAs"] == "Member" and run["subject"] == "Lead: Buyer walk-1"
+    assert run["link"] == f"/leads/{lead['id']}"
+    assert [(s["path"], s["status"]) for s in run["steps"]] == [
+        ("0", "done"),
+        ("0.yes.0", "done"),
+        ("0.yes.1", "done"),
+        ("0.yes.2", "done"),
+        ("0.yes.3", "done"),
+        ("0.yes.4", "done"),
+    ]
+    assert run["steps"][0]["branch"] == "yes" and run["steps"][0]["detail"].startswith("Yes: ")
+    assert run["steps"][2]["detail"] == "Moved the lead from New to Contacted"
+
+    [(owner_id, stage)] = await _sql(
+        admin_engine, "SELECT owner_id, stage FROM leads WHERE id = :id", id=int(lead["id"])
+    )
+    assert (str(owner_id), stage) == (priya["user_id"], "converted")
+    [(name, amount, deal_owner, forecast, deal_stage)] = await _sql(
+        admin_engine,
+        "SELECT name, amount, owner_id, forecast_category, stage FROM deals WHERE lead_id = :id",
+        id=int(lead["id"]),
+    )
+    assert (name, amount, str(deal_owner), forecast, deal_stage) == (
+        "Ramesh Traders racks",
+        Decimal("250000.00"),
+        priya["user_id"],
+        "pipeline",
+        "new",
+    )
+    tags = await _sql(
+        admin_engine,
+        "SELECT t.name FROM crm_tags t JOIN crm_lead_tags l ON l.tag_id = t.id "
+        "WHERE l.lead_id = :id",
+        id=int(lead["id"]),
+    )
+    assert [row[0] for row in tags] == ["Walk-in"]
+    [(kind, subject, assigned)] = await _sql(
+        admin_engine,
+        "SELECT kind, subject, assigned_to FROM crm_activities WHERE lead_id = :id",
+        id=int(lead["id"]),
+    )
+    assert (kind, subject, str(assigned)) == ("call", "Call Buyer walk-1", priya["user_id"])
+
+
+async def test_a_lead_can_only_be_moved_to_real_lead_stages(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Bad stage",
+        {"type": "lead_created"},
+        [_step("s", "update_lead_stage", {"stage": "won"})],
+        publish=False,
+    )
+    refused = await client.post(
+        f"/v1/business/automations/{workflow}/publish", headers=owner.headers, json={}
+    )
+    assert (
+        refused.status_code == 422
+        and "New, Contacted, Qualified or Lost" in refused.json()["error"]["message"]
+    )
+    # A lead step on a workflow that starts by hand is caught before it is published.
+    manual = await _flow(
+        client,
+        owner.headers,
+        "By hand",
+        {"type": "manual"},
+        [_step("t", "add_tag", {"tagName": "x"})],
+        publish=False,
+    )
+    problems = (
+        await client.get(f"/v1/business/automations/{manual}", headers=owner.headers)
+    ).json()["problems"]
+    assert problems == [
+        "Step 1 needs a workflow that starts from a lead (or from a deal, quote or chat that has "
+        "one), and this one is run by hand."
+    ]
+
+
+async def test_a_wait_puts_the_run_to_sleep_and_it_carries_on_with_the_record_as_it_is_then(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Chase new leads",
+        {"type": "lead_created"},
+        [
+            _step("wait", "wait", {"mode": "for", "amount": 2, "unit": "hours"}),
+            _step(
+                "still-new",
+                "condition",
+                {"rules": [{"field": "lead.stage", "op": "eq", "value": "new"}]},
+                yes=[_step("chase", "add_tag", {"tagName": "Still new"})],
+                no=[_step("moved", "add_tag", {"tagName": "Moved on"})],
+            ),
+        ],
+    )
+    lead = await _lead(client, owner, "wait-1")
+    assert await run_once(worker) is True
+    [waiting] = await _runs(client, owner.headers, workflow)
+    assert waiting["status"] == "waiting" and waiting["wakeAt"] is not None
+    assert waiting["steps"][-1]["detail"] == "Waiting for 2 hours"
+    # Not due yet: the worker leaves it.
+    assert await run_once(worker) is False
+
+    moved = await client.patch(
+        f"/v1/leads/{lead['id']}", headers=owner.headers, json={"stage": "qualified"}
+    )
+    assert moved.status_code == 200, moved.text
+    await _sql(
+        admin_engine,
+        "UPDATE automation_executions SET wake_at = now() - interval '1 minute' WHERE id = :id",
+        id=int(waiting["id"]),
+    )
+    assert await run_once(worker) is True
+    [done] = await _runs(client, owner.headers, workflow)
+    assert done["status"] == "completed"
+    assert [(s["path"], s["status"]) for s in done["steps"]] == [
+        ("0", "done"),
+        ("1", "done"),
+        ("1.no.0", "done"),
+    ]
+    assert done["steps"][0]["detail"] == "Waited, then carried on"
+    assert done["steps"][1]["detail"].startswith("No: Lead stage is new (it is Qualified)")
+
+
+async def test_deal_triggers_give_the_deal_and_its_lead(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    channel = await client.post("/v1/team/channels", headers=owner.headers, json={"name": "wins"})
+    assert channel.status_code == 201, channel.text
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Celebrate wins",
+        {"type": "deal_won"},
+        [
+            _step(
+                "post",
+                "send_notification",
+                {
+                    "channel": "wins",
+                    "message": "Won {{deal.name}} for {{deal.amount}} by {{deal.owner}} "
+                    "({{lead.name}})",
+                },
+            )
+        ],
+    )
+    deal_id = await _deal(client, owner, "won-1")
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+    won = await client.put(
+        f"/v1/deals/{deal_id}",
+        headers=owner.headers,
+        json={"name": deal["name"], "amount": "250000", "stage": "won", "version": deal["version"]},
+    )
+    assert won.status_code == 200, won.text
+    assert await _drain(worker) == 1
+    [run] = await _runs(client, owner.headers, workflow)
+    assert run["status"] == "completed", run
+    assert run["subject"] == "Deal: Order won-1" and run["link"] == f"/deals/{deal_id}"
+    posted = (
+        await client.get(f"/v1/team/spaces/{channel.json()['id']}/messages", headers=owner.headers)
+    ).json()
+    assert [m["body"] for m in posted] == ["Won Order won-1 for ₹2,50,000 by Owner (Buyer won-1)"]
+
+
+async def test_quote_triggers_give_the_quote_its_deal_and_its_lead(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    channel = await client.post("/v1/team/channels", headers=owner.headers, json={"name": "quotes"})
+    assert channel.status_code == 201, channel.text
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Quote sent",
+        {"type": "quote_sent"},
+        [
+            _step(
+                "post",
+                "send_notification",
+                {
+                    "channel": "quotes",
+                    "message": "{{quote.number}} ({{quote.total}}, {{quote.status}}) for "
+                    "{{deal.name}}, {{lead.name}}",
+                },
+            )
+        ],
+    )
+    deal_id = await _deal(client, owner, "quote-1")
+    await _items(client, owner.headers, deal_id)
+    quote = await client.post(
+        f"/v1/deals/{deal_id}/quote", headers=owner.headers, json={"sameState": False}
+    )
+    assert quote.status_code in (200, 201), quote.text
+    sent = await client.patch(
+        f"/v1/quotes/{quote.json()['id']}", headers=owner.headers, json={"status": "sent"}
+    )
+    assert sent.status_code == 200, sent.text
+    [(tenant_id, lead_id)] = await _sql(
+        admin_engine, "SELECT tenant_id, lead_id FROM deals WHERE id = :id", id=int(deal_id)
+    )
+    # The Quotes module fires these as it changes a quote, in its own transaction (here, the
+    # worker's).
+    async with worker() as db, db.begin():
+        await set_context(db, tenant_id=tenant_id)
+        await engine.enqueue_event(
+            db,
+            tenant_id,
+            "quote_sent",
+            {"quote_id": int(quote.json()["id"]), "deal_id": int(deal_id), "lead_id": lead_id},
+        )
+    assert await _drain(worker) == 1
+    [run] = await _runs(client, owner.headers, workflow)
+    assert run["status"] == "completed", run
+    posted = (
+        await client.get(f"/v1/team/spaces/{channel.json()['id']}/messages", headers=owner.headers)
+    ).json()
+    assert [m["body"] for m in posted] == [
+        "Q-0001 (₹2,134.71, Sent) for Order quote-1, Buyer quote-1"
+    ]
+
+
+async def test_lead_triggers_filter_on_source_and_owner(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    tag = [_step("tag", "add_tag", {"tagName": "seen"})]
+    manual = await _flow(
+        client, owner.headers, "Typed in", {"type": "lead_created", "sources": ["manual"]}, tag
+    )
+    indiamart = await _flow(
+        client, owner.headers, "IndiaMART", {"type": "lead_created", "sources": ["indiamart"]}, tag
+    )
+    unassigned = await _flow(
+        client, owner.headers, "Nobody's", {"type": "lead_created", "owner": "unassigned"}, tag
+    )
+    await _lead(client, owner, "filter-1")
+    assert await _drain(worker) == 1
+    assert len(await _runs(client, owner.headers, manual)) == 1
+    assert await _runs(client, owner.headers, indiamart) == []
+    # A lead typed in is its creator's, so it is not unassigned.
+    assert await _runs(client, owner.headers, unassigned) == []
+
+
+async def test_a_test_run_uses_a_real_record_and_keeps_nothing(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    await invite(client, mailbox, owner, "ravi@example.com", "agent")
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Qualify",
+        {"type": "lead_created"},
+        [
+            _step("stage", "update_lead_stage", {"stage": "contacted"}),
+            _step("wait", "wait", {"mode": "for", "amount": 1, "unit": "days"}),
+            _step(
+                "check",
+                "condition",
+                {"rules": [{"field": "lead.requirement", "op": "contains", "value": "racks"}]},
+                yes=[_step("deal", "create_deal", {})],
+                no=[],
+            ),
+        ],
+        publish=False,
+    )
+    lead = await _lead(client, owner, "test-1", requirement="40 steel racks")
+    no_record = await client.post(
+        f"/v1/business/automations/{workflow}/test", headers=owner.headers, json={}
+    )
+    assert no_record.status_code == 422 and no_record.json()["error"]["code"] == "record_required"
+    tested = await client.post(
+        f"/v1/business/automations/{workflow}/test",
+        headers=owner.headers,
+        json={"recordType": "lead", "recordId": int(lead["id"])},
+    )
+    assert tested.status_code == 200, tested.text
+    out = tested.json()
+    assert out["status"] == "ok" and out["subject"] == "Lead: Buyer test-1"
+    assert [(s["path"], s["status"]) for s in out["steps"]] == [
+        ("0", "would_do"),
+        ("1", "would_wait"),
+        ("2", "would_do"),
+        ("2.yes.0", "would_do"),
+    ]
+    assert out["steps"][0]["detail"] == "Would move the lead from New to Contacted"
+    assert out["steps"][3]["detail"].startswith("Would create the deal “Buyer test-1”")
+    # Nothing was kept: the lead is as it was, no deal, no run.
+    [(stage,)] = await _sql(
+        admin_engine, "SELECT stage FROM leads WHERE id = :id", id=int(lead["id"])
+    )
+    assert stage == "new"
+    assert (
+        await _sql(admin_engine, "SELECT id FROM deals WHERE lead_id = :id", id=int(lead["id"]))
+        == []
+    )
+    assert await _runs(client, owner.headers, workflow) == []
+
+
+async def test_a_failed_run_tells_its_owner_and_can_be_retried_once_fixed(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "priya@example.com", "manager")
+    )
+    priya = await _member(client, owner, "priya@example.com")
+    me = await _member(client, owner, "owner@example.com")
+    workflow = await _flow(
+        client,
+        manager,
+        "Assign to owner",
+        {"type": "lead_created"},
+        [
+            _step("assign", "assign_owner", {"ownerId": me["user_id"]}),
+            _step("tag", "add_tag", {"tagName": "routed"}),
+        ],
+        ownerId=int(me["user_id"]),
+    )
+    # The manager who published, whom runs act as, can no longer assign leads.
+    demoted = await client.patch(
+        f"/v1/members/{priya['id']}", headers=owner.headers, json={"role": "agent"}
+    )
+    assert demoted.status_code == 200, demoted.text
+    lead = await _lead(client, owner, "fail-1")
+    assert await _drain(worker) == 1
+    [failed] = await _runs(client, owner.headers, workflow)
+    assert failed["status"] == "failed"
+    assert failed["error"] == "Step 1 failed: The person this run acts for cannot assign leads."
+    [notice] = (await client.get("/v1/business/automation-notices", headers=owner.headers)).json()
+    assert notice["kind"] == "failed" and notice["workflowName"] == "Assign to owner"
+    assert "cannot assign leads" in notice["message"]
+    failures = await _runs(client, owner.headers, workflow, status="failed")
+    assert [run["id"] for run in failures] == [failed["id"]]
+
+    restored = await client.patch(
+        f"/v1/members/{priya['id']}", headers=owner.headers, json={"role": "manager"}
+    )
+    assert restored.status_code == 200, restored.text
+    retried = await client.post(
+        f"/v1/business/automations/executions/{failed['id']}/retry", headers=owner.headers
+    )
+    assert retried.status_code == 200 and retried.json()["status"] == "queued"
+    again = await client.post(
+        f"/v1/business/automations/executions/{failed['id']}/retry", headers=owner.headers
+    )
+    assert again.status_code == 409
+    assert await _drain(worker) == 1
+    [done] = await _runs(client, owner.headers, workflow)
+    assert done["status"] == "completed", done
+    assert [s["status"] for s in done["steps"]] == ["retried", "done", "done"]
+    shown = (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()
+    assert shown["ownerId"] == me["user_id"]
+    read = await client.post("/v1/business/automation-notices/read", headers=owner.headers)
+    assert read.status_code == 204
+    assert (await client.get("/v1/business/automation-notices", headers=owner.headers)).json() == []
+
+
+async def test_five_failed_runs_in_a_row_pause_the_workflow(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Broken tasks",
+        {"type": "lead_created"},
+        [
+            _step(
+                "task",
+                "create_task",
+                {"project": "prj-missing", "title": "Call {{lead.name}}"},
+                module="projects_delivery",
+            )
+        ],
+    )
+    for index in range(5):
+        await _lead(client, owner, f"pause-{index}")
+    assert await _drain(worker) == 5
+    shown = (await client.get(f"/v1/business/automations/{workflow}", headers=owner.headers)).json()
+    assert shown["status"] == "paused" and shown["failureStreak"] == 5
+    assert (
+        shown["pausedReason"]
+        == "Paused after 5 failed runs in a row: Step 1 failed: Project not found."
+    )
+    notices = (await client.get("/v1/business/automation-notices", headers=owner.headers)).json()
+    # One failure notice an hour, and one when it paused.
+    assert [n["kind"] for n in notices] == ["paused", "failed"]
+    await _lead(client, owner, "pause-after")
+    assert await _drain(worker) == 0
+    [stats] = [
+        s
+        for s in (await client.get("/v1/business/automations/stats", headers=owner.headers)).json()
+        if s["workflowId"] == workflow
+    ]
+    assert (stats["runs"], stats["failed"], stats["completed"], stats["waiting"]) == (5, 5, 0, 0)
+    assert stats["lastError"] == "Step 1 failed: Project not found."
+    # Switching it back on clears the count.
+    on = await client.post(f"/v1/business/automations/{workflow}/on", headers=owner.headers)
+    assert on.json()["status"] == "active" and on.json()["failureStreak"] == 0
+
+
+async def test_waiting_runs_can_be_cancelled_and_approvals_rejected(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    sleepy = await _flow(
+        client,
+        owner.headers,
+        "Later",
+        {"type": "lead_created"},
+        [
+            _step("wait", "wait", {"mode": "for", "amount": 1, "unit": "days"}),
+            _step("tag", "add_tag", {"tagName": "later"}),
+        ],
+    )
+    await _lead(client, owner, "cancel-1")
+    assert await run_once(worker) is True
+    [waiting] = await _runs(client, owner.headers, sleepy, status="waiting")
+    cancelled = await client.post(
+        f"/v1/business/automations/executions/{waiting['id']}/cancel", headers=owner.headers
+    )
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+    assert cancelled.json()["steps"][-1]["status"] == "cancelled"
+    await _sql(
+        admin_engine,
+        "UPDATE automation_executions SET wake_at = now() - interval '1 day' WHERE id = :id",
+        id=int(waiting["id"]),
+    )
+    assert await run_once(worker) is False
+
+    checked = await _flow(
+        client,
+        owner.headers,
+        "Checked",
+        {"type": "lead_created"},
+        [_step("ok", "approval", {}), _step("tag", "add_tag", {"tagName": "approved"})],
+    )
+    await _lead(client, owner, "reject-1")
+    assert await _drain(worker) == 2  # This one, and "Later" again, which goes back to sleep.
+    [pending] = await _runs(client, owner.headers, checked)
+    assert pending["status"] == "pending_approval"
+    rejected = await client.post(
+        f"/v1/business/automations/executions/{pending['id']}/reject",
+        headers=owner.headers,
+        json={"reason": "Not a real enquiry"},
+    )
+    assert rejected.status_code == 200 and rejected.json()["status"] == "rejected"
+    assert rejected.json()["error"] == "Turned down by Owner: Not a real enquiry"
+    late = await client.post(
+        f"/v1/business/automations/executions/{pending['id']}/approve", headers=owner.headers
+    )
+    assert late.status_code == 409
+
+
+async def test_only_automation_managers_read_workflows_and_publishers_need_the_steps_permissions(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    agent = await accept_new(
+        client, await invite(client, mailbox, owner, "ravi@example.com", "agent")
+    )
+    for path in (
+        "/v1/business/automations",
+        "/v1/business/automations/executions",
+        "/v1/business/automation-catalog",
+        "/v1/business/automation-templates",
+        "/v1/business/automations/stats",
+    ):
+        assert (await client.get(path, headers=agent)).status_code == 403, path
+    crm = await _flow(
+        client,
+        owner.headers,
+        "Leads",
+        {"type": "lead_created"},
+        [_step("t", "add_tag", {"tagName": "x"})],
+    )
+    support = await _flow(
+        client,
+        owner.headers,
+        "Tickets",
+        {"type": "ticket_created"},
+        [
+            _step(
+                "p",
+                "send_notification",
+                {"channel": "x", "message": "{{ticket.number}}"},
+                module="communication",
+            )
+        ],
+        publish=False,
+    )
+    listed = (
+        await client.get(
+            "/v1/business/automations", headers=owner.headers, params={"module": "crm_sales"}
+        )
+    ).json()
+    assert [item["id"] for item in listed] == [crm]
+    everything = (await client.get("/v1/business/automations", headers=owner.headers)).json()
+    assert {item["id"] for item in everything} == {crm, support}
+
+    # Someone who builds workflows but cannot assign leads cannot publish one that does.
+    ravi = await _member(client, owner, "ravi@example.com")
+    [(tenant_id,)] = await _sql(
+        admin_engine, "SELECT tenant_id FROM memberships WHERE id = :id", id=int(ravi["id"])
+    )
+    [(role_id,)] = await _sql(
+        admin_engine,
+        "INSERT INTO roles (tenant_id, name, permissions) VALUES (:t, 'builder', "
+        "ARRAY['automations:manage', 'leads:read_own', 'leads:write']) RETURNING id",
+        t=tenant_id,
+    )
+    await _sql(
+        admin_engine,
+        "UPDATE memberships SET role_id = :r WHERE id = :id",
+        r=role_id,
+        id=int(ravi["id"]),
+    )
+    workflow = await _flow(
+        client,
+        agent,
+        "Route",
+        {"type": "lead_created"},
+        [_step("a", "assign_owner", {"ownerId": ravi["user_id"]})],
+        publish=False,
+    )
+    refused = await client.post(
+        f"/v1/business/automations/{workflow}/publish", headers=agent, json={}
+    )
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "publisher_cannot"
+    assert "assign leads" in refused.json()["error"]["message"]
+
+
+def test_every_step_has_a_worker_test_and_the_helpers_say_things_plainly() -> None:
+    assert TESTED_HERE | engine.CHAT_ACTIONS == set(engine.STEPS)
+    assert engine.rupees(Decimal("250000")) == "₹2,50,000"
+    assert engine.rupees(Decimal("1810.2")) == "₹1,810.20"
+    assert engine.rupees(Decimal("12345678.05")) == "₹1,23,45,678.05"
+    found = engine.Record(
+        raw={"deal": {"expected_close": "2026-12-10", "amount": Decimal(500000)}},
+        values={"deal": {"amount": "₹5,00,000"}},
+    )
+    start = datetime(2026, 11, 29, 6, 0, tzinfo=UTC)
+    wake, words = engine.wake_time(
+        {"mode": "until", "field": "deal.expected_close", "offsetDays": -3, "at": "10:00"},
+        found,
+        start,
+    )
+    assert (
+        wake == datetime(2026, 12, 7, 4, 30, tzinfo=UTC) and words == "until 7 Dec 2026, 10:00 AM"
+    )
+    assert engine.wake_time({"mode": "for", "amount": 1, "unit": "days"}, found, start) == (
+        start + timedelta(days=1),
+        "for 1 day",
+    )
+    none, why = engine.wake_time({"mode": "until", "field": "quote.valid_until"}, found, start)
+    assert none is None and why == "The quote has no valid until, so it carried on"
+    big = {"match": "any", "rules": [{"field": "deal.amount", "op": "gte", "value": "500000"}]}
+    assert engine.evaluate(big, found) == (True, "Yes: Deal value is at least ₹5,00,000")
+    small = {"rules": [{"field": "deal.amount", "op": "lt", "value": "100000"}]}
+    assert engine.evaluate(small, found) == (
+        False,
+        "No: Deal value is less than ₹1,00,000 (it is ₹5,00,000)",
+    )
+    # Waits that add up to more than 90 days are refused.
+    long = [_step(str(i), "wait", {"mode": "for", "amount": 50, "unit": "days"}) for i in range(2)]
+    assert "The waits add up to more than 90 days. Shorten them." in engine.problems(
+        {"type": "manual"}, long
+    )

@@ -1,7 +1,17 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, UniqueConstraint, func, text
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -73,6 +83,57 @@ class AutomationWorkflow(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+    # `trigger`, `actions` and `requires_approval` above are the draft. What runs is the published
+    # version `live_version` (None until the first publish), acting as `run_as_user_id`.
+    live_version: Mapped[int | None] = mapped_column(Integer)
+    run_as_user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    # Who is told when a run fails or the workflow pauses itself.
+    owner_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    failure_streak: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    paused_reason: Mapped[str | None] = mapped_column(String(500))
+    last_alert_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AutomationWorkflowVersion(Base):
+    """A workflow as it was published. Never changed; restoring one copies it to the draft."""
+
+    __tablename__ = "automation_workflow_versions"
+    __table_args__ = (
+        UniqueConstraint("workflow_id", "version", name="uq_automation_workflow_versions"),
+        Index("ix_automation_workflow_versions_tenant_id", "tenant_id"),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    workflow_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("automation_workflows.id", ondelete="CASCADE")
+    )
+    version: Mapped[int] = mapped_column(Integer)
+    trigger: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    actions: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    requires_approval: Mapped[bool] = mapped_column(server_default="false")
+    run_as_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    published_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    change_note: Mapped[str] = mapped_column(String(500), default="")
+
+
+class AutomationNotice(Base):
+    """An in-app notice to a workflow's owner: a run failed, or the workflow paused itself."""
+
+    __tablename__ = "automation_notices"
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    workflow_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("automation_workflows.id", ondelete="CASCADE")
+    )
+    execution_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("automation_executions.id")
+    )
+    kind: Mapped[str] = mapped_column(String(20))
+    message: Mapped[str] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AutomationExecution(Base):
@@ -94,6 +155,10 @@ class AutomationExecution(Base):
     approved_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The published version this run carries out (None: a run from before versions were kept).
+    version: Mapped[int | None] = mapped_column(Integer)
+    # When a run waiting on a Wait step carries on.
+    wake_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class BusinessSettings(Base):

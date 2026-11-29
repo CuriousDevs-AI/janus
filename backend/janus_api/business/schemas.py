@@ -96,6 +96,52 @@ class WorkflowOut(BaseModel):
     updatedAt: datetime | None = None
     # Why it would not run as it stands, in words for the person; empty when it is ready.
     problems: list[str] = Field(default_factory=list)
+    # The published version events run (None until the first publish), and whether the draft
+    # (trigger, actions, requiresApproval above) differs from it.
+    liveVersion: int | None = None
+    draftChanged: bool = False
+    # Who runs act as (the last publisher), and who is told when runs fail.
+    runAs: dict[str, str] | None = None
+    ownerId: str | None = None
+    ownerName: str | None = None
+    failureStreak: int = 0
+    pausedReason: str | None = None
+    # Whether a step can message customers, so turning it on asks first.
+    messagesCustomers: bool = False
+    modules: list[str] = Field(default_factory=list)
+
+
+class VersionOut(BaseModel):
+    version: int
+    trigger: dict[str, Any]
+    actions: list[Any]
+    requiresApproval: bool
+    runAs: dict[str, str]
+    publishedBy: dict[str, str]
+    publishedAt: datetime
+    changeNote: str
+    live: bool
+    steps: int
+
+
+class WorkflowStats(BaseModel):
+    workflowId: str
+    runs: int
+    completed: int
+    failed: int
+    waiting: int
+    lastRunAt: datetime | None
+    lastError: str | None
+
+
+class NoticeOut(BaseModel):
+    id: str
+    workflowId: str
+    workflowName: str
+    executionId: str | None
+    kind: str
+    message: str
+    createdAt: datetime
 
 
 class FolderIn(BaseModel):
@@ -135,6 +181,7 @@ class WorkflowCreate(BaseModel):
     workspaceId: int | None = None
     folderId: int | None = None
     requiresApproval: bool = True
+    ownerId: int | None = None
 
 
 class WorkflowUpdate(BaseModel):
@@ -146,6 +193,7 @@ class WorkflowUpdate(BaseModel):
     trigger: dict[str, Any] | None = None
     actions: list[Any] | None = Field(default=None, max_length=100)
     requiresApproval: bool | None = None
+    ownerId: int | None = None
 
 
 class ExecutionOut(BaseModel):
@@ -162,6 +210,13 @@ class ExecutionOut(BaseModel):
     steps: list[dict[str, Any]] = Field(default_factory=list)
     startedAt: datetime | None = None
     endedAt: datetime | None = None
+    version: int | None = None
+    # The record in words ("Lead: Ramesh Traders") and where it opens, who the run acted as.
+    subject: str | None = None
+    link: str | None = None
+    actedAs: str | None = None
+    wakeAt: datetime | None = None
+    error: str | None = None
 
 
 class ReportSummary(BaseModel):
@@ -175,18 +230,20 @@ class ReportSummary(BaseModel):
 
 # --- Business settings persistence ---
 
-SETTINGS_CATEGORIES = frozenset({
-    "general",
-    "team_defaults",
-    "channels",
-    "templates",
-    "ai",
-    "knowledge",
-    "automation",
-    "notifications",
-    "security",
-    "data_management",
-})
+SETTINGS_CATEGORIES = frozenset(
+    {
+        "general",
+        "team_defaults",
+        "channels",
+        "templates",
+        "ai",
+        "knowledge",
+        "automation",
+        "notifications",
+        "security",
+        "data_management",
+    }
+)
 
 
 class BusinessSettingsOut(BaseModel):
@@ -205,6 +262,23 @@ class PublishPayload(BaseModel):
     changeNote: str = Field(default="", max_length=500)
 
 
+RecordType = Literal["lead", "deal", "quote", "chat", "ticket", "spend", "credit_note"]
+
+
 class TestPayload(BaseModel):
+    """The real record to test the draft on; nothing the test does is kept."""
+
     model_config = ConfigDict(extra="forbid")
-    stepId: int | None = None
+    recordType: RecordType | None = None
+    recordId: int | None = None
+
+
+class RejectPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(default="", max_length=500)
+
+
+class RecordOption(BaseModel):
+    id: str
+    label: str
+    detail: str = ""

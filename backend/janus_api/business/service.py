@@ -5,11 +5,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
-from janus_api.business import engine, schemas
+from janus_api.business import schemas
 from janus_api.business.engine import enqueue_event as enqueue_event
 from janus_api.business.models import (
-    AutomationExecution,
-    AutomationWorkflow,
     BusinessSettings,
     BusinessWorkspace,
     WorkspaceMember,
@@ -124,6 +122,7 @@ async def update_setup(
         }
     record(db, "business.setup_updated", tenant_id=tenant_id, user_id=user_id, ip=ip)
     from janus_api.portfolio.summary import invalidate_summary
+
     invalidate_summary(user_id)
     return await get_setup(db, tenant_id)
 
@@ -320,41 +319,6 @@ async def update_workspace_member(
     )
 
 
-def workflow_out(item: AutomationWorkflow) -> schemas.WorkflowOut:
-    return schemas.WorkflowOut(
-        id=str(item.id),
-        name=item.name,
-        description=item.description,
-        status=item.status,
-        trigger=item.trigger,
-        actions=item.actions,
-        requiresApproval=item.requires_approval,
-        workspaceId=str(item.workspace_id) if item.workspace_id else None,
-        folderId=str(item.folder_id) if item.folder_id else None,
-        # Only when already loaded: the database sets it, and a fresh write leaves it unread.
-        updatedAt=item.__dict__.get("updated_at"),
-        problems=engine.problems(item.trigger, item.actions or []),
-    )
-
-
-def execution_out(item: AutomationExecution) -> schemas.ExecutionOut:
-    return schemas.ExecutionOut(
-        id=str(item.id),
-        workflowId=str(item.workflow_id),
-        status=item.status,
-        event=item.event,
-        result=item.result,
-        approvedBy=str(item.approved_by) if item.approved_by else None,
-        createdAt=item.created_at,
-        completedAt=item.completed_at,
-        recordRef={key: item.event[key] for key in ("lead_id", "ticket_id") if key in item.event}
-        or None,
-        steps=list((item.result or {}).get("steps", [])),
-        startedAt=item.created_at,
-        endedAt=item.completed_at,
-    )
-
-
 async def report_summary(
     db: AsyncSession, tenant_id: int, workspace_id: int | None = None
 ) -> schemas.ReportSummary:
@@ -428,13 +392,9 @@ async def get_settings(
     )
 
 
-async def get_all_settings(
-    db: AsyncSession, tenant_id: int
-) -> list[schemas.BusinessSettingsOut]:
+async def get_all_settings(db: AsyncSession, tenant_id: int) -> list[schemas.BusinessSettingsOut]:
     rows = (
-        await db.scalars(
-            select(BusinessSettings).where(BusinessSettings.tenant_id == tenant_id)
-        )
+        await db.scalars(select(BusinessSettings).where(BusinessSettings.tenant_id == tenant_id))
     ).all()
     result = []
     for category in sorted(schemas.SETTINGS_CATEGORIES):

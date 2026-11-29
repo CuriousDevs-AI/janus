@@ -3,4 +3,14 @@
  * app/api/backend/[...path]/route.ts. One file per area, so parallel work never edits the same
  * line. Each pattern is matched against the whole path after /api/backend/ (no leading slash).
  */
-export const automationsRoutes: RegExp[] = [];
+export const automationsRoutes: RegExp[] = [
+  // Per-workflow figures counted on the server, and notices about failed or paused workflows.
+  /^business\/automations\/stats$/,
+  /^business\/automation-notices(\/read)?$/,
+  // Real records to test a draft on.
+  /^business\/automation-records$/,
+  // Published versions, and restoring one into the draft.
+  /^business\/automations\/\d+\/versions(\/\d+\/restore)?$/,
+  // Acting on a run: turn down an approval, cancel, retry from the failed step.
+  /^business\/automations\/executions\/\d+\/(reject|cancel|retry)$/,
+];
