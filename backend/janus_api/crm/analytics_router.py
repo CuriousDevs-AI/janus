@@ -703,6 +703,71 @@ async def assistant(data: AssistantIn, c: Context, db: Db) -> AssistantOut:
     return out
 
 
+# ── What needs this person, for Notifications ──
+class NeedOut(BaseModel):
+    kind: Literal["overdue", "due_today", "follow_up", "quiet", "not_contacted"]
+    count: int
+    text: str
+    severity: Literal["high", "medium", "low"]
+    ask: str
+
+
+@router.get("/needs-you", response_model=list[NeedOut])
+async def needs_you(c: Context, db: Db) -> list[NeedOut]:
+    """This person's own CRM work waiting on them (their team's, for a manager), most urgent
+    first. Each opens Janus Intelligence with the question that lists the records."""
+    from sqlalchemy import select
+
+    from janus_api.crm import assistant as crm_assistant
+    from janus_api.crm.models import Activity
+
+    start, end = engine.bounds(c.clock, c.today, c.today)
+    today = select(Activity.id).where(
+        *engine.activity_where(c),
+        Activity.kind != "note",
+        Activity.completed_at.is_(None),
+        Activity.due_at >= start,
+        Activity.due_at < end,
+    )
+    counts = [
+        ("overdue", await engine._count(db, engine.overdue_activity_ids(c)), "high"),
+        ("follow_up", await engine._count(db, engine.overdue_followup_ids(c)), "high"),
+        ("due_today", await engine._count(db, today), "medium"),
+        ("quiet", await engine._count(db, crm_assistant._quiet_deal_ids(c)), "medium"),
+        ("not_contacted", await engine._count(db, engine.not_contacted_ids(c)), "medium"),
+    ]
+    words = {
+        "overdue": ("overdue task", "overdue tasks", "What follow-ups are due today?"),
+        "follow_up": (
+            "lead past its follow-up date",
+            "leads past their follow-up date",
+            "What follow-ups are due today?",
+        ),
+        "due_today": ("task due today", "tasks due today", "What follow-ups are due today?"),
+        "quiet": (
+            "deal going quiet or past its close date",
+            "deals going quiet or past their close date",
+            "Which deals are stuck?",
+        ),
+        "not_contacted": (
+            "new lead nobody has called",
+            "new leads nobody has called",
+            "Which new leads have nobody contacted?",
+        ),
+    }
+    return [
+        NeedOut(
+            kind=kind,  # type: ignore[arg-type]
+            count=n,
+            text=f"{n} {words[kind][0] if n == 1 else words[kind][1]}",
+            severity=severity,  # type: ignore[arg-type]
+            ask=words[kind][2],
+        )
+        for kind, n, severity in counts
+        if n
+    ]
+
+
 # ── What changed ──
 class HighlightOut(BaseModel):
     tone: Literal["good", "bad", "info"]

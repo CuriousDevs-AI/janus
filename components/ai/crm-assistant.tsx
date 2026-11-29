@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowRight, Clock, Cpu, Handshake, KeyRound, Star, TrendingDown, TriangleAlert, UserRoundX } from "lucide-react";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
@@ -51,6 +52,16 @@ export function CrmAssistant() {
     setTurns(() => saved.turns!.slice(-20).map((turn) => ({ id: turn.id, q: turn.question, a: fromSaved(turn) })));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved.turns]);
+  // Opened from Notifications with a question: ask it once.
+  const search = useSearchParams();
+  const asked = React.useRef(false);
+  React.useEffect(() => {
+    const q = search.get("ask");
+    if (!q || asked.current) return;
+    asked.current = true;
+    void ask(q.slice(0, 500));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
   const keys = useApi<CompanyKey[]>(manage ? "/ai/credentials" : null);
   const catalog = usePortfolioApi<PortfolioModels>(manage ? "/portfolio/intelligence/models" : null);
   const key = (keys.data ?? []).find((item) => item.enabled);

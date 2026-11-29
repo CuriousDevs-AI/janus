@@ -227,3 +227,36 @@ async def test_workspaces_refuse_a_taken_name_and_count_what_each_person_sees(
     mine = default((await client.get("/v1/crm-workspaces", headers=rep)).json())
     everyone = default((await client.get("/v1/crm-workspaces", headers=owner.headers)).json())
     assert mine["leadCount"] == 1 and everyone["leadCount"] == 2
+
+
+def test_the_assistant_understands_every_question_it_suggests() -> None:
+    from janus_api.crm import assistant
+
+    starters = [
+        "Which deals are stuck?",
+        "Aaj kaun se follow-up due hain?",
+        "Who are my top leads?",
+        "Which new leads has nobody contacted?",
+        "How much have we won this month?",
+        "Why are we losing deals?",
+    ]
+    for question in [*assistant.CAN_ANSWER, *starters]:
+        assert assistant.intent_of(question) is not None, question
+    assert assistant.intent_of("Which new leads have nobody contacted?") == "not_contacted"
+    assert assistant.intent_of("kis lead ko kisi ne call nahi kiya") == "not_contacted"
+
+
+async def test_notifications_tell_a_rep_what_needs_them(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    await _lead(client, rep, "nt-1", "9000003001")
+    await _lead(client, owner.headers, "nt-2", "9000003002")
+    got = await client.get("/v1/crm/analytics/needs-you", headers=rep)
+    assert got.status_code == 200, got.text
+    needs = {n["kind"]: n for n in got.json()}
+    # The rep's own new lead, not the owner's.
+    assert needs["not_contacted"]["count"] == 1
+    assert needs["not_contacted"]["text"] == "1 new lead nobody has called"
+    assert needs["not_contacted"]["ask"] == "Which new leads have nobody contacted?"

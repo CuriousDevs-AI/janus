@@ -34,7 +34,11 @@ INTENTS: list[tuple[Intent, re.Pattern[str]]] = [
     ("stuck", re.compile(r"\b(stuck|stall\w*|slipp\w*|atk\w*|ruk\w*|cold|dead|pending deal\w*)\b")),
     (
         "not_contacted",
-        re.compile(r"\b(not contacted|uncontacted|untouched|contact nahi|no contact|waiting)\b"),
+        re.compile(
+            r"\b(not (been )?(contacted|called)|uncontacted|untouched|contact nahi|no contact"
+            r"|waiting|nobody (has )?(contacted|called)|no one (has )?(contacted|called)"
+            r"|call nahi|kisi ne call)\b"
+        ),
     ),
     (
         "followups",
