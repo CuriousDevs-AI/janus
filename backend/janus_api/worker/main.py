@@ -20,6 +20,7 @@ from janus_api.crm.quotes_jobs import remind_once as quote_remind_once
 from janus_api.crm.reminders import run_once as remind_once
 from janus_api.crm.sequences_runner import run_once as sequence_once
 from janus_api.crm.sequences_runner import sweep_once as sequence_sweep
+from janus_api.imports.worker import run_once as imports_once
 from janus_api.knowledge.worker import index_once as knowledge_once
 from janus_api.plugins.marketplaces.poller import poll_once as marketplace_poll_once
 from janus_api.plugins.providers.forms_family import run_once as forms_family_once
@@ -70,6 +71,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     "plugins": [("forms_family", forms_family_once)],
     # Polling plugins: IMAP, Microsoft 365 and Gmail inboxes, Exotel and Smartflo call records.
     "pulls": [("plugin_pulls", pull_once)],
+    # Bring your data: big files and CRM pulls; give it its own worker for large imports.
+    "imports": [("data_imports", imports_once)],
 }
 
 

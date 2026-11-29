@@ -71,7 +71,7 @@ import { useApi } from "@/lib/api/use-api";
 import { LostReasonFields } from "@/components/crm/lost-reason-fields";
 import type { LostCategory } from "@/lib/lost-reasons";
 import { LeadDetailDrawer } from "@/components/crm/lead-detail";
-import { ImportDialog } from "@/components/crm/import-dialog";
+import { GuidedImport } from "@/components/imports/guided-import";
 import { LeadsBoard } from "@/components/crm/leads-board";
 import { DealForm } from "@/components/deals/deal-form";
 import { useCrmContext } from "@/lib/hooks/use-crm-context";
@@ -648,7 +648,7 @@ export default function LeadsPage() {
       </div>
 
       <AddLeadDialog open={adding} onOpenChange={setAdding} onAdded={() => { setAfter("0"); setVersion((value) => value + 1); }} />
-      <ImportDialog open={importing} onOpenChange={setImporting} crmId={multiCrm && crmFilter !== "all" ? crmFilter : null} onDone={() => { setAfter("0"); setVersion((value) => value + 1); }} />
+      <GuidedImport open={importing} onOpenChange={setImporting} object="leads" crmId={multiCrm && crmFilter !== "all" ? crmFilter : null} onDone={() => { setAfter("0"); setVersion((value) => value + 1); }} />
       <LeadDetailDrawer lead={drawerLead} open={Boolean(drawerLead)} onOpenChange={(open) => { if (!open) setDrawerLead(null); }} onUpdated={() => setVersion((value) => value + 1)} />
 
       <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>

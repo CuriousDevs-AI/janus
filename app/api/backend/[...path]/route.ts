@@ -6,6 +6,7 @@ import { companyRoutes } from "@/lib/api/routes/company";
 import { peopleRoutes } from "@/lib/api/routes/people";
 import { securityRoutes } from "@/lib/api/routes/security";
 import { automationsRoutes } from "@/lib/api/routes/automations";
+import { importsRoutes } from "@/lib/api/routes/imports";
 import { knowledgeRoutes } from "@/lib/api/routes/knowledge";
 import { pluginsRoutes } from "@/lib/api/routes/plugins";
 import { quotesRoutes } from "@/lib/api/routes/quotes";
@@ -14,7 +15,7 @@ import { sessionCookieNames } from "@/lib/session-cookies";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
 const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
-  ...pluginsRoutes, ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes];
+  ...pluginsRoutes, ...importsRoutes, ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
 const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification", "auth/two-step"]);
@@ -65,8 +66,9 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
         if (done) break;
         size += value.byteLength;
         // A 5 MB file plus its multipart wrapping; the API holds the file itself to 5 MB.
-        // Chat attachments may be up to 16 MB (WhatsApp's video and audio limit).
-        const cap = /^whatsapp\/conversations\/\d+\/media$/.test(route) ? 16 : 5;
+        // Chat attachments may be up to 16 MB (WhatsApp's video and audio limit); a file for the
+        // guided importer up to 50 MB (200,000 rows).
+        const cap = /^whatsapp\/conversations\/\d+\/media$/.test(route) ? 16 : route === "imports" ? 50 : 5;
         if (size > cap * 1024 * 1024 + 64 * 1024) {
           await reader.cancel();
           return error("payload_too_large", `Upload no more than ${cap} MB.`, 413);
@@ -83,7 +85,7 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
     const streaming = route.endsWith("/stream") && request.method === "GET";
     const upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "error", signal: streaming ? request.signal : AbortSignal.timeout(route === "business/export" ? 300000 : 45000) });
     // A team file, a company document or the business export is passed through as bytes, with the type and disposition the API chose.
-    if (upstream.ok && request.method === "GET" && /^(team\/attachments\/\d+|attachments\/\d+\/file|portfolio\/companies\/\d+\/documents\/\d+\/file|business\/export|whatsapp\/media\/\d+)$/.test(route)) {
+    if (upstream.ok && request.method === "GET" && /^(team\/attachments\/\d+|attachments\/\d+\/file|portfolio\/companies\/\d+\/documents\/\d+\/file|business\/export|whatsapp\/media\/\d+|imports\/\d+\/errors)$/.test(route)) {
       return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
     }
     if (streaming && upstream.ok) {

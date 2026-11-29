@@ -364,7 +364,9 @@ def _health(
             + (f": {plugin.last_error}" if plugin.last_error else ".")
         )
     single = bool(spec and spec.single_route)
-    if not single and not any(r.enabled for r in routes):
+    if spec is not None and not spec.routable:
+        pass  # an importer is not switched on per CRM
+    elif not single and not any(r.enabled for r in routes):
         reasons.append("Not switched on in any CRM yet.")
     elif stat.get("not_routed"):
         reasons.append(
@@ -592,6 +594,10 @@ async def connect(
     availability, note = registry.availability(spec, get_settings())
     if availability != "available":
         raise ApiError("plugin_unavailable", note or f"{spec.name} cannot be connected yet.", 422)
+    if not spec.routable:
+        raise ApiError(
+            "use_importer", f"{spec.name} brings data in with the importer on this page.", 422
+        )
     if spec.key in MARKETPLACE_PRESETS:
         raise ApiError(
             "use_marketplace_setup",

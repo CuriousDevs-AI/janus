@@ -6,6 +6,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { PageHeader } from "@/components/shared/page-header";
 import { FilterChips, StatTile } from "@/components/shared/stat-tile";
 import { PluginPanel } from "@/components/plugins/plugin-panel";
+import { ImportPanel } from "@/components/imports/import-panel";
 import { AVAILABILITY_LABEL, HealthDot, IndiaBadge, pluginIcon } from "@/components/plugins/plugin-meta";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useApi } from "@/lib/api/use-api";
@@ -167,7 +168,9 @@ export default function PluginsPage() {
                 <SheetDescription>{current.plugAndPlay}</SheetDescription>
               </SheetHeader>
               <SheetBody>
-                {allowed || current.availability !== "available" ? (
+                {allowed && current.category === "Bring your data" ? (
+                  <ImportPanel plugin={current} crms={crms.data ?? []} onChanged={reload} />
+                ) : allowed || current.availability !== "available" ? (
                   <PluginPanel plugin={current} connections={byPlugin.get(current.key) ?? []} crms={crms.data ?? []} onChanged={reload} />
                 ) : (
                   <p className="text-sm">{current.summary} Ask an owner or admin to connect it.</p>

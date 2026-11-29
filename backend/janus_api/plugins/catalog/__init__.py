@@ -101,6 +101,8 @@ class Plugin:
     note: str = ""
     docs_url: str | None = None
     requirements: tuple[Requirement, ...] = field(default_factory=tuple)
+    # False for plugins that bring data in once (an importer) rather than feed a CRM route.
+    routable: bool = True
 
 
 def meta_app(settings: Settings) -> str | None:

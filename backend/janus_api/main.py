@@ -42,6 +42,7 @@ from janus_api.finance.records import router as finance_records_router
 from janus_api.finance.router import router as finance_router
 from janus_api.goals.router import router as goals_router
 from janus_api.hr.router import router as hr_router
+from janus_api.imports.router import router as imports_router
 from janus_api.it.router import router as it_router
 from janus_api.knowledge.router import router as knowledge_router
 from janus_api.operations.router import router as operations_router
@@ -129,6 +130,7 @@ app.include_router(plugins_router)
 app.include_router(marketplaces_router)
 app.include_router(forms_family_router)
 app.include_router(plugin_comms_router)
+app.include_router(imports_router)
 app.include_router(calls_router)
 app.include_router(calls_public_router)
 app.include_router(push_router)
