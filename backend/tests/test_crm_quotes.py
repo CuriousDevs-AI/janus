@@ -1136,6 +1136,11 @@ async def test_accepting_one_quote_closes_the_deals_other_offers(
     await _item(client, owner.headers, deal_id, hsn="9403")
     a = await _quote(client, owner.headers, deal_id, sameState=True)
     b = (await client.post(f"/v1/quotes/{a['id']}/duplicate", headers=owner.headers)).json()
+    # A discount on the quote: the deal's value becomes the quote's, which the deal says.
+    discounted = await client.put(
+        f"/v1/quotes/{b['id']}", headers=owner.headers, json=_edit(b, quoteDiscount="200.00")
+    )
+    assert discounted.status_code == 200, discounted.text
     for quote_id in (a["id"], b["id"]):
         await _send_manual(client, owner.headers, quote_id)
     accepted = await _accept(client, owner.headers, b["id"])
@@ -1145,6 +1150,9 @@ async def test_accepting_one_quote_closes_the_deals_other_offers(
     assert other["cancelReason"] == f"Quote {b['number']} on this deal was accepted."
     summary = (await client.get("/v1/quotes/summary", headers=owner.headers)).json()
     assert summary["openCount"] == 0
+    # The deal's timeline says its value now comes from the accepted quote.
+    events = (await client.get(f"/v1/deals/{deal_id}/events", headers=owner.headers)).json()
+    assert any(e["details"].get("amount_from_quote") == b["number"] for e in events)
 
 
 async def test_a_quote_made_on_a_reps_deal_belongs_to_the_rep(

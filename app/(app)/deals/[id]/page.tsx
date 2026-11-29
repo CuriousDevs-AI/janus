@@ -704,7 +704,7 @@ function DealChanges({ event }: { event: DealEvent }) {
   if (d.from_name && d.to_name && d.from_name !== d.to_name)
     lines.push(`Name changed from "${d.from_name}" to "${d.to_name}"`);
   if (d.from_amount && d.to_amount && d.from_amount !== d.to_amount)
-    lines.push(`Value changed from ${formatCurrencyINR(Number(d.from_amount), false)} to ${formatCurrencyINR(Number(d.to_amount), false)}`);
+    lines.push(`Value changed from ${formatCurrencyINR(Number(d.from_amount), false)} to ${formatCurrencyINR(Number(d.to_amount), false)}${d.amount_from_quote ? `: the accepted quote ${d.amount_from_quote}, before GST` : ""}`);
   if (d.from_expected_close_at !== undefined && d.to_expected_close_at !== undefined && d.from_expected_close_at !== d.to_expected_close_at) {
     const from = d.from_expected_close_at ? new Date(`${d.from_expected_close_at}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "none";
     const to = d.to_expected_close_at ? new Date(`${d.to_expected_close_at}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "none";

@@ -239,7 +239,7 @@ async def update(
     deal_id: int,
     data: schemas.DealUpdate,
     *,
-    amount_from_quote: bool = False,
+    amount_from_quote: str | None = None,
 ) -> schemas.DealOut:
     deal, lead, contact, owner = await get(db, actor, deal_id, lock=True)
     if deal.version != data.version:
@@ -369,6 +369,9 @@ async def update(
     if old_amount != new_amount:
         changes["from_amount"] = old_amount
         changes["to_amount"] = new_amount
+        if amount_from_quote:
+            # Said on the deal's timeline: the value is now the accepted quote's, before GST.
+            changes["amount_from_quote"] = amount_from_quote
     if old_close != new_close:
         changes["from_expected_close_at"] = old_close
         changes["to_expected_close_at"] = new_close

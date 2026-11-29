@@ -1302,7 +1302,7 @@ async def accept(
             expectedCloseAt=deal.expected_close_at,
             version=deal.version,
         ),
-        amount_from_quote=True,
+        amount_from_quote=quote.number,
     )
     event(
         db,
