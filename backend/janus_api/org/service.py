@@ -530,78 +530,11 @@ def workspace_out(tenant: Tenant) -> schemas.WorkspaceOut:
     )
 
 
-def org_profile_out(tenant: Tenant) -> schemas.OrganizationProfileOut:
-    return schemas.OrganizationProfileOut(
-        id=str(tenant.id),
-        name=tenant.name,
-        displayName=tenant.display_name or "",
-        legalName=tenant.legal_name or "",
-        logoUrl=tenant.logo_url or "",
-        website=tenant.website or "",
-        industry=tenant.industry,
-        companySize=tenant.company_size,
-        country=tenant.country or "India",
-        address=tenant.address or "",
-        timezone=tenant.timezone,
-        defaultLanguage=tenant.default_language or "en",
-        dateFormat=tenant.date_format or "DD/MM/YYYY",
-        currency=tenant.currency or "INR",
-        fiscalYearStart=tenant.fiscal_year_start or "04-01",
-        contactEmail=tenant.contact_email or "",
-        contactPhone=tenant.contact_phone or "",
-        businessModel=tenant.business_model or "",
-        businessHours=schemas.BusinessHours(**tenant.business_hours),
-        defaultChannel=tenant.default_channel,
-    )
-
-
 async def get_workspace(db: AsyncSession, tenant_id: int) -> schemas.WorkspaceOut:
     tenant = await db.get(Tenant, tenant_id)
     if tenant is None:
         raise ApiError("not_found", "Workspace not found.", 404)
     return workspace_out(tenant)
-
-
-async def get_org_profile(db: AsyncSession, tenant_id: int) -> schemas.OrganizationProfileOut:
-    tenant = await db.get(Tenant, tenant_id)
-    if tenant is None:
-        raise ApiError("not_found", "Organization not found.", 404)
-    return org_profile_out(tenant)
-
-
-async def update_org_profile(
-    db: AsyncSession,
-    tenant_id: int,
-    actor_id: int,
-    data: schemas.OrganizationProfileUpdate,
-    ip: str,
-) -> schemas.OrganizationProfileOut:
-    tenant = await lock_workspace(db, tenant_id, actor_id, "settings:manage")
-    field_map = {
-        "displayName": "display_name",
-        "legalName": "legal_name",
-        "logoUrl": "logo_url",
-        "companySize": "company_size",
-        "defaultLanguage": "default_language",
-        "dateFormat": "date_format",
-        "fiscalYearStart": "fiscal_year_start",
-        "contactEmail": "contact_email",
-        "contactPhone": "contact_phone",
-        "businessModel": "business_model",
-        "businessHours": "business_hours",
-        "defaultChannel": "default_channel",
-    }
-    for key, value in data.model_dump(exclude_unset=True).items():
-        setattr(tenant, field_map.get(key, key), value)
-    record(
-        db,
-        "organization.profile_updated",
-        tenant_id=tenant_id,
-        user_id=actor_id,
-        ip=ip,
-        details={"fields": ",".join(sorted(data.model_fields_set))},
-    )
-    return org_profile_out(tenant)
 
 
 async def update_workspace(
@@ -612,6 +545,10 @@ async def update_workspace(
     ip: str,
 ) -> schemas.WorkspaceOut:
     tenant = await lock_workspace(db, tenant_id, actor_id, "settings:manage")
+    from janus_api.org.company import guard_identity
+
+    # One rule wherever the company is renamed: only its Owner changes who it is.
+    await guard_identity(db, tenant, actor_id, data.model_dump(exclude_unset=True))
     fields = {
         "companySize": "company_size",
         "businessHours": "business_hours",

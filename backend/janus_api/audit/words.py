@@ -36,7 +36,7 @@ WORDS: dict[str, str] = {
     "invitation.revoked": "Cancelled an invitation",
     "membership.updated": "Changed someone's role or access",
     "membership.workspace_access_set": "Changed someone's workspace access",
-    "organization.profile_updated": "Updated the organization profile",
+    "organization.profile_updated": "Updated the company profile",
     "business.settings_updated": "Changed business settings",
     "business.settings_general_updated": "Changed general settings",
     "business.settings_ai_updated": "Changed AI settings",
@@ -337,4 +337,9 @@ WORDS: dict[str, str] = {
     "role.created": "Created a role",
     "role.updated": "Changed a role",
     "role.deleted": "Deleted a role",
+    # Company profile and locations
+    "organization.renamed": "Renamed the company",
+    "organization.location_added": "Added a company location",
+    "organization.location_updated": "Changed a company location",
+    "organization.location_removed": "Removed a company location",
 }

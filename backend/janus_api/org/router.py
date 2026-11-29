@@ -5,9 +5,11 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import CurrentActor, Db, request_ip, require, require_any
-from janus_api.org import access_log, schemas, service
+from janus_api.org import access_log, company, schemas, service
 
 router = APIRouter(prefix="/v1", tags=["Organisation"])
+# The company profile and its locations (one record for Business Management and the Portfolio).
+router.include_router(company.router)
 MemberManager = Annotated[Actor, Depends(require("members:manage"))]
 # Anyone who assigns leads, reads team leads, or manages members may list people.
 MemberReader = Annotated[
@@ -29,20 +31,6 @@ async def update_workspace(
     data: schemas.WorkspaceUpdate, actor: SettingsManager, db: Db, request: Request
 ) -> schemas.WorkspaceOut:
     return await service.update_workspace(
-        db, actor.session.tenant_id, actor.user.id, data, request_ip(request)
-    )
-
-
-@router.get("/organization/profile", response_model=schemas.OrganizationProfileOut)
-async def org_profile(actor: CurrentActor, db: Db) -> schemas.OrganizationProfileOut:
-    return await service.get_org_profile(db, actor.session.tenant_id)
-
-
-@router.patch("/organization/profile", response_model=schemas.OrganizationProfileOut)
-async def update_org_profile(
-    data: schemas.OrganizationProfileUpdate, actor: SettingsManager, db: Db, request: Request
-) -> schemas.OrganizationProfileOut:
-    return await service.update_org_profile(
         db, actor.session.tenant_id, actor.user.id, data, request_ip(request)
     )
 
