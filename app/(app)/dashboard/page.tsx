@@ -51,15 +51,18 @@ export default function DashboardPage() {
   const response = useApi<AnalyticsResponse>(meta.data ? `/crm/analytics/response?${query}` : null);
   const pipeline = useApi<AnalyticsPipeline>(meta.data ? `/crm/analytics/pipeline?${query}` : null);
   const recent = useApi<Lead[]>(`/leads?limit=6${crm.crmParam}`);
-  const tasks = useApi<ActivitySummary>("/activities/summary?scope=mine");
+  // "You or your team": the tasks of everyone this person may see (a rep: their own), in this CRM.
+  const tasks = useApi<ActivitySummary>(`/activities/summary?scope=all${crm.crmParam}`);
 
   const reloads = [meta.reload, summary.reload, before.reload, response.reload, pipeline.reload, recent.reload, tasks.reload];
   const reloadAll = () => reloads.forEach((reload) => reload());
-  // Refreshes the headline figures every two minutes while the tab is open and visible.
-  const latest = React.useRef(reloadAll);
-  React.useEffect(() => { latest.current = reloadAll; });
+  // Only what changes during the day (what needs doing, this month's headline figures) refreshes
+  // by itself, every five minutes while the tab is visible; the rest refreshes on Refresh.
+  const live = [summary.reload, tasks.reload];
+  const latest = React.useRef(live);
+  React.useEffect(() => { latest.current = live; });
   React.useEffect(() => {
-    const timer = setInterval(() => { if (!document.hidden) latest.current(); }, 120_000);
+    const timer = setInterval(() => { if (!document.hidden) latest.current.forEach((reload) => reload()); }, 300_000);
     return () => clearInterval(timer);
   }, []);
 
@@ -74,7 +77,7 @@ export default function DashboardPage() {
       <div className="viz-root mx-auto flex w-full max-w-[1400px] flex-col gap-5 px-4 py-6 sm:px-6">
         <PageHeader
           title="CRM Overview"
-          description={`${session.tenant.name}: this month so far, ${rangeLabel(from, to)}, against the same days last month.`}
+          description={`${crm.multiCrm ? (crm.activeCrm ? crm.activeCrm.name : `${session.tenant.name}, all CRMs`) : session.tenant.name}: this month so far, ${rangeLabel(from, to)}, against the same days last month.`}
           actions={<div className="flex items-center gap-2">
             <Button size="sm" variant="secondary" onClick={reloadAll}><RefreshCw className={cn("size-3.5", summary.loading && s && "animate-spin")} />Refresh</Button>
             <Button size="sm" asChild><Link href="/analytics?workspace=crm-sales">Sales Analytics<ArrowUpRight className="size-3.5" /></Link></Button>
@@ -92,7 +95,7 @@ export default function DashboardPage() {
         <div className="grid gap-4 lg:grid-cols-2">
           <Card title="Next actions" description="What is waiting on you or your team right now.">
             <ul className="divide-y divide-border">
-              <ActionRow label="Tasks overdue / due today" value={tasks.data ? `${count(tasks.data.overdue)} / ${count(tasks.data.today)}` : "—"} warn={(tasks.data?.overdue ?? 0) > 0} href="/activities" />
+              <ActionRow label="Tasks overdue / due today" value={tasks.data ? `${count(tasks.data.overdue)} / ${count(tasks.data.today)}` : "—"} warn={(tasks.data?.overdue ?? 0) > 0} href="/activities?bucket=overdue&scope=all&workspace=crm-sales" />
               <ActionRow label="New leads not yet contacted" definition="not_contacted" value={count(s?.current.notContacted)} warn={(s?.current.notContacted ?? 0) > 0} drill={{ metric: "not_contacted", title: "Not yet contacted" }} />
               <ActionRow label="Overdue lead follow-ups" definition="overdue_followups" value={count(s?.now.overdueFollowUps)} warn={(s?.now.overdueFollowUps ?? 0) > 0} drill={{ metric: "overdue_followups", title: "Overdue follow-ups" }} />
               <ActionRow label="Customers waiting for a reply" definition="waiting_now" value={count(r?.waitingNow)} warn={(r?.waitingNow ?? 0) > 0} drill={{ metric: "waiting_now", title: "Waiting for a reply now" }} />
@@ -118,7 +121,7 @@ export default function DashboardPage() {
           <Card title="Recent leads" description="The newest enquiries." loading={!recent.data && recent.loading} error={recent.error} onRetry={recent.reload} empty={recent.data && recent.data.length === 0 ? "No leads yet. Connect a source to capture the first enquiry." : false}
             action={<Button asChild size="sm" variant="ghost"><Link href="/leads?workspace=crm-sales">All leads</Link></Button>}>
             <ul className="-mx-2 divide-y divide-border">{(recent.data ?? []).map((lead) => (
-              <li key={lead.id}><Link href={`/leads/${lead.id}`} className="flex items-center justify-between gap-4 px-2 py-2.5 hover:bg-surface-2">
+              <li key={lead.id}><Link href={`/leads/${lead.id}?workspace=crm-sales`} className="flex items-center justify-between gap-4 px-2 py-2.5 hover:bg-surface-2">
                 <div className="min-w-0"><p className="truncate text-sm font-medium">{lead.contactName || `Lead #${lead.id}`}</p><p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground"><SourceBadge source={lead.source} /> · {lead.stage}</p></div>
                 <span className="shrink-0 text-xs text-muted-foreground">{formatRelativeTime(lead.createdAt)}</span>
               </Link></li>
