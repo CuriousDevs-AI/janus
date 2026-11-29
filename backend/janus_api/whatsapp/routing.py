@@ -13,6 +13,7 @@ Every change writes a system event into the timeline, so the thread says what ha
 import asyncio
 import logging
 import re
+from collections.abc import Coroutine
 from datetime import datetime
 from typing import Literal
 
@@ -172,7 +173,9 @@ async def pick(
                     )
                     .group_by(Conversation.assigned_user_id)
                 )
-            ).tuples()
+            )
+            .tuples()
+            .all()
         )
         # Whoever got a chat longest ago (or never) is next; ties go in list order.
         order = sorted(pool, key=lambda u: (last.get(u) is not None, last.get(u) or now()))
@@ -260,6 +263,13 @@ async def add_member(
     return True
 
 
+def answered(thread: Conversation, at: datetime) -> None:
+    """The team answered: the customer is no longer waiting, and the reply timers stop."""
+    thread.awaiting_since = None
+    thread.sla_due_at = None
+    thread.first_replied_at = thread.first_replied_at or at
+
+
 def notify(tenant_id: int, user_ids: list[int], message: dict[str, str]) -> None:
     """Browser notifications, sent after the request on their own connection so a slow push
     service never holds a transaction or delays the reply."""
@@ -278,9 +288,15 @@ def notify(tenant_id: int, user_ids: list[int], message: dict[str, str]) -> None
         except Exception as error:  # Notifications are best effort; the chat itself is saved.
             log.warning('{"event": "chat_push_failed", "type": "%s"}', type(error).__name__)
 
+    spawn(send())
+
+
+def spawn(work: Coroutine[object, object, None]) -> None:
+    """Runs network work after the request, keeping a reference so it is not dropped."""
     try:
-        task = asyncio.get_running_loop().create_task(send())
+        task = asyncio.get_running_loop().create_task(work)
     except RuntimeError:
+        work.close()
         return
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)

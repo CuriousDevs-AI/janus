@@ -12,7 +12,7 @@ from sqlalchemy.orm import aliased
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
-from janus_api.core import paging
+from janus_api.core import blobstore, paging
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, digest, now, random_token
@@ -26,6 +26,7 @@ from janus_api.whatsapp import meta, routing, schemas
 from janus_api.whatsapp.models import (
     ChatAgentStatus,
     ChatEvent,
+    ChatMedia,
     Conversation,
     ConversationMember,
     ConversationTag,
@@ -249,11 +250,16 @@ def _view(view: str, me: int) -> list[ColumnElement[bool]]:
         "snoozed": [Conversation.status == "snoozed"],
         "closed": [Conversation.status == "closed"],
         "all": [Conversation.status != "closed"],
+        "overdue": [
+            active,
+            Conversation.sla_due_at.is_not(None),
+            Conversation.sla_due_at <= func.now(),
+        ],
     }
     return views[view]
 
 
-VIEWS = ("mine", "unassigned", "collaborating", "mentions", "snoozed", "closed", "all")
+VIEWS = ("overdue", "mine", "unassigned", "collaborating", "mentions", "snoozed", "closed", "all")
 
 
 async def view_counts(db: AsyncSession, actor: Actor) -> schemas.ViewCounts:
@@ -402,6 +408,8 @@ async def conversations(
             closedReason=c.closed_reason,
             optedOut=c.opted_out_at is not None,
             assignedAt=c.assigned_at,
+            awaitingSince=c.awaiting_since,
+            slaDueAt=c.sla_due_at,
             members=members_by_conv.get(c.id, []),
         )
         for (
@@ -469,9 +477,22 @@ async def visible_ids(db: AsyncSession, actor: Actor, ids: list[int]) -> set[int
     return set((await db.scalars(query)).all())
 
 
-def message_out(row: Message, sender_name: str | None = None) -> schemas.MessageOut:
+def message_out(
+    row: Message,
+    sender_name: str | None = None,
+    media: ChatMedia | None = None,
+    quoted: Message | None = None,
+) -> schemas.MessageOut:
     mentions = row.payload.get("mentions") if row.direction == "note" else None
     return schemas.MessageOut(
+        media=media_out(media) if media else None,
+        replyTo=schemas.QuotedOut(
+            id=str(quoted.id), direction=quoted.direction, body=quoted.body[:300], kind=quoted.kind
+        )
+        if quoted
+        else None,
+        reactions=dict(row.reactions or {}),
+        source=row.source,
         id=str(row.id),
         direction=row.direction,
         kind=row.kind,
@@ -499,7 +520,27 @@ async def messages(
     if before_id:
         query = query.where(Message.id < before_id)
     rows = (await db.execute(query.order_by(Message.id.desc()).limit(limit))).all()
-    return [message_out(row, name) for row, name in reversed(rows)]
+    media_ids = [r.media_id for r, _ in rows if r.media_id]
+    quote_ids = [r.reply_to_id for r, _ in rows if r.reply_to_id]
+    media = (
+        {m.id: m for m in (await db.scalars(select(ChatMedia).where(ChatMedia.id.in_(media_ids))))}
+        if media_ids
+        else {}
+    )
+    quotes = (
+        {q.id: q for q in (await db.scalars(select(Message).where(Message.id.in_(quote_ids))))}
+        if quote_ids
+        else {}
+    )
+    return [
+        message_out(
+            row,
+            name,
+            media.get(row.media_id) if row.media_id else None,
+            quotes.get(row.reply_to_id) if row.reply_to_id else None,
+        )
+        for row, name in reversed(rows)
+    ]
 
 
 async def queue_message(
@@ -556,13 +597,26 @@ async def queue_message(
         "type": data.kind,
     }
     if data.kind == "text":
-        if thread.last_inbound_at is None or thread.last_inbound_at + timedelta(hours=24) <= now():
-            raise ApiError(
-                "template_required",
-                "Use an approved template outside the 24-hour reply window.",
-                422,
-            )
+        _require_window(thread)
         payload["text"] = {"body": body, "preview_url": False}
+    elif data.kind in schemas.MEDIA_KINDS:
+        _require_window(thread)
+        media = await db.get(ChatMedia, int(data.mediaId or 0))
+        if (
+            media is None
+            or media.conversation_id != thread.id
+            or media.direction != "outbound"
+            or media.status != "stored"
+        ):
+            raise ApiError("media_not_found", "Upload the file to this chat first.", 422)
+        if media_kind(media.mime_type) != data.kind:
+            raise ApiError("media_kind_mismatch", "This file cannot be sent as that type.", 422)
+        part: dict[str, object] = {"id": None}  # The worker uploads the file to Meta.
+        if body and data.kind != "audio":
+            part["caption"] = body
+        if data.kind == "document":
+            part["filename"] = media.filename or "document"
+        payload[data.kind] = part
     else:
         options = await meta.templates(
             row.waba_id, decrypt(row.access_token_encrypted), name=data.templateName
@@ -598,6 +652,16 @@ async def queue_message(
                 else {}
             ),
         }
+    reply_to = None
+    if data.replyToId:
+        reply_to = await db.scalar(
+            select(Message).where(
+                Message.id == int(data.replyToId), Message.conversation_id == thread.id
+            )
+        )
+        if reply_to is None or not reply_to.provider_id:
+            raise ApiError("reply_target_invalid", "That message cannot be replied to.", 422)
+        payload["context"] = {"message_id": reply_to.provider_id}
     callback = random_token()
     payload["biz_opaque_callback_data"] = callback
     message = Message(
@@ -613,10 +677,15 @@ async def queue_message(
         request_hash=fingerprint,
         sender_id=actor.user.id,
         status="queued",
+        media_id=int(data.mediaId) if data.mediaId else None,
+        reply_to_id=reply_to.id if reply_to else None,
     )
     db.add(message)
     thread.last_message_at = now()
-    thread.last_message_body = body[:200] if body else None
+    thread.last_message_body = (
+        ingest_preview(data.kind, body) if data.kind in schemas.MEDIA_KINDS else body[:200] or None
+    )
+    routing.answered(thread, now())
     await db.flush()
     # Replying makes the chat yours if nobody had it, and brings a closed chat back.
     if thread.status in ("closed", "snoozed"):
@@ -645,6 +714,253 @@ async def queue_message(
         },
     )
     return message_out(message)
+
+
+def _require_window(thread: Conversation) -> None:
+    if thread.last_inbound_at is None or thread.last_inbound_at + timedelta(hours=24) <= now():
+        raise ApiError(
+            "template_required",
+            "Use an approved template outside the 24-hour reply window.",
+            422,
+        )
+
+
+def ingest_preview(kind: str, body: str) -> str | None:
+    from janus_api.whatsapp.ingest import preview
+
+    return preview(kind, body)
+
+
+# What WhatsApp accepts per type (Cloud API media limits); documents capped at 16 MB here.
+MEDIA_RULES: dict[str, tuple[set[str], int]] = {
+    "image": ({"image/jpeg", "image/png"}, 5 * 1024 * 1024),
+    "video": ({"video/mp4", "video/3gpp"}, 16 * 1024 * 1024),
+    "audio": (
+        {"audio/aac", "audio/mp4", "audio/mpeg", "audio/amr", "audio/ogg"},
+        16 * 1024 * 1024,
+    ),
+    "document": (
+        {
+            "application/pdf",
+            "text/plain",
+            "text/csv",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        },
+        16 * 1024 * 1024,
+    ),
+}
+
+
+def media_kind(mime: str) -> str:
+    base = mime.split(";")[0].strip().lower()
+    for kind, (types, _) in MEDIA_RULES.items():
+        if base in types:
+            return kind
+    if base == "image/webp":
+        return "sticker"
+    return "document"
+
+
+def media_out(row: ChatMedia) -> schemas.MediaOut:
+    return schemas.MediaOut(
+        id=str(row.id),
+        kind=media_kind(row.mime_type),
+        mimeType=row.mime_type,
+        filename=row.filename,
+        sizeBytes=row.size_bytes,
+        status=row.status,
+        errorCode=row.error_code,
+    )
+
+
+async def upload_media(
+    db: AsyncSession, actor: Actor, conversation_id: int, data: bytes, mime: str, filename: str
+) -> schemas.MediaOut:
+    """Keeps a file the agent is about to send. It goes to Meta when the message is sent."""
+    thread = await get_conversation(db, actor, conversation_id)
+    base = mime.split(";")[0].strip().lower()
+    kind = next((k for k, (types, _) in MEDIA_RULES.items() if base in types), None)
+    if kind is None:
+        raise ApiError(
+            "media_type_unsupported",
+            "WhatsApp accepts JPG/PNG photos, MP4 videos, audio, PDFs and Office files.",
+            422,
+        )
+    limit = MEDIA_RULES[kind][1]
+    if not data:
+        raise ApiError("media_empty", "The file is empty.", 422)
+    if len(data) > limit:
+        raise ApiError(
+            "media_too_large", f"WhatsApp {kind} files can be up to {limit // 1048576} MB.", 422
+        )
+    clean = re.sub(r"[^A-Za-z0-9._ -]", "_", filename)[:200] or "file"
+    row = ChatMedia(
+        tenant_id=actor.session.tenant_id,
+        conversation_id=thread.id,
+        direction="outbound",
+        mime_type=base,
+        filename=clean,
+        size_bytes=len(data),
+        sha256=hashlib.sha256(data).hexdigest(),
+        status="stored",
+        uploaded_by=actor.user.id,
+    )
+    db.add(row)
+    await db.flush()
+    row.storage_key = f"chat/{row.tenant_id}/{thread.id}/{row.id}"
+    await blobstore.put(row.storage_key, data)
+    return media_out(row)
+
+
+async def media_file(db: AsyncSession, actor: Actor, media_id: int) -> tuple[bytes, str, str]:
+    row = await db.get(ChatMedia, media_id)
+    if row is None or row.status != "stored" or not row.storage_key:
+        raise ApiError("not_found", "File not found.", 404)
+    await get_conversation(db, actor, row.conversation_id)
+    return await blobstore.get(row.storage_key), row.mime_type, row.filename
+
+
+async def react(
+    db: AsyncSession, actor: Actor, conversation_id: int, message_id: int, emoji: str
+) -> schemas.MessageOut:
+    """The team's reaction to a customer message, sent to WhatsApp and shown on the message."""
+    thread = await get_conversation(db, actor, conversation_id)
+    if thread.opted_out_at is not None:
+        raise ApiError("opted_out", "This customer sent STOP.", 409)
+    _require_window(thread)
+    target = await db.scalar(
+        select(Message)
+        .where(Message.id == message_id, Message.conversation_id == thread.id)
+        .with_for_update()
+    )
+    if target is None or not target.provider_id or target.direction not in ("inbound", "outbound"):
+        raise ApiError("reply_target_invalid", "That message cannot be reacted to.", 422)
+    contact = await db.get(Contact, thread.contact_id)
+    assert contact is not None and contact.phone_e164
+    callback = random_token()
+    db.add(
+        Message(
+            tenant_id=thread.tenant_id,
+            connection_id=thread.connection_id,
+            conversation_id=thread.id,
+            direction="outbound",
+            kind="reaction",
+            body=emoji,
+            payload={
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": contact.phone_e164.lstrip("+"),
+                "type": "reaction",
+                "reaction": {"message_id": target.provider_id, "emoji": emoji},
+                "biz_opaque_callback_data": callback,
+            },
+            callback_token=callback,
+            sender_id=actor.user.id,
+            status="queued",
+            reply_to_id=target.id,
+        )
+    )
+    reactions = dict(target.reactions or {})
+    if emoji:
+        reactions["team"] = emoji
+    else:
+        reactions.pop("team", None)
+    target.reactions = reactions
+    await db.flush()
+    return message_out(target)
+
+
+async def retry(
+    db: AsyncSession, actor: Actor, conversation_id: int, message_id: int
+) -> schemas.MessageOut:
+    """Sends a failed (or uncertain) message again as a new message. Uncertain ones are never
+    resent by the system itself: only a person who checked may choose to."""
+    thread = await get_conversation(db, actor, conversation_id)
+    old = await db.scalar(
+        select(Message).where(Message.id == message_id, Message.conversation_id == thread.id)
+    )
+    if old is None or old.direction != "outbound" or old.status not in ("failed", "unknown"):
+        raise ApiError("not_retryable", "Only failed or uncertain messages can be sent again.", 409)
+    if thread.opted_out_at is not None:
+        raise ApiError("opted_out", "This customer sent STOP.", 409)
+    if old.kind != "template":
+        _require_window(thread)
+    key = f"retry:{old.id}"
+    existing = await db.scalar(
+        select(Message).where(Message.conversation_id == thread.id, Message.client_key == key)
+    )
+    if existing is not None:
+        return message_out(existing)
+    callback = random_token()
+    payload = dict(old.payload)
+    payload["biz_opaque_callback_data"] = callback
+    if old.media_id and isinstance(payload.get(old.kind), dict):
+        payload[old.kind] = {**payload[old.kind], "id": None}  # type: ignore[dict-item]
+    copy = Message(
+        tenant_id=old.tenant_id,
+        connection_id=old.connection_id,
+        conversation_id=old.conversation_id,
+        direction="outbound",
+        kind=old.kind,
+        body=old.body,
+        payload=payload,
+        callback_token=callback,
+        client_key=key,
+        request_hash=old.request_hash,
+        sender_id=actor.user.id,
+        status="queued",
+        media_id=old.media_id,
+        reply_to_id=old.reply_to_id,
+    )
+    db.add(copy)
+    await db.flush()
+    record(
+        db,
+        "whatsapp.message_retried",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        details={"message_id": copy.id, "retry_of": old.id},
+    )
+    return message_out(copy, actor.user.name)
+
+
+async def signal_read(db: AsyncSession, actor: Actor, conversation_id: int, typing: bool) -> None:
+    """Blue ticks for the customer's latest message, and optionally "typing…" (Meta shows it for
+    up to 25 seconds or until we reply). Best effort, after the request."""
+    thread = await get_conversation(db, actor, conversation_id)
+    latest = await db.scalar(
+        select(Message.provider_id)
+        .where(Message.conversation_id == thread.id, Message.direction == "inbound")
+        .order_by(Message.id.desc())
+        .limit(1)
+    )
+    if not latest or not get_settings().meta_graph_version:
+        return
+    try:
+        row = await ensure_ready(db)
+    except ApiError:
+        return
+    token, phone_id = decrypt(row.access_token_encrypted), row.phone_number_id
+    payload: dict[str, object] = {
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": latest,
+    }
+    if typing:
+        payload["typing_indicator"] = {"type": "text"}
+
+    async def send() -> None:
+        try:
+            await meta.request("POST", f"{phone_id}/messages", token, payload=payload)
+        except Exception:  # Read receipts are a courtesy; never fail the agent's action.
+            return
+
+    routing.spawn(send())
 
 
 def _reopen(thread: Conversation) -> None:
@@ -775,6 +1091,7 @@ async def mark_read(
     if thread.unread_count:
         thread.unread_count = 0
         await db.flush()
+        await signal_read(db, actor, conversation_id, typing=False)
     return await one(db, actor, conversation_id)
 
 
@@ -1004,6 +1321,9 @@ async def routing_settings(db: AsyncSession) -> schemas.RoutingOut:
         else None
     )
     return schemas.RoutingOut(
+        slaFirstMinutes=row.sla_first_minutes,
+        slaNextMinutes=row.sla_next_minutes,
+        reassignMinutes=row.reassign_minutes,
         crmId=str(row.crm_id) if row.crm_id else None,
         crmName=crm_name,
         closedLeadRule=row.closed_lead_rule,
@@ -1034,6 +1354,9 @@ async def set_routing(
     ):
         if not await active_member(db, tenant_id, int(user_id)):
             raise ApiError("not_in_company", "That person is not in this company.", 422)
+    row.sla_first_minutes = data.slaFirstMinutes
+    row.sla_next_minutes = data.slaNextMinutes
+    row.reassign_minutes = data.reassignMinutes
     row.crm_id = data.crmId
     row.closed_lead_rule = data.closedLeadRule
     row.fallback_user_id = data.fallbackUserId

@@ -1,6 +1,7 @@
 from typing import Annotated, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import select
 
@@ -54,6 +55,70 @@ async def conversations(
     return await service.conversations(
         db, actor, before_id=before_id, limit=limit, view=view, q=q, crm_id=crm_id
     )
+
+
+@router.post(
+    "/whatsapp/conversations/{conversation_id}/media",
+    response_model=schemas.MediaOut,
+    status_code=201,
+)
+async def upload_media(
+    conversation_id: Identifier, file: UploadFile, actor: Sender, db: Db
+) -> schemas.MediaOut:
+    """A photo, video, audio or document to send next (the message names it by id)."""
+    data = await file.read(16 * 1024 * 1024 + 1)
+    return await service.upload_media(
+        db, actor, conversation_id, data, file.content_type or "", file.filename or ""
+    )
+
+
+@router.get("/whatsapp/media/{media_id}")
+async def media_file(media_id: Identifier, actor: Reader, db: Db) -> Response:
+    data, mime, filename = await service.media_file(db, actor, media_id)
+    inline = mime.split("/")[0] in ("image", "video", "audio")
+    disposition = "inline" if inline else "attachment"
+    safe = quote(filename or f"file-{media_id}")
+    return Response(
+        data,
+        media_type=mime or "application/octet-stream",
+        headers={
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{safe}",
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post(
+    "/whatsapp/conversations/{conversation_id}/messages/{message_id}/react",
+    response_model=schemas.MessageOut,
+)
+async def react(
+    conversation_id: Identifier,
+    message_id: Identifier,
+    data: schemas.ReactInput,
+    actor: Sender,
+    db: Db,
+) -> schemas.MessageOut:
+    return await service.react(db, actor, conversation_id, message_id, data.emoji)
+
+
+@router.post(
+    "/whatsapp/conversations/{conversation_id}/messages/{message_id}/retry",
+    response_model=schemas.MessageOut,
+    status_code=202,
+)
+async def retry(
+    conversation_id: Identifier, message_id: Identifier, actor: Sender, db: Db
+) -> schemas.MessageOut:
+    return await service.retry(db, actor, conversation_id, message_id)
+
+
+@router.post("/whatsapp/conversations/{conversation_id}/typing", status_code=204)
+async def typing(conversation_id: Identifier, actor: Sender, db: Db) -> Response:
+    """Shows "typing…" to the customer (and marks their message read)."""
+    await service.signal_read(db, actor, conversation_id, typing=True)
+    return Response(status_code=204)
 
 
 @router.get("/whatsapp/usage", response_model=schemas.UsageOut)

@@ -1,7 +1,7 @@
 import hashlib
 import hmac
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Request
 from sqlalchemy import select, text
@@ -16,9 +16,10 @@ from janus_api.crm.service import capture, normalize_phone
 from janus_api.org.service import active_member
 from janus_api.sources.ingest import parse_json, read_body, store_event
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
-from janus_api.whatsapp.models import Message, WhatsAppConnection
+from janus_api.whatsapp.models import ChatMedia, Message, WhatsAppConnection
 from janus_api.whatsapp.routing import (
     CLOSED_STAGES,
+    answered,
     assign,
     available,
     notify,
@@ -114,7 +115,8 @@ async def receive(db: AsyncSession, key: str, request: Request) -> None:
                     change.get("value", {}),
                 )
                 continue
-            if field != "messages":
+            # Messages typed in the WhatsApp Business app on this number arrive as echoes.
+            if field not in ("messages", "smb_message_echoes"):
                 continue
             value = change.get("value", {})
             if (
@@ -123,7 +125,12 @@ async def receive(db: AsyncSession, key: str, request: Request) -> None:
                 or value["metadata"].get("phone_number_id") != account.phone_number_id
             ):
                 continue
-            for kind, collection in (("message", "messages"), ("status", "statuses")):
+            collections = (
+                (("echo", "message_echoes"),)
+                if field == "smb_message_echoes"
+                else (("message", "messages"), ("status", "statuses"))
+            )
+            for kind, collection in collections:
                 items = value.get(collection, [])
                 if not isinstance(items, list):
                     raise ApiError("invalid_payload", "Invalid WhatsApp message list.", 422)
@@ -175,6 +182,13 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         await apply_status(db, receipt.connection_id, item)
         event.result = "delivery_update"
         return
+    if event.payload.get("kind") == "echo":
+        await apply_echo(db, event, receipt.connection_id, item)
+        return
+    if item.get("type") == "reaction":
+        await apply_reaction(db, receipt.connection_id, item, "customer")
+        event.result = "reaction"
+        return
     sender = item.get("from")
     if not isinstance(sender, str) or not sender.isdigit():
         raise ProcessingError("whatsapp_phone_required")
@@ -190,22 +204,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
                 and isinstance(entry.get("profile"), dict)
             ):
                 name = str(entry["profile"].get("name", ""))[:160]
-    kind = str(item.get("type", "unknown"))[:30]
-    content = item.get(kind, {})
-    body = ""
-    if isinstance(content, dict):
-        if kind == "text":
-            body = str(content.get("body", ""))
-        elif kind == "button":
-            body = str(content.get("text", ""))
-        elif kind == "interactive":
-            reply = content.get("button_reply") or content.get("list_reply")
-            if isinstance(reply, dict):
-                body = str(reply.get("title", ""))
-        else:
-            body = str(content.get("caption", ""))
-    if not body:
-        body = f"[{kind} message received; this message type cannot be displayed yet]"
+    kind, body, media = read_content(item)
     account = (
         await db.scalars(
             select(WhatsAppConnection).where(
@@ -252,8 +251,31 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     first = thread.last_inbound_at is None and thread.assigned_user_id is None
     thread.last_inbound_at = max(thread.last_inbound_at or received_at, received_at)
     thread.last_message_at = max(thread.last_message_at, received_at)
-    thread.last_message_body = body[:200] if body else None
+    thread.last_message_body = preview(kind, body)
     thread.unread_count = (thread.unread_count or 0) + 1
+    # The customer now waits for an answer; the reply target counts from their first message.
+    if thread.awaiting_since is None:
+        thread.awaiting_since = received_at
+        target = (
+            account.sla_first_minutes
+            if thread.first_replied_at is None
+            else account.sla_next_minutes
+        )
+        thread.sla_due_at = received_at + timedelta(minutes=target) if target else None
+    media_row = None
+    if media is not None:
+        media_row = ChatMedia(
+            tenant_id=event.tenant_id,
+            conversation_id=thread.id,
+            direction="inbound",
+            provider_media_id=media["id"],
+            mime_type=media["mime"],
+            filename=media["filename"],
+            sha256=media["sha256"],
+            status="pending",
+        )
+        db.add(media_row)
+        await db.flush()
     db.add(
         Message(
             tenant_id=event.tenant_id,
@@ -266,6 +288,8 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             provider_id=item["id"],
             status="received",
             created_at=received_at,
+            media_id=media_row.id if media_row else None,
+            reply_to_id=await quoted(db, thread.id, item),
         )
     )
     await db.flush()
@@ -273,7 +297,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         if thread.lead_id is not None:
             system_event(db, thread, "New enquiry: a new lead was created", "lead", lead=lead.id)
         thread.lead_id, thread.crm_id = lead.id, lead.crm_id
-    word = " ".join(body.casefold().split()).strip(".!")
+    word = " ".join(body.casefold().split()).strip(".!") if kind == "text" else ""
     if word in STOP_WORDS and thread.opted_out_at is None:
         thread.opted_out_at = now()
         contact.whatsapp_opt_in = False
@@ -338,6 +362,182 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             },
         )
     event.contact_id, event.lead_id, event.result = contact_id, lead_id, result
+
+
+MEDIA_TYPES = {"image", "video", "audio", "document", "sticker"}
+PREVIEW = {
+    "image": "📷 Photo",
+    "video": "🎥 Video",
+    "audio": "🎤 Voice message",
+    "document": "📄 Document",
+    "sticker": "Sticker",
+    "location": "📍 Location",
+    "contacts": "👤 Contact",
+}
+
+
+def read_content(item: dict[str, object]) -> tuple[str, str, dict[str, str | None] | None]:
+    """(type, text to show, media to fetch) for one WhatsApp message of any type."""
+    kind = str(item.get("type", "unknown"))[:30]
+    content = item.get(kind, {})
+    body = ""
+    media: dict[str, str | None] | None = None
+    if kind == "contacts" and isinstance(content, list):
+        people = []
+        for person in content[:5]:
+            if not isinstance(person, dict):
+                continue
+            name = person.get("name", {})
+            phones = person.get("phones", [])
+            label = str(name.get("formatted_name", "")) if isinstance(name, dict) else ""
+            number = (
+                str(phones[0].get("phone", ""))
+                if isinstance(phones, list) and phones and isinstance(phones[0], dict)
+                else ""
+            )
+            people.append(" ".join(filter(None, [label, number])))
+        body = "\n".join(people)
+    elif isinstance(content, dict):
+        if kind == "text":
+            body = str(content.get("body", ""))
+        elif kind == "button":
+            body = str(content.get("text", ""))
+        elif kind == "interactive":
+            reply = content.get("button_reply") or content.get("list_reply")
+            if isinstance(reply, dict):
+                body = str(reply.get("title", ""))
+        elif kind == "location":
+            place = " · ".join(
+                str(content.get(k, "")) for k in ("name", "address") if content.get(k)
+            )
+            body = f"{place}\n{content.get('latitude')},{content.get('longitude')}".strip()
+        else:
+            body = str(content.get("caption", ""))
+        if kind in MEDIA_TYPES and isinstance(content.get("id"), str):
+            media = {
+                "id": str(content["id"])[:200],
+                "mime": str(content.get("mime_type", ""))[:120],
+                "filename": str(content.get("filename", ""))[:255],
+                "sha256": str(content["sha256"])[:64] if content.get("sha256") else None,
+            }
+    if not body and kind not in MEDIA_TYPES:
+        body = f"[{kind} message received; this message type cannot be displayed yet]"
+    return kind, body, media
+
+
+def preview(kind: str, body: str) -> str | None:
+    """The line shown in the chat list."""
+    label = PREVIEW.get(kind)
+    if label and kind not in ("location", "contacts"):
+        return f"{label}{': ' + body if body else ''}"[:200]
+    if label:
+        return label
+    return body[:200] if body else None
+
+
+async def quoted(db: AsyncSession, conversation_id: int, item: dict[str, object]) -> int | None:
+    """Our id for the message the customer replied to, if it is in this chat."""
+    context = item.get("context")
+    target = context.get("id") if isinstance(context, dict) else None
+    if not isinstance(target, str):
+        return None
+    found: int | None = await db.scalar(
+        select(Message.id).where(
+            Message.conversation_id == conversation_id, Message.provider_id == target
+        )
+    )
+    return found
+
+
+async def apply_reaction(
+    db: AsyncSession, connection_id: int, item: dict[str, object], side: str
+) -> None:
+    """A reaction changes the message it reacts to; an empty emoji takes it back."""
+    reaction = item.get("reaction")
+    if not isinstance(reaction, dict) or not isinstance(reaction.get("message_id"), str):
+        return
+    target = await db.scalar(
+        select(Message)
+        .where(
+            Message.connection_id == connection_id,
+            Message.provider_id == reaction["message_id"],
+        )
+        .with_for_update()
+    )
+    if target is None:
+        return
+    emoji = str(reaction.get("emoji") or "")[:16]
+    current = dict(target.reactions or {})
+    if emoji:
+        current[side] = emoji
+    else:
+        current.pop(side, None)
+    target.reactions = current
+
+
+async def apply_echo(
+    db: AsyncSession, event: RawEvent, connection_id: int, item: dict[str, object]
+) -> None:
+    """A message the business typed in the WhatsApp Business app: shown as ours, never resent,
+    and it counts as answering the customer."""
+    recipient = item.get("to")
+    if not isinstance(recipient, str) or not recipient.isdigit():
+        raise ProcessingError("whatsapp_phone_required")
+    if await db.scalar(
+        select(Message.id).where(
+            Message.connection_id == connection_id, Message.provider_id == item["id"]
+        )
+    ):
+        event.result = "duplicate"
+        return
+    contact = await db.scalar(
+        select(Contact).where(Contact.phone_e164 == normalize_phone("+" + recipient))
+    )
+    if contact is None:  # A chat that started on the phone before Janus: nothing to attach to.
+        event.result = "ignored"
+        return
+    thread = await get_or_create_conversation(db, event.tenant_id, connection_id, contact.id)
+    sent_at = event_time(item.get("timestamp"))
+    if item.get("type") == "reaction":
+        await apply_reaction(db, connection_id, item, "team")
+        event.result = "reaction"
+        return
+    kind, body, media = read_content(item)
+    media_row = None
+    if media is not None:
+        media_row = ChatMedia(
+            tenant_id=event.tenant_id,
+            conversation_id=thread.id,
+            direction="inbound",
+            provider_media_id=media["id"],
+            mime_type=media["mime"],
+            filename=media["filename"],
+            sha256=media["sha256"],
+            status="pending",
+        )
+        db.add(media_row)
+        await db.flush()
+    db.add(
+        Message(
+            tenant_id=event.tenant_id,
+            connection_id=connection_id,
+            conversation_id=thread.id,
+            direction="outbound",
+            kind=kind,
+            body=body[:12000],
+            payload=item,
+            provider_id=item["id"],
+            status="sent",
+            source="phone",
+            created_at=sent_at,
+            media_id=media_row.id if media_row else None,
+            reply_to_id=await quoted(db, thread.id, item),
+        )
+    )
+    thread.last_message_at = max(thread.last_message_at, sent_at)
+    thread.last_message_body = preview(kind, body)
+    answered(thread, sent_at)
+    event.contact_id, event.result = contact.id, "echo"
 
 
 async def apply_status(db: AsyncSession, connection_id: int, item: dict[str, object]) -> None:

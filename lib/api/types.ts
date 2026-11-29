@@ -215,10 +215,13 @@ export interface WhatsAppConversation {
   closedReason: CloseReason | null;
   optedOut: boolean;
   assignedAt: string | null;
+  /** The customer has been waiting for an answer since. */
+  awaitingSince: string | null;
+  slaDueAt: string | null;
   members: ChatMember[];
 }
 export type ChatStatus = "open" | "pending" | "snoozed" | "closed";
-export type ChatView = "mine" | "unassigned" | "collaborating" | "mentions" | "snoozed" | "closed" | "all";
+export type ChatView = "overdue" | "mine" | "unassigned" | "collaborating" | "mentions" | "snoozed" | "closed" | "all";
 export type ChatViewCounts = Record<ChatView, number>;
 export type CloseReason = "resolved" | "deal_won" | "deal_lost" | "no_response" | "spam" | "duplicate" | "other";
 export const CLOSE_REASONS: { value: CloseReason; label: string }[] = [
@@ -248,6 +251,21 @@ export interface WhatsAppMessage {
   senderName: string | null;
   event: string | null;
   mentions: string[];
+  media: ChatMediaFile | null;
+  replyTo: { id: string; direction: string; body: string; kind: string } | null;
+  /** The latest reaction from each side: { customer: "👍", team: "🙏" }. */
+  reactions: Record<string, string>;
+  /** "phone" when typed in the WhatsApp Business app on the same number. */
+  source: "janus" | "phone";
+}
+export interface ChatMediaFile {
+  id: string;
+  kind: "image" | "video" | "audio" | "document" | "sticker";
+  mimeType: string;
+  filename: string;
+  sizeBytes: number | null;
+  status: "pending" | "stored" | "failed";
+  errorCode: string | null;
 }
 export interface ConversationNote {
   id: string;

@@ -110,3 +110,67 @@ async def templates(waba_id: str, token: str, *, name: str | None = None) -> lis
                 )
             )
     return output
+
+
+MAX_MEDIA_BYTES = 32 * 1024 * 1024
+# Meta serves media from these hosts only; the token is never sent anywhere else.
+MEDIA_HOSTS = (".fbsbx.com", ".whatsapp.net", ".facebook.com", ".fbcdn.net")
+
+
+async def download_media(media_id: str, token: str) -> tuple[bytes, str, str | None]:
+    """The file for an inbound media id: (bytes, mime type, sha256 Meta reported)."""
+    info = await request("GET", media_id, token)
+    url = info.get("url")
+    size = info.get("file_size")
+    if isinstance(size, int) and size > MAX_MEDIA_BYTES:
+        raise ApiError("media_too_large", "The file is larger than 32 MB.", 422)
+    host = httpx.URL(url).host if isinstance(url, str) and url.startswith("https://") else ""
+    if not host or not host.endswith(MEDIA_HOSTS):
+        raise ApiError("media_url_invalid", "Meta returned an unexpected media address.", 502)
+    try:
+        async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
+            async with client.stream(
+                "GET", str(url), headers={"Authorization": f"Bearer {token}"}
+            ) as response:
+                if not response.is_success:
+                    raise ApiError("media_download_failed", "Meta did not return the file.", 502)
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    total += len(chunk)
+                    if total > MAX_MEDIA_BYTES:
+                        raise ApiError("media_too_large", "The file is larger than 32 MB.", 422)
+                    chunks.append(chunk)
+    except httpx.RequestError as error:
+        raise ApiError("media_download_failed", "The file could not be downloaded.", 502) from error
+    sha = info.get("sha256")
+    return b"".join(chunks), str(info.get("mime_type") or ""), sha if isinstance(sha, str) else None
+
+
+async def upload_media(phone_id: str, token: str, data: bytes, mime: str, filename: str) -> str:
+    """Uploads a file to Meta for sending; returns the media id to put in the message."""
+    version = get_settings().meta_graph_version
+    if not version:
+        raise ApiError("meta_not_configured", "WhatsApp is not configured on this server.", 503)
+    try:
+        async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
+            response = await client.post(
+                f"https://graph.facebook.com/{version}/{phone_id}/media",
+                headers={"Authorization": f"Bearer {token}"},
+                data={"messaging_product": "whatsapp", "type": mime},
+                files={"file": (filename or "file", data, mime)},
+            )
+    except httpx.RequestError as error:
+        raise ApiError(
+            "media_upload_failed", "The file could not be uploaded to Meta.", 502
+        ) from error
+    body = response.json() if response.content else {}
+    media = body.get("id") if isinstance(body, dict) else None
+    if not response.is_success or not isinstance(media, str):
+        code = body.get("error", {}).get("code") if isinstance(body, dict) else None
+        raise ApiError(
+            f"meta_{code}" if isinstance(code, int) else "media_upload_failed",
+            "Meta did not accept the file.",
+            422,
+        )
+    return media

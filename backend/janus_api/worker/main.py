@@ -1,9 +1,12 @@
 import asyncio
 import json
 import logging
+import os
 import signal
+from collections.abc import Awaitable, Callable
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.auth import models as auth_models
 from janus_api.business.engine import run_once as run_workflow_once
@@ -14,11 +17,51 @@ from janus_api.crm.reminders import run_once as remind_once
 from janus_api.portfolio.alerts import add_owner_defaults
 from janus_api.portfolio.alerts import run_once as alert_once
 from janus_api.portfolio.digest import run_once as digest_once
-from janus_api.whatsapp.worker import prune_events, wake_once
+from janus_api.whatsapp.worker import (
+    fetch_media_once,
+    prune_events,
+    reassign_once,
+    sla_alert_once,
+    wake_once,
+)
 from janus_api.whatsapp.worker import run_once as send_once
 from janus_api.worker.service import run_once
 
 DEFAULTS_EVERY = 600.0
+
+Job = Callable[[async_sessionmaker[AsyncSession]], Awaitable[bool]]
+# Run several workers with JANUS_WORKER_LANES (e.g. "outbound" on one, "media" on another) so a
+# slow lane, like downloading files, never delays sending. Default: every lane in one process.
+LANES: dict[str, list[tuple[str, Job]]] = {
+    "inbound": [("ingest", run_once)],
+    "outbound": [("whatsapp_send", send_once)],
+    "media": [("chat_media", fetch_media_once)],
+    "timers": [
+        ("chat_snooze", wake_once),
+        ("chat_reassign", reassign_once),
+        ("chat_sla", sla_alert_once),
+        ("activity_reminders", remind_once),
+        ("morning_summary", morning_once),
+    ],
+    "business": [
+        ("workflows", run_workflow_once),
+        ("digest", digest_once),
+        ("alerts", alert_once),
+        ("reports", report_once),
+    ],
+}
+
+
+def lanes() -> list[str]:
+    wanted = os.environ.get("JANUS_WORKER_LANES", "all").replace(" ", "")
+    if wanted in ("", "all"):
+        return list(LANES)
+    chosen = [lane for lane in wanted.split(",") if lane]
+    unknown = [lane for lane in chosen if lane not in LANES]
+    if unknown:
+        raise RuntimeError(f"Unknown worker lanes: {', '.join(unknown)}")
+    return chosen
+
 
 assert auth_models  # Register the users table referenced by lead ownership foreign keys.
 
@@ -42,7 +85,8 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    logging.getLogger("janus").info(json.dumps({"event": "worker_started"}))
+    jobs = [(name, job) for lane in lanes() for name, job in LANES[lane]]
+    logging.getLogger("janus").info(json.dumps({"event": "worker_started", "lanes": lanes()}))
     # Owners who never chose get the weekly email and red alerts; checked every ten minutes.
     defaults_due = 0.0
     try:
@@ -61,37 +105,23 @@ async def main() -> None:
                             }
                         )
                     )
-            try:
-                ingested = await run_once(factory)
-                sent = await send_once(factory)
-                ran = await run_workflow_once(factory)
-                mailed = await digest_once(factory)
-                alerted = await alert_once(factory)
-                reported = await report_once(factory)
-                reminded = await remind_once(factory)
-                summarized = await morning_once(factory)
-                woke = await wake_once(factory)
-                if (
-                    ingested
-                    or sent
-                    or ran
-                    or mailed
-                    or alerted
-                    or reported
-                    or reminded
-                    or summarized
-                    or woke
-                ):
-                    continue
-            except Exception as error:
-                logging.getLogger("janus").error(
-                    json.dumps(
-                        {
-                            "event": "worker_transaction_failed",
-                            "exception_type": type(error).__name__,
-                        }
+            busy = False
+            for name, job in jobs:
+                # Each job on its own: one that keeps failing never holds up the others.
+                try:
+                    busy = await job(factory) or busy
+                except Exception as error:
+                    logging.getLogger("janus").error(
+                        json.dumps(
+                            {
+                                "event": "worker_transaction_failed",
+                                "job": name,
+                                "exception_type": type(error).__name__,
+                            }
+                        )
                     )
-                )
+            if busy:
+                continue
             try:
                 await asyncio.wait_for(stop.wait(), timeout=1)
             except TimeoutError:

@@ -42,9 +42,12 @@ class OpenConversation(BaseModel):
     contactId: Identifier
 
 
+MEDIA_KINDS = ("image", "video", "audio", "document")
+
+
 class SendMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["text", "template"]
+    kind: Literal["text", "template", "image", "video", "audio", "document"]
     body: str = Field(default="", max_length=4096, pattern=r"^[^\x00]*$")
     templateName: str = Field(default="", max_length=512, pattern=r"^[a-z0-9_]*$")
     language: str = Field(default="", max_length=20, pattern=r"^[A-Za-z_]*$")
@@ -52,15 +55,59 @@ class SendMessage(BaseModel):
         Annotated[str, StringConstraints(min_length=1, max_length=1024, pattern=r"^[^\x00]*$")]
     ] = Field(default_factory=list, max_length=20)
     optInConfirmed: bool = False
+    # A file uploaded first with POST …/media; body is its caption.
+    mediaId: Identifier | None = None
+    # The message this one answers (shown quoted on the customer's phone).
+    replyToId: Identifier | None = None
 
     @model_validator(mode="after")
     def valid_message(self) -> Self:
         if self.kind == "text":
-            if not self.body.strip() or self.templateName or self.language or self.parameters:
+            if (
+                not self.body.strip()
+                or self.templateName
+                or self.language
+                or self.parameters
+                or self.mediaId
+            ):
                 raise ValueError("Provide a text message only")
-        elif self.body or not self.templateName or not self.language or not self.optInConfirmed:
+        elif self.kind in MEDIA_KINDS:
+            if not self.mediaId or self.templateName or self.parameters:
+                raise ValueError("Attach a file to send")
+            if len(self.body) > 1024 or (self.kind == "audio" and self.body):
+                raise ValueError("Captions are up to 1,024 characters; voice notes have none")
+        elif (
+            self.body
+            or not self.templateName
+            or not self.language
+            or not self.optInConfirmed
+            or self.mediaId
+        ):
             raise ValueError("Select a template and confirm WhatsApp opt-in")
         return self
+
+
+class MediaOut(BaseModel):
+    id: str
+    kind: Literal["image", "video", "audio", "document", "sticker"]
+    mimeType: str
+    filename: str
+    sizeBytes: int | None
+    status: Literal["pending", "stored", "failed"]
+    errorCode: str | None = None
+
+
+class QuotedOut(BaseModel):
+    id: str
+    direction: str
+    body: str
+    kind: str
+
+
+class ReactInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Empty takes the reaction back.
+    emoji: str = Field(default="", max_length=16, pattern=r"^[^\x00\s]*$")
 
 
 class TagOut(BaseModel):
@@ -106,10 +153,13 @@ class ConversationOut(BaseModel):
     closedReason: str | None = None
     optedOut: bool = False
     assignedAt: datetime | None = None
+    awaitingSince: datetime | None = None
+    slaDueAt: datetime | None = None
     members: list[MemberOut] = Field(default_factory=list)
 
 
 class ViewCounts(BaseModel):
+    overdue: int = 0
     mine: int
     unassigned: int
     collaborating: int
@@ -190,6 +240,9 @@ class AssignRule(BaseModel):
 
 class RoutingInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    slaFirstMinutes: int | None = Field(default=None, ge=1, le=10080)
+    slaNextMinutes: int | None = Field(default=None, ge=1, le=10080)
+    reassignMinutes: int | None = Field(default=None, ge=1, le=1440)
     crmId: Identifier | None = None
     closedLeadRule: Literal["new", "reopen"] = "new"
     fallbackUserId: Identifier | None = None
@@ -197,6 +250,9 @@ class RoutingInput(BaseModel):
 
 
 class RoutingOut(BaseModel):
+    slaFirstMinutes: int | None = None
+    slaNextMinutes: int | None = None
+    reassignMinutes: int | None = None
     crmId: str | None
     crmName: str | None
     closedLeadRule: Literal["new", "reopen"]
@@ -253,6 +309,11 @@ class MessageOut(BaseModel):
     senderName: str | None = None
     event: str | None = None
     mentions: list[str] = Field(default_factory=list)
+    media: MediaOut | None = None
+    replyTo: QuotedOut | None = None
+    reactions: dict[str, str] = Field(default_factory=dict)
+    # 'phone' when typed in the WhatsApp Business app on the same number.
+    source: str = "janus"
 
 
 class UsageOut(BaseModel):

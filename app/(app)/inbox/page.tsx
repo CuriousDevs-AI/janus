@@ -16,12 +16,14 @@ import {
   Mail,
   Maximize2,
   MessageCircle,
+  Paperclip,
   Minimize2,
   Phone,
   RotateCcw,
   Send,
   StickyNote,
   UserPlus,
+  X,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -32,6 +34,7 @@ import {
   type AgentState,
   type AgentStatus,
   type ChatAgent,
+  type ChatMediaFile,
   type ChatUsage,
   type ChatView,
   type ChatViewCounts,
@@ -42,7 +45,7 @@ import {
   type WhatsAppTemplate,
 } from "@/lib/api/types";
 import { useChatEvents, type ChatEvent } from "@/lib/chat-stream";
-import { VARIABLE_LABELS, fillVariables, sendErrorWords, windowLeft } from "@/lib/chat-words";
+import { VARIABLE_LABELS, fillVariables, windowLeft } from "@/lib/chat-words";
 import { QuickRepliesManager } from "@/components/chat/quick-replies-manager";
 import { istDay } from "@/lib/today";
 import { ChatLine, isInternal } from "@/components/chat/chat-line";
@@ -65,7 +68,7 @@ import { Label } from "@/components/ui/label";
 import { selectClass } from "@/components/lead-sources/connection-form";
 import { cn, formatDateTime } from "@/lib/utils";
 import { CustomerCallButton, callSummary, type CustomerCall } from "@/components/calls/customer-call";
-import { MessageStatus } from "@/components/chat/message-status";
+import { MessageBubble } from "@/components/chat/message-bubble";
 import { InfoPanel } from "@/components/chat/info-panel";
 
 type TimelineItem = {
@@ -94,6 +97,7 @@ export default function InboxPage() {
 }
 
 const VIEWS: { value: ChatView; label: string }[] = [
+  { value: "overdue", label: "Overdue" },
   { value: "mine", label: "Mine" },
   { value: "unassigned", label: "Unassigned" },
   { value: "collaborating", label: "Following" },
@@ -213,7 +217,7 @@ function Inbox() {
             <SearchInput value={query} onChange={setQuery} placeholder="Search name, phone or company… ( / )" />
           </div>
           <div className="flex flex-wrap gap-1" role="tablist" aria-label="Chat views">
-            {VIEWS.map((v) => {
+            {VIEWS.filter((v) => v.value !== "overdue" || (counts.data?.overdue ?? 0) > 0 || view === "overdue").map((v) => {
               const n = counts.data?.[v.value];
               return (
                 <button
@@ -225,7 +229,9 @@ function Inbox() {
                     "inline-flex items-center gap-1 border px-2 py-1 text-[11px] font-medium",
                     view === v.value
                       ? "border-accent bg-accent-muted text-foreground"
-                      : "border-border text-muted-foreground hover:text-foreground",
+                      : v.value === "overdue"
+                        ? "border-danger/40 text-danger"
+                        : "border-border text-muted-foreground hover:text-foreground",
                   )}
                   onClick={() => { setView(v.value); setBefore("0"); }}
                 >
@@ -323,6 +329,12 @@ function Inbox() {
                     ) : (
                       <span className="font-medium text-warning">Unassigned</span>
                     )}
+                    {c.awaitingSince && c.status !== "snoozed" && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <Waiting since={c.awaitingSince} due={c.slaDueAt} />
+                      </>
+                    )}
                     {c.status === "snoozed" && c.snoozedUntil && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -385,6 +397,7 @@ function Inbox() {
 }
 
 const EMPTY_VIEW: Record<ChatView, string> = {
+  overdue: "No customer is past their reply target.",
   mine: "No open chats are assigned to you.",
   unassigned: "Nothing is waiting in Unassigned.",
   collaborating: "You are not following any open chat.",
@@ -393,6 +406,23 @@ const EMPTY_VIEW: Record<ChatView, string> = {
   closed: "No closed chats.",
   all: "No open chats.",
 };
+
+/** "waiting 12 min", red once past the reply target. */
+function Waiting({ since, due }: { since: string; due: string | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  const minutes = Math.max(0, Math.floor((now - new Date(since).getTime()) / 60000));
+  const late = !!due && new Date(due).getTime() <= now;
+  const text = minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
+  return (
+    <span className={cn("font-medium", late ? "text-danger" : "text-warning")} title={due ? `Reply target ${formatDateTime(due)}` : undefined}>
+      waiting {text}
+    </span>
+  );
+}
 
 const AGENT_STATES: { value: AgentState; label: string; dot: string }[] = [
   { value: "available", label: "Available", dot: "bg-success" },
@@ -489,6 +519,9 @@ function ConversationView({
   const reloadThread = liveThread.reload;
   const reloadMessages = liveMessages.reload;
   const agents = useApi<ChatAgent[]>("/whatsapp/agents");
+  const session = useSession();
+  const canWrite = can(session, "leads:write");
+  const [replyTo, setReplyTo] = useState<WhatsAppMessage | null>(null);
   const names = useMemo(
     () => Object.fromEntries((agents.data ?? []).map((a) => [a.userId, a.name])),
     [agents.data],
@@ -531,7 +564,7 @@ function ConversationView({
                     statusColors[thread.status ?? "open"] ?? "bg-muted-foreground",
                   )} />
                 </div>
-                <div className="min-w-[9rem]">
+                <div className="min-w-0 sm:min-w-[9rem]">
                   <div className="flex items-center gap-2">
                     <Link
                       href={`/customers/${thread.contactId}`}
@@ -620,6 +653,13 @@ function ConversationView({
         {channel === "whatsapp" ? (
           <WhatsAppMessages
             names={names}
+            conversationId={id}
+            canWrite={canWrite}
+            onReply={(m) => {
+              setReplyTo(m);
+              window.dispatchEvent(new CustomEvent("janus:chat-compose", { detail: "reply" }));
+            }}
+            onChanged={reloadMessages}
             messages={messageRows}
             loading={liveMessages.loading}
             error={liveMessages.error}
@@ -641,6 +681,8 @@ function ConversationView({
           <Composer
             thread={thread}
             agents={agents.data ?? []}
+            replyTo={replyTo}
+            onClearReply={() => setReplyTo(null)}
             onSent={() => {
               setBefore("0");
               reloadMessages();
@@ -663,6 +705,10 @@ function ConversationView({
 
 function WhatsAppMessages({
   names,
+  conversationId,
+  canWrite,
+  onReply,
+  onChanged,
   messages,
   loading,
   error,
@@ -672,6 +718,10 @@ function WhatsAppMessages({
   bottomRef,
 }: {
   names: Record<string, string>;
+  conversationId: string;
+  canWrite: boolean;
+  onReply: (m: WhatsAppMessage) => void;
+  onChanged: () => void;
   messages: WhatsAppMessage[] | undefined;
   loading: boolean;
   error: string | null | undefined;
@@ -701,7 +751,7 @@ function WhatsAppMessages({
             No messages yet. Send an approved template to start the conversation.
           </p>
         )}
-        {messages?.map((m) => {
+        {messages?.filter((m) => m.kind !== "reaction" || m.status === "failed").map((m) => {
           const msgDate = new Date(m.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
           const showDate = msgDate !== lastDate;
           lastDate = msgDate;
@@ -714,29 +764,9 @@ function WhatsAppMessages({
                   </span>
                 </div>
               )}
-              {isInternal(m) ? <ChatLine m={m} names={names} /> : <div className={cn(
-                "flex max-w-[80%] flex-col gap-0.5 py-0.5",
-                m.direction === "outbound" ? "ml-auto items-end" : "items-start",
-              )}>
-                <div className={cn(
-                  "relative whitespace-pre-wrap break-words px-3 py-2 text-[13px] leading-relaxed shadow-sm",
-                  m.direction === "outbound"
-                    ? "bg-accent-muted"
-                    : "bg-surface",
-                )}>
-                  {m.body}
-                  <span className="ml-3 inline-flex items-center gap-1 align-bottom text-[10px] text-muted-foreground">
-                    {new Date(m.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
-                    {m.direction === "outbound" && <MessageStatus status={m.status} />}
-                  </span>
-                </div>
-                {m.kind === "template" && (
-                  <span className="text-[10px] text-muted-foreground">Template</span>
-                )}
-                {m.errorCode && (
-                  <p className="max-w-sm text-right text-xs text-danger">{sendErrorWords(m.errorCode, m.status)}</p>
-                )}
-              </div>}
+              {isInternal(m) ? <ChatLine m={m} names={names} /> : (
+                <MessageBubble m={m} conversationId={conversationId} canWrite={canWrite} onReply={onReply} onChanged={onChanged} />
+              )}
             </div>
           );
         })}
@@ -841,10 +871,14 @@ function ChannelPanel({
 function Composer({
   thread,
   agents,
+  replyTo,
+  onClearReply,
   onSent,
 }: {
   thread: WhatsAppConversation;
   agents: ChatAgent[];
+  replyTo: WhatsAppMessage | null;
+  onClearReply: () => void;
   onSent: () => void;
 }) {
   const [tab, setTab] = useState<"reply" | "note">("reply");
@@ -885,7 +919,7 @@ function Composer({
       {tab === "note" ? (
         <NoteComposer thread={thread} agents={agents} onSent={onSent} />
       ) : (
-        <ReplyComposer thread={thread} onSent={onSent} />
+        <ReplyComposer thread={thread} replyTo={replyTo} onClearReply={onClearReply} onSent={onSent} />
       )}
     </div>
   );
@@ -997,9 +1031,13 @@ function NoteComposer({
 
 function ReplyComposer({
   thread,
+  replyTo,
+  onClearReply,
   onSent,
 }: {
   thread: WhatsAppConversation;
+  replyTo: WhatsAppMessage | null;
+  onClearReply: () => void;
   onSent: () => void;
 }) {
   const session = useSession();
@@ -1020,6 +1058,31 @@ function ReplyComposer({
   const [showQuickReplies, setShowQuickReplies] = useState(false);
   const [managing, setManaging] = useState(false);
   const [pick, setPick] = useState(0);
+  const [file, setFile] = useState<ChatMediaFile | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const lastTyping = useRef(0);
+  async function attach(picked: File | undefined) {
+    if (!picked) return;
+    setUploading(true);
+    setError("");
+    try {
+      const form = new FormData();
+      form.append("file", picked);
+      setFile(await api<ChatMediaFile>(`/whatsapp/conversations/${thread.id}/media`, { method: "POST", body: form }));
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setUploading(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  }
+  // "typing…" on the customer's phone, at most every 20 seconds while writing.
+  function typing() {
+    if (Date.now() - lastTyping.current < 20_000) return;
+    lastTyping.current = Date.now();
+    void api(`/whatsapp/conversations/${thread.id}/typing`, { method: "POST" }).catch(() => undefined);
+  }
   const attempt = useRef<{ signature: string; key: string } | null>(null);
   const templates = useApi<WhatsAppTemplate[]>(
     allowed && mode === "template" ? "/whatsapp/templates" : null,
@@ -1088,8 +1151,10 @@ function ReplyComposer({
         e.preventDefault();
         if (busy) return;
         const payload =
-          mode === "text"
-            ? { kind: mode, body }
+          mode === "text" && file
+            ? { kind: file.kind === "sticker" ? "image" : file.kind, body: file.kind === "audio" ? "" : body, mediaId: Number(file.id), replyToId: replyTo ? Number(replyTo.id) : undefined }
+          : mode === "text"
+            ? { kind: mode, body, replyToId: replyTo ? Number(replyTo.id) : undefined }
             : {
                 kind: mode,
                 templateName: template?.name,
@@ -1109,6 +1174,8 @@ function ReplyComposer({
             headers: { "Idempotency-Key": attempt.current!.key },
           });
           setBody("");
+          setFile(null);
+          onClearReply();
           setParameters(template ? Array(template.parameterCount).fill("") : []);
           setOptIn(false);
           attempt.current = null;
@@ -1141,6 +1208,26 @@ function ReplyComposer({
           >
             {window_ ? window_.text : "No reply window yet · templates only"}
           </span>
+          {mode === "text" && canReply && (
+            <>
+              <input
+                ref={fileInput}
+                type="file"
+                className="hidden"
+                accept="image/jpeg,image/png,video/mp4,video/3gpp,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt"
+                onChange={(e) => void attach(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                onClick={() => fileInput.current?.click()}
+                disabled={uploading}
+                className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                title="Photo, video, audio or document (or paste / drop it in the box)"
+              >
+                <Paperclip className="size-3" /> Attach
+              </button>
+            </>
+          )}
           {mode === "text" && (
             <button
               type="button"
@@ -1192,14 +1279,43 @@ function ReplyComposer({
               ))}
             </ul>
           )}
+          {(replyTo || file || uploading) && (
+            <div className="mb-1 flex flex-col gap-1">
+              {replyTo && (
+                <div className="flex items-start gap-2 border-l-2 border-accent bg-surface-2 px-2 py-1 text-[11px]">
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">Replying to {replyTo.direction === "inbound" ? "the customer" : "your message"}</span>
+                    <span className="line-clamp-1 text-muted-foreground">{replyTo.body || replyTo.media?.filename || "Attachment"}</span>
+                  </span>
+                  <button type="button" aria-label="Cancel reply" onClick={onClearReply} className="text-muted-foreground hover:text-foreground"><X className="size-3" /></button>
+                </div>
+              )}
+              {uploading && <p className="text-[11px] text-muted-foreground">Uploading…</p>}
+              {file && (
+                <div className="flex items-center gap-2 border border-border bg-surface-2 px-2 py-1 text-[11px]">
+                  <Paperclip className="size-3 text-accent" />
+                  <span className="min-w-0 flex-1 truncate">{file.filename} · {file.kind}{file.kind === "audio" ? " (no caption)" : ", the text below is its caption"}</span>
+                  <button type="button" aria-label="Remove attachment" onClick={() => setFile(null)} className="text-muted-foreground hover:text-foreground"><X className="size-3" /></button>
+                </div>
+              )}
+            </div>
+          )}
           <Textarea
             data-chat-reply
+            onPaste={(e) => {
+              const pasted = e.clipboardData.files?.[0];
+              if (pasted) { e.preventDefault(); void attach(pasted); }
+            }}
+            onDrop={(e) => {
+              const dropped = e.dataTransfer.files?.[0];
+              if (dropped) { e.preventDefault(); void attach(dropped); }
+            }}
             aria-label="Reply to customer"
             placeholder="Type a message, or / for quick replies (Enter to send, Shift+Enter for new line)"
             value={body}
-            onChange={(e) => { setBody(e.target.value); setPick(0); }}
-            maxLength={4096}
-            required
+            onChange={(e) => { setBody(e.target.value); setPick(0); if (e.target.value) typing(); }}
+            maxLength={file ? 1024 : 4096}
+            required={!file}
             disabled={busy || !canReply}
             className="min-h-16 text-[13px]"
             onKeyDown={(e) => {
@@ -1210,7 +1326,7 @@ function ReplyComposer({
               }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                if (body.trim() && canReply && !busy) {
+                if ((body.trim() || file) && canReply && !busy && !uploading) {
                   (e.target as HTMLElement).closest("form")?.requestSubmit();
                 }
               }
@@ -1307,8 +1423,9 @@ function ReplyComposer({
           <Button
             disabled={
               busy ||
+              uploading ||
               (mode === "text"
-                ? !canReply || !body.trim()
+                ? !canReply || (!body.trim() && !file)
                 : !thread.whatsappOptIn || !template || !optIn || parameters.some((p) => !p.trim()))
             }
           >

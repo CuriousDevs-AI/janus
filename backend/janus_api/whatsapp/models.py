@@ -48,6 +48,10 @@ class WhatsAppConnection(Base):
     closed_lead_rule: Mapped[str] = mapped_column(String(10), server_default="new")
     assign_rules: Mapped[list[dict[str, object]]] = mapped_column(JSONB, server_default="[]")
     fallback_user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    # Timers (0133): reply targets for the first and later answers, and the no-reply reassign.
+    sla_first_minutes: Mapped[int | None] = mapped_column(Integer)
+    sla_next_minutes: Mapped[int | None] = mapped_column(Integer)
+    reassign_minutes: Mapped[int | None] = mapped_column(Integer)
 
 
 class Conversation(Base):
@@ -82,6 +86,12 @@ class Conversation(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The customer is waiting for an answer since (cleared when the team replies).
+    awaiting_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reassigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ConversationMember(Base):
@@ -190,3 +200,33 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reply_to_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("whatsapp_messages.id"))
+    media_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("chat_media.id"))
+    # {"customer": "👍", "team": "🙏"}: the latest reaction from each side.
+    reactions: Mapped[dict[str, str]] = mapped_column(JSONB, server_default="{}")
+    # 'phone': typed in the WhatsApp Business app on the same number (coexistence echo).
+    source: Mapped[str] = mapped_column(String(10), server_default="janus")
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ChatMedia(Base):
+    """A file in a chat, kept in our own storage (Meta's download links expire)."""
+
+    __tablename__ = "chat_media"
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    conversation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("whatsapp_conversations.id", ondelete="CASCADE")
+    )
+    direction: Mapped[str] = mapped_column(String(10))
+    provider_media_id: Mapped[str | None] = mapped_column(String(200))
+    mime_type: Mapped[str] = mapped_column(String(120), server_default="")
+    filename: Mapped[str] = mapped_column(String(255), server_default="")
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    storage_key: Mapped[str | None] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(12), server_default="pending")
+    error_code: Mapped[str | None] = mapped_column(String(60))
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    uploaded_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -11,6 +11,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 interface Routing {
+  slaFirstMinutes: number | null;
+  slaNextMinutes: number | null;
+  reassignMinutes: number | null;
   crmId: string | null;
   crmName: string | null;
   closedLeadRule: "new" | "reopen";
@@ -41,6 +44,9 @@ export function ChatRouting() {
       const saved = await api<Routing>("/whatsapp/routing", {
         method: "PUT",
         body: JSON.stringify({
+          slaFirstMinutes: form.slaFirstMinutes || null,
+          slaNextMinutes: form.slaNextMinutes || null,
+          reassignMinutes: form.reassignMinutes || null,
           crmId: form.crmId ? Number(form.crmId) : null,
           closedLeadRule: form.closedLeadRule,
           fallbackUserId: form.fallbackUserId ? Number(form.fallbackUserId) : null,
@@ -87,6 +93,27 @@ export function ChatRouting() {
             {agents.data?.map((a) => <option key={a.userId} value={a.userId}>{a.name}</option>)}
           </select>
         </div>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        {([
+          ["slaFirstMinutes", "First reply within (min)", "Shown as overdue and the person is alerted once."],
+          ["slaNextMinutes", "Later replies within (min)", "After the first answer, each new customer message."],
+          ["reassignMinutes", "Reassign if no reply in (min)", "Goes to the next available person. Leave empty to keep."],
+        ] as const).map(([key, label, hint]) => (
+          <div key={key} className="grid content-start gap-1">
+            <Label htmlFor={`route-${key}`}>{label}</Label>
+            <Input
+              id={`route-${key}`}
+              type="number"
+              min={1}
+              max={key === "reassignMinutes" ? 1440 : 10080}
+              placeholder="Off"
+              value={form[key] ?? ""}
+              onChange={(e) => set({ [key]: e.target.value ? Number(e.target.value) : null } as Partial<Routing>)}
+            />
+            <p className="text-[11px] text-muted-foreground">{hint}</p>
+          </div>
+        ))}
       </div>
       <div className="flex flex-col gap-2">
         <Label>Keyword rules</Label>
