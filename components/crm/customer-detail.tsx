@@ -632,7 +632,8 @@ export function CustomerDetailPanel({
                       <RotateCcw className="mr-2 size-3.5" /> Restore customer
                     </DropdownMenuItem>
                   )}
-                  {canDelete && <>
+                  {/* A customer with leads cannot be deleted (their history stays); archive them instead. */}
+                  {canDelete && leads.length === 0 && <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     className="text-danger focus:text-danger"

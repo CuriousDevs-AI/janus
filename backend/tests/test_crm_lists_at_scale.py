@@ -184,3 +184,38 @@ async def test_customers_filter_by_tag_and_deals_with_a_true_total(
         )
     ).json()
     assert [r["name"] for r in named + rest] == ["Anand", "Bhavna"]
+
+
+async def test_bulk_tag_and_owner_on_add_stay_within_reach(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    agent = await accept_new(client, await invite(client, mailbox, owner, "agent@example.com"))
+    mine = await _lead(client, owner.headers, "Owner Customer", "9855555501")
+    theirs = await _lead(client, agent, "Agent Customer", "9855555502")
+    tag = (await client.post("/v1/tags", headers=owner.headers, json={"name": "Wholesale"})).json()
+    ids = [mine["customerId"], theirs["customerId"]]
+    # The rep tags only the customer they may see.
+    done = await client.post(
+        "/v1/contacts/bulk-tag", headers=agent, json={"contactIds": ids, "tagId": tag["id"]}
+    )
+    assert done.status_code == 200 and done.json() == {"affected": 1}
+    tagged = await client.get(f"/v1/customers?tag_id={tag['id']}", headers=owner.headers)
+    assert [r["name"] for r in tagged.json()] == ["Agent Customer"]
+
+    # A manager adds a lead for someone in the team; a rep cannot add one for someone else.
+    agent_id = (await client.get("/v1/me", headers=agent)).json()["user"]["id"]
+    given = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "for-agent"},
+        json={"name": "Given", "phone": "9855555503", "ownerId": agent_id},
+    )
+    assert given.status_code == 201, given.text
+    assert given.json()["ownerId"] == agent_id
+    owner_id = (await client.get("/v1/me", headers=owner.headers)).json()["user"]["id"]
+    blocked = await client.post(
+        "/v1/leads",
+        headers={**agent, "Idempotency-Key": "for-owner"},
+        json={"name": "Nope", "phone": "9855555504", "ownerId": owner_id},
+    )
+    assert blocked.status_code == 403

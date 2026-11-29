@@ -933,6 +933,14 @@ class ContactBulkAssignIn(BaseModel):
     ownerId: str | None = None
 
 
+class ContactBulkTagIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    contactIds: list[Annotated[str, StringConstraints(pattern=r"^\d{1,18}$")]] = Field(
+        min_length=1, max_length=100
+    )
+    tagId: str = Field(pattern=r"^\d{1,18}$")
+
+
 class BulkResult(BaseModel):
     affected: int
 

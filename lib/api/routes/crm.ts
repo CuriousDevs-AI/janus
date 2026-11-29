@@ -14,6 +14,7 @@ export const crmRoutes: RegExp[] = [
   // Every list exports with its filters; deals board totals per stage; bulk changes.
   /^crm\/exports\/(leads|deals|customers|activities|quotes)$/,
   /^deals\/(board|bulk)$/,
+  /^contacts\/bulk-(assign|stage|tag)$/,
   /^crm\/views(\/\d+)?$/,
 ];
 

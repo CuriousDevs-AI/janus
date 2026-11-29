@@ -514,6 +514,24 @@ async def contacts_bulk_assign(
     )
 
 
+@router.post("/contacts/bulk-tag", response_model=schemas.BulkResult)
+async def contacts_bulk_tag(
+    data: schemas.ContactBulkTagIn, actor: Writer, db: Db
+) -> schemas.BulkResult:
+    """Tag many customers at once; customers this person may not see are left alone."""
+    done = 0
+    for contact_id in dict.fromkeys(int(i) for i in data.contactIds):
+        try:
+            await ensure_visible(db, actor, "contact", contact_id)
+        except ApiError:
+            continue
+        await tags.tag_contact(
+            db, actor.session.tenant_id, actor.user.id, contact_id, int(data.tagId)
+        )
+        done += 1
+    return schemas.BulkResult(affected=done)
+
+
 @router.post("/contacts/bulk-stage", response_model=schemas.BulkResult)
 async def contacts_bulk_stage(
     data: schemas.ContactBulkStageIn, actor: Writer, db: Db

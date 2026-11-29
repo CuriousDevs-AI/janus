@@ -174,7 +174,7 @@ export default function DealsPage() {
           {query && <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="absolute right-0 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"><X className="size-3" /></button>}
         </div>
 
-        {view === "table" && (
+        {(
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.stage !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
@@ -287,7 +287,7 @@ export default function DealsPage() {
       {view === "board" ? (
         <div className="flex min-h-0 flex-1 overflow-x-auto px-4 py-3 sm:px-6">
           <div className="flex min-h-0 flex-1 gap-3">
-            {stages.filter((s) => filters.status === "all" || (filters.status === "open" ? s.key !== "won" && s.key !== "lost" : s.key === filters.status)).map((stage) => (
+            {stages.filter((s) => filters.stage === "all" || s.key === filters.stage).filter((s) => filters.status === "all" || (filters.status === "open" ? s.key !== "won" && s.key !== "lost" : s.key === filters.status)).map((stage) => (
               <StageColumn
                 key={`${stage.key}|${boardQuery}|${sortParam}|${version}`}
                 stage={stage}
