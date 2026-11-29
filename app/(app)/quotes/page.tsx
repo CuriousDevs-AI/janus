@@ -17,6 +17,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useUrlFilters } from "@/lib/hooks/use-url-filters";
+import { ExportMenu } from "@/components/crm/list-paging";
 
 type Filter = "all" | QuoteStatus | "approval" | "viewed" | "expiring";
 const FILTERS: [Filter, string][] = [
@@ -62,12 +64,20 @@ function validity(q: Quote, today: string) {
   return `Valid until ${formatDay(q.validUntil)}`;
 }
 
+// The filter, search and "only mine" are in the page link: shareable, and Back restores them.
+const QUOTE_FILTERS = { show: "all", q: "", mine: "" };
+
 export default function QuotesPage() {
   const session = useSession();
-  const [filter, setFilter] = useState<Filter>("all");
-  const [search, setSearch] = useState("");
-  const [term, setTerm] = useState("");
-  const [mine, setMine] = useState(false);
+  const { filters, setFilters } = useUrlFilters(QUOTE_FILTERS);
+  const filter = (FILTERS.some(([f]) => f === filters.show) ? filters.show : "all") as Filter;
+  const setFilter = (show: Filter) => setFilters({ show });
+  const mine = filters.mine === "1";
+  const setMine = (on: boolean) => setFilters({ mine: on ? "1" : null });
+  const term = filters.q;
+  const [search, setSearch] = useState(filters.q);
+  const [linkTerm, setLinkTerm] = useState(filters.q);
+  if (linkTerm !== filters.q) { setLinkTerm(filters.q); setSearch(filters.q); }
   const [more, setMore] = useState<Quote[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -77,9 +87,10 @@ export default function QuotesPage() {
 
   // Search on the server, a moment after typing stops.
   useEffect(() => {
-    const t = setTimeout(() => setTerm(search), 300);
+    if (search.trim() === filters.q.trim()) return;
+    const t = setTimeout(() => setFilters({ q: search.trim() }, { replace: true }), 300);
     return () => clearTimeout(t);
-  }, [search]);
+  }, [search, filters.q, setFilters]);
   const path = query(filter, term, mine, null);
   const page = useApi<QuotePage>(path);
   const summary = useApi<QuoteSummary>("/quotes/summary");
@@ -93,6 +104,9 @@ export default function QuotesPage() {
   const next = more.length ? cursor : page.data?.nextCursor ?? null;
   const filtered = filter !== "all" || term.trim() !== "" || mine;
   const canApprove = allowed(session, "quotes:approve");
+  const canConfigure = allowed(session, "settings:manage");
+  const exportStatus = filter !== "all" && filter !== "approval" && filter !== "viewed" && filter !== "expiring" ? `&status=${filter}` : "";
+  const exportQuery = `${term.trim() ? `q=${encodeURIComponent(term.trim())}` : ""}${mine ? "&owner=me" : ""}${exportStatus}`.replace(/^&/, "");
 
   async function loadMore() {
     if (!next) return;
@@ -153,8 +167,9 @@ export default function QuotesPage() {
         description="Priced offers with GST, made from deals, sent from Janus and accepted online."
         actions={
           <>
-            <Button size="sm" variant="secondary" asChild><Link href="/deals">Open deals</Link></Button>
-            <Button size="sm" variant="secondary" asChild><Link href="/quotes/settings" aria-label="Quote settings"><Settings2 className="size-3.5" /></Link></Button>
+            <ExportMenu kind="quotes" query={exportQuery} />
+            <Button size="sm" variant="secondary" asChild><Link href="/deals?workspace=crm-sales">Open deals</Link></Button>
+            {canConfigure && <Button size="sm" variant="secondary" asChild><Link href="/quotes/settings?workspace=crm-sales" aria-label="Quote settings"><Settings2 className="size-3.5" /></Link></Button>}
             <Button size="sm" variant="secondary" onClick={() => { page.reload(); summary.reload(); }} aria-label="Refresh"><RefreshCw className="size-3.5" /></Button>
           </>
         }
@@ -193,9 +208,9 @@ export default function QuotesPage() {
           <p className="text-sm text-muted-foreground" role="status">Loading quotes…</p>
         ) : rows.length === 0 ? (
           filtered ? (
-            <EmptyState icon={FileCheck2} title="No quotes match" description="Try another search or filter." action={<Button size="sm" variant="secondary" onClick={() => { setFilter("all"); setSearch(""); setMine(false); }}>Clear filters</Button>} />
+            <EmptyState icon={FileCheck2} title="No quotes match" description="Try another search or filter." action={<Button size="sm" variant="secondary" onClick={() => { setSearch(""); setFilters({ show: null, q: null, mine: null }); }}>Clear filters</Button>} />
           ) : (
-            <EmptyState icon={FileCheck2} title="Quotes are made from a deal" description="Add what you are selling on a deal's Pricing tab, then make a quote from its Quotes tab." action={<Button size="sm" asChild><Link href="/deals">Open deals</Link></Button>} />
+            <EmptyState icon={FileCheck2} title="Quotes are made from a deal" description="Add what you are selling on a deal's Pricing tab, then make a quote from its Quotes tab." action={<Button size="sm" asChild><Link href="/deals?workspace=crm-sales">Open deals</Link></Button>} />
           )
         ) : (
           <>
@@ -204,7 +219,7 @@ export default function QuotesPage() {
             <ul className="space-y-2 md:hidden">
               {rows.map((q) => (
                 <li key={q.id}>
-                  <Link href={`/quotes/${q.id}`} className="block border border-border bg-surface p-3 active:bg-surface-2">
+                  <Link href={`/quotes/${q.id}?workspace=crm-sales`} className="block border border-border bg-surface p-3 active:bg-surface-2">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="text-sm font-semibold">{q.number}{q.version > 1 && <span className="ml-1 text-xs font-normal text-muted-foreground">Rev {q.version}</span>}</p>
@@ -239,12 +254,12 @@ export default function QuotesPage() {
                   {rows.map((q) => (
                     <TableRow key={q.id} className="cursor-pointer hover:bg-surface-2">
                       <TableCell className="font-medium">
-                        <Link href={`/quotes/${q.id}`} className="hover:underline">{q.number}</Link>
+                        <Link href={`/quotes/${q.id}?workspace=crm-sales`} className="hover:underline">{q.number}</Link>
                         {q.version > 1 && <span className="ml-1 text-xs text-muted-foreground">Rev {q.version}</span>}
                       </TableCell>
                       <TableCell className="max-w-[260px]">
                         <p className="truncate">{q.customerCompany || q.customerName || "—"}</p>
-                        {q.dealName && <Link href={`/deals/${q.dealId}`} className="block truncate text-xs text-muted-foreground hover:underline">{q.dealName}</Link>}
+                        {q.dealName && <Link href={`/deals/${q.dealId}?workspace=crm-sales`} className="block truncate text-xs text-muted-foreground hover:underline">{q.dealName}</Link>}
                       </TableCell>
                       <TableCell><StatusBits q={q} /></TableCell>
                       <TableCell className="text-xs text-muted-foreground">{validity(q, today)}</TableCell>
@@ -252,7 +267,7 @@ export default function QuotesPage() {
                       <TableCell className="text-right tabular-nums">{rupees(q.taxable)}</TableCell>
                       <TableCell className="text-right font-medium tabular-nums">{rupees(q.total)}</TableCell>
                       <TableCell className="text-xs">
-                        {q.invoiceNumber ? <Link href="/workspace/finance-accounting?view=receivables&workspace=finance-accounting" className="text-success hover:underline">{q.invoiceNumber}</Link> : q.allowedActions.includes("invoice") ? <Link href={`/quotes/${q.id}`} className="text-accent hover:underline">Raise invoice</Link> : "—"}
+                        {q.invoiceNumber ? <Link href={`/workspace/finance-accounting?view=receivables&workspace=finance-accounting&q=${encodeURIComponent(q.invoiceNumber)}`} className="text-success hover:underline" title="Open this invoice in Finance">{q.invoiceNumber}</Link> : q.allowedActions.includes("invoice") ? <Link href={`/quotes/${q.id}?workspace=crm-sales`} className="text-accent hover:underline">Raise invoice</Link> : "—"}
                       </TableCell>
                     </TableRow>
                   ))}
