@@ -73,12 +73,6 @@ const companySizes = [
   { value: "5001+", label: "5,001+" },
 ];
 
-const defaultChannels = [
-  { value: "whatsapp", label: "WhatsApp" },
-  { value: "email", label: "Email" },
-  { value: "call", label: "Phone call" },
-  { value: "website_chat", label: "Website chat" },
-];
 
 export function OrgProfileSection() {
   const live = useApi<OrgProfile>("/organization/profile");
@@ -201,14 +195,9 @@ function OrgProfileForm({ initial, onSaved }: { initial: OrgProfile; onSaved: ()
               <SelectContent>{fiscalStarts.map((f) => <SelectItem key={f.value} value={f.value}>{f.label}</SelectItem>)}</SelectContent>
             </Select>
           </FieldRow>
-          <FieldRow label="Default channel">
-            <Select value={form.defaultChannel} onValueChange={(v) => set("defaultChannel", v)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>{defaultChannels.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}</SelectContent>
-            </Select>
-          </FieldRow>
         </div>
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <p className="mt-4 text-xs text-muted-foreground">Your working hours: sequences send and automatic tasks fall due within them, in the timezone above.</p>
+        <div className="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-3">
           <FieldRow label="Business hours — opens at">
             <Input type="time" value={form.businessHours.start} onChange={(e) => set("businessHours", { ...form.businessHours, start: e.target.value })} />
           </FieldRow>

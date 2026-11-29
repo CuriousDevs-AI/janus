@@ -3,11 +3,11 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowRight, Bell, Building2, ChevronDown, ChevronUp, Eye, EyeOff, Globe, GripVertical, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Pencil, Plus, Power, RefreshCw, Settings2, SlidersHorizontal, Sparkles, Sun, Type, UserRound, UsersRound, X } from "lucide-react";
+import { ArrowRight, Bell, Building2, ChevronDown, ChevronUp, Eye, EyeOff, GripVertical, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Pencil, Plus, Power, RefreshCw, Settings2, Sparkles, Sun, Type, UserRound, UsersRound } from "lucide-react";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { PrismColorPicker } from "@/components/shared/prism-color-picker";
-import { SectionCard, FieldRow, SettingRow } from "@/components/settings/section-ui";
+import { SectionCard, SettingRow } from "@/components/settings/section-ui";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -38,14 +38,6 @@ import { LiveAccessReview, LiveDataExport } from "@/components/business/company-
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 
-const timezones = [
-  { value: "Asia/Kolkata", label: "Asia/Kolkata (IST)" },
-  { value: "America/New_York", label: "America/New York (ET)" },
-  { value: "Europe/London", label: "Europe/London (GMT)" },
-  { value: "Asia/Singapore", label: "Asia/Singapore (SGT)" },
-  { value: "Australia/Sydney", label: "Australia/Sydney (AEST)" },
-  { value: "UTC", label: "UTC" },
-];
 
 export function WorkspaceSection() {
   const searchParams = useSearchParams();
@@ -59,7 +51,7 @@ export function WorkspaceSection() {
   if (view === "settings" && requestedSection === "billing") return <BillingSection />;
   if (view === "settings" && requestedSection === "org-profile") return <OrgProfileSection />;
 
-  const settingsSections = [["profile", "Company Profile"], ["org-profile", "Organization Profile"], ["structure", "Organization Structure"], ["locale", "Hours & Timezone"], ["security", "Access & Security"], ["data", "Export Your Data"]];
+  const settingsSections = [["profile", "Company Profile"], ["org-profile", "Organization Profile"], ["structure", "Organization Structure"], ["security", "Access & Security"], ["data", "Export Your Data"]];
   return (
     <div className="flex flex-col gap-5">
       <SectionTabs items={settingsSections} value={settingsSection} onChange={setSettingsSection} />
@@ -67,7 +59,6 @@ export function WorkspaceSection() {
           {settingsSection === "profile" && <CompanyProfileSection />}
           {settingsSection === "org-profile" && <OrgProfileSection />}
           {settingsSection === "structure" && <SectionCard title="Organization structure" description="Organize your teams, departments and workspace ownership."><RealStructure /></SectionCard>}
-          {settingsSection === "locale" && <LiveHours />}
           {settingsSection === "security" && <SectionCard title="Who can get in" description="Everyone with access to this business, from its member list. Check it whenever someone leaves."><LiveAccessReview /></SectionCard>}
           {settingsSection === "data" && <SectionCard title="Export your records" description="Everything your business keeps in Janus, as spreadsheets you own."><LiveDataExport /></SectionCard>}
       </main>
@@ -268,6 +259,14 @@ function WorkspacesPanel() {
                 <span className="flex items-center gap-2 text-sm font-medium text-foreground">{wsName}<Badge variant="success">Active</Badge></span>
                 <span className="text-xs text-muted-foreground">{wsDesc}</span>
                 {team && <span className={`text-xs ${team.warn ? "text-warning" : "text-muted-foreground"}`}>{team.text}</span>}
+                {/* Each workspace's own setup lives inside it, once; this panel only switches it on and off. */}
+                {workspace.id === "crm-sales" && <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                  <span className="text-muted-foreground">Set up in CRM:</span>
+                  <Link href="/crm?workspace=crm-sales" className="text-accent hover:underline">Pipeline, assignment &amp; members</Link>
+                  <Link href="/quotes/settings?workspace=crm-sales" className="text-accent hover:underline">Quote settings</Link>
+                  <Link href="/custom-fields?workspace=crm-sales" className="text-accent hover:underline">Custom fields</Link>
+                  <Link href="/integrations?workspace=crm-sales" className="text-accent hover:underline">Integrations</Link>
+                </span>}
               </span>
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="outline" onClick={() => setSettingsFor(workspace.id)} className="gap-1.5 text-muted-foreground hover:text-foreground"><Pencil className="size-3" />Edit</Button>
@@ -415,8 +414,6 @@ type AppearancePrefs = {
 function readAppearancePrefs(wsId: string): AppearancePrefs { try { return JSON.parse(window.localStorage.getItem(scoped(`janus.ws.${wsId}.appearance`)) ?? "{}"); } catch { return {}; } }
 function saveAppearancePrefs(wsId: string, prefs: AppearancePrefs) { try { window.localStorage.setItem(scoped(`janus.ws.${wsId}.appearance`), JSON.stringify(prefs)); } catch {} }
 
-function readFavorites(wsId: string): string[] { try { return JSON.parse(window.localStorage.getItem(scoped(`janus.ws.${wsId}.favorites`)) ?? "[]"); } catch { return []; } }
-function saveFavorites(wsId: string, favs: string[]) { try { window.localStorage.setItem(scoped(`janus.ws.${wsId}.favorites`), JSON.stringify(favs)); } catch {} }
 
 const COLOR_THEMES: Array<{ id: string; name: string; accent: string; sidebarBg: string; desc: string }> = [
   { id: "default", name: "Janus Default", accent: "#2563eb", sidebarBg: "#ffffff", desc: "Clean blue on white — the standard Janus look." },
@@ -444,17 +441,11 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
   const wsPrefs = prefs[workspaceId] ?? {};
   const hiddenItems = wsPrefs.hidden ?? [];
   const collapsedSections = wsPrefs.collapsed ?? [];
-  const [tab, setTab] = React.useState<"sidebar" | "appearance" | "notifications" | "behavior">("sidebar");
+  const [tab, setTab] = React.useState<"sidebar" | "appearance">("sidebar");
 
   // Appearance
   const [appearance, setAppearance] = React.useState(() => readAppearancePrefs(workspaceId));
-  const [compactMode, setCompactMode] = React.useState(() => { try { return window.localStorage.getItem(scoped(`janus.ws.${workspaceId}.compact`)) === "true"; } catch { return false; } });
-  const [showSectionTitles, setShowSectionTitles] = React.useState(() => { try { return window.localStorage.getItem(scoped(`janus.ws.${workspaceId}.no-section-titles`)) !== "true"; } catch { return true; } });
-  const [defaultLanding, setDefaultLanding] = React.useState(() => { try { return window.localStorage.getItem(scoped(`janus.ws.${workspaceId}.landing`)) ?? ""; } catch { return ""; } });
   const selectedTheme = COLOR_THEMES.find((t) => t.id === (appearance.colorTheme ?? "default")) ?? COLOR_THEMES[0];
-
-  // Favorites
-  const [favorites, setFavorites] = React.useState(() => readFavorites(workspaceId));
 
   function updatePrefs(update: Partial<typeof wsPrefs>) {
     const next = { ...prefs, [workspaceId]: { ...wsPrefs, ...update } };
@@ -485,12 +476,6 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
     updatePrefs({ collapsed: next });
   }
 
-  function toggleFavorite(href: string) {
-    const next = favorites.includes(href) ? favorites.filter((f) => f !== href) : [...favorites, href];
-    setFavorites(next);
-    saveFavorites(workspaceId, next);
-  }
-
   function moveSectionUp(index: number) {
     if (index <= 0) return;
     const order = wsPrefs.sectionOrder ?? navSections.map((s) => s.title);
@@ -513,17 +498,10 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
     setPrefs(next);
     saveSidebarPrefs(next);
     try {
-      window.localStorage.removeItem(scoped(`janus.ws.${workspaceId}.compact`));
-      window.localStorage.removeItem(scoped(`janus.ws.${workspaceId}.no-section-titles`));
-      window.localStorage.removeItem(scoped(`janus.ws.${workspaceId}.landing`));
       window.localStorage.removeItem(scoped(`janus.ws.${workspaceId}.appearance`));
       window.localStorage.removeItem(scoped(`janus.ws.${workspaceId}.favorites`));
     } catch {}
-    setCompactMode(false);
-    setShowSectionTitles(true);
-    setDefaultLanding("");
     setAppearance({});
-    setFavorites([]);
     clearAppearance();
     toast.success("All settings reset to defaults");
   }
@@ -532,10 +510,9 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
   const orderedSections = sectionOrder.map((title) => navSections.find((s) => s.title === title)).filter((s): s is NavSection => Boolean(s));
   const unordered = navSections.filter((s) => !sectionOrder.includes(s.title));
   const allSections = [...orderedSections, ...unordered];
-  const allItems = navSections.flatMap((s) => s.items);
 
-  const tabIcons = { sidebar: PanelLeft, appearance: Palette, behavior: SlidersHorizontal } as const;
-  const tabs = [["sidebar", "Sidebar"], ["appearance", "Appearance"], ["behavior", "Behavior"]] as const;
+  const tabIcons = { sidebar: PanelLeft, appearance: Palette } as const;
+  const tabs = [["sidebar", "Sidebar"], ["appearance", "Appearance"]] as const;
 
   return <Dialog open onOpenChange={(open) => !open && onClose()}>
     <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
@@ -555,12 +532,6 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
           <Button size="sm" variant="outline" onClick={resetAll} className="gap-1.5 text-[11px] text-muted-foreground hover:text-foreground"><RefreshCw className="size-3" />Reset</Button>
         </div>
 
-        {favorites.length > 0 && <div className="rounded-lg border border-accent-border/40 bg-accent-muted/30 p-3">
-          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-accent">Pinned favorites</p>
-          <div className="flex flex-wrap gap-1.5">
-            {favorites.map((href) => { const item = allItems.find((i) => i.href === href); if (!item) return null; const Icon = item.icon; return <span key={href} className="flex items-center gap-1.5 rounded-md border border-accent-border/30 bg-surface px-2 py-1 text-xs"><Icon className="size-3 text-accent" />{item.label}<button type="button" onClick={() => toggleFavorite(href)} className="ml-0.5 text-muted-foreground hover:text-danger"><X className="size-3" /></button></span>; })}
-          </div>
-        </div>}
 
         {allSections.map((section, sectionIndex) => {
           const isCollapsed = collapsedSections.includes(section.title);
@@ -579,12 +550,10 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
             {!isCollapsed && <div className="divide-y divide-border/40">
               {section.items.map((item) => {
                 const hidden = hiddenItems.includes(item.href);
-                const isFav = favorites.includes(item.href);
                 const Icon = item.icon;
                 return <div key={item.href} className={`flex items-center gap-3 px-3 py-2 ${hidden && !item.essential ? "opacity-40" : ""}`}>
                   <Icon className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="flex-1 text-xs text-foreground">{item.label}{item.essential && <span className="ml-1 text-[10px] text-muted-foreground">(core)</span>}</span>
-                  <button type="button" onClick={() => toggleFavorite(item.href)} title={isFav ? "Unpin" : "Pin to favorites"} className={`rounded p-0.5 transition-colors ${isFav ? "text-accent" : "text-muted-foreground/40 hover:text-accent"}`}><svg viewBox="0 0 16 16" fill={isFav ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" className="size-3.5"><polygon points="8,1.5 10,6 15,6.5 11.5,10 12.5,15 8,12.5 3.5,15 4.5,10 1,6.5 6,6" /></svg></button>
                   {item.essential ? <Switch checked disabled className="opacity-50" /> : <Switch checked={!hidden} onCheckedChange={() => toggleItem(item.href)} />}
                 </div>;
               })}
@@ -658,20 +627,10 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
           </div>
         </div>
 
-        {/* Layout & density */}
+        {/* Corners */}
         <div className="rounded-lg border border-border bg-surface p-4">
-          <div className="mb-3 flex items-center gap-2"><PanelLeft className="size-3.5 text-accent" /><p className="text-xs font-medium text-foreground">Layout & density</p></div>
+          <div className="mb-3 flex items-center gap-2"><PanelLeft className="size-3.5 text-accent" /><p className="text-xs font-medium text-foreground">Corners</p></div>
           <div className="flex flex-col gap-1">
-            <SettingRow label="Content density" description="How tight the UI feels — more content or more breathing room.">
-              <Select value={appearance.contentDensity ?? "comfortable"} onValueChange={(v) => updateAppearance({ contentDensity: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="compact">Compact</SelectItem>
-                  <SelectItem value="comfortable">Comfortable</SelectItem>
-                  <SelectItem value="spacious">Spacious</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
             <SettingRow label="Corner roundness" description="Border radius on cards, buttons and inputs.">
               <Select value={appearance.borderRadius ?? "0px"} onValueChange={(v) => updateAppearance({ borderRadius: v })}>
                 <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
@@ -681,51 +640,6 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
                   <SelectItem value="8px">Rounded (8px)</SelectItem>
                   <SelectItem value="12px">Soft (12px)</SelectItem>
                   <SelectItem value="16px">Pill (16px)</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Sidebar width" description="How wide the sidebar is on desktop.">
-              <Select value={appearance.sidebarWidth ?? "default"} onValueChange={(v) => updateAppearance({ sidebarWidth: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="narrow">Narrow (220px)</SelectItem>
-                  <SelectItem value="default">Default (258px)</SelectItem>
-                  <SelectItem value="wide">Wide (300px)</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Sidebar position" description="Which side the sidebar sits on.">
-              <Select value={appearance.sidebarPosition ?? "left"} onValueChange={(v) => updateAppearance({ sidebarPosition: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="left">Left</SelectItem>
-                  <SelectItem value="right">Right</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Compact sidebar" description="Tighter spacing between menu items.">
-              <Switch checked={compactMode} onCheckedChange={(checked) => { setCompactMode(checked); try { window.localStorage.setItem(scoped(`janus.ws.${workspaceId}.compact`), String(checked)); } catch {} }} />
-            </SettingRow>
-            <SettingRow label="Show section titles" description="Category headers above groups of menu items.">
-              <Switch checked={showSectionTitles} onCheckedChange={(checked) => { setShowSectionTitles(checked); try { window.localStorage.setItem(scoped(`janus.ws.${workspaceId}.no-section-titles`), String(!checked)); } catch {} }} />
-            </SettingRow>
-            <SettingRow label="Icon style" description="How icons look in the sidebar.">
-              <Select value={appearance.iconStyle ?? "outline"} onValueChange={(v) => updateAppearance({ iconStyle: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="outline">Outline</SelectItem>
-                  <SelectItem value="filled">Filled</SelectItem>
-                  <SelectItem value="duotone">Duotone</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Auto-collapse sidebar" description="Collapse sidebar on smaller screens or always.">
-              <Select value={appearance.autoCollapseSidebar ?? "mobile"} onValueChange={(v) => updateAppearance({ autoCollapseSidebar: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="never">Never</SelectItem>
-                  <SelectItem value="mobile">On mobile</SelectItem>
-                  <SelectItem value="always">Always</SelectItem>
                 </SelectContent>
               </Select>
             </SettingRow>
@@ -741,79 +655,6 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
             </SettingRow>
             <SettingRow label="High contrast" description="Increase contrast between text and backgrounds.">
               <Switch checked={appearance.highContrast ?? false} onCheckedChange={(checked) => updateAppearance({ highContrast: checked })} />
-            </SettingRow>
-            <SettingRow label="Focus indicators" description="How visible keyboard focus outlines are.">
-              <Select value={appearance.focusIndicators ?? "default"} onValueChange={(v) => updateAppearance({ focusIndicators: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="default">Default</SelectItem>
-                  <SelectItem value="enhanced">Enhanced</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-          </div>
-        </div>
-
-        {/* Regional display */}
-        <div className="rounded-lg border border-border bg-surface p-4">
-          <div className="mb-3 flex items-center gap-2"><Globe className="size-3.5 text-accent" /><p className="text-xs font-medium text-foreground">Regional display</p></div>
-          <div className="flex flex-col gap-1">
-            <SettingRow label="Language" description="Display language for this workspace.">
-              <Select value="en" onValueChange={() => {}}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="en">English</SelectItem>
-                  <SelectItem value="hi" disabled>Hindi (coming soon)</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Date format" description="How dates appear in tables, forms and reports.">
-              <Select value={appearance.dateFormat ?? "DD/MM/YYYY"} onValueChange={(v) => updateAppearance({ dateFormat: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem>
-                  <SelectItem value="MM/DD/YYYY">MM/DD/YYYY</SelectItem>
-                  <SelectItem value="YYYY-MM-DD">YYYY-MM-DD</SelectItem>
-                  <SelectItem value="DD-MMM-YYYY">DD-MMM-YYYY</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Time format" description="12-hour with AM/PM or 24-hour clock.">
-              <Select value={appearance.timeFormat ?? "12h"} onValueChange={(v) => updateAppearance({ timeFormat: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="12h">12-hour (2:30 PM)</SelectItem>
-                  <SelectItem value="24h">24-hour (14:30)</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Number format" description="How large numbers are grouped.">
-              <Select value={appearance.numberFormat ?? "indian"} onValueChange={(v) => updateAppearance({ numberFormat: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="indian">Indian (1,00,000)</SelectItem>
-                  <SelectItem value="international">Intl (100,000)</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Currency display" description="Show the symbol or the ISO code.">
-              <Select value={appearance.currencyDisplay ?? "symbol"} onValueChange={(v) => updateAppearance({ currencyDisplay: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="symbol">Symbol (&#x20b9;)</SelectItem>
-                  <SelectItem value="code">Code (INR)</SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="First day of week" description="Which day calendars and week views start on.">
-              <Select value={appearance.firstDayOfWeek ?? "monday"} onValueChange={(v) => updateAppearance({ firstDayOfWeek: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="monday">Monday</SelectItem>
-                  <SelectItem value="sunday">Sunday</SelectItem>
-                  <SelectItem value="saturday">Saturday</SelectItem>
-                </SelectContent>
-              </Select>
             </SettingRow>
           </div>
         </div>
@@ -836,41 +677,6 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
                 <div className="flex h-8 items-center justify-center rounded px-3 text-[10px] font-medium text-white" style={{ backgroundColor: appearance.accentColor ?? "#2563eb", borderRadius: appearance.borderRadius ?? "0px" }}>Save</div>
               </div>
             </div>
-          </div>
-        </div>
-      </div>}
-
-      {/* ─── BEHAVIOR TAB ─── */}
-      {tab === "behavior" && <div className="flex flex-col gap-5">
-        <div><p className="text-xs font-medium text-foreground">Workspace behavior</p><p className="mt-1 text-[11px] text-muted-foreground">Configure how this workspace behaves when you open it and use it day to day.</p></div>
-
-        <div className="rounded-lg border border-border bg-surface p-4">
-          <div className="mb-3 flex items-center gap-2"><PanelLeft className="size-3.5 text-accent" /><p className="text-xs font-medium text-foreground">Navigation</p></div>
-          <div className="flex flex-col gap-1">
-            <SettingRow label="Default landing page" description="The first page you see when switching to this workspace.">
-              <Select value={defaultLanding} onValueChange={(value) => { setDefaultLanding(value); try { if (value) window.localStorage.setItem(scoped(`janus.ws.${workspaceId}.landing`), value); else window.localStorage.removeItem(scoped(`janus.ws.${workspaceId}.landing`)); } catch {} toast.success(value ? "Default page set" : "Using workspace default"); }}>
-                <SelectTrigger className="w-48"><SelectValue placeholder="Workspace default" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">Workspace default</SelectItem>
-                  {allItems.map((item) => <SelectItem key={item.href} value={item.href}>{item.label}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </SettingRow>
-            <SettingRow label="Show recent items" description="Display recently visited pages in the sidebar for quick access.">
-              <Switch checked={appearance.showRecentItems ?? true} onCheckedChange={(checked) => updateAppearance({ showRecentItems: checked })} />
-            </SettingRow>
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-border bg-surface p-4">
-          <div className="mb-3 flex items-center gap-2"><LockKeyhole className="size-3.5 text-accent" /><p className="text-xs font-medium text-foreground">Safety</p></div>
-          <div className="flex flex-col gap-1">
-            <SettingRow label="Confirm before delete" description="Ask for confirmation when deleting records, files and messages.">
-              <Switch checked={appearance.confirmBeforeDelete ?? true} onCheckedChange={(checked) => updateAppearance({ confirmBeforeDelete: checked })} />
-            </SettingRow>
-            <SettingRow label="Keyboard shortcuts" description="Enable single-key shortcuts for common actions in this workspace.">
-              <Switch checked={appearance.keyboardShortcuts ?? true} onCheckedChange={(checked) => updateAppearance({ keyboardShortcuts: checked })} />
-            </SettingRow>
           </div>
         </div>
       </div>}
@@ -942,39 +748,4 @@ function RealStructure() {
   );
 }
 
-type SavedHours = { timezone: string; businessHoursStart: string | null; businessHoursEnd: string | null };
 
-function LiveHours() {
-  const saved = apiUse<SavedHours>("/business/setup");
-  if (saved.loading) return <SectionCard><p className="text-sm text-muted-foreground">Loading your hours…</p></SectionCard>;
-  if (saved.error || !saved.data) return <SectionCard title="Hours & timezone"><UnavailableMessage text={saved.error ?? "Your hours could not be loaded."} /></SectionCard>;
-  return <HoursForm initial={saved.data} onSaved={saved.reload} />;
-}
-
-function HoursForm({ initial, onSaved }: { initial: SavedHours; onSaved: () => void }) {
-  const [timezone, setTimezone] = React.useState(initial.timezone || "Asia/Kolkata");
-  const [start, setStart] = React.useState(initial.businessHoursStart ?? "09:00");
-  const [end, setEnd] = React.useState(initial.businessHoursEnd ?? "18:00");
-  const [saving, setSaving] = React.useState(false);
-  const dirty = timezone !== initial.timezone || start !== (initial.businessHoursStart ?? "09:00") || end !== (initial.businessHoursEnd ?? "18:00");
-  const wrong = start && end && start >= end ? "Closing time must be after opening time." : "";
-  const options = timezones.some((item) => item.value === timezone) ? timezones : [{ value: timezone, label: timezone }, ...timezones];
-  async function save() {
-    setSaving(true);
-    try {
-      await api("/business/setup", { method: "PATCH", body: JSON.stringify({ timezone, businessHoursStart: start, businessHoursEnd: end }) });
-      toast.success("Hours saved");
-      onSaved();
-    } catch (error) { toast.error(message(error)); } finally { setSaving(false); }
-  }
-  return <SectionCard title="Hours & timezone" description="When your business is open, and the timezone it works in. Amounts are always in rupees.">
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-      <FieldRow label="Timezone"><Select value={timezone} onValueChange={setTimezone}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{options.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent></Select></FieldRow>
-      <FieldRow label="Opens at"><Input type="time" value={start} onChange={(e) => setStart(e.target.value)} /></FieldRow>
-      <FieldRow label="Closes at"><Input type="time" value={end} onChange={(e) => setEnd(e.target.value)} /></FieldRow>
-    </div>
-    {wrong && <p role="alert" className="mt-2 text-xs text-danger">{wrong}</p>}
-    <p className="mt-3 text-[11px] text-muted-foreground">Saved with your business. Janus does not yet hold back messages or workflows outside these hours.</p>
-    <div className="mt-4 flex justify-end"><Button disabled={!dirty || Boolean(wrong) || saving} onClick={save}>{saving ? "Saving…" : "Save hours"}</Button></div>
-  </SectionCard>;
-}

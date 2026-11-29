@@ -8,7 +8,6 @@ import {
   ShieldCheck,
   Radio,
   Database,
-  Workflow,
   Bell,
   Lock,
   CreditCard,
@@ -25,7 +24,6 @@ const RolesSection = React.lazy(() => import("@/components/settings/roles-sectio
 const ChannelsSection = React.lazy(() => import("@/components/settings/channels-section").then((m) => ({ default: m.ChannelsSection })));
 const AISection = React.lazy(() => import("@/components/settings/ai-section").then((m) => ({ default: m.AISection })));
 const KnowledgeSection = React.lazy(() => import("@/components/settings/knowledge-section").then((m) => ({ default: m.KnowledgeSection })));
-const AutomationSection = React.lazy(() => import("@/components/settings/automation-section").then((m) => ({ default: m.AutomationSection })));
 const NotificationsSection = React.lazy(() => import("@/components/settings/notifications-section").then((m) => ({ default: m.NotificationsSection })));
 const SecuritySection = React.lazy(() => import("@/components/settings/security-section").then((m) => ({ default: m.SecuritySection })));
 import { useWorkspace } from "@/components/layout/workspace-context";
@@ -55,7 +53,6 @@ const TABS: { value: SettingsTab; label: string; icon: LucideIcon | React.Compon
   { value: "channels", label: "Channels", icon: Radio },
   { value: "ai", label: "AI", icon: CuriousdevsLogo },
   { value: "knowledge", label: "Knowledge", icon: Database },
-  { value: "automation", label: "Automation", icon: Workflow },
   { value: "notifications", label: "Notifications", icon: Bell },
   { value: "security", label: "Security", icon: Lock },
   { value: "billing", label: "Billing", icon: CreditCard },
@@ -188,7 +185,6 @@ function SettingsPageInner() {
             {activeTab === "channels" && <ChannelsSection />}
             {activeTab === "ai" && <AISection />}
             {activeTab === "knowledge" && <KnowledgeSection />}
-            {activeTab === "automation" && <AutomationSection />}
             {activeTab === "notifications" && <NotificationsSection />}
             {activeTab === "security" && <SecuritySection />}
             {activeTab === "billing" && <BillingSection />}
