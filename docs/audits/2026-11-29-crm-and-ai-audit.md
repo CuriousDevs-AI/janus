@@ -114,3 +114,6 @@ Seven pages, tried as the owner (Vikram), an admin (Shalini), a sales manager (A
 | M6 | Approvals reads the Portfolio figures, so only Portfolio roles see it; that matches its menu permission today, but a manager who approves quotes or leave has no list of what waits for them. | Approvals | Managers |
 
 Audit Logs works as intended: company-scoped, refused to managers and reps, areas and paging work.
+
+Status (30 Nov 2026): M1 to M5 fixed. M6 in part: quotes waiting for a manager's approval now show
+in their Notifications; leave approvals for managers belong with the HR section's review.
