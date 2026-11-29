@@ -439,6 +439,9 @@ async def update_settings(
         row.settings = data.settings
         row.updated_by = user_id
     await db.flush()
+    # updated_at is set by the database on each save; read it back here, as an async session
+    # cannot load an expired column later (a second save used to fail).
+    await db.refresh(row, ["updated_at"])
     record(
         db,
         f"business.settings_{category}_updated",

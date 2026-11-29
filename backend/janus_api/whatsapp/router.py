@@ -184,13 +184,6 @@ async def typing(conversation_id: Identifier, actor: Sender, db: Db) -> Response
     return Response(status_code=204)
 
 
-@router.post("/whatsapp/conversations/{conversation_id}/ai/suggest", response_model=schemas.AiText)
-async def ai_suggest(conversation_id: Identifier, actor: Sender, db: Db) -> schemas.AiText:
-    """A suggested reply for the agent to edit; never sent by itself."""
-    thread = await service.get_conversation(db, actor, conversation_id)
-    return schemas.AiText(text=await assist.suggest(db, thread))
-
-
 @router.post("/whatsapp/conversations/{conversation_id}/ai/summary", response_model=schemas.AiText)
 async def ai_summary(conversation_id: Identifier, actor: Reader, db: Db) -> schemas.AiText:
     """A short summary of the chat for a hand-over (save it as a note if useful)."""

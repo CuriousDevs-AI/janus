@@ -33,6 +33,7 @@ TESTED_HERE = {
     "create_activity",
     "add_tag",
     "create_deal",
+    "enroll_in_sequence",
 }
 
 
@@ -706,6 +707,64 @@ async def test_only_automation_managers_read_workflows_and_publishers_need_the_s
     )
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "publisher_cannot"
     assert "assign leads" in refused.json()["error"]["message"]
+
+
+async def test_a_workflow_adds_the_lead_to_a_sequence_once(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    made = await client.post(
+        "/v1/sequences",
+        headers=owner.headers,
+        json={
+            "name": "Welcome drip",
+            "visibility": "company",
+            "settings": {
+                "windowStart": "00:00",
+                "windowEnd": "23:59",
+                "days": [0, 1, 2, 3, 4, 5, 6],
+            },
+        },
+    )
+    assert made.status_code == 201, made.text
+    sid = made.json()["id"]
+    call = {"kind": "call", "config": {"subject": "Call {{contact.first_name}}"}}
+    put = await client.put(
+        f"/v1/sequences/{sid}/steps", headers=owner.headers, json={"steps": [call]}
+    )
+    assert put.status_code == 200, put.text
+    on = await client.post(f"/v1/sequences/{sid}/activate", headers=owner.headers)
+    assert on.status_code == 200, on.text
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Welcome new leads",
+        {"type": "lead_created"},
+        [_step("seq", "enroll_in_sequence", {"sequenceId": sid})],
+    )
+    # A second workflow adding the same lead finds them already in: nobody is added twice.
+    again = await _flow(
+        client,
+        owner.headers,
+        "Also welcome them",
+        {"type": "lead_created"},
+        [_step("seq", "enroll_in_sequence", {"sequenceId": sid})],
+    )
+    lead = await _lead(client, owner, "seq-1")
+    assert await _drain(worker) == 2
+    details = []
+    for flow in (workflow, again):
+        [run] = await _runs(client, owner.headers, flow)
+        assert run["status"] == "completed", run
+        details.append(run["steps"][0]["detail"])
+    assert sorted(details) == [
+        "Added to the sequence “Welcome drip”",
+        "Already in the sequence “Welcome drip”",
+    ]
+    people = (await client.get(f"/v1/sequences/{sid}/enrollments", headers=owner.headers)).json()[
+        "items"
+    ]
+    assert [p["leadId"] for p in people] == [lead["id"]]
 
 
 def test_every_step_has_a_worker_test_and_the_helpers_say_things_plainly() -> None:

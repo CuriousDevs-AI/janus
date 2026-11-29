@@ -27,3 +27,18 @@ async def test_saved_hours_come_back_and_bad_times_are_refused(
             "/v1/business/setup", headers=owner.headers, json={"businessHoursStart": wrong}
         )
         assert refused.status_code == 422, wrong
+
+
+async def test_a_settings_category_saves_more_than_once(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    for value in (True, False, True):
+        saved = await client.put(
+            "/v1/business/settings/notifications",
+            headers=owner.headers,
+            json={"settings": {"emailDigest": value}},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["settings"] == {"emailDigest": value}
+        assert saved.json()["updatedAt"]

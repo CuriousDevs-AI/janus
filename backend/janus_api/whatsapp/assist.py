@@ -199,10 +199,6 @@ async def suggest_with_sources(
     return text, sources
 
 
-async def suggest(db: AsyncSession, thread: Conversation) -> str:
-    return (await suggest_with_sources(db, thread))[0]
-
-
 async def summarize(db: AsyncSession, thread: Conversation) -> str:
     provider = await _provider(db)
     await check_chat_budget(db)

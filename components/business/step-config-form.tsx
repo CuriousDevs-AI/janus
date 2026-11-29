@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useApi } from "@/lib/api/use-api";
+import type { SequenceListItem } from "@/lib/api/sequences-types";
 import type { AutomationCatalog, Choice, RecordField, Rule } from "@/lib/api/automations-types";
 
 export { CHAT_TRIGGERS } from "@/components/business/workflow-trigger-form";
@@ -43,6 +44,7 @@ export function StepConfigForm({ action, config, trigger, catalog, onChange }: {
   const channels = useApi<Channel[]>(action === "send_notification" ? "/team/channels" : null);
   const projects = useApi<Project[]>(action === "create_task" ? "/project-records" : null);
   const members = useApi<Member[]>(action === "assign_owner" || action === "assign_chat" ? "/members/directory" : null);
+  const sequences = useApi<SequenceListItem[]>(action === "enroll_in_sequence" ? "/sequences" : null);
   const text = React.useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const given = givenRecords(trigger, catalog);
   const set = (key: string, value: unknown) => onChange({ ...config, [key]: value });
@@ -123,6 +125,25 @@ export function StepConfigForm({ action, config, trigger, catalog, onChange }: {
           {(members.data ?? []).map((m) => <option key={m.user_id} value={m.user_id}>{m.name}</option>)}
         </select>
         <p className="mt-1 text-[11px] text-muted-foreground">{members.loading ? "Loading your team…" : "The lead becomes theirs. The person who publishes must be able to assign leads."}</p>
+      </div>
+    </div>;
+  }
+
+  if (action === "enroll_in_sequence") {
+    const chosen = String(config.sequenceId ?? "");
+    const live = (sequences.data ?? []).filter((q) => q.status === "active" || q.status === "paused" || q.id === chosen);
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-sequence">Sequence</Label>
+        <select id="step-sequence" className={`${select} mt-1`} value={chosen} onChange={(event) => {
+          const picked = live.find((q) => q.id === event.target.value);
+          onChange({ ...config, sequenceId: event.target.value, sequenceName: picked?.name ?? "" });
+        }}>
+          <option value="">Choose a sequence</option>
+          {live.map((q) => <option key={q.id} value={q.id}>{q.name}{q.status === "paused" ? " (paused)" : ""}</option>)}
+        </select>
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          {sequences.loading ? "Loading your sequences…" : live.length ? "The lead starts at step 1. Someone already in it, unsubscribed or with a closed deal is left out, as when you add them by hand." : "No sequence is on yet. Turn one on in Sequences first."}
+        </p>
       </div>
     </div>;
   }

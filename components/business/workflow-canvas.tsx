@@ -52,6 +52,7 @@ export function stepSummary(step: WorkflowStep, catalog?: AutomationCatalog | nu
     case "assign_owner": return c.ownerId ? "Assign the lead to a chosen person" : "Choose who gets the lead";
     case "create_activity": return c.activityType ? `${String(c.activityType).replace(/^./, (s) => s.toUpperCase())}: ${readable(String(c.subject ?? ""))}` : "Choose the type";
     case "add_tag": return c.tagName ? `Tag “${String(c.tagName)}”` : "Name the tag";
+    case "enroll_in_sequence": return c.sequenceId ? `Add the lead to “${String(c.sequenceName || "the chosen sequence")}”` : "Choose a sequence";
     case "create_deal": return `${c.name ? readable(String(c.name)) : "Deal named after the lead"}${c.amount ? ` · ₹${Number(c.amount).toLocaleString("en-IN")}` : ""}`;
     case "send_chat_message": return c.templateName ? `Template ${String(c.templateName)}` : readable(String(c.message ?? "Write the message"));
     case "assign_chat": return c.assignTo === "round_robin" ? "To the next available person" : c.assignTo ? "To a chosen person" : "Choose who gets it";

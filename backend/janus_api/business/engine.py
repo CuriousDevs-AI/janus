@@ -300,6 +300,16 @@ STEPS: dict[str, dict[str, Any]] = {
             ("subject", "describe the activity"),
         ),
     },
+    "enroll_in_sequence": {
+        "label": "Add to a sequence",
+        "hint": "Start the lead on a sequence of WhatsApp, email, call and task steps.",
+        "modules": CRM,
+        "module": "crm_sales",
+        "group": "Leads",
+        "needs": "lead",
+        "permissions": ("leads:write",),
+        "required": (("sequenceId", "choose the sequence to add the lead to"),),
+    },
     "add_tag": {
         "label": "Tag the lead",
         "hint": "Add a tag, creating it if it is new.",
@@ -1886,6 +1896,34 @@ def _chat(action: str) -> Any:
     return step
 
 
+async def _enroll_in_sequence(db: AsyncSession, call: StepCall) -> dict[str, Any]:
+    """Add the run's lead to a sequence, with the same checks as adding them by hand. A lead
+    already in it counts as done, so a retried run adds nothing."""
+    from janus_api.crm.sequences import Who, enroll_from_workflow, load
+
+    raw = call.config.get("sequenceId")
+    try:
+        sequence_id = int(str(raw))
+    except (TypeError, ValueError):
+        raise StepError("missing_config", "Choose the sequence to add the lead to.") from None
+    lead_id = _lead_id(call)
+    try:
+        if call.test:
+            who = Who(call.run.tenant_id, call.who.user_id, sorted(call.who.permissions))
+            seq = await load(db, who, sequence_id)
+            return {"detail": f"Would add the lead to the sequence “{seq.name}”", "output": {}}
+        return await enroll_from_workflow(
+            db,
+            tenant_id=call.run.tenant_id,
+            user_id=call.who.user_id,
+            permissions=call.who.permissions,
+            sequence_id=sequence_id,
+            lead_id=lead_id,
+        )
+    except ApiError as error:
+        raise StepError(error.code, error.message) from error
+
+
 HANDLERS = {
     "send_notification": _send_notification,
     "create_task": _create_task,
@@ -1894,6 +1932,7 @@ HANDLERS = {
     "create_activity": _create_activity,
     "add_tag": _add_tag,
     "create_deal": _create_deal,
+    "enroll_in_sequence": _enroll_in_sequence,
     **{action: _chat(action) for action in CHAT_ACTIONS},
 }
 
