@@ -18,6 +18,7 @@ from janus_api.crm.quotes_jobs import remind_once as quote_remind_once
 from janus_api.crm.reminders import run_once as remind_once
 from janus_api.crm.sequences_runner import run_once as sequence_once
 from janus_api.crm.sequences_runner import sweep_once as sequence_sweep
+from janus_api.imports.worker import run_once as imports_once
 from janus_api.knowledge.worker import index_once as knowledge_once
 from janus_api.portfolio.alerts import add_owner_defaults
 from janus_api.portfolio.alerts import run_once as alert_once
@@ -58,6 +59,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     ],
     "quotes": [("quote_expiry", quote_expire_once), ("quote_reminders", quote_remind_once)],
     "knowledge": [("knowledge_index", knowledge_once)],
+    # Bring your data: big files and CRM pulls; give it its own worker for large imports.
+    "imports": [("data_imports", imports_once)],
 }
 
 

@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     meta_es_config_id: str = ""
     # The verify token typed into the Meta app's webhook settings (app-level callback).
     meta_webhook_verify_token: str = ""
+    # Bring your data: Janus's own OAuth apps for moving a company's CRM in. Empty: "Sign in with
+    # Zoho / HubSpot" shows as waiting for approval; importing their export files still works.
+    zoho_client_id: str = ""
+    zoho_client_secret: SecretStr = SecretStr("")
+    hubspot_client_id: str = ""
+    hubspot_client_secret: SecretStr = SecretStr("")
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person
