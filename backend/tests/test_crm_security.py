@@ -1,0 +1,313 @@
+"""CRM security, from the audit of 29 Nov 2026: each person works within their own reach.
+
+One company: the owner, Arjun (sales manager) with Priya in his team, and Rohan, a rep in no
+team. A rep sees her own records, a manager his team's, owners and admins everything; what
+hangs off a record follows the record; company-wide set-up is a manager's.
+"""
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+from janus_api.business.engine import run_once
+from tests.conftest import Mailbox
+from tests.helpers import Account, accept_new, invite, signup
+from tests.test_workflow_runner import worker  # noqa: F401
+
+
+@dataclass
+class Crew:
+    client: httpx.AsyncClient
+    owner: Account
+    arjun: dict[str, str]
+    priya: dict[str, str]
+    rohan: dict[str, str]
+    ids: dict[str, str]
+
+    async def lead(self, headers: dict[str, str], key: str, phone: str) -> dict[str, Any]:
+        made = await self.client.post(
+            "/v1/leads",
+            headers={**headers, "Idempotency-Key": key},
+            json={"name": f"Buyer {key}", "phone": phone},
+        )
+        assert made.status_code in (200, 201), made.text
+        return dict(made.json())
+
+
+@pytest.fixture(autouse=True)
+async def clear_company_lists(admin_engine: AsyncEngine) -> AsyncIterator[None]:
+    """Tags and products are not cleared by the shared clean-up (no tenant cascade)."""
+    yield
+    async with admin_engine.begin() as conn:
+        await conn.execute(text("TRUNCATE crm_tags, crm_products CASCADE"))
+
+
+@pytest.fixture
+async def crew(client: httpx.AsyncClient, mailbox: Mailbox) -> Crew:
+    owner = await signup(client, mailbox)
+    arjun = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    priya = await accept_new(client, await invite(client, mailbox, owner, "priya@example.com"))
+    rohan = await accept_new(client, await invite(client, mailbox, owner, "rohan@example.com"))
+    ids = {
+        name: (await client.get("/v1/me", headers=h)).json()["user"]["id"]
+        for name, h in (("arjun", arjun), ("priya", priya), ("rohan", rohan))
+    }
+    members = {
+        m["email"]: m["id"] for m in (await client.get("/v1/members", headers=owner.headers)).json()
+    }
+    team = await client.post("/v1/teams", headers=owner.headers, json={"name": "West sales"})
+    assert team.status_code == 201, team.text
+    for email in ("arjun@example.com", "priya@example.com"):
+        added = await client.put(
+            f"/v1/teams/{team.json()['id']}/members/{members[email]}", headers=owner.headers
+        )
+        assert added.status_code == 204, added.text
+    return Crew(client, owner, arjun, priya, rohan, ids)
+
+
+async def test_a_manager_assigns_only_his_teams_leads_within_his_team(crew: Crew) -> None:
+    c = crew.client
+    rohans = await crew.lead(crew.rohan, "r1", "9800010001")
+    priyas = await crew.lead(crew.priya, "p1", "9800010002")
+    # Rohan's lead is out of Arjun's reach: he cannot pull it into his team.
+    taken = await c.post(
+        "/v1/leads/assign",
+        headers=crew.arjun,
+        json={"leadIds": [rohans["id"]], "ownerId": crew.ids["arjun"]},
+    )
+    assert taken.status_code == 404
+    # Nor hand his team's lead to someone outside it.
+    out = await c.post(
+        "/v1/leads/assign",
+        headers=crew.arjun,
+        json={"leadIds": [priyas["id"]], "ownerId": crew.ids["rohan"]},
+    )
+    assert out.status_code == 403 and "not in your team" in out.json()["error"]["message"]
+    moved = await c.post(
+        "/v1/leads/assign",
+        headers=crew.arjun,
+        json={"leadIds": [priyas["id"]], "ownerId": crew.ids["arjun"]},
+    )
+    assert moved.status_code == 200, moved.text
+    # Through customers too: nothing of Rohan's moves.
+    bulk = await c.post(
+        "/v1/contacts/bulk-assign",
+        headers=crew.arjun,
+        json={"contactIds": [rohans["customerId"]], "ownerId": crew.ids["arjun"]},
+    )
+    assert bulk.status_code == 200 and bulk.json()["affected"] == 0
+    still = await c.get(f"/v1/leads/{rohans['id']}", headers=crew.rohan)
+    assert still.json()["ownerId"] == crew.ids["rohan"]
+
+
+async def test_files_feedback_and_custom_values_follow_their_record(crew: Crew) -> None:
+    c, o = crew.client, crew.owner.headers
+    rohans = await crew.lead(crew.rohan, "r2", "9800010003")
+    lead, contact = rohans["id"], rohans["customerId"]
+    uploaded = await c.post(
+        f"/v1/attachments/lead/{lead}",
+        headers=o,
+        files={"file": ("price.txt", b"confidential price sheet", "text/plain")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    file_id = uploaded.json()["id"]
+    field = await c.post(
+        "/v1/custom-fields",
+        headers=o,
+        json={"entityType": "lead", "fieldName": "Budget", "fieldType": "text"},
+    )
+    assert field.status_code == 201, field.text
+    p = crew.priya
+    for method, url, extra in (
+        ("GET", f"/v1/attachments/lead/{lead}", {}),
+        ("GET", f"/v1/attachments/{file_id}/file", {}),
+        ("DELETE", f"/v1/attachments/{file_id}", {}),
+        (
+            "POST",
+            f"/v1/attachments/lead/{lead}",
+            {"files": {"file": ("x.txt", b"x", "text/plain")}},
+        ),
+        ("GET", f"/v1/contacts/{contact}/entries", {}),
+        (
+            "POST",
+            f"/v1/contacts/{contact}/entries",
+            {"json": {"entryType": "issue", "subject": "Late delivery"}},
+        ),
+        ("GET", f"/v1/custom-field-values/lead/{lead}", {}),
+        (
+            "PUT",
+            f"/v1/custom-field-values/lead/{lead}/{field.json()['id']}",
+            {"json": {"valueText": "1"}},
+        ),
+    ):
+        got = await c.request(method, url, headers=p, **extra)
+        assert got.status_code == 404, (method, url, got.status_code, got.text)
+    # Rohan, whose lead it is, still has it.
+    mine = await c.get(f"/v1/attachments/lead/{lead}", headers=crew.rohan)
+    assert [a["id"] for a in mine.json()] == [file_id]
+
+
+async def test_company_wide_setup_is_for_managers(crew: Crew) -> None:
+    c, o, p = crew.client, crew.owner.headers, crew.priya
+    product = await c.post(
+        "/v1/products", headers=o, json={"name": "Poplin", "unitPrice": "185.50"}
+    )
+    assert product.status_code == 201, product.text
+    pid = product.json()["id"]
+    template = await c.post("/v1/email-templates", headers=o, json={"name": "Rate card"})
+    assert template.status_code == 201, template.text
+    tag = await c.post("/v1/tags", headers=o, json={"name": "VIP"})
+    assert tag.status_code == 201, tag.text
+    refused = [
+        await c.post("/v1/products", headers=p, json={"name": "Mine", "unitPrice": "1"}),
+        await c.patch(f"/v1/products/{pid}", headers=p, json={"unitPrice": "1"}),
+        await c.delete(f"/v1/products/{pid}", headers=p),
+        await c.post(
+            "/v1/custom-fields",
+            headers=p,
+            json={"entityType": "lead", "fieldName": "X", "fieldType": "text"},
+        ),
+        await c.post("/v1/web-forms", headers=p, json={"name": "Spam", "slug": "spam-form"}),
+        await c.patch(
+            f"/v1/email-templates/{template.json()['id']}", headers=p, json={"name": "x"}
+        ),
+        await c.delete(f"/v1/email-templates/{template.json()['id']}", headers=p),
+        await c.delete(f"/v1/tags/{tag.json()['id']}", headers=p),
+    ]
+    assert [r.status_code for r in refused] == [403] * len(refused), [r.text for r in refused]
+    # A manager may set prices (he approves discounts).
+    priced = await c.patch(f"/v1/products/{pid}", headers=crew.arjun, json={"unitPrice": "190"})
+    assert priced.status_code == 200 and priced.json()["unitPrice"] == "190.00"
+    # Tagging needs the record: Priya cannot tag Rohan's lead.
+    rohans = await crew.lead(crew.rohan, "r3", "9800010004")
+    tagged = await c.post(
+        f"/v1/leads/{rohans['id']}/tags", headers=p, json={"tagId": tag.json()["id"]}
+    )
+    assert tagged.status_code == 404
+
+
+async def test_typing_another_reps_customer_does_not_take_them(crew: Crew) -> None:
+    c = crew.client
+    rohans = await crew.lead(crew.rohan, "r4", "9800010005")
+    taken = await c.post(
+        "/v1/leads",
+        headers={**crew.priya, "Idempotency-Key": "p4"},
+        json={"name": "Someone else", "phone": "+91 98000 10005"},
+    )
+    assert taken.status_code == 409 and taken.json()["error"]["code"] == "customer_taken"
+    assert "Member" in taken.json()["error"]["message"]  # Rohan's display name
+    kept = await c.get(f"/v1/leads/{rohans['id']}", headers=crew.rohan)
+    assert kept.json()["contactName"] == "Buyer r4"
+
+
+async def test_deleting_leads_needs_a_manager(crew: Crew) -> None:
+    c = crew.client
+    priyas = await crew.lead(crew.priya, "p5", "9800010006")
+    one = await c.delete(f"/v1/leads/{priyas['id']}", headers=crew.priya)
+    bulk = await c.post(
+        "/v1/leads/bulk-delete", headers=crew.priya, json={"leadIds": [priyas["id"]]}
+    )
+    assert (one.status_code, bulk.status_code) == (403, 403)
+    gone = await c.post(
+        "/v1/leads/bulk-delete", headers=crew.arjun, json={"leadIds": [priyas["id"]]}
+    )
+    assert gone.status_code == 200 and gone.json()["affected"] == 1
+
+
+async def test_targets_are_set_within_reach_and_quotas_stay_private(crew: Crew) -> None:
+    c, a = crew.client, crew.arjun
+    period = {"period": "2026-12", "targetAmount": "500000"}
+    company = await c.post("/v1/targets", headers=a, json={**period, "ownerId": None})
+    outside = await c.post("/v1/targets", headers=a, json={**period, "ownerId": crew.ids["rohan"]})
+    nobody = await c.post("/v1/targets", headers=a, json={**period, "ownerId": "999999"})
+    assert (company.status_code, outside.status_code, nobody.status_code) == (403, 403, 422)
+    for who in ("priya", "arjun"):
+        ok = await c.post("/v1/targets", headers=a, json={**period, "ownerId": crew.ids[who]})
+        assert ok.status_code == 201, ok.text
+    for who in ("rohan",):
+        ok = await c.post(
+            "/v1/targets", headers=crew.owner.headers, json={**period, "ownerId": crew.ids[who]}
+        )
+        assert ok.status_code == 201, ok.text
+    whole = await c.post(
+        "/v1/targets", headers=crew.owner.headers, json={**period, "ownerId": None}
+    )
+    assert whole.status_code == 201, whole.text
+    # The manager cannot remove the company target either.
+    goals = (await c.get("/v1/goals?periodKey=2026-12", headers=crew.owner.headers)).json()
+    company_goal = next(g for g in goals if g["subjectKind"] == "company")
+    removed = await c.delete(f"/v1/goals/{company_goal['id']}", headers=a)
+    assert removed.status_code == 403
+    # Priya sees her own target and the company's, not her colleagues' quotas.
+    seen = (await c.get("/v1/targets?period=2026-12", headers=crew.priya)).json()
+    assert sorted(t["ownerId"] or "company" for t in seen) == sorted(["company", crew.ids["priya"]])
+
+
+async def test_a_managers_workflow_stays_within_his_team(
+    crew: Crew,
+    worker: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    c, a = crew.client, crew.arjun
+    rohans = await crew.lead(crew.rohan, "r6", "9800010007")
+    priyas = await crew.lead(crew.priya, "p6", "9800010008")
+    picker = (await c.get("/v1/business/automation-records?type=lead", headers=a)).json()
+    assert priyas["id"] in [r["id"] for r in picker] and rohans["id"] not in [
+        r["id"] for r in picker
+    ]
+    made = await c.post(
+        "/v1/business/automations",
+        headers=a,
+        json={
+            "name": "Tag new leads",
+            "trigger": {"type": "lead_created"},
+            "actions": [{"id": "t", "action": "add_tag", "config": {"tagName": "fresh"}}],
+            "requiresApproval": False,
+        },
+    )
+    assert made.status_code == 201, made.text
+    flow = made.json()["id"]
+    test = await c.post(
+        f"/v1/business/automations/{flow}/test",
+        headers=a,
+        json={"recordType": "lead", "recordId": int(rohans["id"])},
+    )
+    assert test.status_code == 404
+    published = await c.post(f"/v1/business/automations/{flow}/publish", headers=a, json={})
+    assert published.status_code == 200, published.text
+    await crew.lead(crew.rohan, "r7", "9800010009")
+    await crew.lead(crew.priya, "p7", "9800010010")
+    while await run_once(worker):
+        pass
+    runs = (await c.get(f"/v1/business/automations/{flow}/runs", headers=a)).json()
+    assert sorted(r["status"] for r in runs) == ["completed", "skipped"]
+
+
+async def test_hr_team_knowledge_never_reaches_employees(crew: Crew) -> None:
+    c, o = crew.client, crew.owner.headers
+    made = await c.post(
+        "/v1/knowledge/sources/text",
+        headers=o,
+        json={
+            "name": "Salary bands 2026",
+            "body": "Sales executive band 3.6 to 5 lakh; sales manager 9 to 14 lakh.",
+            "area": "hr-private",
+        },
+    )
+    assert made.status_code == 201, made.text
+    employee = await c.get("/v1/knowledge/sources?area=hr-people", headers=crew.priya)
+    assert [s["name"] for s in employee.json()["sources"]] == []
+    found = await c.post(
+        "/v1/knowledge/search", headers=crew.priya, json={"q": "salary band sales manager"}
+    )
+    assert found.json()["hits"] == []
+    hidden = await c.get(f"/v1/knowledge/sources/{made.json()['id']}", headers=crew.priya)
+    assert hidden.status_code == 404
+    hr = await c.get("/v1/knowledge/sources?area=hr-people", headers=o)
+    assert [s["name"] for s in hr.json()["sources"]] == ["Salary bands 2026"]

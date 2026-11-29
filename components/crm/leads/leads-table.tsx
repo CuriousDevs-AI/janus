@@ -86,7 +86,8 @@ export interface LeadsTableProps {
   claim?: (lead: Lead) => void;
   setDrawerLead: (lead: Lead) => void;
   setConvertingLead: (lead: Lead | null) => void;
-  setDeleting: (row: Row | null) => void;
+  /** Left out for people who may not delete leads (deleting needs a manager). */
+  setDeleting?: (row: Row | null) => void;
   setActionError: (msg: string) => void;
 }
 
@@ -221,7 +222,7 @@ export function LeadsTable({
                       {canEditRows && (
                         <>
                           <DropdownMenuSeparator />
-                          <DropdownMenuItem variant="destructive" onSelect={() => { setActionError(""); setDeleting(row); }} className="gap-2"><Trash2 className="size-3.5" />Delete</DropdownMenuItem>
+                          {setDeleting && <DropdownMenuItem variant="destructive" onSelect={() => { setActionError(""); setDeleting(row); }} className="gap-2"><Trash2 className="size-3.5" />Delete</DropdownMenuItem>}
                         </>
                       )}
                     </DropdownMenuContent>

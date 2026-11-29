@@ -33,6 +33,7 @@ from janus_api.auth.service import Actor
 from janus_api.business.models import BusinessSettings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
+from janus_api.core.tenancy import current_tenant
 from janus_api.knowledge import areas, fetch, parse, retrieve, schemas
 from janus_api.knowledge.text import Passage, Piece, passages
 
@@ -198,7 +199,7 @@ async def list_sources(
     rows = list(
         await db.scalars(
             select(KnowledgeSource)
-            .where(KnowledgeSource.area.in_(covered))
+            .where(KnowledgeSource.tenant_id == current_tenant(), KnowledgeSource.area.in_(covered))
             .order_by(KnowledgeSource.updated_at.desc())
         )
     )
@@ -238,7 +239,9 @@ async def _limits(db: AsyncSession, can_manage: bool, count: int) -> schemas.Lim
 
 
 async def _get(db: AsyncSession, source_id: int, *, lock: bool = False) -> KnowledgeSource:
-    query = select(KnowledgeSource).where(KnowledgeSource.id == source_id)
+    query = select(KnowledgeSource).where(
+        KnowledgeSource.id == source_id, KnowledgeSource.tenant_id == current_tenant()
+    )
     if lock:
         query = query.with_for_update()
     row = await db.scalar(query)

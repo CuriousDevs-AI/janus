@@ -182,7 +182,7 @@ function AddSourceForm({ onOpenChange, tab, onTab, maxFileBytes, areas, defaultA
           {areas.length > 1 && <div className="flex flex-col gap-1.5">
             <Label htmlFor="knowledge-area">Used by</Label>
             <select id="knowledge-area" className="h-9 border border-input bg-surface-2 px-2.5 text-sm" value={area} onChange={(event) => setArea(event.target.value as KnowledgeArea)}>
-              {areas.map((option) => <option key={option.id} value={option.id}>{option.id === "company" ? "Every workspace (whole company)" : `${option.label} only`}</option>)}
+              {areas.map((option) => <option key={option.id} value={option.id}>{option.id === "company" ? "Every workspace (whole company)" : option.id === "hr-private" ? "HR team only (never employees)" : option.id === "hr-people" ? "HR & People (every employee)" : `${option.label} only`}</option>)}
             </select>
             <p className="text-xs text-muted-foreground">AI in that workspace answers from it, and only people who can open the workspace can read it.</p>
           </div>}

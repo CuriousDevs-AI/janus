@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from janus_api.business.engine import Runner, _create_activity
+from janus_api.business.engine import Record, Runner, StepCall, _create_activity
 from janus_api.core.db import session_factory
 from janus_api.core.tenancy import set_context
 from janus_api.crm.reminders import run_once as remind_once
@@ -182,7 +182,15 @@ async def test_an_automation_task_is_made_once_and_is_on_someones_list(
     for _ in range(2):
         async with session_factory()() as db, db.begin():
             await set_context(db, tenant_id=owner.tenant_id, user_id=owner.user_id)
-            await _create_activity(db, run, 0, config, {}, who)  # type: ignore[arg-type]
+            # Step handlers take one call; the same key twice is the same step of the same run.
+            call = StepCall(
+                run=run,  # type: ignore[arg-type]
+                key="wf:777:0",
+                config=config,
+                record=Record(refs={"lead_id": int(lead["id"])}),
+                who=who,
+            )
+            await _create_activity(db, call)
     async with admin_engine.connect() as db:
         rows = (
             await db.execute(

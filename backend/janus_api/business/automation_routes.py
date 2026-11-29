@@ -607,16 +607,19 @@ async def automation_records(
     q: Annotated[str, Query(max_length=80)] = "",
 ) -> list[schemas.RecordOption]:
     """Recent records of one kind, or those matching a search, to test a workflow on."""
+    from janus_api.crm.crm_access import crm_scope
     from janus_api.crm.models import Contact, CrmQuote, Deal, Lead
 
     tenant_id = actor.session.tenant_id
     like = f"%{q.strip()}%"
     term = q.strip()
+    # Only records the person may see: a manager tests on his team's work.
+    scope = await crm_scope(db, tenant_id, actor.user.id, actor.permissions)
     if type == "lead":
         lead_query = (
             select(Lead.id, Contact.name, Contact.company, Lead.stage, Lead.source)
             .join(Contact, Contact.id == Lead.contact_id)
-            .where(Lead.tenant_id == tenant_id)
+            .where(Lead.tenant_id == tenant_id, *scope.leads())
         )
         if term:
             lead_query = lead_query.where(
@@ -647,7 +650,7 @@ async def automation_records(
             select(Deal.id, Deal.name, Deal.amount, Deal.stage, Contact.name.label("contact"))
             .join(Lead, (Lead.id == Deal.lead_id) & (Lead.tenant_id == Deal.tenant_id))
             .join(Contact, Contact.id == Lead.contact_id)
-            .where(Deal.tenant_id == tenant_id)
+            .where(Deal.tenant_id == tenant_id, *scope.deals())
         )
         if term:
             deal_query = deal_query.where(or_(Deal.name.ilike(like), Contact.name.ilike(like)))
@@ -665,7 +668,7 @@ async def automation_records(
         quote_query = (
             select(CrmQuote.id, CrmQuote.number, CrmQuote.status, CrmQuote.total, Deal.name)
             .join(Deal, (Deal.id == CrmQuote.deal_id) & (Deal.tenant_id == CrmQuote.tenant_id))
-            .where(CrmQuote.tenant_id == tenant_id)
+            .where(CrmQuote.tenant_id == tenant_id, *scope.deals())
         )
         if term:
             quote_query = quote_query.where(or_(CrmQuote.number.ilike(like), Deal.name.ilike(like)))
@@ -1136,6 +1139,8 @@ async def test_workflow(
             if lead_id:
                 event["lead_id"] = int(lead_id)
     who = engine.Runner(actor.user.id, set(actor.permissions), actor.user.name)
+    if not await engine.in_reach(db, actor.session.tenant_id, who, event):
+        raise ApiError("not_found", "Record not found.", 404)
     outcome = await engine.test_run(db, item, event, who)
     record(
         db,

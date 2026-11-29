@@ -7,6 +7,7 @@ from janus_api.core import calendar as cal
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import cipher, now, random_token
+from janus_api.core.tenancy import current_tenant
 from janus_api.crm.models import CrmWorkspace, Lead
 from janus_api.crm.service import capture
 from janus_api.org.overview import company_calendar
@@ -135,7 +136,11 @@ async def connection_with_metrics(
 
 
 async def get_connection(db: AsyncSession, connection_id: int) -> SourceConnection:
-    connection = await db.get(SourceConnection, connection_id)
+    connection = await db.scalar(
+        select(SourceConnection).where(
+            SourceConnection.id == connection_id, SourceConnection.tenant_id == current_tenant()
+        )
+    )
     if connection is None:
         raise ApiError("not_found", "Source connection not found.", 404)
     return connection
@@ -149,7 +154,11 @@ async def list_connections(
         for connection in (
             await db.scalars(
                 select(SourceConnection)
-                .where(SourceConnection.id > after_id, SourceConnection.kind != "manual")
+                .where(
+                    SourceConnection.tenant_id == current_tenant(),
+                    SourceConnection.id > after_id,
+                    SourceConnection.kind != "manual",
+                )
                 .order_by(SourceConnection.id)
                 .limit(limit)
             )

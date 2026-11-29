@@ -610,7 +610,7 @@ export default function LeadsPage() {
           quickStageChange={quickStageChange}
           setDrawerLead={setDrawerLead}
           setConvertingLead={setConvertingLead}
-          setDeleting={setDeleting}
+          setDeleting={canAssign ? setDeleting : undefined}
           setActionError={setActionError}
           claim={canWrite ? (lead) => void claimLead(lead) : undefined}
         />
@@ -732,7 +732,7 @@ export default function LeadsPage() {
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-          <button type="button" disabled={bulkUpdating} onClick={() => setDeletingSelected(rows.filter(({ lead }) => selectedIds.includes(lead.id)))} className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-danger transition-colors hover:bg-danger/10 disabled:opacity-50"><Trash2 className="size-3" />Delete</button>
+{canAssign &&           <button type="button" disabled={bulkUpdating} onClick={() => setDeletingSelected(rows.filter(({ lead }) => selectedIds.includes(lead.id)))} className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-danger transition-colors hover:bg-danger/10 disabled:opacity-50"><Trash2 className="size-3" />Delete</button>}
           <div className="h-5 w-px bg-border" />
           <button type="button" onClick={() => setSelectedIds([])} className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"><X className="size-3.5" /></button>
         </div>

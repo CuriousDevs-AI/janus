@@ -3,11 +3,11 @@ import json
 import secrets
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import cast
+from typing import Any, cast
 
 import phonenumbers
 from pydantic import ValidationError
-from sqlalchemy import case, func, literal, select, text, update
+from sqlalchemy import case, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -164,7 +164,25 @@ async def capture(
         from janus_api.crm.crm_workspace import ensure_default_crm
 
         crm_id = await ensure_default_crm(db, tenant_id, actor_id or 0)
-    if actor_id is None and not owner_fixed:
+    repeat_owner = None
+    if result == "merged" and actor_id is None and not owner_fixed:
+        # A repeat enquiry from a customer someone already looks after goes to that person, not to
+        # whoever set up the source: the customer keeps their rep.
+        repeat_owner = await db.scalar(
+            select(Lead.owner_id)
+            .where(
+                Lead.tenant_id == tenant_id,
+                Lead.contact_id == contact.id,
+                Lead.owner_id.is_not(None),
+            )
+            .order_by(Lead.id.desc())
+            .limit(1)
+        )
+        if repeat_owner is not None and await active_member(db, tenant_id, repeat_owner):
+            owner_id = repeat_owner
+        else:
+            repeat_owner = None
+    if actor_id is None and not owner_fixed and repeat_owner is None:
         # Not typed in by a person (a source, an import, WhatsApp): a workspace on round-robin hands
         # it to the next person in turn. A lead someone types in stays theirs, whatever its label.
         turn = await next_in_rotation(db, tenant_id, crm_id)
@@ -286,6 +304,20 @@ async def visible_owners(
             subordinates = await reports_under(db, tenant_id, mid)
             owners.extend(uid for uid in subordinates if uid not in owners)
     return list(dict.fromkeys(owners))  # deduplicate, preserve order
+
+
+async def _assignment_scope(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], new_owner: int | None
+) -> list[Any]:
+    """Who may hand which leads to whom: only leads the person can see (their own, their team's,
+    or nobody's), and only to someone within that reach. Owners and admins reach everyone.
+    Returns the filter for the leads they may move."""
+    owners = await visible_owners(db, tenant_id, user_id, permissions)
+    if owners is None:
+        return []
+    if new_owner is not None and new_owner not in owners:
+        raise ApiError("forbidden", "That person is not in your team.", 403)
+    return [or_(Lead.owner_id.in_(owners), Lead.owner_id.is_(None))]
 
 
 async def _hand_over(
@@ -956,6 +988,47 @@ async def _existing_active_leads(
     return [(int(row[0]), str(row[1] or "Unnamed"), str(row[2])) for row in rows]
 
 
+async def _refuse_others_customer(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], data: ManualLeadIn
+) -> None:
+    """Typing another rep's customer's phone or email does not join that customer: it would rename
+    them and show their deals and notes. The person is told who has the customer instead."""
+    owners = await visible_owners(db, tenant_id, user_id, permissions)
+    if owners is None:
+        return
+    try:
+        phone = normalize_phone(data.phone)
+    except ProcessingError:
+        phone = None
+    email = str(data.email).casefold() if data.email else None
+    same = [
+        *([Contact.phone_e164 == phone] if phone else []),
+        *([Contact.email == email] if email else []),
+    ]
+    if not same:
+        return
+    contact_ids = select(Contact.id).where(Contact.tenant_id == tenant_id, or_(*same))
+    leads = select(Lead).where(Lead.tenant_id == tenant_id, Lead.contact_id.in_(contact_ids))
+    if await db.scalar(leads.limit(1)) is None:
+        return  # a customer with no leads yet belongs to nobody
+    mine = leads.where(or_(Lead.owner_id.in_(owners), Lead.owner_id.is_(None)))
+    if await db.scalar(mine.limit(1)) is not None:
+        return
+    holder = await db.scalar(
+        select(User.name)
+        .join(Lead, Lead.owner_id == User.id)
+        .where(Lead.tenant_id == tenant_id, Lead.contact_id.in_(contact_ids))
+        .order_by(Lead.id.desc())
+        .limit(1)
+    )
+    raise ApiError(
+        "customer_taken",
+        f"This customer is already with {holder or 'a teammate'}. Ask them, or a manager, to add "
+        "the new enquiry.",
+        409,
+    )
+
+
 async def create_manual_lead(
     db: AsyncSession,
     tenant_id: int,
@@ -984,6 +1057,7 @@ async def create_manual_lead(
         if replayed is None:
             raise ApiError("not_found", "Lead not found.", 404)
         return await get_lead(db, tenant_id, user_id, permissions, replayed), False
+    await _refuse_others_customer(db, tenant_id, user_id, permissions, data)
     # Warn when a contact already has active leads, unless the user acknowledged it.
     if not data.skipDuplicateCheck:
         try:
@@ -1341,10 +1415,13 @@ async def contact_bulk_assign(
                 "invalid_owner", "Choose someone who is an active member of this company.", 422
             )
         owner = await db.get(User, int(data.ownerId))
+    reach = await _assignment_scope(
+        db, tenant_id, user_id, permissions, owner.id if owner else None
+    )
     leads = (
         await db.scalars(
             select(Lead)
-            .where(Lead.tenant_id == tenant_id, Lead.contact_id.in_(contact_ids))
+            .where(Lead.tenant_id == tenant_id, Lead.contact_id.in_(contact_ids), *reach)
             .with_for_update()
         )
     ).all()
@@ -1534,10 +1611,10 @@ async def add_note(
 
 
 async def assign_leads(
-    db: AsyncSession, tenant_id: int, user_id: int, data: schemas.AssignIn
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], data: schemas.AssignIn
 ) -> schemas.AssignOut:
     """Gives leads to an active member of the company, or takes them from their owner. The caller
-    holds leads:assign, so may hand any lead in the company to anyone in it."""
+    holds leads:assign; a manager moves only leads he can see, within his team."""
     from janus_api.org import overview as org
 
     ids = [int(item) for item in data.leadIds if item.isdigit()]
@@ -1553,9 +1630,14 @@ async def assign_leads(
                 "invalid_owner", "Choose someone who is an active member of this company.", 422
             )
         owner = await db.get(User, int(data.ownerId))
+    reach = await _assignment_scope(
+        db, tenant_id, user_id, permissions, owner.id if owner else None
+    )
     leads = (
         await db.scalars(
-            select(Lead).where(Lead.tenant_id == tenant_id, Lead.id.in_(ids)).with_for_update()
+            select(Lead)
+            .where(Lead.tenant_id == tenant_id, Lead.id.in_(ids), *reach)
+            .with_for_update()
         )
     ).all()
     if len(leads) != len(ids):

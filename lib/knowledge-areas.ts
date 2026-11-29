@@ -51,6 +51,15 @@ export const AREA_COPY: Record<KnowledgeArea, {
     empty: "Add your leave policy, handbook and reimbursement rules. Employees then get the exact rule, with its source, instead of asking HR.",
     starters: [{ tab: "file", label: "Employee handbook" }, { tab: "text", label: "Leave policy" }, { tab: "text", label: "Reimbursement rules" }, { tab: "fact", label: "Holiday" }],
   },
+  "hr-private": {
+    title: "HR team knowledge",
+    description: "Pay bands, case notes and HR-only procedures. Only people who see the company's HR read these; employees never do.",
+    teach: "your HR team's own rules",
+    asker: "someone in HR",
+    examples: "salary band for sales manager? · warning letter steps?",
+    empty: "Add what only HR should see: pay bands, disciplinary steps, case handling.",
+    starters: [{ tab: "file", label: "Pay bands" }, { tab: "text", label: "Disciplinary steps" }],
+  },
   "finance-accounting": {
     title: "Finance knowledge",
     description: "Payment terms, approval limits, expense rules and accounting notes, for the finance team's AI questions.",

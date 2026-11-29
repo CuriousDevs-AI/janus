@@ -24,6 +24,8 @@ const STATUS: Record<string, { label: string; tone: "success" | "danger" | "warn
   pending_approval: { label: "Needs approval", tone: "warning" },
   cancelled: { label: "Cancelled", tone: "neutral" },
   rejected: { label: "Turned down", tone: "neutral" },
+  // The record belonged to another team than the person the workflow runs as.
+  skipped: { label: "Skipped", tone: "neutral" },
 };
 const STEP_TONE: Record<string, string> = { done: "text-success", approved: "text-success", failed: "text-danger", refused: "text-danger", waiting: "text-warning", retried: "text-muted-foreground line-through", cancelled: "text-muted-foreground", rejected: "text-muted-foreground", skipped: "text-muted-foreground" };
 const FILTERS: [string, string][] = [["", "All runs"], ["failed", "Failed"], ["waiting", "Not finished"], ["pending_approval", "Needs approval"], ["completed", "Done"], ["cancelled", "Cancelled"], ["rejected", "Turned down"]];

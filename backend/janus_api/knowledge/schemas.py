@@ -17,6 +17,7 @@ Area = Literal[
     "crm-sales",
     "customer-support",
     "hr-people",
+    "hr-private",
     "finance-accounting",
     "projects-delivery",
     "operations-inventory",

@@ -1345,6 +1345,40 @@ async def runner_for(
     return Runner(int(user_id), set(permissions_of(member, role)), await _user_name(db, user_id))
 
 
+async def in_reach(db: AsyncSession, tenant_id: int, who: Runner, refs: dict[str, Any]) -> bool:
+    """Whether the person a workflow runs as may see the lead, deal or quote it is about. A
+    manager's workflow acts on his team's records only, as he could by hand; owners and admins
+    reach the whole company."""
+    from janus_api.crm.crm_access import crm_scope
+    from janus_api.crm.models import CrmQuote, Deal, Lead
+
+    permissions = sorted(who.permissions)
+    if "leads:read_all" in permissions:
+        return True
+    keys = {k: refs.get(k) for k in ("lead_id", "deal_id", "quote_id")}
+    if not any(isinstance(v, int) for v in keys.values()):
+        return True
+    scope = await crm_scope(db, tenant_id, who.user_id, permissions)
+    if isinstance(keys["lead_id"], int) and not await db.scalar(
+        select(Lead.id).where(*scope.leads(), Lead.id == keys["lead_id"])
+    ):
+        return False
+    deal_id = keys["deal_id"]
+    if isinstance(keys["quote_id"], int):
+        deal_id = await db.scalar(
+            select(CrmQuote.deal_id).where(
+                CrmQuote.tenant_id == tenant_id, CrmQuote.id == keys["quote_id"]
+            )
+        )
+        if deal_id is None:
+            return False
+    if isinstance(deal_id, int) and not await db.scalar(
+        select(Deal.id).where(*scope.deals(), Deal.id == deal_id)
+    ):
+        return False
+    return True
+
+
 async def _runner(
     db: AsyncSession,
     run: AutomationExecution,
@@ -1570,6 +1604,15 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     owner_id = int(owner_id_raw)
     if await org.active_role(db, call.run.tenant_id, owner_id) is None:
         raise StepError("invalid_owner", "The chosen owner is not an active member.")
+    from janus_api.crm.service import visible_owners
+
+    reach = await visible_owners(
+        db, call.run.tenant_id, call.who.user_id, sorted(call.who.permissions)
+    )
+    if reach is not None and owner_id not in reach:
+        raise StepError(
+            "outside_team", "The chosen owner is not in the team of the person this runs as."
+        )
     lead = await db.scalar(
         select(Lead)
         .where(Lead.tenant_id == call.run.tenant_id, Lead.id == lead_id)
@@ -2208,6 +2251,13 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
     )
     # Audit rows, and anything else a step writes, are written as that person.
     await set_context(db, tenant_id=run.tenant_id, user_id=who.user_id)
+    if not await in_reach(db, run.tenant_id, who, run.event):
+        # Not a failure: the record belongs to another team. Nothing is done and nothing counts
+        # towards the workflow switching itself off.
+        runs_as = who.name or "the person it runs as"
+        reason = f"Skipped: this record is outside the team of {runs_as}."
+        finish("skipped", {"code": "outside_team", "message": reason})
+        return
     found.values["workflow"] = {"name": workflow.name}
     st = Walk(run, result, steps, found, who, satisfied=satisfied)
     if satisfied is not None and steps and steps[-1].get("status") == "waiting":

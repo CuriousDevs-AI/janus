@@ -21,6 +21,8 @@ AREAS: dict[str, tuple[str, str | None, str]] = {
     "crm-sales": ("CRM & Sales", "leads:read_own", "leads:assign"),
     "customer-support": ("Customer Support", "leads:read_team", "leads:assign"),
     "hr-people": ("HR & People", "hr:self", "hr:manage"),
+    # Pay bands, cases, investigations: for the HR team, never for every employee.
+    "hr-private": ("HR team only", "hr:read", "hr:manage"),
     "finance-accounting": ("Finance", "billing:manage", "billing:manage"),
     "projects-delivery": ("Projects", "projects:manage", "projects:manage"),
     "operations-inventory": ("Operations", "stock:adjust", "stock:adjust"),
@@ -49,7 +51,7 @@ def may_read(area: str, permissions: Iterable[str]) -> bool:
     if need is None or need in held or "knowledge:manage" in held:
         return True
     # People managers see HR & People without their own HR record (lib/access.ts).
-    return area == "hr-people" and "members:manage" in held
+    return area in ("hr-people", "hr-private") and "members:manage" in held
 
 
 def may_manage(area: str, permissions: Iterable[str]) -> bool:
@@ -75,7 +77,11 @@ def scope(area: str | None, permissions: Iterable[str]) -> list[str]:
         return readable(held)
     if not may_read(area, held):
         raise ApiError("forbidden", "You cannot see this workspace's knowledge.", 403)
-    return [area] if area == COMPANY else [area, COMPANY]
+    if area == COMPANY:
+        return [area]
+    # The HR team's own knowledge shows on HR's page for those who may read it.
+    private = ["hr-private"] if area == "hr-people" and may_read("hr-private", held) else []
+    return [area, *private, COMPANY]
 
 
 def require_manage(area: str, permissions: Iterable[str]) -> None:

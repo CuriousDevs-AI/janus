@@ -5,9 +5,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from janus_api.auth.service import Actor
-from janus_api.core.deps import CurrentActor, Db, require
-
-from janus_api.goals import schemas, service
+from janus_api.core.deps import Db, require
+from janus_api.goals import access, schemas, service
 
 router = APIRouter(prefix="/v1", tags=["goals"])
 
@@ -24,7 +23,7 @@ async def list_goals(
     subjectId: Annotated[int | None, Query()] = None,
     periodKey: str | None = None,
 ) -> list[schemas.GoalOut]:
-    return await service.list_goals(
+    found = await service.list_goals(
         db,
         actor.session.tenant_id,
         metric=metric,
@@ -32,6 +31,8 @@ async def list_goals(
         subject_id=subjectId,
         period_key=periodKey,
     )
+    people = await access.reach(db, actor)
+    return [g for g in found if access.may_see(people, g.subjectKind, g.subjectId)]
 
 
 @router.post("/goals", response_model=schemas.GoalOut, status_code=201)
@@ -40,6 +41,7 @@ async def create_goal(
     actor: GoalsManager,
     db: Db,
 ) -> schemas.GoalOut:
+    await access.ensure_may_set(db, actor, data.subjectKind, data.subjectId)
     return await service.upsert(db, actor.session.tenant_id, actor.user.id, data)
 
 
@@ -50,13 +52,14 @@ async def update_goal(
     actor: GoalsManager,
     db: Db,
 ) -> schemas.GoalOut:
-    from janus_api.core.errors import ApiError
-
     from decimal import Decimal as D
+
+    from janus_api.core.errors import ApiError
 
     g = await service.get_goal(db, actor.session.tenant_id, goal_id)
     if not g:
         raise ApiError("not_found", "Goal not found.", 404)
+    await access.ensure_may_set(db, actor, g.subjectKind, g.subjectId)
     update_data = schemas.GoalIn(
         metric=g.metric,
         subjectKind=g.subjectKind,
@@ -76,6 +79,10 @@ async def delete_goal(
 ) -> None:
     from janus_api.core.errors import ApiError
 
+    g = await service.get_goal(db, actor.session.tenant_id, goal_id)
+    if not g:
+        raise ApiError("not_found", "Goal not found.", 404)
+    await access.ensure_may_set(db, actor, g.subjectKind, g.subjectId)
     ok = await service.delete_goal(db, actor.session.tenant_id, actor.user.id, goal_id)
     if not ok:
         raise ApiError("not_found", "Goal not found.", 404)

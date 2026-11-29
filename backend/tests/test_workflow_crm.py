@@ -169,6 +169,9 @@ async def test_crm_steps_and_branches_run_in_the_worker_as_the_manager_who_publi
     assert shown["runAs"]["name"] == "Member" and shown["liveVersion"] == 1
 
     lead = await _lead(client, owner, "walk-1", company="Ramesh Traders")
+    # In the pool (nobody's yet), so within the manager's reach: his runs act on his team's
+    # records and the pool only.
+    await _sql(admin_engine, "UPDATE leads SET owner_id = NULL WHERE id = :id", id=int(lead["id"]))
     assert await _drain(worker) == 1
     [run] = await _runs(client, manager, workflow)
     assert run["status"] == "completed", run
@@ -473,7 +476,10 @@ async def test_a_test_run_uses_a_real_record_and_keeps_nothing(
 
 
 async def test_a_failed_run_tells_its_owner_and_can_be_retried_once_fixed(
-    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
 ) -> None:
     owner = await signup(client, mailbox)
     manager = await accept_new(
@@ -487,7 +493,8 @@ async def test_a_failed_run_tells_its_owner_and_can_be_retried_once_fixed(
         "Assign to owner",
         {"type": "lead_created"},
         [
-            _step("assign", "assign_owner", {"ownerId": me["user_id"]}),
+            # To the manager himself: a manager's workflow assigns within his own reach.
+            _step("assign", "assign_owner", {"ownerId": priya["user_id"]}),
             _step("tag", "add_tag", {"tagName": "routed"}),
         ],
         ownerId=int(me["user_id"]),
@@ -498,6 +505,7 @@ async def test_a_failed_run_tells_its_owner_and_can_be_retried_once_fixed(
     )
     assert demoted.status_code == 200, demoted.text
     lead = await _lead(client, owner, "fail-1")
+    await _sql(admin_engine, "UPDATE leads SET owner_id = NULL WHERE id = :id", id=int(lead["id"]))
     assert await _drain(worker) == 1
     [failed] = await _runs(client, owner.headers, workflow)
     assert failed["status"] == "failed"
@@ -525,7 +533,7 @@ async def test_a_failed_run_tells_its_owner_and_can_be_retried_once_fixed(
     assert done["status"] == "completed", done
     assert [s["status"] for s in done["steps"]] == ["retried", "done", "done"]
     shown = (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()
-    assert shown["ownerId"] == me["user_id"]
+    assert shown["ownerId"] == priya["user_id"]
     read = await client.post("/v1/business/automation-notices/read", headers=owner.headers)
     assert read.status_code == 204
     assert (await client.get("/v1/business/automation-notices", headers=owner.headers)).json() == []

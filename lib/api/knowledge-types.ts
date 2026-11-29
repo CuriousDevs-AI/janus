@@ -6,7 +6,7 @@ export type KnowledgeStatus = "processing" | "ready" | "failed" | "outdated" | "
 export type KnowledgePerson = { id: string; name: string };
 
 /** The workspace a source belongs to, or the whole company (backend knowledge/areas.py). */
-export type KnowledgeArea = "company" | "crm-sales" | "customer-support" | "hr-people" | "finance-accounting" | "projects-delivery" | "operations-inventory" | "it-infrastructure";
+export type KnowledgeArea = "company" | "crm-sales" | "customer-support" | "hr-people" | "hr-private" | "finance-accounting" | "projects-delivery" | "operations-inventory" | "it-infrastructure";
 export type KnowledgeAreaOption = { id: KnowledgeArea; label: string; canManage: boolean };
 
 export type KnowledgeSource = {

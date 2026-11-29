@@ -41,6 +41,10 @@ export default function ForecastPage() {
   const [period, setPeriod] = useState(currentPeriod);
   const [setTargetOpen, setSetTargetOpen] = useState(false);
   const [targetAmount, setTargetAmount] = useState("");
+  // Whose target: the company's is for owners and admins (who see everyone); a manager sets his
+  // team's people one by one. The server checks the same.
+  const companyWide = can(session, "leads:read_all");
+  const [targetFor, setTargetFor] = useState<string>("");
   const [busy, setBusy] = useState(false);
 
   const forecast = useApi<ForecastData>(`/forecast?period=${period}`);
@@ -53,13 +57,17 @@ export default function ForecastPage() {
   const pipelineVal = Number(f?.weightedPipeline ?? 0);
   const attainPct = targetVal > 0 ? Math.round((wonVal / targetVal) * 100) : 0;
 
+  const people = reps.data ?? [];
+  const chosenFor = targetFor || (companyWide ? "company" : people[0]?.ownerId ?? "");
+
   async function saveTarget() {
+    if (!chosenFor) { toast.error("Choose whose target this is"); return; }
     if (!targetAmount.trim()) { toast.error("Enter a target amount"); return; }
     setBusy(true);
     try {
       await api("/targets", {
         method: "POST",
-        body: JSON.stringify({ period, targetAmount: targetAmount.trim(), ownerId: null }),
+        body: JSON.stringify({ period, targetAmount: targetAmount.trim(), ownerId: chosenFor === "company" ? null : chosenFor }),
       });
       toast.success("Target saved");
       setSetTargetOpen(false);
@@ -262,6 +270,14 @@ export default function ForecastPage() {
           <DialogHeader>
             <DialogTitle>Set Sales Target — {periodLabel(period)}</DialogTitle>
           </DialogHeader>
+          <div>
+            <Label htmlFor="target-for">For</Label>
+            <select id="target-for" className="mt-1 h-9 w-full border border-input bg-surface-2 px-2.5 text-sm" value={chosenFor} onChange={(e) => setTargetFor(e.target.value)}>
+              {companyWide && <option value="company">The whole company</option>}
+              {people.map((p) => <option key={p.ownerId} value={p.ownerId}>{p.name}</option>)}
+            </select>
+            {!companyWide && <p className="mt-1 text-xs text-muted-foreground">You set targets for the people in your team; the company target is set by an owner or admin.</p>}
+          </div>
           <div>
             <Label>Target Amount (INR)</Label>
             <Input

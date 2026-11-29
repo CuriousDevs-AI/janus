@@ -73,6 +73,7 @@ async def test_each_workspace_sees_its_own_knowledge_and_the_company_wide(
     assert sorted(s["name"] for s in page.json()["sources"]) == ["Leave policy", "Office timings"]
     assert [(a["id"], a["canManage"]) for a in page.json()["areas"]] == [
         ("hr-people", True),
+        ("hr-private", True),  # the HR team's own knowledge, for those who see company HR
         ("company", True),
     ]
     # AI in HR answers from HR and company knowledge, never Sales.

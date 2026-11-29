@@ -245,8 +245,9 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
   const notes = useApi<LeadNote[]>(`/leads/${encodeURIComponent(id)}/notes`);
   const leadActivities = useApi<Activity[]>(`/activities?lead_id=${id}&scope=all&limit=20`);
   const leadEvents = useApi<LeadEvent[]>(`/leads/${encodeURIComponent(id)}/events?limit=50`);
-  // The light directory every rep may read (the full /members list needs members:manage).
-  const directory = useApi<{ user_id: string; name: string }[]>("/members/directory");
+  // The people a lead can be handed to: only loaded for those who may assign leads (the server
+  // refuses the directory to reps, and reps never choose an owner).
+  const directory = useApi<{ user_id: string; name: string }[]>(can(session, "leads:assign") ? "/members/directory" : null);
   const team = { data: directory.data?.map((m) => ({ id: m.user_id, user_id: String(m.user_id), name: m.name, role: "", status: "active" })) as TeamMember[] | undefined };
   const [editOpen, setEditOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -726,15 +727,18 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
             if (ok) setEditOpen(false);
           }}
           team={(team.data ?? []).filter((t) => t.status === "active")}
+          canAssign={can(session, "leads:assign")}
         />
       )}
     </div>
   );
 }
 
-function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team }: {
+function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team, canAssign }: {
   open: boolean; onOpenChange: (v: boolean) => void; lead: Lead; busy: boolean;
   onSave: (body: Record<string, unknown>) => void; team: TeamMember[];
+  /** Only people who may assign leads see or change the owner. */
+  canAssign: boolean;
 }) {
   const [name, setName] = useState(lead.contactName);
   const [phone, setPhone] = useState(lead.phone || "");
@@ -757,7 +761,8 @@ function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team }: {
             email: email.trim() || null,
             company: company.trim(),
             requirement: requirement.trim(),
-            _ownerId: ownerId === "unassigned" ? null : ownerId,
+            // The owner is sent only when someone who may assign changed it.
+            ...(canAssign && ownerId !== (lead.ownerId ?? "unassigned") ? { _ownerId: ownerId === "unassigned" ? null : ownerId } : {}),
           });
         }}>
           <div className="flex flex-col gap-1.5">
@@ -778,7 +783,7 @@ function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team }: {
             <Label htmlFor="le-company">Company</Label>
             <Input id="le-company" value={company} onChange={(e) => setCompany(e.target.value)} />
           </div>
-          <div className="flex flex-col gap-1.5">
+          {canAssign && <div className="flex flex-col gap-1.5">
             <Label htmlFor="le-owner">Owner</Label>
             <Select value={ownerId} onValueChange={setOwnerId}>
               <SelectTrigger id="le-owner"><SelectValue /></SelectTrigger>
@@ -787,7 +792,7 @@ function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team }: {
                 {team.map((t) => <SelectItem key={t.user_id} value={t.user_id}>{t.name}</SelectItem>)}
               </SelectContent>
             </Select>
-          </div>
+          </div>}
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="le-req">Requirement</Label>
             <Textarea id="le-req" value={requirement} onChange={(e) => setRequirement(e.target.value)} rows={3} />

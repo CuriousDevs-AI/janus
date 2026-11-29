@@ -62,12 +62,12 @@ async def test_unassigned_leads_are_a_pool_anyone_can_claim_once(
     assert again.status_code == 409
     assert again.json()["error"]["code"] == "already_claimed"
 
-    # A rep cannot delete a lead from the pool, only their own.
+    # A rep cannot delete leads at all (a manager's decision; a rep marks a lead lost).
     other = await _from_source(owner.tenant_id, "9000000602")
     deleted = await client.post(
         "/v1/leads/bulk-delete", headers=rep, json={"leadIds": [str(other)]}
     )
-    assert deleted.json()["affected"] == 0
+    assert deleted.status_code == 403
 
 
 async def test_round_robin_gives_each_new_source_lead_to_the_next_person(

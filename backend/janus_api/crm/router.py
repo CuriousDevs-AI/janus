@@ -40,6 +40,7 @@ from janus_api.crm import (
     template_schemas as tpl_schemas,
 )
 from janus_api.crm.models import ContactEntry, CrmQuote, Deal, Lead
+from janus_api.crm.record_access import ensure_visible
 from janus_api.org.overview import CompanyCalendar, company_calendar
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -61,6 +62,21 @@ CompanyWideWriter = Annotated[Actor, Depends(_company_wide_writer)]
 Admin = Annotated[Actor, Depends(require("settings:manage"))]
 # Owners and managers hand leads to their team.
 Assigner = Annotated[Actor, Depends(require("leads:assign"))]
+# Company-wide CRM set-up, not a rep's own records:
+SourcesManager = Annotated[Actor, Depends(require("sources:manage"))]  # public web forms
+TemplatesManager = Annotated[Actor, Depends(require("templates:manage"))]  # shared email templates
+
+
+async def _pricing_manager(actor: Annotated[Actor, Depends(require("leads:read_own"))]) -> Actor:
+    """The catalogue and its prices are set by people who run settings or approve discounts."""
+    if not {"settings:manage", "quotes:approve"} & set(actor.permissions):
+        raise ApiError(
+            "forbidden", "Only managers change the product catalogue and its prices.", 403
+        )
+    return actor
+
+
+PricingManager = Annotated[Actor, Depends(_pricing_manager)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
 
@@ -220,11 +236,14 @@ async def lead_events(
 
 @router.post("/leads/assign", response_model=schemas.AssignOut)
 async def assign_leads(data: schemas.AssignIn, actor: Assigner, db: Db) -> schemas.AssignOut:
-    return await service.assign_leads(db, actor.session.tenant_id, actor.user.id, data)
+    return await service.assign_leads(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, data
+    )
 
 
 @router.delete("/leads/{lead_id}", status_code=204)
-async def delete_lead(lead_id: Identifier, actor: Writer, db: Db) -> None:
+async def delete_lead(lead_id: Identifier, actor: Assigner, db: Db) -> None:
+    """Deleting a lead removes its history for good: a manager's decision. A rep marks it lost."""
     await service.delete_lead(
         db, actor.session.tenant_id, actor.user.id, actor.permissions, lead_id
     )
@@ -729,7 +748,7 @@ async def create_tag(data: schemas.TagIn, actor: Writer, db: Db) -> schemas.TagO
 
 
 @router.delete("/tags/{tag_id}", status_code=204)
-async def delete_tag(tag_id: Identifier, actor: Writer, db: Db) -> None:
+async def delete_tag(tag_id: Identifier, actor: Assigner, db: Db) -> None:
     await tags.delete_tag(db, actor.session.tenant_id, actor.user.id, tag_id)
 
 
@@ -748,6 +767,7 @@ async def tag_lead(
     actor: Writer,
     db: Db,
 ) -> None:
+    await ensure_visible(db, actor, "lead", lead_id)
     await tags.tag_lead(
         db,
         actor.session.tenant_id,
@@ -759,6 +779,7 @@ async def tag_lead(
 
 @router.delete("/leads/{lead_id}/tags/{tag_id}", status_code=204)
 async def untag_lead(lead_id: Identifier, tag_id: Identifier, actor: Writer, db: Db) -> None:
+    await ensure_visible(db, actor, "lead", lead_id)
     await tags.untag_lead(db, actor.session.tenant_id, actor.user.id, lead_id, tag_id)
 
 
@@ -769,6 +790,7 @@ async def tag_contact(
     actor: Writer,
     db: Db,
 ) -> None:
+    await ensure_visible(db, actor, "contact", contact_id)
     await tags.tag_contact(
         db,
         actor.session.tenant_id,
@@ -785,6 +807,7 @@ async def untag_contact(
     actor: Writer,
     db: Db,
 ) -> None:
+    await ensure_visible(db, actor, "contact", contact_id)
     await tags.untag_contact(db, actor.session.tenant_id, actor.user.id, contact_id, tag_id)
 
 
@@ -803,7 +826,9 @@ async def list_products(
 
 
 @router.post("/products", response_model=schemas.ProductOut, status_code=201)
-async def create_product(data: schemas.ProductIn, actor: Writer, db: Db) -> schemas.ProductOut:
+async def create_product(
+    data: schemas.ProductIn, actor: PricingManager, db: Db
+) -> schemas.ProductOut:
     return await products.create_product(db, actor.session.tenant_id, actor.user.id, data)
 
 
@@ -811,7 +836,7 @@ async def create_product(data: schemas.ProductIn, actor: Writer, db: Db) -> sche
 async def update_product(
     product_id: Identifier,
     data: schemas.ProductUpdate,
-    actor: Writer,
+    actor: PricingManager,
     db: Db,
 ) -> schemas.ProductOut:
     return await products.update_product(
@@ -824,7 +849,7 @@ async def update_product(
 
 
 @router.delete("/products/{product_id}", status_code=204)
-async def delete_product(product_id: Identifier, actor: Writer, db: Db) -> None:
+async def delete_product(product_id: Identifier, actor: PricingManager, db: Db) -> None:
     await products.delete_product(db, actor.session.tenant_id, actor.user.id, product_id)
 
 
@@ -994,7 +1019,7 @@ async def bulk_stage(data: schemas.BulkStageIn, actor: Writer, db: Db) -> schema
 
 
 @router.post("/leads/bulk-delete", response_model=schemas.BulkResult)
-async def bulk_delete(data: schemas.BulkDeleteIn, actor: Writer, db: Db) -> schemas.BulkResult:
+async def bulk_delete(data: schemas.BulkDeleteIn, actor: Assigner, db: Db) -> schemas.BulkResult:
     return await service.bulk_delete(
         db,
         actor.session.tenant_id,
@@ -1078,7 +1103,12 @@ async def forecast_reps(
 async def set_target(
     data: schemas.TargetIn, actor: GoalsManager, db: Db, crm_id: int | None = None
 ) -> schemas.TargetOut:
-    """Setting a target is a manager's decision, not every rep's (goals:manage)."""
+    """Setting a target is a manager's decision, not every rep's (goals:manage): for people in
+    his team; the company's or a workspace's target is the owner's and admins'."""
+    from janus_api.goals import access as goal_access
+
+    kind = "person" if data.ownerId else "workspace" if crm_id is not None else "company"
+    await goal_access.ensure_may_set(db, actor, kind, data.ownerId)
     return await forecasting.set_target(
         db,
         actor.session.tenant_id,
@@ -1095,7 +1125,15 @@ async def list_targets(
     period: str | None = None,
     crm_id: int | None = None,
 ) -> list[schemas.TargetOut]:
-    return await forecasting.list_targets(db, actor.session.tenant_id, period, crm_id=crm_id)
+    from janus_api.goals import access as goal_access
+
+    found = await forecasting.list_targets(db, actor.session.tenant_id, period, crm_id=crm_id)
+    people = await goal_access.reach(db, actor)
+    return [
+        t
+        for t in found
+        if goal_access.may_see(people, "person" if t.ownerId else "company", t.ownerId)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1118,7 +1156,7 @@ async def list_custom_field_defs(
 @router.post("/custom-fields", response_model=schemas.CustomFieldDefOut, status_code=201)
 async def create_custom_field_def(
     data: schemas.CustomFieldDefIn,
-    actor: Writer,
+    actor: Admin,
     db: Db,
 ) -> schemas.CustomFieldDefOut:
     return await custom_fields.create_field_def(db, actor.session.tenant_id, actor.user.id, data)
@@ -1128,7 +1166,7 @@ async def create_custom_field_def(
 async def update_custom_field_def(
     field_id: Identifier,
     data: schemas.CustomFieldDefUpdate,
-    actor: Writer,
+    actor: Admin,
     db: Db,
 ) -> schemas.CustomFieldDefOut:
     return await custom_fields.update_field_def(
@@ -1137,7 +1175,7 @@ async def update_custom_field_def(
 
 
 @router.delete("/custom-fields/{field_id}", status_code=204)
-async def delete_custom_field_def(field_id: Identifier, actor: Writer, db: Db) -> None:
+async def delete_custom_field_def(field_id: Identifier, actor: Admin, db: Db) -> None:
     await custom_fields.delete_field_def(db, actor.session.tenant_id, actor.user.id, field_id)
 
 
@@ -1151,6 +1189,7 @@ async def get_custom_field_values(
     actor: Reader,
     db: Db,
 ) -> list[schemas.CustomFieldValueOut]:
+    await ensure_visible(db, actor, entity_type, entity_id)
     return await custom_fields.get_field_values(db, actor.session.tenant_id, entity_type, entity_id)
 
 
@@ -1166,6 +1205,7 @@ async def set_custom_field_value(
     actor: Writer,
     db: Db,
 ) -> schemas.CustomFieldValueOut:
+    await ensure_visible(db, actor, entity_type, entity_id)
     return await custom_fields.set_field_value(
         db, actor.session.tenant_id, field_id, entity_type, entity_id, data
     )
@@ -1185,6 +1225,7 @@ async def download_attachment(
     db: Db,
 ) -> Response:
     a = await attachments.get_attachment(db, actor.session.tenant_id, attachment_id)
+    await ensure_visible(db, actor, a.entity_type, a.entity_id)
     full_path = os.path.join(attachments.UPLOAD_DIR, a.storage_key)
     if not os.path.exists(full_path):
         return Response(status_code=404)
@@ -1213,6 +1254,8 @@ async def delete_attachment(
     actor: Writer,
     db: Db,
 ) -> None:
+    a = await attachments.get_attachment(db, actor.session.tenant_id, attachment_id)
+    await ensure_visible(db, actor, a.entity_type, a.entity_id)
     await attachments.delete_attachment(db, actor.session.tenant_id, actor.user.id, attachment_id)
 
 
@@ -1226,6 +1269,7 @@ async def list_entity_attachments(
     actor: Reader,
     db: Db,
 ) -> list[schemas.AttachmentOut]:
+    await ensure_visible(db, actor, entity_type, entity_id)
     return await attachments.list_attachments(db, actor.session.tenant_id, entity_type, entity_id)
 
 
@@ -1244,6 +1288,7 @@ async def upload_attachment(
     _ALLOWED_ENTITY_TYPES = {"customer", "lead", "deal", "contact"}
     if entity_type not in _ALLOWED_ENTITY_TYPES:
         raise HTTPException(422, f"entity_type must be one of {sorted(_ALLOWED_ENTITY_TYPES)}")
+    await ensure_visible(db, actor, entity_type, entity_id)
     _MAX_UPLOAD = 5 * 1024 * 1024
     content = await file.read(_MAX_UPLOAD + 1)
     if len(content) > _MAX_UPLOAD:
@@ -1402,7 +1447,7 @@ async def list_email_templates(
 @router.post("/email-templates", response_model=schemas.EmailTemplateOut, status_code=201)
 async def create_email_template(
     data: schemas.EmailTemplateIn,
-    actor: Writer,
+    actor: TemplatesManager,
     db: Db,
 ) -> schemas.EmailTemplateOut:
     return await email_templates.create_template(db, actor.session.tenant_id, actor.user.id, data)
@@ -1412,7 +1457,7 @@ async def create_email_template(
 async def update_email_template(
     template_id: Identifier,
     data: schemas.EmailTemplateUpdate,
-    actor: Writer,
+    actor: TemplatesManager,
     db: Db,
 ) -> schemas.EmailTemplateOut:
     return await email_templates.update_template(
@@ -1423,7 +1468,7 @@ async def update_email_template(
 @router.delete("/email-templates/{template_id}", status_code=204)
 async def delete_email_template(
     template_id: Identifier,
-    actor: Writer,
+    actor: TemplatesManager,
     db: Db,
 ) -> None:
     await email_templates.delete_template(db, actor.session.tenant_id, actor.user.id, template_id)
@@ -1465,7 +1510,7 @@ async def list_web_forms(
 @router.post("/web-forms", response_model=schemas.WebFormOut, status_code=201)
 async def create_web_form(
     data: schemas.WebFormIn,
-    actor: Writer,
+    actor: SourcesManager,
     db: Db,
     crm_id: int | None = None,
 ) -> schemas.WebFormOut:
@@ -1482,14 +1527,14 @@ async def create_web_form(
 async def update_web_form(
     form_id: Identifier,
     data: schemas.WebFormUpdate,
-    actor: Writer,
+    actor: SourcesManager,
     db: Db,
 ) -> schemas.WebFormOut:
     return await web_forms.update_form(db, actor.session.tenant_id, actor.user.id, form_id, data)
 
 
 @router.delete("/web-forms/{form_id}", status_code=204)
-async def delete_web_form(form_id: Identifier, actor: Writer, db: Db) -> None:
+async def delete_web_form(form_id: Identifier, actor: SourcesManager, db: Db) -> None:
     f = await web_forms.list_forms(db, actor.session.tenant_id)
     target = next((form for form in f if str(form.id) == str(form_id)), None)
     if not target:
@@ -1746,6 +1791,7 @@ async def list_contact_entries(
     db: Db,
     entry_type: str | None = Query(default=None),
 ) -> list[schemas.ContactEntryOut]:
+    await ensure_visible(db, actor, "contact", contact_id)
     tid = actor.session.tenant_id
     q = (
         select(ContactEntry)
@@ -1770,6 +1816,7 @@ async def create_contact_entry(
     actor: Writer,
     db: Db,
 ) -> schemas.ContactEntryOut:
+    await ensure_visible(db, actor, "contact", contact_id)
     default_status = "received" if data.entryType == "feedback" else "reported"
     e = ContactEntry(
         tenant_id=actor.session.tenant_id,
@@ -1801,6 +1848,7 @@ async def update_contact_entry(
     from janus_api.core.errors import ApiError
     from janus_api.core.security import now
 
+    await ensure_visible(db, actor, "contact", contact_id)
     tid = actor.session.tenant_id
     e = await db.scalar(
         select(ContactEntry).where(

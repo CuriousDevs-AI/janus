@@ -460,6 +460,7 @@ async def change_owner(
         db,
         actor.session.tenant_id,
         actor.user.id,
+        actor.permissions,
         schemas.AssignIn(leadIds=[str(lead.id)], ownerId=data.ownerId),
     )
     deal.version += 1

@@ -1,5 +1,6 @@
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 
 async def set_context(
@@ -15,3 +16,13 @@ async def set_context(
         ),
         {"tenant": str(tenant_id or ""), "actor": str(user_id or "")},
     )
+
+
+def current_tenant() -> ColumnElement[int]:
+    """The company the request is working for (app.tenant_id), as SQL.
+
+    Row-level security already keeps each company to its own rows; a lookup that also says
+    `Model.tenant_id == current_tenant()` stays correct even under a role that bypasses it (a
+    misconfigured connection, a superuser in development).
+    """
+    return func.app_tenant()
