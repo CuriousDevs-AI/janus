@@ -1,8 +1,13 @@
-"""Lead scoring: score 0-100 based on completeness, activity and pipeline progress."""
+"""Lead scoring: score 0-100 based on completeness, activity and pipeline progress.
+
+A score is stored and shown as it is; the worker recalculates it when something happens on the
+lead (crm/background.py rescore_later) and once a day for open leads, as inactivity counts.
+"""
 
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.errors import ApiError
@@ -99,28 +104,29 @@ async def calculate_lead_score(
 
     result = await _compute(db, tenant_id, lead)
     now = datetime.now(UTC)
-
-    existing = await db.scalar(
-        select(LeadScore).where(LeadScore.tenant_id == tenant_id, LeadScore.lead_id == lead_id)
-    )
-    if existing:
-        existing.score = result["score"]  # type: ignore[assignment]
-        existing.score_factors = result["factors"]  # type: ignore[assignment]
-        existing.calculated_at = now
-        existing.updated_at = now
-        await db.flush()
-        ls = existing
-    else:
-        ls = LeadScore(
+    # One row per lead; the worker and a first page view may score the same lead at once.
+    ls = await db.scalar(
+        insert(LeadScore)
+        .values(
             tenant_id=tenant_id,
             lead_id=lead_id,
             score=result["score"],
             score_factors=result["factors"],
             calculated_at=now,
         )
-        db.add(ls)
-        await db.flush()
-
+        .on_conflict_do_update(
+            constraint="uq_crm_lead_scores_tenant_lead",
+            set_={
+                "score": result["score"],
+                "score_factors": result["factors"],
+                "calculated_at": now,
+                "updated_at": now,
+            },
+        )
+        .returning(LeadScore)
+        .execution_options(populate_existing=True)
+    )
+    assert ls is not None
     return schemas.LeadScoreOut(
         leadId=str(ls.lead_id),
         score=ls.score,
@@ -145,25 +151,3 @@ async def get_lead_score(
         factors=ls.score_factors,
         calculatedAt=ls.calculated_at,
     )
-
-
-async def bulk_score_leads(
-    db: AsyncSession,
-    tenant_id: int,
-) -> schemas.BulkScoreResult:
-    leads = (
-        (
-            await db.execute(
-                select(Lead).where(
-                    Lead.tenant_id == tenant_id,
-                    Lead.stage.not_in(("converted", "lost")),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for lead in leads:
-        await calculate_lead_score(db, tenant_id, lead.id)
-    await db.commit()
-    return schemas.BulkScoreResult(scored=len(leads))

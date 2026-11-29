@@ -18,7 +18,7 @@ from janus_api.business.service import enqueue_event
 from janus_api.core import paging
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, schemas
+from janus_api.crm import background, crm_access, schemas
 from janus_api.crm.models import (
     Activity,
     Contact,
@@ -629,6 +629,9 @@ async def update_lead(
         tenant_id=tenant_id,
         details=changes,
     )
+    await background.rescore_later(db, tenant_id, lead.id)
+    if changes.keys() & {"from_name", "from_phone", "from_email", "from_company"}:
+        await background.scan_duplicates_later(db, tenant_id)
     owner = await db.get(User, lead.owner_id) if lead.owner_id else None
     return lead_out(lead, contact, owner)
 
@@ -780,7 +783,8 @@ async def update_contact(
         contact.name = data.name.strip()
     contact.phone_e164 = phone
     contact.email = email
-    if "company" in sent:
+    if sent & {"name", "phone", "email", "company"}:
+        await background.scan_duplicates_later(db, tenant_id)
         contact.company = data.company.strip()
         from janus_api.crm.accounts import link_to_company
 
@@ -1500,6 +1504,7 @@ async def contact_bulk_stage(
             details={"lead_id": lead.id, "from_stage": old_stage, "to_stage": data.stage},
         )
     await db.flush()
+    await background.rescore_later(db, tenant_id, [lead.id for lead in leads])
     return schemas.BulkResult(affected=len(leads))
 
 
@@ -1639,6 +1644,7 @@ async def add_note(
         db.add(a)
         await db.flush()
     await _sync_lead_follow_up(db, tenant_id, lead.id)
+    await background.rescore_later(db, tenant_id, lead.id)
     author = await db.get(User, user_id)
     return note_out(note, author.name if author else None)
 
@@ -2043,6 +2049,7 @@ async def bulk_stage(
             },
         )
     await db.flush()
+    await background.rescore_later(db, tenant_id, [lead.id for lead in leads])
     return schemas.BulkResult(affected=len(leads))
 
 

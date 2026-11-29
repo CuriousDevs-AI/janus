@@ -16,6 +16,7 @@ from janus_api.crm import (
     accounts,
     activities,
     attachments,
+    background,
     crm_access,
     crm_workspace,
     custom_fields,
@@ -1021,9 +1022,11 @@ async def lead_score(lead_id: Identifier, actor: Reader, db: Db) -> schemas.Lead
     return await scoring.get_lead_score(db, actor.session.tenant_id, lead_id)
 
 
-@router.post("/leads/score-all", response_model=schemas.BulkScoreResult)
-async def score_all_leads(actor: Writer, db: Db) -> schemas.BulkScoreResult:
-    return await scoring.bulk_score_leads(db, actor.session.tenant_id)
+@router.post("/leads/score-all", response_model=schemas.BulkScoreResult, status_code=202)
+async def score_all_leads(actor: Admin, db: Db) -> schemas.BulkScoreResult:
+    """Every open lead is rescored by the worker in the background; says how many."""
+    queued = await background.rescore_all_later(db, actor.session.tenant_id)
+    return schemas.BulkScoreResult(queued=queued)
 
 
 # ---------------------------------------------------------------------------
@@ -1489,6 +1492,20 @@ async def submit_web_form(
 # ---------------------------------------------------------------------------
 # Duplicate detection
 # ---------------------------------------------------------------------------
+
+
+@router.get("/duplicates/scan", response_model=schemas.DuplicateScanOut)
+async def duplicate_scan_status(actor: CompanyWide, db: Db) -> schemas.DuplicateScanOut:
+    scanned_at, waiting = await background.duplicate_scan_status(db, actor.session.tenant_id)
+    return schemas.DuplicateScanOut(scannedAt=scanned_at, scanning=waiting)
+
+
+@router.post("/duplicates/scan", response_model=schemas.DuplicateScanOut, status_code=202)
+async def scan_duplicates(actor: CompanyWide, db: Db) -> schemas.DuplicateScanOut:
+    """Look for duplicate customers now; the worker does it within a few seconds."""
+    await background.scan_duplicates_later(db, actor.session.tenant_id)
+    scanned_at, _ = await background.duplicate_scan_status(db, actor.session.tenant_id)
+    return schemas.DuplicateScanOut(scannedAt=scanned_at, scanning=True)
 
 
 @router.get(

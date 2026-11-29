@@ -12,7 +12,9 @@ from janus_api.auth import models as auth_models
 from janus_api.business.engine import run_once as run_workflow_once
 from janus_api.business.report_mail import run_once as report_once
 from janus_api.core.db import check_database_role, session_factory
+from janus_api.crm.background import run_once as crm_jobs_once
 from janus_api.crm.morning import run_once as morning_once
+from janus_api.crm.notifications import push_once as notification_push_once
 from janus_api.crm.quotes_jobs import expire_once as quote_expire_once
 from janus_api.crm.quotes_jobs import remind_once as quote_remind_once
 from janus_api.crm.reminders import run_once as remind_once
@@ -47,6 +49,7 @@ LANES: dict[str, list[tuple[str, Job]]] = {
         ("chat_sla", sla_alert_once),
         ("activity_reminders", remind_once),
         ("morning_summary", morning_once),
+        ("notification_push", notification_push_once),
     ],
     # Workflow runs (and their waits) in their own lane, so a slow report never delays them.
     "automations": [("workflows", run_workflow_once)],
@@ -58,6 +61,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     ],
     "quotes": [("quote_expiry", quote_expire_once), ("quote_reminders", quote_remind_once)],
     "knowledge": [("knowledge_index", knowledge_once)],
+    # Lead scores and duplicate checks, asked for by the API and done here (crm/background.py).
+    "crm": [("crm_jobs", crm_jobs_once)],
 }
 
 

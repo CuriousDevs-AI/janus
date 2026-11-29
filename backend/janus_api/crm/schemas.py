@@ -990,7 +990,7 @@ class LeadScoreOut(BaseModel):
 
 
 class BulkScoreResult(BaseModel):
-    scored: int
+    queued: int  # open leads the worker will rescore in the background
 
 
 # ---------------------------------------------------------------------------
@@ -1240,6 +1240,11 @@ class DuplicateGroupOut(BaseModel):
     mergedIntoId: str | None
     createdAt: datetime
     resolvedAt: datetime | None
+
+
+class DuplicateScanOut(BaseModel):
+    scannedAt: datetime | None  # when customers were last checked; None before the first check
+    scanning: bool  # a check is waiting or running
 
 
 class MergeIn(BaseModel):

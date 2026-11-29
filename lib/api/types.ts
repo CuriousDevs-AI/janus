@@ -860,6 +860,12 @@ export interface DuplicateGroup {
   status: string;
 }
 
+/** GET/POST /duplicates/scan: when customers were last checked, and whether a check is waiting. */
+export interface DuplicateScan {
+  scannedAt: string | null;
+  scanning: boolean;
+}
+
 // Analytics endpoints
 export interface RevenueTrendPoint {
   month: string;

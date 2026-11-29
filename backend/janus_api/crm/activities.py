@@ -16,7 +16,7 @@ from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, schemas
+from janus_api.crm import background, crm_access, schemas
 from janus_api.crm.analytics import CONNECTED_OUTCOMES
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 from janus_api.crm.service import visible_owners
@@ -733,6 +733,8 @@ async def create_activity(
             "assigned_to": assigned_to,
         },
     )
+    if a.lead_id:
+        await background.rescore_later(db, tenant_id, a.lead_id)
     return await _enrich(db, a)
 
 
@@ -863,6 +865,7 @@ async def complete_activity(
 
     if a.lead_id:
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
+        await background.rescore_later(db, tenant_id, a.lead_id)
 
     return await _enrich(db, a)
 

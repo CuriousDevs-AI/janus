@@ -14,7 +14,7 @@ from janus_api.auth.service import Actor
 from janus_api.business.service import enqueue_event
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, crm_workspace, schemas
+from janus_api.crm import background, crm_access, crm_workspace, schemas
 from janus_api.crm.models import Contact, Deal, DealHistory, DealItem, DealSplit, Lead
 from janus_api.crm.service import set_lost, visible_owners
 
@@ -229,6 +229,7 @@ async def create(
             "to_stage": "converted",
         },
     )
+    await background.rescore_later(db, tenant_id, lead_id)
     owner = await db.get(User, lead.owner_id) if lead.owner_id else None
     return output(deal, lead, contact, owner)
 
@@ -413,6 +414,7 @@ async def update(
             await enqueue_event(db, tenant_id, "deal_lost", {"deal_id": deal.id})
         elif old_stage in ("won", "lost"):
             await enqueue_event(db, tenant_id, "deal_reopened", {"deal_id": deal.id})
+        await background.rescore_later(db, tenant_id, deal.lead_id)
 
     return output(deal, lead, contact, owner)
 
