@@ -110,7 +110,6 @@ export const crmNavSections: NavSection[] = [
       { label: "Approvals", href: "/approvals", icon: ShieldCheck, requiredPermission: "approvals:manage" },
       { label: "Notifications", href: "/notifications", icon: Bell },
       { label: "Audit Logs", href: "/audit", icon: ScrollText, requiredPermission: "settings:manage" },
-      { label: "Usage", href: "/usage", icon: Gauge, requiredPermission: "billing:manage" },
     ],
   },
 ];

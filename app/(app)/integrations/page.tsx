@@ -1,72 +1,66 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Globe, Key, Plug, Webhook } from "lucide-react";
+import { ArrowRight, Bot, FileSpreadsheet, Globe, Key, MessageCircle, Phone, Webhook } from "lucide-react";
 import { useApi } from "@/lib/api/use-api";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 import { PageHeader } from "@/components/shared/page-header";
-import type { Source } from "@/lib/api/types";
+import type { Source, WhatsAppConnection } from "@/lib/api/types";
 
-const KIND_META: Record<string, { label: string; icon: typeof Plug; desc: string }> = {
-  webhook: { label: "Webhooks", icon: Webhook, desc: "Receive leads from external services via HTTP POST" },
-  api_key: { label: "API Keys", icon: Key, desc: "Programmatic access for importing leads and events" },
-  embed: { label: "Embeds", icon: Globe, desc: "Capture leads from your website with embedded forms" },
-  oauth: { label: "Connected Apps", icon: Plug, desc: "Third-party integrations like WhatsApp and Meta Ads" },
-};
+type Card = { key: string; label: string; desc: string; icon: typeof Globe; connected: number; total: number; href: string; action: string; loading: boolean; hidden?: boolean };
 
+const CALL_PRESETS = new Set(["exotel", "knowlarity", "myoperator", "tata_tele"]);
+
+/**
+ * Everything this company connects to Janus, each with what is connected now and where it is set
+ * up: lead sources by kind, WhatsApp and email numbers, and the company's AI key. Nothing is listed
+ * that Janus cannot connect yet.
+ */
 export default function IntegrationsPage() {
-  const sources = useApi<Source[]>("/sources");
+  const session = useSession();
+  const sourcesAllowed = can(session, "sources:manage");
+  const aiAllowed = can(session, "ai:manage");
+  const sources = useApi<Source[]>(sourcesAllowed ? "/sources?limit=100" : null);
+  const numbers = useApi<WhatsAppConnection[]>(sourcesAllowed ? "/whatsapp/numbers" : null);
+  const keys = useApi<{ provider: string; enabled: boolean }[]>(aiAllowed ? "/ai/credentials" : null);
   const all = sources.data ?? [];
-
-  const groups = Object.entries(KIND_META).map(([kind, meta]) => {
-    const items = all.filter((s) => s.connectionKind === kind);
-    return { kind, ...meta, count: items.length, active: items.filter((s) => s.status === "connected").length };
-  });
-
+  const count = (pick: (s: Source) => boolean) => {
+    const items = all.filter(pick);
+    return { connected: items.filter((s) => s.status === "connected").length, total: items.length };
+  };
+  const chats = numbers.data ?? [];
+  const cards: Card[] = [
+    { key: "embed", label: "Website forms & chat widget", desc: "Enquiries from your website become leads with an owner.", icon: Globe, ...count((s) => s.connectionKind === "embed"), href: "/lead-sources/new?kind=embed", action: "Add a website form", loading: sources.loading },
+    { key: "whatsapp", label: "WhatsApp & email", desc: "Business numbers and inboxes: every new chat becomes a lead, and replies go out from Janus.", icon: MessageCircle, connected: chats.filter((n) => n.status === "connected").length, total: chats.length, href: "/lead-sources/whatsapp", action: "Connect a number or inbox", loading: numbers.loading },
+    { key: "calls", label: "Phone calls & missed calls", desc: "Exotel, Knowlarity, MyOperator or Tata Tele: new callers become leads, with recordings.", icon: Phone, ...count((s) => s.connectionKind === "webhook" && CALL_PRESETS.has(s.preset)), href: "/lead-sources/new?kind=webhook&preset=exotel&calls=1", action: "Connect calls", loading: sources.loading },
+    { key: "webhook", label: "Webhooks", desc: "Leads from ad forms, Zapier, Make or your own tools, posted to Janus.", icon: Webhook, ...count((s) => s.connectionKind === "webhook" && !CALL_PRESETS.has(s.preset)), href: "/lead-sources/new?kind=webhook&preset=custom", action: "Add a webhook", loading: sources.loading },
+    { key: "api", label: "REST API keys", desc: "Your own software creates leads with a key limited to that.", icon: Key, ...count((s) => s.connectionKind === "api_key"), href: "/lead-sources/new?kind=api_key", action: "Create a key", loading: sources.loading },
+    { key: "csv", label: "Spreadsheet imports", desc: "Leads from a CSV file, checked row by row before they go in.", icon: FileSpreadsheet, ...count((s) => s.connectionKind === "csv"), href: "/lead-sources/new?kind=csv", action: "Import a file", loading: sources.loading },
+    { key: "ai", label: "Company AI key", desc: "Your own AI provider (free or paid) for written answers, suggestions and the Sales Morning Agent.", icon: Bot, connected: (keys.data ?? []).filter((k) => k.enabled).length, total: (keys.data ?? []).length, href: "/settings?tab=ai", action: "Set up a model", loading: keys.loading, hidden: !aiAllowed },
+  ];
+  const shown = cards.filter((card) => !card.hidden && (card.key === "ai" || sourcesAllowed));
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="Integrations" description="Connect external services, manage API keys, and configure data sources for your CRM" />
-
+      <PageHeader title="Integrations" description="What this company connects to Janus, what is connected now, and where each is set up." />
       <div className="flex-1 overflow-auto px-6 py-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          {groups.map((g) => (
-            <Link
-              key={g.kind}
-              href={`/lead-sources?workspace=crm-sales&type=${g.kind}`}
-              className="group flex items-start gap-4 rounded-lg border border-border bg-surface p-4 transition-colors hover:border-border-strong hover:shadow-sm"
-            >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent-muted text-accent">
-                <g.icon className="size-5" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-semibold">{g.label}</h3>
-                  {g.count > 0 && (
-                    <span className="text-xs text-muted-foreground">
-                      {g.active} of {g.count} active
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-xs text-muted-foreground">{g.desc}</p>
-              </div>
-              <ArrowRight className="mt-1 size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-            </Link>
-          ))}
-        </div>
-
-        <div className="mt-6 rounded-lg border border-dashed border-border bg-surface px-6 py-8 text-center">
-          <Plug className="mx-auto size-8 text-muted-foreground" />
-          <h3 className="mt-3 text-sm font-semibold">All integrations are managed in Lead Sources</h3>
-          <p className="mx-auto mt-1.5 max-w-md text-xs text-muted-foreground">
-            Create webhooks, generate API keys, embed web forms, and connect third-party apps.
-            Each source tracks lead volume, health status, and event history.
-          </p>
-          <Link
-            href="/lead-sources?workspace=crm-sales"
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 transition-colors"
-          >
-            Go to Lead Sources <ArrowRight className="size-3.5" />
-          </Link>
-        </div>
+        {!shown.length ? <p className="text-sm text-muted-foreground">Ask an owner or admin to connect lead sources and the company&apos;s AI key.</p>
+          : <div className="grid gap-3 sm:grid-cols-2">
+            {shown.map((card) => (
+              <Link key={card.key} href={card.total && ["embed", "calls", "webhook", "api", "csv"].includes(card.key) ? "/lead-sources?workspace=crm-sales" : card.href} className="group flex items-start gap-4 border border-border bg-surface p-4 transition-colors hover:border-accent">
+                <span className="flex size-10 shrink-0 items-center justify-center bg-accent-muted text-accent"><card.icon className="size-5" /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold">{card.label}</span>
+                    {card.loading ? null : card.total ? <span className={`text-xs ${card.connected ? "text-success" : "text-warning"}`}>{card.connected} of {card.total} connected</span> : <span className="text-xs text-muted-foreground">Not connected</span>}
+                  </span>
+                  <span className="mt-1 block text-xs text-muted-foreground">{card.desc}</span>
+                  <span className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-accent">{card.total ? "Manage" : card.action}<ArrowRight className="size-3" /></span>
+                </span>
+              </Link>
+            ))}
+          </div>}
+        <p className="mt-6 text-xs text-muted-foreground">Each source&apos;s health, recent events and failed deliveries are in <Link href="/lead-sources?workspace=crm-sales" className="text-accent hover:underline">Lead Sources</Link>.</p>
       </div>
     </div>
   );
