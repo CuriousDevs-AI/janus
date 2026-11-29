@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from janus_api.crm import sequences_runner
@@ -169,6 +170,13 @@ async def test_email_steps_thread_and_carry_the_unsubscribe_link(
         "Chairs for Rao Interiors",
         "Re: Chairs for Rao Interiors",
     ]
+    for mail in smtp.sent:
+        assert mail["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+        url = mail["List-Unsubscribe"].strip("<>")
+        assert "/v1/unsubscribe/" in url
+    # The one-click address takes a POST from a mail app, with no sign-in.
+    one_click = await kit.client.post(httpx.URL(url).path)
+    assert one_click.status_code == 200, one_click.text
 
 
 async def test_a_call_step_waits_until_the_call_is_logged(kit: Kit) -> None:
@@ -311,3 +319,41 @@ async def test_the_worker_only_ever_touches_its_claimed_company(
         "SELECT count(*), min(tenant_id) FROM crm_activities WHERE source = 'sequence'"
     )
     assert tuple(tasks) == (1, kit.owner.tenant_id)
+
+
+def test_only_the_unsubscribe_headers_reach_the_mail() -> None:
+    from janus_api.whatsapp.providers.base import Account
+    from janus_api.whatsapp.providers.email import build
+
+    account = Account("email", "", "", "", "", {"from_address": "sales@shop.example"})
+    base = {"to": "asha@buyer.example", "subject": "Hi", "message_id": "<m@shop.example>"}
+    good = build(
+        account,
+        {
+            **base,
+            "headers": {
+                "List-Unsubscribe": "<https://api.example/v1/unsubscribe/1:2:email:ab>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+                "Bcc": "spy@evil.example",
+                "X-Anything": "no",
+            },
+        },
+        None,
+    )
+    assert good["List-Unsubscribe"] == "<https://api.example/v1/unsubscribe/1:2:email:ab>"
+    assert good["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+    assert good["Bcc"] is None and good["X-Anything"] is None
+    bad = build(
+        account,
+        {
+            **base,
+            "headers": {
+                "List-Unsubscribe": "<https://a.example>\r\nBcc: spy@evil.example",
+                "List-Unsubscribe-Post": "List-Unsubscribe=Something-Else",
+            },
+        },
+        None,
+    )
+    assert bad["List-Unsubscribe"] is None and bad["List-Unsubscribe-Post"] is None
+    assert bad["Bcc"] is None
+    assert build(account, base, None)["List-Unsubscribe"] is None
