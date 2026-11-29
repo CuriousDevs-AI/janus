@@ -49,6 +49,12 @@ def check_url(url: str) -> tuple[str, str, int, str]:
         raise Unreadable("Only pages on the standard web ports (80 and 443) can be added.")
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         raise Unreadable("Only public web pages can be added.")
+    try:
+        literal = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        literal = None
+    if literal is not None and not _public(str(literal)):
+        raise Unreadable("Only public web pages can be added.")
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
