@@ -1,9 +1,10 @@
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Path, Response
+from fastapi import APIRouter, BackgroundTasks, Path, Request, Response
 
+from janus_api.audit.service import record, record_coalesced
 from janus_api.core.db import session_factory
-from janus_api.core.deps import CurrentActor, Db
+from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.tenancy import set_context
 from janus_api.hr import schemas, service
 from janus_api.team import hooks as team_hooks
@@ -31,8 +32,19 @@ async def save(
     actor: CurrentActor,
     db: Db,
     background: BackgroundTasks,
+    request: Request,
 ) -> schemas.RecordOut:
     result = await service.save(db, actor, kind, key, body)
+    # Which record changed, never what is in it (salaries, bank details stay out of the trail).
+    await record_coalesced(
+        db,
+        "hr.record_saved",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={"kind": kind, "key": key},
+        same=("kind", "key"),
+    )
     if kind == "config" and key == "org.departments":
         background.add_task(_sync_dept_channels, actor.session.tenant_id, actor.user.id)
     if kind == "employee":
@@ -41,11 +53,32 @@ async def save(
 
 
 @router.delete("/records/{kind}/{key}", status_code=204)
-async def delete(kind: schemas.Kind, key: Key, actor: CurrentActor, db: Db) -> Response:
+async def delete(
+    kind: schemas.Kind, key: Key, actor: CurrentActor, db: Db, request: Request
+) -> Response:
     await service.delete(db, actor, kind, key)
+    record(
+        db,
+        "hr.record_deleted",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={"kind": kind, "key": key},
+    )
     return Response(status_code=204)
 
 
 @router.post("/records/seed", response_model=schemas.RecordsOut)
-async def seed(body: schemas.BatchIn, actor: CurrentActor, db: Db) -> schemas.RecordsOut:
-    return await service.seed(db, actor, body)
+async def seed(
+    body: schemas.BatchIn, actor: CurrentActor, db: Db, request: Request
+) -> schemas.RecordsOut:
+    result = await service.seed(db, actor, body)
+    record(
+        db,
+        "hr.records_uploaded",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={"kinds": ",".join(sorted(body.records))},
+    )
+    return result
