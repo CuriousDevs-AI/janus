@@ -558,7 +558,9 @@ def _reached_proposal(deal: Any, st: Stages) -> Any:
             continue
         here = deal.crm_id.is_(None) if crm_id is None else deal.crm_id == crm_id
         parts.append(and_(here, deal.stage.in_(keys)))
-        history.append(and_(here, DealHistory.new_value.in_(keys)))
+        history.append(
+            and_(here, or_(DealHistory.new_value.in_(keys), DealHistory.old_value.in_(keys)))
+        )
     if history:
         parts.append(
             exists(
@@ -1177,16 +1179,19 @@ async def rep_line(
     return line
 
 
-def whole_month(f: Filters) -> str | None:
-    """The month key when the period is exactly one calendar month (targets are monthly)."""
-    if f.start.day == 1 and f.end == cal.month_end(f.start):
+def whole_month(f: Filters, today: date | None = None) -> str | None:
+    """The month key when the period is one calendar month, or this month so far (targets are
+    monthly)."""
+    if f.start.day != 1 or f.end.replace(day=1) != f.start:
+        return None
+    if f.end == cal.month_end(f.start) or (today is not None and f.end == today):
         return cal.month_key(f.start)
     return None
 
 
 async def reps(db: AsyncSession, c: Ctx) -> list[RepLine]:
     who = await names(db)
-    month = whole_month(c.f)
+    month = whole_month(c.f, c.today)
     out = [
         await rep_line(
             db,

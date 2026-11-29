@@ -345,11 +345,12 @@ async def closed(
 
 async def deal_customer(db: AsyncSession, tenant_id: int, deal_id: int) -> int | None:
     """The customer (contact id) a deal belongs to, for other modules such as Finance."""
-    return await db.scalar(
+    found = await db.scalar(
         select(Lead.contact_id)
         .join(Deal, (Deal.lead_id == Lead.id) & (Deal.tenant_id == Lead.tenant_id))
         .where(Deal.tenant_id == tenant_id, Deal.id == deal_id)
     )
+    return int(found) if found is not None else None
 
 
 async def customer_exists(db: AsyncSession, tenant_id: int, contact_id: int) -> bool:
