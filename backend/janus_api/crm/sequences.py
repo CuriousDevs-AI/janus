@@ -962,8 +962,9 @@ async def enroll(
             )
         ).all()
     )
-    seen = dict(
-        (
+    seen: dict[int, int] = {
+        int(contact): int(last or 0)
+        for contact, last in (
             await db.execute(
                 select(Conversation.contact_id, func.max(Message.id))
                 .join(Message, Message.conversation_id == Conversation.id)
@@ -971,7 +972,7 @@ async def enroll(
                 .group_by(Conversation.contact_id)
             )
         ).all()
-    )
+    }
     first_at = timing.after_delay(now(), steps[0].delay_minutes, settings)
     added: list[s.EnrolledLead] = []
     skipped: list[s.SkippedLead] = []
@@ -1026,7 +1027,7 @@ async def enroll(
             status="active",
             source=source,
             lead_stage=lead.stage,
-            last_inbound_id=int(seen.get(contact.id) or 0),
+            last_inbound_id=seen.get(contact.id, 0),
             enrolled_by=who.user_id,
             enrolled_at=now(),
             next_step_at=first_at,

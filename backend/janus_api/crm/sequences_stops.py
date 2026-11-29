@@ -49,16 +49,13 @@ def _rule(name: str) -> ColumnElement[bool]:
     return or_(value.is_(None), value != "false")
 
 
-def _contact_threads() -> Any:
-    return select(Conversation.id).where(
+def _inbound_since() -> list[ColumnElement[bool]]:
+    """A customer message in any of the contact's chats, newer than the last one at enrolment.
+    Used inside EXISTS: messages joined to their chat, tied to the outer enrolment's contact."""
+    return [
+        Message.conversation_id == Conversation.id,
         Conversation.tenant_id == SequenceEnrollment.tenant_id,
         Conversation.contact_id == SequenceEnrollment.contact_id,
-    )
-
-
-def _inbound_since() -> list[ColumnElement[bool]]:
-    return [
-        Message.conversation_id.in_(_contact_threads().scalar_subquery()),
         Message.direction == "inbound",
         Message.id > SequenceEnrollment.last_inbound_id,
         Message.payload["attachment_of"].astext.is_(None),
@@ -107,6 +104,10 @@ def _deal_stage(stage: str) -> ColumnElement[bool]:
     )
 
 
+def _inbound(*conds: ColumnElement[bool]) -> ColumnElement[bool]:
+    return exists().where(*_inbound_since(), *conds).correlate(SequenceEnrollment)
+
+
 def reason_case() -> ColumnElement[str | None]:
     """The first rule that applies, in order of how definite it is; NULL when none does."""
     sent_bounced = exists().where(
@@ -121,9 +122,9 @@ def reason_case() -> ColumnElement[str | None]:
         Conversation.opted_out_at.is_not(None),
         Conversation.opted_out_at >= SequenceEnrollment.enrolled_at,
     )
-    stop_message = exists().where(*_inbound_since(), _stop_word())
-    bounce_in = exists().where(*_inbound_since(), _automatic(), _bounce_mail())
-    reply = exists().where(*_inbound_since(), ~_automatic(), ~_stop_word())
+    stop_message = _inbound(_stop_word())
+    bounce_in = _inbound(_automatic(), _bounce_mail())
+    reply = _inbound(~_automatic(), ~_stop_word())
     meeting = exists().where(
         Activity.tenant_id == SequenceEnrollment.tenant_id,
         Activity.kind == "meeting",

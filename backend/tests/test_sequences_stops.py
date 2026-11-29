@@ -227,3 +227,16 @@ async def test_people_can_be_paused_resumed_and_stopped_in_bulk(kit: Kit) -> Non
     )
     assert stopped.json() == {"changed": 2, "unchanged": 0}
     assert {p["stopReason"] for p in await kit.people(seq["id"])} == {"manual"}
+
+
+async def test_one_persons_reply_never_stops_anyone_else(
+    kit: Kit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quiet = await kit.lead("Quiet Buyer", "9800003010")
+    sid = await _started(kit, "919800003011")
+    await kit.enroll(sid, quiet["id"])
+    await kit.n.customer_says("919800003011", "Yes, call me")
+    assert await _sweep(kit, monkeypatch)
+    people = {p["leadName"]: p for p in await kit.people(sid)}
+    assert people["Buyer"]["stopReason"] == "replied"
+    assert people["Quiet Buyer"]["status"] == "active"
