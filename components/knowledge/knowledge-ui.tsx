@@ -77,7 +77,7 @@ export function BasedOn({ sources, workspace, empty }: { sources: KnowledgeCitat
             {index > 0 && <span aria-hidden>·</span>}
             {source.kind === "knowledge" && source.sourceId
               ? <Link href={sourceHref(source.sourceId, workspace, source.passageId)} className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline">{label}</Link>
-              : <Link href={workspace ? `/products?workspace=${encodeURIComponent(workspace)}` : "/products"} className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline" title="From your product catalogue">{label}</Link>}
+              : <Link href={`/products?workspace=crm-sales&q=${encodeURIComponent(source.name)}`} className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline" title="From your product catalogue">{label}</Link>}
           </React.Fragment>
         );
       })}

@@ -74,7 +74,8 @@ export default function AutomationsPage() {
   const shownNotices = (notices.data ?? []).filter((item) => visibleIds.has(item.workflowId));
   const shownWaiting = (waiting.data ?? []).filter((run) => visibleIds.has(run.workflowId));
   const starters = (templates.data ?? []).filter((item) => !area || (item.modules ?? []).includes(MODULE_LABEL[area] ?? ""));
-  const folderRows = folders.data ?? [];
+  // Folders are the company's; each counts only this workspace's workflows in it.
+  const folderRows = (folders.data ?? []).map((item) => ({ ...item, count: rows.filter((row) => row.folderId === item.id).length }));
   const totals = rows.reduce((sum, item) => ({ runs: sum.runs + (item.stats?.runs ?? 0), failed: sum.failed + (item.stats?.failed ?? 0), waiting: sum.waiting + (item.stats?.waiting ?? 0) }), { runs: 0, failed: 0, waiting: 0 });
   const attention = (item: Row) => Boolean(item.problems.length || item.stats?.failed || item.stats?.waiting || item.pausedReason);
   const visible = rows.filter((item) => {

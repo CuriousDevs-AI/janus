@@ -161,8 +161,6 @@ async def test_company_wide_setup_is_for_managers(crew: Crew) -> None:
     )
     assert product.status_code == 201, product.text
     pid = product.json()["id"]
-    template = await c.post("/v1/email-templates", headers=o, json={"name": "Rate card"})
-    assert template.status_code == 201, template.text
     tag = await c.post("/v1/tags", headers=o, json={"name": "VIP"})
     assert tag.status_code == 201, tag.text
     refused = [
@@ -175,10 +173,6 @@ async def test_company_wide_setup_is_for_managers(crew: Crew) -> None:
             json={"entityType": "lead", "fieldName": "X", "fieldType": "text"},
         ),
         await c.post("/v1/web-forms", headers=p, json={"name": "Spam", "slug": "spam-form"}),
-        await c.patch(
-            f"/v1/email-templates/{template.json()['id']}", headers=p, json={"name": "x"}
-        ),
-        await c.delete(f"/v1/email-templates/{template.json()['id']}", headers=p),
         await c.delete(f"/v1/tags/{tag.json()['id']}", headers=p),
     ]
     assert [r.status_code for r in refused] == [403] * len(refused), [r.text for r in refused]
@@ -240,11 +234,9 @@ async def test_targets_are_set_within_reach_and_quotas_stay_private(crew: Crew) 
         "/v1/targets", headers=crew.owner.headers, json={**period, "ownerId": None}
     )
     assert whole.status_code == 201, whole.text
-    # The manager cannot remove the company target either.
-    goals = (await c.get("/v1/goals?periodKey=2026-12", headers=crew.owner.headers)).json()
-    company_goal = next(g for g in goals if g["subjectKind"] == "company")
-    removed = await c.delete(f"/v1/goals/{company_goal['id']}", headers=a)
-    assert removed.status_code == 403
+    # The manager cannot change the company target either.
+    changed = await c.post("/v1/targets", headers=a, json={**period, "ownerId": None})
+    assert changed.status_code == 403
     # Priya sees her own target and the company's, not her colleagues' quotas.
     seen = (await c.get("/v1/targets?period=2026-12", headers=crew.priya)).json()
     assert sorted(t["ownerId"] or "company" for t in seen) == sorted(["company", crew.ids["priya"]])

@@ -115,20 +115,35 @@ export function SidebarNav({
     })
     .filter((section) => section.items.length > 0);
 
-  function isActive(item: NavItem) {
+  // A menu item is lit when the page is its page and every parameter in its link is on the page;
+  // parameters a page adds itself (a chat, an open task, a tab, filters) do not unlight it. When two
+  // items fit (Quotes and Quote Settings, HR Overview and Employees) the most specific one wins.
+  function matchScore(item: NavItem): number {
     const [itemPath, itemQuery] = item.href.split("?");
-    if (pathname !== itemPath && !pathname.startsWith(`${itemPath}/`)) return false;
+    if (pathname !== itemPath && !pathname.startsWith(`${itemPath}/`)) return -1;
     const params = new URLSearchParams(itemQuery ?? "");
-    // Filters on a page (its period, a chosen company) keep the page's link highlighted.
     const ignored = new Set(["workspace", "period", "company", "preview", "add"]);
+    let matched = 0;
     for (const [key, value] of params.entries()) {
       if (ignored.has(key)) continue;
-      if (searchParams.get(key) !== value) return false;
+      if (searchParams.get(key) !== value) return -1;
+      matched += 1;
     }
-    for (const [key] of searchParams.entries()) {
-      if (!ignored.has(key) && !params.has(key)) return false;
+    return itemPath.length * 10 + matched;
+  }
+  const activeHref = (() => {
+    let best: string | null = null;
+    let bestScore = -1;
+    for (const section of visibleSections) {
+      for (const item of section.items) {
+        const score = matchScore(item);
+        if (score > bestScore) { best = item.href; bestScore = score; }
+      }
     }
-    return true;
+    return best;
+  })();
+  function isActive(item: NavItem) {
+    return item.href === activeHref;
   }
 
   const ownerView = managesBusiness(session.permissions);

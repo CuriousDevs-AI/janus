@@ -76,13 +76,13 @@ async def test_a_rep_sees_only_their_own_records_everywhere(
     )
     assert added.status_code in (404, 422)
 
-    contacts = (await client.get("/v1/contacts", headers=rep)).json()
-    assert [c["id"] for c in contacts] == [mine["customerId"]]
+    customers = (await client.get("/v1/customers", headers=rep)).json()
+    assert [c["contactId"] for c in customers] == [mine["customerId"]]
 
-    rep_stats = (await client.get("/v1/dashboard/stats", headers=rep)).json()
-    owner_stats = (await client.get("/v1/dashboard/stats", headers=owner.headers)).json()
-    assert rep_stats["totalLeads"] == 1 and rep_stats["openDeals"] == 0
-    assert owner_stats["totalLeads"] == 2 and owner_stats["openDeals"] == 1
+    rep_stats = (await client.get("/v1/crm/analytics/summary", headers=rep)).json()
+    owner_stats = (await client.get("/v1/crm/analytics/summary", headers=owner.headers)).json()
+    assert rep_stats["current"]["leadsIn"] == 1 and rep_stats["now"]["openDeals"] == 0
+    assert owner_stats["current"]["leadsIn"] == 2 and owner_stats["now"]["openDeals"] == 1
 
     assert (await client.get("/v1/leads/summary", headers=rep)).json()["total"] == 1
     assert (await client.get("/v1/customers/summary", headers=rep)).json()["total"] == 1
@@ -125,7 +125,7 @@ async def test_an_unknown_workspace_is_not_found_not_zero(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
     owner = await signup(client, mailbox)
-    for path in ("/v1/leads", "/v1/customers", "/v1/deals", "/v1/dashboard/stats"):
+    for path in ("/v1/leads", "/v1/customers", "/v1/deals", "/v1/crm/analytics/summary"):
         response = await client.get(f"{path}?crm_id=999999", headers=owner.headers)
         assert response.status_code == 404, path
 
@@ -139,16 +139,16 @@ async def test_won_is_dated_by_when_it_was_won(
     body = {"name": "Order", "amount": "50000", "stage": "won", "version": deal["version"]}
     won = await client.put(f"/v1/deals/{deal['id']}", headers=owner.headers, json=body)
     assert won.status_code == 200, won.text
-    stats = (await client.get("/v1/dashboard/stats", headers=owner.headers)).json()
-    assert stats["wonDeals"] == 1
+    stats = (await client.get("/v1/crm/analytics/summary", headers=owner.headers)).json()
+    assert stats["current"]["dealsWon"] == 1
 
     # Won two months ago, edited today: not this month's win.
     async with admin_engine.begin() as db:
         await db.execute(
             text("UPDATE deals SET won_at = now() - interval '62 days', updated_at = now()")
         )
-    stats = (await client.get("/v1/dashboard/stats", headers=owner.headers)).json()
-    assert stats["wonDeals"] == 0
+    stats = (await client.get("/v1/crm/analytics/summary", headers=owner.headers)).json()
+    assert stats["current"]["dealsWon"] == 0
 
 
 async def test_targets_are_goals_set_by_managers_and_never_double_counted(

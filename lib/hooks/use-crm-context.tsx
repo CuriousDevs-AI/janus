@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState, useCallback, useEffect, useMemo } from "react";
+import { createContext, useContext, useState, useCallback, useMemo } from "react";
 import type { CrmBrief } from "@/lib/api/types";
 
 const STORAGE_KEY = "janus:activeCrmId";
@@ -37,28 +37,23 @@ export function CrmProvider({ crms, permissions, children }: {
   const isAdmin = permissions.includes("*") || permissions.includes("settings:manage");
   const multiCrm = crms.length > 1;
 
-  const [selectedId, setSelectedId] = useState<string | null>(() => {
+  // One choice for every CRM & Sales page: a CRM's id, or null for every CRM this person may see.
+  // Kept per browser; a link's ?crm= sets it (see components/crm/crm-picker.tsx).
+  const [chosenId, setSelectedId] = useState<string | null>(() => {
     if (crms.length <= 1) return crms[0]?.id ?? null;
     const stored = readStored();
     if (stored && crms.some((c) => c.id === stored)) return stored;
-    const def = crms.find((c) => c.isDefault);
-    return def?.id ?? crms[0]?.id ?? null;
+    return null;
   });
 
-  useEffect(() => {
-    if (crms.length === 0) return;
-    if (selectedId && crms.some((c) => c.id === selectedId)) return;
-    const stored = readStored();
-    if (stored && crms.some((c) => c.id === stored)) { setSelectedId(stored); return; }
-    const def = crms.find((c) => c.isDefault);
-    setSelectedId(def?.id ?? crms[0]?.id ?? null);
-  }, [crms, selectedId]);
-
+  // With one CRM it is always that one; a CRM chosen before that was archived, or that this
+  // person no longer has, falls back to all.
+  const selectedId = crms.length === 1 ? crms[0].id : chosenId && crms.some((c) => c.id === chosenId) ? chosenId : null;
   const activeCrm = crms.find((c) => c.id === selectedId) ?? null;
 
   const selectCrm = useCallback((id: string | null) => {
     setSelectedId(id);
-    writeStored(id);
+    writeStored(id ?? "all");
   }, []);
 
   const crmParam = useMemo(() => {

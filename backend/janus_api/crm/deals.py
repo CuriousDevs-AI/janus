@@ -1,10 +1,12 @@
 """The first pipeline shares a lead's contact and ownership; one deal per lead."""
 
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import cast
+from typing import Any, cast
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
@@ -12,11 +14,14 @@ from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.business.service import enqueue_event
+from janus_api.core import paging
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, crm_workspace, schemas
-from janus_api.crm.models import Contact, Deal, DealHistory, DealItem, DealSplit, Lead
+from janus_api.crm import background, crm_access, crm_workspace, schemas
+from janus_api.crm.models import Activity, Contact, Deal, DealHistory, DealItem, DealSplit, Lead
 from janus_api.crm.service import set_lost, visible_owners
+
+IST = ZoneInfo("Asia/Kolkata")
 
 FORECAST_CATEGORY_FROM_STAGE: dict[str, str] = {
     "new": "pipeline",
@@ -130,6 +135,107 @@ def output(deal: Deal, lead: Lead, contact: Contact, owner: User | None = None) 
     )
 
 
+QUIET_DAYS = 14  # the same as "deals going quiet" in Notifications and the CRM assistant
+DEAL_SORTS = ("updated", "newest", "oldest", "close", "amount")
+
+
+@dataclass(frozen=True)
+class DealFilters:
+    """What a deal list or board is narrowed to; the same for the page, totals and export."""
+
+    search: str | None = None
+    stage: str | None = None
+    owner_id: int | None = None
+    unassigned: bool = False
+    crm_id: int | None = None
+    # open | won | lost
+    status: str | None = None
+    # Open and either past its close date or with nothing done for QUIET_DAYS days.
+    stale: bool = False
+    # overdue | this_month | next_30
+    closing: str | None = None
+
+
+def _owner_col() -> Any:
+    return func.coalesce(Deal.owner_id, Lead.owner_id)
+
+
+def _deal_where(f: DealFilters, today: date, at: datetime) -> list[Any]:
+    where: list[Any] = []
+    if f.crm_id is not None:
+        where.append(Deal.crm_id == f.crm_id)
+    if f.stage is not None:
+        where.append(Deal.stage == f.stage)
+    if f.owner_id is not None:
+        where.append(_owner_col() == f.owner_id)
+    if f.unassigned:
+        where.append(_owner_col().is_(None))
+    if f.status == "open" or f.stale or f.closing in ("overdue", "this_month", "next_30"):
+        where.append(Deal.stage.not_in(("won", "lost")))
+    if f.status in ("won", "lost"):
+        where.append(Deal.stage == f.status)
+    if f.closing == "overdue":
+        where.append(Deal.expected_close_at < today)
+    elif f.closing == "this_month":
+        first = today.replace(day=1)
+        nxt = (first + timedelta(days=32)).replace(day=1)
+        where.append(Deal.expected_close_at >= first)
+        where.append(Deal.expected_close_at < nxt)
+    elif f.closing == "next_30":
+        where.append(Deal.expected_close_at >= today)
+        where.append(Deal.expected_close_at <= today + timedelta(days=30))
+    if f.stale:
+        since = at - timedelta(days=QUIET_DAYS)
+        touched = exists(
+            select(Activity.id).where(
+                Activity.tenant_id == Deal.tenant_id,
+                or_(Activity.deal_id == Deal.id, Activity.lead_id == Deal.lead_id),
+                or_(Activity.completed_at >= since, Activity.created_at >= since),
+            )
+        )
+        where.append(
+            or_(Deal.expected_close_at < today, and_(Deal.updated_at < since, ~touched))
+        )
+    if f.search:
+        pattern = f"%{f.search}%"
+        where.append(
+            Deal.name.ilike(pattern)
+            | Contact.name.ilike(pattern)
+            | Contact.company.ilike(pattern)
+            | Contact.phone_e164.ilike(pattern)
+            | Contact.email.ilike(pattern)
+        )
+    return where
+
+
+async def filtered(
+    db: AsyncSession, actor: Actor, f: DealFilters
+) -> Select[tuple[Deal, Lead, Contact, User | None]]:
+    if f.crm_id is not None:
+        # A workspace this person may not see is "not found".
+        await crm_access.crm_scope(
+            db, actor.session.tenant_id, actor.user.id, actor.permissions, f.crm_id
+        )
+    at = now()
+    return (await query_for(db, actor)).where(*_deal_where(f, at.astimezone(IST).date(), at))
+
+
+def _deal_sort(sort: str | None) -> list[paging.SortKey]:
+    """Recently changed first by default, so today's work is on the first page."""
+    if sort == "newest":
+        return [paging.SortKey(Deal.id, descending=True)]
+    if sort == "oldest":
+        return [paging.SortKey(Deal.id)]
+    if sort == "close":
+        return [paging.SortKey(Deal.expected_close_at), paging.SortKey(Deal.id)]
+    if sort == "amount":
+        return [paging.SortKey(Deal.amount, descending=True), paging.SortKey(Deal.id)]
+    return [
+        paging.SortKey(Deal.updated_at, descending=True),
+        paging.SortKey(Deal.id, descending=True),
+    ]
+
+
 async def list_deals(
     db: AsyncSession,
     actor: Actor,
@@ -138,20 +244,94 @@ async def list_deals(
     stage: str | None = None,
     owner_id: int | None = None,
     crm_id: int | None = None,
+    *,
+    filters: DealFilters | None = None,
+    sort: str | None = None,
 ) -> list[schemas.DealOut]:
-    query = (await query_for(db, actor)).where(Deal.id > after_id)
-    if crm_id is not None:
-        # A workspace this person may not see is "not found".
-        await crm_access.crm_scope(
-            db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
-        )
-        query = query.where(Deal.crm_id == crm_id)
-    if stage is not None:
-        query = query.where(Deal.stage == stage)
-    if owner_id is not None:
-        query = query.where(Lead.owner_id == owner_id)
-    query = query.order_by(Deal.id).limit(limit)
+    f = filters or DealFilters(stage=stage, owner_id=owner_id, crm_id=crm_id)
+    query = await filtered(db, actor, f)
+    keys = _deal_sort(sort)
+    if after_id:
+        anchor = (
+            await db.execute(
+                select(*[k.column for k in keys]).where(
+                    Deal.tenant_id == actor.session.tenant_id, Deal.id == after_id
+                )
+            )
+        ).first()
+        if anchor is None:
+            raise paging.missing_anchor()
+        query = query.where(paging.after(keys, list(anchor)))
+    query = query.order_by(*paging.order_by(keys)).limit(limit)
     return [output(*row) for row in (await db.execute(query)).all()]
+
+
+async def count_deals(db: AsyncSession, actor: Actor, f: DealFilters) -> int:
+    query = await filtered(db, actor, f)
+    ids = query.with_only_columns(Deal.id).subquery()
+    return int(await db.scalar(select(func.count()).select_from(ids)) or 0)
+
+
+async def board(db: AsyncSession, actor: Actor, f: DealFilters) -> list[schemas.DealStageTotal]:
+    """How many deals and how much money in each stage, over every deal that matches — not
+    just the cards on screen."""
+    query = await filtered(db, actor, f)
+    sub = query.with_only_columns(Deal.stage, Deal.amount).subquery()
+    rows = (
+        await db.execute(
+            select(sub.c.stage, func.count(), func.coalesce(func.sum(sub.c.amount), 0)).group_by(
+                sub.c.stage
+            )
+        )
+    ).all()
+    return [
+        schemas.DealStageTotal(stage=stage, count=int(n), amount=format(total, ".2f"))
+        for stage, n, total in rows
+    ]
+
+
+async def bulk(db: AsyncSession, actor: Actor, data: schemas.DealBulkIn) -> schemas.DealBulkOut:
+    """Change many deals at once: each goes through the same checks as changing it alone, and
+    one that cannot be changed is reported, not silently skipped."""
+    changed: list[str] = []
+    failed: list[schemas.DealBulkFailure] = []
+    for deal_id in dict.fromkeys(data.ids):
+        try:
+            async with db.begin_nested():
+                if data.action == "owner":
+                    if not {"leads:assign", "*"} & set(actor.permissions):
+                        raise ApiError(
+                            "forbidden", "Only managers hand deals to someone else.", 403
+                        )
+                    await change_owner(
+                        db, actor, int(deal_id), schemas.DealOwnerIn(ownerId=data.ownerId)
+                    )
+                else:
+                    deal, _lead, _contact, _owner = await get(db, actor, int(deal_id))
+                    values = schemas.DealUpdate(
+                        version=deal.version,
+                        name=deal.name,
+                        amount=deal.amount,
+                        stage=data.stage if data.action == "stage" and data.stage else deal.stage,
+                        expectedCloseAt=(
+                            data.expectedCloseAt
+                            if data.action == "close_date"
+                            else deal.expected_close_at
+                        ),
+                        lostCategory=(
+                            data.lostCategory if data.action == "stage" else deal.lost_category
+                        ),
+                        lostReason=(
+                            data.lostReason if data.action == "stage" else deal.lost_reason
+                        ),
+                    )
+                    await update(db, actor, int(deal_id), values)
+            changed.append(deal_id)
+        except ApiError as error:
+            failed.append(schemas.DealBulkFailure(id=deal_id, reason=error.message))
+        except ValueError as error:
+            failed.append(schemas.DealBulkFailure(id=deal_id, reason=str(error)))
+    return schemas.DealBulkOut(changed=len(changed), failed=failed)
 
 
 async def get(
@@ -229,6 +409,7 @@ async def create(
             "to_stage": "converted",
         },
     )
+    await background.rescore_later(db, tenant_id, lead_id)
     owner = await db.get(User, lead.owner_id) if lead.owner_id else None
     return output(deal, lead, contact, owner)
 
@@ -413,6 +594,7 @@ async def update(
             await enqueue_event(db, tenant_id, "deal_lost", {"deal_id": deal.id})
         elif old_stage in ("won", "lost"):
             await enqueue_event(db, tenant_id, "deal_reopened", {"deal_id": deal.id})
+        await background.rescore_later(db, tenant_id, deal.lead_id)
 
     return output(deal, lead, contact, owner)
 

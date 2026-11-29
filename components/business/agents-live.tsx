@@ -13,9 +13,9 @@ import { useWorkspace } from "@/components/layout/workspace-context";
 import { SchedulesPanel, type ReportSchedule } from "@/components/business/report-keeping";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import { useAllRows } from "@/lib/api/use-all-rows";
 
-type Member = { id: string; user_id: string; name: string; email: string; status: string };
+/** A person from the members directory (active people only), for choosing who gets an agent's email. */
+type Member = { user_id: string; name: string; status?: string };
 type Frequency = ReportSchedule["frequency"];
 
 /** The agents Janus runs: each reads the business on a schedule and emails what it finds. `ai` says
@@ -84,9 +84,9 @@ export function LiveAgents() {
 }
 
 function SetupDialog({ agent, onClose, onDone }: { agent: (typeof agents)[number]; onClose: () => void; onDone: () => void }) {
-  // Everyone, page after page, so a large team is never cut at the first hundred.
-  const members = useAllRows<Member>("/members");
-  const active = (members.data ?? []).filter((item) => item.status === "active");
+  // The directory lists every active person at once (no paging), and needs no admin rights.
+  const members = useApi<Member[]>("/members/directory");
+  const active = (members.data ?? []).filter((item) => (item.status ?? "active") === "active");
   const [frequency, setFrequency] = React.useState<Frequency>(agent.frequencies[0][0]);
   const [chosen, setChosen] = React.useState<string[]>([]);
   const [saving, setSaving] = React.useState(false);
@@ -104,7 +104,7 @@ function SetupDialog({ agent, onClose, onDone }: { agent: (typeof agents)[number
       {agent.frequencies.length > 1 && <div><Label htmlFor="agent-frequency">When</Label><select id="agent-frequency" value={frequency} onChange={(event) => setFrequency(event.target.value as Frequency)} className="mt-1 h-9 w-full rounded-md border border-input bg-surface-2 px-2 text-sm">{agent.frequencies.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>}
       <fieldset><legend className="text-sm font-medium">Email it to</legend>
         {members.loading ? <p className="mt-1 text-xs text-muted-foreground">Loading your team…</p> : members.error ? <p className="mt-1 text-xs text-danger">{members.error}</p>
-          : <div className="mt-1 grid max-h-48 gap-1 overflow-y-auto rounded-md border border-border p-2">{active.map((item) => <label key={item.user_id} className="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-surface-2"><input type="checkbox" checked={chosen.includes(item.user_id)} onChange={() => setChosen((current) => current.includes(item.user_id) ? current.filter((id) => id !== item.user_id) : [...current, item.user_id])} /><span className="min-w-0 truncate">{item.name} <span className="text-muted-foreground">· {item.email}</span></span></label>)}</div>}
+          : <div className="mt-1 grid max-h-48 gap-1 overflow-y-auto rounded-md border border-border p-2">{active.map((item) => <label key={item.user_id} className="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-surface-2"><input type="checkbox" checked={chosen.includes(item.user_id)} onChange={() => setChosen((current) => current.includes(item.user_id) ? current.filter((id) => id !== item.user_id) : [...current, item.user_id])} /><span className="min-w-0 truncate">{item.name}</span></label>)}</div>}
         <p className="mt-1 text-[11px] text-muted-foreground">Someone whose role cannot see the figures is skipped, and the agent says so.</p>
       </fieldset>
     </div>

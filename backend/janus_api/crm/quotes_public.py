@@ -17,8 +17,9 @@ from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
+from janus_api.crm import notifications, quotes, quotes_doc
 from janus_api.crm import quote_schemas as qs
-from janus_api.crm import quotes, quotes_doc
+from janus_api.crm.notifications import Kind
 from janus_api.crm.quote_models import CrmQuote, CrmQuoteEvent, CrmQuoteVersion
 from janus_api.crm.quotes_send import token_hash
 
@@ -112,23 +113,10 @@ async def _out(db: AsyncSession, quote: CrmQuote, row: CrmQuoteVersion) -> qs.Pu
     )
 
 
-async def _notify(db: AsyncSession, quote: CrmQuote, title: str, body: str) -> None:
-    from janus_api.push import service as push
-
-    if quote.owner_id is None:
-        return
-    await push.send_to_user(
-        db,
-        quote.owner_id,
-        [quote.tenant_id],
-        {
-            "title": title[:120],
-            "body": body[:200],
-            "url": f"/quotes/{quote.id}",
-            "tag": f"quote-{quote.id}",
-        },
-    )
-    await set_context(db, tenant_id=quote.tenant_id)
+async def _notify(db: AsyncSession, quote: CrmQuote, kind: Kind, detail: str = "") -> None:
+    """Tells the quote's owner in their notifications; the worker sends it to their browsers
+    afterwards, so the customer's page never waits on a push service."""
+    await notifications.quote_answered(db, quote, kind, detail)
 
 
 async def view(db: AsyncSession, token: str, ip: str | None, user_agent: str) -> qs.PublicQuoteOut:
@@ -165,9 +153,7 @@ async def view(db: AsyncSession, token: str, ip: str | None, user_agent: str) ->
         )
         await db.flush()
         if first:
-            await _notify(
-                db, quote, f"Quote {quote.number} opened", "The customer opened the quotation."
-            )
+            await _notify(db, quote, "quote_viewed", "They opened it for the first time.")
     await db.flush()
     return await _out(db, quote, row)
 
@@ -235,7 +221,7 @@ async def accept(
         doc_sha=row.sha256,
     )
     await db.flush()
-    await _notify(db, quote, f"Quote {quote.number} accepted", f"Accepted by {name} via the link.")
+    await _notify(db, quote, "quote_accepted", f"Accepted online by {name}.")
     return await _out(db, quote, row)
 
 
@@ -257,5 +243,5 @@ async def decline(
         user_agent=user_agent,
     )
     await db.flush()
-    await _notify(db, quote, f"Quote {quote.number} declined", data.reason)
+    await _notify(db, quote, "quote_declined", data.reason)
     return await _out(db, quote, row)

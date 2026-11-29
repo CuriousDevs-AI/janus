@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatCurrencyINR, formatRelativeTime } from "@/lib/utils";
+import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
 
 interface Company {
   id: string;
@@ -97,6 +98,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
       <section className="mx-4 mb-6 grid gap-x-6 gap-y-2 border border-border bg-surface p-4 text-xs sm:grid-cols-2 md:mx-6">
         <Detail label="Payment terms" value={c.paymentTerms ?? "—"} />
         <Detail label="Credit limit" value={c.creditLimit != null ? formatCurrencyINR(c.creditLimit) : "—"} />
+        <Detail label="GSTIN" value={c.gstin ?? "—"} />
         <Detail label="Place of supply" value={c.placeOfSupply ?? "—"} />
         <Detail label="Website" value={c.website || "—"} />
         <Detail label="Last activity" value={c.lastActivityAt ? formatRelativeTime(c.lastActivityAt) : "—"} />
@@ -119,13 +121,15 @@ function Detail({ label, value }: { label: string; value: string }) {
 function EditCompany({ company, onClose, onSaved }: { company: Company; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState({
     name: company.name,
-    gstin: company.gstin ?? "",
-    placeOfSupply: company.placeOfSupply ?? "",
-    paymentTerms: company.paymentTerms ?? "",
-    creditLimit: company.creditLimit != null ? String(company.creditLimit) : "",
     industry: company.industry,
     website: company.website,
   });
+  // The company's one GST profile, used by every person in it; only what changed is sent.
+  const [billingBefore] = useState<BillingForm>(() => billingForm(company));
+  const [billing, setBilling] = useState<BillingForm>(billingBefore);
+  const changed = billingChanges(billingBefore, billing);
+  const problems = billingErrors(billing);
+  const blocked = Object.keys(changed).some((key) => problems[key as keyof BillingForm]);
   const [busy, setBusy] = useState(false);
   const field = (key: keyof typeof form, label: string, placeholder = "") => (
     <div className="space-y-1">
@@ -141,10 +145,7 @@ function EditCompany({ company, onClose, onSaved }: { company: Company; onClose:
         method: "PATCH",
         body: JSON.stringify({
           name: form.name.trim(),
-          gstin: form.gstin.trim() || null,
-          placeOfSupply: form.placeOfSupply.trim() || null,
-          paymentTerms: form.paymentTerms.trim() || null,
-          creditLimit: form.creditLimit.trim() ? Number(form.creditLimit) : null,
+          ...changed,
           industry: form.industry,
           website: form.website,
         }),
@@ -165,16 +166,16 @@ function EditCompany({ company, onClose, onSaved }: { company: Company; onClose:
         <DialogHeader><DialogTitle>Company details</DialogTitle></DialogHeader>
         <div className="grid gap-3 sm:grid-cols-2">
           {field("name", "Name")}
-          {field("gstin", "GSTIN", "27ABCDE1234F1Z5")}
-          {field("placeOfSupply", "Place of supply (state)", "Maharashtra")}
-          {field("paymentTerms", "Payment terms", "30 days")}
-          {field("creditLimit", "Credit limit (₹)", "500000")}
           {field("industry", "Industry")}
           {field("website", "Website")}
         </div>
+        <div className="border-t border-border pt-3">
+          <p className="mb-3 text-xs text-muted-foreground">Billing and GST for everyone at this company. Quotes for any of its people use these.</p>
+          <BillingFields idPrefix="co" value={billing} onChange={setBilling} errors={problems} />
+        </div>
         <DialogFooter>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || !form.name.trim()} onClick={() => void save()}>{busy ? "Saving…" : "Save"}</Button>
+          <Button disabled={busy || blocked || !form.name.trim()} onClick={() => void save()}>{busy ? "Saving…" : "Save"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

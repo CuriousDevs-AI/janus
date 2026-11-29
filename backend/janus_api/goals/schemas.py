@@ -14,12 +14,6 @@ class GoalIn(BaseModel):
     allocation: str = "manual"
 
 
-class GoalUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    amount: Decimal | None = Field(default=None, ge=0)
-    allocation: str | None = None
-
-
 class GoalOut(BaseModel):
     id: str
     metric: str

@@ -126,6 +126,9 @@ export interface Contact {
   doNotContact: boolean;
   consentSource: string | null;
   consentUpdatedAt: string | null;
+  /** Whose billing profile the four fields below are: the company's (shared by everyone in it)
+   *  or, for an individual customer, the person's own. One GST profile per customer. */
+  billingOn?: "company" | "person";
   paymentTerms: string | null;
   creditLimit: number | null;
   gstin: string | null;
@@ -554,12 +557,14 @@ export interface LeadDetail {
   tags: CrmTag[];
 }
 
+/** A note as a lead or deal shows it: written on the lead, its deal, or the customer as a whole. */
 export interface LeadNote {
   id: string;
   body: string;
   author: string | null;
   nextFollowUpOn: string | null;
   createdAt: string;
+  about?: "lead" | "deal" | "customer";
 }
 
 export interface CustomerNote {
@@ -567,6 +572,10 @@ export interface CustomerNote {
   body: string;
   author: string | null;
   createdAt: string;
+  about?: "lead" | "deal" | "customer";
+  leadId?: string | null;
+  dealId?: string | null;
+  nextFollowUpOn?: string | null;
 }
 
 export type RequirementStatus = "received" | "evaluating" | "available" | "customizing" | "fulfilled";
@@ -609,6 +618,8 @@ export interface LeadNoteWithLead {
   author: string | null;
   nextFollowUpOn: string | null;
   createdAt: string;
+  about?: "lead" | "deal";
+  dealId?: string | null;
 }
 
 export interface ContactDetail {
@@ -633,50 +644,6 @@ export interface CustomerAccount {
   due: string | null;
   overdue: string | null;
   lastInvoiceOn: string | null;
-}
-
-export interface DashboardStats {
-  totalLeads: number;
-  newLeadsToday: number;
-  newLeadsWeek: number;
-  openDeals: number;
-  pipelineValue: string;
-  wonValue: string;
-  wonDeals: number;
-  lostDeals: number;
-  conversionRate: string;
-  avgCycleDays: string | null;
-}
-
-export interface FunnelData {
-  stage: string;
-  count: number;
-  value: string;
-}
-
-export interface RepData {
-  ownerId: string | null;
-  name: string;
-  leads: number;
-  wonDeals: number;
-  wonValue: string;
-  openLeads: number;
-  conversionRate: string;
-}
-
-export interface SourceBreakdown {
-  source: string;
-  leads: number;
-  won: number;
-  wonValue: string;
-  conversionRate: string;
-}
-
-export interface DailyPoint {
-  date: string;
-  leads: number;
-  wonDeals: number;
-  wonValue: string;
 }
 
 export interface CustomerListRow {
@@ -793,20 +760,14 @@ export interface CrmAttachment {
   sizeBytes: number;
   uploadedBy: string;
   createdAt: string;
+  /** "file": an upload (download at /attachments/{id}/file); "link": a URL kept elsewhere. */
+  kind?: "file" | "link";
+  url?: string | null;
+  note?: string;
+  /** What the document is (Proposal, Contract, ...). */
+  category?: string | null;
+  uploadedByName?: string | null;
 }
-
-export interface EmailTemplate {
-  id: string;
-  name: string;
-  subject: string;
-  bodyHtml: string;
-  variables: string[];
-  category: string | null;
-  active: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
 
 export interface WebFormFieldConfig {
   name: string;
@@ -870,6 +831,7 @@ export interface CrmMember {
   id: string;
   crmId: string;
   membershipId: string;
+  userId: string | null;
   memberName: string | null;
   role: string;
   createdAt: string;
@@ -902,6 +864,12 @@ export interface DuplicateGroup {
   entityIds: string[];
   entities: DuplicateEntity[];
   status: string;
+}
+
+/** GET/POST /duplicates/scan: when customers were last checked, and whether a check is waiting. */
+export interface DuplicateScan {
+  scannedAt: string | null;
+  scanning: boolean;
 }
 
 // Analytics endpoints

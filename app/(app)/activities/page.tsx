@@ -3,10 +3,10 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   Phone, Video, Mail, ClipboardList, StickyNote,
-  CheckCircle2, RefreshCw, Plus, Building2, TrendingUp,
+  CheckCircle2, RefreshCw, Plus, TrendingUp,
   Clock, Users, BarChart3, AlertTriangle, Circle,
   Sun, Sunrise, CalendarDays, ChevronLeft, ChevronRight,
-  PhoneCall, MessageSquare,
+  PhoneCall, MessageSquare, X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -30,8 +30,13 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { SearchInput } from "@/components/shared/search-input";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useCrmContext } from "@/lib/hooks/use-crm-context";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
+import { ExportMenu } from "@/components/crm/list-paging";
+import { useCrmLabel } from "@/components/crm/crm-picker";
+import { can } from "@/lib/permissions";
 
 const KIND_META: Record<ActivityKind, { label: string; icon: typeof Phone; color: string }> = {
   call: { label: "Call", icon: Phone, color: "text-emerald-600 dark:text-emerald-400" },
@@ -185,14 +190,28 @@ const BUCKET_META: Record<string, { label: string; icon: typeof Clock; color: st
   done: { label: "Done", icon: CheckCircle2, color: "text-success" },
 };
 
+// The view and its filters are in the page link, so Notifications and the Overview can open
+// "overdue tasks for my team" directly, and Back returns to the filters before.
+const ACTIVITY_FILTERS = { view: "my_day", scope: "mine", kind: "all", q: "", bucket: "" };
+
 export default function ActivitiesPage() {
-  useSession();
-  const { crms, multiCrm } = useCrmContext();
-  const [tab, setTab] = useState<ViewTab>("my_day");
-  const [scope, setScope] = useState<string>("mine");
-  const [kindFilter, setKindFilter] = useState<string>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [crmFilter, setCrmFilter] = useState<string>("all");
+  const session = useSession();
+  const canWrite = can(session, "leads:write");
+  const canAssign = can(session, "leads:assign");
+  const { multiCrm, selectedId: crmId } = useCrmContext();
+  const crmLabel = useCrmLabel();
+  const { filters, setFilters } = useUrlFilters(ACTIVITY_FILTERS);
+  const tab = filters.view as ViewTab;
+  const setTab = (view: ViewTab) => setFilters({ view });
+  const scope = filters.scope;
+  const setScope = (value: string) => setFilters({ scope: value });
+  const kindFilter = filters.kind;
+  const setKindFilter = (kind: string) => setFilters({ kind });
+  const searchQuery = filters.q;
+  const setSearchQuery = (q: string) => setFilters({ q }, { replace: true });
+  const focusBucket = filters.bucket;
+  const crmFilter = multiCrm && crmId ? crmId : "all";
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [logOpen, setLogOpen] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [drawerActivity, setDrawerActivity] = useState<Activity | null>(null);
@@ -265,9 +284,10 @@ export default function ActivitiesPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Task Center"
-        description="Calls, meetings, emails and tasks — one place for everything"
+        description={crmLabel ? `Calls, meetings, emails and tasks in ${crmLabel}.` : "Calls, meetings, emails and tasks — one place for everything"}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ExportMenu kind="activities" query={apiQuery({ scope, kind: kindFilter !== "all" ? kindFilter : null, q: searchQuery, crm_id: crmFilter !== "all" ? crmFilter : null, bucket: focusBucket || null })} />
             <MorningSummaryToggle />
             <Select value={scope} onValueChange={setScope}>
               <SelectTrigger className="w-28 h-8 text-xs"><SelectValue /></SelectTrigger>
@@ -280,9 +300,11 @@ export default function ActivitiesPage() {
             <Button size="sm" variant="secondary" onClick={reloadAll}>
               <RefreshCw className="size-3.5" />
             </Button>
-            <Button size="sm" onClick={() => setLogOpen(true)}>
-              <Plus className="size-3.5" /> New Activity
-            </Button>
+            {canWrite && (
+              <Button size="sm" onClick={() => setLogOpen(true)}>
+                <Plus className="size-3.5" /> New Activity
+              </Button>
+            )}
           </div>
         }
       />
@@ -334,29 +356,24 @@ export default function ActivitiesPage() {
             </Select>
           </>
         )}
-        {multiCrm && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors rounded-md", crmFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-                <Building2 className="size-3" />{crmFilter === "all" ? "CRM" : crms.find((c) => c.id === crmFilter)?.name ?? "CRM"}
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <DropdownMenuItem onSelect={() => setCrmFilter("all")} className={crmFilter === "all" ? "font-semibold" : ""}>All CRMs</DropdownMenuItem>
-              {crms.map((c) => <DropdownMenuItem key={c.id} onSelect={() => setCrmFilter(c.id)} className={crmFilter === c.id ? "font-semibold" : ""}>{c.name}</DropdownMenuItem>)}
-            </DropdownMenuContent>
-          </DropdownMenu>
+        {focusBucket && (
+          <button type="button" onClick={() => setFilters({ bucket: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
+            Only {BUCKET_META[focusBucket]?.label ?? focusBucket} <X className="size-3" />
+          </button>
         )}
       </div>
 
       {/* Content area */}
       <div className="flex-1 overflow-auto">
-        {(tab === "my_day" || tab === "board") && <QuickAddBar onAdded={reloadAll} />}
+        {(tab === "my_day" || tab === "board") && canWrite && <QuickAddBar onAdded={reloadAll} />}
         {tab === "my_day" && (
           <MyDayView
             bucketData={bucketData}
             counts={counts}
-            showDone={showDone}
+            focus={focusBucket}
+            selected={canWrite ? selected : null}
+            onSelect={(id) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; })}
+            showDone={showDone || focusBucket === "done"}
             onShowDone={() => setShowDone(true)}
             onComplete={reloadAll}
             onReschedule={reloadAll}
@@ -382,6 +399,10 @@ export default function ActivitiesPage() {
           <AnalysisView params={`scope=${scope}${crmParam}`} counts={counts} teamData={teamData.data} />
         )}
       </div>
+
+      {selected.size > 0 && (
+        <BulkBar ids={[...selected]} canAssign={canAssign} onClear={() => setSelected(new Set())} onDone={() => { setSelected(new Set()); reloadAll(); }} />
+      )}
 
       <ActivityForm
         open={logOpen}
@@ -887,6 +908,9 @@ function SwipeRow({ activity: a, onChanged, children }: { activity: Activity; on
 function MyDayView({
   bucketData,
   counts,
+  focus,
+  selected,
+  onSelect,
   showDone,
   onShowDone,
   onComplete,
@@ -895,6 +919,11 @@ function MyDayView({
 }: {
   bucketData: Record<string, BucketState>;
   counts: ActivitySummary;
+  /** Only this bucket (from the link's ?bucket=), or every bucket when empty. */
+  focus: string;
+  /** Ticked activities for a change to many at once; null when this person cannot change them. */
+  selected: Set<string> | null;
+  onSelect: (id: string) => void;
   showDone: boolean;
   onShowDone: () => void;
   onComplete: () => void;
@@ -903,7 +932,7 @@ function MyDayView({
 }) {
   return (
     <div className="px-6 py-4 space-y-5">
-      {BUCKET_ORDER.map((bucket) => {
+      {BUCKET_ORDER.filter((bucket) => !focus || focus === bucket).map((bucket) => {
         const meta = BUCKET_META[bucket];
         const Icon = meta.icon;
         const data = bucketData[bucket]?.data ?? [];
@@ -929,9 +958,14 @@ function MyDayView({
             ) : (
               <div className="space-y-1.5">
                 {data.map((a) => (
-                  <SwipeRow key={a.id} activity={a} onChanged={onReschedule}>
-                    <TaskRow activity={a} onComplete={onComplete} onReschedule={onReschedule} onOpen={onOpen} />
-                  </SwipeRow>
+                  <div key={a.id} className="flex items-center gap-2">
+                    {selected && <Checkbox aria-label={`Select ${a.subject}`} checked={selected.has(a.id)} onCheckedChange={() => onSelect(a.id)} />}
+                    <div className="min-w-0 flex-1">
+                      <SwipeRow activity={a} onChanged={onReschedule}>
+                        <TaskRow activity={a} onComplete={onComplete} onReschedule={onReschedule} onOpen={onOpen} />
+                      </SwipeRow>
+                    </div>
+                  </div>
                 ))}
                 <LoadMore state={bucketData[bucket]} shown={data.length} total={count} />
               </div>
@@ -940,7 +974,7 @@ function MyDayView({
         );
       })}
 
-      {!showDone ? (
+      {focus && focus !== "done" ? null : !showDone ? (
         <button className="flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors" onClick={onShowDone}>
           <CheckCircle2 className="size-3.5" />
           Show completed ({counts.doneToday} done today)
@@ -1777,3 +1811,61 @@ function Detail({ label, value }: { label: string; value: string }) {
   );
 }
 
+
+/** Change many ticked activities at once: done, a new due date, or someone else to do them. */
+function BulkBar({ ids, canAssign, onClear, onDone }: { ids: string[]; canAssign: boolean; onClear: () => void; onDone: () => void }) {
+  const [mode, setMode] = useState<null | "reschedule" | "reassign">(null);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const people = useApi<{ user_id: string | number; name: string; status: string }[]>(mode === "reassign" ? "/members/directory" : null);
+  async function send(action: "complete" | "reschedule" | "reassign") {
+    setBusy(true);
+    try {
+      const body: Record<string, unknown> = { ids, action };
+      if (action === "reschedule") { body.dueAt = new Date(`${value}T10:00:00+05:30`).toISOString(); body.allDay = true; }
+      if (action === "reassign") body.assigneeId = value;
+      const done = await api<{ done?: number; affected?: number }>("/activities/bulk", { method: "POST", body: JSON.stringify(body) });
+      const n = done.done ?? done.affected ?? ids.length;
+      const skipped = ids.length - n;
+      const verb = action === "complete" ? "marked done" : action === "reschedule" ? "moved" : "handed over";
+      toast.success(`${n} activit${n === 1 ? "y" : "ies"} ${verb}`, { description: skipped > 0 ? `${skipped} left as they were: already done, or not yours to change.` : undefined });
+      setMode(null);
+      setValue("");
+      onDone();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <div className="fixed inset-x-2 bottom-4 z-50 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-wrap items-center gap-1 border border-border bg-surface px-3 py-1.5 shadow-xl">
+        <span className="pr-2 text-xs"><span className="font-semibold text-accent">{ids.length}</span> selected</span>
+        <button type="button" disabled={busy} onClick={() => void send("complete")} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><CheckCircle2 className="size-3" />Mark done</button>
+        <button type="button" disabled={busy} onClick={() => { setMode("reschedule"); setValue(new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><CalendarDays className="size-3" />Reschedule</button>
+        {canAssign && <button type="button" disabled={busy} onClick={() => { setMode("reassign"); setValue(""); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><Users className="size-3" />Reassign</button>}
+        <button type="button" aria-label="Clear selection" onClick={onClear} className="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-surface-2 hover:text-foreground"><X className="size-3.5" /></button>
+      </div>
+      <Dialog open={mode !== null} onOpenChange={(o) => { if (!o) setMode(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{mode === "reschedule" ? `Move ${ids.length} activit${ids.length === 1 ? "y" : "ies"} to` : `Give ${ids.length} activit${ids.length === 1 ? "y" : "ies"} to`}</DialogTitle>
+            <DialogDescription>{mode === "reschedule" ? "Done activities stay where they are." : "Only people in your team can be chosen; the server checks each one."}</DialogDescription>
+          </DialogHeader>
+          {mode === "reschedule" && <Input type="date" aria-label="New due date" value={value} onChange={(e) => setValue(e.target.value)} />}
+          {mode === "reassign" && (
+            <Select value={value} onValueChange={setValue}>
+              <SelectTrigger aria-label="New assignee"><SelectValue placeholder="Choose a person" /></SelectTrigger>
+              <SelectContent>{(people.data ?? []).filter((p) => p.status === "active").map((p) => <SelectItem key={p.user_id} value={String(p.user_id)}>{p.name}</SelectItem>)}</SelectContent>
+            </Select>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setMode(null)}>Cancel</Button>
+            <Button type="button" disabled={busy || !value} onClick={() => mode && void send(mode)}>{busy ? "Saving…" : "Apply"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

@@ -285,7 +285,7 @@ async def test_saved_template_maps_the_next_file_and_duplicates_merge_or_skip(
         ).one()
     assert tuple(asha) == ("Asha", "Asha Textiles")
     assert await count(admin_engine, "SELECT count(*) FROM leads") == 2
-    assert await count(admin_engine, "SELECT count(*) FROM lead_notes") == 1
+    assert await count(admin_engine, "SELECT count(*) FROM crm_activities WHERE kind = 'note'") == 1
 
     # Undo puts Asha's company back to empty, removes Ravi and the note.
     undone = await client.post(f"/v1/imports/{second['id']}/undo", headers=owner.headers)
@@ -301,7 +301,7 @@ async def test_saved_template_maps_the_next_file_and_duplicates_merge_or_skip(
         ).scalar_one()
     assert company == ""
     assert await count(admin_engine, "SELECT count(*) FROM contacts") == 1
-    assert await count(admin_engine, "SELECT count(*) FROM lead_notes") == 0
+    assert await count(admin_engine, "SELECT count(*) FROM crm_activities WHERE kind = 'note'") == 0
     assert await count(admin_engine, "SELECT count(*) FROM leads") == 1
 
 
@@ -495,7 +495,12 @@ async def test_tally_excel_companies_zoho_deals_and_notes(
     )
     await run(client, owner, worker, notes["id"])
     assert (
-        await count(admin_engine, "SELECT count(*) FROM lead_notes WHERE body LIKE '%Surat%'") == 1
+        await count(
+            admin_engine,
+            "SELECT count(*) FROM crm_activities"
+            " WHERE kind = 'note' AND description LIKE '%Surat%'",
+        )
+        == 1
     )
 
 

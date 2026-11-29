@@ -269,7 +269,7 @@ class Activity(Base):
         Index("ix_crm_activities_tenant_due", "tenant_id", "due_at"),
         CheckConstraint("kind IN ('call', 'meeting', 'email', 'task', 'note')", name="ck_crm_activities_kind"),
         CheckConstraint("priority IN ('low', 'normal', 'high')", name="ck_crm_activities_priority"),
-        CheckConstraint("source IN ('manual', 'follow_up', 'sequence', 'automation', 'ai')", name="ck_crm_activities_source"),
+        CheckConstraint("source IN ('manual', 'follow_up', 'sequence', 'automation', 'ai', 'import')", name="ck_crm_activities_source"),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
     kind: Mapped[str] = mapped_column(String(20))
@@ -301,6 +301,8 @@ class Activity(Base):
     crm_id: Mapped[int | None] = mapped_column(BigInteger)
     location: Mapped[str] = mapped_column(String(500), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # A note's "next follow-up" day, as written with it (migration 0183; notes only).
+    follow_up_on: Mapped[date | None] = mapped_column(Date)
 
 
 class CrmTag(Base):
@@ -535,20 +537,12 @@ class CrmAttachment(Base):
     storage_key: Mapped[str] = mapped_column(String(500))
     uploaded_by: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class EmailTemplate(Base):
-    __tablename__ = "crm_email_templates"
-    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    name: Mapped[str] = mapped_column(String(200))
-    subject: Mapped[str] = mapped_column(String(500), default="", server_default="")
-    body_html: Mapped[str] = mapped_column(Text, default="", server_default="")
-    variables: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
-    category: Mapped[str | None] = mapped_column(String(50))
-    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
-    created_by: Mapped[int] = mapped_column(BigInteger)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # 'file' is an upload kept on disk; 'link' is a URL (filename holds its title), migration 0182.
+    kind: Mapped[str] = mapped_column(String(10), default="file", server_default="file")
+    url: Mapped[str | None] = mapped_column(String(2048))
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # What the document is (Proposal, Contract, ...), as the person filed it.
+    category: Mapped[str | None] = mapped_column(String(40))
 
 
 class WebForm(Base):

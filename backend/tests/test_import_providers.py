@@ -268,7 +268,10 @@ async def test_zoho_india_data_centre_and_bulk_read_polling(
         ).one()
         task = (
             await db.execute(
-                text("SELECT kind, subject, source, completed_at IS NULL FROM crm_activities")
+                text(
+                    "SELECT kind, subject, source, completed_at IS NULL FROM crm_activities"
+                    " WHERE kind <> 'note'"
+                )
             )
         ).one()
     assert (deal[0], int(deal[1]), deal[2], deal[3]) == (
@@ -279,7 +282,12 @@ async def test_zoho_india_data_centre_and_bulk_read_polling(
     )
     assert tuple(task) == ("task", "Send samples", "import", True)
     assert (
-        await count(admin_engine, "SELECT count(*) FROM lead_notes WHERE body LIKE '%Surat%'") == 1
+        await count(
+            admin_engine,
+            "SELECT count(*) FROM crm_activities"
+            " WHERE kind = 'note' AND description LIKE '%Surat%'",
+        )
+        == 1
     )
 
     # Disconnect revokes the sign-in at Zoho and forgets the tokens; the import stays.
@@ -497,7 +505,9 @@ async def test_hubspot_paging_associations_and_rate_limit(
                 )
             )
         ).scalar_one()
-        note = (await db.execute(text("SELECT body FROM lead_notes"))).scalar_one()
+        note = (
+            await db.execute(text("SELECT description FROM crm_activities WHERE kind = 'note'"))
+        ).scalar_one()
     assert tuple(rakesh) == ("Gupta & Sons", "Gupta & Sons")
     assert tuple(deal) == ("won", "rakesh@gupta.in")
     assert ravi == "contacted"

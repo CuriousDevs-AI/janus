@@ -67,9 +67,10 @@ async def test_saved_pipeline(
     assert sorted(r.status_code for r in results) == [200, 409]
     deal = (await client.get(url, headers=owner.headers)).json()
     assert deal["stage"] == "qualified" and deal["version"] == 2
+    # A lead with a deal stays "converted": its progress is the deal's stage from here on.
     assert (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()[
         "stage"
-    ] == "qualified"
+    ] == "converted"
     changes = {**values, "version": deal["version"]}
     for invalid in (
         {"amount": "1.001"},
@@ -103,8 +104,13 @@ async def test_saved_pipeline(
         deal = response.json()
     assert deal["lostReason"] == "" and deal["stage"] == "qualified"
     history = (await client.get(url + "/events", headers=agent)).json()
-    assert len(history) == 7 and history[-1]["action"] == "deal.created"
-    assert history[1]["details"]["lost_reason"] == "Budget deferred"
+    # Each save is one deal.updated entry; stage changes, wins and losses add their own entries.
+    saves = [h for h in history if h["action"] in ("deal.updated", "deal.created")]
+    assert len(saves) == 7 and history[-1]["action"] == "deal.created"
+    assert saves[1]["details"]["lost_reason"] == "Budget deferred"
+    assert [h["action"] for h in history[:3]] == [
+        "deal.reopened", "deal.stage_changed", "deal.updated"
+    ]
     assert history[-1]["details"]["name"] == values["name"]
     assert history[-1]["details"]["lead_id"] == lead["id"]
     older = (
@@ -172,7 +178,9 @@ async def test_lost_reasons_are_counted(client: httpx.AsyncClient, mailbox: Mail
     assert lost.status_code == 200, lost.text
     assert lost.json()["lostCategory"] == "price"
     lead_two = (await client.get(f"/v1/leads/{second}", headers=owner.headers)).json()
-    assert lead_two["stage"] == "lost" and lead_two["lostReason"] == "Wanted 20% off"
+    # The loss is recorded on the deal; the lead stays converted.
+    assert lead_two["stage"] == "converted"
+    assert lost.json()["lostReason"] == "Wanted 20% off"
     # An older client's free-text reason counts as "other".
     third_lost = await client.patch(
         f"/v1/leads/{third}",
@@ -185,13 +193,14 @@ async def test_lost_reasons_are_counted(client: httpx.AsyncClient, mailbox: Mail
         },
     )
     assert third_lost.json()["lostCategory"] == "other"
-    reasons = (await client.get("/v1/lost-reasons", headers=owner.headers)).json()
-    assert reasons[0] == {
-        "category": "price",
-        "label": "Price too high",
-        "count": 2,
-        "value": "5000.00",
-    }
+    reasons = (await client.get("/v1/crm/analytics/losses", headers=owner.headers)).json()
+    price = reasons[0]
+    assert (price["category"], price["label"], price["count"], price["value"]) == (
+        "price",
+        "Price too high",
+        2,
+        "5000.00",
+    )
     assert reasons[1]["category"] == "other" and reasons[1]["count"] == 1
     # Reopening a lead clears why it was lost.
     reopened = await client.patch(url, headers=owner.headers, json={**base, "stage": "qualified"})

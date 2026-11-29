@@ -117,13 +117,13 @@ async def test_people_at_one_company_share_one_account(
         headers=owner.headers,
         json={
             "name": "Acme Traders Pvt Ltd",
-            "gstin": "27abcde1234f1z5",
+            "gstin": "27abcde1234f1z0",
             "paymentTerms": "30 days",
         },
     )
     assert renamed.status_code == 200, renamed.text
     body = renamed.json()
-    assert body["gstin"] == "27ABCDE1234F1Z5" and len(body["people"]) == 2
+    assert body["gstin"] == "27ABCDE1234F1Z0" and len(body["people"]) == 2
 
     person = body["people"][0]["id"]
     contact = (await client.get(f"/v1/contacts/{person}/detail", headers=owner.headers)).json()

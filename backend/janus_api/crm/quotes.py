@@ -219,10 +219,11 @@ async def seller_info(db: AsyncSession, tenant_id: int) -> SellerInfo:
 
 
 async def _buyer(db: AsyncSession, contact: Contact) -> tuple[str | None, str | None]:
-    """The customer's GSTIN and state: from their company account, else their own record."""
+    """The customer's GSTIN and state: their company's for a person in one (the only GST
+    profile it has), else an individual customer's own."""
     if contact.account_id is not None:
         account = await db.get(CrmAccount, contact.account_id)
-        if account is not None and (account.gstin or account.place_of_supply):
+        if account is not None:
             return account.gstin, account.place_of_supply
     return contact.gstin, contact.place_of_supply
 

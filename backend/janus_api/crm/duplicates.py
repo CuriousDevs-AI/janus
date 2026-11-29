@@ -1,6 +1,6 @@
 """Duplicate customers: finding them and merging them into one."""
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -86,76 +86,145 @@ async def _enrich_groups(
     return result
 
 
-async def find_duplicates(
-    db: AsyncSession,
-    tenant_id: int,
-    entity_type: str,
-) -> list[schemas.DuplicateGroupOut]:
-    """Customers who are likely one person, found afresh each time: the same email in another
-    case, or the same name at the same company. (Phone and email are already one per customer,
-    so an exact match can never repeat.) A group someone dismissed is not raised again."""
-    if entity_type != "contact":
-        return []
-    live = Contact.archived_at.is_(None)
-    email_key = func.lower(func.trim(Contact.email))
-    name_key = func.lower(func.regexp_replace(func.trim(Contact.name), r"\s+", " ", "g"))
-    company_key = func.lower(func.regexp_replace(func.trim(Contact.company), r"\s+", " ", "g"))
-    found: list[tuple[str, str, list[int]]] = []
-    for value, ids in (
-        await db.execute(
-            select(email_key, func.array_agg(Contact.id))
-            .where(
-                Contact.tenant_id == tenant_id,
-                live,
-                Contact.email.is_not(None),
-                Contact.email != "",
-            )
-            .group_by(email_key)
-            .having(func.count(Contact.id) > 1)
-        )
-    ).all():
-        found.append(("email", str(value), sorted(int(i) for i in ids)))
-    for name, company, ids in (
-        await db.execute(
-            select(name_key, company_key, func.array_agg(Contact.id))
-            .where(
-                Contact.tenant_id == tenant_id,
-                live,
-                func.coalesce(func.trim(Contact.name), "") != "",
-                func.coalesce(func.trim(Contact.company), "") != "",
-            )
-            .group_by(name_key, company_key)
-            .having(func.count(Contact.id) > 1)
-        )
-    ).all():
-        found.append(("name_company", f"{name} · {company}", sorted(int(i) for i in ids)))
+# Big free mailboxes say nothing about who someone works for, so they never join two names.
+FREE_MAIL = (
+    "gmail.com",
+    "googlemail.com",
+    "yahoo.com",
+    "yahoo.co.in",
+    "yahoo.in",
+    "hotmail.com",
+    "outlook.com",
+    "live.com",
+    "msn.com",
+    "icloud.com",
+    "me.com",
+    "rediffmail.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "zoho.com",
+    "zohomail.in",
+    "ymail.com",
+)
+# pg_trgm similarity of two names at one company. 0.65 joins "Ravi Shah" and "Ravi Shaw" (0.67) or
+# "Rajesh Kumar" and "Rajesh Kumaar" (0.8), and keeps apart "Rakesh Sharma" and "Mukesh Sharma"
+# (0.56) or "Priya Singh" and "Priya Sinha" (0.6), who are often two people.
+NAME_SIMILARITY = 0.65
 
-    known = {
-        tuple(sorted(int(i) for i in (g.entity_ids or [])))
-        for g in (
-            await db.scalars(
-                select(DuplicateGroup).where(
-                    DuplicateGroup.tenant_id == tenant_id,
-                    DuplicateGroup.entity_type == "contact",
-                    DuplicateGroup.status.in_(("pending", "dismissed")),
-                )
-            )
-        ).all()
+_FOUND = text(
+    r"""
+    WITH live AS (
+      SELECT id, lower(trim(email)) AS email_key,
+             lower(regexp_replace(trim(name), '\s+', ' ', 'g')) AS name_key,
+             lower(regexp_replace(trim(company), '\s+', ' ', 'g')) AS company_key,
+             right(regexp_replace(coalesce(phone_e164, ''), '\D', '', 'g'), 10) AS phone_key,
+             lower(split_part(trim(email), '@', 2)) AS domain_key
+        FROM contacts
+       WHERE tenant_id = :t AND archived_at IS NULL
+    )
+    SELECT 'email', email_key, array_agg(id ORDER BY id) FROM live
+     WHERE coalesce(email_key, '') <> '' GROUP BY email_key HAVING count(*) > 1
+    UNION ALL
+    SELECT 'phone', phone_key, array_agg(id ORDER BY id) FROM live
+     WHERE length(phone_key) = 10 GROUP BY phone_key HAVING count(*) > 1
+    UNION ALL
+    SELECT 'name_company', name_key || ' · ' || company_key, array_agg(id ORDER BY id) FROM live
+     WHERE coalesce(name_key, '') <> '' AND coalesce(company_key, '') <> ''
+     GROUP BY name_key, company_key HAVING count(*) > 1
+    UNION ALL
+    SELECT 'similar_name', a.name_key || ' ~ ' || b.name_key || ' · '
+             || CASE WHEN a.company_key = b.company_key THEN a.company_key
+                     ELSE '@' || a.domain_key END,
+           ARRAY[a.id, b.id]
+      FROM live a JOIN live b ON a.id < b.id
+       AND ((a.company_key <> '' AND a.company_key = b.company_key)
+            OR (a.domain_key <> '' AND a.domain_key = b.domain_key
+                AND a.domain_key <> ALL(CAST(:free AS text[]))))
+     WHERE coalesce(a.name_key, '') <> '' AND coalesce(b.name_key, '') <> ''
+       AND a.name_key <> b.name_key
+       AND similarity(a.name_key, b.name_key) >= CAST(:sim AS real)
+    """
+)
+
+
+async def scan(db: AsyncSession, tenant_id: int) -> int:
+    """Looks for customers who are likely one person and keeps the list of groups up to date;
+    run by the worker (crm/background.py), never while someone opens the page. Matches: the same
+    email in another case; the same phone written another way (+91, 0 or spaces: the last ten
+    digits); the same name at the same company; or a very similar name at the same company or
+    the same work email domain. A group someone dismissed is not raised again, and a waiting group
+    that no longer matches is dropped. Returns how many new groups were found."""
+    last_id = int(
+        await db.scalar(
+            select(func.coalesce(func.max(Contact.id), 0)).where(Contact.tenant_id == tenant_id)
+        )
+        or 0
+    )
+    rows = (
+        await db.execute(_FOUND, {"t": tenant_id, "free": list(FREE_MAIL), "sim": NAME_SIMILARITY})
+    ).all()
+    found: dict[tuple[int, ...], tuple[str, str]] = {}
+    for field, value, ids in rows:
+        key = tuple(sorted(int(i) for i in ids))
+        # The first, plainest reason wins when two rules find the same customers.
+        found.setdefault(key, (str(field), str(value)))
+    # A similar-name pair already inside a group found another way adds nothing.
+    plain = [set(k) for k, (f, _) in found.items() if f != "similar_name"]
+    found = {
+        k: v
+        for k, v in found.items()
+        if v[0] != "similar_name" or not any(set(k) <= g for g in plain)
     }
-    for field, value, ids in found:
-        if tuple(ids) in known:
+
+    groups = (
+        await db.scalars(
+            select(DuplicateGroup).where(
+                DuplicateGroup.tenant_id == tenant_id,
+                DuplicateGroup.entity_type == "contact",
+                DuplicateGroup.status.in_(("pending", "dismissed")),
+            )
+        )
+    ).all()
+    known = {tuple(sorted(int(i) for i in (g.entity_ids or []))): g for g in groups}
+    for key, g in known.items():
+        if g.status == "pending" and key not in found:
+            await db.delete(g)
+    added = 0
+    for key, (field, value) in found.items():
+        if key in known:
             continue
-        known.add(tuple(ids))
+        added += 1
         db.add(
             DuplicateGroup(
                 tenant_id=tenant_id,
                 entity_type="contact",
                 match_field=field,
                 match_value=value[:500],
-                entity_ids=ids,
+                entity_ids=list(key),
             )
         )
+    await db.execute(
+        text(
+            "INSERT INTO crm_duplicate_scans (tenant_id, scanned_at, last_contact_id)"
+            " VALUES (:t, now(), :last) ON CONFLICT (tenant_id) DO UPDATE"
+            " SET scanned_at = now(), last_contact_id = :last"
+        ),
+        {"t": tenant_id, "last": last_id},
+    )
     await db.flush()
+    return added
+
+
+async def find_duplicates(
+    db: AsyncSession,
+    tenant_id: int,
+    entity_type: str,
+) -> list[schemas.DuplicateGroupOut]:
+    """The groups of customers waiting for someone to merge or dismiss them. Only reads: the
+    worker finds them (scan above)."""
+    if entity_type != "contact":
+        return []
     pending = (
         await db.scalars(
             select(DuplicateGroup)
@@ -173,7 +242,7 @@ async def find_duplicates(
             await db.scalars(
                 select(Contact.id).where(
                     Contact.tenant_id == tenant_id,
-                    live,
+                    Contact.archived_at.is_(None),
                     Contact.id.in_({int(i) for g in pending for i in (g.entity_ids or [])}),
                 )
             )
@@ -197,8 +266,6 @@ _MOVE = (
 
 
 async def _move_everything(db: AsyncSession, tenant_id: int, loser: int, winner: int) -> None:
-    from sqlalchemy import text
-
     args = {"t": tenant_id, "l": loser, "w": winner}
     for table in _MOVE:
         await db.execute(

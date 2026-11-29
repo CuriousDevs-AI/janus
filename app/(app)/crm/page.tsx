@@ -186,10 +186,10 @@ export default function CrmWorkspacesPage() {
 
             <div className="mt-4 flex items-center gap-1.5 border-t border-border pt-3">
               <Button size="sm" className="flex-1 text-xs" asChild>
-                <Link href={`/leads?crm=${crm.id}`}>Open Leads</Link>
+                <Link href={`/leads?crm=${crm.id}&workspace=crm-sales`}>Open Leads</Link>
               </Button>
               <Button variant="ghost" size="sm" className="size-7 p-0" title="View" asChild>
-                <Link href={`/crm/${crm.id}`}><Eye className="size-3.5" /></Link>
+                <Link href={`/crm/${crm.id}?workspace=crm-sales`}><Eye className="size-3.5" /></Link>
               </Button>
               {canManage && <Button variant="ghost" size="sm" className="size-7 p-0" title="Edit" onClick={() => setEditing(crm)}>
                 <Pencil className="size-3.5" />

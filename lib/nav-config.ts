@@ -89,18 +89,20 @@ export const crmNavSections: NavSection[] = [
   {
     title: "CRM & Sales",
     items: [
-      { label: "CRM Overview", href: "/dashboard", icon: LayoutDashboard, requiredPermission: "leads:write", essential: true },
+      // Menus follow what the server lets a person read (leads:read_own); pages hide the buttons a
+      // read-only role cannot use, and the server checks every change.
+      { label: "CRM Overview", href: "/dashboard", icon: LayoutDashboard, requiredPermission: "leads:read_own", essential: true },
       { label: "CRM Workspaces", href: "/crm", icon: Building2, requiredPermission: "settings:manage" },
       { label: "Lead Sources", href: "/lead-sources", icon: Radio, requiredPermission: "sources:manage", essential: true },
       { label: "Chats", href: "/inbox", icon: MessageCircle, essential: true },
-      { label: "Leads", href: "/leads", icon: UserRoundPlus, requiredPermission: "leads:write", essential: true },
-      { label: "Deals", href: "/deals", icon: Handshake, requiredPermission: "leads:write", essential: true },
-      { label: "Customers", href: "/customers", icon: Users, essential: true },
-      { label: "Activities", href: "/activities", icon: CalendarCheck },
+      { label: "Leads", href: "/leads", icon: UserRoundPlus, requiredPermission: "leads:read_own", essential: true },
+      { label: "Deals", href: "/deals", icon: Handshake, requiredPermission: "leads:read_own", essential: true },
+      { label: "Customers", href: "/customers", icon: Users, requiredPermission: "leads:read_own", essential: true },
+      { label: "Activities", href: "/activities", icon: CalendarCheck, requiredPermission: "leads:read_own" },
       { label: "Forecast", href: "/forecast", icon: TrendingUp, requiredPermission: "forecast:submit" },
       { label: "Templates", href: "/templates", icon: FileText, requiredPermission: "templates:manage" },
-      { label: "Sequences", href: "/sequences", icon: Mail, requiredPermission: "leads:write" },
-      { label: "Quotes", href: "/quotes", icon: FileCheck2, requiredPermission: "leads:write" },
+      { label: "Sequences", href: "/sequences", icon: Mail, requiredPermission: "leads:read_own" },
+      { label: "Quotes", href: "/quotes", icon: FileCheck2, requiredPermission: "leads:read_own" },
       { label: "Analytics", href: "/analytics", icon: BarChart3, requiredPermission: "leads:read_own" },
     ],
   },
@@ -112,6 +114,7 @@ export const crmNavSections: NavSection[] = [
     items: [
       { label: "Notifications", href: "/notifications", icon: Bell },
       { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
+      { label: "Products", href: "/products", icon: Package, requiredPermission: "leads:read_own" },
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
       { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage" },
     ],

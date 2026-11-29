@@ -94,11 +94,14 @@ def _out(ws: CrmWorkspace) -> schemas.CrmWorkspaceOut:
     )
 
 
-def _member_out(m: CrmMember, name: str | None = None) -> schemas.CrmMemberOut:
+def _member_out(
+    m: CrmMember, name: str | None = None, person: int | None = None
+) -> schemas.CrmMemberOut:
     return schemas.CrmMemberOut(
         id=str(m.id),
         crmId=str(m.crm_id),
         membershipId=str(m.membership_id),
+        userId=str(person) if person is not None else None,
         memberName=name,
         role=m.role,
         createdAt=m.created_at,
@@ -409,7 +412,7 @@ async def list_members(
 
     rows = (
         await db.execute(
-            select(CrmMember, User.name)
+            select(CrmMember, User.name, Membership.user_id)
             .join(
                 Membership,
                 (Membership.id == CrmMember.membership_id)
@@ -420,7 +423,7 @@ async def list_members(
             .order_by(User.name)
         )
     ).all()
-    return [_member_out(m, name) for m, name in rows]
+    return [_member_out(m, name, person) for m, name, person in rows]
 
 
 async def add_member(
@@ -437,7 +440,19 @@ async def add_member(
     )
     if ws is None:
         raise ApiError("not_found", "CRM workspace not found.", 404)
-    membership_id = int(data.membershipId)
+    # Only an active person of this company can be added, however they were named.
+    who = (
+        Membership.user_id == int(data.userId)
+        if data.userId
+        else Membership.id == int(data.membershipId or 0)
+    )
+    membership_id = await db.scalar(
+        select(Membership.id).where(
+            Membership.tenant_id == tenant_id, Membership.status == "active", who
+        )
+    )
+    if membership_id is None:
+        raise ApiError("not_in_company", "Choose an active person in this company.", 422)
     exists = await db.scalar(
         select(CrmMember.id).where(
             CrmMember.crm_id == crm_id, CrmMember.membership_id == membership_id

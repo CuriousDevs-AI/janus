@@ -17,7 +17,7 @@ from janus_api.audit.service import record
 from janus_api.core import paging
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import schemas
+from janus_api.crm import gst, schemas
 from janus_api.crm.crm_access import CrmScope
 from janus_api.crm.models import Contact, CrmAccount, Deal, Lead
 
@@ -49,11 +49,53 @@ async def account_for_company(
     )
 
 
+BILLING_COLUMNS = ("gstin", "place_of_supply", "payment_terms", "credit_limit")
+
+
+def check_billing(data: schemas.AccountIn | schemas.ContactUpdate) -> None:
+    """A GSTIN must be a real one (an Indian state code and the right check character) and a
+    place of supply a state from the list; the reason is said in words a person can act on."""
+    sent = data.model_fields_set
+    if "gstin" in sent and data.gstin and data.gstin.strip():
+        problem = gst.gstin_problem(data.gstin.strip().upper())
+        if problem:
+            raise ApiError("invalid_gstin", problem, 422)
+    if "placeOfSupply" in sent and data.placeOfSupply and data.placeOfSupply.strip():
+        if gst.state_name(data.placeOfSupply) is None:
+            raise ApiError(
+                "invalid_place_of_supply",
+                f"{data.placeOfSupply.strip()} is not a state or union territory. "
+                "Choose the place of supply from the list.",
+                422,
+            )
+
+
+async def move_billing(
+    db: AsyncSession, contact: Contact, before: int | None, after: int | None
+) -> None:
+    """Keep one billing profile (GSTIN, place of supply, terms, credit limit) per customer when a
+    person changes company. An individual joining a company brings their details to it where
+    the company has none; a person leaving a company leaves its details behind. Either way the
+    person keeps no second copy."""
+    if before == after:
+        return
+    if before is None and after is not None:
+        account = await db.get(CrmAccount, after)
+        if account is not None:
+            for column in BILLING_COLUMNS:
+                if getattr(account, column) is None and getattr(contact, column) is not None:
+                    setattr(account, column, getattr(contact, column))
+    for column in BILLING_COLUMNS:
+        setattr(contact, column, None)
+
+
 async def link_to_company(
     db: AsyncSession, tenant_id: int, contact: Contact, user_id: int | None
 ) -> None:
     """Put the person in the account their company name points to (or none)."""
+    before = contact.account_id
     contact.account_id = await account_for_company(db, tenant_id, contact.company or "", user_id)
+    await move_billing(db, contact, before, contact.account_id)
 
 
 def _visible_contacts(scope: CrmScope) -> Any:
@@ -182,6 +224,7 @@ async def update_account(
     db: AsyncSession, scope: CrmScope, user_id: int, account_id: int, data: schemas.AccountIn
 ) -> schemas.AccountOut:
     account = await _visible_account(db, scope, account_id)
+    check_billing(data)
     sent = data.model_fields_set
     if "name" in sent and data.name:
         key = name_key(data.name)
@@ -241,6 +284,7 @@ async def set_contact_account(
     )
     if contact is None:
         raise ApiError("not_found", "Customer not found.", 404)
+    before = contact.account_id
     if account_id is None:
         contact.account_id, contact.company = None, ""
     else:
@@ -252,6 +296,7 @@ async def set_contact_account(
         if account is None:
             raise ApiError("not_found", "Company not found.", 404)
         contact.account_id, contact.company = account.id, account.name
+    await move_billing(db, contact, before, contact.account_id)
     await db.flush()
     record(
         db,

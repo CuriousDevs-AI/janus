@@ -58,28 +58,44 @@ async function responseError(response: Response) {
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await send(path, init);
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+
+/**
+ * A page of a list and how many rows match in all (the X-Total-Count header), or null when the
+ * server did not say.
+ */
+export async function apiPage<T>(path: string, init: RequestInit = {}): Promise<{ rows: T[]; total: number | null }> {
+  const response = await send(path, init);
+  const header = response.headers.get("X-Total-Count");
+  const total = header !== null && /^\d+$/.test(header) ? Number(header) : null;
+  return { rows: (await response.json()) as T[], total };
+}
+
+async function send(path: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
   // A form upload sets its own multipart type, with the boundary the browser picks.
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
-  const send = () =>
+  const once = () =>
     fetch(`/api/backend${path}`, {
       ...init,
       headers,
       cache: "no-store",
       credentials: "same-origin",
     });
-  let response = await send();
+  let response = await once();
   if (
     response.status === 401 &&
     (!path.startsWith("/auth/") || path.startsWith("/auth/logout")) &&
     !path.startsWith("/invitations/")
   ) {
     await refreshSession();
-    response = await send();
+    response = await once();
   }
   if (!response.ok) throw await responseError(response);
-  return response.status === 204 ? (undefined as T) : response.json();
+  return response;
 }
 
 export function message(error: unknown) {

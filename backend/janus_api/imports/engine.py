@@ -41,10 +41,8 @@ from janus_api.crm.models import (
     Contact,
     CrmAccount,
     CrmWorkspace,
-    CustomerNote,
     Deal,
     Lead,
-    LeadNote,
 )
 from janus_api.crm.service import normalize_phone
 from janus_api.imports.fields import FIELDS, JOINED, SYSTEMS
@@ -717,6 +715,37 @@ async def new_lead(
     return lead
 
 
+def _note(
+    ctx: Ctx,
+    *,
+    body: str,
+    contact_id: int,
+    lead_id: int | None,
+    when: datetime | None,
+    author: int | None,
+) -> Activity:
+    """A note in the one notes store (crm/notes.py): a crm_activities row of kind 'note'."""
+    by = author if author is not None else ctx.imp.created_by
+    note = Activity(
+        tenant_id=ctx.tenant_id,
+        kind="note",
+        subject="Imported note",
+        description=body,
+        lead_id=lead_id,
+        contact_id=contact_id,
+        owner_id=by,
+        assigned_to=by,
+        created_by=by,
+        completed_by=by,
+        completed_at=when if when and when <= now() else now(),
+        source="import",
+        crm_id=ctx.imp.crm_id,
+    )
+    if when and when <= now():
+        note.created_at = when
+    return note
+
+
 async def lead_note(
     ctx: Ctx,
     obj: str,
@@ -726,17 +755,14 @@ async def lead_note(
     author: int | None = None,
     external_id: str | None = None,
 ) -> None:
-    note = LeadNote(
-        tenant_id=ctx.tenant_id,
-        lead_id=lead_id,
-        author_id=author if author is not None else ctx.imp.created_by,
-        body=body[:2000],
+    lead = await ctx.db.get(Lead, lead_id)
+    assert lead is not None and lead.tenant_id == ctx.tenant_id
+    note = _note(
+        ctx, body=body[:2000], contact_id=lead.contact_id, lead_id=lead_id, when=when, author=author
     )
-    if when and when <= now():
-        note.created_at = when
     ctx.db.add(note)
     await ctx.db.flush()
-    link(ctx, obj, "lead_notes", note.id, external_id)
+    link(ctx, obj, "crm_activities", note.id, external_id)
 
 
 async def customer_note(
@@ -748,17 +774,12 @@ async def customer_note(
     author: int | None = None,
     external_id: str | None = None,
 ) -> None:
-    note = CustomerNote(
-        tenant_id=ctx.tenant_id,
-        contact_id=contact_id,
-        author_id=author if author is not None else ctx.imp.created_by,
-        body=body[:4000],
+    note = _note(
+        ctx, body=body[:4000], contact_id=contact_id, lead_id=None, when=when, author=author
     )
-    if when and when <= now():
-        note.created_at = when
     ctx.db.add(note)
     await ctx.db.flush()
-    link(ctx, obj, "customer_notes", note.id, external_id)
+    link(ctx, obj, "crm_activities", note.id, external_id)
 
 
 async def lead_in_crm(ctx: Ctx, contact_id: int, *, open_only: bool) -> Lead | None:

@@ -1,13 +1,16 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
-  Package, Plus, Pencil, Archive, RotateCcw, RefreshCw,
-  LayoutGrid, List, IndianRupee, Tag, Hash, MoreHorizontal, Eye,
+  Package, Plus, Pencil, Archive, RotateCcw, RefreshCw, Loader2, Boxes,
+  LayoutGrid, List, Tag, Hash, MoreHorizontal, Eye, ChevronLeft, ChevronRight,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, message } from "@/lib/api/client";
+import { api, apiPage, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { StatTile, FilterChips, workspaceHref } from "@/components/shared/stat-tile";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import type { CrmProduct } from "@/lib/api/types";
@@ -52,12 +55,51 @@ function useLocalView(): [ViewMode, (v: ViewMode) => void] {
   return [view, (v: ViewMode) => { setView(v); try { localStorage.setItem("janus:products:view", v); } catch {} }];
 }
 
+const PAGE_SIZE = 50;
+type StatusFilter = "active" | "inactive" | "all";
+
+interface ProductSummary {
+  total: number;
+  active: number;
+  inactive: number;
+  missingSku: number;
+  missingHsn: number;
+  averagePrice: string;
+}
+
+/** One page of the catalogue from the server, with how many match in all. */
+function useProductPage(path: string) {
+  const [state, setState] = useState<{ path: string; rows?: CrmProduct[]; total?: number | null; error?: string } | null>(null);
+  const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    apiPage<CrmProduct>(path, { signal: controller.signal })
+      .then(({ rows, total }) => { if (!controller.signal.aborted) setState({ path, rows, total }); })
+      .catch((error) => { if (!controller.signal.aborted) setState((prev) => ({ path, rows: prev?.rows, total: prev?.total, error: message(error) })); });
+    return () => controller.abort();
+  }, [path, version]);
+  return { rows: state?.rows, total: state?.total ?? null, error: state?.path === path ? state.error : undefined, loading: state?.path !== path, reload };
+}
+
 export default function ProductsPage() {
+  return (
+    <Suspense fallback={<div className="flex h-64 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>}>
+      <Products />
+    </Suspense>
+  );
+}
+
+function Products() {
   const session = useSession();
-  const canWrite = can(session, "settings:manage");
-  const [showInactive, setShowInactive] = useState(false);
-  const products = useApi<CrmProduct[]>(`/products${showInactive ? "?all=true" : ""}`);
-  const [query, setQuery] = useState("");
+  // The same rule as the server: people who run settings or approve discounts set the catalogue.
+  const canWrite = can(session, "settings:manage") || can(session, "quotes:approve");
+  const [status, setStatus] = useState<StatusFilter>("active");
+  // Opened from an AI answer's "Based on", the page starts filtered to that product.
+  const initialQuery = useSearchParams().get("q") ?? "";
+  const [query, setQuery] = useState(initialQuery);
+  const [search, setSearch] = useState(initialQuery.trim());
+  const [page, setPage] = useState(0);
   const [editing, setEditing] = useState<Partial<CrmProduct> | null>(null);
   const [preview, setPreview] = useState<CrmProduct | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,19 +107,31 @@ export default function ProductsPage() {
   const [categoryFilter, setCategoryFilter] = useState<ProductCategory>("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  const all = products.data ?? [];
-  const filtered = useMemo(() => {
-    return all.filter((p) => {
-      const matchesQuery = `${p.name} ${p.sku ?? ""} ${p.description}`.toLowerCase().includes(query.toLowerCase());
-      const matchesCategory = categoryFilter === "all" || inferCategory(p) === categoryFilter;
-      return matchesQuery && matchesCategory;
-    });
-  }, [all, query, categoryFilter]);
+  // Search waits for a pause in typing, then asks the server.
+  useEffect(() => {
+    const next = query.trim();
+    if (next === search) return;
+    const timer = setTimeout(() => { setSearch(next); setPage(0); setSelectedIds(new Set()); }, 300);
+    return () => clearTimeout(timer);
+  }, [query, search]);
 
-  const activeCount = all.filter((p) => p.active).length;
-  const avgPrice = all.length > 0 ? all.reduce((s, p) => s + Number(p.unitPrice), 0) / all.length : 0;
-  const noSku = all.filter((p) => !p.sku).length;
-  const totalValue = all.reduce((s, p) => s + Number(p.unitPrice), 0);
+  const params = new URLSearchParams({ status, limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
+  if (search) params.set("q", search);
+  if (categoryFilter !== "all") params.set("kind", categoryFilter);
+  const products = useProductPage(`/products?${params.toString()}`);
+  const summary = useApi<ProductSummary>("/products/summary");
+  const reloadAll = () => { products.reload(); summary.reload(); };
+
+  const filtered = products.rows ?? [];
+  const total = products.total;
+  const first = filtered.length ? page * PAGE_SIZE + 1 : 0;
+  const last = page * PAGE_SIZE + filtered.length;
+  const hasMore = total !== null ? last < total : filtered.length === PAGE_SIZE;
+  const s = summary.data;
+
+  // A new filter or search starts from the first page, with nothing selected.
+  function refilter(apply: () => void) { apply(); setPage(0); setSelectedIds(new Set()); }
+  function goTo(next: number) { setPage(next); setSelectedIds(new Set()); }
 
   const toggleSelect = (id: string) => setSelectedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const allSelected = filtered.length > 0 && filtered.every((p) => selectedIds.has(p.id));
@@ -101,7 +155,7 @@ export default function ProductsPage() {
         toast.success("Product created");
       }
       setEditing(null);
-      products.reload();
+      reloadAll();
     } catch (e) {
       toast.error(message(e));
     } finally {
@@ -113,7 +167,7 @@ export default function ProductsPage() {
     try {
       await api(`/products/${product.id}`, { method: "PATCH", body: JSON.stringify({ active: !product.active }) });
       toast.success(product.active ? "Product deactivated" : "Product reactivated");
-      products.reload();
+      reloadAll();
     } catch (e) {
       toast.error(message(e));
     }
@@ -124,10 +178,12 @@ export default function ProductsPage() {
     if (!ids.length) return;
     setBusy(true);
     try {
-      await Promise.all(ids.map((id) => api(`/products/${id}`, { method: "PATCH", body: JSON.stringify({ active }) })));
-      toast.success(`${ids.length} product${ids.length !== 1 ? "s" : ""} ${active ? "activated" : "deactivated"}`);
+      // One request for the whole selection: all switch, or none do.
+      const { updated } = await api<{ updated: number }>("/products/bulk-active", { method: "POST", body: JSON.stringify({ ids, active }) });
+      const unchanged = ids.length - updated;
+      toast.success(`${updated} product${updated !== 1 ? "s" : ""} ${active ? "activated" : "deactivated"}${unchanged > 0 ? ` (${unchanged} already ${active ? "active" : "inactive"})` : ""}`);
       setSelectedIds(new Set());
-      products.reload();
+      reloadAll();
     } catch (e) {
       toast.error(message(e));
     } finally {
@@ -139,10 +195,10 @@ export default function ProductsPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Products & Services"
-        description={products.data ? `${all.length} product${all.length === 1 ? "" : "s"} · ${formatCurrencyINR(totalValue)} catalog value` : "Your product catalog"}
+        description="What you sell and quote: name, price, GST rate and HSN/SAC, picked on deals and quotes."
         actions={
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="secondary" onClick={() => products.reload()} aria-label="Refresh"><RefreshCw className="size-3.5" /></Button>
+            <Button size="sm" variant="secondary" onClick={reloadAll} aria-label="Refresh"><RefreshCw className="size-3.5" /></Button>
             {canWrite && (
               <Button size="sm" onClick={() => setEditing({ name: "", unit: "unit", unitPrice: "0", taxPct: "18", hsn: "", description: "" })}>
                 <Plus className="size-3.5" /> Add Product
@@ -152,33 +208,42 @@ export default function ProductsPage() {
         }
       />
 
-      {/* Summary cards */}
-      {all.length > 0 && (
-        <div className="grid gap-2 px-6 pb-3 sm:grid-cols-4">
-          {([
-            ["Total Products", String(all.length), "In your catalog", "bg-accent"],
-            ["Active", String(activeCount), `${all.length - activeCount} inactive`, "bg-emerald-500"],
-            ["Avg Unit Price", formatCurrencyINR(avgPrice), "Across all products", "bg-indigo-500"],
-            ["Missing SKU", String(noSku), noSku > 0 ? "Consider adding" : "All tagged", "bg-amber-500"],
-          ] as const).map(([title, value, detail, dot]) => (
-            <div key={title} className="rounded-xl border border-border bg-surface p-3">
-              <div className="flex items-center gap-1.5">
-                <span className={cn("size-1.5 rounded-full", dot)} />
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</span>
-              </div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg font-bold tabular-nums">{value}</span>
-                <span className="text-[11px] text-muted-foreground">{detail}</span>
-              </div>
-            </div>
-          ))}
+      {/* Where stock lives: a plain word on the split between selling and stocking. */}
+      <div className="mx-4 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 border border-border bg-surface-2 px-3 py-2 text-xs text-muted-foreground md:mx-6">
+        <Boxes className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 flex-1">
+          This is your sales catalogue. Stock levels, warehouses, purchase orders and dispatches are kept in Operations.
+          {!canWrite && " Only managers who approve discounts, or who run settings, change products and prices."}
+        </span>
+        <Link href={workspaceHref("operations-inventory", "products")} className="font-medium text-foreground underline-offset-2 hover:underline">
+          Open Products &amp; Stock
+        </Link>
+      </div>
+
+      {/* Summary: the whole catalogue, not just this page */}
+      {s && s.total > 0 && (
+        <div className="grid grid-cols-2 gap-2 px-4 pb-3 md:px-6 lg:grid-cols-4">
+          <StatTile label="Products" value={String(s.total)} detail="In your catalogue" />
+          <StatTile label="Active" value={String(s.active)} detail={`${s.inactive} inactive`} onSelect={() => refilter(() => setStatus("active"))} active={status === "active"} />
+          <StatTile label="Average price" value={formatCurrencyINR(Number(s.averagePrice))} detail="Before GST, per unit" />
+          <StatTile label="No HSN/SAC" value={String(s.missingHsn)} detail={s.missingHsn > 0 ? "Needed on a GST invoice" : "Every product has one"} tone={s.missingHsn > 0 ? "warning" : undefined} />
         </div>
       )}
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-3 border-b border-border px-6 pb-3">
-        <SearchInput value={query} onChange={setQuery} placeholder="Search products..." className="w-60" />
-        <Select value={categoryFilter} onValueChange={(v) => setCategoryFilter(v as ProductCategory)}>
+      <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 pb-3 md:px-6">
+        <SearchInput value={query} onChange={setQuery} placeholder="Search name, SKU, HSN…" className="w-full sm:w-60" />
+        <FilterChips<StatusFilter>
+          label="Status"
+          value={status}
+          onChange={(v) => refilter(() => setStatus(v))}
+          options={[
+            { value: "active", label: "Active", count: s?.active },
+            { value: "inactive", label: "Inactive", count: s?.inactive },
+            { value: "all", label: "All", count: s?.total },
+          ]}
+        />
+        <Select value={categoryFilter} onValueChange={(v) => refilter(() => setCategoryFilter(v as ProductCategory))}>
           <SelectTrigger className="h-8 w-36 text-xs"><SelectValue placeholder="All types" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All types</SelectItem>
@@ -187,9 +252,6 @@ export default function ProductsPage() {
             <SelectItem value="service">Service</SelectItem>
           </SelectContent>
         </Select>
-        <Button variant="outline" size="sm" onClick={() => setShowInactive(!showInactive)}>
-          {showInactive ? "Hide inactive" : "Show inactive"}
-        </Button>
         <div className="flex rounded-lg border border-border bg-surface-2 p-0.5">
           <button type="button" onClick={() => setView("table")} className={cn("flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors", view === "table" ? "bg-surface shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground")}><List className="size-3.5" /> Table</button>
           <button type="button" onClick={() => setView("grid")} className={cn("flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors", view === "grid" ? "bg-surface shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground")}><LayoutGrid className="size-3.5" /> Grid</button>
@@ -205,12 +267,14 @@ export default function ProductsPage() {
 
       {products.error && <p role="alert" className="mx-6 mt-3 rounded-lg border border-danger/30 bg-danger/10 px-4 py-2.5 text-sm text-danger">{products.error}</p>}
 
-      <div className="flex-1 overflow-auto px-6 py-4">
-        {filtered.length === 0 ? (
+      <div className="flex-1 overflow-auto px-4 py-4 md:px-6">
+        {products.loading && !products.rows ? (
+          <div className="flex h-40 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
+        ) : filtered.length === 0 ? (
           <EmptyState
             icon={Package}
-            title={query || categoryFilter !== "all" ? "No products match your filters" : "No products yet"}
-            description={query || categoryFilter !== "all" ? "Try a different search or category filter." : "Add your products and services to use in deals and quotes. Products can be in-house manufactured, externally sourced or services billed by time."}
+            title={search || categoryFilter !== "all" || status !== "active" ? "No products match your filters" : "No products yet"}
+            description={search || categoryFilter !== "all" || status !== "active" ? "Try a different search, status or type." : "Add your products and services to use in deals and quotes. Products can be in-house manufactured, externally sourced or services billed by time."}
             action={
               canWrite && !query ? (
                 <Button size="sm" onClick={() => setEditing({ name: "", unit: "unit", unitPrice: "0", taxPct: "18", hsn: "", description: "" })}>
@@ -311,6 +375,17 @@ export default function ProductsPage() {
               );
             })}
           </div>
+        )}
+        {(page > 0 || hasMore) && filtered.length > 0 && (
+          <nav aria-label="Pages" className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="tabular-nums">
+              {total !== null ? `${first}–${last} of ${total}` : `${first}–${last}`}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" disabled={page === 0 || products.loading} onClick={() => goTo(page - 1)}><ChevronLeft className="size-3.5" /> Previous</Button>
+              <Button size="sm" variant="outline" disabled={!hasMore || products.loading} onClick={() => goTo(page + 1)}>Next <ChevronRight className="size-3.5" /></Button>
+            </div>
+          </nav>
         )}
       </div>
 

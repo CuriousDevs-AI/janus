@@ -16,7 +16,7 @@ from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, schemas
+from janus_api.crm import background, crm_access, schemas
 from janus_api.crm.analytics import CONNECTED_OUTCOMES
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 from janus_api.crm.service import visible_owners
@@ -684,6 +684,17 @@ async def create_activity(
     crm_id: int | None = int(data.crmId) if data.crmId else None
     if crm_id is None:
         crm_id = (lead.crm_id if lead else None) or (deal.crm_id if deal else None)
+    follow_up_on = None
+    if data.kind == "note":
+        # A note belongs to the lead and its deal alike, so it shows on both (crm/notes.py).
+        if lead_id is None and deal is not None:
+            lead_id = deal.lead_id
+        if deal_id is None and lead is not None:
+            deal_id = await db.scalar(
+                select(Deal.id).where(Deal.tenant_id == tenant_id, Deal.lead_id == lead.id)
+            )
+        if data.dueAt and data.outcome == "follow_up":
+            follow_up_on = data.dueAt.astimezone(IST).date()
 
     a = Activity(
         tenant_id=tenant_id,
@@ -705,6 +716,7 @@ async def create_activity(
         source="manual",
         crm_id=crm_id,
         location=data.location.strip(),
+        follow_up_on=follow_up_on,
         completed_at=(min(data.dueAt, ts) if data.dueAt else ts) if done else None,
         completed_by=user_id if done else None,
     )
@@ -721,6 +733,8 @@ async def create_activity(
             "assigned_to": assigned_to,
         },
     )
+    if a.lead_id:
+        await background.rescore_later(db, tenant_id, a.lead_id)
     return await _enrich(db, a)
 
 
@@ -851,6 +865,7 @@ async def complete_activity(
 
     if a.lead_id:
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
+        await background.rescore_later(db, tenant_id, a.lead_id)
 
     return await _enrich(db, a)
 

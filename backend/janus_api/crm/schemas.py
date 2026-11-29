@@ -15,6 +15,8 @@ from pydantic import (
     model_validator,
 )
 
+from janus_api.crm import gst
+
 # ---------------------------------------------------------------------------
 # CRM Workspaces
 # ---------------------------------------------------------------------------
@@ -79,8 +81,11 @@ class CrmWorkspaceOut(BaseModel):
 
 
 class CrmMemberIn(BaseModel):
+    """Who to add: a person (userId, as the members directory lists them) or a membership."""
+
     model_config = ConfigDict(extra="forbid")
-    membershipId: str
+    membershipId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
+    userId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
     role: str | None = "member"
 
 
@@ -93,6 +98,7 @@ class CrmMemberOut(BaseModel):
     id: str
     crmId: str
     membershipId: str
+    userId: str | None = None
     memberName: str | None = None
     role: str
     createdAt: datetime
@@ -119,6 +125,8 @@ class ManualLeadIn(BaseModel):
     requirement: str = Field(default="", max_length=4000)
     # Set to true after the user has seen and dismissed the duplicate warning.
     skipDuplicateCheck: bool = False
+    # Someone else to own it from the start (a manager handing it on); empty: the person adding it.
+    ownerId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
 
     @field_validator("phone", "email", mode="before")
     @classmethod
@@ -139,6 +147,9 @@ class ContactOut(BaseModel):
     consentSource: str | None
     consentUpdatedAt: datetime | None
     accountId: str | None = None
+    # The billing profile in use: the company's when the person is in one ("company"), else the
+    # person's own as an individual customer ("person"). Never two copies.
+    billingOn: Literal["company", "person"] = "person"
     paymentTerms: str | None = None
     creditLimit: int | None = None
     gstin: str | None = None
@@ -147,13 +158,19 @@ class ContactOut(BaseModel):
 
 
 def check_gstin(value: str | None) -> str | None:
-    """An Indian GSTIN: 2-digit state, 10-character PAN, entity number, 'Z', check character."""
+    """A GSTIN as it is kept: trimmed, in capitals. Whether it is a real one (state code and
+    check character) is checked by accounts.check_billing, so the reason reaches the person."""
     if value is None or not value.strip():
         return value
-    cleaned = value.strip().upper()
-    if not re.fullmatch(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]", cleaned):
-        raise ValueError("Enter a valid 15-character GSTIN, like 27ABCDE1234F1Z5.")
-    return cleaned
+    return value.strip().upper()
+
+
+def check_state(value: str | None) -> str | None:
+    """A place of supply by the state list's name when it is one (an old name or a code is
+    read too); anything else is refused by accounts.check_billing."""
+    if value is None or not value.strip():
+        return None if value is None else ""
+    return gst.state_name(value) or value.strip()
 
 
 class ContactUpdate(BaseModel):
@@ -163,15 +180,22 @@ class ContactUpdate(BaseModel):
     phone: str | None = Field(default=None, max_length=64)
     email: EmailStr | None = None
     company: str = Field(default="", max_length=200)
+    # The billing profile. For a person in a company these are the company's (one GST profile
+    # per company) and are saved on it; a GSTIN needs a company.
     paymentTerms: str | None = Field(default=None, max_length=30)
-    creditLimit: int | None = None
-    gstin: str | None = Field(default=None, max_length=15)
+    creditLimit: int | None = Field(default=None, ge=0)
+    gstin: str | None = Field(default=None, max_length=20)
     placeOfSupply: str | None = Field(default=None, max_length=60)
 
     @field_validator("gstin")
     @classmethod
     def gstin_format(cls, value: str | None) -> str | None:
         return check_gstin(value)
+
+    @field_validator("placeOfSupply")
+    @classmethod
+    def state_from_list(cls, value: str | None) -> str | None:
+        return check_state(value)
 
 
 class ContactConsentUpdate(BaseModel):
@@ -327,6 +351,47 @@ class DealUpdate(DealValues):
     forecastCategory: ForecastCategory | None = None
 
 
+class DealStageTotal(BaseModel):
+    stage: str
+    count: int
+    amount: str
+
+
+class DealBulkIn(BaseModel):
+    """One change for many deals: a new owner, a new stage or a new expected close date."""
+
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[str, StringConstraints(pattern=r"^\d{1,18}$")]] = Field(
+        min_length=1, max_length=200
+    )
+    action: Literal["owner", "stage", "close_date"]
+    ownerId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
+    stage: DealStage | None = None
+    expectedCloseAt: date | None = None
+    lostCategory: LostCategory | None = None
+    lostReason: LostNote = ""
+
+    @model_validator(mode="after")
+    def needs_value(self) -> "DealBulkIn":
+        if self.action == "stage" and not self.stage:
+            raise ValueError("Choose the stage to move the deals to.")
+        if self.action == "stage" and self.stage == "lost" and not self.lostCategory:
+            raise ValueError("Say why these deals were lost.")
+        if self.action == "close_date" and self.expectedCloseAt is None:
+            raise ValueError("Choose the new close date.")
+        return self
+
+
+class DealBulkFailure(BaseModel):
+    id: str
+    reason: str
+
+
+class DealBulkOut(BaseModel):
+    changed: int
+    failed: list[DealBulkFailure]
+
+
 class DealOwnerIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ownerId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
@@ -416,6 +481,8 @@ class NoteOut(BaseModel):
     author: str | None
     nextFollowUpOn: date | None
     createdAt: datetime
+    # What the note was written on: the lead, its deal, or the customer as a whole.
+    about: Literal["lead", "deal", "customer"] = "lead"
 
 
 class CustomerNoteIn(BaseModel):
@@ -431,6 +498,11 @@ class CustomerNoteOut(BaseModel):
     body: str
     author: str | None
     createdAt: datetime
+    # Written on the customer as a whole, or on one of their leads or deals.
+    about: Literal["lead", "deal", "customer"] = "customer"
+    leadId: str | None = None
+    dealId: str | None = None
+    nextFollowUpOn: date | None = None
 
 
 class AssignIn(BaseModel):
@@ -445,13 +517,6 @@ class AssignIn(BaseModel):
 class AssignOut(BaseModel):
     assigned: int
     ownerName: str | None
-
-
-class LostReasonOut(BaseModel):
-    category: str
-    label: str
-    count: int
-    value: str
 
 
 class CustomerListRow(BaseModel):
@@ -590,7 +655,7 @@ class ActivityRescheduleIn(BaseModel):
 
 class ActivityBulkIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ids: list[str] = Field(min_length=1, max_length=50)
+    ids: list[str] = Field(min_length=1, max_length=200)
     action: Literal["complete", "reassign", "reschedule", "delete"]
     assigneeId: str | None = None
     dueAt: datetime | None = None
@@ -758,6 +823,31 @@ class ProductOut(BaseModel):
     createdAt: datetime
 
 
+class ProductSummaryOut(BaseModel):
+    """Counts over the whole catalogue, for the page header (the list itself is paged)."""
+
+    total: int
+    active: int
+    inactive: int
+    missingSku: int
+    missingHsn: int
+    averagePrice: str
+
+
+class ProductBulkActiveIn(BaseModel):
+    """Switch many products on or off in one request."""
+
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[str, StringConstraints(pattern=r"^\d{1,18}$")]] = Field(
+        min_length=1, max_length=500
+    )
+    active: bool
+
+
+class ProductBulkActiveOut(BaseModel):
+    updated: int
+
+
 # ---------------------------------------------------------------------------
 # Deal items
 # ---------------------------------------------------------------------------
@@ -848,6 +938,14 @@ class ContactBulkAssignIn(BaseModel):
     ownerId: str | None = None
 
 
+class ContactBulkTagIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    contactIds: list[Annotated[str, StringConstraints(pattern=r"^\d{1,18}$")]] = Field(
+        min_length=1, max_length=100
+    )
+    tagId: str = Field(pattern=r"^\d{1,18}$")
+
+
 class BulkResult(BaseModel):
     affected: int
 
@@ -901,6 +999,8 @@ class LeadNoteWithLead(BaseModel):
     author: str | None
     nextFollowUpOn: date | None
     createdAt: datetime
+    about: Literal["lead", "deal"] = "lead"
+    dealId: str | None = None
 
 
 class ContactDetailOut(BaseModel):
@@ -915,37 +1015,8 @@ class ContactDetailOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Dashboard & Reports
+# Lead source names
 # ---------------------------------------------------------------------------
-
-
-class DashboardStats(BaseModel):
-    totalLeads: int
-    newLeadsToday: int
-    newLeadsWeek: int
-    openDeals: int
-    pipelineValue: str
-    wonValue: str
-    wonDeals: int
-    lostDeals: int
-    conversionRate: str
-    avgCycleDays: str | None
-
-
-class FunnelData(BaseModel):
-    stage: str
-    count: int
-    value: str
-
-
-class RepPerformance(BaseModel):
-    ownerId: str | None
-    name: str
-    leads: int
-    wonDeals: int
-    wonValue: str
-    openLeads: int
-    conversionRate: str
 
 
 _SOURCE_LABELS: dict[str, str] = {
@@ -964,58 +1035,6 @@ _SOURCE_LABELS: dict[str, str] = {
 }
 
 
-class SourceBreakdown(BaseModel):
-    source: str
-    sourceLabel: str = ""
-    leads: int
-    won: int
-    wonValue: str
-    conversionRate: str
-
-
-class DailyPoint(BaseModel):
-    date: str
-    leads: int
-    wonDeals: int
-    wonValue: str
-
-
-class RevenueTrendPoint(BaseModel):
-    month: str
-    wonDeals: int
-    wonValue: str
-    cumulativeValue: str
-
-
-class CycleTrendPoint(BaseModel):
-    month: str
-    avgDays: float | None
-    deals: int
-
-
-class ActivityStatsOut(BaseModel):
-    kind: str
-    count: int
-    completed: int
-
-
-# ---------------------------------------------------------------------------
-# Contacts list
-# ---------------------------------------------------------------------------
-
-
-class ContactListRow(BaseModel):
-    id: str
-    name: str
-    phone: str | None
-    email: str | None
-    company: str
-    whatsappOptIn: bool
-    doNotContact: bool
-    createdAt: datetime
-    tags: list["TagOut"] = []
-
-
 # ---------------------------------------------------------------------------
 # Lead scoring
 # ---------------------------------------------------------------------------
@@ -1029,7 +1048,7 @@ class LeadScoreOut(BaseModel):
 
 
 class BulkScoreResult(BaseModel):
-    scored: int
+    queued: int  # open leads the worker will rescore in the background
 
 
 # ---------------------------------------------------------------------------
@@ -1177,53 +1196,26 @@ class AttachmentOut(BaseModel):
     sizeBytes: int
     uploadedBy: str
     createdAt: datetime
-
-
-# ---------------------------------------------------------------------------
-# Email templates
-# ---------------------------------------------------------------------------
-
-
-class EmailTemplateIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=200)
-    subject: str = Field(default="", max_length=500)
-    bodyHtml: str = Field(default="", max_length=50000)
-    variables: list[str] = Field(default_factory=list)
-    category: str | None = Field(default=None, max_length=50)
-
-
-class EmailTemplateUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    subject: str | None = Field(default=None, max_length=500)
-    bodyHtml: str | None = Field(default=None, max_length=50000)
-    variables: list[str] | None = None
+    # 'file' (download at /attachments/{id}/file) or 'link' (open url).
+    kind: str = "file"
+    url: str | None = None
+    note: str = ""
     category: str | None = None
-    active: bool | None = None
+    uploadedByName: str | None = None
 
 
-class EmailTemplateOut(BaseModel):
-    id: str
-    name: str
-    subject: str
-    bodyHtml: str
-    variables: list[str]
-    category: str | None
-    active: bool
-    createdBy: str
-    createdAt: datetime
-    updatedAt: datetime
+class AttachmentLinkIn(BaseModel):
+    """A link to a document kept elsewhere (Drive, OneDrive, a portal), filed on a CRM record."""
 
+    title: str = Field(min_length=3, max_length=255)
+    url: str = Field(min_length=10, max_length=2048, pattern=r"^https?://\S+$")
+    note: str = Field(default="", max_length=2000)
+    category: str | None = Field(default=None, max_length=40)
 
-class TemplateRenderIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    context: dict[str, str] = Field(default_factory=dict)
-
-
-class TemplateRenderOut(BaseModel):
-    subject: str
-    bodyHtml: str
+    @field_validator("title", "url", "note", mode="before")
+    @classmethod
+    def strip(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
 
 
 # ---------------------------------------------------------------------------
@@ -1328,6 +1320,11 @@ class DuplicateGroupOut(BaseModel):
     resolvedAt: datetime | None
 
 
+class DuplicateScanOut(BaseModel):
+    scannedAt: datetime | None  # when customers were last checked; None before the first check
+    scanning: bool  # a check is waiting or running
+
+
 class MergeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     winnerId: str
@@ -1413,7 +1410,7 @@ class AccountIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=200)
-    gstin: str | None = Field(default=None, max_length=15)
+    gstin: str | None = Field(default=None, max_length=20)
     placeOfSupply: str | None = Field(default=None, max_length=60)
     paymentTerms: str | None = Field(default=None, max_length=30)
     creditLimit: int | None = Field(default=None, ge=0)
@@ -1425,6 +1422,11 @@ class AccountIn(BaseModel):
     @classmethod
     def gstin_format(cls, value: str | None) -> str | None:
         return check_gstin(value)
+
+    @field_validator("placeOfSupply")
+    @classmethod
+    def state_from_list(cls, value: str | None) -> str | None:
+        return check_state(value)
 
 
 class AccountRow(BaseModel):
