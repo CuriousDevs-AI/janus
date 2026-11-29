@@ -9,6 +9,7 @@ import { useWorkspace } from "@/components/layout/workspace-context";
 import { Button } from "@/components/ui/button";
 import { CallPill } from "@/components/team/voice-stage";
 import { NotificationBell } from "@/components/layout/notification-bell";
+import { CrmPicker } from "@/components/crm/crm-picker";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { roleLabel } from "@/lib/access";
 import { cn, initials } from "@/lib/utils";
@@ -67,6 +68,7 @@ export function Topbar() {
         </Button>
         <div className="flex min-w-0 items-center gap-2">
           <span className="max-w-[50vw] truncate text-sm font-medium sm:max-w-[280px]">{workspace.name}</span>
+          <CrmPicker />
         </div>
       </div>
       <div className="flex items-center gap-3">

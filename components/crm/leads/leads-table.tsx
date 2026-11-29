@@ -142,16 +142,13 @@ export function LeadsTable({
                 onCheckedChange={(checked) => setSelectedIds(checked ? rows.map(({ lead }) => lead.id) : [])}
               />
             </th>
-            <SortTh active={sortBy} asc="name_asc" desc="name_desc" onSort={setSortBy} className="w-[180px] min-w-[180px]">Name</SortTh>
+            <SortTh active={sortBy} asc="name" desc="newest" onSort={setSortBy} className="w-[180px] min-w-[180px]">Name</SortTh>
             <th className="w-[140px] min-w-[120px] px-3 py-2 font-medium">Phone</th>
-            <SortTh active={sortBy} asc="stage_asc" desc="stage_desc" onSort={setSortBy} className="w-24 min-w-24">Stage</SortTh>
+            <th className="w-24 min-w-24 whitespace-nowrap px-3 py-2 font-medium">Stage</th>
             {orderedOptionalColumns.map(({ key, label: columnLabel }) => {
               if (!visibleColumns[key]) return null;
               const sortable: Record<string, { asc: SortKey; desc: SortKey } | undefined> = {
                 followUp: { asc: "follow_up", desc: "newest" },
-                email: { asc: "email_asc", desc: "email_desc" },
-                company: { asc: "company_asc", desc: "company_desc" },
-                owner: { asc: "owner_asc", desc: "owner_desc" },
                 created: { asc: "oldest", desc: "newest" },
               };
               const s = sortable[key];

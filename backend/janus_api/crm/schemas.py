@@ -124,6 +124,8 @@ class ManualLeadIn(BaseModel):
     requirement: str = Field(default="", max_length=4000)
     # Set to true after the user has seen and dismissed the duplicate warning.
     skipDuplicateCheck: bool = False
+    # Someone else to own it from the start (a manager handing it on); empty: the person adding it.
+    ownerId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
 
     @field_validator("phone", "email", mode="before")
     @classmethod

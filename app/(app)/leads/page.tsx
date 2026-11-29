@@ -75,6 +75,11 @@ import { ImportDialog } from "@/components/crm/import-dialog";
 import { LeadsBoard } from "@/components/crm/leads-board";
 import { DealForm } from "@/components/deals/deal-form";
 import { useCrmContext } from "@/lib/hooks/use-crm-context";
+import { apiPage } from "@/lib/api/client";
+import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
+import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
+import { useCrmLabel } from "@/components/crm/crm-picker";
+import { usePersistedState } from "@/lib/use-persisted-state";
 
 import type { Row, EditForm, OptionalColumn, SortKey } from "@/components/crm/leads/types";
 import { optionalColumns } from "@/components/crm/leads/types";
@@ -82,13 +87,36 @@ import { blankEditForm, leadBody } from "@/components/crm/leads/lead-helpers";
 import { LeadQualityBar, LeadQualityAnalysis, type LeadSummary } from "@/components/crm/leads/leads-quality";
 import { LeadsTable } from "@/components/crm/leads/leads-table";
 
+const LEAD_FILTERS = {
+  q: "",
+  stage: "all",
+  source: "all",
+  owner: "all",
+  followUp: "all",
+  tag: "",
+  notContacted: "",
+  sort: "newest",
+  new: "",
+};
+
 export default function LeadsPage() {
   const session = useSession();
-  const { crms, multiCrm } = useCrmContext();
-  const [crmFilter, setCrmFilter] = useState<string>("all");
-  const crmParam = multiCrm && crmFilter !== "all" ? `&crm_id=${crmFilter}` : "";
+  const { crms, multiCrm, selectedId: crmId } = useCrmContext();
+  const crmLabel = useCrmLabel();
+  const crmParam = multiCrm && crmId ? `&crm_id=${crmId}` : "";
   const canWrite = can(session, "leads:write");
-  const [after, setAfter] = useState("0");
+  // Every filter lives in the page link, so a filtered list can be shared and Back restores it.
+  const { filters, setFilters, clear: clearFilters, active: filtersActive } = useUrlFilters(LEAD_FILTERS);
+  const stageFilter = filters.stage;
+  const sourceFilter = filters.source;
+  const ownerFilter = filters.owner === "me" ? "mine" : filters.owner === "none" ? "none" : "all";
+  const followUpFilter = filters.followUp as "all" | "has" | "overdue" | "none" | "due";
+  const sortBy = filters.sort as SortKey;
+  const setStageFilter = (stage: string) => setFilters({ stage });
+  const setSourceFilter = (source: string) => setFilters({ source });
+  const setOwnerFilter = (owner: "all" | "mine" | "none") => setFilters({ owner: owner === "mine" ? "me" : owner });
+  const setFollowUpFilter = (followUp: string) => setFilters({ followUp });
+  const setSortBy = (sort: SortKey) => setFilters({ sort });
   const [version, setVersion] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [perPage, setPerPage] = useState<25 | 50 | 100>(() => {
@@ -102,11 +130,7 @@ export default function LeadsPage() {
     try { return (localStorage.getItem("janus:leads:view") as "table" | "board" | "quality") || "table"; } catch { return "table"; }
   });
   const setView = (v: "table" | "board" | "quality") => { setViewRaw(v); try { localStorage.setItem("janus:leads:view", v); } catch {} };
-  const [query, setQuery] = useState("");
-  const [stageFilter, setStageFilter] = useState("all");
-  const [dueOnly, setDueOnly] = useState(false);
-  const [sourceFilter, setSourceFilter] = useState("all");
-  const [ownerFilter, setOwnerFilter] = useState<"all" | "mine" | "none">("all");
+  const [query, setQuery] = useState(filters.q);
   const [editing, setEditing] = useState<Row | null>(null);
   const [deleting, setDeleting] = useState<Row | null>(null);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
@@ -129,51 +153,63 @@ export default function LeadsPage() {
     setVisibleColumnsRaw(cols);
     try { localStorage.setItem("janus:leads:columns", JSON.stringify(cols)); } catch {}
   };
-  const [columnOrder, setColumnOrder] = useState<OptionalColumn[]>(optionalColumns.map(({ key }) => key));
-  const [sortBy, setSortBy] = useState<SortKey>("newest");
-  const [followUpFilter, setFollowUpFilter] = useState<"all" | "has" | "overdue" | "none">("all");
+  // The column order is kept per person in this browser, like which columns show.
+  const [columnOrder, setColumnOrder] = usePersistedState<OptionalColumn[]>("janus:leads:columnOrder", optionalColumns.map(({ key }) => key));
   const [draggingColumn, setDraggingColumn] = useState<OptionalColumn | null>(null);
-  const [serverQuery, setServerQuery] = useState("");
+  const apiFilters = apiQuery({
+    q: filters.q.trim(),
+    stage: stageFilter !== "all" ? stageFilter : null,
+    source: sourceFilter !== "all" ? sourceFilter : null,
+    owner: filters.owner !== "all" ? filters.owner : null,
+    follow_up: followUpFilter !== "all" ? followUpFilter : null,
+    not_contacted: filters.notContacted === "1",
+    tag_id: filters.tag || null,
+    crm_id: multiCrm && crmId ? crmId : null,
+  });
+  const listKey = `${apiFilters}|${sortBy}|${perPage}`;
+  const pages = useCursorPages(listKey);
+  const after = pages.after;
   const [result, setResult] = useState<{
-    after: string;
+    key: string;
     rows: Row[];
+    total: number | null;
     error?: string;
   } | null>(null);
 
+  // Typing searches after a pause, and replaces the link rather than adding to Back.
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setServerQuery(query.trim());
-      setAfter("0");
-    }, 300);
+    if (query.trim() === filters.q.trim()) return;
+    const timer = setTimeout(() => setFilters({ q: query.trim() }, { replace: true }), 300);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, filters.q, setFilters]);
+  // The link changed (Back, a shared link, Clear): the search box shows its search.
+  const [linkQuery, setLinkQuery] = useState(filters.q);
+  if (linkQuery !== filters.q) { setLinkQuery(filters.q); setQuery(filters.q); }
 
   useEffect(() => {
     const controller = new AbortController();
-    const load = async () => {
-      const searchParam = serverQuery ? `&q=${encodeURIComponent(serverQuery)}` : "";
-      const stageParam = stageFilter !== "all" ? `&stage=${encodeURIComponent(stageFilter)}` : "";
-      const sourceParam = sourceFilter !== "all" ? `&source=${encodeURIComponent(sourceFilter)}` : "";
-      const ownerParam = ownerFilter === "mine" ? `&owner_id=${session.user.id}` : "";
-      const leads = await api<Lead[]>(`/leads?limit=${perPage}&after_id=${after}${searchParam}${stageParam}${sourceParam}${ownerParam}${crmParam}`, {
-        signal: controller.signal,
+    const key = `${listKey}|${after}|${version}`;
+    const sort = sortBy !== "newest" ? `&sort=${sortBy}` : "";
+    apiPage<Lead>(`/leads?limit=${perPage}&after_id=${after}${apiFilters ? `&${apiFilters}` : ""}${sort}`, { signal: controller.signal })
+      .then(({ rows, total }) => {
+        if (controller.signal.aborted) return;
+        setResult({ key, rows: rows.map((lead) => ({ lead })), total });
+        setRefreshing(false);
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        setResult({ key, rows: [], total: null, error: message(error) });
+        setRefreshing(false);
       });
-      if (!controller.signal.aborted) {
-        setResult({
-          after,
-          rows: leads.map((lead) => ({ lead })),
-        });
-        setRefreshing(false);
-      }
-    };
-    load().catch((error) => {
-      if (!controller.signal.aborted) {
-        setResult({ after, rows: [], error: message(error) });
-        setRefreshing(false);
-      }
-    });
     return () => controller.abort();
-  }, [after, version, serverQuery, stageFilter, sourceFilter, ownerFilter, session.user.id, crmParam, crmFilter, perPage]);
+  }, [listKey, after, version, apiFilters, sortBy, perPage]);
+
+  // A link with ?new=1 (from a CRM Workspace) opens Add lead.
+  const addOpen = adding || (filters.new === "1" && canWrite);
+  const setAddOpen = (open: boolean) => {
+    setAdding(open);
+    if (!open && filters.new) setFilters({ new: null }, { replace: true });
+  };
 
   useEffect(() => {
     const onAdd = () => setAdding(true);
@@ -191,7 +227,8 @@ export default function LeadsPage() {
     return () => { window.removeEventListener("janus:add-lead", onAdd); window.removeEventListener("janus:import-leads", onImport); document.removeEventListener("keydown", onKey); };
   }, [canWrite]);
 
-  const loaded = result?.after === after ? result : null;
+  // After a change on this page the rows on screen stay until the refreshed page arrives.
+  const loaded = result && result.key.startsWith(`${listKey}|${after}|`) ? result : null;
   const canEditRows = canWrite;
   const canAssign = session.permissions.includes("*") || can(session, "leads:assign");
   const members = useApi<{ user_id: string | number; name: string; status: string }[]>(canAssign ? "/members/directory" : null);
@@ -199,54 +236,19 @@ export default function LeadsPage() {
   const [assigning, setAssigning] = useState(false);
   const [assignTo, setAssignTo] = useState("none");
   const leadSummary = useApi<LeadSummary>(`/leads/summary?_=1${crmParam}&v=${version}`);
-  const filterOpts = useApi<{ stages: string[]; sources: string[]; owners: { id: string; name: string }[] }>(`/leads/filter-options?_=1${crmParam}`);
-  const sources = filterOpts.data?.sources ?? [...new Set(loaded?.rows.map(({ lead }) => lead.source) || [])];
-  const sourceCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const { lead } of loaded?.rows ?? []) counts[lead.source] = (counts[lead.source] || 0) + 1;
-    return counts;
-  }, [loaded]);
-  const rows = useMemo(() => {
-    const filtered = loaded?.rows.filter(({ lead }) => {
-      if (stageFilter !== "all" && lead.stage !== stageFilter) return false;
-      if (sourceFilter !== "all" && lead.source !== sourceFilter) return false;
-      if (dueOnly && !isDue(lead.nextFollowUpOn)) return false;
-      if (ownerFilter === "mine" && lead.ownerId !== session.user.id) return false;
-      if (ownerFilter === "none" && lead.ownerId) return false;
-      if (followUpFilter === "has" && !lead.nextFollowUpOn) return false;
-      if (followUpFilter === "overdue" && !isOverdue(lead.nextFollowUpOn)) return false;
-      if (followUpFilter === "none" && lead.nextFollowUpOn) return false;
-      return true;
-    }) || [];
-    const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
-    if (sortBy === "oldest") return [...filtered].reverse();
-    if (sortBy === "follow_up") return [...filtered].sort((a, b) => {
-      const af = a.lead.nextFollowUpOn ?? "";
-      const bf = b.lead.nextFollowUpOn ?? "";
-      if (!af && !bf) return 0;
-      if (!af) return 1;
-      if (!bf) return -1;
-      return af.localeCompare(bf);
-    });
-    if (sortBy === "last_activity") return [...filtered].sort((a, b) => (b.lead.lastActivityAt ?? "").localeCompare(a.lead.lastActivityAt ?? ""));
-    if (sortBy === "name_asc") return [...filtered].sort((a, b) => cmp(a.lead.contactName, b.lead.contactName));
-    if (sortBy === "name_desc") return [...filtered].sort((a, b) => cmp(b.lead.contactName, a.lead.contactName));
-    if (sortBy === "stage_asc") return [...filtered].sort((a, b) => cmp(a.lead.stage, b.lead.stage));
-    if (sortBy === "stage_desc") return [...filtered].sort((a, b) => cmp(b.lead.stage, a.lead.stage));
-    if (sortBy === "owner_asc") return [...filtered].sort((a, b) => cmp(a.lead.ownerName ?? "", b.lead.ownerName ?? ""));
-    if (sortBy === "owner_desc") return [...filtered].sort((a, b) => cmp(b.lead.ownerName ?? "", a.lead.ownerName ?? ""));
-    if (sortBy === "email_asc") return [...filtered].sort((a, b) => cmp(a.lead.email ?? "", b.lead.email ?? ""));
-    if (sortBy === "email_desc") return [...filtered].sort((a, b) => cmp(b.lead.email ?? "", a.lead.email ?? ""));
-    if (sortBy === "company_asc") return [...filtered].sort((a, b) => cmp(a.lead.company ?? "", b.lead.company ?? ""));
-    if (sortBy === "company_desc") return [...filtered].sort((a, b) => cmp(b.lead.company ?? "", a.lead.company ?? ""));
-    return filtered;
-  }, [loaded, sourceFilter, stageFilter, dueOnly, ownerFilter, followUpFilter, session.user.id, sortBy]);
+  const filterOpts = useApi<{ stages: string[]; sources: string[]; stageCounts: Record<string, number>; sourceCounts: Record<string, number>; owners: { id: string; name: string; count: number }[] }>(`/leads/filter-options?_=1${crmParam}&v=${version}`);
+  const tags = useApi<{ id: string; name: string }[]>("/tags");
+  const sources = filterOpts.data?.sources ?? [];
+  // Counted on the server over every lead this person may see, not the page on screen.
+  const sourceCounts = filterOpts.data?.sourceCounts ?? {};
+  // The server already filtered and sorted the whole list; the page shows what it sent.
+  const rows = useMemo(() => loaded?.rows ?? [], [loaded]);
   const allVisibleSelected = rows.length > 0 && rows.every(({ lead }) => selectedIds.includes(lead.id));
   const orderedOptionalColumns = columnOrder
     .map((key) => optionalColumns.find((column) => column.key === key))
     .filter((column): column is { key: OptionalColumn; label: string } => Boolean(column));
   const resetColumns = () => {
-    setVisibleColumns({ crm: multiCrm, followUp: true, email: false, company: false, source: false, owner: false, score: false, created: false });
+    setVisibleColumns({ crm: multiCrm, followUp: true, email: false, company: false, source: false, owner: true, score: false, created: false });
     setColumnOrder(optionalColumns.map(({ key }) => key));
   };
 
@@ -394,7 +396,7 @@ export default function LeadsPage() {
     }
   }
 
-  const filtersActive = query.trim() || stageFilter !== "all" || sourceFilter !== "all" || dueOnly || ownerFilter !== "all" || crmFilter !== "all" || followUpFilter !== "all";
+  const resetFilters = () => { setQuery(""); clearFilters(); };
   // Counted on the server over every lead in view, not just this page.
   const dueCount = leadSummary.data?.dueSoon ?? 0;
 
@@ -402,9 +404,10 @@ export default function LeadsPage() {
     <div className={cn("mx-auto flex flex-col", view === "board" ? "board-shell h-full" : "max-w-[1500px]")}>
       <PageHeader
         title="Leads"
-        description="Every enquiry in one searchable pipeline."
+        description={crmLabel ? `Every enquiry in ${crmLabel}, in one searchable pipeline.` : "Every enquiry in one searchable pipeline."}
         actions={
           <>
+            <ExportMenu kind="leads" query={`${apiFilters}${sortBy !== "newest" ? `${apiFilters ? "&" : ""}sort=${sortBy}` : ""}`} total={loaded?.total} />
             <Button size="sm" variant="ghost" disabled={refreshing} onClick={() => { setRefreshing(true); setVersion((value) => value + 1); }} className="gap-1.5 text-muted-foreground hover:text-foreground">
               {refreshing ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCw className="size-3.5" />}
               {refreshing ? "Refreshing…" : "Refresh"}
@@ -478,7 +481,7 @@ export default function LeadsPage() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", followUpFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-              <CalendarClock className="size-3" />{followUpFilter === "all" ? "Follow-up" : followUpFilter === "has" ? "Has follow-up" : followUpFilter === "overdue" ? "Overdue" : "No follow-up"}
+              <CalendarClock className="size-3" />{followUpFilter === "all" ? "Follow-up" : followUpFilter === "has" ? "Has follow-up" : followUpFilter === "overdue" ? "Overdue" : followUpFilter === "due" ? "Due by today" : "No follow-up"}
               {followUpFilter === "all" && dueCount > 0 && <span className="ml-0.5 tabular-nums text-warning">({dueCount})</span>}
             </button>
           </DropdownMenuTrigger>
@@ -486,41 +489,44 @@ export default function LeadsPage() {
             <DropdownMenuItem onSelect={() => setFollowUpFilter("all")} className={followUpFilter === "all" ? "font-semibold" : ""}>All</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setFollowUpFilter("has")} className={followUpFilter === "has" ? "font-semibold" : ""}>Has follow-up</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setFollowUpFilter("overdue")} className={cn(followUpFilter === "overdue" ? "font-semibold" : "", "text-warning")}>Overdue{dueCount > 0 && <span className="ml-auto text-[10px] tabular-nums">{dueCount}</span>}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFollowUpFilter("due")} className={followUpFilter === "due" ? "font-semibold" : ""}>Due today or overdue</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setFollowUpFilter("none")} className={followUpFilter === "none" ? "font-semibold" : ""}>No follow-up</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        {multiCrm && (
+        {(tags.data?.length ?? 0) > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", crmFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-                <Building2 className="size-3" />{crmFilter === "all" ? "CRM" : crms.find((c) => c.id === crmFilter)?.name ?? "CRM"}
+              <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.tag ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
+                {filters.tag ? tags.data?.find((t) => t.id === filters.tag)?.name ?? "Tag" : "Tag"}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              <DropdownMenuItem onSelect={() => setCrmFilter("all")} className={crmFilter === "all" ? "font-semibold" : ""}>All CRMs</DropdownMenuItem>
-              {crms.map((c) => <DropdownMenuItem key={c.id} onSelect={() => setCrmFilter(c.id)} className={crmFilter === c.id ? "font-semibold" : ""}>{c.name}</DropdownMenuItem>)}
+              <DropdownMenuItem onSelect={() => setFilters({ tag: null })} className={!filters.tag ? "font-semibold" : ""}>Any tag</DropdownMenuItem>
+              {tags.data?.map((t) => <DropdownMenuItem key={t.id} onSelect={() => setFilters({ tag: t.id })} className={filters.tag === t.id ? "font-semibold" : ""}>{t.name}</DropdownMenuItem>)}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        <button type="button" aria-pressed={dueOnly} onClick={() => setDueOnly((v) => !v)} className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", dueOnly ? "font-semibold text-warning" : "text-muted-foreground hover:text-foreground")}>
-          <Zap className="size-3" />Due{dueCount ? <span className="ml-0.5 tabular-nums text-warning">({dueCount})</span> : null}
-        </button>
+        {filters.notContacted === "1" && (
+          <button type="button" onClick={() => setFilters({ notContacted: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
+            Nobody has contacted <X className="size-3" />
+          </button>
+        )}
         {filtersActive && (
-          <button type="button" onClick={() => { setQuery(""); setStageFilter("all"); setSourceFilter("all"); setDueOnly(false); setOwnerFilter("all"); setCrmFilter("all"); setFollowUpFilter("all"); }} className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
+          <button type="button" onClick={resetFilters} className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
             <X className="size-3 inline" /> Clear
           </button>
         )}
 
         <div className="ml-auto flex items-center gap-1">
-          {loaded && !loaded.error && <span className="hidden text-[11px] tabular-nums text-muted-foreground sm:inline">{rows.length} leads</span>}
+          {loaded && !loaded.error && loaded.total !== null && <span className="hidden text-[11px] tabular-nums text-muted-foreground sm:inline">{loaded.total.toLocaleString("en-IN")} lead{loaded.total === 1 ? "" : "s"}</span>}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
-                <ArrowUpDown className="size-3" />{sortBy === "newest" ? "Newest" : sortBy === "oldest" ? "Oldest" : sortBy === "last_activity" ? "Activity" : "Follow-up"}
+                <ArrowUpDown className="size-3" />{sortBy === "newest" ? "Newest" : sortBy === "oldest" ? "Oldest" : sortBy === "last_activity" ? "Activity" : sortBy === "name" ? "Name" : "Follow-up"}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {([["newest", "Newest first"], ["oldest", "Oldest first"], ["last_activity", "Last activity"], ["follow_up", "Next follow-up"]] as const).map(([k, l]) => (
+              {([["newest", "Newest first"], ["oldest", "Oldest first"], ["last_activity", "Last activity"], ["follow_up", "Next follow-up"], ["name", "Name A–Z"]] as const).map(([k, l]) => (
                 <DropdownMenuItem key={k} onSelect={() => setSortBy(k)} className={sortBy === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -582,16 +588,16 @@ export default function LeadsPage() {
       ) : rows.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
           <Inbox className="size-8 text-muted-foreground/40" />
-          <p className="text-sm font-medium">{filtersActive ? "No leads match" : after === "0" ? "No leads yet" : "End of list"}</p>
+          <p className="text-sm font-medium">{filtersActive ? "No leads match" : pages.page === 1 ? "No leads yet" : "End of list"}</p>
           <p className="text-xs text-muted-foreground">{filtersActive ? "Adjust filters or clear them." : "Add one above, or connect a lead source."}</p>
           {filtersActive && (
-            <button type="button" onClick={() => { setQuery(""); setStageFilter("all"); setSourceFilter("all"); setDueOnly(false); setOwnerFilter("all"); setCrmFilter("all"); setFollowUpFilter("all"); }} className="mt-1 text-xs font-medium text-accent hover:underline">Clear filters</button>
+            <button type="button" onClick={resetFilters} className="mt-1 text-xs font-medium text-accent hover:underline">Clear filters</button>
           )}
         </div>
       ) : view === "quality" ? (
-        <LeadQualityAnalysis rows={rows} />
+        <LeadQualityAnalysis summary={leadSummary.data} stageCounts={filterOpts.data?.stageCounts} sourceCounts={filterOpts.data?.sourceCounts} />
       ) : view === "board" ? (
-        <LeadsBoard leads={rows.map(({ lead }) => lead)} onStageChanged={() => { setAfter("0"); setVersion((v) => v + 1); }} onLeadClick={(lead) => setDrawerLead(lead)} />
+        <LeadsBoard leads={rows.map(({ lead }) => lead)} stageCounts={filtersActive ? undefined : filterOpts.data?.stageCounts} onStageChanged={() => { setVersion((v) => v + 1); }} onLeadClick={(lead) => setDrawerLead(lead)} />
       ) : (
         <LeadsTable
           rows={rows}
@@ -616,35 +622,33 @@ export default function LeadsPage() {
         />
       )}
 
-      <div className="flex items-center justify-between border-t border-border px-6 py-2">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] text-muted-foreground">Per page</span>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button type="button" className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-surface-2">
-                {perPage}
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-0">
-              {([25, 50, 100] as const).map((n) => (
-                <DropdownMenuItem key={n} onSelect={() => { setPerPage(n); try { localStorage.setItem("janus:leads:perPage", String(n)); } catch {} setAfter("0"); }} className={cn("text-xs", perPage === n && "font-semibold")}>{n}</DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          {loaded && !loaded.error && <span className="text-[11px] tabular-nums text-muted-foreground">Showing {rows.length} lead{rows.length !== 1 ? "s" : ""}</span>}
-        </div>
-        <div className="flex items-center gap-1">
-          <button type="button" disabled={after === "0"} onClick={() => { setAfter("0"); setVersion((v) => v + 1); }} className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground transition-colors enabled:hover:bg-surface-2 enabled:hover:text-foreground disabled:opacity-30">
-            <ChevronLeft className="size-3" /> First
-          </button>
-          <button type="button" disabled={!loaded || loaded.rows.length < perPage} onClick={() => setAfter(loaded!.rows.at(-1)!.lead.id)} className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground transition-colors enabled:hover:bg-surface-2 enabled:hover:text-foreground disabled:opacity-30">
-            Next <ChevronRight className="size-3" />
-          </button>
-        </div>
-      </div>
+      <ListPager
+        page={pages.page}
+        perPage={perPage}
+        shown={rows.length}
+        total={loaded?.total ?? null}
+        noun={["lead", "leads"]}
+        onPrev={pages.prev}
+        onNext={() => { const last = loaded?.rows.at(-1); if (last) pages.next(last.lead.id); }}
+        nextDisabled={!loaded}
+      >
+        <span className="text-[11px] text-muted-foreground">Per page</span>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className="inline-flex items-center gap-1 border border-border px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-surface-2">
+              {perPage}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-0">
+            {([25, 50, 100] as const).map((n) => (
+              <DropdownMenuItem key={n} onSelect={() => { setPerPage(n); try { localStorage.setItem("janus:leads:perPage", String(n)); } catch {} }} className={cn("text-xs", perPage === n && "font-semibold")}>{n}</DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </ListPager>
 
-      <AddLeadDialog open={adding} onOpenChange={setAdding} onAdded={() => { setAfter("0"); setVersion((value) => value + 1); }} />
-      <ImportDialog open={importing} onOpenChange={setImporting} crmId={multiCrm && crmFilter !== "all" ? crmFilter : null} onDone={() => { setAfter("0"); setVersion((value) => value + 1); }} />
+      <AddLeadDialog open={addOpen} onOpenChange={setAddOpen} onAdded={() => { pages.first(); setVersion((value) => value + 1); }} />
+      <ImportDialog open={importing} onOpenChange={setImporting} crmId={multiCrm && crmId ? crmId : null} onDone={() => { pages.first(); setVersion((value) => value + 1); }} />
       <LeadDetailDrawer lead={drawerLead} open={Boolean(drawerLead)} onOpenChange={(open) => { if (!open) setDrawerLead(null); }} onUpdated={() => setVersion((value) => value + 1)} />
 
       <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>

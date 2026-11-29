@@ -54,10 +54,13 @@ const avatarColor = (name: string) => AVATAR_COLORS[Math.abs([...name].reduce((h
 
 export function LeadsBoard({
   leads,
+  stageCounts,
   onStageChanged,
   onLeadClick,
 }: {
   leads: Lead[];
+  /** Every lead in each stage (not just this page), when the board is not filtered. */
+  stageCounts?: Record<string, number>;
   onStageChanged: () => void;
   onLeadClick?: (lead: Lead) => void;
 }) {
@@ -124,7 +127,9 @@ export function LeadsBoard({
               <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 py-2.5">
                 <span className={cn("size-2.5 shrink-0 rounded-full", style.dot)} />
                 <h2 className="flex-1 text-xs font-semibold">{meta.label}</h2>
-                <Badge variant="neutral" className="text-[10px] tabular-nums">{items.length}</Badge>
+                <Badge variant="neutral" className="text-[10px] tabular-nums" title={stageCounts && (stageCounts[stage] ?? 0) > items.length ? `${items.length} on this page of ${stageCounts[stage]} in this stage` : undefined}>
+                  {stageCounts && (stageCounts[stage] ?? 0) > items.length ? `${items.length} of ${(stageCounts[stage] ?? 0).toLocaleString("en-IN")}` : items.length}
+                </Badge>
               </div>
 
               <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">

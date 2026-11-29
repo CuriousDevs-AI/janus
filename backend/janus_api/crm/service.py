@@ -1147,7 +1147,17 @@ async def create_manual_lead(
 ) -> tuple[LeadOut, bool]:
     """Creates a lead for the person who typed it in, once per key. Returns (lead, created)."""
     connection = await manual_connection(db, tenant_id)
-    fields = data.model_dump(mode="json", exclude={"skipDuplicateCheck"})
+    fields = data.model_dump(mode="json", exclude={"skipDuplicateCheck", "ownerId"})
+    owner = user_id
+    if data.ownerId and int(data.ownerId) != user_id:
+        if "leads:assign" not in permissions:
+            raise ApiError("forbidden", "Only managers add a lead for someone else.", 403)
+        owners = await visible_owners(db, tenant_id, user_id, permissions)
+        if owners is not None and int(data.ownerId) not in owners:
+            raise ApiError("forbidden", "That person is not in your team.", 403)
+        if not await active_member(db, tenant_id, int(data.ownerId)):
+            raise ApiError("invalid_owner", "Choose someone who works in this company.", 422)
+        owner = int(data.ownerId)
     # Idempotency: an exact retry with the same key returns the earlier lead, no duplicate check.
     existing = await db.scalar(
         select(IngestReceipt).where(
@@ -1192,7 +1202,7 @@ async def create_manual_lead(
     await db.flush()
     try:
         _, lead_id, _ = await capture(
-            db, tenant_id, receipt.id, fields, user_id, source=source, actor_id=user_id,
+            db, tenant_id, receipt.id, fields, owner, source=source, actor_id=user_id,
             crm_id=crm_id,
         )
     except ProcessingError as error:
