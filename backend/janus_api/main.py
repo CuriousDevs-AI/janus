@@ -13,6 +13,7 @@ from starlette.responses import Response
 from janus_api.ai.router import router as ai_router
 from janus_api.audit.router import router as audit_router
 from janus_api.auth.router import router as auth_router
+from janus_api.auth.security_router import router as security_router
 from janus_api.billing.router import router as billing_router
 from janus_api.business.reports import router as reports_router
 from janus_api.business.router import router as business_router
@@ -94,6 +95,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Janus API", version="0.1.0", lifespan=lifespan)
 install_errors(app)
 app.include_router(auth_router)
+app.include_router(security_router)
 app.include_router(ai_router)
 app.include_router(business_router)
 app.include_router(reports_router)

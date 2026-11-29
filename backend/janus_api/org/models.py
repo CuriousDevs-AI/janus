@@ -42,6 +42,10 @@ class Tenant(Base):
         JSONB, server_default=text('\'{"start":"09:00","end":"18:00"}\'::jsonb')
     )
     default_channel: Mapped[str] = mapped_column(String(20), server_default="whatsapp")
+    # The sign-in policy (migration 0171): two-step sign-in for everyone, set by the Owner, and
+    # signing a device out after this many minutes unused (None: only the 30-day session limit).
+    require_two_step: Mapped[bool] = mapped_column(server_default="false", default=False)
+    idle_timeout_minutes: Mapped[int | None] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
