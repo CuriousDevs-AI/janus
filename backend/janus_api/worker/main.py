@@ -13,6 +13,8 @@ from janus_api.business.engine import run_once as run_workflow_once
 from janus_api.business.report_mail import run_once as report_once
 from janus_api.core.db import check_database_role, session_factory
 from janus_api.crm.morning import run_once as morning_once
+from janus_api.crm.quotes_jobs import expire_once as quote_expire_once
+from janus_api.crm.quotes_jobs import remind_once as quote_remind_once
 from janus_api.crm.reminders import run_once as remind_once
 from janus_api.crm.sequences_runner import run_once as sequence_once
 from janus_api.crm.sequences_runner import sweep_once as sequence_sweep
@@ -53,6 +55,7 @@ LANES: dict[str, list[tuple[str, Job]]] = {
         ("alerts", alert_once),
         ("reports", report_once),
     ],
+    "quotes": [("quote_expiry", quote_expire_once), ("quote_reminders", quote_remind_once)],
 }
 
 

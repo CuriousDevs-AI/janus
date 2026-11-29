@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     EmailStr,
@@ -19,9 +20,19 @@ from pydantic import (
 # ---------------------------------------------------------------------------
 
 
-# HSN (goods) or SAC (services): 4 to 8 digits. GST slabs as Finance accepts them.
+# HSN (goods) or SAC (services): 4 to 8 digits. GST rates as Finance accepts them (crm/gst.py).
 Hsn = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{4,8}$")]
-GstSlab = Literal[0, 3, 5, 12, 18, 28]
+
+
+def _gst_rate(value: Decimal) -> Decimal:
+    from janus_api.crm.gst import RATES
+
+    if value not in RATES:
+        raise ValueError("Choose a GST rate: 0, 0.1, 0.25, 1.5, 3, 5, 6, 12, 18, 28 or 40.")
+    return value.quantize(Decimal("0.01"))
+
+
+GstSlab = Annotated[Decimal, AfterValidator(_gst_rate)]
 
 class CrmBrief(BaseModel):
     id: str
@@ -715,7 +726,7 @@ class ProductIn(BaseModel):
     unitPrice: Decimal = Field(default=Decimal(0), ge=0, max_digits=14, decimal_places=2)
     unit: str = Field(default="unit", max_length=20)
     hsn: Hsn | None = None
-    taxPct: GstSlab = 18
+    taxPct: GstSlab = Decimal(18)
 
 
 class ProductUpdate(BaseModel):
@@ -758,6 +769,7 @@ class DealItemIn(BaseModel):
     # Not sent: the product's (or 18% and no code).
     hsn: Hsn | None = None
     gstRate: GstSlab | None = None
+    unit: str | None = Field(default=None, max_length=10)
 
 
 class DealItemUpdate(BaseModel):
@@ -768,6 +780,7 @@ class DealItemUpdate(BaseModel):
     discountPct: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     hsn: Hsn | None = None
     gstRate: GstSlab | None = None
+    unit: str | None = Field(default=None, max_length=10)
 
 
 class DealItemOut(BaseModel):
@@ -779,115 +792,10 @@ class DealItemOut(BaseModel):
     unitPrice: str
     discountPct: str
     hsn: str | None = None
-    gstRate: int = 18
+    unit: str | None = None
+    gstRate: str = "18.00"
     lineTotal: str
     createdAt: datetime
-
-
-# ---------------------------------------------------------------------------
-# Quotes
-# ---------------------------------------------------------------------------
-
-QuoteStatus = Literal["draft", "sent", "accepted", "rejected", "expired"]
-
-
-class QuoteStatusUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    status: QuoteStatus
-
-
-class QuoteCreateIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    validUntil: date | None = None
-    notes: str = Field(default="", max_length=5000)
-    # Within the seller's state (CGST + SGST) or not (IGST). Needed only when Janus cannot tell
-    # from the company's GSTIN and the customer's GSTIN or state.
-    sameState: bool | None = None
-
-
-class QuoteItemOut(BaseModel):
-    id: str
-    description: str
-    hsn: str | None = None
-    quantity: str
-    unitPrice: str
-    discountPct: str
-    taxPct: str
-    # Taxable value of the line (after discount, before GST).
-    lineTotal: str
-
-
-class QuoteOut(BaseModel):
-    id: str
-    dealId: str
-    number: str
-    version: int = 1
-    status: str
-    validUntil: date | None
-    notes: str
-    sameState: bool | None = None
-    taxable: str = "0.00"
-    cgst: str = "0.00"
-    sgst: str = "0.00"
-    igst: str = "0.00"
-    total: str
-    dealName: str | None = None
-    customerName: str | None = None
-    sentAt: datetime | None = None
-    acceptedAt: datetime | None = None
-    invoiceId: str | None = None
-    invoiceNumber: str | None = None
-    createdBy: str | None
-    createdByName: str | None = None
-    items: list[QuoteItemOut] = []
-    createdAt: datetime
-    updatedAt: datetime | None = None
-
-
-class QuoteParty(BaseModel):
-    name: str | None
-    company: str | None = None
-    gstin: str | None
-    address: str | None = None
-    state: str | None
-    stateCode: str | None
-    email: str | None = None
-    phone: str | None = None
-
-
-class QuoteDocument(BaseModel):
-    """A quote as it is printed: the quote, who it is from and who it is for, as recorded."""
-
-    quote: "QuoteOut"
-    seller: QuoteParty
-    buyer: QuoteParty
-
-
-class QuoteSetup(BaseModel):
-    """What a new quote for this deal will use: whether GST is within one state, and why."""
-
-    sameState: bool | None
-    sellerGstin: str | None
-    sellerState: str | None
-    buyerGstin: str | None
-    buyerState: str | None
-    missingHsn: int
-    items: int
-
-
-class QuoteVersionOut(BaseModel):
-    id: str
-    quoteId: str
-    version: int
-    snapshot: dict[str, object]
-    createdBy: str | None
-    createdAt: datetime
-
-
-class QuoteReviseIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    notes: str = Field(default="", max_length=5000)
-    validUntil: date | None = None
 
 
 # ---------------------------------------------------------------------------

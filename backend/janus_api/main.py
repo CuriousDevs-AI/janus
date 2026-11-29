@@ -18,8 +18,11 @@ from janus_api.business.reports import router as reports_router
 from janus_api.business.router import router as business_router
 from janus_api.calls.router import public as calls_public_router
 from janus_api.calls.router import router as calls_router
+from janus_api.channels.router import router as channels_router
 from janus_api.core.db import check_database_role
 from janus_api.core.errors import install_errors
+from janus_api.crm.quotes_router import public as quotes_public_router
+from janus_api.crm.quotes_router import router as quotes_router
 from janus_api.crm.router import router as crm_router
 from janus_api.crm.sequences_router import router as sequences_router
 from janus_api.finance.bills import router as finance_bills_router
@@ -44,7 +47,6 @@ from janus_api.support.router import router as support_router
 from janus_api.team.router import router as team_router
 from janus_api.timeline.router import router as timeline_router
 from janus_api.vault.router import router as vault_router
-from janus_api.channels.router import router as channels_router
 from janus_api.whatsapp.router import router as whatsapp_router
 
 
@@ -100,6 +102,8 @@ app.include_router(billing_router)
 app.include_router(sources_router)
 app.include_router(crm_router)
 app.include_router(sequences_router)
+app.include_router(quotes_router)
+app.include_router(quotes_public_router)
 app.include_router(goals_router)
 app.include_router(whatsapp_router)
 app.include_router(channels_router)
@@ -132,8 +136,8 @@ async def health() -> dict[str, str]:
 
 @app.post("/health/migrate")
 async def health_migrate() -> dict[str, str]:
-    import subprocess
     import pathlib
+    import subprocess
     info: dict[str, str] = {}
     try:
         base = pathlib.Path("/app") if pathlib.Path("/app/alembic.ini").exists() else pathlib.Path(__file__).resolve().parent.parent
@@ -153,8 +157,10 @@ async def health_migrate() -> dict[str, str]:
 async def health_db() -> dict[str, str]:
     import os
     import traceback
-    from janus_api.core.db import session_factory
+
     from sqlalchemy import text as sa_text
+
+    from janus_api.core.db import session_factory
     info: dict[str, str] = {}
     info["DATABASE_URL"] = "set" if os.environ.get("DATABASE_URL") else "missing"
     info["JANUS_DATABASE_URL"] = "set" if os.environ.get("JANUS_DATABASE_URL") else "missing"
@@ -172,8 +178,8 @@ async def health_db() -> dict[str, str]:
             if not tbl_list:
                 info["auto_migrate"] = "starting"
                 try:
-                    from alembic.config import Config as AlembicConfig
                     from alembic import command as alembic_cmd
+                    from alembic.config import Config as AlembicConfig
                     cfg = AlembicConfig("/app/alembic.ini")
                     cfg.set_main_option("script_location", "/app/migrations")
                     alembic_cmd.upgrade(cfg, "head")

@@ -28,7 +28,6 @@ from janus_api.crm import (
     forecasting,
     overview,
     products,
-    quotes,
     reports,
     schemas,
     scoring,
@@ -881,64 +880,6 @@ async def set_deal_splits(
     deal_id: Identifier, data: schemas.SplitsIn, actor: Assigner, db: Db
 ) -> list[schemas.SplitOut]:
     return await deals.set_splits(db, actor, deal_id, data)
-
-
-# ---------------------------------------------------------------------------
-# Quotes
-# ---------------------------------------------------------------------------
-
-
-@router.get("/quotes", response_model=list[schemas.QuoteOut])
-async def list_quotes(
-    actor: Reader,
-    db: Db,
-    deal_id: Identifier | None = None,
-    status: schemas.QuoteStatus | None = None,
-) -> list[schemas.QuoteOut]:
-    return await quotes.list_quotes(db, actor, deal_id, status)
-
-
-@router.get("/deals/{deal_id}/quote-setup", response_model=schemas.QuoteSetup)
-async def quote_setup(deal_id: Identifier, actor: Reader, db: Db) -> schemas.QuoteSetup:
-    return await quotes.setup(db, actor, deal_id)
-
-
-@router.post("/deals/{deal_id}/quote", response_model=schemas.QuoteOut, status_code=201)
-async def create_quote(
-    deal_id: Identifier, data: schemas.QuoteCreateIn, actor: Writer, db: Db
-) -> schemas.QuoteOut:
-    return await quotes.create_quote(db, actor, deal_id, data)
-
-
-@router.get("/quotes/{quote_id}", response_model=schemas.QuoteOut)
-async def get_quote(quote_id: Identifier, actor: Reader, db: Db) -> schemas.QuoteOut:
-    return await quotes.get_quote(db, actor, quote_id)
-
-
-@router.patch("/quotes/{quote_id}", response_model=schemas.QuoteOut)
-async def update_quote(
-    quote_id: Identifier, data: schemas.QuoteStatusUpdate, actor: Writer, db: Db
-) -> schemas.QuoteOut:
-    return await quotes.update_quote_status(db, actor, quote_id, data)
-
-
-@router.post("/quotes/{quote_id}/revise", response_model=schemas.QuoteOut, status_code=201)
-async def revise_quote(
-    quote_id: Identifier, data: schemas.QuoteReviseIn, actor: Writer, db: Db
-) -> schemas.QuoteOut:
-    return await quotes.revise_quote(db, actor, quote_id, data)
-
-
-@router.get("/quotes/{quote_id}/document", response_model=schemas.QuoteDocument)
-async def quote_document(quote_id: Identifier, actor: Reader, db: Db) -> schemas.QuoteDocument:
-    return await quotes.document(db, actor, quote_id)
-
-
-@router.get("/quotes/{quote_id}/versions", response_model=list[schemas.QuoteVersionOut])
-async def quote_versions(
-    quote_id: Identifier, actor: Reader, db: Db
-) -> list[schemas.QuoteVersionOut]:
-    return await quotes.list_versions(db, actor, quote_id)
 
 
 # ---------------------------------------------------------------------------

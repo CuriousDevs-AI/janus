@@ -4,22 +4,23 @@ import { useState } from "react";
 import { Plus, Trash2, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
-import { GST_SLABS, type CrmProduct, type DealItem, type GstSlab } from "@/lib/api/types";
+import type { CrmProduct, DealItem } from "@/lib/api/types";
+import { CHECK_RATES, GST_RATES, UNITS, rupees, toPaise } from "@/lib/api/quotes-types";
 import { useApi } from "@/lib/api/use-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { formatCurrencyINR } from "@/lib/utils";
 
 const CUSTOM = "custom";
 
-/** The line's value before GST, rounded the way the server rounds it. */
+/** The line's value before GST in rupees, rounded the way the server rounds it (crm/gst.py). */
 function lineTotal(qty: string, price: string, disc: string) {
-  const q = parseFloat(qty) || 0;
-  const ratePaise = Math.round((parseFloat(price) || 0) * 100 * (1 - (parseFloat(disc) || 0) / 100));
-  return Math.round(q * ratePaise) / 100;
+  const gross = Math.round((parseFloat(qty) || 0) * toPaise(price || "0"));
+  const off = Math.min(gross, Math.round((gross * (parseFloat(disc) || 0)) / 100));
+  return (gross - off) / 100;
 }
+const formatCurrencyINR = (value: number) => rupees(value);
 
 interface LineItem {
   id?: string;
@@ -29,7 +30,8 @@ interface LineItem {
   unitPrice: string;
   discountPct: string;
   hsn: string;
-  gstRate: GstSlab;
+  unit: string;
+  gstRate: string;
 }
 
 function fromItem(i: DealItem): LineItem {
@@ -41,12 +43,13 @@ function fromItem(i: DealItem): LineItem {
     unitPrice: i.unitPrice,
     discountPct: i.discountPct,
     hsn: i.hsn ?? "",
-    gstRate: (i.gstRate ?? 18) as GstSlab,
+    unit: (i as DealItem & { unit?: string | null }).unit ?? "",
+    gstRate: String(Number(i.gstRate ?? 18)),
   };
 }
 
 const same = (a: LineItem, b: LineItem) =>
-  (["description", "quantity", "unitPrice", "discountPct", "hsn", "gstRate"] as const).every(
+  (["description", "quantity", "unitPrice", "discountPct", "hsn", "unit", "gstRate"] as const).every(
     (k) => String(a[k]) === String(b[k]),
   );
 
@@ -75,7 +78,7 @@ export function DealItemsEditor({
   function addLine() {
     setLines([
       ...lines,
-      { productId: CUSTOM, description: "", quantity: "1", unitPrice: "0", discountPct: "0", hsn: "", gstRate: 18 },
+      { productId: CUSTOM, description: "", quantity: "1", unitPrice: "0", discountPct: "0", hsn: "", unit: "", gstRate: "18" },
     ]);
   }
 
@@ -85,13 +88,14 @@ export function DealItemsEditor({
     if (field === "productId" && value !== CUSTOM) {
       const product = (products.data ?? []).find((p) => p.id === value);
       if (product) {
-        const slab = Number(product.taxPct) as GstSlab;
+        const rate = String(Number(product.taxPct));
         updated[idx] = {
           ...updated[idx],
           description: product.name,
           unitPrice: product.unitPrice,
           hsn: product.hsn ?? "",
-          gstRate: GST_SLABS.includes(slab) ? slab : 18,
+          unit: product.unit && product.unit !== "unit" ? product.unit.toUpperCase().slice(0, 10) : "",
+          gstRate: (GST_RATES as readonly string[]).includes(rate) ? rate : "18",
         };
       }
     }
@@ -117,6 +121,7 @@ export function DealItemsEditor({
           unitPrice: line.unitPrice,
           discountPct: line.discountPct,
           hsn: line.hsn.trim() || null,
+          unit: line.unit.trim() || null,
           gstRate: line.gstRate,
         };
         const old = line.id ? before.get(line.id) : undefined;
@@ -162,6 +167,7 @@ export function DealItemsEditor({
               <TableHead className="min-w-[160px]">Description</TableHead>
               <TableHead className="w-24">HSN/SAC</TableHead>
               <TableHead className="w-20">Qty</TableHead>
+              <TableHead className="w-20">Unit</TableHead>
               <TableHead className="w-28">Unit price</TableHead>
               <TableHead className="w-20">Disc %</TableHead>
               <TableHead className="w-20">GST %</TableHead>
@@ -208,6 +214,11 @@ export function DealItemsEditor({
                   )}
                 </TableCell>
                 <TableCell>
+                  {locked ? (line.unit || "—") : (
+                    <Input aria-label="Unit" list="deal-units" className="h-8 min-w-[4rem] text-xs" maxLength={10} value={line.unit} onChange={(e) => updateLine(idx, "unit", e.target.value.toUpperCase())} />
+                  )}
+                </TableCell>
+                <TableCell>
                   {locked ? formatCurrencyINR(parseFloat(line.unitPrice)) : (
                     <Input aria-label="Unit price" className="h-8 min-w-[6rem] text-xs" type="number" min="0" step="any" value={line.unitPrice} onChange={(e) => updateLine(idx, "unitPrice", e.target.value)} />
                   )}
@@ -222,10 +233,10 @@ export function DealItemsEditor({
                     <select
                       aria-label="GST rate"
                       value={line.gstRate}
-                      onChange={(e) => updateLine(idx, "gstRate", Number(e.target.value) as GstSlab)}
+                      onChange={(e) => updateLine(idx, "gstRate", e.target.value)}
                       className="h-8 w-full min-w-[4rem] border border-input bg-surface-2 px-1 text-xs"
                     >
-                      {GST_SLABS.map((r) => <option key={r} value={r}>{r}%</option>)}
+                      {GST_RATES.map((r) => <option key={r} value={r}>{r}%{CHECK_RATES.has(r) ? " (check)" : ""}</option>)}
                     </select>
                   )}
                 </TableCell>
@@ -243,7 +254,7 @@ export function DealItemsEditor({
             ))}
             {lines.length > 0 && (
               <TableRow>
-                <TableCell colSpan={locked ? 6 : 7} className="text-right text-sm font-semibold">Deal value (before GST)</TableCell>
+                <TableCell colSpan={locked ? 7 : 8} className="text-right text-sm font-semibold">Deal value (before GST)</TableCell>
                 <TableCell className="text-right font-bold tabular-nums">{formatCurrencyINR(grandTotal)}</TableCell>
                 {!locked && <TableCell />}
               </TableRow>
@@ -252,9 +263,10 @@ export function DealItemsEditor({
         </Table>
       </div>
       )}
+      <datalist id="deal-units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
       {missingHsn > 0 && lines.length > 0 && (
         <p className="text-xs text-warning">
-          {missingHsn} line{missingHsn === 1 ? " has" : "s have"} no HSN/SAC code. A quote is fine without one, but a GST invoice needs it.
+          {missingHsn} line{missingHsn === 1 ? " has" : "s have"} no HSN/SAC code. Add it before sending a quote (needed once your company is GST-registered) and for the invoice.
         </p>
       )}
       {badHsn && <p className="text-xs text-danger">An HSN/SAC code has 4 to 8 digits.</p>}

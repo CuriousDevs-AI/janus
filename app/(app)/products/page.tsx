@@ -10,7 +10,8 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
-import { GST_SLABS, type CrmProduct } from "@/lib/api/types";
+import type { CrmProduct } from "@/lib/api/types";
+import { CHECK_RATES, GST_RATES } from "@/lib/api/quotes-types";
 import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -89,13 +90,13 @@ export default function ProductsPage() {
       if (editing.id) {
         await api(`/products/${editing.id}`, {
           method: "PATCH",
-          body: JSON.stringify({ name: editing.name, sku: editing.sku || null, description: editing.description ?? "", unitPrice: editing.unitPrice ?? "0", taxPct: Number(editing.taxPct ?? 18), hsn: editing.hsn?.trim() || null, unit: editing.unit ?? "unit" }),
+          body: JSON.stringify({ name: editing.name, sku: editing.sku || null, description: editing.description ?? "", unitPrice: editing.unitPrice ?? "0", taxPct: String(Number(editing.taxPct ?? 18)), hsn: editing.hsn?.trim() || null, unit: editing.unit ?? "unit" }),
         });
         toast.success("Product updated");
       } else {
         await api("/products", {
           method: "POST",
-          body: JSON.stringify({ name: editing.name, sku: editing.sku || null, description: editing.description ?? "", unitPrice: editing.unitPrice ?? "0", taxPct: Number(editing.taxPct ?? 18), hsn: editing.hsn?.trim() || null, unit: editing.unit ?? "unit" }),
+          body: JSON.stringify({ name: editing.name, sku: editing.sku || null, description: editing.description ?? "", unitPrice: editing.unitPrice ?? "0", taxPct: String(Number(editing.taxPct ?? 18)), hsn: editing.hsn?.trim() || null, unit: editing.unit ?? "unit" }),
         });
         toast.success("Product created");
       }
@@ -390,8 +391,13 @@ export default function ProductsPage() {
                     onChange={(e) => setEditing({ ...editing, taxPct: e.target.value })}
                     className="h-8 w-full border border-input bg-surface-2 px-2 text-sm"
                   >
-                    {GST_SLABS.map((r) => <option key={r} value={r}>{r}%</option>)}
+                    {GST_RATES.map((r) => <option key={r} value={r}>{r}%{CHECK_RATES.has(r) ? " (check the current rate)" : ""}</option>)}
                   </select>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {CHECK_RATES.has(String(Number(editing.taxPct ?? 18)))
+                      ? "Most items moved off this rate on 22 Sep 2025. Check it still applies."
+                      : "Since 22 Sep 2025 most goods and services are 5%, 18% or 40%."}
+                  </p>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="product-hsn">HSN / SAC code</Label>

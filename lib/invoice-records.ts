@@ -13,7 +13,7 @@ import { todayIso } from "@/lib/today";
  * the server returned.
  */
 
-interface ServerLine { item: string; hsn: string; qty: number; rate_paise: number; gst_rate: number }
+interface ServerLine { item: string; hsn: string; qty: number; rate_paise: number; gst_rate: number; discount_paise?: number }
 interface ServerPayment { id: string; amount_paise: number; method: Payment["method"]; reference: string; paid_on: string; recorded_by: string }
 interface ServerNote {
   id: string;
@@ -38,6 +38,10 @@ interface ServerInvoice {
   invoice_date: string;
   due_date: string;
   same_state: boolean;
+  taxable_paise?: number;
+  cgst_paise?: number;
+  sgst_paise?: number;
+  igst_paise?: number;
   total_paise: number;
   due_paise: number;
   opening?: boolean;
@@ -60,7 +64,9 @@ const toInvoice = (row: ServerInvoice): Invoice => ({
   date: row.invoice_date,
   dueDate: row.due_date,
   sameState: row.same_state,
-  lines: row.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate: rupees(line.rate_paise), gstRate: line.gst_rate })),
+  // A line raised from a quote carries its discounts; it shows at the rate after them.
+  lines: row.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate: line.discount_paise ? rupees(Math.round((line.rate_paise * line.qty - line.discount_paise) / line.qty)) : rupees(line.rate_paise), gstRate: line.gst_rate })),
+  serverTax: row.taxable_paise === undefined ? undefined : { taxable: rupees(row.taxable_paise), cgst: rupees(row.cgst_paise ?? 0), sgst: rupees(row.sgst_paise ?? 0), igst: rupees(row.igst_paise ?? 0) },
   payments: row.payments.map((payment) => ({
     id: payment.id,
     amount: rupees(payment.amount_paise),

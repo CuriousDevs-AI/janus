@@ -1,6 +1,5 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -403,7 +402,11 @@ class DealItem(Base):
         Numeric(5, 2), default=Decimal(0), server_default="0"
     )
     hsn: Mapped[str | None] = mapped_column(String(8))
-    gst_rate: Mapped[int] = mapped_column(Integer, default=18, server_default="18")
+    gst_rate: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), default=Decimal(18), server_default="18"
+    )
+    # Unit of quantity (UQC) shown on the quote: NOS, KGS, HRS…
+    unit: Mapped[str | None] = mapped_column(String(10))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -424,80 +427,6 @@ class DealSplit(Base):
     deal_id: Mapped[int] = mapped_column(BigInteger)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     share_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2))
-    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class CrmQuote(Base):
-    __tablename__ = "crm_quotes"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["tenant_id", "deal_id"],
-            ["deals.tenant_id", "deals.id"],
-            name="fk_crm_quotes_deal",
-        ),
-        UniqueConstraint("tenant_id", "number", name="uq_crm_quotes_number"),
-        CheckConstraint(
-            "status IN ('draft', 'sent', 'accepted', 'rejected', 'expired')",
-            name="ck_crm_quotes_status",
-        ),
-    )
-    tenant_id: Mapped[int] = mapped_column(BigInteger)
-    deal_id: Mapped[int] = mapped_column(BigInteger)
-    number: Mapped[str] = mapped_column(String(30))
-    version: Mapped[int] = mapped_column(default=1, server_default="1")
-    status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft")
-    valid_until: Mapped[date | None] = mapped_column(Date)
-    notes: Mapped[str] = mapped_column(Text, default="", server_default="")
-    total: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
-    # GST: CGST + SGST within the seller's state, IGST across states. None: not decided (old quotes).
-    same_state: Mapped[bool | None] = mapped_column(Boolean)
-    taxable: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
-    cgst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
-    sgst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
-    igst: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal(0), server_default="0")
-    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
-
-
-class CrmQuoteItem(Base):
-    __tablename__ = "crm_quote_items"
-    quote_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey("crm_quotes.id", ondelete="CASCADE"),
-    )
-    description: Mapped[str] = mapped_column(String(500))
-    hsn: Mapped[str | None] = mapped_column(String(8))
-    quantity: Mapped[Decimal] = mapped_column(
-        Numeric(10, 2), default=Decimal(1), server_default="1"
-    )
-    unit_price: Mapped[Decimal] = mapped_column(
-        Numeric(14, 2), default=Decimal(0), server_default="0"
-    )
-    discount_pct: Mapped[Decimal] = mapped_column(
-        Numeric(5, 2), default=Decimal(0), server_default="0"
-    )
-    tax_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal(0), server_default="0")
-
-
-class CrmQuoteVersion(Base):
-    """Snapshot of a quote at a specific version before revision."""
-
-    __tablename__ = "crm_quote_versions"
-    __table_args__ = (
-        UniqueConstraint("quote_id", "version", name="uq_crm_quote_versions_quote_version"),
-    )
-    tenant_id: Mapped[int] = mapped_column(BigInteger)
-    quote_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("crm_quotes.id", ondelete="CASCADE")
-    )
-    version: Mapped[int] = mapped_column()
-    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -681,3 +610,9 @@ class ActivityDigest(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     last_sent_on: Mapped[date | None] = mapped_column(Date)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# Quote models live in their own module; imported here so existing imports keep working.
+from janus_api.crm.quote_models import CrmQuote as CrmQuote  # noqa: E402
+from janus_api.crm.quote_models import CrmQuoteItem as CrmQuoteItem  # noqa: E402
+from janus_api.crm.quote_models import CrmQuoteVersion as CrmQuoteVersion  # noqa: E402
