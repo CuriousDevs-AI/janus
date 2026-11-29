@@ -203,6 +203,8 @@ LeadSource = Literal[
 class LeadOut(BaseModel):
     dealId: str | None = None
     id: str
+    # What it came in as, from the lead source's label ("IndiaMART – Delhi branch").
+    sourceLabel: str | None = None
     crmId: str | None = None
     customerId: str
     contactName: str
@@ -1271,7 +1273,8 @@ class WebFormSubmitIn(BaseModel):
 
 
 class WebFormSubmitOut(BaseModel):
-    leadId: str
+    receiptId: str
+    duplicate: bool = False
     message: str = "Thank you for your submission"
 
 

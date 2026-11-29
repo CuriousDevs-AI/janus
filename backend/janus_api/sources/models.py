@@ -26,7 +26,8 @@ class SourceConnection(Base):
         UniqueConstraint("tenant_id", "id"),
         CheckConstraint("status IN ('connected', 'available', 'disconnected')"),
         CheckConstraint(
-            "kind IN ('webhook', 'embed', 'api_key', 'csv', 'oauth')", name="source_connection_kind"
+            "kind IN ('webhook', 'embed', 'api_key', 'csv', 'oauth', 'manual')",
+            name="source_connection_kind",
         ),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"), index=True)
@@ -44,6 +45,8 @@ class SourceConnection(Base):
     status: Mapped[str] = mapped_column(String(20), default="connected")
     last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # The plugin account this endpoint belongs to (migration 0152); its routes say where leads go.
+    plugin_connection_id: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class IngestReceipt(Base):
@@ -106,6 +109,15 @@ class RawEvent(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The route this event arrived on, as it was then (0152): processing never re-reads it.
+    route_id: Mapped[int | None] = mapped_column(BigInteger)
+    plugin_connection_id: Mapped[int | None] = mapped_column(BigInteger)
+    crm_id: Mapped[int | None] = mapped_column(BigInteger)
+    stage: Mapped[str | None] = mapped_column(String(30))
+    owner_rule: Mapped[str | None] = mapped_column(String(20))
+    owner_rules: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    repeat_mode: Mapped[str | None] = mapped_column(String(20))
+    source_label: Mapped[str | None] = mapped_column(String(120))
 
 
 class ApiKey(Base):

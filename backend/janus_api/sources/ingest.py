@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import re
+from datetime import datetime
 from time import time
 from urllib.parse import parse_qsl
 
@@ -13,8 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
+from janus_api.plugins.models import PluginConnection, PluginRoute
+from janus_api.plugins.routing import arrival_routes, snapshot
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
-from janus_api.sources.presets import source_value, value_at
+from janus_api.sources.presets import CANONICAL, TOKEN_IN_URL, source_value, value_at
 from janus_api.sources.schemas import ReceiptOut
 from janus_api.sources.service import webhook_secret
 from janus_api.worker.service import enqueue
@@ -118,7 +121,16 @@ async def receive(
     supplied = (
         payload.get("google_key")
         if connection.preset == "google_ads_lead_form"
-        else (request.headers.get("X-Janus-Token") or request.query_params.get("token"))
+        else (
+            request.headers.get("X-Janus-Token")
+            # Only providers that cannot send a header (and URLs handed out before headers
+            # were required) may carry the token in the query string; it is redacted from logs.
+            or (
+                request.query_params.get("token")
+                if await query_token_allowed(db, connection)
+                else None
+            )
+        )
     )
     if not isinstance(supplied, str) or not hmac.compare_digest(supplied.encode(), secret.encode()):
         raise ApiError("invalid_signature", "Invalid webhook authentication.", 401)
@@ -157,6 +169,19 @@ async def receive(
     return (None if connection.preset == "google_ads_lead_form" else result), 200
 
 
+async def query_token_allowed(db: AsyncSession, connection: SourceConnection) -> bool:
+    if connection.preset in TOKEN_IN_URL:
+        return True
+    if connection.plugin_connection_id is None:
+        return False
+    config = await db.scalar(
+        select(PluginConnection.config).where(
+            PluginConnection.id == connection.plugin_connection_id
+        )
+    )
+    return bool((config or {}).get("query_token"))
+
+
 def parse_json(body: bytes) -> dict[str, object]:
     try:
         payload = json.loads(body, parse_constant=reject_constant)
@@ -190,21 +215,18 @@ async def store_event(
     strict_payload: bool = True,
     csv_import_id: int | None = None,
     row_number: int | None = None,
+    test: bool = False,
 ) -> ReceiptOut:
+    """Keeps the event once (its idempotency key), with the route it arrived on.
+
+    An account switched on for several CRMs gives each CRM its own copy (its own receipt and
+    job), so each CRM gets its lead and each can be retried on its own. Nothing switched on: the
+    event is kept as "not routed", for the sync log and a retry once it is switched on.
+    """
     received_at = now()
-    receipt_id = await db.scalar(
-        insert(IngestReceipt)
-        .values(
-            tenant_id=connection.tenant_id,
-            connection_id=connection.id,
-            idempotency_key=key,
-            csv_import_id=csv_import_id,
-            row_number=row_number,
-            payload_hash=hashlib.sha256(body).hexdigest(),
-            received_day=received_at.date(),
-        )
-        .on_conflict_do_nothing(index_elements=["tenant_id", "connection_id", "idempotency_key"])
-        .returning(IngestReceipt.id)
+    plugin, routes = await arrival_routes(db, connection, payload)
+    receipt_id = await _receipt(
+        db, connection, key, body, received_at, csv_import_id, row_number
     )
     if receipt_id is None:
         receipt = (
@@ -221,19 +243,83 @@ async def store_event(
             )
         return ReceiptOut(id=str(receipt.id), duplicate=True)
     await db.execute(text("SELECT public.ensure_raw_event_partitions()"))
-    db.add(
-        RawEvent(
-            tenant_id=connection.tenant_id,
-            receipt_id=receipt_id,
-            preset=connection.preset,
-            source=source_value(connection.kind, connection.preset),
-            received_day=received_at.date(),
-            received_at=received_at,
-            payload=payload,
-            field_mapping=connection.field_mapping,
-            owner_id=connection.owner_id,
+    targets: list[tuple[int, PluginRoute | None]] = []
+    if plugin is None:
+        targets.append((receipt_id, None))  # an endpoint from before plugins: legacy routing
+    for index, route in enumerate(routes):
+        if index == 0:
+            targets.append((receipt_id, route))
+            continue
+        extra = await _receipt(
+            db,
+            connection,
+            f"r{route.id}:" + hashlib.sha256(key.encode()).hexdigest(),
+            body,
+            received_at,
+            None,
+            None,
         )
-    )
-    await enqueue(db, connection.tenant_id, receipt_id)
+        if extra is not None:
+            targets.append((extra, route))
+    base = {
+        "tenant_id": connection.tenant_id,
+        "preset": "custom" if test else connection.preset,
+        "source": source_value(connection.kind, connection.preset),
+        "received_day": received_at.date(),
+        "received_at": received_at,
+        "payload": payload,
+        "field_mapping": CANONICAL_MAPPING if test else connection.field_mapping,
+        "owner_id": connection.owner_id,
+    }
+    if plugin is not None and not routes:
+        db.add(
+            RawEvent(
+                **base,
+                receipt_id=receipt_id,
+                plugin_connection_id=plugin.id,
+                status="processed",
+                result="not_routed",
+                processed_at=received_at,
+            )
+        )
+    for target_id, route in targets:
+        values = dict(base)
+        if route is not None:
+            values.update(snapshot(route, connection))
+            if test:
+                values["field_mapping"] = CANONICAL_MAPPING
+        db.add(RawEvent(**values, receipt_id=target_id))
+        await enqueue(db, connection.tenant_id, target_id)
     connection.last_event_at = received_at
+    if plugin is not None:
+        plugin.last_event_at = received_at
     return ReceiptOut(id=str(receipt_id), duplicate=False)
+
+
+CANONICAL_MAPPING = [{"rawField": raw, "mapsTo": target} for raw, target in CANONICAL]
+
+
+async def _receipt(
+    db: AsyncSession,
+    connection: SourceConnection,
+    key: str,
+    body: bytes,
+    received_at: datetime,
+    csv_import_id: int | None,
+    row_number: int | None,
+) -> int | None:
+    receipt_id: int | None = await db.scalar(
+        insert(IngestReceipt)
+        .values(
+            tenant_id=connection.tenant_id,
+            connection_id=connection.id,
+            idempotency_key=key,
+            csv_import_id=csv_import_id,
+            row_number=row_number,
+            payload_hash=hashlib.sha256(body).hexdigest(),
+            received_day=received_at.date(),
+        )
+        .on_conflict_do_nothing(index_elements=["tenant_id", "connection_id", "idempotency_key"])
+        .returning(IngestReceipt.id)
+    )
+    return receipt_id

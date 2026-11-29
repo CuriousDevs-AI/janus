@@ -50,6 +50,7 @@ class ConnectionCreate(BaseModel):
         "google_ads_lead_form",
         "zapier",
         "make",
+        "pabbly",
     ] = "custom"
     fieldMapping: list[FieldMapping] | None = Field(default=None, min_length=1, max_length=8)
     allowedOrigins: list[str] = Field(default_factory=list, max_length=20)
@@ -118,6 +119,7 @@ class ConnectionOut(BaseModel):
         "google_ads_lead_form",
         "zapier",
         "make",
+        "pabbly",
     ] = "custom"
     status: Literal["connected", "available", "disconnected"]
     fieldMapping: list[FieldMapping]
@@ -150,7 +152,8 @@ class EventOut(BaseModel):
     sourceId: str
     receivedAt: datetime
     status: Literal["pending", "processed", "failed"]
-    result: Literal["new_profile", "merged"] | None
+    # new_profile, merged, added_to_lead (a repeat enquiry joined the open lead), not_routed …
+    result: str | None
     customerId: str | None
     leadId: str | None
     reason: str | None

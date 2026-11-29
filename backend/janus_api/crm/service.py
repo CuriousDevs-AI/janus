@@ -1,6 +1,7 @@
 import hashlib
 import json
 import secrets
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
@@ -97,7 +98,19 @@ async def capture(
     actor_id: int | None = None,
     crm_id: int | None = None,
     owner_fixed: bool = False,
+    *,
+    rotate: bool = True,
+    rotation: Callable[[], Awaitable[int | None]] | None = None,
+    stage: str | None = None,
+    repeat_mode: str = "new_lead",
+    source_label: str | None = None,
 ) -> tuple[int, int, str]:
+    """A contact and lead from an enquiry (a source, an import, a chat, a person typing it).
+
+    rotate: whether a turn may choose the owner (off for a fixed person); rotation: the route's
+    own round-robin (default: the CRM's). repeat_mode "open_lead": a known customer's enquiry
+    joins their open lead in this CRM as a note instead of a new lead ("added_to_lead").
+    """
     try:
         data = CapturedContact.model_validate(fields)
     except ValidationError as error:
@@ -164,6 +177,12 @@ async def capture(
         from janus_api.crm.crm_workspace import ensure_default_crm
 
         crm_id = await ensure_default_crm(db, tenant_id, actor_id or 0)
+    if repeat_mode == "open_lead" and result == "merged" and actor_id is None:
+        joined = await _join_open_lead(
+            db, tenant_id, contact, crm_id, data, receipt_id, source_label
+        )
+        if joined is not None:
+            return contact.id, joined, "added_to_lead"
     repeat_owner = None
     if result == "merged" and actor_id is None and not owner_fixed:
         # A repeat enquiry from a customer someone already looks after goes to that person, not to
@@ -182,10 +201,10 @@ async def capture(
             owner_id = repeat_owner
         else:
             repeat_owner = None
-    if actor_id is None and not owner_fixed and repeat_owner is None:
+    if actor_id is None and not owner_fixed and repeat_owner is None and rotate:
         # Not typed in by a person (a source, an import, WhatsApp): a workspace on round-robin hands
         # it to the next person in turn. A lead someone types in stays theirs, whatever its label.
-        turn = await next_in_rotation(db, tenant_id, crm_id)
+        turn = await (rotation() if rotation else next_in_rotation(db, tenant_id, crm_id))
         if turn is not None:
             owner_id = turn
     lead = Lead(
@@ -195,6 +214,8 @@ async def capture(
         receipt_id=receipt_id,
         owner_id=owner_id,
         source=source,
+        stage=stage or "new",
+        source_label=source_label,
         recording_reference=data.recording_reference,
         requirement=data.requirement,
         campaign=data.campaign,
@@ -216,6 +237,52 @@ async def capture(
     )
     await enqueue_event(db, tenant_id, "lead_created", {"lead_id": lead.id})
     return contact.id, lead.id, result
+
+
+async def _join_open_lead(
+    db: AsyncSession,
+    tenant_id: int,
+    contact: Contact,
+    crm_id: int,
+    data: CapturedContact,
+    receipt_id: int,
+    source_label: str | None,
+) -> int | None:
+    """A repeat enquiry from a customer with an open lead in this CRM: a note on that lead (by
+    nobody, so it is not counted as the team's reply), and the lead moves to the top."""
+    lead = await db.scalar(
+        select(Lead)
+        .where(
+            Lead.tenant_id == tenant_id,
+            Lead.contact_id == contact.id,
+            Lead.crm_id == crm_id,
+            Lead.stage.not_in(("converted", "lost")),
+        )
+        .order_by(Lead.id.desc())
+        .limit(1)
+    )
+    if lead is None:
+        return None
+    parts = [f"Repeat enquiry{' from ' + source_label if source_label else ''}."]
+    if data.requirement:
+        parts.append(data.requirement)
+    if data.campaign:
+        parts.append(f"Campaign: {data.campaign}")
+    body = " ".join(parts)[:2000]
+    db.add(LeadNote(tenant_id=tenant_id, lead_id=lead.id, author_id=None, body=body))
+    lead.last_activity_at = now()
+    if not lead.requirement and data.requirement:
+        lead.requirement = data.requirement
+    if not lead.campaign and data.campaign:
+        lead.campaign = data.campaign
+    await db.flush()
+    record(
+        db,
+        "lead.repeat_enquiry",
+        tenant_id=tenant_id,
+        details={"lead_id": lead.id, "contact_id": contact.id, "receipt_id": receipt_id},
+    )
+    return lead.id
 
 
 _LEGACY_SOURCE_MAP: dict[str, LeadSource] = {
@@ -261,6 +328,7 @@ def lead_out(lead: Lead, contact: Contact | None = None, owner: User | None = No
         consentSource=contact.consent_source if contact else None,
         consentUpdatedAt=contact.consent_updated_at if contact else None,
         source=canonical_source(lead.source),
+        sourceLabel=lead.source_label,
         stage=lead.stage,
         ownerId=str(lead.owner_id) if lead.owner_id else None,
         ownerName=owner.name if owner else None,

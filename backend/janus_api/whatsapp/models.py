@@ -64,6 +64,8 @@ class WhatsAppConnection(Base):
     messaging_limit: Mapped[str | None] = mapped_column(String(40))
     health_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # The plugin account (0152). Its first route's CRM is mirrored into crm_id above.
+    plugin_connection_id: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class Conversation(Base):

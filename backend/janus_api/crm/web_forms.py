@@ -1,5 +1,7 @@
 """Web forms: embeddable lead capture forms with public submission."""
 
+import hashlib
+import json
 from typing import Any
 
 from sqlalchemy import select, text
@@ -7,9 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
-from janus_api.core.security import now
+from janus_api.core.security import now, random_token
 from janus_api.crm import schemas
 from janus_api.crm.models import WebForm
+from janus_api.sources.models import SourceConnection
+from janus_api.sources.schemas import ReceiptOut
 
 
 async def _form_by_slug(db: AsyncSession, slug: str) -> Any:
@@ -72,6 +76,8 @@ async def create_form(
     )
     db.add(f)
     await db.flush()
+    f.connection_id = await _endpoint(db, tenant_id, user_id, data.name, crm_id)
+    await db.flush()
     record(
         db,
         "crm.web_form.created",
@@ -107,25 +113,64 @@ async def update_form(
         f.notify_email = data.notifyEmail
     if data.active is not None:
         f.active = data.active
+    if f.connection_id is not None:
+        source = await db.get(SourceConnection, f.connection_id)
+        if source is not None:
+            source.name = f"Web form: {f.name}"[:120]
+            # A form switched off (or deleted) stops taking submissions; its history stays.
+            source.status = "connected" if f.active else "disconnected"
+            from janus_api.plugins.service import sync_source
+
+            await sync_source(db, source, None)
     f.updated_at = now()
     await db.flush()
     return _out(f)
+
+
+async def _endpoint(
+    db: AsyncSession, tenant_id: int, user_id: int, name: str, crm_id: int | None
+) -> int:
+    """The form's place in the lead pipeline: a website-form plugin account and its route."""
+    from janus_api.plugins.service import CANONICAL_MAPPING, adopt_source
+
+    source = SourceConnection(
+        tenant_id=tenant_id,
+        crm_id=None,
+        name=f"Web form: {name}"[:120],
+        description="Janus web form",
+        kind="embed",
+        preset="custom",
+        field_mapping=CANONICAL_MAPPING,
+        allowed_origins=[],
+        public_key=random_token(),
+        owner_id=user_id,
+        status="connected",
+    )
+    db.add(source)
+    await db.flush()
+    await adopt_source(db, source, user_id=user_id, crm_id=crm_id, plugin_key="website_form")
+    return source.id
 
 
 async def submit_form(
     db: AsyncSession,
     form_slug: str,
     form_data: dict[str, str],
-) -> tuple[int, int]:
-    """Submit to a public form. Returns (tenant_id, lead_id)."""
+    *,
+    ip: str = "",
+    idempotency_key: str | None = None,
+) -> tuple[int, ReceiptOut]:
+    """A public submission, through the lead pipeline like every other source: a receipt (a
+    double click is one lead), the form's route (its CRM, owner rule, round-robin), retries
+    and the form's health in Plugins. Returns (tenant_id, receipt)."""
     # The visitor has no company yet: find the form's company first, then read it under RLS.
     owner = await _form_by_slug(db, form_slug)
-    if owner is None or not owner.active:
+    if owner is None or not owner.active or owner.connection_id is None:
         raise ApiError("form_not_found", "Form not found or inactive", 404)
 
     from janus_api.core.tenancy import set_context
-    await set_context(db, tenant_id=owner.tenant_id, user_id=owner.created_by)
 
+    await set_context(db, tenant_id=owner.tenant_id)
     f = await db.scalar(
         select(WebForm).where(
             WebForm.tenant_id == owner.tenant_id,
@@ -133,44 +178,46 @@ async def submit_form(
             WebForm.active.is_(True),
         )
     )
-    if not f:
+    source = await db.scalar(
+        select(SourceConnection)
+        .where(SourceConnection.id == owner.connection_id)
+        .with_for_update()
+    )
+    if not f or source is None or source.status != "connected":
         raise ApiError("form_not_found", "Form not found or inactive", 404)
+    if ip:
+        from janus_api.sources.website import rate_limit
 
-    mapped: dict[str, str] = {}
+        await rate_limit(db, source, ip)
+
+    mapped: dict[str, object] = {}
     for field_config in f.fields_config or []:
         field_name = str(field_config.get("name", ""))
-        map_to = str(field_config.get("mapTo", field_name))
+        map_to = str(field_config.get("mapTo") or field_name)
         value = form_data.get(field_name, "")
         if value:
-            mapped[map_to] = value
+            mapped[map_to] = str(value)[:4000]
+    if "requirement" not in mapped and mapped.get("message"):
+        mapped["requirement"] = mapped["message"]
+    payload = {k: v for k, v in mapped.items() if k in CANONICAL_FIELDS}
+    if not payload.get("phone") and not payload.get("email"):
+        raise ApiError("invalid_submission", "Enter a phone number or email.", 422)
+    body = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
+    from janus_api.sources.ingest import event_key, store_event
 
-    from janus_api.crm.service import create_manual_lead, normalize_phone
-
-    phone = mapped.get("phone", "")
-    if phone:
-        phone = normalize_phone(phone) or phone
-
-    lead_in = schemas.ManualLeadIn(
-        name=mapped.get("name", ""),
-        phone=phone or None,
-        email=mapped.get("email") or None,
-        company=mapped.get("company", ""),
-        requirement=mapped.get("requirement", mapped.get("message", "")),
+    # Without the browser's own key, the same answers within a minute are one submission.
+    key = (
+        event_key(idempotency_key)
+        if idempotency_key
+        else "wf:"
+        + hashlib.sha256(body + now().strftime("%Y%m%d%H%M").encode()).hexdigest()
     )
-    lead_out, _ = await create_manual_lead(
-        db,
-        f.tenant_id,
-        f.created_by,
-        ["*"],
-        lead_in,
-        f"webform-{f.slug}-{int(now().timestamp())}",
-        crm_id=f.crm_id,
-        source="website",
-    )
-
-    f.submission_count = (f.submission_count or 0) + 1
-    f.updated_at = now()
+    receipt = await store_event(db, source, payload, body, key)
+    if not receipt.duplicate:
+        f.submission_count = (f.submission_count or 0) + 1
+        f.updated_at = now()
     await db.flush()
-    await db.commit()
+    return f.tenant_id, receipt
 
-    return f.tenant_id, int(lead_out.id)
+
+CANONICAL_FIELDS = {"name", "email", "phone", "company", "requirement", "campaign"}

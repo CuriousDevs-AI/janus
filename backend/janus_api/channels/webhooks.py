@@ -10,8 +10,8 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.channels.models import ChannelConnection
 from janus_api.channels.template_ops import apply_webhook_status
+from janus_api.whatsapp.models import WhatsAppConnection
 
 
 async def process_template_status_update(
@@ -67,21 +67,35 @@ async def process_category_update(
         )
 
 
+async def _number(db: AsyncSession, tenant_id: int, value: dict) -> WhatsAppConnection | None:
+    """The real number an account update is about (by its display number, else the default)."""
+    phone = str(value.get("display_phone_number", "")).lstrip("+")
+    rows = (
+        await db.scalars(
+            select(WhatsAppConnection)
+            .where(
+                WhatsAppConnection.tenant_id == tenant_id,
+                WhatsAppConnection.channel == "whatsapp",
+            )
+            .order_by(WhatsAppConnection.is_default.desc(), WhatsAppConnection.id)
+        )
+    ).all()
+    digits = "".join(ch for ch in phone if ch.isdigit())
+    for row in rows:
+        if digits and "".join(ch for ch in row.display_phone if ch.isdigit()) == digits:
+            return row
+    return rows[0] if rows else None
+
+
 async def process_phone_quality(
     db: AsyncSession,
     tenant_id: int,
     value: dict,
 ) -> None:
-    phone_id = value.get("display_phone_number", "")
     quality = value.get("current_limit", "")
-    conn = await db.scalar(
-        select(ChannelConnection).where(
-            ChannelConnection.tenant_id == tenant_id,
-            ChannelConnection.channel == "whatsapp",
-        )
-    )
+    conn = await _number(db, tenant_id, value)
     if conn and quality:
-        conn.phone_quality = str(quality)[:20]
+        conn.quality_rating = str(quality)[:20]
 
 
 async def process_messaging_limit(
@@ -90,14 +104,9 @@ async def process_messaging_limit(
     value: dict,
 ) -> None:
     limit_val = value.get("max_daily_conversation_per_phone", "")
-    conn = await db.scalar(
-        select(ChannelConnection).where(
-            ChannelConnection.tenant_id == tenant_id,
-            ChannelConnection.channel == "whatsapp",
-        )
-    )
+    conn = await _number(db, tenant_id, value)
     if conn and limit_val:
-        conn.messaging_limit = str(limit_val)[:20]
+        conn.messaging_limit = str(limit_val)[:40]
 
 
 async def route_webhook_change(

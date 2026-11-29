@@ -7,14 +7,13 @@ only from Meta responses and webhooks.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.channels.models import (
-    ChannelConnection,
     TemplateParameter,
     TemplateStatusHistory,
 )
@@ -22,7 +21,7 @@ from janus_api.channels.registry import get_provider
 from janus_api.channels.validators import validate_whatsapp
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm.template_models import MessageTemplate, TemplateVersion
+from janus_api.crm.template_models import MessageTemplate
 
 
 async def submit_to_provider(
@@ -353,29 +352,62 @@ async def _load_params(db: AsyncSession, template_id: int) -> list[TemplateParam
     return list(rows)
 
 
-async def _wa_connection(db: AsyncSession, tenant_id: int) -> ChannelConnection:
-    conn = await db.scalar(
-        select(ChannelConnection).where(
-            ChannelConnection.tenant_id == tenant_id,
-            ChannelConnection.channel == "whatsapp",
-            ChannelConnection.status == "active",
+@dataclass(frozen=True)
+class TemplateAccount:
+    """The real WhatsApp number templates are managed through: its Business Account and token."""
+
+    provider: str
+    waba_id: str | None
+    token_encrypted: str
+
+
+# Templates are submitted to Meta's Graph API with the business's own token: numbers connected
+# to Meta directly or through Embedded Signup. A BSP (Gupshup, WATI …) keeps templates in its own
+# dashboard.
+META_PROVIDERS = ("meta", "meta_es")
+
+
+async def _wa_connection(db: AsyncSession, tenant_id: int) -> TemplateAccount:
+    from janus_api.sources.models import SourceConnection
+    from janus_api.whatsapp.models import WhatsAppConnection
+
+    row = await db.scalar(
+        select(WhatsAppConnection)
+        .join(SourceConnection, SourceConnection.id == WhatsAppConnection.connection_id)
+        .where(
+            WhatsAppConnection.tenant_id == tenant_id,
+            WhatsAppConnection.channel == "whatsapp",
+            WhatsAppConnection.provider.in_(META_PROVIDERS),
+            SourceConnection.status != "disconnected",
         )
+        .order_by(WhatsAppConnection.is_default.desc(), WhatsAppConnection.id)
+        .limit(1)
     )
-    if not conn:
+    if row is None:
         raise ApiError(
             "whatsapp_not_connected",
-            "Connect WhatsApp in Settings > Channels first.",
+            "Connect a WhatsApp number through Meta in Business Management → Plugins first. "
+            "Numbers on a provider such as Gupshup or WATI manage templates in its dashboard.",
             404,
         )
-    return conn
+    return TemplateAccount(
+        provider="meta_cloud", waba_id=row.waba_id, token_encrypted=row.access_token_encrypted
+    )
 
 
-def _decrypt_token(conn: ChannelConnection) -> str:
+def _decrypt_token(conn: TemplateAccount) -> str:
+    from cryptography.fernet import InvalidToken
+
     from janus_api.core.security import cipher
 
-    if not conn.business_token_encrypted:
+    if not conn.token_encrypted:
         raise ApiError("no_token", "WhatsApp access token not found.", 503)
-    return cipher().decrypt(conn.business_token_encrypted.encode()).decode()
+    try:
+        return cipher().decrypt(conn.token_encrypted.encode()).decode()
+    except InvalidToken as error:
+        raise ApiError(
+            "encryption_unavailable", "WhatsApp credentials could not be decrypted.", 503
+        ) from error
 
 
 def _template_data(t: MessageTemplate) -> dict:

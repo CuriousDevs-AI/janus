@@ -1,0 +1,81 @@
+"""Plugin connections (one connected account) and routes (where its records go, per CRM)."""
+
+from datetime import datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from janus_api.core.db import Base
+
+
+class PluginConnection(Base):
+    """One account the company connected: an IndiaMART login, a WhatsApp number, a webhook."""
+
+    __tablename__ = "plugin_connections"
+    __table_args__ = (UniqueConstraint("tenant_id", "id", name="uq_plugin_connections_tenant_id"),)
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"), index=True)
+    plugin: Mapped[str] = mapped_column(String(40))
+    label: Mapped[str] = mapped_column(String(120))
+    # connected | needs_attention | disconnected
+    status: Mapped[str] = mapped_column(String(20), server_default="connected")
+    credentials_encrypted: Mapped[str | None] = mapped_column(Text)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refresh_token_encrypted: Mapped[str | None] = mapped_column(Text)
+    # Never secrets: page ids, sheet id, account id, poll cursor.
+    config: Mapped[dict[str, object]] = mapped_column(JSONB, server_default="{}")
+    last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(300))
+    health_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PluginRoute(Base):
+    """One connection switched on for one workspace and CRM, with how its leads land there."""
+
+    __tablename__ = "plugin_routes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "connection_id"],
+            ["plugin_connections.tenant_id", "plugin_connections.id"],
+            ondelete="CASCADE",
+            name="fk_plugin_routes_connection",
+        ),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"), index=True)
+    connection_id: Mapped[int] = mapped_column(BigInteger)
+    workspace: Mapped[str] = mapped_column(String(30), server_default="crm_sales")
+    # None: the company's default CRM when the lead arrives.
+    crm_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("crm_workspaces.id"))
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    # None: "new". Otherwise new, contacted or qualified.
+    stage: Mapped[str | None] = mapped_column(String(30))
+    # crm_rule | fixed | round_robin | by_field
+    owner_rule: Mapped[str] = mapped_column(String(20), server_default="crm_rule")
+    # {"userId": fixed or fallback person, "members": [ids] for round-robin,
+    #  "field": "city", "rules": [{"value": "Delhi", "userId": 7}]} for by_field.
+    owner_rules: Mapped[dict[str, object]] = mapped_column(JSONB, server_default="{}")
+    rr_cursor: Mapped[int] = mapped_column(Integer, server_default="-1")
+    source_label: Mapped[str] = mapped_column(String(120), server_default="")
+    field_mapping: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB)
+    # [{"field": "campaign", "values": ["Diwali"]}]: every rule must match (any of its values).
+    filter: Mapped[list[dict[str, object]]] = mapped_column(JSONB, server_default="[]")
+    # open_lead: a known customer's enquiry joins their open lead in this CRM; new_lead: always new.
+    repeat_mode: Mapped[str] = mapped_column(String(20), server_default="new_lead")
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -6,37 +6,27 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.service import Actor
 from janus_api.channels import template_ops
 from janus_api.channels.models import (
-    ChannelConnection,
     OutboundMessage,
     SuppressionEntry,
     TemplateParameter,
     TemplateStatusHistory,
-    WhatsAppRateCard,
 )
-from janus_api.channels.outbound import add_suppression, remove_suppression
+from janus_api.channels.outbound import remove_suppression
 from janus_api.channels.schemas import (
-    ChannelConnectionIn,
-    ChannelConnectionOut,
-    OutboundMessageOut,
     ParameterIn,
     SuppressionEntryOut,
     SyncResult,
     TemplateAnalytics,
-    UnsubscribeIn,
 )
 from janus_api.channels.unsubscribe import process_unsubscribe
-from janus_api.channels.validators import validate_template
 from janus_api.channels.variables import VARIABLE_CATALOGUE
 from janus_api.core.deps import Db, require
 from janus_api.core.errors import ApiError
-from janus_api.core.security import cipher, now
 from janus_api.crm.template_models import MessageTemplate
-from janus_api.org.service import lock_workspace
 
 Admin = Annotated[Actor, Depends(require("channels:manage"))]
 Writer = Annotated[Actor, Depends(require("templates:manage"))]
@@ -44,59 +34,6 @@ Sender = Annotated[Actor, Depends(require("messages:send_marketing"))]
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 
 router = APIRouter(prefix="/v1", tags=["channels"])
-
-
-@router.get("/channels/connections")
-async def list_connections(actor: Reader, db: Db) -> list[ChannelConnectionOut]:
-    rows = (
-        await db.execute(
-            select(ChannelConnection).where(
-                ChannelConnection.tenant_id == actor.session.tenant_id
-            )
-        )
-    ).scalars().all()
-    return [_conn_out(c) for c in rows]
-
-
-@router.post("/channels/connections", status_code=201)
-async def create_connection(
-    data: ChannelConnectionIn, actor: Admin, db: Db
-) -> ChannelConnectionOut:
-    tenant_id = actor.session.tenant_id
-    await lock_workspace(db, tenant_id, actor.user.id, "channels:manage")
-
-    conn = ChannelConnection(
-        tenant_id=tenant_id,
-        channel=data.channel,
-        provider=data.provider,
-        name=data.name,
-        status="active" if data.provider == "sandbox" else "pending",
-        waba_id=data.wabaId,
-        phone_number_id=data.phoneNumberId,
-        display_phone=data.displayPhone,
-        verified_name=data.verifiedName,
-        connection_mode=data.connectionMode,
-        sending_domain=data.sendingDomain,
-        sender_email=data.senderEmail,
-        sender_name=data.senderName,
-        created_by=actor.user.id,
-    )
-
-    if data.accessToken:
-        conn.business_token_encrypted = cipher().encrypt(
-            data.accessToken.encode()
-        ).decode()
-    if data.appSecret:
-        conn.app_secret_encrypted = cipher().encrypt(data.appSecret.encode()).decode()
-    if data.smtpConfig:
-        import json
-        conn.smtp_config_encrypted = cipher().encrypt(
-            json.dumps(data.smtpConfig).encode()
-        ).decode()
-
-    db.add(conn)
-    await db.flush()
-    return _conn_out(conn)
 
 
 @router.post("/channels/templates/{template_id}/submit")
@@ -289,28 +226,3 @@ async def delete_suppression(recipient: str, actor: Admin, db: Db) -> dict:
 async def one_click_unsubscribe(token: str, db: Db) -> dict:
     await process_unsubscribe(db, token)
     return {"status": "unsubscribed"}
-
-
-def _conn_out(c: ChannelConnection) -> ChannelConnectionOut:
-    return ChannelConnectionOut(
-        id=str(c.id),
-        channel=c.channel,
-        provider=c.provider,
-        name=c.name,
-        status=c.status,
-        wabaId=c.waba_id,
-        phoneNumberId=c.phone_number_id,
-        displayPhone=c.display_phone,
-        verifiedName=c.verified_name,
-        connectionMode=c.connection_mode,
-        phoneQuality=c.phone_quality,
-        messagingLimit=c.messaging_limit,
-        sendingDomain=c.sending_domain,
-        senderEmail=c.sender_email,
-        senderName=c.sender_name,
-        spfVerified=c.spf_verified,
-        dkimVerified=c.dkim_verified,
-        dmarcVerified=c.dmarc_verified,
-        webhookVerifiedAt=c.webhook_verified_at.isoformat() if c.webhook_verified_at else None,
-        createdAt=c.created_at.isoformat(),
-    )

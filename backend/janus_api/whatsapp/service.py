@@ -115,6 +115,20 @@ async def connection_out(
     )
 
 
+async def link_plugin(
+    db: AsyncSession, row: WhatsAppConnection, source: SourceConnection, user_id: int
+) -> None:
+    """Every number and inbox is a plugin account (Business Management → Plugins) whose route
+    holds its CRM; a number set up again keeps its account."""
+    from janus_api.plugins.service import adopt_number, sync_number
+
+    if row.plugin_connection_id is None:
+        await adopt_number(db, row, source, user_id)
+    else:
+        await sync_number(db, row)
+    await db.flush()
+
+
 async def configure(
     db: AsyncSession, actor: Actor, data: schemas.ConnectionInput, ip: str
 ) -> schemas.ConnectionOut:
@@ -191,6 +205,7 @@ async def configure(
     row.display_phone = str(phone.get("display_phone_number", ""))[:80]
     row.verified_name = str(phone.get("verified_name", ""))[:200]
     await db.flush()
+    await link_plugin(db, row, source, actor.user.id)
     record(
         db,
         "whatsapp.configured",
@@ -1525,6 +1540,9 @@ async def set_routing(
     row.fallback_user_id = data.fallbackUserId
     row.assign_rules = [{"keyword": r.keyword.strip(), "userId": int(r.userId)} for r in data.rules]
     await db.flush()
+    from janus_api.plugins.service import sync_number
+
+    await sync_number(db, row)
     record(
         db,
         "whatsapp.routing_changed",
@@ -1765,6 +1783,9 @@ async def update_number(
         await db.flush()
         row.is_default = True
     await db.flush()
+    from janus_api.plugins.service import sync_number
+
+    await sync_number(db, row)
     return await connection_out(db, row)
 
 
@@ -1789,6 +1810,9 @@ async def disconnect_number(db: AsyncSession, actor: Actor, number_id: int, ip: 
         if other is not None:
             other.is_default = True
     await db.flush()
+    from janus_api.plugins.service import sync_number
+
+    await sync_number(db, row)
     record(
         db,
         "whatsapp.number_disconnected",
@@ -1902,6 +1926,7 @@ async def embedded_signup(
     row.quality_rating = str(phone.get("quality_rating", ""))[:20] or None
     source.status = "connected"
     await db.flush()
+    await link_plugin(db, row, source, actor.user.id)
     record(
         db,
         "whatsapp.embedded_signup",
@@ -1987,6 +2012,7 @@ async def connect_provider(
     row.health_checked_at = now()
     source.status = "connected"
     await db.flush()
+    await link_plugin(db, row, source, actor.user.id)
     out = await connection_out(db, row)
     setup = getattr(provider, "set_webhook", None)
     registered = False
@@ -2083,6 +2109,7 @@ async def connect_mailbox(
     row.health_checked_at = now()
     source.status = "connected"
     await db.flush()
+    await link_plugin(db, row, source, actor.user.id)
     record(
         db,
         "whatsapp.mailbox_connected",

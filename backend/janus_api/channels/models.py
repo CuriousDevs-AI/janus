@@ -22,63 +22,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 from janus_api.core.db import Base
 
 
-class ChannelConnection(Base):
-    """A connected sending channel (WhatsApp WABA, email domain, Gmail, Microsoft)."""
-
-    __tablename__ = "channel_connections"
-    __table_args__ = (
-        CheckConstraint(
-            "channel IN ('whatsapp', 'email')",
-            name="ck_channel_connections_channel",
-        ),
-        CheckConstraint(
-            "provider IN ('meta_cloud', 'sandbox', 'smtp', 'ses', 'gmail_send', 'microsoft_send')",
-            name="ck_channel_connections_provider",
-        ),
-        CheckConstraint(
-            "status IN ('pending', 'active', 'suspended', 'disconnected')",
-            name="ck_channel_connections_status",
-        ),
-        Index("ix_channel_connections_tenant", "tenant_id"),
-    )
-
-    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    channel: Mapped[str] = mapped_column(String(20))
-    provider: Mapped[str] = mapped_column(String(30))
-    name: Mapped[str] = mapped_column(String(200))
-    status: Mapped[str] = mapped_column(String(20), server_default="pending")
-
-    # WhatsApp-specific
-    waba_id: Mapped[str | None] = mapped_column(String(40))
-    phone_number_id: Mapped[str | None] = mapped_column(String(40))
-    display_phone: Mapped[str | None] = mapped_column(String(80))
-    verified_name: Mapped[str | None] = mapped_column(String(200))
-    business_token_encrypted: Mapped[str | None] = mapped_column(Text)
-    app_secret_encrypted: Mapped[str | None] = mapped_column(Text)
-    verify_token_hash: Mapped[str | None] = mapped_column(String(64))
-    webhook_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    connection_mode: Mapped[str | None] = mapped_column(String(20))  # embedded_signup | manual
-    phone_quality: Mapped[str | None] = mapped_column(String(20))
-    messaging_limit: Mapped[str | None] = mapped_column(String(20))
-
-    # Email-specific
-    sending_domain: Mapped[str | None] = mapped_column(String(255))
-    sender_email: Mapped[str | None] = mapped_column(String(255))
-    sender_name: Mapped[str | None] = mapped_column(String(200))
-    smtp_config_encrypted: Mapped[str | None] = mapped_column(Text)
-    spf_verified: Mapped[bool] = mapped_column(Boolean, server_default="false")
-    dkim_verified: Mapped[bool] = mapped_column(Boolean, server_default="false")
-    dmarc_verified: Mapped[bool] = mapped_column(Boolean, server_default="false")
-
-    created_by: Mapped[int] = mapped_column(BigInteger)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-
-
 class TemplateParameter(Base):
     """A single parameter in a template, mapped to a CRM field."""
 

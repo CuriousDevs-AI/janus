@@ -4,13 +4,13 @@ from typing import Annotated, Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy import select
 
 from janus_api.auth.models import User
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
-from janus_api.core.deps import Db, require
+from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import (
     account,
@@ -1605,9 +1605,17 @@ async def submit_web_form(
     slug: str,
     data: schemas.WebFormSubmitIn,
     db: Db,
+    request: Request,
 ) -> schemas.WebFormSubmitOut:
-    _tenant_id, lead_id = await web_forms.submit_form(db, slug, data.data)
-    return schemas.WebFormSubmitOut(leadId=str(lead_id))
+    _tenant_id, receipt = await web_forms.submit_form(
+        db,
+        slug,
+        data.data,
+        ip=request_ip(request),
+        idempotency_key=request.headers.get("Idempotency-Key"),
+    )
+    # The lead is made by the worker a moment later; the receipt is the visitor's proof.
+    return schemas.WebFormSubmitOut(receiptId=receipt.id, duplicate=receipt.duplicate)
 
 
 # ---------------------------------------------------------------------------

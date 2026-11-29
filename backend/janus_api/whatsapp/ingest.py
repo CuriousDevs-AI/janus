@@ -75,6 +75,9 @@ async def verify(db: AsyncSession, key: str, request: Request) -> str:
         raise ApiError("invalid_verification", "Invalid WhatsApp verification.", 403)
     account.webhook_verified_at = now()
     source.status = "connected"
+    from janus_api.plugins.service import sync_number
+
+    await sync_number(db, account)
     return challenge
 
 
@@ -311,7 +314,9 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             )
         )
     ).one()
-    crm_id = account.crm_id or await ensure_default_crm(db, event.tenant_id, 0)
+    # The CRM the number's route named when the message arrived (older events: the number's).
+    routed = event.crm_id if event.owner_rule is not None else account.crm_id
+    crm_id = routed or await ensure_default_crm(db, event.tenant_id, 0)
     # Same lock as ordinary lead capture: a WhatsApp reply reuses its customer and lead.
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),

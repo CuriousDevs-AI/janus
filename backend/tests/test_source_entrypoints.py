@@ -415,7 +415,7 @@ async def test_new_source_management_permissions_and_rls(
     )
     assert bad.status_code == 422
     presets = await client.get("/v1/sources/presets", headers=second.headers)
-    assert presets.status_code == 200 and len(presets.json()) == 8
+    assert presets.status_code == 200 and len(presets.json()) == 9
 
 
 @pytest.mark.parametrize(

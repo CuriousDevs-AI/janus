@@ -91,7 +91,19 @@ PRESETS = {
         "POST JSON with stable event_id and mapped contact fields; set X-Janus-Token to the "
         "signing secret.",
     ),
+    "pabbly": Preset(
+        "Pabbly Connect",
+        "Automation",
+        CANONICAL,
+        "event_id",
+        "POST JSON with stable event_id and mapped contact fields; set X-Janus-Token to the "
+        "signing secret.",
+    ),
 }
+
+# Providers that cannot send a header: their token rides in the callback URL (and is redacted
+# from logs). Everyone else sends X-Janus-Token.
+TOKEN_IN_URL = frozenset({"exotel", "knowlarity"})
 
 
 def source_value(kind: str, preset: str) -> str:

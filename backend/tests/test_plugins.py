@@ -1,0 +1,666 @@
+"""Plugins (connect once for the company) and their routes (switch on per CRM)."""
+
+import importlib.util
+import json
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from janus_api.core.config import get_settings
+from janus_api.core.security import cipher
+from janus_api.worker.service import run_once
+from tests.conftest import Mailbox
+from tests.helpers import Account, accept_new, invite, signup
+
+
+@pytest.fixture
+async def worker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(os.environ["JANUS_TEST_WORKER_URL"])
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+async def drain(worker: async_sessionmaker[AsyncSession]) -> None:
+    while await run_once(worker):
+        pass
+
+
+async def crms(client: httpx.AsyncClient, owner: Account) -> tuple[str, str]:
+    """The default CRM and a second one, "Exports"."""
+    listed = (await client.get("/v1/crm-workspaces", headers=owner.headers)).json()
+    default = next(c["id"] for c in listed if c["isDefault"])
+    made = await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    assert made.status_code == 201, made.text
+    return default, made.json()["id"]
+
+
+async def connect(
+    client: httpx.AsyncClient, owner: Account, plugin: str, **extra: Any
+) -> dict[str, Any]:
+    made = await client.post(
+        "/v1/plugins/connections",
+        headers=owner.headers,
+        json={"plugin": plugin, "label": f"{plugin} test", **extra},
+    )
+    assert made.status_code == 201, made.text
+    return dict(made.json())
+
+
+async def send(
+    client: httpx.AsyncClient, connection: dict[str, Any], payload: dict[str, Any]
+) -> httpx.Response:
+    """A Zapier/Make-style delivery: JSON with the token in the X-Janus-Token header."""
+    return await client.post(
+        httpx.URL(connection["callbackUrl"]).path,
+        content=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "X-Janus-Token": connection["secret"]},
+    )
+
+
+async def leads(client: httpx.AsyncClient, owner: Account) -> list[dict[str, Any]]:
+    response = await client.get("/v1/leads", headers=owner.headers)
+    assert response.status_code == 200, response.text
+    return list(response.json())
+
+
+async def route_of(client: httpx.AsyncClient, owner: Account, connection_id: str) -> dict[str, Any]:
+    rows = (await client.get("/v1/plugins/routes", headers=owner.headers)).json()
+    return next(r for r in rows if r["connectionId"] == connection_id)
+
+
+async def test_catalogue_is_complete_and_honest(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = await signup(client, mailbox)
+    settings = get_settings()
+    for key in ("meta_app_id", "meta_app_secret", "meta_es_config_id"):
+        monkeypatch.setattr(settings, key, "")
+    response = await client.get("/v1/plugins/catalog", headers=owner.headers)
+    assert response.status_code == 200, response.text
+    by_key = {p["key"]: p for c in response.json() for p in c["plugins"]}
+    categories = [c["name"] for c in response.json()]
+    assert categories[:8] == [
+        "Marketplaces",
+        "Ads",
+        "Messaging",
+        "Email",
+        "Forms & sheets",
+        "Telephony",
+        "Automation tools",
+        "Bring your data",
+    ]
+    for key in ("indiamart", "justdial", "tradeindia", "meta_lead_ads", "google_sheets"):
+        assert by_key[key]["availability"] == "coming_next", key
+        assert not any(m["available"] for m in by_key[key]["methods"])
+    assert by_key["razorpay"]["availability"] == "later"
+    assert by_key["indiamart"]["india"] and by_key["indiamart"]["repeatDefault"] == "open_lead"
+    for key in (
+        "webhook",
+        "website_form",
+        "rest_api",
+        "csv_import",
+        "exotel",
+        "knowlarity",
+        "myoperator",
+        "tata_tele",
+        "google_ads",
+        "zapier",
+        "make",
+        "whatsapp",
+        "email_inbox",
+    ):
+        assert by_key[key]["availability"] == "available", key
+    # Without Meta's app credentials on this server, the Meta sign-in says so instead of pretending.
+    methods = {m["method"]: m for m in by_key["whatsapp"]["methods"]}
+    assert not methods["oauth"]["available"]
+    assert "approved by Meta" in methods["oauth"]["reason"]
+    assert methods["number"]["available"]
+    for key, value in {
+        "meta_app_id": "1",
+        "meta_app_secret": "s",
+        "meta_es_config_id": "c",
+    }.items():
+        monkeypatch.setattr(settings, key, value)
+    again = (await client.get("/v1/plugins/catalog", headers=owner.headers)).json()
+    wa = next(p for c in again for p in c["plugins"] if p["key"] == "whatsapp")
+    assert all(m["available"] for m in wa["methods"])
+    # A plugin that is not built cannot be connected, whatever the client sends.
+    refused = await client.post(
+        "/v1/plugins/connections",
+        headers=owner.headers,
+        json={"plugin": "indiamart", "label": "Delhi"},
+    )
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "plugin_unavailable"
+
+
+@pytest.mark.parametrize("role", ["manager", "agent"])
+async def test_only_owners_and_admins_manage_plugins_and_routes(
+    client: httpx.AsyncClient, mailbox: Mailbox, role: str
+) -> None:
+    owner = await signup(client, mailbox)
+    connection = await connect(client, owner, "zapier")
+    route = await route_of(client, owner, connection["id"])
+    member = await accept_new(client, await invite(client, mailbox, owner, "m@example.com", role))
+    assert (await client.get("/v1/plugins/catalog", headers=member)).status_code == 200
+    for method, path, body in [
+        ("GET", "/v1/plugins/connections", None),
+        ("POST", "/v1/plugins/connections", {"plugin": "make", "label": "Mine"}),
+        ("PATCH", f"/v1/plugins/connections/{connection['id']}", {"label": "Renamed"}),
+        ("POST", f"/v1/plugins/connections/{connection['id']}/disconnect", None),
+        ("POST", f"/v1/plugins/connections/{connection['id']}/test", {}),
+        ("GET", f"/v1/plugins/connections/{connection['id']}/events", None),
+        ("GET", "/v1/plugins/routes", None),
+        ("PATCH", f"/v1/plugins/routes/{route['id']}", {"enabled": False}),
+        ("DELETE", f"/v1/plugins/routes/{route['id']}", None),
+    ]:
+        response = await client.request(method, path, headers=member, json=body)
+        assert response.status_code == 403, (method, path, response.text)
+    # The owner may do all of it.
+    assert (
+        await client.patch(
+            f"/v1/plugins/routes/{route['id']}", headers=owner.headers, json={"enabled": False}
+        )
+    ).status_code == 200
+    # An unverified owner may not (as with lead sources).
+    other = await signup(client, mailbox, "unverified@example.com", verify=False)
+    assert (await client.get("/v1/plugins/connections", headers=other.headers)).status_code == 403
+
+
+async def test_route_is_taken_when_the_event_arrives(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    sales, exports = await crms(client, owner)
+    connection = await connect(client, owner, "zapier", crmId=int(sales))
+    route = await route_of(client, owner, connection["id"])
+    assert route["crmId"] == sales
+    received = await send(client, connection, {"event_id": "e1", "phone": "9876543210"})
+    assert received.status_code == 200, received.text
+    # Someone moves the source to Exports before the worker gets to the event.
+    moved = await client.patch(
+        f"/v1/plugins/routes/{route['id']}", headers=owner.headers, json={"crmId": int(exports)}
+    )
+    assert moved.status_code == 200 and moved.json()["crmId"] == exports
+    await drain(worker)
+    (first,) = await leads(client, owner)
+    assert first["crmId"] == sales  # where it was going when it arrived
+    await send(client, connection, {"event_id": "e2", "phone": "9876500000"})
+    await drain(worker)
+    second = next(lead for lead in await leads(client, owner) if lead["id"] != first["id"])
+    assert second["crmId"] == exports
+
+
+async def test_one_connection_feeds_two_crms_with_filters(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    sales, exports = await crms(client, owner)
+    connection = await connect(client, owner, "make", crmId=int(sales))
+    made = await client.post(
+        "/v1/plugins/routes",
+        headers=owner.headers,
+        json={
+            "connectionId": int(connection["id"]),
+            "crmId": int(exports),
+            "stage": "contacted",
+            "sourceLabel": "Make – exports",
+        },
+    )
+    assert made.status_code == 201, made.text
+    again = await client.post(
+        "/v1/plugins/routes",
+        headers=owner.headers,
+        json={"connectionId": int(connection["id"]), "crmId": int(exports)},
+    )
+    assert again.status_code == 409
+    await send(client, connection, {"event_id": "both", "phone": "9876543210"})
+    await drain(worker)
+    found = await leads(client, owner)
+    assert sorted(lead["crmId"] for lead in found) == sorted([sales, exports])
+    exported = next(lead for lead in found if lead["crmId"] == exports)
+    assert exported["stage"] == "contacted" and exported["sourceLabel"] == "Make – exports"
+    # A filter: Exports takes only the "export" campaign from now on.
+    await client.patch(
+        f"/v1/plugins/routes/{made.json()['id']}",
+        headers=owner.headers,
+        json={"filter": [{"field": "campaign", "values": ["Export"]}]},
+    )
+    await send(
+        client, connection, {"event_id": "local", "phone": "9876500001", "campaign": "Local"}
+    )
+    await send(
+        client, connection, {"event_id": "abroad", "phone": "9876500002", "campaign": "export"}
+    )
+    await drain(worker)
+    found = await leads(client, owner)
+    by_phone: dict[str, list[str]] = {}
+    for lead in found:
+        by_phone.setdefault(lead["phone"], []).append(lead["crmId"])
+    assert by_phone["+919876500001"] == [sales]
+    assert sorted(by_phone["+919876500002"]) == sorted([sales, exports])
+    log = (
+        await client.get(
+            f"/v1/plugins/connections/{connection['id']}/events", headers=owner.headers
+        )
+    ).json()
+    assert len(log) == 5 and {e["crmName"] for e in log} == {"Sales", "Exports"}
+    # Switched off everywhere: what arrives is kept, said plainly, and can be retried later.
+    for row in (await client.get("/v1/plugins/routes", headers=owner.headers)).json():
+        await client.patch(
+            f"/v1/plugins/routes/{row['id']}", headers=owner.headers, json={"enabled": False}
+        )
+    await send(client, connection, {"event_id": "nowhere", "phone": "9876500003"})
+    await drain(worker)
+    latest = (
+        await client.get(
+            f"/v1/plugins/connections/{connection['id']}/events", headers=owner.headers
+        )
+    ).json()[0]
+    assert latest["result"] == "not_routed" and latest["retryable"]
+    assert latest["summary"] == "Not switched on in any CRM when it arrived"
+    health = (
+        await client.get(f"/v1/plugins/connections/{connection['id']}", headers=owner.headers)
+    ).json()
+    assert health["health"] == "needs_attention" and "Not switched on" in health["healthReason"]
+    retry = f"/v1/plugins/connections/{connection['id']}/events/{latest['id']}/retry"
+    assert (await client.post(retry, headers=owner.headers)).status_code == 409
+    await client.patch(
+        f"/v1/plugins/routes/{made.json()['id']}",
+        headers=owner.headers,
+        json={"enabled": True, "filter": []},
+    )
+    retried = await client.post(retry, headers=owner.headers)
+    assert retried.status_code == 200, retried.text
+    await drain(worker)
+    assert any(
+        lead["phone"] == "+919876500003" and lead["crmId"] == exports
+        for lead in await leads(client, owner)
+    )
+
+
+async def test_repeat_enquiry_joins_the_open_lead_or_makes_a_new_one(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    connection = await connect(client, owner, "google_ads")
+    route = await route_of(client, owner, connection["id"])
+    assert route["repeatMode"] == "open_lead"  # an ads plugin's default
+    zap = await connect(client, owner, "zapier")
+    assert (await route_of(client, owner, zap["id"]))["repeatMode"] == "new_lead"
+
+    def form(lead_id: str, need: str) -> dict[str, Any]:
+        return {
+            "lead_id": lead_id,
+            "google_key": connection["secret"],
+            "user_column_data": [
+                {"column_id": "FULL_NAME", "string_value": "Asha"},
+                {"column_id": "PHONE_NUMBER", "string_value": "+919876543210"},
+            ],
+            "campaign_id": need,
+        }
+
+    path = httpx.URL(connection["callbackUrl"]).path
+    assert (await client.post(path, json=form("g1", "111"))).status_code == 200
+    await drain(worker)
+    assert (await client.post(path, json=form("g2", "222"))).status_code == 200
+    await drain(worker)
+    (lead,) = await leads(client, owner)
+    log = (
+        await client.get(
+            f"/v1/plugins/connections/{connection['id']}/events", headers=owner.headers
+        )
+    ).json()
+    assert [e["result"] for e in log] == ["added_to_lead", "new_profile"]
+    assert log[0]["leadId"] == lead["id"]
+    notes = (await client.get(f"/v1/leads/{lead['id']}/notes", headers=owner.headers)).json()
+    assert any("Repeat enquiry" in n["body"] and "222" in n["body"] for n in notes)
+    # Switched to "always a new lead", the next enquiry is a lead of its own.
+    await client.patch(
+        f"/v1/plugins/routes/{route['id']}", headers=owner.headers, json={"repeatMode": "new_lead"}
+    )
+    await client.post(path, json=form("g3", "333"))
+    await drain(worker)
+    assert len(await leads(client, owner)) == 2
+
+
+async def test_owner_rules_fixed_round_robin_and_by_field(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    ids = []
+    for name in ("asha", "ravi"):
+        headers = await accept_new(client, await invite(client, mailbox, owner, f"{name}@x.in"))
+        ids.append(int((await client.get("/v1/me", headers=headers)).json()["user"]["id"]))
+    connection = await connect(client, owner, "zapier")
+    route = await route_of(client, owner, connection["id"])
+    patch = f"/v1/plugins/routes/{route['id']}"
+    bad = await client.patch(
+        patch, headers=owner.headers, json={"ownerRule": "fixed", "ownerRules": {}}
+    )
+    assert bad.status_code == 422
+    stranger = await client.patch(
+        patch,
+        headers=owner.headers,
+        json={"ownerRule": "fixed", "ownerRules": {"userId": 999999}},
+    )
+    assert stranger.status_code == 422
+    await client.patch(
+        patch,
+        headers=owner.headers,
+        json={"ownerRule": "round_robin", "ownerRules": {"members": ids}},
+    )
+    for n in range(4):
+        await send(client, connection, {"event_id": f"rr{n}", "phone": f"98765000{n:02d}"})
+    await drain(worker)
+    owners = [
+        int(lead["ownerId"])
+        for lead in sorted(await leads(client, owner), key=lambda x: int(x["id"]))
+    ]
+    assert owners == [ids[0], ids[1], ids[0], ids[1]]
+    await client.patch(
+        patch,
+        headers=owner.headers,
+        json={
+            "ownerRule": "by_field",
+            "ownerRules": {
+                "userId": ids[0],
+                "field": "city",
+                "rules": [{"value": "Pune", "userId": ids[1]}],
+            },
+        },
+    )
+    await send(client, connection, {"event_id": "pune", "phone": "9876511111", "city": "pune"})
+    await send(client, connection, {"event_id": "goa", "phone": "9876522222", "city": "Goa"})
+    await drain(worker)
+    by_phone = {lead["phone"]: int(lead["ownerId"]) for lead in await leads(client, owner)}
+    assert by_phone["+919876511111"] == ids[1] and by_phone["+919876522222"] == ids[0]
+    await client.patch(
+        patch, headers=owner.headers, json={"ownerRule": "fixed", "ownerRules": {"userId": ids[1]}}
+    )
+    await send(client, connection, {"event_id": "fixed", "phone": "9876533333"})
+    await drain(worker)
+    by_phone = {lead["phone"]: int(lead["ownerId"]) for lead in await leads(client, owner)}
+    assert by_phone["+919876533333"] == ids[1]
+
+
+async def test_webhook_tokens_ride_in_a_header(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    myoperator = await connect(client, owner, "myoperator")
+    assert "token=" not in myoperator["callbackUrl"]
+    assert myoperator["endpoint"]["auth"] == "header"
+    assert myoperator["secretKind"] == "token"
+    call = {
+        "event_id": "c1",
+        "channel": "call",
+        "event_type": "call.end",
+        "direction": "incoming",
+        "customer_identifier": "+919876543210",
+    }
+    path = httpx.URL(myoperator["callbackUrl"]).path
+    in_query = await client.post(path, params={"token": myoperator["secret"]}, json=call)
+    assert in_query.status_code == 401
+    assert (
+        await client.post(path, json=call, headers={"X-Janus-Token": myoperator["secret"]})
+    ).status_code == 200
+    # A URL handed out with ?token= before headers were required keeps working.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE plugin_connections SET config = '{\"query_token\": true}' WHERE id = :id"),
+            {"id": int(myoperator["id"])},
+        )
+    call["event_id"] = "c2"
+    assert (
+        await client.post(path, params={"token": myoperator["secret"]}, json=call)
+    ).status_code == 200
+    # Exotel cannot send headers: its URL carries the token.
+    exotel = await connect(client, owner, "exotel")
+    assert exotel["callbackUrl"].endswith(f"?token={exotel['secret']}")
+    # A new token goes back to the header, even for the old URL.
+    rotated = await client.post(
+        f"/v1/plugins/connections/{myoperator['id']}/rotate-secret", headers=owner.headers
+    )
+    call["event_id"] = "c3"
+    assert (
+        await client.post(path, params={"token": rotated.json()["secret"]}, json=call)
+    ).status_code == 401
+    from janus_api.core.redact import redact
+
+    assert redact(f"POST {path}?token=abc&x=1") == f"POST {path}?token=[redacted]&x=1"
+
+
+async def test_send_a_test_lead_rename_disconnect_and_reconnect(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    connection = await connect(client, owner, "webhook")
+    base = f"/v1/plugins/connections/{connection['id']}"
+    tested = await client.post(f"{base}/test", headers=owner.headers, json={"sendTestLead": True})
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["ok"] and tested.json()["testEventId"]
+    await drain(worker)
+    (lead,) = await leads(client, owner)
+    assert lead["contactName"] == "Test lead from Janus"
+    renamed = await client.patch(base, headers=owner.headers, json={"label": "Booking system"})
+    assert renamed.json()["label"] == "Booking system"
+    assert (await client.post(f"{base}/disconnect", headers=owner.headers)).status_code == 204
+    out = (await client.get(base, headers=owner.headers)).json()
+    assert out["health"] == "disconnected"
+    route = await route_of(client, owner, connection["id"])
+    refused = await client.patch(
+        f"/v1/plugins/routes/{route['id']}", headers=owner.headers, json={"enabled": True}
+    )
+    assert (
+        refused.status_code == 409 and "Business Management" in refused.json()["error"]["message"]
+    )
+    assert (await client.post(f"{base}/reconnect", headers=owner.headers)).json()["status"] == (
+        "connected"
+    )
+
+
+async def test_web_form_goes_through_the_pipeline(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await signup(client, mailbox)
+    sales, exports = await crms(client, owner)
+    member = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    rep_id = (await client.get("/v1/me", headers=member)).json()["user"]["id"]
+    form = await client.post(
+        f"/v1/web-forms?crm_id={exports}",
+        headers=owner.headers,
+        json={
+            "name": "Contact us",
+            "slug": "contact-us-pipeline",
+            "fieldsConfig": [
+                {"name": "name", "label": "Name"},
+                {"name": "mobile", "label": "Mobile", "mapTo": "phone"},
+                {"name": "message", "label": "Message"},
+            ],
+        },
+    )
+    assert form.status_code == 201, form.text
+    connections = (await client.get("/v1/plugins/connections", headers=owner.headers)).json()
+    web = next(c for c in connections if c["plugin"] == "website_form")
+    route = await route_of(client, owner, web["id"])
+    assert route["crmId"] == exports
+    await client.patch(
+        f"/v1/plugins/routes/{route['id']}",
+        headers=owner.headers,
+        json={"ownerRule": "fixed", "ownerRules": {"userId": int(rep_id)}},
+    )
+    answers = {"data": {"name": "Asha", "mobile": "9876543210", "message": "Need 40 chairs"}}
+    sent = await client.post("/v1/web-forms/contact-us-pipeline/submit", json=answers)
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["receiptId"] and not sent.json()["duplicate"]
+    # A double click is one submission.
+    twice = await client.post("/v1/web-forms/contact-us-pipeline/submit", json=answers)
+    assert twice.json() == {**sent.json(), "duplicate": True}
+    empty = await client.post("/v1/web-forms/contact-us-pipeline/submit", json={"data": {}})
+    assert empty.status_code == 422
+    assert await leads(client, owner) == []  # made by the worker, with retries
+    await drain(worker)
+    (lead,) = await leads(client, owner)
+    assert lead["crmId"] == exports and lead["ownerId"] == rep_id and lead["source"] == "website"
+    assert lead["requirement"] == "Need 40 chairs"
+    log = await client.get(f"/v1/plugins/connections/{web['id']}/events", headers=owner.headers)
+    assert log.json()[0]["result"] == "new_profile"
+
+
+async def test_backfill_keeps_existing_sources_and_numbers_working(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    """Rows made before plugins existed (no account, CRM on the source and the number) are
+    adopted by the migration's backfill and keep receiving into the same CRM."""
+    from tests.test_ingestion import deliver, events, source
+
+    owner = await signup(client, mailbox)
+    _, exports = await crms(client, owner)
+    webhook = await source(client, owner, crmId=int(exports))
+    paused = await source(client, owner, name="Old form")
+    await client.put(
+        f"/v1/sources/{paused['id']}",
+        headers=owner.headers,
+        json={"name": "Old", "status": "available"},
+    )
+    async with admin_engine.begin() as db:
+        # As the rows were before 0152: no account, no route.
+        await db.execute(text("UPDATE source_connections SET plugin_connection_id = NULL"))
+        await db.execute(text("DELETE FROM plugin_routes"))
+        await db.execute(text("DELETE FROM plugin_connections"))
+        tenant = owner.tenant_id
+        source_id = await db.scalar(
+            text(
+                "INSERT INTO source_connections (tenant_id, name, kind, preset, field_mapping,"
+                " public_key, status, allowed_origins, description)"
+                " VALUES (:t, 'WhatsApp Business', 'oauth', 'custom', '[]', :k, 'connected',"
+                " '{}', '') RETURNING id"
+            ),
+            {"t": tenant, "k": "k" * 43},
+        )
+        await db.execute(
+            text(
+                "INSERT INTO whatsapp_connections (tenant_id, connection_id, waba_id,"
+                " phone_number_id, display_phone, verified_name, access_token_encrypted,"
+                " app_secret_encrypted, verify_token_hash, crm_id, label, provider, channel)"
+                " VALUES (:t, :s, 'w1', 'p1', '+91 98765 11111', 'Shop', 'x', 'x', 'h', :crm,"
+                " 'Front desk', 'meta', 'whatsapp')"
+            ),
+            {"t": tenant, "s": source_id, "crm": int(exports)},
+        )
+    path = Path(__file__).parents[1] / "migrations" / "versions" / "0152_plugins.py"
+    spec = importlib.util.spec_from_file_location("migration_0152", path)
+    assert spec and spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    async with admin_engine.begin() as db:
+        await db.run_sync(migration._backfill_sources)
+    connections = {
+        c["label"]: c
+        for c in (await client.get("/v1/plugins/connections", headers=owner.headers)).json()
+    }
+    assert connections["Front desk"]["plugin"] == "whatsapp"
+    assert connections["Front desk"]["routes"][0]["crmId"] == exports
+    assert connections["Sales enquiries"]["routes"][0]["crmId"] == exports
+    assert connections["Old"]["status"] == "disconnected"  # paused stays shut
+    # The old WhatsApp row no longer shows "needs setup" on the old list either.
+    listed = {s["name"]: s for s in (await client.get("/v1/sources", headers=owner.headers)).json()}
+    assert listed["WhatsApp Business"]["healthStatus"] != "needs_setup"
+    assert (await deliver(client, webhook, {"phone": "9876543210"})).status_code == 202
+    await drain(worker)
+    event = (await events(client, owner, webhook))[0]
+    lead = (await client.get(f"/v1/leads/{event['leadId']}", headers=owner.headers)).json()
+    assert lead["crmId"] == exports
+
+
+async def test_template_submission_uses_the_real_number(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from janus_api.channels import registry as channel_registry
+    from janus_api.channels.provider import SubmitResult
+    from janus_api.whatsapp import meta
+
+    owner = await signup(client, mailbox)
+
+    async def phones(method: str, path: str, token: str, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "data": [{"id": "555555555", "display_phone_number": "+91 1", "verified_name": "Shop"}]
+        }
+
+    monkeypatch.setattr(meta, "request", phones)
+    number = await client.put(
+        "/v1/whatsapp/connection",
+        headers=owner.headers,
+        json={
+            "wabaId": "987654321",
+            "phoneNumberId": "555555555",
+            "accessToken": "real-number-token-from-meta",
+            "appSecret": "real-app-secret-of-meta",
+            "label": "Main",
+        },
+    )
+    assert number.status_code == 200, number.text
+    seen: dict[str, Any] = {}
+
+    async def submit(**kwargs: Any) -> SubmitResult:
+        seen.update(kwargs)
+        return SubmitResult(provider_template_id="tpl-1", status="PENDING")
+
+    monkeypatch.setattr(channel_registry.PROVIDERS["meta_cloud"], "submit_template", submit)
+    template = await client.post(
+        "/v1/templates",
+        headers=owner.headers,
+        json={
+            "name": "order_ready",
+            "channel": "whatsapp",
+            "category": "utility",
+            "components": {"body": "Your order is ready."},
+        },
+    )
+    assert template.status_code == 201, template.text
+    submitted = await client.post(
+        f"/v1/channels/templates/{template.json()['id']}/submit", headers=owner.headers
+    )
+    assert submitted.status_code == 200, submitted.text
+    assert (
+        seen["waba_id"] == "987654321" and seen["connection_token"] == "real-number-token-from-meta"
+    )
+    # The number shows in Plugins as a WhatsApp account.
+    connections = (await client.get("/v1/plugins/connections", headers=owner.headers)).json()
+    assert [c["plugin"] for c in connections] == ["whatsapp"]
+    assert connections[0]["singleRoute"]
+
+
+def test_multifernet_reads_old_secrets_after_a_key_rotation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+
+    settings = get_settings()
+    old_key = settings.encryption_key.get_secret_value()
+    old = Fernet(old_key.encode()).encrypt(b"stored before rotation").decode()
+    new_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "encryption_keys", SecretStr(f"{new_key},{old_key}"))
+    assert cipher().decrypt(old.encode()) == b"stored before rotation"
+    fresh = cipher().encrypt(b"after").decode()
+    assert Fernet(new_key.encode()).decrypt(fresh.encode()) == b"after"
+    rotated = cipher().rotate(old.encode())
+    assert Fernet(new_key.encode()).decrypt(rotated) == b"stored before rotation"
+    # Only the single key set: works as before.
+    monkeypatch.setattr(settings, "encryption_keys", SecretStr(""))
+    assert cipher().decrypt(old.encode()) == b"stored before rotation"

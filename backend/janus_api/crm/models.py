@@ -154,6 +154,8 @@ class Lead(Base):
     lost_category: Mapped[str | None] = mapped_column(String(30))
     lost_reason: Mapped[str] = mapped_column(String(1000), default="", server_default="")
     lost_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What it came in as ("IndiaMART – Delhi branch"), from the route's label (0152).
+    source_label: Mapped[str | None] = mapped_column(String(120))
 
 
 class LeadNote(Base):
@@ -562,6 +564,8 @@ class WebForm(Base):
     notify_email: Mapped[str | None] = mapped_column(String(254))
     active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     submission_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # The form's endpoint in the lead pipeline (0152): receipts, retries, routing and health.
+    connection_id: Mapped[int | None] = mapped_column(BigInteger)
     created_by: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
