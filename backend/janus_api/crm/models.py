@@ -535,20 +535,6 @@ class CrmAttachment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class EmailTemplate(Base):
-    __tablename__ = "crm_email_templates"
-    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    name: Mapped[str] = mapped_column(String(200))
-    subject: Mapped[str] = mapped_column(String(500), default="", server_default="")
-    body_html: Mapped[str] = mapped_column(Text, default="", server_default="")
-    variables: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
-    category: Mapped[str | None] = mapped_column(String(50))
-    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
-    created_by: Mapped[int] = mapped_column(BigInteger)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
 class WebForm(Base):
     __tablename__ = "crm_web_forms"
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)

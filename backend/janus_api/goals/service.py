@@ -109,11 +109,6 @@ async def list_goals(
     return [_out(g) for g in rows]
 
 
-async def get_goal(db: AsyncSession, tenant_id: int, goal_id: int) -> schemas.GoalOut | None:
-    g = await db.scalar(select(Goal).where(Goal.tenant_id == tenant_id, Goal.id == goal_id))
-    return _out(g) if g else None
-
-
 async def delete_goal(db: AsyncSession, tenant_id: int, user_id: int, goal_id: int) -> bool:
     g = await db.scalar(select(Goal).where(Goal.tenant_id == tenant_id, Goal.id == goal_id))
     if not g:

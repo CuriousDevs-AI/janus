@@ -150,13 +150,12 @@ async def test_a_reps_pipeline_leaves_out_the_unassigned_pool(
     )
     assert freed.status_code == 200, freed.text
     customers = (await client.get("/v1/customers/summary", headers=rep)).json()
-    stats = (await client.get("/v1/dashboard/stats", headers=rep)).json()
     overview = (await client.get("/v1/crm/analytics/summary", headers=rep)).json()["now"]
-    assert customers["openDealValue"] == stats["pipelineValue"] == overview["openValue"]
+    assert customers["openDealValue"] == overview["openValue"]
     assert customers["openDealValue"] == "7000.00"
     # The owner, who hands leads out, sees both.
-    stats = (await client.get("/v1/dashboard/stats", headers=owner.headers)).json()
-    assert stats["pipelineValue"] == "107000.00"
+    stats = (await client.get("/v1/crm/analytics/summary", headers=owner.headers)).json()["now"]
+    assert stats["openValue"] == "107000.00"
 
 
 async def test_forecast_shows_commit_slipped_and_undated_and_agrees_on_target(

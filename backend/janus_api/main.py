@@ -31,7 +31,6 @@ from janus_api.finance.books import router as finance_books_router
 from janus_api.finance.funds import router as finance_funds_router
 from janus_api.finance.records import router as finance_records_router
 from janus_api.finance.router import router as finance_router
-from janus_api.goals.router import router as goals_router
 from janus_api.hr.router import router as hr_router
 from janus_api.it.router import router as it_router
 from janus_api.knowledge.router import router as knowledge_router
@@ -107,7 +106,6 @@ app.include_router(sequences_router)
 app.include_router(quotes_router)
 app.include_router(quotes_public_router)
 app.include_router(crm_analytics_router)
-app.include_router(goals_router)
 app.include_router(whatsapp_router)
 app.include_router(channels_router)
 app.include_router(calls_router)

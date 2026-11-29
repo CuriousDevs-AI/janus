@@ -1,8 +1,7 @@
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Annotated, Any
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, UploadFile
 from sqlalchemy import select
@@ -17,18 +16,14 @@ from janus_api.crm import (
     accounts,
     activities,
     attachments,
-    contacts_list,
     crm_access,
     crm_workspace,
     custom_fields,
     deal_items,
     deals,
     duplicates,
-    email_templates,
     forecasting,
-    overview,
     products,
-    reports,
     schemas,
     scoring,
     service,
@@ -43,7 +38,6 @@ from janus_api.crm.models import ContactEntry, Lead
 from janus_api.crm.record_access import ensure_visible
 from janus_api.org.overview import CompanyCalendar, company_calendar
 
-IST = ZoneInfo("Asia/Kolkata")
 router = APIRouter(prefix="/v1", tags=["CRM"])
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Writer = Annotated[Actor, Depends(require("leads:write"))]
@@ -395,13 +389,6 @@ async def customers(
     )
 
 
-@router.get("/contacts/{contact_id}/impact")
-async def contact_impact(contact_id: Identifier, actor: Reader, db: Db) -> dict:
-    return await service.contact_impact(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, contact_id
-    )
-
-
 @router.post("/contacts/{contact_id}/archive", status_code=204)
 async def archive_contact(contact_id: Identifier, actor: Writer, db: Db) -> None:
     await service.archive_contact(
@@ -499,26 +486,6 @@ async def deal_events(
     limit: Limit = 50,
 ) -> list[schemas.DealEvent]:
     return await deals.events(db, actor, deal_id, before_id, limit)
-
-
-@router.get("/lost-reasons", response_model=list[schemas.LostReasonOut])
-async def lost_reasons(
-    actor: Assigner,
-    db: Db,
-    days: Annotated[int, Query(ge=1, le=366)] = 90,
-    crm_id: int | None = None,
-) -> list[schemas.LostReasonOut]:
-    """Why the company's leads were lost in the last few days, for whoever runs the team."""
-    today = datetime.now(IST).date()
-    reasons = await overview.lost_reasons(
-        db, actor.session.tenant_id, today - timedelta(days=days - 1), today, crm_id=crm_id
-    )
-    return [
-        schemas.LostReasonOut(
-            category=item.category, label=item.label, count=item.count, value=str(item.value)
-        )
-        for item in reasons
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -949,7 +916,7 @@ async def set_deal_splits(
 
 
 # ---------------------------------------------------------------------------
-# Dashboard & Reports
+# Report scope (forecast and targets)
 # ---------------------------------------------------------------------------
 
 
@@ -960,87 +927,6 @@ async def _report_scope(
     tenant_id = actor.session.tenant_id
     scope = await crm_access.crm_scope(db, tenant_id, actor.user.id, actor.permissions, crm_id)
     return scope, await company_calendar(db, tenant_id)
-
-
-@router.get("/dashboard/stats", response_model=schemas.DashboardStats)
-async def dashboard_stats(
-    actor: Reader,
-    db: Db,
-    crm_id: int | None = None,
-) -> schemas.DashboardStats:
-    return await reports.dashboard_stats(
-        db, *await _report_scope(db, actor, crm_id), pool="leads:assign" in actor.permissions
-    )
-
-
-@router.get("/dashboard/funnel", response_model=list[schemas.FunnelData])
-async def dashboard_funnel(
-    actor: Reader,
-    db: Db,
-    days: Annotated[int, Query(ge=1, le=366)] = 30,
-    crm_id: int | None = None,
-) -> list[schemas.FunnelData]:
-    return await reports.funnel_data(db, *await _report_scope(db, actor, crm_id), days)
-
-
-@router.get("/dashboard/reps", response_model=list[schemas.RepPerformance])
-async def dashboard_reps(
-    actor: Reader,
-    db: Db,
-    days: Annotated[int, Query(ge=1, le=366)] = 30,
-    crm_id: int | None = None,
-) -> list[schemas.RepPerformance]:
-    return await reports.rep_performance(db, *await _report_scope(db, actor, crm_id), days)
-
-
-@router.get("/dashboard/sources", response_model=list[schemas.SourceBreakdown])
-async def dashboard_sources(
-    actor: Reader,
-    db: Db,
-    days: Annotated[int, Query(ge=1, le=366)] = 30,
-    crm_id: int | None = None,
-) -> list[schemas.SourceBreakdown]:
-    return await reports.source_breakdown(db, *await _report_scope(db, actor, crm_id), days)
-
-
-@router.get("/dashboard/daily", response_model=list[schemas.DailyPoint])
-async def dashboard_daily(
-    actor: Reader,
-    db: Db,
-    days: Annotated[int, Query(ge=1, le=366)] = 30,
-    crm_id: int | None = None,
-) -> list[schemas.DailyPoint]:
-    return await reports.daily_trend(db, *await _report_scope(db, actor, crm_id), days)
-
-
-@router.get("/dashboard/revenue-trend", response_model=list[schemas.RevenueTrendPoint])
-async def dashboard_revenue_trend(
-    actor: Reader,
-    db: Db,
-    months: Annotated[int, Query(ge=1, le=24)] = 12,
-    crm_id: int | None = None,
-) -> list[schemas.RevenueTrendPoint]:
-    return await reports.revenue_trend(db, *await _report_scope(db, actor, crm_id), months)
-
-
-@router.get("/dashboard/cycle-trend", response_model=list[schemas.CycleTrendPoint])
-async def dashboard_cycle_trend(
-    actor: Reader,
-    db: Db,
-    months: Annotated[int, Query(ge=1, le=24)] = 12,
-    crm_id: int | None = None,
-) -> list[schemas.CycleTrendPoint]:
-    return await reports.cycle_trend(db, *await _report_scope(db, actor, crm_id), months)
-
-
-@router.get("/dashboard/activity-stats", response_model=list[schemas.ActivityStatsOut])
-async def dashboard_activity_stats(
-    actor: Reader,
-    db: Db,
-    days: Annotated[int, Query(ge=1, le=366)] = 30,
-    crm_id: int | None = None,
-) -> list[schemas.ActivityStatsOut]:
-    return await reports.activity_stats(db, *await _report_scope(db, actor, crm_id), days)
 
 
 # ---------------------------------------------------------------------------
@@ -1067,35 +953,6 @@ async def bulk_delete(data: schemas.BulkDeleteIn, actor: Assigner, db: Db) -> sc
         actor.user.id,
         actor.permissions,
         data,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Contacts directory
-# ---------------------------------------------------------------------------
-
-
-@router.get("/contacts", response_model=list[schemas.ContactListRow])
-async def list_contacts(
-    actor: Reader,
-    db: Db,
-    q: str | None = None,
-    tag_id: Identifier | None = None,
-    after_id: AfterId = 0,
-    limit: Limit = 50,
-) -> list[schemas.ContactListRow]:
-    scope = await crm_access.crm_scope(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions
-    )
-    return await contacts_list.list_contacts(
-        db,
-        actor.session.tenant_id,
-        # Only people with a lead this person may see; everyone for company-wide readers.
-        visible_leads=None if scope.owners is None and scope.crm_ids is None else scope.leads(),
-        search=q,
-        tag_id=tag_id,
-        after_id=after_id,
-        limit=limit,
     )
 
 
@@ -1473,65 +1330,6 @@ async def validate_template(
             "bodyHtml": data.bodyHtml,
             "components": data.components.model_dump() if data.components else None,
         },
-    )
-
-
-# ---------------------------------------------------------------------------
-# Email templates
-# ---------------------------------------------------------------------------
-
-
-@router.get("/email-templates", response_model=list[schemas.EmailTemplateOut])
-async def list_email_templates(
-    actor: Reader,
-    db: Db,
-    category: str | None = None,
-) -> list[schemas.EmailTemplateOut]:
-    return await email_templates.list_templates(db, actor.session.tenant_id, category)
-
-
-@router.post("/email-templates", response_model=schemas.EmailTemplateOut, status_code=201)
-async def create_email_template(
-    data: schemas.EmailTemplateIn,
-    actor: TemplatesManager,
-    db: Db,
-) -> schemas.EmailTemplateOut:
-    return await email_templates.create_template(db, actor.session.tenant_id, actor.user.id, data)
-
-
-@router.patch("/email-templates/{template_id}", response_model=schemas.EmailTemplateOut)
-async def update_email_template(
-    template_id: Identifier,
-    data: schemas.EmailTemplateUpdate,
-    actor: TemplatesManager,
-    db: Db,
-) -> schemas.EmailTemplateOut:
-    return await email_templates.update_template(
-        db, actor.session.tenant_id, actor.user.id, template_id, data
-    )
-
-
-@router.delete("/email-templates/{template_id}", status_code=204)
-async def delete_email_template(
-    template_id: Identifier,
-    actor: TemplatesManager,
-    db: Db,
-) -> None:
-    await email_templates.delete_template(db, actor.session.tenant_id, actor.user.id, template_id)
-
-
-@router.post(
-    "/email-templates/{template_id}/render",
-    response_model=schemas.TemplateRenderOut,
-)
-async def render_email_template(
-    template_id: Identifier,
-    data: schemas.TemplateRenderIn,
-    actor: Reader,
-    db: Db,
-) -> schemas.TemplateRenderOut:
-    return await email_templates.render_template(
-        db, actor.session.tenant_id, template_id, data.context
     )
 
 

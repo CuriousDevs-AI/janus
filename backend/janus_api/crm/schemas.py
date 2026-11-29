@@ -464,13 +464,6 @@ class AssignOut(BaseModel):
     ownerName: str | None
 
 
-class LostReasonOut(BaseModel):
-    category: str
-    label: str
-    count: int
-    value: str
-
-
 class CustomerListRow(BaseModel):
     """A customer in the paged customer list: contact info plus lead/deal summaries."""
 
@@ -932,37 +925,8 @@ class ContactDetailOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Dashboard & Reports
+# Lead source names
 # ---------------------------------------------------------------------------
-
-
-class DashboardStats(BaseModel):
-    totalLeads: int
-    newLeadsToday: int
-    newLeadsWeek: int
-    openDeals: int
-    pipelineValue: str
-    wonValue: str
-    wonDeals: int
-    lostDeals: int
-    conversionRate: str
-    avgCycleDays: str | None
-
-
-class FunnelData(BaseModel):
-    stage: str
-    count: int
-    value: str
-
-
-class RepPerformance(BaseModel):
-    ownerId: str | None
-    name: str
-    leads: int
-    wonDeals: int
-    wonValue: str
-    openLeads: int
-    conversionRate: str
 
 
 _SOURCE_LABELS: dict[str, str] = {
@@ -977,58 +941,6 @@ _SOURCE_LABELS: dict[str, str] = {
     "manual": "Manual",
     "referral": "Referral",
 }
-
-
-class SourceBreakdown(BaseModel):
-    source: str
-    sourceLabel: str = ""
-    leads: int
-    won: int
-    wonValue: str
-    conversionRate: str
-
-
-class DailyPoint(BaseModel):
-    date: str
-    leads: int
-    wonDeals: int
-    wonValue: str
-
-
-class RevenueTrendPoint(BaseModel):
-    month: str
-    wonDeals: int
-    wonValue: str
-    cumulativeValue: str
-
-
-class CycleTrendPoint(BaseModel):
-    month: str
-    avgDays: float | None
-    deals: int
-
-
-class ActivityStatsOut(BaseModel):
-    kind: str
-    count: int
-    completed: int
-
-
-# ---------------------------------------------------------------------------
-# Contacts list
-# ---------------------------------------------------------------------------
-
-
-class ContactListRow(BaseModel):
-    id: str
-    name: str
-    phone: str | None
-    email: str | None
-    company: str
-    whatsappOptIn: bool
-    doNotContact: bool
-    createdAt: datetime
-    tags: list["TagOut"] = []
 
 
 # ---------------------------------------------------------------------------
@@ -1192,53 +1104,6 @@ class AttachmentOut(BaseModel):
     sizeBytes: int
     uploadedBy: str
     createdAt: datetime
-
-
-# ---------------------------------------------------------------------------
-# Email templates
-# ---------------------------------------------------------------------------
-
-
-class EmailTemplateIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=200)
-    subject: str = Field(default="", max_length=500)
-    bodyHtml: str = Field(default="", max_length=50000)
-    variables: list[str] = Field(default_factory=list)
-    category: str | None = Field(default=None, max_length=50)
-
-
-class EmailTemplateUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    subject: str | None = Field(default=None, max_length=500)
-    bodyHtml: str | None = Field(default=None, max_length=50000)
-    variables: list[str] | None = None
-    category: str | None = None
-    active: bool | None = None
-
-
-class EmailTemplateOut(BaseModel):
-    id: str
-    name: str
-    subject: str
-    bodyHtml: str
-    variables: list[str]
-    category: str | None
-    active: bool
-    createdBy: str
-    createdAt: datetime
-    updatedAt: datetime
-
-
-class TemplateRenderIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    context: dict[str, str] = Field(default_factory=dict)
-
-
-class TemplateRenderOut(BaseModel):
-    subject: str
-    bodyHtml: str
 
 
 # ---------------------------------------------------------------------------

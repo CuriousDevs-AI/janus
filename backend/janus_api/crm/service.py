@@ -884,31 +884,6 @@ async def update_contact_consent(
     return _contact_out(contact, await _billing_account(db, contact))
 
 
-async def contact_impact(
-    db: AsyncSession,
-    tenant_id: int,
-    user_id: int,
-    permissions: list[str],
-    contact_id: int,
-) -> dict:
-    await _visible_contact(db, tenant_id, user_id, permissions, contact_id)
-    lead_count = (await db.scalar(
-        select(func.count()).select_from(Lead).where(Lead.tenant_id == tenant_id, Lead.contact_id == contact_id)
-    )) or 0
-    deal_count = (await db.scalar(
-        select(func.count()).select_from(Deal).where(
-            Deal.tenant_id == tenant_id,
-            Deal.lead_id.in_(select(Lead.id).where(Lead.tenant_id == tenant_id, Lead.contact_id == contact_id)),
-        )
-    )) or 0
-    note_count = (await db.scalar(
-        select(func.count()).select_from(CustomerNote).where(
-            CustomerNote.tenant_id == tenant_id, CustomerNote.contact_id == contact_id
-        )
-    )) or 0
-    return {"leads": lead_count, "deals": deal_count, "notes": note_count}
-
-
 async def archive_contact(
     db: AsyncSession,
     tenant_id: int,

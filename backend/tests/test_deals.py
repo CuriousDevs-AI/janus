@@ -185,13 +185,14 @@ async def test_lost_reasons_are_counted(client: httpx.AsyncClient, mailbox: Mail
         },
     )
     assert third_lost.json()["lostCategory"] == "other"
-    reasons = (await client.get("/v1/lost-reasons", headers=owner.headers)).json()
-    assert reasons[0] == {
-        "category": "price",
-        "label": "Price too high",
-        "count": 2,
-        "value": "5000.00",
-    }
+    reasons = (await client.get("/v1/crm/analytics/losses", headers=owner.headers)).json()
+    price = reasons[0]
+    assert (price["category"], price["label"], price["count"], price["value"]) == (
+        "price",
+        "Price too high",
+        2,
+        "5000.00",
+    )
     assert reasons[1]["category"] == "other" and reasons[1]["count"] == 1
     # Reopening a lead clears why it was lost.
     reopened = await client.patch(url, headers=owner.headers, json={**base, "stage": "qualified"})
