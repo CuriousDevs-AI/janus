@@ -25,3 +25,5 @@ export { fetchPortfolioLogo, readPortfolioLogo, savePortfolioLogo } from "@/feat
 // Settings → AI offers the same providers and models when the company adds its own key.
 export { freeChoices, paidProviders, providerName, type AiChoice } from "@/features/portfolio/lib/ai";
 export type { AiProvider, PortfolioModels } from "@/features/portfolio/types";
+// Settings → AI and CRM's Janus Intelligence set up the company's key with the same dialog.
+export { SetupModelDialog, type KeyTarget } from "@/features/portfolio/components/ai-setup";
