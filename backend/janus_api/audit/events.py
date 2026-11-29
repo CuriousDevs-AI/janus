@@ -47,7 +47,7 @@ WORDS = {
     "invitation.revoked": "Cancelled an invitation",
     "membership.updated": "Changed someone's role or access",
     "membership.workspace_access_set": "Changed someone's workspace access",
-    "organization.profile_updated": "Updated the organization profile",
+    "organization.profile_updated": "Updated the company profile",
     "business.settings_updated": "Changed business settings",
     "business.settings_general_updated": "Changed general settings",
     "business.settings_ai_updated": "Changed AI settings",
@@ -114,6 +114,11 @@ WORDS = {
     "activity.bulk_reassign": "Bulk-reassigned activities",
     "activity.bulk_reschedule": "Bulk-rescheduled activities",
     "activity.bulk_delete": "Bulk-deleted activities",
+    # Company profile and locations
+    "organization.renamed": "Renamed the company",
+    "organization.location_added": "Added a company location",
+    "organization.location_updated": "Changed a company location",
+    "organization.location_removed": "Removed a company location",
 }
 AREAS: dict[str, Area] = {
     "auth": "sign-in",

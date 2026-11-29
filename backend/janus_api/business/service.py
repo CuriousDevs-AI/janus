@@ -99,6 +99,23 @@ async def update_setup(
     tenant = await db.get(Tenant, tenant_id, with_for_update=True)
     if tenant is None:
         raise ApiError("not_found", "Business not found.", 404)
+    from janus_api.org.company import guard_identity
+
+    # One rule wherever the company is renamed: only its Owner changes who it is.
+    await guard_identity(
+        db,
+        tenant,
+        user_id,
+        {
+            key: value
+            for key, value in (
+                ("name", data.businessName),
+                ("industry", data.industry),
+                ("companySize", data.companySize),
+            )
+            if value is not None
+        },
+    )
     for key, value in (
         ("name", data.businessName),
         ("industry", data.industry),

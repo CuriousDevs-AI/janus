@@ -1,0 +1,183 @@
+"""The company profile is one record (tenant + registration) with one rename rule, and its
+locations are typed rows with checked GSTINs."""
+
+import httpx
+from sqlalchemy import text
+
+from janus_api.core.db import session_factory
+from janus_api.core.tenancy import set_context
+from janus_api.org.gstin import check_character, problem
+from tests.conftest import Mailbox
+from tests.helpers import accept_new, invite, signup
+
+VALID = "27AAPFU0939F1ZV"  # Maharashtra
+KARNATAKA = "29AAGCB7383J1Z4"
+
+
+def test_gstin_checks_shape_state_and_check_character() -> None:
+    assert problem(VALID) is None and problem(KARNATAKA) is None
+    assert check_character(VALID[:14]) == "V"
+    assert "15 characters" in (problem("27AAPFU0939F1Z") or "")
+    assert "shape" in (problem("27AAPFU0939F1AV") or "")
+    assert "not a GST state code" in (problem("99AAPFU0939F1ZV") or "")
+    assert "last character" in (problem("27AAPFU0939F1ZX") or "")
+    assert "Maharashtra (27), not Karnataka" in (problem(VALID, "29") or "")
+
+
+async def test_owner_renames_admin_edits_the_rest_in_one_record(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(client, await invite(client, mailbox, owner, "a@example.com", "admin"))
+    agent = await accept_new(client, await invite(client, mailbox, owner, "g@example.com"))
+
+    mine = (await client.get("/v1/organization/profile", headers=owner.headers)).json()
+    assert mine["canRename"] and mine["canEdit"] and mine["name"] == "Mumbai Traders"
+    theirs = (await client.get("/v1/organization/profile", headers=admin)).json()
+    assert theirs["canEdit"] and not theirs["canRename"]
+    # Someone who does not manage settings sees who the company is, not its tax details.
+    seen = (await client.get("/v1/organization/profile", headers=agent)).json()
+    assert seen["registration"] is None and not seen["canEdit"]
+    assert (
+        await client.patch("/v1/organization/profile", headers=agent, json={"country": "India"})
+    ).status_code == 403
+
+    # The admin cannot rename, by any of the three ways a name can be sent.
+    for path, body in (
+        ("/v1/organization/profile", {"name": "Admin Co"}),
+        ("/v1/organization/profile", {"industry": "Retail"}),
+        ("/v1/tenant", {"name": "Admin Co"}),
+        ("/v1/business/setup", {"businessName": "Admin Co"}),
+    ):
+        refused = await client.patch(path, headers=admin, json=body)
+        assert refused.status_code == 403, (path, refused.text)
+        assert refused.json()["error"]["code"] == "owner_only"
+    # Sending the name unchanged is not a rename.
+    same = await client.patch(
+        "/v1/organization/profile",
+        headers=admin,
+        json={
+            "name": "Mumbai Traders",
+            "fiscalYearStart": "04-01",
+            "registration": {
+                "legalName": "Mumbai Traders Private Limited",
+                "entityType": "pvt_ltd",
+                "pan": "aapfu0939f",
+                "email": "accounts@mumbaitraders.in",
+                "phone": "+91 22 4000 1000",
+                "registeredAddress": "12 Marine Drive, Mumbai",
+                "city": "Mumbai",
+                "state": "Maharashtra",
+                "directors": [{"name": "Asha Rao", "din": "01234567"}],
+            },
+        },
+    )
+    assert same.status_code == 200, same.text
+    reg = same.json()["registration"]
+    assert reg["pan"] == "AAPFU0939F" and reg["legalName"] == "Mumbai Traders Private Limited"
+    assert not any(text.startswith("PAN") for text in same.json()["missing"])
+    bad = await client.patch(
+        "/v1/organization/profile", headers=admin, json={"registration": {"pan": "12345"}}
+    )
+    assert bad.status_code == 422
+    assert (
+        await client.patch("/v1/organization/profile", headers=admin, json={"timezone": "Mars/X"})
+    ).status_code == 422
+
+    renamed = await client.patch(
+        "/v1/organization/profile",
+        headers=owner.headers,
+        json={"name": "Mumbai Traders LLP", "industry": "Trading", "businessModel": "trading"},
+    )
+    assert renamed.status_code == 200, renamed.text
+
+    # The Portfolio reads the same record.
+    company = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()[
+        "companies"
+    ][0]
+    assert company["name"] == "Mumbai Traders LLP"
+    assert company["registration"]["legalName"] == "Mumbai Traders Private Limited"
+    assert company["registration"]["email"] == "accounts@mumbaitraders.in"
+    assert company["registration"]["directors"][0]["name"] == "Asha Rao"
+
+    audit = (await client.get("/v1/audit/events?area=settings", headers=owner.headers)).json()
+    words = [event["what"] for event in audit]
+    assert "Renamed the company" in words and "Updated the company profile" in words
+
+
+async def test_locations_are_typed_checked_and_kept_per_company(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    other = await signup(client, mailbox, "other@example.com")
+    agent = await accept_new(client, await invite(client, mailbox, owner, "g@example.com"))
+    url = "/v1/organization/locations"
+
+    head = await client.post(
+        url,
+        headers=owner.headers,
+        json={"name": "Head office", "kind": "office", "gstin": VALID.lower(), "primary": True},
+    )
+    assert head.status_code == 201, head.text
+    assert head.json()["id"] == 1 and head.json()["stateCode"] == "27"
+    assert head.json()["state"] == "Maharashtra" and head.json()["primary"]
+
+    for body, code in (
+        ({"name": "X", "kind": "shop"}, 422),
+        ({"name": "X", "kind": "branch", "gstin": "27AAPFU0939F1ZX"}, 422),
+        ({"name": "X", "kind": "branch", "gstin": VALID, "stateCode": "29"}, 422),
+        ({"name": "X", "kind": "branch", "pincode": "012345"}, 422),
+        ({"name": "head OFFICE", "kind": "branch"}, 409),
+    ):
+        refused = await client.post(url, headers=owner.headers, json=body)
+        assert refused.status_code == code, (body, refused.text)
+
+    store = await client.post(
+        url,
+        headers=owner.headers,
+        json={
+            "name": "Bengaluru warehouse",
+            "kind": "warehouse",
+            "stateCode": "29",
+            "gstin": KARNATAKA,
+            "pincode": "560001",
+            "primary": True,
+        },
+    )
+    assert store.status_code == 201, store.text
+    listed = (await client.get(url, headers=agent)).json()
+    # One primary: the new one took over, and members can read the list.
+    assert [(item["name"], item["primary"]) for item in listed] == [
+        ("Bengaluru warehouse", True),
+        ("Head office", False),
+    ]
+    assert (
+        await client.post(url, headers=agent, json={"name": "Mine", "kind": "office"})
+    ).status_code == 403
+
+    changed = await client.patch(
+        f"{url}/1", headers=owner.headers, json={"name": "Mumbai office", "kind": "branch"}
+    )
+    assert changed.status_code == 200 and changed.json()["gstin"] is None
+    assert (await client.get(url, headers=other.headers)).json() == []
+    assert (await client.delete(f"{url}/1", headers=other.headers)).status_code == 404
+    assert (await client.delete(f"{url}/1", headers=owner.headers)).status_code == 204
+    again = await client.post(url, headers=owner.headers, json={"name": "Pune", "kind": "branch"})
+    # Numbers are never reused, so stock kept against an old one is not moved to the new one.
+    assert again.json()["id"] == 3
+
+    audit = (await client.get("/v1/audit/events?area=settings", headers=owner.headers)).json()
+    words = {event["what"] for event in audit}
+    assert {
+        "Added a company location",
+        "Changed a company location",
+        "Removed a company location",
+    } <= words
+
+    async with session_factory()() as db:
+        await set_context(db, tenant_id=other.tenant_id, user_id=other.user_id)
+        assert not (await db.execute(text("SELECT id FROM company_locations"))).all()
+        await set_context(db, tenant_id=owner.tenant_id, user_id=owner.user_id)
+        query = text("SELECT ref, removed_at IS NULL FROM company_locations")
+        rows = (await db.execute(query)).all()
+        assert sorted(tuple(row) for row in rows) == [(1, False), (2, True), (3, True)]

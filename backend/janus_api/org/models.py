@@ -127,3 +127,50 @@ class TeamMember(Base):
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
     team_id: Mapped[int] = mapped_column(BigInteger)
     membership_id: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
+class CompanyLocation(Base):
+    """An office, warehouse or branch of the company, with its own GSTIN when it has one.
+
+    `ref` numbers the company's locations from 1 and never changes, so stock held at a location
+    (Operations keeps it against this number) follows it however it is renamed.
+    """
+
+    __tablename__ = "company_locations"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "ref", name="uq_company_locations_ref"),
+        Index(
+            "uq_company_locations_name",
+            "tenant_id",
+            func.lower(text("name")),
+            unique=True,
+            postgresql_where=text("removed_at IS NULL"),
+        ),
+        Index(
+            "uq_company_locations_primary",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("is_primary AND removed_at IS NULL"),
+        ),
+        CheckConstraint(
+            "kind IN ('office', 'warehouse', 'branch')", name="ck_company_locations_kind"
+        ),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    ref: Mapped[int] = mapped_column(BigInteger)
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(20))
+    address: Mapped[str] = mapped_column(String(400), default="")
+    city: Mapped[str] = mapped_column(String(80), default="")
+    # The GST state code (two digits, as a GSTIN starts), or None when not given.
+    state_code: Mapped[str | None] = mapped_column(String(2))
+    pincode: Mapped[str | None] = mapped_column(String(6))
+    gstin: Mapped[str | None] = mapped_column(String(15))
+    is_primary: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    # Removed locations stay, out of every list, so their number is never given to another.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
