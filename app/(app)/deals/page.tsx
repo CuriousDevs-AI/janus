@@ -33,6 +33,7 @@ import { LostReasonFields } from "@/components/crm/lost-reason-fields";
 import type { LostCategory } from "@/lib/lost-reasons";
 import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
 import { useCrmLabel } from "@/components/crm/crm-picker";
+import { SavedViews } from "@/components/crm/saved-views";
 
 const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const COLUMN_PAGE = 20;
@@ -235,6 +236,7 @@ export default function DealsPage() {
           <Clock className="size-3" />Going quiet
         </button>
 
+        <SavedViews list="deals" />
         {filtersActive && (
           <button type="button" onClick={resetFilters} className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
             <X className="inline size-3" /> Clear

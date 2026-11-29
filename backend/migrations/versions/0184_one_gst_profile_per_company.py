@@ -17,7 +17,7 @@ The people's own columns are left as they were (no longer read for people in a c
 nothing is lost, even where a person's GSTIN differed from their company's.
 
 Revision ID: 0184
-Revises: 0151
+Revises: 0183
 """
 
 from collections.abc import Sequence
@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0184"
-down_revision: str = "0151"
+down_revision: str = "0183"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

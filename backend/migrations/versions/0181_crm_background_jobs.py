@@ -13,7 +13,7 @@
 - The worker may now read lead notes and write scores and duplicate groups.
 
 Revision ID: 0181
-Revises: 0151
+Revises: 0180
 """
 
 from collections.abc import Sequence
@@ -22,7 +22,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0181"
-down_revision: str = "0151"
+down_revision: str = "0180"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

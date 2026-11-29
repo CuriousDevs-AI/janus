@@ -79,6 +79,7 @@ import { apiPage } from "@/lib/api/client";
 import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
 import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
 import { useCrmLabel } from "@/components/crm/crm-picker";
+import { SavedViews } from "@/components/crm/saved-views";
 import { usePersistedState } from "@/lib/use-persisted-state";
 
 import type { Row, EditForm, OptionalColumn, SortKey } from "@/components/crm/leads/types";
@@ -511,6 +512,7 @@ export default function LeadsPage() {
             Nobody has contacted <X className="size-3" />
           </button>
         )}
+        <SavedViews list="leads" />
         {filtersActive && (
           <button type="button" onClick={resetFilters} className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
             <X className="size-3 inline" /> Clear

@@ -51,6 +51,7 @@ import { apiPage, type APIError } from "@/lib/api/client";
 import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
 import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
 import { useCrmLabel } from "@/components/crm/crm-picker";
+import { SavedViews } from "@/components/crm/saved-views";
 import { CustomerDetailPanel } from "@/components/crm/customer-detail";
 
 type Filter = "all" | "active" | "won" | "needs_attention";
@@ -613,6 +614,7 @@ export default function CustomersPage() {
           Archived
         </button>
 
+        <SavedViews list="customers" />
         {filtersActive && (
           <button
             type="button"

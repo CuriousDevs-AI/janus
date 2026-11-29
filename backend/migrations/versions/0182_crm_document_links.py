@@ -13,7 +13,7 @@ dispatches and credit notes stay there, as do CRM entries that cannot be placed 
 record that no longer exists), so nothing is lost. Running it twice adds nothing twice.
 
 Revision ID: 0182
-Revises: 0151
+Revises: 0181
 """
 
 import json
@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0182"
-down_revision: str = "0151"
+down_revision: str = "0181"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

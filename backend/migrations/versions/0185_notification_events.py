@@ -8,7 +8,7 @@ recipient's browsers once (pushed_at), through claim_notification_push(), so a s
 never holds up the request that made it.
 
 Revision ID: 0185
-Revises: 0151
+Revises: 0184
 """
 
 from collections.abc import Sequence
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0185"
-down_revision: str = "0151"
+down_revision: str = "0184"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -8,7 +8,7 @@ crm_sequences in 0138, so there is nothing more to drop for it.)
 Downgrade recreates the empty table with its tenant policy; the rows are not restored.
 
 Revision ID: 0186
-Revises: 0151
+Revises: 0185
 """
 
 from collections.abc import Sequence
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0186"
-down_revision: str = "0151"
+down_revision: str = "0185"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

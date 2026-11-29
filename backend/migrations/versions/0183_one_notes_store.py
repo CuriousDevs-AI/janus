@@ -16,7 +16,7 @@ can drop them once this has run everywhere. The first note on a lead still count
 touch (migration 0148's rule), now from crm_activities.
 
 Revision ID: 0183
-Revises: 0151
+Revises: 0182
 """
 
 from collections.abc import Callable, Sequence
@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0183"
-down_revision: str = "0151"
+down_revision: str = "0182"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
