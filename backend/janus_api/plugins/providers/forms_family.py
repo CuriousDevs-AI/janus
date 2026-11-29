@@ -243,7 +243,7 @@ async def google_finish(db: AsyncSession, actor: Actor, data: Any, ip: str) -> d
         details={"connection_id": plugin.id, "plugin": plugin.plugin},
     )
     await db.flush()
-    return {"connectionId": str(plugin.id)}
+    return {"connectionId": str(plugin.id), "plugin": plugin.plugin}
 
 
 async def _sources(db: AsyncSession, plugin: PluginConnection) -> list[SourceConnection]:
@@ -280,7 +280,7 @@ async def google_another(
     plugin.config = config
     _attention(plugin, "Pick the sheet and say which columns are which.")
     await db.flush()
-    return {"connectionId": str(plugin.id)}
+    return {"connectionId": str(plugin.id), "plugin": plugin.plugin}
 
 
 async def _fresh_google_token(plugin: PluginConnection) -> str:
@@ -639,7 +639,7 @@ async def typeform_finish(db: AsyncSession, actor: Actor, data: Any, ip: str) ->
         details={"connection_id": plugin.id, "plugin": "typeform"},
     )
     await db.flush()
-    return {"connectionId": str(plugin.id)}
+    return {"connectionId": str(plugin.id), "plugin": plugin.plugin}
 
 
 async def _typeform_token(plugin: PluginConnection) -> str:

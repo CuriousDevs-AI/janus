@@ -15,7 +15,12 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from janus_api.core.config import get_settings
 from janus_api.plugins.providers import forms_family, forms_oauth
@@ -133,15 +138,30 @@ class Fake:
                     json={
                         "title": "Enquiry",
                         "fields": [
-                            {"id": "f1", "ref": "your_name", "title": "Aapka naam?", "type": "short_text"},
-                            {"id": "f2", "ref": "mobile", "title": "Mobile number", "type": "phone_number"},
+                            {
+                                "id": "f1",
+                                "ref": "your_name",
+                                "title": "Aapka naam?",
+                                "type": "short_text",
+                            },
+                            {
+                                "id": "f2",
+                                "ref": "mobile",
+                                "title": "Mobile number",
+                                "type": "phone_number",
+                            },
                             {
                                 "id": "g1",
                                 "ref": "group",
                                 "type": "group",
                                 "properties": {
                                     "fields": [
-                                        {"id": "f3", "ref": "city", "title": "Shahar", "type": "dropdown"}
+                                        {
+                                            "id": "f3",
+                                            "ref": "city",
+                                            "title": "Shahar",
+                                            "type": "dropdown",
+                                        }
                                     ]
                                 },
                             },
@@ -268,7 +288,9 @@ async def test_google_sheet_rows_become_leads_once(
         "accountEmail": "owner@example.in",
     }
     assert picker.headers["cache-control"] == "no-store"
-    picked = await client.post(f"{base}/pick", headers=owner.headers, json={"spreadsheetId": SHEET_ID})
+    picked = await client.post(
+        f"{base}/pick", headers=owner.headers, json={"spreadsheetId": SHEET_ID}
+    )
     assert picked.json()["tabs"] == [{"sheetId": 0, "title": "Leads", "rows": 1000}]
 
     fake.rows = [
@@ -414,7 +436,10 @@ async def test_google_only_new_rows_from_now(
             "spreadsheetId": SHEET_ID,
             "sheetId": 0,
             "headerRow": 1,
-            "columns": [{"header": "Name", "target": "name"}, {"header": "Phone", "target": "phone"}],
+            "columns": [
+                {"header": "Name", "target": "name"},
+                {"header": "Phone", "target": "phone"},
+            ],
             "start": "new",
         },
     )
@@ -440,7 +465,9 @@ async def test_google_sign_in_state_belongs_to_its_starter(
     )
     state = parse_qs(urlparse(started.json()["authorizeUrl"]).query)["state"][0]
     stolen = await client.post(
-        "/v1/plugins/google/finish", headers=other.headers, json={"code": "good-code", "state": state}
+        "/v1/plugins/google/finish",
+        headers=other.headers,
+        json={"code": "good-code", "state": state},
     )
     assert stolen.status_code == 400
     forged = await client.post(
@@ -457,7 +484,9 @@ def test_plan_rows_rules() -> None:
     first = gs.plan_rows(rows, 2, [], positions, None, top=True)
     assert first.new_rows == [2, 3] and first.cursor == 3
     # An edit: not new.
-    edited = gs.plan_rows({2: ["A", "1"], 3: ["Bee", "2"]}, 2, first.seen, positions, None, top=True)
+    edited = gs.plan_rows(
+        {2: ["A", "1"], 3: ["Bee", "2"]}, 2, first.seen, positions, None, top=True
+    )
     assert edited.new_rows == [] and len(edited.seen) == 2
     # An insert between known rows, an edit and an added row together.
     mixed = gs.plan_rows(
@@ -557,9 +586,13 @@ async def test_typeform_forms_webhook_and_backfill(
     body, headers = delivery(answer, hook["secret"])
     again = await client.post(path, content=body, headers=headers)
     assert again.status_code == 200  # the backfilled response again: kept once
-    second = {**answer, "token": "resp-2", "answers": [
-        {"field": {"ref": "mobile"}, "type": "phone_number", "phone_number": "+919123456780"}
-    ]}
+    second = {
+        **answer,
+        "token": "resp-2",
+        "answers": [
+            {"field": {"ref": "mobile"}, "type": "phone_number", "phone_number": "+919123456780"}
+        ],
+    }
     body, headers = delivery(second, hook["secret"])
     assert (await client.post(path, content=body, headers=headers)).status_code == 200
     body, headers = delivery(second, "wrong-secret")
@@ -616,7 +649,9 @@ async def test_website_form_html_post_works_without_javascript(
     assert page.status_code == 200 and "Thank you" in page.text
     assert page.headers["content-type"].startswith("text/html")
     trap = await client.post(
-        "/v1/web-forms/contact/submit", content="name=Bot&phone=9000000000&_janus_hp=x", headers=form
+        "/v1/web-forms/contact/submit",
+        content="name=Bot&phone=9000000000&_janus_hp=x",
+        headers=form,
     )
     assert trap.status_code == 200
     empty = await client.post("/v1/web-forms/contact/submit", content="name=NoPhone", headers=form)
@@ -637,7 +672,10 @@ async def test_website_form_html_post_works_without_javascript(
         content="name=Meena&phone=9988776655&_janus_key=k-1",
         headers={**form, "Accept": "application/json"},
     )
-    assert script.status_code == 201 and script.json()["redirectUrl"] == "https://www.example.in/thanks"
+    assert (
+        script.status_code == 201
+        and script.json()["redirectUrl"] == "https://www.example.in/thanks"
+    )
     assert script.headers["access-control-allow-origin"] == "*"
     await drain(worker)
     assert len(await leads(client, owner)) == 3
