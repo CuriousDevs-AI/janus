@@ -488,6 +488,26 @@ async def deal_events(
     return await deals.events(db, actor, deal_id, before_id, limit)
 
 
+@router.get("/deals/{deal_id}/notes", response_model=list[schemas.NoteOut])
+async def deal_notes(
+    deal_id: Identifier, actor: Reader, db: Db, after_id: AfterId = 0, limit: Limit = 50
+) -> list[schemas.NoteOut]:
+    """The deal's notes, its lead's, and those on its customer as a whole (one store)."""
+    from janus_api.crm import notes as note_store
+
+    deal, lead, _contact, _owner = await deals.get(db, actor, deal_id)
+    rows = await note_store.read(
+        db,
+        actor.session.tenant_id,
+        note_store.concerning(
+            deal_ids=[deal.id], lead_ids=[lead.id], customer_of=[lead.contact_id]
+        ),
+        after_id=after_id,
+        limit=limit,
+    )
+    return [service.note_out(note, name) for note, name in rows]
+
+
 # ---------------------------------------------------------------------------
 # Lead & Contact detail (360-degree views)
 # ---------------------------------------------------------------------------

@@ -433,6 +433,8 @@ class NoteOut(BaseModel):
     author: str | None
     nextFollowUpOn: date | None
     createdAt: datetime
+    # What the note was written on: the lead, its deal, or the customer as a whole.
+    about: Literal["lead", "deal", "customer"] = "lead"
 
 
 class CustomerNoteIn(BaseModel):
@@ -448,6 +450,11 @@ class CustomerNoteOut(BaseModel):
     body: str
     author: str | None
     createdAt: datetime
+    # Written on the customer as a whole, or on one of their leads or deals.
+    about: Literal["lead", "deal", "customer"] = "customer"
+    leadId: str | None = None
+    dealId: str | None = None
+    nextFollowUpOn: date | None = None
 
 
 class AssignIn(BaseModel):
@@ -936,6 +943,8 @@ class LeadNoteWithLead(BaseModel):
     author: str | None
     nextFollowUpOn: date | None
     createdAt: datetime
+    about: Literal["lead", "deal"] = "lead"
+    dealId: str | None = None
 
 
 class ContactDetailOut(BaseModel):

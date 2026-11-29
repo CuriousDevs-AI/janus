@@ -551,12 +551,14 @@ export interface LeadDetail {
   tags: CrmTag[];
 }
 
+/** A note as a lead or deal shows it: written on the lead, its deal, or the customer as a whole. */
 export interface LeadNote {
   id: string;
   body: string;
   author: string | null;
   nextFollowUpOn: string | null;
   createdAt: string;
+  about?: "lead" | "deal" | "customer";
 }
 
 export interface CustomerNote {
@@ -564,6 +566,10 @@ export interface CustomerNote {
   body: string;
   author: string | null;
   createdAt: string;
+  about?: "lead" | "deal" | "customer";
+  leadId?: string | null;
+  dealId?: string | null;
+  nextFollowUpOn?: string | null;
 }
 
 export type RequirementStatus = "received" | "evaluating" | "available" | "customizing" | "fulfilled";
@@ -606,6 +612,8 @@ export interface LeadNoteWithLead {
   author: string | null;
   nextFollowUpOn: string | null;
   createdAt: string;
+  about?: "lead" | "deal";
+  dealId?: string | null;
 }
 
 export interface ContactDetail {

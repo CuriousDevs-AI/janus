@@ -299,6 +299,8 @@ class Activity(Base):
     crm_id: Mapped[int | None] = mapped_column(BigInteger)
     location: Mapped[str] = mapped_column(String(500), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # A note's "next follow-up" day, as written with it (migration 0183; notes only).
+    follow_up_on: Mapped[date | None] = mapped_column(Date)
 
 
 class CrmTag(Base):

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.errors import ApiError
 from janus_api.crm import schemas
-from janus_api.crm.models import Activity, Deal, Lead, LeadNote, LeadScore
+from janus_api.crm.models import Activity, Deal, Lead, LeadScore
 
 STAGE_SCORES: dict[str, int] = {
     "new": 0,
@@ -44,6 +44,7 @@ async def _compute(db: AsyncSession, tenant_id: int, lead: Lead) -> dict[str, ob
             select(func.count(Activity.id)).where(
                 Activity.tenant_id == tenant_id,
                 Activity.lead_id == lead.id,
+                Activity.kind != "note",
                 Activity.deleted_at.is_(None),
             )
         )
@@ -55,9 +56,12 @@ async def _compute(db: AsyncSession, tenant_id: int, lead: Lead) -> dict[str, ob
 
     notes_count = int(
         await db.scalar(
-            select(func.count(LeadNote.id)).where(
-                LeadNote.tenant_id == tenant_id,
-                LeadNote.lead_id == lead.id,
+            # Notes are crm_activities of kind 'note' (crm/notes.py), counted apart from the rest.
+            select(func.count(Activity.id)).where(
+                Activity.tenant_id == tenant_id,
+                Activity.lead_id == lead.id,
+                Activity.kind == "note",
+                Activity.deleted_at.is_(None),
             )
         )
         or 0

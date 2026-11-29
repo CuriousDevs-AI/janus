@@ -23,10 +23,8 @@ from janus_api.crm.models import (
     Activity,
     Contact,
     CrmAccount,
-    CustomerNote,
     Deal,
     Lead,
-    LeadNote,
 )
 from janus_api.crm.schemas import CapturedContact, ContactOut, LeadOut, LeadSource, ManualLeadIn
 from janus_api.org.service import (
@@ -432,11 +430,13 @@ async def list_leads(
         pattern = f"%{search}%"
         # Match contact fields or any follow-up note body for this lead.
         note_match = (
-            select(LeadNote.id)
+            select(Activity.id)
             .where(
-                LeadNote.tenant_id == Lead.tenant_id,
-                LeadNote.lead_id == Lead.id,
-                LeadNote.body.ilike(pattern),
+                Activity.tenant_id == Lead.tenant_id,
+                Activity.lead_id == Lead.id,
+                Activity.kind == "note",
+                Activity.deleted_at.is_(None),
+                Activity.description.ilike(pattern),
             )
             .exists()
         )
@@ -1524,27 +1524,36 @@ async def list_notes(
     after_id: int = 0,
     limit: int = 50,
 ) -> list[schemas.NoteOut]:
+    """The lead's notes, its deal's, and those on its customer as a whole (crm/notes.py)."""
+    from janus_api.crm import notes as note_store
+
     lead = await _visible_lead(db, tenant_id, user_id, permissions, lead_id)
-    q = (
-        select(LeadNote, User.name)
-        .outerjoin(User, User.id == LeadNote.author_id)
-        .where(LeadNote.tenant_id == tenant_id, LeadNote.lead_id == lead.id)
-        .order_by(LeadNote.created_at.desc(), LeadNote.id.desc())
-        .limit(limit)
+    deal_id = await note_store.deal_of_lead(db, tenant_id, lead.id)
+    rows = await note_store.read(
+        db,
+        tenant_id,
+        note_store.concerning(
+            lead_ids=[lead.id],
+            deal_ids=[deal_id] if deal_id else None,
+            customer_of=[lead.contact_id],
+        ),
+        after_id=after_id,
+        limit=limit,
     )
-    if after_id:
-        q = q.where(LeadNote.id < after_id)
-    rows = (await db.execute(q)).all()
-    return [
-        schemas.NoteOut(
-            id=str(note.id),
-            body=note.body,
-            author=name,
-            nextFollowUpOn=note.next_follow_up_on,
-            createdAt=note.created_at,
-        )
-        for note, name in rows
-    ]
+    return [note_out(note, name) for note, name in rows]
+
+
+def note_out(note: Activity, author: str | None) -> schemas.NoteOut:
+    from janus_api.crm import notes as note_store
+
+    return schemas.NoteOut(
+        id=str(note.id),
+        body=note.description,
+        author=author,
+        nextFollowUpOn=note.follow_up_on,
+        createdAt=note.created_at,
+        about=note_store.about(note),
+    )
 
 
 async def add_note(
@@ -1556,15 +1565,21 @@ async def add_note(
     data: schemas.NoteIn,
 ) -> schemas.NoteOut:
     """Writes down a follow-up: it counts as activity and sets when to follow up next."""
+    from janus_api.crm import notes as note_store
+
     lead = await _visible_lead(db, tenant_id, user_id, permissions, lead_id)
-    note = LeadNote(
-        tenant_id=tenant_id,
-        lead_id=lead.id,
-        author_id=user_id,
+    note = await note_store.write(
+        db,
+        tenant_id,
+        user_id,
         body=data.body.strip(),
-        next_follow_up_on=data.nextFollowUpOn,
+        contact_id=lead.contact_id,
+        lead_id=lead.id,
+        deal_id=await note_store.deal_of_lead(db, tenant_id, lead.id),
+        crm_id=lead.crm_id,
+        follow_up_on=data.nextFollowUpOn,
+        subject="Follow-up note",
     )
-    db.add(note)
     lead.last_activity_at = now()
     lead.next_follow_up_on = data.nextFollowUpOn
     # A new lead someone has spoken to has been contacted; later stages are left as they are.
@@ -1597,7 +1612,7 @@ async def add_note(
         done.completed_at = now()
         done.completed_by = user_id
         done.outcome = done.outcome or "completed"
-        done.outcome_note = note.body[:500]
+        done.outcome_note = note.description[:500]
     if data.nextFollowUpOn:
         from datetime import timedelta, timezone
         ist = timezone(timedelta(hours=5, minutes=30))
@@ -1625,13 +1640,7 @@ async def add_note(
         await db.flush()
     await _sync_lead_follow_up(db, tenant_id, lead.id)
     author = await db.get(User, user_id)
-    return schemas.NoteOut(
-        id=str(note.id),
-        body=note.body,
-        author=author.name if author else None,
-        nextFollowUpOn=note.next_follow_up_on,
-        createdAt=note.created_at or now(),
-    )
+    return note_out(note, author.name if author else None)
 
 
 async def assign_leads(
@@ -1704,6 +1713,68 @@ async def _visible_contact(
     return contact
 
 
+async def _customer_records(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], contact_id: int
+) -> tuple[list[int], list[int]]:
+    """The customer's leads this person may see, and those leads' deals."""
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
+    lead_ids = list(
+        (
+            await db.scalars(select(Lead.id).where(*scope.leads(), Lead.contact_id == contact_id))
+        ).all()
+    )
+    deal_ids = (
+        list(
+            (
+                await db.scalars(
+                    select(Deal.id).where(Deal.tenant_id == tenant_id, Deal.lead_id.in_(lead_ids))
+                )
+            ).all()
+        )
+        if lead_ids
+        else []
+    )
+    return lead_ids, deal_ids
+
+
+async def customer_note_rows(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    contact_id: int,
+    after_id: int = 0,
+    limit: int = 50,
+) -> list[tuple[Activity, str | None]]:
+    """Every note about this customer: on them, and on their leads and deals this person sees."""
+    from janus_api.crm import notes as note_store
+
+    contact = await _visible_contact(db, tenant_id, user_id, permissions, contact_id)
+    lead_ids, deal_ids = await _customer_records(db, tenant_id, user_id, permissions, contact.id)
+    return await note_store.read(
+        db,
+        tenant_id,
+        note_store.concerning(lead_ids=lead_ids, deal_ids=deal_ids, customer_of=[contact.id]),
+        after_id=after_id,
+        limit=limit,
+    )
+
+
+def customer_note_out(note: Activity, author: str | None) -> schemas.CustomerNoteOut:
+    from janus_api.crm import notes as note_store
+
+    return schemas.CustomerNoteOut(
+        id=str(note.id),
+        body=note.description,
+        author=author,
+        createdAt=note.created_at,
+        about=note_store.about(note),
+        leadId=str(note.lead_id) if note.lead_id else None,
+        dealId=str(note.deal_id) if note.deal_id else None,
+        nextFollowUpOn=note.follow_up_on,
+    )
+
+
 async def list_customer_notes(
     db: AsyncSession,
     tenant_id: int,
@@ -1713,26 +1784,10 @@ async def list_customer_notes(
     after_id: int = 0,
     limit: int = 50,
 ) -> list[schemas.CustomerNoteOut]:
-    contact = await _visible_contact(db, tenant_id, user_id, permissions, contact_id)
-    q = (
-        select(CustomerNote, User.name)
-        .outerjoin(User, User.id == CustomerNote.author_id)
-        .where(CustomerNote.tenant_id == tenant_id, CustomerNote.contact_id == contact.id)
-        .order_by(CustomerNote.created_at.desc(), CustomerNote.id.desc())
-        .limit(limit)
+    rows = await customer_note_rows(
+        db, tenant_id, user_id, permissions, contact_id, after_id, limit
     )
-    if after_id:
-        q = q.where(CustomerNote.id < after_id)
-    rows = (await db.execute(q)).all()
-    return [
-        schemas.CustomerNoteOut(
-            id=str(note.id),
-            body=note.body,
-            author=name,
-            createdAt=note.created_at,
-        )
-        for note, name in rows
-    ]
+    return [customer_note_out(note, name) for note, name in rows]
 
 
 async def add_customer_note(
@@ -1743,15 +1798,12 @@ async def add_customer_note(
     contact_id: int,
     data: schemas.CustomerNoteIn,
 ) -> schemas.CustomerNoteOut:
+    from janus_api.crm import notes as note_store
+
     contact = await _visible_contact(db, tenant_id, user_id, permissions, contact_id)
-    note = CustomerNote(
-        tenant_id=tenant_id,
-        contact_id=contact.id,
-        author_id=user_id,
-        body=data.body.strip(),
+    note = await note_store.write(
+        db, tenant_id, user_id, body=data.body.strip(), contact_id=contact.id
     )
-    db.add(note)
-    await db.flush()
     record(
         db,
         "contact.note_added",
@@ -1760,12 +1812,7 @@ async def add_customer_note(
         details={"contact_id": contact.id, "note_id": note.id},
     )
     author = await db.get(User, user_id)
-    return schemas.CustomerNoteOut(
-        id=str(note.id),
-        body=note.body,
-        author=author.name if author else None,
-        createdAt=note.created_at or now(),
-    )
+    return customer_note_out(note, author.name if author else None)
 
 
 # ---------------------------------------------------------------------------
@@ -1786,15 +1833,20 @@ async def lead_detail(
     lead_out = await get_lead(db, tenant_id, user_id, permissions, lead_id)
     notes = await list_notes(db, tenant_id, user_id, permissions, lead_id, limit=50)
     # Everything this person may see on the record (their own, their team's, or all), not only theirs.
-    activities_list = await act_svc.list_activities(
-        db,
-        tenant_id,
-        user_id,
-        permissions,
-        scope="all",
-        lead_id=lead_id,
-        limit=50,
-    )
+    # Notes are listed above, so they are not repeated as activities.
+    activities_list = [
+        a
+        for a in await act_svc.list_activities(
+            db,
+            tenant_id,
+            user_id,
+            permissions,
+            scope="all",
+            lead_id=lead_id,
+            limit=50,
+        )
+        if a.kind != "note"
+    ]
     tags_list = await tag_svc.tags_for_lead(db, tenant_id, lead_id)
 
     deal_out: schemas.DealOut | None = None
@@ -1880,42 +1932,61 @@ async def contact_detail(
             if deal.stage not in ("won", "lost"):
                 open_deal_value += deal.amount
 
-    notes = await list_customer_notes(db, tenant_id, user_id, permissions, contact_id, limit=50)
-    # Everything this person may see on the record (their own, their team's, or all), not only theirs.
-    activities_list = await act_svc.list_activities(
-        db,
-        tenant_id,
-        user_id,
-        permissions,
-        scope="all",
-        contact_id=contact_id,
-        limit=50,
+    # Notes written on the customer itself, then those on their leads and deals (one store).
+    note_rows = await customer_note_rows(
+        db, tenant_id, user_id, permissions, contact_id, limit=100
     )
+    notes = [
+        customer_note_out(n, name)
+        for n, name in note_rows
+        if n.lead_id is None and n.deal_id is None
+    ]
+    lead_ids = [lead.id for lead in leads_rows]
+    lead_of_deal: dict[int, int] = (
+        {
+            d_id: l_id
+            for d_id, l_id in (
+                await db.execute(
+                    select(Deal.id, Deal.lead_id).where(
+                        Deal.tenant_id == tenant_id, Deal.lead_id.in_(lead_ids)
+                    )
+                )
+            ).all()
+        }
+        if lead_ids
+        else {}
+    )
+    # Everything this person may see on the record (their own, their team's, or all), not only theirs.
+    # Notes are listed above, so they are not repeated as activities.
+    activities_list = [
+        a
+        for a in await act_svc.list_activities(
+            db,
+            tenant_id,
+            user_id,
+            permissions,
+            scope="all",
+            contact_id=contact_id,
+            limit=50,
+        )
+        if a.kind != "note"
+    ]
     tags_list = await tag_svc.tags_for_contact(db, tenant_id, contact_id)
 
-    lead_ids = [lead.id for lead in leads_rows]
-    lead_notes_out: list[schemas.LeadNoteWithLead] = []
-    if lead_ids:
-        ln_rows = (
-            await db.execute(
-                select(LeadNote, User.name)
-                .outerjoin(User, User.id == LeadNote.author_id)
-                .where(LeadNote.tenant_id == tenant_id, LeadNote.lead_id.in_(lead_ids))
-                .order_by(LeadNote.created_at.desc())
-                .limit(50)
-            )
-        ).all()
-        lead_notes_out = [
-            schemas.LeadNoteWithLead(
-                id=str(ln.id),
-                leadId=str(ln.lead_id),
-                body=ln.body,
-                author=author_name,
-                nextFollowUpOn=ln.next_follow_up_on,
-                createdAt=ln.created_at,
-            )
-            for ln, author_name in ln_rows
-        ]
+    lead_notes_out = [
+        schemas.LeadNoteWithLead(
+            id=str(n.id),
+            leadId=str(n.lead_id or lead_of_deal.get(n.deal_id or 0, "")),
+            body=n.description,
+            author=author_name,
+            nextFollowUpOn=n.follow_up_on,
+            createdAt=n.created_at,
+            about="deal" if n.deal_id else "lead",
+            dealId=str(n.deal_id) if n.deal_id else None,
+        )
+        for n, author_name in note_rows
+        if n.lead_id is not None or n.deal_id is not None
+    ][:50]
 
     return schemas.ContactDetailOut(
         contact=contact_out,
