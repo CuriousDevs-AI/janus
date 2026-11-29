@@ -3,13 +3,11 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
-from sqlalchemy import select
 
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
-from janus_api.whatsapp import ingest, live, meta, schemas, service
-from janus_api.whatsapp.models import WhatsAppConnection
+from janus_api.whatsapp import ingest, live, providers, schemas, service
 
 router = APIRouter(prefix="/v1", tags=["WhatsApp"])
 Manager = Annotated[Actor, Depends(require("sources:manage"))]
@@ -21,8 +19,8 @@ BeforeId = Annotated[int, Query(ge=0, le=2**63 - 1)]
 
 @router.get("/whatsapp/connection", response_model=schemas.ConnectionOut | None)
 async def connection(actor: Reader, db: Db) -> schemas.ConnectionOut | None:
-    row = await db.scalar(select(WhatsAppConnection))
-    return await service.connection_out(db, row) if row else None
+    rows = await service.all_numbers(db)
+    return await service.connection_out(db, rows[0]) if rows else None
 
 
 @router.put("/whatsapp/connection", response_model=schemas.ConnectionOut)
@@ -32,10 +30,59 @@ async def configure(
     return await service.configure(db, actor, data, request_ip(request))
 
 
+NumberId = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
+
+
+@router.get("/whatsapp/numbers", response_model=list[schemas.ConnectionOut])
+async def numbers(actor: Reader, db: Db) -> list[schemas.ConnectionOut]:
+    """Every WhatsApp number the company has connected, default first."""
+    return await service.numbers_out(db)
+
+
+@router.patch("/whatsapp/numbers/{number_id}", response_model=schemas.ConnectionOut)
+async def update_number(
+    number_id: Identifier, data: schemas.NumberUpdate, actor: Manager, db: Db
+) -> schemas.ConnectionOut:
+    return await service.update_number(db, actor, number_id, data)
+
+
+@router.delete("/whatsapp/numbers/{number_id}", status_code=204)
+async def disconnect_number(
+    number_id: Identifier, actor: Manager, db: Db, request: Request
+) -> Response:
+    await service.disconnect_number(db, actor, number_id, request_ip(request))
+    return Response(status_code=204)
+
+
+@router.post("/whatsapp/numbers/{number_id}/health", response_model=schemas.ConnectionOut)
+async def number_health(number_id: Identifier, actor: Manager, db: Db) -> schemas.ConnectionOut:
+    return await service.check_health(db, actor, number_id)
+
+
+@router.post("/whatsapp/numbers/provider", response_model=schemas.ConnectionOut, status_code=201)
+async def connect_provider(
+    data: schemas.ProviderConnectInput, actor: Manager, db: Db, request: Request
+) -> schemas.ConnectionOut:
+    """A number already on 360dialog, Gupshup, WATI, DoubleTick, AiSensy or Interakt."""
+    return await service.connect_provider(db, actor, data, request_ip(request))
+
+
+@router.get("/whatsapp/embedded-signup", response_model=schemas.EmbeddedSignupConfig)
+async def signup_config(actor: Manager) -> schemas.EmbeddedSignupConfig:
+    return service.signup_config()
+
+
+@router.post("/whatsapp/embedded-signup", response_model=schemas.ConnectionOut, status_code=201)
+async def embedded_signup(
+    data: schemas.EmbeddedSignupInput, actor: Manager, db: Db, request: Request
+) -> schemas.ConnectionOut:
+    return await service.embedded_signup(db, actor, data, request_ip(request))
+
+
 @router.get("/whatsapp/templates", response_model=list[schemas.TemplateOut])
-async def templates(actor: Sender, db: Db) -> list[schemas.TemplateOut]:
-    row = await service.ensure_ready(db)
-    return await meta.templates(row.waba_id, service.decrypt(row.access_token_encrypted))
+async def templates(actor: Sender, db: Db, number_id: NumberId = None) -> list[schemas.TemplateOut]:
+    row = await service.ensure_ready(db, await service.number(db, number_id))
+    return await providers.get(row.provider).templates(providers.account_for(row))
 
 
 @router.get("/whatsapp/conversations", response_model=list[schemas.ConversationOut])
@@ -51,9 +98,17 @@ async def conversations(
     ] = None,
     q: Annotated[str, Query(max_length=100)] = "",
     crm_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+    number_id: NumberId = None,
 ) -> list[schemas.ConversationOut]:
     return await service.conversations(
-        db, actor, before_id=before_id, limit=limit, view=view, q=q, crm_id=crm_id
+        db,
+        actor,
+        before_id=before_id,
+        limit=limit,
+        view=view,
+        q=q,
+        crm_id=crm_id,
+        number_id=number_id,
     )
 
 
@@ -122,8 +177,8 @@ async def typing(conversation_id: Identifier, actor: Sender, db: Db) -> Response
 
 
 @router.get("/whatsapp/usage", response_model=schemas.UsageOut)
-async def usage(actor: Reader, db: Db) -> schemas.UsageOut:
-    return await service.usage(db)
+async def usage(actor: Reader, db: Db, number_id: NumberId = None) -> schemas.UsageOut:
+    return await service.usage(db, number_id)
 
 
 @router.get("/whatsapp/conversations/{conversation_id}/variables")
@@ -155,13 +210,15 @@ async def set_agent_status(
 
 
 @router.get("/whatsapp/routing", response_model=schemas.RoutingOut)
-async def routing_settings(actor: Reader, db: Db) -> schemas.RoutingOut:
-    return await service.routing_settings(db)
+async def routing_settings(actor: Reader, db: Db, number_id: NumberId = None) -> schemas.RoutingOut:
+    return await service.routing_settings(db, number_id)
 
 
 @router.put("/whatsapp/routing", response_model=schemas.RoutingOut)
-async def set_routing(data: schemas.RoutingInput, actor: Manager, db: Db) -> schemas.RoutingOut:
-    return await service.set_routing(db, actor, data)
+async def set_routing(
+    data: schemas.RoutingInput, actor: Manager, db: Db, number_id: NumberId = None
+) -> schemas.RoutingOut:
+    return await service.set_routing(db, actor, data, number_id)
 
 
 @router.get("/whatsapp/events", response_model=schemas.ChatFeedOut)
@@ -200,7 +257,9 @@ async def stream(
 async def open_conversation(
     data: schemas.OpenConversation, actor: Sender, db: Db
 ) -> schemas.ConversationOut:
-    return await service.open_conversation(db, actor, data.contactId)
+    return await service.open_conversation(
+        db, actor, data.contactId, int(data.numberId) if data.numberId else None
+    )
 
 
 @router.get(
@@ -366,6 +425,18 @@ async def update_quick_reply(
 @router.delete("/whatsapp/quick-replies/{reply_id}", status_code=204)
 async def delete_quick_reply(reply_id: Identifier, actor: Sender, db: Db) -> None:
     await service.delete_quick_reply(db, actor, reply_id)
+
+
+@router.get("/ingest/whatsapp-app", response_class=PlainTextResponse)
+async def verify_app(request: Request) -> str:
+    """Meta's check of our app's callback (numbers connected with Facebook share it)."""
+    return await ingest.verify_app(request)
+
+
+@router.post("/ingest/whatsapp-app")
+async def receive_app(db: Db, request: Request) -> dict[str, str]:
+    await ingest.receive_app(db, request)
+    return {"status": "received"}
 
 
 @router.get("/ingest/whatsapp/{key}", response_class=PlainTextResponse)

@@ -23,7 +23,6 @@ from janus_api.core.db import Base
 class WhatsAppConnection(Base):
     __tablename__ = "whatsapp_connections"
     __table_args__ = (
-        UniqueConstraint("tenant_id"),
         UniqueConstraint("connection_id"),
         UniqueConstraint("phone_number_id"),
         ForeignKeyConstraint(
@@ -52,6 +51,17 @@ class WhatsAppConnection(Base):
     sla_first_minutes: Mapped[int | None] = mapped_column(Integer)
     sla_next_minutes: Mapped[int | None] = mapped_column(Integer)
     reassign_minutes: Mapped[int | None] = mapped_column(Integer)
+    # Numbers and providers (0134). Secrets (token, API key) stay in access_token_encrypted;
+    # provider_config holds only non-secret settings (app id, API host, sender number).
+    provider: Mapped[str] = mapped_column(String(20), server_default="meta")
+    label: Mapped[str] = mapped_column(String(80), server_default="")
+    is_default: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    provider_config: Mapped[dict[str, str]] = mapped_column(JSONB, server_default="{}")
+    routing_status: Mapped[str | None] = mapped_column(String(20))
+    quality_rating: Mapped[str | None] = mapped_column(String(20))
+    messaging_limit: Mapped[str | None] = mapped_column(String(40))
+    health_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Conversation(Base):

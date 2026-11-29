@@ -174,3 +174,27 @@ async def upload_media(phone_id: str, token: str, data: bytes, mime: str, filena
             422,
         )
     return media
+
+
+async def exchange_code(app_id: str, app_secret: str, code: str) -> str:
+    """Embedded Signup: the one-time code from Meta's popup → the business's access token."""
+    version = get_settings().meta_graph_version
+    if not version:
+        raise ApiError("meta_not_configured", "WhatsApp is not configured on this server.", 503)
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+            response = await client.get(
+                f"https://graph.facebook.com/{version}/oauth/access_token",
+                params={"client_id": app_id, "client_secret": app_secret, "code": code},
+            )
+    except httpx.RequestError as error:
+        raise ApiError("code_exchange_failed", "Meta could not be reached.", 502) from error
+    data = response.json() if response.content else {}
+    token = data.get("access_token") if isinstance(data, dict) else None
+    if not response.is_success or not isinstance(token, str) or not token:
+        raise ApiError(
+            "code_exchange_failed",
+            "Meta did not accept the sign-in. Close the window and connect again.",
+            422,
+        )
+    return token

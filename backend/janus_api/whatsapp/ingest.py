@@ -2,11 +2,13 @@ import hashlib
 import hmac
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import Request
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import digest, now
 from janus_api.core.tenancy import set_context
@@ -16,7 +18,9 @@ from janus_api.crm.service import capture, normalize_phone
 from janus_api.org.service import active_member
 from janus_api.sources.ingest import parse_json, read_body, store_event
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
+from janus_api.whatsapp import providers
 from janus_api.whatsapp.models import ChatMedia, Message, WhatsAppConnection
+from janus_api.whatsapp.providers.cloud import parse_cloud_webhook
 from janus_api.whatsapp.routing import (
     CLOSED_STAGES,
     answered,
@@ -26,7 +30,7 @@ from janus_api.whatsapp.routing import (
     pick,
     system_event,
 )
-from janus_api.whatsapp.service import decrypt, get_or_create_conversation
+from janus_api.whatsapp.service import get_or_create_conversation
 
 # What a customer types to stop or restart messages (Meta's own STOP handling only covers
 # marketing templates). Matched on the whole message, any case.
@@ -72,94 +76,111 @@ async def verify(db: AsyncSession, key: str, request: Request) -> str:
 
 
 async def receive(db: AsyncSession, key: str, request: Request) -> None:
+    """A webhook on one number's own address: its provider checks it is genuine and turns it
+    into Cloud API shapes, which are stored for the worker in one go."""
     body = await read_body(request)
     source, account = await resolve(db, key)
-    signature = (
-        "sha256="
-        + hmac.new(decrypt(account.app_secret_encrypted).encode(), body, hashlib.sha256).hexdigest()
-    )
-    if not hmac.compare_digest(
-        signature.encode(), request.headers.get("X-Hub-Signature-256", "").encode()
-    ):
-        raise ApiError("invalid_signature", "Invalid WhatsApp signature.", 401)
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    values = providers.get(account.provider).inbound(providers.account_for(account), body, headers)
     if source.status != "connected":
         raise ApiError("whatsapp_not_ready", "Verify the WhatsApp callback first.", 409)
-    payload = parse_json(body)
-    if payload.get("object") != "whatsapp_business_account":
-        raise ApiError("invalid_payload", "Expected a WhatsApp Business Account webhook.", 422)
-    entries = payload.get("entry", [])
-    if not isinstance(entries, list):
-        raise ApiError("invalid_payload", "Invalid WhatsApp entries.", 422)
-    for entry in entries:
-        if not isinstance(entry, dict) or entry.get("id") != account.waba_id:
-            continue
-        changes = entry.get("changes", [])
-        if not isinstance(changes, list):
-            continue
-        for change in changes:
-            if not isinstance(change, dict):
-                continue
-            field = change.get("field", "")
-            # Route non-message webhooks (template status, quality, category)
-            if field in (
-                "message_template_status_update",
-                "message_template_quality_update",
-                "template_category_update",
-            ):
-                from janus_api.channels.webhooks import route_webhook_change
+    await store_values(db, source, values)
 
-                await route_webhook_change(
-                    db,
-                    source.tenant_id,
-                    field,
-                    change.get("value", {}),
-                )
-                continue
-            # Messages typed in the WhatsApp Business app on this number arrive as echoes.
-            if field not in ("messages", "smb_message_echoes"):
-                continue
-            value = change.get("value", {})
-            if (
-                not isinstance(value, dict)
-                or not isinstance(value.get("metadata"), dict)
-                or value["metadata"].get("phone_number_id") != account.phone_number_id
-            ):
-                continue
-            collections = (
-                (("echo", "message_echoes"),)
-                if field == "smb_message_echoes"
-                else (("message", "messages"), ("status", "statuses"))
+
+async def verify_app(request: Request) -> str:
+    """Meta's check of the app-level callback (Embedded Signup numbers share it)."""
+    expected = get_settings().meta_webhook_verify_token
+    supplied = request.query_params.get("hub.verify_token", "")
+    challenge = request.query_params.get("hub.challenge", "")
+    if (
+        not expected
+        or request.query_params.get("hub.mode") != "subscribe"
+        or not challenge
+        or len(challenge) > 256
+        or not hmac.compare_digest(supplied.encode(), expected.encode())
+    ):
+        raise ApiError("invalid_verification", "Invalid WhatsApp verification.", 403)
+    return challenge
+
+
+async def receive_app(db: AsyncSession, request: Request) -> None:
+    """One callback for every company connected through our Meta app (Embedded Signup). The
+    signature is our app's; each change is filed under the company that owns its number."""
+    body = await read_body(request)
+    secret = get_settings().meta_app_secret
+    if not secret:
+        raise ApiError("embedded_signup_unavailable", "Meta app is not configured.", 503)
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(
+        expected.encode(), request.headers.get("X-Hub-Signature-256", "").encode()
+    ):
+        raise ApiError("invalid_signature", "Invalid WhatsApp signature.", 401)
+    payload = parse_json(body)
+    by_phone: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for field, value in parse_cloud_webhook(payload, "", ""):
+        metadata = value.get("metadata")
+        phone = metadata.get("phone_number_id") if isinstance(metadata, dict) else None
+        if isinstance(phone, str):  # Template news has no number; it is handled per company.
+            by_phone.setdefault(phone, []).append((field, value))
+    for phone, values in by_phone.items():
+        owner = (
+            await db.execute(
+                text("SELECT * FROM public.whatsapp_number_for_phone(:p)"), {"p": phone}
             )
-            for kind, collection in collections:
-                items = value.get(collection, [])
-                if not isinstance(items, list):
-                    raise ApiError("invalid_payload", "Invalid WhatsApp message list.", 422)
-                for item in items:
-                    if (
-                        not isinstance(item, dict)
-                        or not isinstance(item.get("id"), str)
-                        or not 1 <= len(item["id"]) <= 512
-                    ):
-                        raise ApiError("invalid_payload", "WhatsApp message ID is required.", 422)
-                    identity = (
-                        item["id"]
-                        if kind == "message"
-                        else json.dumps([item["id"], item.get("status"), item.get("timestamp")])
-                    )
-                    event: dict[str, object] = {
-                        "kind": kind,
-                        "item": item,
-                        "contacts": value.get("contacts", []),
-                    }
-                    event_body = json.dumps(event, ensure_ascii=False).encode()
-                    await store_event(
-                        db,
-                        source,
-                        event,
-                        event_body,
-                        f"wa:{kind}:" + hashlib.sha256(identity.encode()).hexdigest(),
-                        strict_payload=False,
-                    )
+        ).first()
+        if owner is None:
+            continue  # A number that left Janus; Meta keeps sending until unsubscribed.
+        await set_context(db, tenant_id=int(owner.tenant_id))
+        source = await db.get(SourceConnection, int(owner.connection_id))
+        if source is None or source.status != "connected":
+            continue
+        await store_values(db, source, values)
+
+
+async def store_values(
+    db: AsyncSession, source: SourceConnection, values: list[tuple[str, dict[str, Any]]]
+) -> None:
+    for field, value in values:
+        if field not in ("messages", "smb_message_echoes"):
+            from janus_api.channels.webhooks import route_webhook_change
+
+            await route_webhook_change(db, source.tenant_id, field, value)
+            continue
+        collections = (
+            (("echo", "message_echoes"),)
+            if field == "smb_message_echoes"
+            else (("message", "messages"), ("status", "statuses"))
+        )
+        for kind, collection in collections:
+            items = value.get(collection, [])
+            if not isinstance(items, list):
+                raise ApiError("invalid_payload", "Invalid WhatsApp message list.", 422)
+            for item in items:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("id"), str)
+                    or not 1 <= len(item["id"]) <= 512
+                ):
+                    raise ApiError("invalid_payload", "WhatsApp message ID is required.", 422)
+                identity = (
+                    item["id"]
+                    if kind != "status"
+                    else json.dumps([item["id"], item.get("status"), item.get("timestamp")])
+                )
+                event: dict[str, object] = {
+                    "kind": kind,
+                    "item": item,
+                    "contacts": value.get("contacts", []),
+                }
+                event_body = json.dumps(event, ensure_ascii=False).encode()
+                await store_event(
+                    db,
+                    source,
+                    event,
+                    event_body,
+                    f"wa:{kind}:" + hashlib.sha256(identity.encode()).hexdigest(),
+                    strict_payload=False,
+                )
 
 
 def event_time(value: object) -> datetime:
@@ -555,7 +576,12 @@ async def apply_status(db: AsyncSession, connection_id: int, item: dict[str, obj
     message = await db.scalar(query.with_for_update())
     if message is None:  # Messages sent outside Janus are not part of our outbox.
         return
-    if message.provider_id and message.provider_id != item["id"]:
+    # "local:…" is our own placeholder where a provider answered without an id (WATI templates).
+    if (
+        message.provider_id
+        and not message.provider_id.startswith("local:")
+        and message.provider_id != item["id"]
+    ):
         raise ProcessingError("whatsapp_message_id_conflict")
     recipient = item.get("recipient_id")
     if recipient and recipient != message.payload.get("to"):

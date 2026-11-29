@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     meta_app_id: str = ""
     meta_app_secret: str = ""
     meta_es_config_id: str = ""
+    # The verify token typed into the Meta app's webhook settings (app-level callback).
+    meta_webhook_verify_token: str = ""
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person

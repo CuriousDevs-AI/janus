@@ -2,7 +2,7 @@ import hashlib
 import hmac
 from datetime import timedelta
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import record
@@ -13,9 +13,12 @@ from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.org.service import membership
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import meta
+from janus_api.whatsapp import providers
 from janus_api.whatsapp.models import ChatMedia, Conversation, Message, WhatsAppConnection
-from janus_api.whatsapp.service import decrypt
+
+# What each kind of message needs from the number's provider.
+CAPABILITY = {"template": "templates", "reaction": "reactions", "text": "session"}
+CAPABILITY.update({k: "media" for k in ("image", "video", "audio", "document")})
 
 # Meta's "slow down" answers (rate, pair rate and throughput limits): nothing was sent.
 SLOW_DOWN = {"meta_130429", "meta_131056", "meta_80007", "meta_4", "meta_131048"}
@@ -44,8 +47,11 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         thread = await db.get(Conversation, message.conversation_id)
         assert thread is not None
         try:
-            if not get_settings().meta_graph_version:
+            if account.provider in ("meta", "meta_es") and not get_settings().meta_graph_version:
                 raise ApiError("meta_not_configured", "WhatsApp is not configured on this worker.")
+            needed = CAPABILITY.get(message.kind, "session")
+            if needed not in providers.capabilities(account.provider):
+                raise ApiError("provider_unsupported", "This number's provider cannot send that.")
             status = await db.scalar(
                 select(SourceConnection.status).where(SourceConnection.id == message.connection_id)
             )
@@ -61,49 +67,43 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
                 or thread.last_inbound_at + timedelta(hours=24) <= now()
             ):
                 raise ApiError("template_required", "The reply window has closed.")
-            token = decrypt(account.access_token_encrypted)
+            creds = providers.account_for(account)
         except ApiError as error:
             message.status, message.error_code = "failed", error.code
             return True
-        upload: tuple[str, str, str, str] | None = None
+        upload: tuple[str, str, str] | None = None
         part = message.payload.get(message.kind)
         if message.media_id and isinstance(part, dict) and not part.get("id"):
             media = await db.get(ChatMedia, message.media_id)
             if media is None or not media.storage_key:
                 message.status, message.error_code = "failed", "media_missing"
                 return True
-            upload = (message.kind, media.storage_key, media.mime_type, media.filename)
+            upload = (media.storage_key, media.mime_type, media.filename)
         message.status, message.started_at = "sending", now()
         message.attempts = (message.attempts or 0) + 1
         attempts = message.attempts
         tenant_id, message_id = claim.tenant_id, message.id
-        phone_id, payload = account.phone_number_id, dict(message.payload)
+        payload = dict(message.payload)
+        provider = providers.get(account.provider)
+        routed = account.routing_status
     # Commit the claim BEFORE the network request. A worker restart cannot duplicate a send.
     provider_id = None
     status = "unknown"
     error_code: str | None = "send_result_unknown"
     retry_at = None
     try:
+        file = None
         if upload is not None:
-            kind, key, mime, filename = upload
+            key, mime, filename = upload
             try:
-                data = await blobstore.get(key)
+                file = providers.Upload(await blobstore.get(key), mime, filename)
             except OSError as error:
                 raise ApiError("media_missing", "The file is no longer stored.", 422) from error
-            # Uploading is safe to repeat: until the message itself is sent nothing reached anyone.
-            media_ref = await meta.upload_media(phone_id, token, data, mime, filename)
-            part = payload[kind]
-            payload[kind] = {**(part if isinstance(part, dict) else {}), "id": media_ref}
-        result = await meta.request("POST", f"{phone_id}/messages", token, payload=payload)
-        sent = result.get("messages", [])
-        if (
-            isinstance(sent, list)
-            and sent
-            and isinstance(sent[0], dict)
-            and isinstance(sent[0].get("id"), str)
-            and 1 <= len(sent[0]["id"]) <= 512
-        ):
-            provider_id, status, error_code = sent[0]["id"], "accepted", None
+        # Uploading is safe to repeat: until the message itself is sent nothing reached anyone.
+        result = await provider.send(creds, payload, file)
+        payload = result.payload
+        if result.provider_id:
+            provider_id, status, error_code = result.provider_id, "accepted", None
     except ApiError as error:
         error_code = error.code
         status = "unknown" if error.status >= 500 else "failed"
@@ -125,6 +125,15 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
             message.provider_id = provider_id
         # Keep the uploaded file's id so a later retry does not upload it again.
         message.payload = payload
+        # 131070: the business routes this number's replies to another provider. A later
+        # accepted send means they changed it back.
+        routing = "not_routed" if error_code == "meta_131070" else "ok" if provider_id else None
+        if routing is not None and routing != routed:
+            await db.execute(
+                update(WhatsAppConnection)
+                .where(WhatsAppConnection.connection_id == message.connection_id)
+                .values(routing_status=routing)
+            )
         # A signed webhook may already have advanced the delivery status.
         if message.status in {"sending", "unknown"}:
             message.status, message.error_code = status, error_code
@@ -198,8 +207,8 @@ async def fetch_media_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         try:
             if not media.provider_media_id:
                 raise ApiError("media_missing", "No media id.", 422)
-            data, mime, sha = await meta.download_media(
-                media.provider_media_id, decrypt(account.access_token_encrypted)
+            data, mime, sha = await providers.get(account.provider).download_media(
+                providers.account_for(account), media.provider_media_id
             )
             digest = hashlib.sha256(data).hexdigest()
             expected = media.sha256 or sha

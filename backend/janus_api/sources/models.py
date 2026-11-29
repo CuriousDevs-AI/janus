@@ -24,7 +24,7 @@ class SourceConnection(Base):
     __tablename__ = "source_connections"
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
-        CheckConstraint("status IN ('connected', 'available')"),
+        CheckConstraint("status IN ('connected', 'available', 'disconnected')"),
         CheckConstraint(
             "kind IN ('webhook', 'embed', 'api_key', 'csv', 'oauth')", name="source_connection_kind"
         ),

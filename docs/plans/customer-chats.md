@@ -280,6 +280,21 @@ Each phase ships with tests under the real database roles and a browser check, a
 
 ---
 
+## 6a. Provider facts used by the adapters (checked Nov 2026)
+
+| Provider | Send | Inbound | Webhook proof | Janus sets the webhook | Not possible |
+|---|---|---|---|---|---|
+| 360dialog | Cloud API on waba-v2.360dialog.io, `D360-API-KEY` | Meta format | Our secret header | Yes (`/v1/configs/webhook`) | — |
+| Gupshup v3 | Cloud API at `/partner/app/{appId}/v3/message`, app token | Meta format + `gs_app_id` | Our secret header | Yes (`/subscription`) | — |
+| WATI v3 | Own API on the account's `*.wati.io` host, Bearer | Own format | None offered (secret URL) | No (dashboard) | Read receipts |
+| DoubleTick | Own API, our own message id | Own format | Our secret header | Yes (`/v2/webhook/register`) | Read receipts |
+| AiSensy Project API | Cloud API shape, project password | Own envelope | HMAC (shared secret) | No (dashboard) | Files out (public links only), read receipts |
+| Interakt | Templates only, no template list | Own format | HMAC (our secret) | No (dashboard) | Any send from Janus |
+
+To verify on live accounts: 360dialog phone-level webhook path, Gupshup header name and
+mark-read content type, WATI inbound media fields, DoubleTick and Gupshup media link auth,
+AiSensy inbound media fields and plan gating.
+
 ## 7. Open questions
 1. **Meta Tech Provider:** do you want Janus registered as a Tech Provider (needed for Embedded
    Signup and coexistence)? Whose Meta Business account?

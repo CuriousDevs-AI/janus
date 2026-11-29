@@ -46,7 +46,7 @@ export interface Source {
   connectionKind: SourceKind;
   source:
     "website" | "webhook" | "phone_call" | "api" | "csv_import" | "whatsapp";
-  status: "connected" | "available";
+  status: "connected" | "available" | "disconnected";
   preset: string;
   fieldMapping: FieldMapping[];
   ingestUrl: string;
@@ -166,16 +166,30 @@ export interface APIKey {
   key?: string;
 }
 
+export type WhatsAppProvider = "meta" | "meta_es" | "360dialog" | "gupshup" | "wati" | "doubletick" | "aisensy" | "interakt";
+/** One WhatsApp number; `id` is the numberId used across chats. */
 export interface WhatsAppConnection {
   id: string;
+  label: string;
+  provider: WhatsAppProvider;
+  providerLabel: string;
+  isDefault: boolean;
+  /** session, templates, media, inbound, reactions, read_receipts, typing */
+  capabilities: string[];
+  /** "not_routed": Meta says replies on this number go to another provider (131070). */
+  routingStatus: "ok" | "not_routed" | null;
+  qualityRating: string | null;
+  messagingLimit: string | null;
+  healthCheckedAt: string | null;
   wabaId: string;
   phoneNumberId: string;
   displayPhone: string;
   verifiedName: string;
-  status: string;
+  status: "connected" | "available" | "disconnected" | string;
   callbackUrl: string;
   webhookVerifiedAt: string | null;
   verifyToken?: string | null;
+  webhookRegistered?: boolean | null;
 }
 export interface WhatsAppTemplate {
   name: string;
@@ -218,6 +232,8 @@ export interface WhatsAppConversation {
   /** The customer has been waiting for an answer since. */
   awaitingSince: string | null;
   slaDueAt: string | null;
+  numberId: string | null;
+  numberLabel: string | null;
   members: ChatMember[];
 }
 export type ChatStatus = "open" | "pending" | "snoozed" | "closed";

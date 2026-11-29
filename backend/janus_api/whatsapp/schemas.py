@@ -14,10 +14,23 @@ class ConnectionInput(BaseModel):
     phoneNumberId: MetaId
     accessToken: SecretStr = Field(min_length=20, max_length=4096)
     appSecret: SecretStr = Field(min_length=16, max_length=256)
+    label: str | None = Field(default=None, max_length=80, pattern=r"^[^\x00]*$")
 
 
 class ConnectionOut(BaseModel):
+    """One WhatsApp number. `id` is used everywhere a number is chosen (numberId)."""
+
     id: str
+    label: str = ""
+    provider: str = "meta"
+    providerLabel: str = ""
+    isDefault: bool = False
+    capabilities: list[str] = Field(default_factory=list)
+    # "not_routed": Meta says this number's replies go to another provider (error 131070).
+    routingStatus: str | None = None
+    qualityRating: str | None = None
+    messagingLimit: str | None = None
+    healthCheckedAt: datetime | None = None
     wabaId: str
     phoneNumberId: str
     displayPhone: str
@@ -26,6 +39,8 @@ class ConnectionOut(BaseModel):
     callbackUrl: str
     webhookVerifiedAt: datetime | None
     verifyToken: str | None = None
+    # A provider number: whether Janus set its own webhook there (else paste callbackUrl).
+    webhookRegistered: bool | None = None
 
 
 class TemplateOut(BaseModel):
@@ -40,6 +55,8 @@ class TemplateOut(BaseModel):
 class OpenConversation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     contactId: Identifier
+    # Which of the company's numbers to write from; the default number when left out.
+    numberId: Identifier | None = None
 
 
 MEDIA_KINDS = ("image", "video", "audio", "document")
@@ -155,6 +172,8 @@ class ConversationOut(BaseModel):
     assignedAt: datetime | None = None
     awaitingSince: datetime | None = None
     slaDueAt: datetime | None = None
+    numberId: str | None = None
+    numberLabel: str | None = None
     members: list[MemberOut] = Field(default_factory=list)
 
 
@@ -320,3 +339,46 @@ class UsageOut(BaseModel):
     serviceThisMonth: int
     templatesThisMonth: int
     freeServicePerMonth: int
+
+
+class NumberUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str | None = Field(default=None, max_length=80, pattern=r"^[^\x00]*$")
+    isDefault: bool | None = None
+
+
+ProviderName = Literal["360dialog", "gupshup", "wati", "doubletick", "aisensy", "interakt"]
+
+
+class ProviderConnectInput(BaseModel):
+    """A number already on a provider. Which fields matter depends on the provider; the API
+    key is kept encrypted and never shown again."""
+
+    model_config = ConfigDict(extra="forbid")
+    provider: ProviderName
+    label: str = Field(default="", max_length=80, pattern=r"^[^\x00]*$")
+    apiKey: SecretStr = Field(min_length=8, max_length=4096)
+    phone: str = Field(min_length=8, max_length=20, pattern=r"^\+?[0-9 ]+$")
+    appId: str = Field(default="", max_length=120, pattern=r"^[A-Za-z0-9_.:-]*$")
+    apiHost: str = Field(default="", max_length=200)
+    # The signing secret from the provider's dashboard (AiSensy). Janus makes one when empty.
+    webhookSecret: SecretStr | None = Field(default=None, max_length=256)
+
+
+class EmbeddedSignupConfig(BaseModel):
+    enabled: bool
+    appId: str = ""
+    configId: str = ""
+    graphVersion: str = ""
+
+
+class EmbeddedSignupInput(BaseModel):
+    """What Meta's popup returns: the code, and from its session message the account ids."""
+
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=10, max_length=2048, pattern=r"^[A-Za-z0-9_.#-]+$")
+    wabaId: MetaId
+    phoneNumberId: MetaId
+    # The business keeps using the WhatsApp Business app on this number (coexistence).
+    coexistence: bool = False
+    label: str = Field(default="", max_length=80, pattern=r"^[^\x00]*$")

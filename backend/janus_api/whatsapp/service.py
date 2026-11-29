@@ -1,10 +1,11 @@
 import hashlib
 import json
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -22,7 +23,7 @@ from janus_api.crm.service import get_contact
 from janus_api.org.models import Membership
 from janus_api.org.service import active_member, lock_workspace
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import meta, routing, schemas
+from janus_api.whatsapp import meta, providers, routing, schemas
 from janus_api.whatsapp.models import (
     ChatAgentStatus,
     ChatEvent,
@@ -46,13 +47,44 @@ def decrypt(value: str) -> str:
         ) from error
 
 
-async def connection(db: AsyncSession) -> WhatsAppConnection:
-    row = await db.scalar(select(WhatsAppConnection))
+async def all_numbers(db: AsyncSession) -> list[WhatsAppConnection]:
+    """The company's numbers, default first (RLS keeps it to this company)."""
+    return list(
+        (
+            await db.scalars(
+                select(WhatsAppConnection).order_by(
+                    WhatsAppConnection.is_default.desc(), WhatsAppConnection.id
+                )
+            )
+        ).all()
+    )
+
+
+async def number(db: AsyncSession, number_id: int | None = None) -> WhatsAppConnection:
+    """One number by its id, or the company's default number."""
+    query = select(WhatsAppConnection)
+    if number_id is not None:
+        query = query.where(WhatsAppConnection.connection_id == number_id)
+    else:
+        query = query.order_by(WhatsAppConnection.is_default.desc(), WhatsAppConnection.id)
+    row = await db.scalar(query.limit(1))
     if row is None:
         raise ApiError(
-            "whatsapp_not_connected", "Connect WhatsApp Business in Lead Sources first.", 404
+            "whatsapp_not_connected" if number_id is None else "not_found",
+            "Connect WhatsApp Business in Lead Sources first."
+            if number_id is None
+            else "WhatsApp number not found.",
+            404,
         )
     return row
+
+
+async def connection(db: AsyncSession) -> WhatsAppConnection:
+    return await number(db)
+
+
+async def thread_number(db: AsyncSession, thread: Conversation) -> WhatsAppConnection:
+    return await number(db, thread.connection_id)
 
 
 async def connection_out(
@@ -62,6 +94,15 @@ async def connection_out(
     assert source is not None
     return schemas.ConnectionOut(
         id=str(source.id),
+        label=row.label,
+        provider=row.provider,
+        providerLabel=providers.LABELS.get(row.provider, row.provider),
+        isDefault=row.is_default,
+        capabilities=sorted(providers.capabilities(row.provider)),
+        routingStatus=row.routing_status,
+        qualityRating=row.quality_rating,
+        messagingLimit=row.messaging_limit,
+        healthCheckedAt=row.health_checked_at,
         wabaId=row.waba_id,
         phoneNumberId=row.phone_number_id,
         displayPhone=row.display_phone,
@@ -78,11 +119,13 @@ async def configure(
 ) -> schemas.ConnectionOut:
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    row = await db.scalar(select(WhatsAppConnection))
-    if row and (row.phone_number_id != data.phoneNumberId or row.waba_id != data.wabaId):
+    row = await db.scalar(
+        select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == data.phoneNumberId)
+    )
+    if row is not None and (row.waba_id != data.wabaId or row.provider != "meta"):
         raise ApiError(
-            "number_change_unsupported",
-            "This workspace already has a WhatsApp number. Number migration is not supported yet.",
+            "number_in_use",
+            "This number is already connected another way. Disconnect it there first.",
             409,
         )
     phones = await meta.request(
@@ -128,8 +171,14 @@ async def configure(
             connection_id=source.id,
             waba_id=data.wabaId,
             phone_number_id=data.phoneNumberId,
+            provider="meta",
+            is_default=not await db.scalar(
+                select(WhatsAppConnection.id).where(WhatsAppConnection.is_default.is_(True))
+            ),
         )
         db.add(row)
+    if data.label is not None:
+        row.label = data.label.strip()
     verify_token = random_token()
     source.status = "available"
     row.access_token_encrypted = (
@@ -152,8 +201,10 @@ async def configure(
     return await connection_out(db, row, verify_token)
 
 
-async def ensure_ready(db: AsyncSession) -> WhatsAppConnection:
-    row = await connection(db)
+async def ensure_ready(
+    db: AsyncSession, row: WhatsAppConnection | None = None
+) -> WhatsAppConnection:
+    row = row or await connection(db)
     status = await db.scalar(
         select(SourceConnection.status).where(SourceConnection.id == row.connection_id)
     )
@@ -184,7 +235,7 @@ async def get_or_create_conversation(
 
 
 async def open_conversation(
-    db: AsyncSession, actor: Actor, contact_id: int
+    db: AsyncSession, actor: Actor, contact_id: int, number_id: int | None = None
 ) -> schemas.ConversationOut:
     contact = await get_contact(
         db, actor.session.tenant_id, actor.user.id, actor.permissions, contact_id
@@ -193,7 +244,7 @@ async def open_conversation(
         raise ApiError(
             "phone_required", "This customer needs a phone number before using WhatsApp.", 422
         )
-    row = await ensure_ready(db)
+    row = await ensure_ready(db, await number(db, number_id))
     thread = await get_or_create_conversation(
         db, actor.session.tenant_id, row.connection_id, contact_id
     )
@@ -286,6 +337,7 @@ async def conversations(
     view: str | None = None,
     q: str = "",
     crm_id: int | None = None,
+    number_id: int | None = None,
 ) -> list[schemas.ConversationOut]:
     seen = await visibility(db, actor)
     chat_lead = (
@@ -330,6 +382,8 @@ async def conversations(
         query = query.where(*_view(view, actor.user.id))
     if crm_id is not None:
         query = query.where(Conversation.crm_id == crm_id)
+    if number_id is not None:
+        query = query.where(Conversation.connection_id == number_id)
     if q.strip():
         term = f"%{q.strip().replace('%', '').replace('_', '')}%"
         query = query.where(
@@ -375,6 +429,7 @@ async def conversations(
             schemas.TagOut(id=str(tag.id), name=tag.name, color=tag.color)
         )
     members_by_conv = await _members(db, conv_ids)
+    labels = {n.connection_id: n.label or n.display_phone for n in await all_numbers(db)}
     return [
         schemas.ConversationOut(
             id=str(c.id),
@@ -410,6 +465,8 @@ async def conversations(
             assignedAt=c.assigned_at,
             awaitingSince=c.awaiting_since,
             slaDueAt=c.sla_due_at,
+            numberId=str(c.connection_id),
+            numberLabel=labels.get(c.connection_id),
             members=members_by_conv.get(c.id, []),
         )
         for (
@@ -566,7 +623,15 @@ async def queue_message(
         if existing.request_hash != fingerprint:
             raise ApiError("idempotency_conflict", "This key was used for another message.", 409)
         return message_out(existing)
-    row = await ensure_ready(db)
+    row = await ensure_ready(db, await thread_number(db, thread))
+    needed = "templates" if data.kind == "template" else "media" if data.mediaId else "session"
+    if needed not in providers.capabilities(row.provider):
+        raise ApiError(
+            "provider_unsupported",
+            f"{providers.LABELS.get(row.provider, row.provider)} does not let Janus send this; "
+            "reply from the provider's own inbox.",
+            422,
+        )
     contact = await db.get(Contact, thread.contact_id)
     assert contact is not None
     if not contact.phone_e164:
@@ -618,8 +683,10 @@ async def queue_message(
             part["filename"] = media.filename or "document"
         payload[data.kind] = part
     else:
-        options = await meta.templates(
-            row.waba_id, decrypt(row.access_token_encrypted), name=data.templateName
+        if "templates" not in providers.capabilities(row.provider):
+            raise ApiError("provider_unsupported", "This number cannot send templates.", 422)
+        options = await providers.get(row.provider).templates(
+            providers.account_for(row), name=data.templateName
         )
         template = next(
             (t for t in options if t.name == data.templateName and t.language == data.language),
@@ -939,24 +1006,22 @@ async def signal_read(db: AsyncSession, actor: Actor, conversation_id: int, typi
         .order_by(Message.id.desc())
         .limit(1)
     )
-    if not latest or not get_settings().meta_graph_version:
+    if not latest:
         return
     try:
-        row = await ensure_ready(db)
+        row = await ensure_ready(db, await thread_number(db, thread))
     except ApiError:
         return
-    token, phone_id = decrypt(row.access_token_encrypted), row.phone_number_id
-    payload: dict[str, object] = {
-        "messaging_product": "whatsapp",
-        "status": "read",
-        "message_id": latest,
-    }
-    if typing:
-        payload["typing_indicator"] = {"type": "text"}
+    wanted = "typing" if typing else "read_receipts"
+    if wanted not in providers.capabilities(row.provider):
+        return
+    if row.provider in ("meta", "meta_es") and not get_settings().meta_graph_version:
+        return
+    provider, account = providers.get(row.provider), providers.account_for(row)
 
     async def send() -> None:
         try:
-            await meta.request("POST", f"{phone_id}/messages", token, payload=payload)
+            await provider.mark_read(account, latest, typing)
         except Exception:  # Read receipts are a courtesy; never fail the agent's action.
             return
 
@@ -1313,8 +1378,8 @@ async def agents(db: AsyncSession, actor: Actor) -> list[schemas.AgentOut]:
     ]
 
 
-async def routing_settings(db: AsyncSession) -> schemas.RoutingOut:
-    row = await connection(db)
+async def routing_settings(db: AsyncSession, number_id: int | None = None) -> schemas.RoutingOut:
+    row = await number(db, number_id)
     crm_name = (
         await db.scalar(select(CrmWorkspace.name).where(CrmWorkspace.id == row.crm_id))
         if row.crm_id
@@ -1335,10 +1400,10 @@ async def routing_settings(db: AsyncSession) -> schemas.RoutingOut:
 
 
 async def set_routing(
-    db: AsyncSession, actor: Actor, data: schemas.RoutingInput
+    db: AsyncSession, actor: Actor, data: schemas.RoutingInput, number_id: int | None = None
 ) -> schemas.RoutingOut:
     tenant_id = actor.session.tenant_id
-    row = await connection(db)
+    row = await number(db, number_id)
     if data.crmId is not None:
         exists = await db.scalar(
             select(CrmWorkspace.id).where(
@@ -1369,7 +1434,7 @@ async def set_routing(
         tenant_id=tenant_id,
         details={"crm_id": data.crmId or 0, "rules": len(data.rules)},
     )
-    return await routing_settings(db)
+    return await routing_settings(db, row.connection_id)
 
 
 async def events_after(
@@ -1525,10 +1590,10 @@ async def delete_quick_reply(db: AsyncSession, actor: Actor, reply_id: int) -> N
 FREE_SERVICE_PER_MONTH = 1000  # Meta: free service messages per number per month (Oct 2026).
 
 
-async def usage(db: AsyncSession) -> schemas.UsageOut:
+async def usage(db: AsyncSession, number_id: int | None = None) -> schemas.UsageOut:
     """This India month's sends on the number, for the cost hint in the composer. Counts what
     Janus queued; messages typed elsewhere on the same number are not included."""
-    row = await connection(db)
+    row = await number(db, number_id)
     month_start = func.date_trunc("month", func.timezone("Asia/Kolkata", func.now()))
     since = func.timezone("Asia/Kolkata", month_start)
     counts = (
@@ -1565,7 +1630,7 @@ async def variables(db: AsyncSession, actor: Actor, conversation_id: int) -> dic
         if lead
         else None
     )
-    account = await connection(db)
+    account = await thread_number(db, thread)
     me = actor.user.name or ""
     return {
         "name": contact.name or "",
@@ -1579,3 +1644,271 @@ async def variables(db: AsyncSession, actor: Actor, conversation_id: int) -> dic
         "deal": deal.name if deal else "",
         "deal_value": f"₹{deal.amount:,.2f}" if deal else "",
     }
+
+
+async def numbers_out(db: AsyncSession) -> list[schemas.ConnectionOut]:
+    return [await connection_out(db, row) for row in await all_numbers(db)]
+
+
+async def update_number(
+    db: AsyncSession, actor: Actor, number_id: int, data: schemas.NumberUpdate
+) -> schemas.ConnectionOut:
+    await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
+    row = await number(db, number_id)
+    if data.label is not None:
+        row.label = data.label.strip()
+    if data.isDefault:
+        # One default per company (a unique index holds it): clear the old one first.
+        await db.execute(
+            update(WhatsAppConnection)
+            .where(WhatsAppConnection.is_default.is_(True))
+            .values(is_default=False)
+        )
+        await db.flush()
+        row.is_default = True
+    await db.flush()
+    return await connection_out(db, row)
+
+
+async def disconnect_number(db: AsyncSession, actor: Actor, number_id: int, ip: str) -> None:
+    """Stops sending and receiving on the number. Chats and history stay; it can be connected
+    again later with the same id."""
+    await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
+    row = await number(db, number_id)
+    source = await db.get(SourceConnection, row.connection_id)
+    assert source is not None
+    source.status = "disconnected"
+    if row.is_default:
+        row.is_default = False
+        await db.flush()
+        other = await db.scalar(
+            select(WhatsAppConnection)
+            .join(SourceConnection, SourceConnection.id == WhatsAppConnection.connection_id)
+            .where(SourceConnection.status == "connected")
+            .order_by(WhatsAppConnection.id)
+            .limit(1)
+        )
+        if other is not None:
+            other.is_default = True
+    await db.flush()
+    record(
+        db,
+        "whatsapp.number_disconnected",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=ip,
+        details={"connection_id": row.connection_id},
+    )
+
+
+async def check_health(db: AsyncSession, actor: Actor, number_id: int) -> schemas.ConnectionOut:
+    """Asks the provider how the number is doing (quality, daily limit, name approval)."""
+    row = await number(db, number_id)
+    health = await providers.get(row.provider).health(providers.account_for(row))
+    row.quality_rating = health.quality_rating[:20] or None
+    row.messaging_limit = health.messaging_limit[:40] or None
+    if health.display_phone:
+        row.display_phone = health.display_phone[:80]
+    if health.verified_name:
+        row.verified_name = health.verified_name[:200]
+    row.health_checked_at = now()
+    await db.flush()
+    return await connection_out(db, row)
+
+
+def signup_config() -> schemas.EmbeddedSignupConfig:
+    s = get_settings()
+    enabled = bool(s.meta_app_id and s.meta_app_secret and s.meta_es_config_id)
+    return schemas.EmbeddedSignupConfig(
+        enabled=enabled and bool(s.meta_graph_version),
+        appId=s.meta_app_id if enabled else "",
+        configId=s.meta_es_config_id if enabled else "",
+        graphVersion=s.meta_graph_version if enabled else "",
+    )
+
+
+async def embedded_signup(
+    db: AsyncSession, actor: Actor, data: schemas.EmbeddedSignupInput, ip: str
+) -> schemas.ConnectionOut:
+    """Finishes "Connect with Facebook": trades Meta's one-time code for the business's token,
+    subscribes our app to their account (so its webhooks reach Janus), and registers the number
+    for the Cloud API unless the business keeps the WhatsApp Business app on it (coexistence),
+    where the number is already registered."""
+    tenant_id = actor.session.tenant_id
+    await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
+    if not signup_config().enabled:
+        raise ApiError("embedded_signup_unavailable", "Connect with Facebook is not set up.", 503)
+    s = get_settings()
+    token = await meta.exchange_code(s.meta_app_id, s.meta_app_secret, data.code)
+    await meta.request("POST", f"{data.wabaId}/subscribed_apps", token)
+    pin = ""
+    if not data.coexistence:
+        pin = f"{secrets.randbelow(10**6):06d}"
+        await meta.request(
+            "POST",
+            f"{data.phoneNumberId}/register",
+            token,
+            payload={"messaging_product": "whatsapp", "pin": pin},
+        )
+    phone = await meta.request(
+        "GET",
+        data.phoneNumberId,
+        token,
+        params={"fields": "display_phone_number,verified_name,quality_rating"},
+    )
+    row = await db.scalar(
+        select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == data.phoneNumberId)
+    )
+    if row is not None:
+        source = await db.get(SourceConnection, row.connection_id)
+        assert source is not None
+    else:
+        source = SourceConnection(
+            tenant_id=tenant_id,
+            name="WhatsApp Business",
+            description="Connected with Facebook (Embedded Signup)",
+            kind="oauth",
+            preset="custom",
+            field_mapping=[],
+            public_key=random_token(),
+            secret_encrypted=None,
+            owner_id=actor.user.id,
+            allowed_origins=[],
+        )
+        db.add(source)
+        await db.flush()
+        row = WhatsAppConnection(
+            tenant_id=tenant_id,
+            connection_id=source.id,
+            phone_number_id=data.phoneNumberId,
+            is_default=not await db.scalar(
+                select(WhatsAppConnection.id).where(WhatsAppConnection.is_default.is_(True))
+            ),
+        )
+        db.add(row)
+    encrypt = cipher().encrypt
+    row.provider = "meta_es"
+    row.waba_id = data.wabaId
+    row.label = data.label.strip() or row.label
+    row.access_token_encrypted = encrypt(token.encode()).decode()
+    # Not used for checking (our app's secret signs these webhooks); kept non-empty.
+    row.app_secret_encrypted = encrypt(random_token().encode()).decode()
+    row.verify_token_hash = digest(random_token())
+    row.webhook_verified_at = now()
+    row.provider_config = {
+        "coexistence": "yes" if data.coexistence else "no",
+        **({"pin_encrypted": encrypt(pin.encode()).decode()} if pin else {}),
+    }
+    row.display_phone = str(phone.get("display_phone_number", ""))[:80]
+    row.verified_name = str(phone.get("verified_name", ""))[:200]
+    row.quality_rating = str(phone.get("quality_rating", ""))[:20] or None
+    source.status = "connected"
+    await db.flush()
+    record(
+        db,
+        "whatsapp.embedded_signup",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        ip=ip,
+        details={"connection_id": source.id, "coexistence": data.coexistence},
+    )
+    return await connection_out(db, row)
+
+
+async def connect_provider(
+    db: AsyncSession, actor: Actor, data: schemas.ProviderConnectInput, ip: str
+) -> schemas.ConnectionOut:
+    """Connects a number that stays on its provider. The key is checked with a real call before
+    anything is saved, and where the provider allows it Janus sets its own webhook address there;
+    otherwise the address is shown to paste into the provider's dashboard."""
+    tenant_id = actor.session.tenant_id
+    await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
+    provider = providers.get(data.provider)
+    digits = re.sub(r"\D", "", data.phone)
+    if len(digits) == 10:
+        digits = "91" + digits  # An Indian number typed without the country code.
+    config = {"phone": digits}
+    if data.appId:
+        config["app_id"] = data.appId
+    if data.apiHost:
+        config["api_host"] = providers.check_host(data.provider, data.apiHost)
+    phone_id = f"{data.provider}:{digits}"
+    supplied = data.webhookSecret.get_secret_value().strip() if data.webhookSecret else ""
+    webhook_secret = supplied or random_token()
+    account = providers.Account(
+        provider=data.provider,
+        phone_id=phone_id,
+        waba_id="",
+        secret=data.apiKey.get_secret_value(),
+        webhook_secret=webhook_secret,
+        config=config,
+    )
+    health = await provider.health(account)  # Refuses a wrong key before anything is saved.
+    row = await db.scalar(
+        select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == phone_id)
+    )
+    if row is not None:
+        source = await db.get(SourceConnection, row.connection_id)
+        assert source is not None
+    else:
+        source = SourceConnection(
+            tenant_id=tenant_id,
+            name="WhatsApp Business",
+            description=f"Through {providers.LABELS[data.provider]}",
+            kind="oauth",
+            preset="custom",
+            field_mapping=[],
+            public_key=random_token(),
+            secret_encrypted=None,
+            owner_id=actor.user.id,
+            allowed_origins=[],
+        )
+        db.add(source)
+        await db.flush()
+        row = WhatsAppConnection(
+            tenant_id=tenant_id,
+            connection_id=source.id,
+            phone_number_id=phone_id,
+            is_default=not await db.scalar(
+                select(WhatsAppConnection.id).where(WhatsAppConnection.is_default.is_(True))
+            ),
+        )
+        db.add(row)
+    encrypt = cipher().encrypt
+    row.provider = data.provider
+    row.waba_id = ""
+    row.label = data.label.strip() or row.label
+    row.access_token_encrypted = encrypt(account.secret.encode()).decode()
+    row.app_secret_encrypted = encrypt(webhook_secret.encode()).decode()
+    row.verify_token_hash = digest(random_token())
+    row.webhook_verified_at = now()
+    row.provider_config = config
+    row.display_phone = (health.display_phone or f"+{digits}")[:80]
+    row.verified_name = (health.verified_name or row.verified_name or "")[:200]
+    row.quality_rating = health.quality_rating[:20] or None
+    row.health_checked_at = now()
+    source.status = "connected"
+    await db.flush()
+    out = await connection_out(db, row)
+    setup = getattr(provider, "set_webhook", None)
+    registered = False
+    if setup is not None and "inbound" in provider.capabilities:
+        try:
+            await setup(account, out.callbackUrl)
+            registered = True
+        except ApiError:
+            pass  # The page shows the address (and secret) to paste by hand.
+    out.webhookRegistered = registered
+    # Shown once: the secret to put in the provider's dashboard when Janus could not set it
+    # (or, for Interakt, the signing secret Janus made up for it). WATI has no place for one.
+    if not registered and not supplied and data.provider != "wati":
+        out.verifyToken = webhook_secret
+    record(
+        db,
+        "whatsapp.provider_connected",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        ip=ip,
+        details={"connection_id": source.id, "provider": data.provider},
+    )
+    return out

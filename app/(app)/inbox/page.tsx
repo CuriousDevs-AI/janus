@@ -40,6 +40,7 @@ import {
   type ChatViewCounts,
   type CloseReason,
   type QuickReply,
+  type WhatsAppConnection,
   type WhatsAppConversation,
   type WhatsAppMessage,
   type WhatsAppTemplate,
@@ -121,8 +122,11 @@ function Inbox() {
     const timer = setTimeout(() => { setSearch(query.trim()); setBefore("0"); }, 300);
     return () => clearTimeout(timer);
   }, [query]);
+  const numbers = useApi<WhatsAppConnection[]>("/whatsapp/numbers");
+  const manyNumbers = (numbers.data?.length ?? 0) > 1;
+  const [numberId, setNumberId] = useState("");
   const list = useApi<WhatsAppConversation[]>(
-    `/whatsapp/conversations?limit=50&before_id=${before}&view=${view}${search ? `&q=${encodeURIComponent(search)}` : ""}`,
+    `/whatsapp/conversations?limit=50&before_id=${before}&view=${view}${search ? `&q=${encodeURIComponent(search)}` : ""}${numberId ? `&number_id=${numberId}` : ""}`,
   );
   const counts = useApi<ChatViewCounts>("/whatsapp/views");
   const reloadList = list.reload;
@@ -216,6 +220,19 @@ function Inbox() {
           <div data-chat-search>
             <SearchInput value={query} onChange={setQuery} placeholder="Search name, phone or company… ( / )" />
           </div>
+          {manyNumbers && (
+            <select
+              aria-label="Number"
+              value={numberId}
+              onChange={(e) => { setNumberId(e.target.value); setBefore("0"); }}
+              className={cn(selectClass, "h-8 text-xs")}
+            >
+              <option value="">All numbers</option>
+              {numbers.data!.map((n) => (
+                <option key={n.id} value={n.id}>{n.label || n.displayPhone} · {n.providerLabel}</option>
+              ))}
+            </select>
+          )}
           <div className="flex flex-wrap gap-1" role="tablist" aria-label="Chat views">
             {VIEWS.filter((v) => v.value !== "overdue" || (counts.data?.overdue ?? 0) > 0 || view === "overdue").map((v) => {
               const n = counts.data?.[v.value];
@@ -323,6 +340,12 @@ function Inbox() {
                   )}
                   <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
                     <span>{formatDateTime(c.lastMessageAt)}</span>
+                    {manyNumbers && c.numberLabel && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{c.numberLabel}</span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     {c.assignedUserName ? (
                       <span className="truncate">{c.assignedUserName}</span>
@@ -1047,8 +1070,8 @@ function ReplyComposer({
     const timer = setInterval(() => setClock(Date.now()), 5000);
     return () => clearInterval(timer);
   }, []);
-  const canReply = !!thread.replyWindowEndsAt && new Date(thread.replyWindowEndsAt).getTime() > clock;
-  const [mode, setMode] = useState<"text" | "template">(canReply ? "text" : "template");
+  const windowOpen = !!thread.replyWindowEndsAt && new Date(thread.replyWindowEndsAt).getTime() > clock;
+  const [mode, setMode] = useState<"text" | "template">(windowOpen ? "text" : "template");
   const [body, setBody] = useState("");
   const [selected, setSelected] = useState("");
   const [parameters, setParameters] = useState<string[]>([]);
@@ -1084,12 +1107,16 @@ function ReplyComposer({
     void api(`/whatsapp/conversations/${thread.id}/typing`, { method: "POST" }).catch(() => undefined);
   }
   const attempt = useRef<{ signature: string; key: string } | null>(null);
+  const numberQuery = thread.numberId ? `?number_id=${thread.numberId}` : "";
+  const chatNumber = useApi<WhatsAppConnection[]>("/whatsapp/numbers").data?.find((n) => n.id === thread.numberId);
+  // Free text needs the window open and a provider that allows it (templates still work).
+  const canReply = windowOpen && (!chatNumber || chatNumber.capabilities.includes("session"));
   const templates = useApi<WhatsAppTemplate[]>(
-    allowed && mode === "template" ? "/whatsapp/templates" : null,
+    allowed && mode === "template" ? `/whatsapp/templates${numberQuery}` : null,
   );
   const quickReplies = useApi<QuickReply[]>(allowed ? "/whatsapp/quick-replies" : null);
   const values = useApi<Record<string, string>>(allowed ? `/whatsapp/conversations/${thread.id}/variables` : null).data;
-  const usage = useApi<ChatUsage>(allowed ? "/whatsapp/usage" : null);
+  const usage = useApi<ChatUsage>(allowed ? `/whatsapp/usage${numberQuery}` : null);
   const reloadUsage = usage.reload;
   // "/price" at the start of the box finds a quick reply by its title.
   const slash = mode === "text" ? /^\/(\S*)$/.exec(body) : null;
@@ -1128,6 +1155,13 @@ function ReplyComposer({
     return (
       <p className="p-4 text-sm text-muted-foreground">
         Verify your email and ask for lead write access to send messages. You can still write notes.
+      </p>
+    );
+  if (chatNumber && !chatNumber.capabilities.includes("session") && !chatNumber.capabilities.includes("templates"))
+    return (
+      <p className="p-4 text-sm text-muted-foreground">
+        This chat came in on {chatNumber.label || chatNumber.displayPhone}, which is on {chatNumber.providerLabel}.
+        Its API does not let Janus send, so reply from {chatNumber.providerLabel}. Notes, owners and the lead work here as usual.
       </p>
     );
   if (thread.optedOut)
@@ -1208,7 +1242,7 @@ function ReplyComposer({
           >
             {window_ ? window_.text : "No reply window yet · templates only"}
           </span>
-          {mode === "text" && canReply && (
+          {mode === "text" && canReply && (!chatNumber || chatNumber.capabilities.includes("media")) && (
             <>
               <input
                 ref={fileInput}

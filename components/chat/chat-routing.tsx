@@ -26,8 +26,9 @@ interface Routing {
  * keyword rules, and who hears about chats nobody can take. The rest of the order (the lead's
  * owner, then the workspace's round-robin) is set on the workspace itself.
  */
-export function ChatRouting() {
-  const routing = useApi<Routing>("/whatsapp/routing");
+export function ChatRouting({ numberId }: { numberId?: string }) {
+  const query = numberId ? `?number_id=${numberId}` : "";
+  const routing = useApi<Routing>(`/whatsapp/routing${query}`);
   const workspaces = useApi<CrmWorkspace[]>("/crm-workspaces");
   const agents = useApi<ChatAgent[]>("/whatsapp/agents");
   // Edits sit over what was loaded until saved.
@@ -41,7 +42,7 @@ export function ChatRouting() {
     if (!form) return;
     setBusy(true);
     try {
-      const saved = await api<Routing>("/whatsapp/routing", {
+      const saved = await api<Routing>(`/whatsapp/routing${query}`, {
         method: "PUT",
         body: JSON.stringify({
           slaFirstMinutes: form.slaFirstMinutes || null,
@@ -63,7 +64,7 @@ export function ChatRouting() {
   }
 
   return (
-    <section className="flex flex-col gap-4 border border-border p-4">
+    <section className="flex flex-col gap-4">
       <div>
         <h2 className="text-sm font-semibold">Chat routing</h2>
         <p className="mt-1 text-xs text-muted-foreground">

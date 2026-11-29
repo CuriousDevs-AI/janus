@@ -100,7 +100,7 @@ class ConnectionCreate(BaseModel):
 
 
 class ConnectionUpdate(ConnectionCreate):
-    status: Literal["connected", "available"]
+    status: Literal["connected", "available", "disconnected"]
 
 
 class ConnectionOut(BaseModel):
@@ -119,7 +119,7 @@ class ConnectionOut(BaseModel):
         "zapier",
         "make",
     ] = "custom"
-    status: Literal["connected", "available"]
+    status: Literal["connected", "available", "disconnected"]
     fieldMapping: list[FieldMapping]
     webhookUrl: str | None = None
     ingestUrl: str
