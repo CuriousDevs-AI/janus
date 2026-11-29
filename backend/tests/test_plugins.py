@@ -185,7 +185,7 @@ async def test_route_is_taken_when_the_event_arrives(
     sales, exports = await crms(client, owner)
     connection = await connect(client, owner, "zapier", crmId=int(sales))
     route = await route_of(client, owner, connection["id"])
-    assert route["crmId"] == sales
+    assert route["crmId"] == sales and route["connectionHealth"] == "connected"
     received = await send(client, connection, {"event_id": "e1", "phone": "9876543210"})
     assert received.status_code == 200, received.text
     # Someone moves the source to Exports before the worker gets to the event.

@@ -1008,7 +1008,7 @@ def _route_out(
 async def list_routes(
     db: AsyncSession, tenant_id: int, workspace: str = "crm_sales", crm_id: int | None = None
 ) -> list[schemas.RouteOut]:
-    connections = {c.id: c for c in await _connection_rows(db, tenant_id)}
+    connections = {int(c.id): c for c in await _connection_rows(db, tenant_id)}
     query = select(PluginRoute).where(
         PluginRoute.tenant_id == tenant_id, PluginRoute.workspace == workspace
     )
