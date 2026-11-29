@@ -43,8 +43,9 @@ LANES: dict[str, list[tuple[str, Job]]] = {
         ("activity_reminders", remind_once),
         ("morning_summary", morning_once),
     ],
+    # Workflow runs (and their waits) in their own lane, so a slow report never delays them.
+    "automations": [("workflows", run_workflow_once)],
     "business": [
-        ("workflows", run_workflow_once),
         ("digest", digest_once),
         ("alerts", alert_once),
         ("reports", report_once),
