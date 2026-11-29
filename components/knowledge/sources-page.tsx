@@ -12,22 +12,23 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { KnowledgeSource, KnowledgeSources } from "@/lib/api/knowledge-types";
+import type { KnowledgeArea, KnowledgeSource, KnowledgeSources } from "@/lib/api/knowledge-types";
+import { AREA_COPY, areaOf } from "@/lib/knowledge-areas";
 import { formatRelativeTime } from "@/lib/utils";
 import { AddSourceDialog, type AddTab } from "@/components/knowledge/add-source-dialog";
 import { InternalBadge, KindIcon, StatusBadge, formatBytes, kindLabel, sourceHref } from "@/components/knowledge/knowledge-ui";
 import { TestBox } from "@/components/knowledge/test-box";
 
-const STARTERS: { tab: AddTab; label: string; icon: typeof FileText }[] = [
-  { tab: "file", label: "Price list (Excel)", icon: FileSpreadsheet },
-  { tab: "file", label: "Catalogue (PDF)", icon: FileText },
-  { tab: "text", label: "FAQ or policy (text)", icon: ScrollText },
-  { tab: "url", label: "Website page", icon: Globe },
-];
+const STARTER_ICONS = { file: FileSpreadsheet, text: ScrollText, url: Globe, fact: FileText } as const;
 
 function Updated({ source }: { source: KnowledgeSource }) {
   const by = source.updatedBy?.name ?? source.createdBy?.name;
   return <span title={new Date(source.updatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}>{formatRelativeTime(source.updatedAt)}{by ? ` by ${by}` : ""}</span>;
+}
+
+/** Which workspace's AI uses it. */
+function AreaBadge({ source }: { source: KnowledgeSource }) {
+  return <span className="mt-1 inline-flex w-fit border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground" title="Which workspace's AI uses it">{source.areaLabel}</span>;
 }
 
 function Detail({ source }: { source: KnowledgeSource }) {
@@ -38,12 +39,15 @@ function Detail({ source }: { source: KnowledgeSource }) {
   return <span className="block truncate text-xs text-muted-foreground">{parts.join(" · ")}</span>;
 }
 
-/** The company's knowledge: every source AI may answer from, its state, and a test box. */
+/** Knowledge for the workspace the page was opened from (its own sources and the company-wide),
+ * or everything the person may read: each source's state, where it belongs, and a test box. */
 export function SourcesPage() {
   const router = useRouter();
   const params = useSearchParams();
   const workspace = params.get("workspace");
-  const list = useApi<KnowledgeSources>("/knowledge/sources");
+  const area = areaOf(workspace);
+  const copy = AREA_COPY[area ?? "company"];
+  const list = useApi<KnowledgeSources>(`/knowledge/sources${area ? `?area=${area}` : ""}`);
   const [adding, setAdding] = React.useState(false);
   const [tab, setTab] = React.useState<AddTab>("file");
   const [filter, setFilter] = React.useState("");
@@ -52,7 +56,10 @@ export function SourcesPage() {
 
   const sources = React.useMemo(() => list.data?.sources ?? [], [list.data]);
   const limits = list.data?.limits;
-  const manage = limits?.canManage ?? false;
+  // Where the person may add: the page's workspace first, then the company-wide.
+  const addable = (list.data?.areas ?? []).filter((a) => a.canManage);
+  const manage = addable.length > 0;
+  const showArea = !area || sources.some((source) => source.area !== sources[0]?.area);
   const processing = sources.some((source) => source.status === "processing");
   const { reload } = list;
 
@@ -68,13 +75,15 @@ export function SourcesPage() {
   const failed = sources.filter((source) => source.status === "failed").length;
   const waiting = sources.filter((source) => source.status === "needs_review").length;
 
-  const act = async (source: KnowledgeSource, action: "reindex" | "internal" | "approve") => {
+  const act = async (source: KnowledgeSource, action: "reindex" | "internal" | "approve" | KnowledgeArea) => {
     setBusy(source.id);
     try {
       if (action === "reindex") await api(`/knowledge/sources/${source.id}/reindex`, { method: "POST" });
       else if (action === "approve") await api(`/knowledge/sources/${source.id}/approve`, { method: "POST" });
-      else await api(`/knowledge/sources/${source.id}`, { method: "PATCH", body: JSON.stringify({ internal: !source.internal }) });
-      toast.success(action === "reindex" ? `Reading “${source.name}” again.` : action === "approve" ? `AI can now use “${source.name}”.` : source.internal ? `“${source.name}” may now be quoted to customers.` : `“${source.name}” is now internal only.`);
+      else if (action === "internal") await api(`/knowledge/sources/${source.id}`, { method: "PATCH", body: JSON.stringify({ internal: !source.internal }) });
+      else await api(`/knowledge/sources/${source.id}`, { method: "PATCH", body: JSON.stringify({ area: action }) });
+      const moved = addable.find((a) => a.id === action)?.label;
+      toast.success(action === "reindex" ? `Reading “${source.name}” again.` : action === "approve" ? `AI can now use “${source.name}”.` : action === "internal" ? (source.internal ? `“${source.name}” may now be quoted to customers.` : `“${source.name}” is now internal only.`) : `“${source.name}” now belongs to ${moved}.`);
       reload();
     } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
   };
@@ -90,7 +99,7 @@ export function SourcesPage() {
     } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
   };
 
-  const menu = (source: KnowledgeSource) => manage && (
+  const menu = (source: KnowledgeSource) => source.canManage && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="icon" aria-label={`Actions for ${source.name}`} disabled={busy === source.id}><MoreHorizontal className="size-4" /></Button>
@@ -100,6 +109,7 @@ export function SourcesPage() {
         {source.status === "needs_review" && <DropdownMenuItem onSelect={() => void act(source, "approve")}>Approve for AI</DropdownMenuItem>}
         <DropdownMenuItem disabled={source.status === "processing"} onSelect={() => void act(source, "reindex")}><RefreshCw className="size-3.5" />Re-index</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void act(source, "internal")}>{source.internal ? "Allow quoting to customers" : "Make internal only"}</DropdownMenuItem>
+        {addable.filter((a) => a.id !== source.area).map((a) => <DropdownMenuItem key={a.id} onSelect={() => void act(source, a.id)}>Move to {a.label}</DropdownMenuItem>)}
         <DropdownMenuSeparator />
         <DropdownMenuItem className="text-danger" onSelect={() => setRemoving(source)}><Trash2 className="size-3.5" />Remove</DropdownMenuItem>
       </DropdownMenuContent>
@@ -109,12 +119,12 @@ export function SourcesPage() {
   return (
     <div className="mx-auto flex w-full max-w-[1100px] flex-col pb-10">
       <PageHeader
-        title="Knowledge"
-        description="Your price lists, policies, FAQs and website pages. Chat suggestions and Janus Intelligence answer from these and show which ones they used; nothing is sent to a customer without you."
+        title={copy.title}
+        description={area ? `${copy.description} Company-wide knowledge is used here too.` : copy.description}
         actions={manage && <Button onClick={() => open("file")}><Plus className="size-4" />Add knowledge</Button>}
       />
       <div className="flex flex-col gap-5 px-4 sm:px-6">
-        <TestBox workspace={workspace} aiConfigured={limits?.aiConfigured ?? false} empty={!sources.length} />
+        <TestBox workspace={workspace} area={area} asker={copy.asker} examples={copy.examples} aiConfigured={limits?.aiConfigured ?? false} empty={!sources.length} />
 
         {list.error && <p role="alert" className="text-sm text-danger">Knowledge could not be read: {list.error}</p>}
         {list.loading && !list.data && <p className="text-sm text-muted-foreground">Reading your knowledge…</p>}
@@ -123,11 +133,11 @@ export function SourcesPage() {
           <section className="flex flex-col items-center gap-4 border border-dashed border-border px-4 py-12 text-center">
             <BookOpen className="size-6 text-muted-foreground" aria-hidden />
             <div className="flex flex-col gap-1">
-              <h2 className="text-sm font-semibold">Teach AI about your business</h2>
-              <p className="max-w-md text-sm text-muted-foreground">{manage ? "Add your price list, catalogue, FAQ or website once. Chat suggestions then quote your real prices and policies instead of saying “let me check”." : "Nothing has been added yet. Ask your admin to add the price list, FAQ and policies."}</p>
+              <h2 className="text-sm font-semibold">Teach AI {copy.teach}</h2>
+              <p className="max-w-md text-sm text-muted-foreground">{manage ? copy.empty : "Nothing has been added yet. Ask the person who runs this workspace to add it."}</p>
             </div>
             {manage && <div className="flex flex-wrap justify-center gap-2">
-              {STARTERS.map((starter) => <Button key={starter.label} variant="secondary" size="sm" onClick={() => open(starter.tab)}><starter.icon className="size-3.5" />{starter.label}</Button>)}
+              {copy.starters.map((starter) => { const Icon = STARTER_ICONS[starter.tab]; return <Button key={starter.label} variant="secondary" size="sm" onClick={() => open(starter.tab)}><Icon className="size-3.5" />{starter.label}</Button>; })}
             </div>}
           </section>
         )}
@@ -141,7 +151,7 @@ export function SourcesPage() {
                 {failed > 0 && ` · ${failed} failed`}
                 {waiting > 0 && ` · ${waiting} waiting for review`}
                 {limits?.requireReview && <> · New sources wait for review (<Link href="/settings?tab=knowledge" className="hover:underline">change</Link>)</>}
-                {!manage && " · Read only: ask an admin to change knowledge"}
+                {!manage && " · Read only: the people who run this workspace change its knowledge"}
               </p>
             </div>
             {sources.length > 5 && <Input aria-label="Filter sources" placeholder="Filter by name" value={filter} onChange={(event) => setFilter(event.target.value)} className="w-full sm:w-60" />}
@@ -168,6 +178,7 @@ export function SourcesPage() {
                         <div className="min-w-0">
                           <Link href={sourceHref(source.id, workspace)} className="block truncate font-medium hover:underline">{source.name}</Link>
                           <Detail source={source} />
+                          {showArea && <AreaBadge source={source} />}
                           {source.status === "failed" && source.error && <p className="mt-1 text-xs text-danger">{source.error}</p>}
                         </div>
                       </div>
@@ -193,7 +204,7 @@ export function SourcesPage() {
                   </Link>
                   {menu(source)}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5"><StatusBadge source={source} />{source.internal && <InternalBadge />}</div>
+                <div className="flex flex-wrap items-center gap-1.5"><StatusBadge source={source} />{source.internal && <InternalBadge />}{showArea && <AreaBadge source={source} />}</div>
                 {source.status === "failed" && source.error && <p className="text-xs text-danger">{source.error}</p>}
                 <p className="text-xs text-muted-foreground"><Updated source={source} />{source.usedIn30Days > 0 && ` · used in ${source.usedIn30Days} answer${source.usedIn30Days === 1 ? "" : "s"}`}</p>
               </li>
@@ -203,7 +214,7 @@ export function SourcesPage() {
         </section>}
       </div>
 
-      {limits && <AddSourceDialog open={adding} onOpenChange={setAdding} tab={tab} onTab={setTab} maxFileBytes={limits.maxFileBytes} onAdded={() => reload()} />}
+      {limits && manage && <AddSourceDialog open={adding} onOpenChange={setAdding} tab={tab} onTab={setTab} maxFileBytes={limits.maxFileBytes} areas={addable} defaultArea={area && addable.some((a) => a.id === area) ? area : addable[0].id} onAdded={() => reload()} />}
 
       <Dialog open={!!removing} onOpenChange={(value) => { if (!value) setRemoving(null); }}>
         <DialogContent>

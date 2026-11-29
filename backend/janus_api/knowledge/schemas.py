@@ -12,10 +12,26 @@ class Person(BaseModel):
     name: str
 
 
+Area = Literal[
+    "company",
+    "crm-sales",
+    "customer-support",
+    "hr-people",
+    "finance-accounting",
+    "projects-delivery",
+    "operations-inventory",
+    "it-infrastructure",
+]
+
+
 class SourceOut(BaseModel):
     id: str
     type: SourceType
     name: str
+    area: Area
+    areaLabel: str
+    # Whether the person reading may change this source (they manage its workspace).
+    canManage: bool
     format: str | None
     status: Status
     error: str | None
@@ -59,15 +75,24 @@ class Limits(BaseModel):
     aiConfigured: bool
 
 
+class AreaOut(BaseModel):
+    id: Area
+    label: str
+    canManage: bool
+
+
 class SourcesOut(BaseModel):
     sources: list[SourceOut]
     limits: Limits
+    # The workspaces this list covers, and which of them the person may add to.
+    areas: list[AreaOut]
 
 
 class TextIn(BaseModel):
     name: Name
     body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100000)]
     internal: bool = False
+    area: Area = "company"
 
 
 class FactIn(BaseModel):
@@ -75,17 +100,21 @@ class FactIn(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
     answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=2000)]
     internal: bool = False
+    area: Area = "company"
 
 
 class UrlIn(BaseModel):
     url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=1000)]
     name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
     internal: bool = False
+    area: Area = "company"
 
 
 class SourcePatch(BaseModel):
     name: Name | None = None
     internal: bool | None = None
+    # Move the source to another workspace (one the person also manages).
+    area: Area | None = None
     # Facts and pasted text only: their new words (re-indexed at once).
     body: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100000)]
@@ -99,6 +128,8 @@ class ReviewIn(BaseModel):
 
 class SearchIn(BaseModel):
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    # Search one workspace's knowledge and the company-wide; left out, all the person may read.
+    area: Area | None = None
 
 
 class HitOut(BaseModel):
@@ -109,6 +140,7 @@ class HitOut(BaseModel):
     where: str | None
     url: str | None
     internal: bool
+    area: Area
     text: str
     score: float
 

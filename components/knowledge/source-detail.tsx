@@ -12,8 +12,6 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { api, APIError, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import { useSession } from "@/components/auth/session-provider";
-import { can } from "@/lib/permissions";
 import type { KnowledgeSourceDetail } from "@/lib/api/knowledge-types";
 import { formatDateTime } from "@/lib/utils";
 import { InternalBadge, KindIcon, StatusBadge, formatBytes, kindLabel } from "@/components/knowledge/knowledge-ui";
@@ -27,10 +25,10 @@ export function SourceDetail({ id }: { id: string }) {
   const params = useSearchParams();
   const workspace = params.get("workspace");
   const back = workspace ? `/knowledge?workspace=${encodeURIComponent(workspace)}` : "/knowledge";
-  const session = useSession();
-  const manage = can(session, "knowledge:manage");
   const found = useApi<KnowledgeSourceDetail>(/^\d+$/.test(id) ? `/knowledge/sources/${id}` : null);
   const source = found.data;
+  // The people who run the source's workspace manage it (knowledge:manage manages them all).
+  const manage = source?.canManage ?? false;
   const { reload } = found;
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState("");
@@ -114,7 +112,7 @@ export function SourceDetail({ id }: { id: string }) {
           <KindIcon source={source} className="mt-1.5 size-5" />
           <div className="min-w-0">
             <h1 className="break-words text-[22px] font-semibold leading-7">{source.name}</h1>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5"><StatusBadge source={source} />{source.internal && <InternalBadge />}</div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5"><StatusBadge source={source} />{source.internal && <InternalBadge />}<span className="border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted-foreground" title="Which workspace's AI uses it">Used by {source.area === "company" ? "every workspace" : source.areaLabel}</span></div>
           </div>
         </div>
         {manage && <div className="flex flex-wrap gap-2">

@@ -179,7 +179,11 @@ async def decide(
 
 
 async def relevant(
-    db: AsyncSession, tenant_id: int, question: str, limit: int = 4
+    db: AsyncSession,
+    tenant_id: int,
+    question: str,
+    limit: int = 4,
+    areas: list[str] | None = None,
 ) -> tuple[list[Known], list[Known]]:
     """For a question, under the company's own context: its approved facts (the newest 30), and
     the passages of its other knowledge that best match the question, from the same search the
@@ -190,11 +194,14 @@ async def relevant(
             KnowledgeSource.tenant_id == tenant_id,
             KnowledgeSource.type == "fact",
             KnowledgeSource.status == "ready",
+            *([KnowledgeSource.area.in_(areas)] if areas is not None else []),
         )
         .order_by(KnowledgeSource.id.desc())
         .limit(FACTS)
     )
-    found = await retrieve.search(db, question, limit=limit, types=("text", "file", "url"))
+    found = await retrieve.search(
+        db, question, limit=limit, types=("text", "file", "url"), areas=areas
+    )
     return (
         [Known(row.name, row.content or "") for row in facts],
         [Known(hit.source_name, hit.text) for hit in found.hits],

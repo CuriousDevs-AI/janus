@@ -23,7 +23,7 @@ function Cited({ text, sources, workspace }: { text: string; sources: KnowledgeC
 
 /** Before trusting AI with it: ask a question and see the passages that match (free), and the
  * AI's answer from them with its citations when the company has an AI key. */
-export function TestBox({ workspace, aiConfigured, empty }: { workspace: string | null; aiConfigured: boolean; empty: boolean }) {
+export function TestBox({ workspace, area, asker, examples, aiConfigured, empty }: { workspace: string | null; area: string | null; asker: string; examples: string; aiConfigured: boolean; empty: boolean }) {
   const [q, setQ] = React.useState("");
   const [found, setFound] = React.useState<KnowledgeSearch | null>(null);
   const [answer, setAnswer] = React.useState<KnowledgeAnswer | null>(null);
@@ -37,9 +37,9 @@ export function TestBox({ workspace, aiConfigured, empty }: { workspace: string 
     if (mode === "search") setAnswer(null);
     try {
       if (mode === "search") {
-        setFound(await api<KnowledgeSearch>("/knowledge/search", { method: "POST", body: JSON.stringify({ q: question }) }));
+        setFound(await api<KnowledgeSearch>("/knowledge/search", { method: "POST", body: JSON.stringify({ q: question, ...(area ? { area } : {}) }) }));
       } else {
-        const result = await api<KnowledgeAnswer>("/knowledge/ask", { method: "POST", body: JSON.stringify({ q: question }) });
+        const result = await api<KnowledgeAnswer>("/knowledge/ask", { method: "POST", body: JSON.stringify({ q: question, ...(area ? { area } : {}) }) });
         setAnswer(result);
         setFound(result);
       }
@@ -55,11 +55,11 @@ export function TestBox({ workspace, aiConfigured, empty }: { workspace: string 
     <section aria-labelledby="knowledge-test" className="flex flex-col gap-3 border border-border bg-surface p-4">
       <div>
         <h2 id="knowledge-test" className="text-sm font-semibold">Test a question</h2>
-        <p className="text-xs text-muted-foreground">Ask what a customer would ask, in English, Hindi or Hinglish. Matching passages are free; the AI answer uses your company&apos;s AI key.</p>
+        <p className="text-xs text-muted-foreground">Ask what {asker} would ask, in English, Hindi or Hinglish. Matching passages are free; the AI answer uses your company&apos;s AI key.</p>
       </div>
       <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); void run("search"); }}>
         <label htmlFor="knowledge-q" className="sr-only">Question</label>
-        <Input id="knowledge-q" placeholder="2 inch pipe ka rate? · warranty on motors? · रिफंड कितने दिन में" value={q} maxLength={500} onChange={(event) => setQ(event.target.value)} className="flex-1" />
+        <Input id="knowledge-q" placeholder={examples} value={q} maxLength={500} onChange={(event) => setQ(event.target.value)} className="flex-1" />
         <div className="flex gap-2">
           <Button type="submit" variant="secondary" disabled={!q.trim() || !!busy} className="flex-1 sm:flex-none"><Search className="size-3.5" />{busy === "search" ? "Searching…" : "Search"}</Button>
           <Button type="button" disabled={!q.trim() || !!busy} onClick={() => void run("ask")} className="flex-1 sm:flex-none" title={aiConfigured ? "An answer from these passages, with citations" : "Needs your company's AI key (Settings → AI)"}><Sparkles className="size-3.5" />{busy === "ask" ? "Answering…" : "Answer with AI"}</Button>

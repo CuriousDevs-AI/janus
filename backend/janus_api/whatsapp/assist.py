@@ -173,7 +173,16 @@ async def suggest_with_sources(
         raise ApiError("nothing_to_answer", "The customer has not written yet.", 422)
     await check_chat_budget(db)
     question = await _question(db, thread)
-    hits = (await retrieve.search(db, question, limit=5, customer_facing=True)).hits
+    # Customer chats are Sales and Support work: their knowledge, and the company-wide.
+    hits = (
+        await retrieve.search(
+            db,
+            question,
+            limit=5,
+            customer_facing=True,
+            areas=["crm-sales", "customer-support", "company"],
+        )
+    ).hits
     knowledge, refs = numbered(hits)
     product_lines, product_refs = _product_lines(await retrieve.products(db, question))
     block = "\n".join([knowledge, *product_lines]).strip()

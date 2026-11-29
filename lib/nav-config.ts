@@ -8,7 +8,6 @@ import {
   BookOpen,
   CalendarCheck,
   Bot,
-  BrainCircuit,
   Building2,
   CalendarClock,
   ClipboardList,
@@ -62,6 +61,26 @@ export interface NavSection {
 }
 
 /** CRM navigation stays on the existing routes and is never duplicated. */
+/**
+ * AI & Automation: one section, the same in every workspace (same items, names, order and
+ * permissions). Each page opens for the workspace it is reached from; Knowledge shows that
+ * workspace's knowledge and the company-wide, and AI there answers from those only.
+ */
+export function aiAutomationSection(workspace: WorkspaceId): NavSection {
+  const at = (path: string) => `${path}${path.includes("?") ? "&" : "?"}workspace=${workspace}`;
+  return {
+    title: "AI & Automation",
+    items: [
+      { label: "Janus Intelligence", href: workspace === "portfolio" ? "/portfolio?view=intelligence" : at("/ai"), icon: CuriousdevsLogo },
+      { label: "AI Agents", href: at("/agents"), icon: Bot, requiredPermission: "ai:manage" },
+      { label: "Knowledge", href: at("/knowledge"), icon: Database },
+      { label: "Workflows", href: at("/automations"), icon: Workflow, requiredPermission: "automations:manage" },
+      { label: "AI Dashboard", href: at("/evaluations"), icon: FlaskConical, requiredPermission: "ai:manage" },
+      { label: "AI Usage & Cost", href: at("/usage"), icon: Gauge, requiredPermission: "ai:manage" },
+    ],
+  };
+}
+
 export const crmNavSections: NavSection[] = [
   {
     title: "CRM & Sales",
@@ -81,17 +100,7 @@ export const crmNavSections: NavSection[] = [
       { label: "Analytics", href: "/analytics", icon: BarChart3, requiredPermission: "leads:read_own" },
     ],
   },
-  {
-    title: "AI & Automation",
-    items: [
-      { label: "Janus Intelligence", href: "/ai?workspace=crm-sales", icon: CuriousdevsLogo },
-      { label: "Agents", href: "/agents?workspace=crm-sales", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Knowledge", href: "/knowledge", icon: Database, requiredPermission: "leads:read_own" },
-      { label: "Automations", href: "/automations", icon: Workflow, requiredPermission: "automations:manage" },
-      { label: "Memory", href: "/memory?workspace=crm-sales", icon: BrainCircuit, requiredPermission: "ai:manage", demoOnly: true },
-      { label: "AI Dashboard", href: "/evaluations?workspace=crm-sales", icon: FlaskConical, requiredPermission: "ai:manage" },
-    ],
-  },
+  aiAutomationSection("crm-sales"),
   {
     title: "CRM Management",
     items: [
@@ -122,22 +131,7 @@ export const businessNavSections: NavSection[] = [
       { label: "Audit Logs", href: "/audit?workspace=business", icon: ScrollText, requiredPermission: "settings:manage" },
     ],
   },
-  {
-    title: "Intelligence",
-    items: [
-      { label: "Janus Intelligence", href: "/ai", icon: CuriousdevsLogo },
-      { label: "Business Reports", href: "/analytics", icon: BarChart3, requiredPermission: "settings:manage" },
-      { label: "AI Agents", href: "/agents", icon: Bot, requiredPermission: "agents:manage" },
-      { label: "AI Dashboard", href: "/evaluations?workspace=business", icon: FlaskConical, requiredPermission: "ai:manage" },
-      { label: "AI Usage & Cost", href: "/usage?workspace=business", icon: Gauge, requiredPermission: "ai:manage" },
-    ],
-  },
-  {
-    title: "Automation",
-    items: [
-      { label: "Workflows", href: "/automations?workspace=business", icon: Workflow, requiredPermission: "agents:manage" },
-    ],
-  },
+  aiAutomationSection("business"),
   // Your own profile, password and notifications are in My account (the menu on your name), the
   // same in every workspace; this menu keeps the company's settings.
   {
@@ -162,14 +156,9 @@ export const portfolioNavSections: NavSection[] = [
     { label: "Companies", href: "/portfolio?view=companies", icon: Building2, essential: true },
     { label: "Notifications", href: "/portfolio?view=notifications", icon: Bell },
     { label: "Compliance", href: "/portfolio?view=compliance", icon: CalendarCheck },
-  ] },
-  { title: "AI", items: [
-    { label: "Janus Intelligence", href: "/portfolio?view=intelligence", icon: CuriousdevsLogo },
-    { label: "AI Agents", href: "/agents?workspace=portfolio", icon: Bot, requiredPermission: "ai:manage" },
-    { label: "Workflows", href: "/automations?workspace=portfolio", icon: Workflow, requiredPermission: "ai:manage" },
-    { label: "AI Dashboard", href: "/evaluations?workspace=portfolio", icon: FlaskConical, requiredPermission: "ai:manage" },
     { label: "AI Models & Keys", href: "/portfolio?view=ai-keys", icon: KeyRound, requiredPermission: "ai:manage" },
   ] },
+  aiAutomationSection("portfolio"),
   { title: "Access", items: [
     { label: "Portfolio access", href: "/portfolio?view=people", icon: Users },
     { label: "Plan and billing", href: "/portfolio?view=billing", icon: CreditCard },
@@ -181,12 +170,7 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
     { title: "Team Chat", items: [
       { label: "Chat", href: "/team?workspace=team-chat", icon: Hash, essential: true },
     ] },
-    { title: "AI", items: [
-      { label: "Janus Intelligence", href: "/ai?workspace=team-chat", icon: CuriousdevsLogo },
-      { label: "AI Agents", href: "/agents?workspace=team-chat", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Workflows", href: "/automations?workspace=team-chat", icon: Workflow, requiredPermission: "ai:manage" },
-      { label: "AI Dashboard", href: "/evaluations?workspace=team-chat", icon: FlaskConical, requiredPermission: "ai:manage" },
-    ] },
+    aiAutomationSection("team-chat"),
   ],
   "hr-people": [
     { title: "My HR", items: [
@@ -242,12 +226,7 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
       { label: "HR Compliance", href: "/workspace/hr-people?view=compliance", icon: ShieldCheck, requiredPermission: "hr:read" },
       { label: "PF, ESI & Challans", href: "/workspace/hr-people?view=statutory", icon: FileCheck2, requiredPermission: "hr:payroll:read" },
     ] },
-    { title: "AI", items: [
-      { label: "Janus Intelligence", href: "/ai?workspace=hr-people", icon: CuriousdevsLogo },
-      { label: "AI Agents", href: "/agents?workspace=hr-people", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Workflows", href: "/automations?workspace=hr-people", icon: Workflow, requiredPermission: "ai:manage" },
-      { label: "AI Dashboard", href: "/evaluations?workspace=hr-people", icon: FlaskConical, requiredPermission: "ai:manage" },
-    ] },
+    aiAutomationSection("hr-people"),
     { title: "Admin", items: [
       { label: "Departments & roles", href: "/workspace/hr-people?view=organization", icon: Users, requiredPermission: "hr:manage" },
       { label: "HR Settings", href: "/workspace/hr-people?view=settings", icon: Settings2, requiredPermission: "hr:manage" },
@@ -315,12 +294,7 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
       { label: "FY Closing", href: "/workspace/finance-accounting?view=fy-closing", icon: ShieldCheck },
       { label: "Audit Trail Export", href: "/workspace/finance-accounting?view=audit-export", icon: FileCheck2 },
     ] },
-    { title: "AI", items: [
-      { label: "Janus Intelligence", href: "/ai?workspace=finance-accounting", icon: CuriousdevsLogo },
-      { label: "AI Agents", href: "/agents?workspace=finance-accounting", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Workflows", href: "/automations?workspace=finance-accounting", icon: Workflow, requiredPermission: "ai:manage" },
-      { label: "AI Dashboard", href: "/evaluations?workspace=finance-accounting", icon: FlaskConical, requiredPermission: "ai:manage" },
-    ] },
+    aiAutomationSection("finance-accounting"),
   ],
   "projects-delivery": [
     { title: "Projects & Delivery", items: [
@@ -337,12 +311,7 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
       { label: "Project Reports", href: "/workspace/projects-delivery?view=reports", icon: BarChart3 },
       { label: "Project Settings", href: "/settings?tab=workspace", icon: Settings2, requiredPermission: "settings:manage" },
     ] },
-    { title: "AI", items: [
-      { label: "Janus Intelligence", href: "/ai?workspace=projects-delivery", icon: CuriousdevsLogo },
-      { label: "AI Agents", href: "/agents?workspace=projects-delivery", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Workflows", href: "/automations?workspace=projects-delivery", icon: Workflow, requiredPermission: "ai:manage" },
-      { label: "AI Dashboard", href: "/evaluations?workspace=projects-delivery", icon: FlaskConical, requiredPermission: "ai:manage" },
-    ] },
+    aiAutomationSection("projects-delivery"),
   ],
   "customer-support": [
     { title: "Customer Support & Success", items: [
@@ -351,18 +320,12 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
       { label: "Customers", href: "/customers?workspace=customer-support", icon: Users },
       { label: "Queues & Assignments", href: "/workspace/customer-support?view=queues", icon: Users },
       { label: "SLA Management", href: "/workspace/customer-support?view=sla", icon: Gauge },
-      { label: "Knowledge Base", href: "/knowledge?workspace=customer-support", icon: Database },
       { label: "Customer Feedback", href: "/workspace/customer-support?view=feedback", icon: MessageCircle },
       { label: "Renewals & Success", href: "/workspace/customer-support?view=renewals", icon: Handshake },
       { label: "Support Reports", href: "/workspace/customer-support?view=reports", icon: BarChart3 },
       { label: "Support Settings", href: "/settings?tab=notifications", icon: Settings2, requiredPermission: "settings:manage" },
     ] },
-    { title: "AI", items: [
-      { label: "Janus Intelligence", href: "/ai?workspace=customer-support", icon: CuriousdevsLogo },
-      { label: "AI Agents", href: "/agents?workspace=customer-support", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Workflows", href: "/automations?workspace=customer-support", icon: Workflow, requiredPermission: "ai:manage" },
-      { label: "AI Dashboard", href: "/evaluations?workspace=customer-support", icon: FlaskConical, requiredPermission: "ai:manage" },
-    ] },
+    aiAutomationSection("customer-support"),
   ],
   "operations-inventory": [
     { title: "Operations & Inventory", items: [
@@ -380,12 +343,7 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
       { label: "Operations Reports", href: "/workspace/operations-inventory?view=reports", icon: BarChart3 },
       { label: "Operations Settings", href: "/settings?tab=automation", icon: Settings2, requiredPermission: "settings:manage" },
     ] },
-    { title: "AI", items: [
-      { label: "Janus Intelligence", href: "/ai?workspace=operations-inventory", icon: CuriousdevsLogo },
-      { label: "AI Agents", href: "/agents?workspace=operations-inventory", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Workflows", href: "/automations?workspace=operations-inventory", icon: Workflow, requiredPermission: "ai:manage" },
-      { label: "AI Dashboard", href: "/evaluations?workspace=operations-inventory", icon: FlaskConical, requiredPermission: "ai:manage" },
-    ] },
+    aiAutomationSection("operations-inventory"),
   ],
   "it-infrastructure": [
     { title: "IT & Infrastructure", items: [
@@ -409,18 +367,12 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
     { title: "People & Policies", items: [
       { label: "IT Onboarding", href: "/workspace/it-infrastructure?view=onboarding-checklists", icon: UserRoundPlus },
       { label: "IT Policies", href: "/workspace/it-infrastructure?view=it-policies", icon: FileCheck2 },
-      { label: "Knowledge Base", href: "/workspace/it-infrastructure?view=kb", icon: BookOpen },
     ] },
     { title: "Reports & Settings", items: [
       { label: "IT Reports", href: "/workspace/it-infrastructure?view=reports", icon: BarChart3 },
       { label: "IT Settings", href: "/workspace/it-infrastructure?view=it-settings", icon: Settings2 },
     ] },
-    { title: "AI", items: [
-      { label: "Janus Intelligence", href: "/ai?workspace=it-infrastructure", icon: CuriousdevsLogo },
-      { label: "AI Agents", href: "/agents?workspace=it-infrastructure", icon: Bot, requiredPermission: "ai:manage" },
-      { label: "Workflows", href: "/automations?workspace=it-infrastructure", icon: Workflow, requiredPermission: "ai:manage" },
-      { label: "AI Dashboard", href: "/evaluations?workspace=it-infrastructure", icon: FlaskConical, requiredPermission: "ai:manage" },
-    ] },
+    aiAutomationSection("it-infrastructure"),
   ],
 };
 

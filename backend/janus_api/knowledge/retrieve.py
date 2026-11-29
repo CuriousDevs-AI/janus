@@ -20,26 +20,28 @@ FUZZY = 0.45
 
 FULL_TEXT = """
 SELECT c.id, c.tenant_id, c.source_id, c.content, c.location, s.name, s.type, s.url,
-       s.access_scope, ts_rank_cd(c.search, r, 1) AS score
+       s.access_scope, s.area, ts_rank_cd(c.search, r, 1) AS score
   FROM knowledge_chunks c
   JOIN knowledge_sources s ON s.id = c.source_id,
        to_tsquery('simple', :q) AS q, to_tsquery('simple', :rank) AS r
  WHERE s.status = 'ready' AND c.search @@ q
    AND (:everyone = false OR s.access_scope = 'everyone')
    AND (cardinality(CAST(:types AS text[])) = 0 OR s.type = ANY(CAST(:types AS text[])))
+   AND (CAST(:areas AS text[]) IS NULL OR s.area = ANY(CAST(:areas AS text[])))
  ORDER BY score DESC, c.id
  LIMIT :n
 """
 
 TRIGRAM = """
 SELECT c.id, c.tenant_id, c.source_id, c.content, c.location, s.name, s.type, s.url,
-       s.access_scope, max(word_similarity(t, c.content)) * 0.1 AS score
+       s.access_scope, s.area, max(word_similarity(t, c.content)) * 0.1 AS score
   FROM knowledge_chunks c
   JOIN knowledge_sources s ON s.id = c.source_id,
        unnest(CAST(:words AS text[])) AS t
  WHERE s.status = 'ready' AND t <% c.content
    AND (:everyone = false OR s.access_scope = 'everyone')
    AND (cardinality(CAST(:types AS text[])) = 0 OR s.type = ANY(CAST(:types AS text[])))
+   AND (CAST(:areas AS text[]) IS NULL OR s.area = ANY(CAST(:areas AS text[])))
  GROUP BY c.id, s.id
  ORDER BY score DESC, c.id
  LIMIT :n
@@ -68,6 +70,7 @@ class Hit:
     where: str | None
     url: str | None
     internal: bool
+    area: str
     score: float
 
 
@@ -102,6 +105,7 @@ def _hit(row: object, bonus: float) -> Hit:
         where=r["location"] or (r["url"] if r["type"] == "url" else None),
         url=r["url"],
         internal=r["access_scope"] == "internal",
+        area=str(r["area"]),
         score=float(r["score"] or 0) + bonus,
     )
 
@@ -141,13 +145,20 @@ async def search(
     limit: int = 6,
     customer_facing: bool = False,
     types: tuple[str, ...] = (),
+    areas: list[str] | None = None,
 ) -> Found:
     """The passages that best answer a question. `customer_facing` leaves out internal-only
-    sources (for anything that may be quoted to a customer)."""
+    sources (for anything that may be quoted to a customer); `areas` keeps to those workspaces'
+    knowledge (None: every workspace, for the owner's company-wide answers)."""
     found = terms(query)
     if not found:
         return Found([], [])
-    params = {"everyone": customer_facing, "types": list(types), "n": limit}
+    params = {
+        "everyone": customer_facing,
+        "types": list(types),
+        "areas": list(areas) if areas is not None else None,
+        "n": limit,
+    }
     hits: dict[int, Hit] = {}
     for q, bonus in _passes(found):
         for row in await db.execute(text(FULL_TEXT), {**params, **q}):

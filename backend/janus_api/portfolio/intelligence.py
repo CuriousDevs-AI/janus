@@ -25,6 +25,7 @@ from janus_api.audit.service import record
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
+from janus_api.knowledge.areas import COMPANY, TOPIC_AREA
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
 from janus_api.portfolio import ai_keys, knowledge, schemas
@@ -407,7 +408,11 @@ async def ask(
             tenant_id = int(company.id)
             names[company.name.lower()] = tenant_id
             await set_context(db, user_id=user_id, tenant_id=tenant_id)
-            facts, found = await knowledge.relevant(db, tenant_id, data.question)
+            # A department's chat answers from that workspace's knowledge and the company-wide.
+            area = TOPIC_AREA.get(data.topic) if data.topic else None
+            facts, found = await knowledge.relevant(
+                db, tenant_id, data.question, areas=[area, COMPANY] if area else None
+            )
             for fact in facts:
                 sources.append(
                     schemas.Source(

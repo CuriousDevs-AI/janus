@@ -155,6 +155,8 @@ class KnowledgeSource(Base):
     error: Mapped[str | None] = mapped_column(String(500))
     # 'internal': never quoted to customers (chat suggestions), still used inside the company.
     access_scope: Mapped[str] = mapped_column(String(200), default="everyone")
+    # The workspace whose AI may use it (knowledge/areas.py), or "company" for every workspace.
+    area: Mapped[str] = mapped_column(String(30), default="company", server_default="company")
     embedding_model: Mapped[str | None] = mapped_column(String(60))
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     content_hash: Mapped[str | None] = mapped_column(String(64))

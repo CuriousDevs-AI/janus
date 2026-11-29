@@ -5,10 +5,18 @@ export type KnowledgeStatus = "processing" | "ready" | "failed" | "outdated" | "
 
 export type KnowledgePerson = { id: string; name: string };
 
+/** The workspace a source belongs to, or the whole company (backend knowledge/areas.py). */
+export type KnowledgeArea = "company" | "crm-sales" | "customer-support" | "hr-people" | "finance-accounting" | "projects-delivery" | "operations-inventory" | "it-infrastructure";
+export type KnowledgeAreaOption = { id: KnowledgeArea; label: string; canManage: boolean };
+
 export type KnowledgeSource = {
   id: string;
   type: KnowledgeSourceType;
   name: string;
+  area: KnowledgeArea;
+  areaLabel: string;
+  /** Whether the reader manages this source's workspace. */
+  canManage: boolean;
   /** pdf, docx, xlsx, csv, txt or html. */
   format: string | null;
   status: KnowledgeStatus;
@@ -48,7 +56,8 @@ export type KnowledgeLimits = {
   aiConfigured: boolean;
 };
 
-export type KnowledgeSources = { sources: KnowledgeSource[]; limits: KnowledgeLimits };
+/** areas: the workspaces this list covers, and which of them the reader may add to. */
+export type KnowledgeSources = { sources: KnowledgeSource[]; limits: KnowledgeLimits; areas: KnowledgeAreaOption[] };
 
 export type KnowledgeHit = {
   sourceId: string;
@@ -58,6 +67,7 @@ export type KnowledgeHit = {
   where: string | null;
   url: string | null;
   internal: boolean;
+  area: KnowledgeArea;
   text: string;
   score: number;
 };

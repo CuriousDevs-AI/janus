@@ -33,7 +33,7 @@ from janus_api.auth.service import Actor
 from janus_api.business.models import BusinessSettings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.knowledge import fetch, parse, retrieve, schemas
+from janus_api.knowledge import areas, fetch, parse, retrieve, schemas
 from janus_api.knowledge.text import Passage, Piece, passages
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -152,11 +152,15 @@ def _out(
     file: tuple[str, int] | None,
     used: dict[int, int],
     people: dict[int, schemas.Person],
+    permissions: list[str],
 ) -> dict[str, Any]:
     return {
         "id": str(row.id),
         "type": row.type,
         "name": row.name,
+        "area": row.area,
+        "areaLabel": areas.label(row.area),
+        "canManage": areas.may_manage(row.area, permissions),
         "format": row.format,
         "status": row.status,
         "error": row.error,
@@ -186,15 +190,37 @@ async def _files(db: AsyncSession, ids: list[int]) -> dict[int, tuple[str, int]]
     return {int(s): (str(f), int(n)) for s, f, n in rows}
 
 
-async def list_sources(db: AsyncSession, can_manage: bool) -> schemas.SourcesOut:
+async def list_sources(
+    db: AsyncSession, permissions: list[str], area: str | None = None
+) -> schemas.SourcesOut:
+    """One workspace's knowledge with the company-wide, or all the person may read."""
+    covered = areas.scope(area, permissions)
     rows = list(
-        await db.scalars(select(KnowledgeSource).order_by(KnowledgeSource.updated_at.desc()))
+        await db.scalars(
+            select(KnowledgeSource)
+            .where(KnowledgeSource.area.in_(covered))
+            .order_by(KnowledgeSource.updated_at.desc())
+        )
     )
     ids = [r.id for r in rows]
     files, used = await _files(db, ids), await _used(db, ids)
     people = await _people(db, {r.created_by for r in rows} | {r.updated_by for r in rows})
-    sources = [schemas.SourceOut(**_out(r, files.get(r.id), used, people)) for r in rows]
-    return schemas.SourcesOut(sources=sources, limits=await _limits(db, can_manage, len(rows)))
+    sources = [
+        schemas.SourceOut(**_out(r, files.get(r.id), used, people, permissions)) for r in rows
+    ]
+    can_manage = any(areas.may_manage(a, permissions) for a in covered)
+    return schemas.SourcesOut(
+        sources=sources,
+        limits=await _limits(db, can_manage, len(rows)),
+        areas=[
+            schemas.AreaOut(
+                id=a,
+                label=areas.label(a),
+                canManage=areas.may_manage(a, permissions),
+            )
+            for a in covered
+        ],
+    )
 
 
 async def _limits(db: AsyncSession, can_manage: bool, count: int) -> schemas.Limits:
@@ -221,8 +247,15 @@ async def _get(db: AsyncSession, source_id: int, *, lock: bool = False) -> Knowl
     return row
 
 
-async def detail(db: AsyncSession, source_id: int) -> schemas.SourceDetail:
+async def area_of(db: AsyncSession, source_id: int) -> str:
+    return (await _get(db, source_id)).area
+
+
+async def detail(db: AsyncSession, source_id: int, permissions: list[str]) -> schemas.SourceDetail:
     row = await _get(db, source_id)
+    if not areas.may_read(row.area, permissions):
+        # Not "forbidden": whether another workspace has a source by this number is not told.
+        raise ApiError("not_found", "This knowledge source was not found.", 404)
     files, used = await _files(db, [row.id]), await _used(db, [row.id])
     people = await _people(db, {row.created_by, row.updated_by})
     chunks = list(
@@ -234,7 +267,7 @@ async def detail(db: AsyncSession, source_id: int) -> schemas.SourceDetail:
         )
     )
     return schemas.SourceDetail(
-        **_out(row, files.get(row.id), used, people),
+        **_out(row, files.get(row.id), used, people, permissions),
         content=(row.content or "")[:20000] or None,
         passageList=[
             schemas.PassageOut(
@@ -324,6 +357,7 @@ async def add_text(
         type="text",
         format="txt",
         name=data.name,
+        area=data.area,
         content=data.body,
         access_scope="internal" if data.internal else "everyone",
         review=await require_review(db) if review is None else review,
@@ -342,7 +376,11 @@ async def add_fact(
 ) -> KnowledgeSource:
     body = _fact_text(data)
     same = " ".join(body.split()).lower()
-    kept = await db.scalars(select(KnowledgeSource.content).where(KnowledgeSource.type == "fact"))
+    kept = await db.scalars(
+        select(KnowledgeSource.content).where(
+            KnowledgeSource.type == "fact", KnowledgeSource.area == data.area
+        )
+    )
     if any(" ".join((k or "").split()).lower() == same for k in kept):
         raise ApiError("duplicate_fact", "Janus already knows this fact.", 409)
     await _room_for_one_more(db)
@@ -350,6 +388,7 @@ async def add_fact(
     row = KnowledgeSource(
         tenant_id=who.tenant_id,
         type="fact",
+        area=data.area,
         name=(name[:117] + "…") if len(name) > 120 else name,
         content=body,
         access_scope="internal" if data.internal else "everyone",
@@ -420,6 +459,7 @@ async def add_file(
     name: str,
     internal: bool,
     ip: str,
+    area: str = areas.COMPANY,
 ) -> KnowledgeSource:
     await _room_for_one_more(db)
     filename = " ".join((filename or "file").replace("/", " ").replace("\\", " ").split())
@@ -427,6 +467,7 @@ async def add_file(
     row = KnowledgeSource(
         tenant_id=who.tenant_id,
         type="file",
+        area=area,
         name=title[:200],
         status="processing",
         access_scope="internal" if internal or _sensitive(title) else "everyone",
@@ -466,6 +507,7 @@ async def add_url(db: AsyncSession, who: Who, data: schemas.UrlIn, ip: str) -> K
         tenant_id=who.tenant_id,
         type="url",
         format="html",
+        area=data.area,
         name=(data.name or host)[:200],
         url=url[:1000],
         status="processing",
@@ -491,6 +533,8 @@ async def patch(
         )
     if data.internal is not None:
         row.access_scope = "internal" if data.internal else "everyone"
+    if data.area is not None:
+        row.area = data.area
     if data.body is not None:
         if row.type not in ("text", "fact"):
             raise ApiError("not_editable", "Replace the file, or re-index the page instead.", 422)
@@ -558,13 +602,14 @@ def hit_out(hit: retrieve.Hit) -> schemas.HitOut:
         where=hit.where,
         url=hit.url,
         internal=hit.internal,
+        area=hit.area,
         text=hit.text,
         score=round(hit.score, 4),
     )
 
 
-async def search(db: AsyncSession, q: str) -> schemas.SearchOut:
-    found = await retrieve.search(db, q, limit=8)
+async def search(db: AsyncSession, q: str, covered: list[str]) -> schemas.SearchOut:
+    found = await retrieve.search(db, q, limit=8, areas=covered)
     return schemas.SearchOut(q=q, words=found.words, hits=[hit_out(h) for h in found.hits])
 
 
@@ -610,10 +655,10 @@ def cited(text: str, refs: list[schemas.Citation]) -> list[schemas.Citation]:
     return [r for r in refs if r.ref in used]
 
 
-async def ask(db: AsyncSession, q: str) -> schemas.AskOut:
+async def ask(db: AsyncSession, q: str, covered: list[str]) -> schemas.AskOut:
     """Search results always; an AI answer from them only when something matched and the
     company has an AI key. Nothing matched means no model call and no cost."""
-    found = await retrieve.search(db, q, limit=6)
+    found = await retrieve.search(db, q, limit=6, areas=covered)
     hits = [hit_out(h) for h in found.hits]
     base = {"q": q, "words": found.words, "hits": hits}
     if not found.hits:

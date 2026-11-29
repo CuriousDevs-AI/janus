@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { api, message } from "@/lib/api/client";
-import type { KnowledgeSource } from "@/lib/api/knowledge-types";
+import type { KnowledgeArea, KnowledgeAreaOption, KnowledgeSource } from "@/lib/api/knowledge-types";
 import { formatBytes } from "@/components/knowledge/knowledge-ui";
 
 export type AddTab = "file" | "url" | "text" | "fact";
@@ -24,6 +24,9 @@ type Props = {
   tab: AddTab;
   onTab: (tab: AddTab) => void;
   maxFileBytes: number;
+  /** Workspaces the person may add to; the source goes to one of them. */
+  areas: KnowledgeAreaOption[];
+  defaultArea: KnowledgeArea;
   onAdded: (source: KnowledgeSource) => void;
 };
 
@@ -39,7 +42,8 @@ export function AddSourceDialog(props: Props) {
   );
 }
 
-function AddSourceForm({ onOpenChange, tab, onTab, maxFileBytes, onAdded }: Props) {
+function AddSourceForm({ onOpenChange, tab, onTab, maxFileBytes, areas, defaultArea, onAdded }: Props) {
+  const [area, setArea] = React.useState<KnowledgeArea>(defaultArea);
   const [file, setFile] = React.useState<File | null>(null);
   const [dragging, setDragging] = React.useState(false);
   const [name, setName] = React.useState("");
@@ -81,13 +85,14 @@ function AddSourceForm({ onOpenChange, tab, onTab, maxFileBytes, onAdded }: Prop
         form.append("file", file);
         form.append("name", name.trim());
         form.append("internal", String(internal));
+        form.append("area", area);
         source = await api<KnowledgeSource>("/knowledge/sources/file", { method: "POST", body: form });
       } else if (tab === "url") {
-        source = await api<KnowledgeSource>("/knowledge/sources/url", { method: "POST", body: JSON.stringify({ url: url.trim(), name: name.trim(), internal }) });
+        source = await api<KnowledgeSource>("/knowledge/sources/url", { method: "POST", body: JSON.stringify({ url: url.trim(), name: name.trim(), internal, area }) });
       } else if (tab === "text") {
-        source = await api<KnowledgeSource>("/knowledge/sources/text", { method: "POST", body: JSON.stringify({ name: name.trim(), body, internal }) });
+        source = await api<KnowledgeSource>("/knowledge/sources/text", { method: "POST", body: JSON.stringify({ name: name.trim(), body, internal, area }) });
       } else {
-        source = await api<KnowledgeSource>("/knowledge/sources/fact", { method: "POST", body: JSON.stringify({ question: question.trim(), answer: answer.trim(), internal }) });
+        source = await api<KnowledgeSource>("/knowledge/sources/fact", { method: "POST", body: JSON.stringify({ question: question.trim(), answer: answer.trim(), internal, area }) });
       }
       toast.success(source.status === "processing" ? `Reading “${source.name}”. It is ready in a few seconds.` : source.status === "needs_review" ? `“${source.name}” waits for review before AI uses it.` : `AI can now use “${source.name}”.`);
       onAdded(source);
@@ -173,6 +178,14 @@ function AddSourceForm({ onOpenChange, tab, onTab, maxFileBytes, onAdded }: Prop
               </div>
             </TabsContent>
           </Tabs>
+
+          {areas.length > 1 && <div className="flex flex-col gap-1.5">
+            <Label htmlFor="knowledge-area">Used by</Label>
+            <select id="knowledge-area" className="h-9 border border-input bg-surface-2 px-2.5 text-sm" value={area} onChange={(event) => setArea(event.target.value as KnowledgeArea)}>
+              {areas.map((option) => <option key={option.id} value={option.id}>{option.id === "company" ? "Every workspace (whole company)" : `${option.label} only`}</option>)}
+            </select>
+            <p className="text-xs text-muted-foreground">AI in that workspace answers from it, and only people who can open the workspace can read it.</p>
+          </div>}
 
           <label className="flex items-start gap-2 text-sm">
             <Checkbox checked={internal} onCheckedChange={(value) => setInternal(value === true)} className="mt-0.5" />
