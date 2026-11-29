@@ -41,6 +41,7 @@ from janus_api.sources.router import router as sources_router
 from janus_api.state.router import router as state_router
 from janus_api.support.router import router as support_router
 from janus_api.team.router import router as team_router
+from janus_api.knowledge.router import router as knowledge_router
 from janus_api.timeline.router import router as timeline_router
 from janus_api.vault.router import router as vault_router
 from janus_api.channels.router import router as channels_router
@@ -121,6 +122,7 @@ app.include_router(it_router)
 app.include_router(support_router)
 app.include_router(operations_router)
 app.include_router(team_router)
+app.include_router(knowledge_router)
 
 
 @app.get("/health")

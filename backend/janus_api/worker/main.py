@@ -14,6 +14,7 @@ from janus_api.business.report_mail import run_once as report_once
 from janus_api.core.db import check_database_role, session_factory
 from janus_api.crm.morning import run_once as morning_once
 from janus_api.crm.reminders import run_once as remind_once
+from janus_api.knowledge.worker import index_once as knowledge_once
 from janus_api.portfolio.alerts import add_owner_defaults
 from janus_api.portfolio.alerts import run_once as alert_once
 from janus_api.portfolio.digest import run_once as digest_once
@@ -49,6 +50,7 @@ LANES: dict[str, list[tuple[str, Job]]] = {
         ("alerts", alert_once),
         ("reports", report_once),
     ],
+    "knowledge": [("knowledge_index", knowledge_once)],
 }
 
 
