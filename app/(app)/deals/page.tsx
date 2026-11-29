@@ -24,7 +24,7 @@ import { usePipelineConfig, barColor } from "@/lib/hooks/use-pipeline-config";
 import { useCrmContext } from "@/lib/hooks/use-crm-context";
 import { Badge } from "@/components/ui/badge";
 import { DealCard } from "@/components/crm/deals/deal-card";
-import { StageSettingsDialog } from "@/components/crm/deals/stage-settings-dialog";
+import { PipelineStagesDialog } from "@/components/crm/pipeline-stages-dialog";
 import { DealDetailSheet } from "@/components/crm/deals/deal-detail-sheet";
 
 const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -517,7 +517,7 @@ export default function DealsPage() {
         </div>
       )}
 
-      <StageSettingsDialog open={stageSettingsOpen} onOpenChange={setStageSettingsOpen} pipeline={pipeline} allDeals={allDeals} />
+      {pipeline.workspaceId && <PipelineStagesDialog crmId={pipeline.workspaceId} open={stageSettingsOpen} onOpenChange={setStageSettingsOpen} onSaved={pipeline.reload} />}
 
       {editing && (
         <DealDetailSheet

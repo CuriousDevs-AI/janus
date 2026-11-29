@@ -79,8 +79,11 @@ class CrmWorkspaceOut(BaseModel):
 
 
 class CrmMemberIn(BaseModel):
+    """Who to add: a person (userId, as the members directory lists them) or a membership."""
+
     model_config = ConfigDict(extra="forbid")
-    membershipId: str
+    membershipId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
+    userId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
     role: str | None = "member"
 
 
@@ -93,6 +96,7 @@ class CrmMemberOut(BaseModel):
     id: str
     crmId: str
     membershipId: str
+    userId: str | None = None
     memberName: str | None = None
     role: str
     createdAt: datetime

@@ -2,15 +2,20 @@
 
 import { use, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
-  Building2, Calendar, ChevronRight, Clock,
+  Building2, ChevronRight,
   Pencil, Plus, Trash2, UserMinus, Users, Shield, ShieldCheck, Eye,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { sessionChanged } from "@/components/auth/session-provider";
-import type { CrmWorkspace, CrmMember, DashboardStats, FunnelData } from "@/lib/api/types";
+import type { CrmWorkspace, CrmMember } from "@/lib/api/types";
+import type { AnalyticsPipeline, AnalyticsSummary } from "@/lib/api/analytics-types";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
+import { PipelineStagesDialog } from "@/components/crm/pipeline-stages-dialog";
 import { cn, formatCurrencyINR, formatDateTime, formatRelativeTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -26,15 +31,18 @@ import {
   DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 
-interface TeamMember { id: string; user_id: string; name: string; role: string; status: string }
+interface Person { user_id: string; name: string; status?: string }
 
 export default function CrmDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
+  const router = useRouter();
   const crm = useApi<CrmWorkspace>(`/crm-workspaces/${id}`);
   const members = useApi<CrmMember[]>(`/crm-workspaces/${id}/members`);
-  const team = useApi<TeamMember[]>("/members?limit=100");
-  const stats = useApi<DashboardStats>(`/dashboard/stats?crm_id=${id}`);
-  const funnel = useApi<FunnelData[]>(`/dashboard/funnel?crm_id=${id}&days=30`);
+  // Changing a workspace is for people who manage settings; the server checks the same.
+  const canManage = can(useSession(), "settings:manage");
+  const team = useApi<Person[]>(canManage ? "/members/directory" : null);
+  const stats = useApi<AnalyticsSummary>(`/crm/analytics/summary?crm_id=${id}&cmp=none`);
+  const pipeline = useApi<AnalyticsPipeline>(`/crm/analytics/pipeline?crm_id=${id}`);
 
   const [editingGeneral, setEditingGeneral] = useState(false);
   const [editingStages, setEditingStages] = useState(false);
@@ -63,14 +71,14 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
       toast.success("CRM archived");
       setArchiving(false);
       window.dispatchEvent(new Event(sessionChanged));
-      window.location.href = "/crm";
+      router.push("/crm?workspace=crm-sales");
     } catch (e) { toast.error(message(e)); } finally { setBusy(false); }
   }
 
-  async function addMember(membershipId: string, role: string) {
+  async function addMember(userId: string, role: string) {
     setBusy(true);
     try {
-      await api(`/crm-workspaces/${id}/members`, { method: "POST", body: JSON.stringify({ membershipId, role }) });
+      await api(`/crm-workspaces/${id}/members`, { method: "POST", body: JSON.stringify({ userId, role }) });
       toast.success("Member added");
       setAddingMember(false);
       members.reload();
@@ -95,7 +103,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
         <Building2 className="mx-auto size-10 text-muted-foreground/30" />
         <p className="mt-3 text-sm text-danger">{crm.error}</p>
         <Button asChild size="sm" variant="secondary" className="mt-4">
-          <Link href="/crm">Back</Link>
+          <Link href="/crm?workspace=crm-sales">Back</Link>
         </Button>
       </div>
     );
@@ -118,16 +126,19 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
   );
 
   const ml = members.data ?? [];
-  const existing = new Set(ml.map((m) => m.membershipId));
-  const available = (team.data ?? []).filter((t) => !existing.has(t.id) && t.status === "active");
+  const existing = new Set(ml.map((m) => m.userId));
+  const available = (team.data ?? []).filter((t) => !existing.has(String(t.user_id)) && (t.status ?? "active") === "active");
   const s = stats.data;
-  const fd = funnel.data ?? [];
+  const open = new Map((pipeline.data?.stages ?? []).map((line) => [line.stage, line]));
+  const openStages = ws.pipelineStages.filter((st) => String(st.key) !== ws.winStage && String(st.key) !== "lost");
+  const maxOpen = Math.max(1, ...openStages.map((st) => open.get(String(st.key))?.deals ?? 0));
+  const q = `crm=${id}&workspace=crm-sales`;
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col gap-4 px-6 py-6">
       {/* Breadcrumb */}
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Link href="/crm" className="hover:text-foreground transition-colors">CRM Workspaces</Link>
+        <Link href="/crm?workspace=crm-sales" className="hover:text-foreground transition-colors">CRM Workspaces</Link>
         <ChevronRight className="size-3" />
         <span className="text-foreground">{ws.name}</span>
       </div>
@@ -148,18 +159,20 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
         </div>
         <div className="flex items-center gap-1">
           <Button size="sm" className="h-7 text-xs" asChild>
-            <Link href={`/leads?crm=${id}&new=1`}><Plus className="size-3" /> New Lead</Link>
+            <Link href={`/leads?crm=${id}&new=1&workspace=crm-sales`}><Plus className="size-3" /> New Lead</Link>
           </Button>
           <Button size="sm" variant="secondary" className="h-7 text-xs" asChild>
-            <Link href={`/leads?crm=${id}`}>Leads</Link>
+            <Link href={`/leads?${q}`}>Leads</Link>
           </Button>
           <Button size="sm" variant="secondary" className="h-7 text-xs" asChild>
-            <Link href={`/deals?crm=${id}`}>Deals</Link>
+            <Link href={`/deals?${q}`}>Deals</Link>
           </Button>
-          <Button size="sm" variant="ghost" className="size-7 p-0" title="Edit" onClick={() => setEditingGeneral(true)}>
-            <Pencil className="size-3.5" />
-          </Button>
-          {!ws.isDefault && (
+          {canManage && (
+            <Button size="sm" variant="ghost" className="size-7 p-0" title="Edit" aria-label="Edit workspace" onClick={() => setEditingGeneral(true)}>
+              <Pencil className="size-3.5" />
+            </Button>
+          )}
+          {canManage && !ws.isDefault && (
             <>
               <Button size="sm" variant="ghost" className="size-7 p-0" title="Archive" onClick={() => setArchiving(true)}>
                 <Trash2 className="size-3.5 text-danger" />
@@ -172,14 +185,14 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
       {/* Stats */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <MetricCard label="Leads" value={String(ws.leadCount ?? 0)}
-          delta={s && (s.newLeadsToday > 0 || s.newLeadsWeek > 0) ? `+${s.newLeadsToday} today · +${s.newLeadsWeek} week` : undefined}
-          trend={s && s.newLeadsToday > 0 ? "up" : undefined} />
-        <MetricCard label="Open deals" value={String(s?.openDeals ?? ws.dealCount ?? 0)}
-          delta={formatCurrencyINR(Number(s?.pipelineValue ?? 0)) + " pipeline"} />
-        <MetricCard label="Won" value={String(s?.wonDeals ?? 0)}
-          delta={s ? formatCurrencyINR(Number(s.wonValue)) : undefined} trend={s && Number(s.wonValue) > 0 ? "up" : undefined} />
-        <MetricCard label="Conversion" value={s?.conversionRate ? `${s.conversionRate}%` : "—"}
-          delta={s?.avgCycleDays ? `${s.avgCycleDays}d avg cycle` : undefined} />
+          delta={s ? `+${s.current.leadsIn} this month` : undefined}
+          trend={s && s.current.leadsIn > 0 ? "up" : undefined} />
+        <MetricCard label="Open deals" value={String(s?.now.openDeals ?? ws.dealCount ?? 0)}
+          delta={s ? `${formatCurrencyINR(Number(s.now.openValue))} pipeline` : undefined} />
+        <MetricCard label="Won this month" value={String(s?.current.dealsWon ?? 0)}
+          delta={s ? formatCurrencyINR(Number(s.current.wonValue)) : undefined} trend={s && Number(s.current.wonValue) > 0 ? "up" : undefined} />
+        <MetricCard label="Win rate this month" value={s?.current.winRate != null ? `${s.current.winRate}%` : "—"}
+          delta={s?.current.cycleMedianDays != null ? `${Math.round(s.current.cycleMedianDays)}d median cycle` : undefined} />
       </div>
 
       {/* Pipeline + Members */}
@@ -187,20 +200,26 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
         {/* Pipeline */}
         <section className="rounded-lg border border-border bg-surface">
           <div className="flex items-center justify-between px-4 py-2.5 border-b border-border">
-            <h2 className="text-xs font-semibold">Pipeline</h2>
-            <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={() => setEditingStages(true)}>
-              <Pencil className="size-3" /> Edit
-            </Button>
+            <div>
+              <h2 className="text-xs font-semibold">Pipeline</h2>
+              <p className="mt-0.5 text-[10px] text-muted-foreground">Open deals by stage, as you can see them</p>
+            </div>
+            {canManage && (
+              <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={() => setEditingStages(true)}>
+                <Pencil className="size-3" /> Edit stages
+              </Button>
+            )}
           </div>
           {/* Stage flow chips */}
           <div className="flex items-center gap-1 overflow-x-auto px-4 py-3">
             {ws.pipelineStages.map((stage, i) => {
-              const c = fd.find((f) => f.stage === String(stage.key))?.count ?? 0;
+              const key = String(stage.key);
+              const closing = key === ws.winStage || key === "lost";
               return (
-                <div key={String(stage.key)} className="flex items-center gap-1">
+                <div key={key} className="flex items-center gap-1">
                   <div className="flex flex-col items-center">
                     <div className={cn("flex items-center justify-center rounded-md px-2 py-1 text-xs font-bold text-white min-w-[32px]", String(stage.color))}>
-                      {c}
+                      {closing ? (key === "lost" ? "✕" : "✓") : open.get(key)?.deals ?? 0}
                     </div>
                     <p className="mt-1 max-w-[56px] text-center text-[9px] leading-tight text-muted-foreground truncate">{String(stage.label)}</p>
                   </div>
@@ -209,27 +228,29 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
               );
             })}
           </div>
-          {/* Funnel bars */}
-          {fd.length > 0 && (
+          {/* Open deals per stage */}
+          {(pipeline.data?.stages.length ?? 0) > 0 && (
             <div className="space-y-1 px-4 pb-3">
-              {fd.filter((f) => f.count > 0).map((f) => {
-                const max = Math.max(...fd.map((d) => d.count), 1);
-                const sc = ws.pipelineStages.find((st) => String(st.key) === f.stage);
+              {openStages.filter((st) => (open.get(String(st.key))?.deals ?? 0) > 0).map((st) => {
+                const line = open.get(String(st.key))!;
                 return (
-                  <div key={f.stage} className="flex items-center gap-2">
-                    <span className="w-16 text-right text-[10px] text-muted-foreground capitalize truncate">{f.stage}</span>
+                  <Link key={String(st.key)} href={`/deals?${q}&stage=${encodeURIComponent(String(st.key))}`} className="flex items-center gap-2 hover:bg-surface-2/50">
+                    <span className="w-20 text-right text-[10px] text-muted-foreground truncate">{String(st.label)}</span>
                     <div className="flex-1 h-4 rounded-sm bg-surface-2 overflow-hidden">
                       <div
-                        className={cn("h-full rounded-sm", sc ? String(sc.color) : "bg-accent")}
-                        style={{ width: `${(f.count / max) * 100}%`, minWidth: f.count > 0 ? "3px" : 0 }}
+                        className={cn("h-full rounded-sm", String(st.color) || "bg-accent")}
+                        style={{ width: `${(line.deals / maxOpen) * 100}%`, minWidth: "3px" }}
                       />
                     </div>
-                    <span className="w-6 text-right text-[11px] font-medium tabular-nums">{f.count}</span>
-                    <span className="w-14 text-right text-[9px] text-muted-foreground tabular-nums">{formatCurrencyINR(Number(f.value))}</span>
-                  </div>
+                    <span className="w-6 text-right text-[11px] font-medium tabular-nums">{line.deals}</span>
+                    <span className="w-16 text-right text-[9px] text-muted-foreground tabular-nums">{formatCurrencyINR(Number(line.value))}</span>
+                  </Link>
                 );
               })}
             </div>
+          )}
+          {pipeline.data && pipeline.data.stages.length === 0 && (
+            <p className="px-4 pb-3 text-[11px] text-muted-foreground">No open deals in this CRM.</p>
           )}
         </section>
 
@@ -245,9 +266,11 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
                 {ml.length === 0 ? "Open to all team members" : `${ml.length} member${ml.length > 1 ? "s" : ""} with restricted access`}
               </p>
             </div>
-            <Button size="sm" variant="outline" className="h-7 text-[11px] gap-1" onClick={() => setAddingMember(true)}>
-              <Plus className="size-3" /> Add
-            </Button>
+            {canManage && (
+              <Button size="sm" variant="outline" className="h-7 text-[11px] gap-1" onClick={() => setAddingMember(true)}>
+                <Plus className="size-3" /> Add
+              </Button>
+            )}
           </div>
 
           {/* Role comparison */}
@@ -302,9 +325,11 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
               <p className="mt-1 max-w-[260px] mx-auto text-[10px] leading-relaxed text-muted-foreground">
                 Everyone on the team can access this CRM. Add members to restrict it to specific people.
               </p>
-              <Button size="sm" variant="outline" className="mt-3 h-7 text-[11px] gap-1" onClick={() => setAddingMember(true)}>
-                <Plus className="size-3" /> Restrict access
-              </Button>
+              {canManage && (
+                <Button size="sm" variant="outline" className="mt-3 h-7 text-[11px] gap-1" onClick={() => setAddingMember(true)}>
+                  <Plus className="size-3" /> Restrict access
+                </Button>
+              )}
             </div>
           ) : (
             <div>
@@ -328,6 +353,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
                           : "Can view and edit their own leads and deals"}
                       </p>
                     </div>
+                    {canManage ? (<>
                     <Select value={m.role} onValueChange={async (role) => {
                       setBusy(true);
                       try {
@@ -351,9 +377,12 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
                         </SelectItem>
                       </SelectContent>
                     </Select>
-                    <Button variant="ghost" size="sm" className="size-7 shrink-0 p-0 opacity-0 group-hover:opacity-100 transition-opacity" title="Remove access" onClick={() => setRemovingMember(m)}>
+                    <Button variant="ghost" size="sm" className="size-7 shrink-0 p-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity" title="Remove access" aria-label={`Remove ${m.memberName ?? "member"}`} onClick={() => setRemovingMember(m)}>
                       <UserMinus className="size-3.5 text-danger" />
                     </Button>
+                    </>) : (
+                      <Badge variant="outline" className="text-[10px] capitalize">{m.role}</Badge>
+                    )}
                   </div>
                 ))}
               </div>
@@ -369,7 +398,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
         </section>
       </div>
 
-      <LeadAssignmentSection workspace={ws} busy={busy} onSave={patchCrm} />
+      <LeadAssignmentSection workspace={ws} busy={busy} canManage={canManage} onSave={patchCrm} />
 
       {/* Details */}
       <section className="rounded-lg border border-border bg-surface">
@@ -394,21 +423,15 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
           onSave={async (d) => { if (await patchCrm(d)) setEditingGeneral(false); }} />
       )}
 
-      {editingStages && (
-        <PipelineStagesDialog open onOpenChange={() => setEditingStages(false)}
-          stages={ws.pipelineStages} winStage={ws.winStage} busy={busy}
-          onSubmit={async (stages, win) => {
-            const c = stages.map((s) => ({ key: String(s.key), label: String(s.label).trim(), color: String(s.color), probability: Number(s.probability) || 0 }));
-            if (await patchCrm({ pipelineStages: c, winStage: win })) setEditingStages(false);
-          }} />
-      )}
+      <PipelineStagesDialog crmId={id} open={editingStages} onOpenChange={setEditingStages}
+        onSaved={() => { crm.reload(); pipeline.reload(); window.dispatchEvent(new Event(sessionChanged)); }} />
 
       <ArchiveDialog open={archiving} onOpenChange={setArchiving} crmName={ws.name}
         isDefault={ws.isDefault} leadCount={ws.leadCount ?? 0} dealCount={ws.dealCount ?? 0}
         busy={busy} onConfirm={archiveCrm} />
 
       <AddMemberDialog open={addingMember} onOpenChange={setAddingMember}
-        available={available} busy={busy} onAdd={addMember} />
+        available={available} loading={!team.data && !team.error} busy={busy} onAdd={addMember} />
 
       <Dialog open={Boolean(removingMember)} onOpenChange={() => setRemovingMember(null)}>
         <DialogContent>
@@ -510,32 +533,50 @@ function ArchiveDialog({ open, onOpenChange, crmName, isDefault, leadCount, deal
   );
 }
 
-function AddMemberDialog({ open, onOpenChange, available, busy, onAdd }: {
-  open: boolean; onOpenChange: (v: boolean) => void; available: TeamMember[];
-  busy: boolean; onAdd: (id: string, role: string) => void;
+function AddMemberDialog({ open, onOpenChange, available, loading, busy, onAdd }: {
+  open: boolean; onOpenChange: (v: boolean) => void; available: Person[]; loading: boolean;
+  busy: boolean; onAdd: (userId: string, role: string) => void;
 }) {
   const [sel, setSel] = useState("");
   const [role, setRole] = useState("member");
+  const [search, setSearch] = useState("");
+  const words = search.trim().toLowerCase();
+  const shown = (words ? available.filter((t) => t.name.toLowerCase().includes(words)) : available).slice(0, 50);
+  function close(v: boolean) { setSel(""); setRole("member"); setSearch(""); onOpenChange(v); }
   return (
-    <Dialog open={open} onOpenChange={(v) => { setSel(""); setRole("member"); onOpenChange(v); }}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Add member</DialogTitle>
-          <DialogDescription>Give access to this CRM.</DialogDescription>
+          <DialogDescription>Give a person access to this CRM.</DialogDescription>
         </DialogHeader>
-        {available.length === 0 ? (
-          <p className="py-4 text-sm text-muted-foreground">All team members are already in this CRM.</p>
+        {loading ? (
+          <div className="h-40 animate-pulse border border-border bg-surface-2" />
+        ) : available.length === 0 ? (
+          <p className="py-4 text-sm text-muted-foreground">Everyone in the company is already in this CRM.</p>
         ) : (
           <div className="space-y-4">
             <div className="flex flex-col gap-1.5">
-              <Label>Team member</Label>
-              <Select value={sel} onValueChange={setSel}>
-                <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                <SelectContent>{available.map((t) => <SelectItem key={t.id} value={t.id}>{t.name} ({t.role})</SelectItem>)}</SelectContent>
-              </Select>
+              <Label htmlFor="member-search">Person</Label>
+              <Input id="member-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by name" autoComplete="off" />
+              <div role="listbox" aria-label="People" className="max-h-56 overflow-y-auto border border-border">
+                {shown.length === 0 ? (
+                  <p className="px-3 py-2 text-xs text-muted-foreground">No one by that name.</p>
+                ) : shown.map((t) => (
+                  <button key={t.user_id} type="button" role="option" aria-selected={sel === String(t.user_id)}
+                    onClick={() => setSel(String(t.user_id))}
+                    className={cn("block w-full px-3 py-2 text-left text-sm hover:bg-surface-2",
+                      sel === String(t.user_id) && "bg-accent/10 font-medium text-accent")}>
+                    {t.name}
+                  </button>
+                ))}
+              </div>
+              {!words && available.length > shown.length && (
+                <p className="text-[11px] text-muted-foreground">Showing {shown.length} of {available.length}. Search to find others.</p>
+              )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label>Role</Label>
+              <Label>Role in this CRM</Label>
               <Select value={role} onValueChange={setRole}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -547,7 +588,7 @@ function AddMemberDialog({ open, onOpenChange, available, busy, onAdd }: {
           </div>
         )}
         <DialogFooter>
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="secondary" onClick={() => close(false)}>Cancel</Button>
           <Button disabled={busy || !sel} onClick={() => onAdd(sel, role)}>{busy ? "Adding…" : "Add"}</Button>
         </DialogFooter>
       </DialogContent>
@@ -555,76 +596,16 @@ function AddMemberDialog({ open, onOpenChange, available, busy, onAdd }: {
   );
 }
 
-const COLORS = [
-  { key: "bg-slate-500", l: "Slate" }, { key: "bg-cyan-500", l: "Cyan" },
-  { key: "bg-indigo-500", l: "Indigo" }, { key: "bg-amber-500", l: "Amber" },
-  { key: "bg-orange-500", l: "Orange" }, { key: "bg-purple-500", l: "Purple" },
-  { key: "bg-emerald-500", l: "Green" }, { key: "bg-red-500", l: "Red" },
-  { key: "bg-blue-500", l: "Blue" }, { key: "bg-pink-500", l: "Pink" },
-];
-
-function PipelineStagesDialog({ open, onOpenChange, stages: init, winStage: initWin, onSubmit, busy }: {
-  open: boolean; onOpenChange: (o: boolean) => void; stages: CrmWorkspace["pipelineStages"];
-  winStage: string; onSubmit: (s: CrmWorkspace["pipelineStages"], w: string) => void; busy: boolean;
-}) {
-  const [stages, setStages] = useState([...init]);
-  const [win, setWin] = useState(initWin);
-  const up = (i: number, f: string, v: string | number) => setStages((p) => p.map((s, j) => j === i ? { ...s, [f]: v } : s));
-  const rm = (i: number) => { if (String(stages[i].key) !== win) setStages((p) => p.filter((_, j) => j !== i)); };
-  const add = () => setStages((p) => [...p, { key: `s_${Date.now()}`, label: "New Stage", color: "bg-slate-500", probability: 50 }]);
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Pipeline stages</DialogTitle>
-          <DialogDescription>Add, remove or reorder. Win stage marks a closed deal.</DialogDescription>
-        </DialogHeader>
-        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-          {stages.map((st, i) => (
-            <div key={i} className="flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 p-1.5">
-              <select value={String(st.color)} onChange={(e) => up(i, "color", e.target.value)}
-                className="h-6 w-14 rounded border border-input bg-surface px-1 text-[9px]" aria-label="Color">
-                {COLORS.map((c) => <option key={c.key} value={c.key}>{c.l}</option>)}
-              </select>
-              <Input value={String(st.label)} onChange={(e) => up(i, "label", e.target.value)} className="h-6 flex-1 text-xs" />
-              <Input type="number" value={String(st.probability)} onChange={(e) => up(i, "probability", parseInt(e.target.value) || 0)}
-                className="h-6 w-12 text-xs" min={0} max={100} aria-label="%" />
-              <span className="text-[9px] text-muted-foreground">%</span>
-              <label className="flex items-center gap-0.5 text-[9px]">
-                <input type="radio" name="ws" checked={win === String(st.key)} onChange={() => setWin(String(st.key))} /> Win
-              </label>
-              <Button type="button" variant="ghost" size="sm" className="size-5 p-0"
-                disabled={stages.length <= 2 || String(st.key) === win} onClick={() => rm(i)}>
-                <Trash2 className="size-2.5 text-danger" />
-              </Button>
-            </div>
-          ))}
-        </div>
-        <Button type="button" size="sm" variant="secondary" className="h-7 text-xs" onClick={add}>
-          <Plus className="size-3" /> Add stage
-        </Button>
-        <DialogFooter>
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button disabled={busy || stages.length < 2 || !stages.every((s) => String(s.label).trim())}
-            onClick={() => onSubmit(stages, win)}>
-            {busy ? "Saving…" : "Save"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-
 /** Who gets a new lead from a source: the source's owner, or the next person in turn. */
 function LeadAssignmentSection({
   workspace,
   busy,
+  canManage,
   onSave,
 }: {
   workspace: CrmWorkspace;
   busy: boolean;
+  canManage: boolean;
   onSave: (body: Record<string, unknown>) => Promise<boolean>;
 }) {
   const people = useApi<{ user_id: string; name: string }[]>("/members/directory");
@@ -642,14 +623,16 @@ function LeadAssignmentSection({
     <section className="rounded-lg border border-border bg-surface">
       <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
         <h2 className="text-xs font-semibold">Lead assignment</h2>
-        <Button
-          size="sm"
-          className="h-7 text-xs"
-          disabled={busy || !changed || (mode === "round_robin" && chosen.length === 0)}
-          onClick={() => void onSave({ assignmentMode: mode, assignmentMembers: chosen })}
-        >
-          Save
-        </Button>
+        {canManage && (
+          <Button
+            size="sm"
+            className="h-7 text-xs"
+            disabled={busy || !changed || (mode === "round_robin" && chosen.length === 0)}
+            onClick={() => void onSave({ assignmentMode: mode, assignmentMembers: chosen })}
+          >
+            Save
+          </Button>
+        )}
       </div>
       <div className="space-y-3 p-4 text-xs">
         <p className="text-muted-foreground">
@@ -664,6 +647,7 @@ function LeadAssignmentSection({
             <button
               key={value}
               type="button"
+              disabled={!canManage}
               onClick={() => setMode(value)}
               className={cn(
                 "border px-3 py-1.5 font-medium",
@@ -684,6 +668,7 @@ function LeadAssignmentSection({
                   <button
                     key={person.user_id}
                     type="button"
+                    disabled={!canManage}
                     onClick={() => toggle(String(person.user_id))}
                     aria-pressed={on}
                     className={cn("border px-2.5 py-1", on ? "border-accent bg-accent/10 text-accent" : "border-border text-muted-foreground")}

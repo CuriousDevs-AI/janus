@@ -97,6 +97,8 @@ export function usePipelineConfig(enabled = true, crmId?: string | null) {
 
   return {
     stages, openStages, stageMap, config, save, saving,
+    /** The workspace whose pipeline this is (for the stage editor). */
+    workspaceId: workspace?.id ?? null,
     loading: enabled && !workspaces.data && !workspaces.error,
     reload: workspaces.reload,
   };

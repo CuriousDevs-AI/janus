@@ -864,6 +864,7 @@ export interface CrmMember {
   id: string;
   crmId: string;
   membershipId: string;
+  userId: string | null;
   memberName: string | null;
   role: string;
   createdAt: string;

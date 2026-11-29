@@ -703,7 +703,7 @@ export function CustomerDetailPanel({
                     {/* Context: Deal card OR Lead card */}
                     {showDeal && dealLead && (
                       <div className="mx-4 mb-3 rounded-lg border border-border bg-surface">
-                        <Link href={`/deals?dealId=${dealLead.dealId}`} className="group flex items-center gap-3 p-3.5 transition-colors hover:bg-surface-2/50">
+                        <Link href={`/deals/${dealLead.dealId}?workspace=crm-sales`} className="group flex items-center gap-3 p-3.5 transition-colors hover:bg-surface-2/50">
                           <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10">
                             <TrendingUp className="size-4 text-emerald-600 dark:text-emerald-400" />
                           </div>
