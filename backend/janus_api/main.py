@@ -1,12 +1,16 @@
 import asyncio
+import hmac
 import json
 import logging
+import pathlib
+import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from time import monotonic
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from sqlalchemy import text
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -23,7 +27,8 @@ from janus_api.calls.router import public as calls_public_router
 from janus_api.calls.router import router as calls_router
 from janus_api.channels.router import router as channels_router
 from janus_api.core import redact
-from janus_api.core.db import check_database_role
+from janus_api.core.config import get_settings
+from janus_api.core.db import check_database_role, session_factory
 from janus_api.core.errors import install_errors
 from janus_api.crm.analytics_router import router as crm_analytics_router
 from janus_api.crm.quotes_router import public as quotes_public_router
@@ -61,7 +66,6 @@ from janus_api.whatsapp.router import router as whatsapp_router
 
 
 async def _scheduled_message_loop() -> None:
-    from janus_api.core.db import session_factory
     from janus_api.team.service import flush_scheduled
 
     factory = session_factory()
@@ -153,68 +157,73 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _deploy_token(request: Request) -> bool:
+    """Whether the request carries the deploy token. Without a configured token the deploy
+    endpoints do not exist: they answer 404, as an unknown path does."""
+    expected = get_settings().migrate_token.get_secret_value()
+    if not expected:
+        raise HTTPException(status_code=404)
+    given = request.headers.get("X-Janus-Deploy-Token", "")
+    return hmac.compare_digest(given.encode(), expected.encode())
+
+
+def _backend_dir() -> pathlib.Path:
+    image = pathlib.Path("/app")
+    if (image / "alembic.ini").exists():
+        return image
+    return pathlib.Path(__file__).resolve().parent.parent
+
+
 @app.post("/health/migrate")
-async def health_migrate() -> dict[str, str]:
-    import pathlib
-    import subprocess
+async def health_migrate(request: Request) -> dict[str, str]:
+    # Deploys run migrations themselves (docker/render-start.sh, the compose migrate service);
+    # this is a manual fallback for an operator holding JANUS_MIGRATE_TOKEN.
+    if not _deploy_token(request):
+        raise HTTPException(status_code=403, detail="Wrong deploy token")
+    base = _backend_dir()
     info: dict[str, str] = {}
     try:
-        base = pathlib.Path("/app") if pathlib.Path("/app/alembic.ini").exists() else pathlib.Path(__file__).resolve().parent.parent
-        result = subprocess.run(
-            [str(base / ".venv" / "bin" / "alembic"), "-c", str(base / "alembic.ini"), "upgrade", "head"],
-            capture_output=True, text=True, timeout=120, cwd=str(base),
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [str(base / ".venv/bin/alembic"), "-c", str(base / "alembic.ini"), "upgrade", "head"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=str(base),
         )
         info["exit_code"] = str(result.returncode)
-        info["stdout"] = result.stdout[-1000:] if result.stdout else ""
-        info["stderr"] = result.stderr[-1000:] if result.stderr else ""
+        info["stdout"] = (result.stdout or "")[-1000:]
+        info["stderr"] = (result.stderr or "")[-1000:]
     except Exception as exc:
         info["error"] = f"{type(exc).__name__}: {exc}"
     return info
 
 
+TABLES = text("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")
+
+
 @app.get("/health/db")
-async def health_db() -> dict[str, str]:
-    import os
-    import traceback
-
-    from sqlalchemy import text as sa_text
-
-    from janus_api.core.db import session_factory
-    info: dict[str, str] = {}
-    info["DATABASE_URL"] = "set" if os.environ.get("DATABASE_URL") else "missing"
-    info["JANUS_DATABASE_URL"] = "set" if os.environ.get("JANUS_DATABASE_URL") else "missing"
+async def health_db(request: Request) -> dict[str, object]:
+    """Public: only whether the database answers. With the deploy token: the tables, and a
+    first migration when there are none."""
+    detailed = bool(get_settings().migrate_token.get_secret_value()) and _deploy_token(request)
+    info: dict[str, object] = {}
     try:
-        factory = session_factory()
-        async with factory() as db:
-            row = await db.execute(sa_text("SELECT 1"))
-            info["db"] = "connected" if row else "no result"
-            tables = await db.execute(sa_text(
-                "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename LIMIT 100"
-            ))
-            tbl_list = [r[0] for r in tables]
-            info["tables"] = ",".join(tbl_list)
-            info["table_count"] = str(len(tbl_list))
-            if not tbl_list:
-                info["auto_migrate"] = "starting"
-                try:
-                    from alembic import command as alembic_cmd
-                    from alembic.config import Config as AlembicConfig
-                    cfg = AlembicConfig("/app/alembic.ini")
-                    cfg.set_main_option("script_location", "/app/migrations")
-                    alembic_cmd.upgrade(cfg, "head")
-                    tables2 = await db.execute(sa_text(
-                        "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename LIMIT 100"
-                    ))
-                    tbl_list2 = [r[0] for r in tables2]
-                    info["auto_migrate"] = f"done, {len(tbl_list2)} tables"
-                    info["tables"] = ",".join(tbl_list2)
-                    info["table_count"] = str(len(tbl_list2))
-                except Exception as mig_exc:
-                    info["auto_migrate"] = f"failed: {type(mig_exc).__name__}: {mig_exc}"
-                    info["migrate_trace"] = traceback.format_exc()[-800:]
+        async with session_factory()() as db:
+            await db.execute(text("SELECT 1"))
+            info["ok"] = True
+            if not detailed:
+                return info
+            tables = [r[0] for r in await db.execute(TABLES)]
+            if not tables:
+                info["auto_migrate"] = (await health_migrate(request)).get("exit_code", "failed")
+                tables = [r[0] for r in await db.execute(TABLES)]
+            info["tables"] = ",".join(tables)
+            info["table_count"] = len(tables)
     except Exception as exc:
-        info["db"] = f"error: {type(exc).__name__}: {exc}"
-        info["trace"] = traceback.format_exc()[-500:]
+        info["ok"] = False
+        if detailed:
+            info["error"] = f"{type(exc).__name__}: {exc}"
     return info
 
 

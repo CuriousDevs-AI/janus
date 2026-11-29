@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="JANUS_", extra="ignore")
     database_url: str
     migration_database_url: str = ""
+    # Lets an operator call POST /health/migrate and see GET /health/db in full, sent as the
+    # X-Janus-Deploy-Token header. Unset (the default): those endpoints answer 404 / only "ok".
+    migrate_token: SecretStr = SecretStr("")
     jwt_secret: SecretStr = Field(min_length=32)
     encryption_key: SecretStr = SecretStr("")
     # Several Fernet keys, comma separated, newest first: the first encrypts, all decrypt.
