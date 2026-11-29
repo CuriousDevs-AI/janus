@@ -1,10 +1,11 @@
 "use client";
 import { useState } from "react";
-import { AlertTriangle, Activity, MoreHorizontal, Star } from "lucide-react";
+import { AlertTriangle, Activity, Mail, MessageCircle, MoreHorizontal, Star } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import type { WhatsAppConnection } from "@/lib/api/types";
 import { ChatRouting } from "@/components/chat/chat-routing";
+import { ForwardingHelp } from "@/components/chat/connect-number";
 import { SecretValue } from "@/components/lead-sources/secret-value";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -66,16 +67,19 @@ export function NumbersManager({
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-semibold">Your numbers</h2>
+      <h2 className="text-sm font-semibold">Your numbers and inboxes</h2>
       {numbers.map((n) => {
         const expanded = open === n.id;
-        const missing = (Object.keys(CAN) as (keyof typeof CAN)[]).filter((k) => !n.capabilities.includes(k));
+        // Email has no templates by nature; only WhatsApp gaps are worth saying.
+        const missing =
+          n.channel === "email" ? [] : (Object.keys(CAN) as (keyof typeof CAN)[]).filter((k) => !n.capabilities.includes(k));
         return (
           <div key={n.id} className={cn("border border-border", n.status === "disconnected" && "opacity-70")}>
             <div className="flex flex-wrap items-center gap-3 p-4">
               <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setOpen(expanded ? null : n.id)} aria-expanded={expanded}>
                 <p className="flex items-center gap-2 text-sm font-semibold">
-                  {n.label || n.verifiedName || "WhatsApp number"}
+                  {n.channel === "email" ? <Mail className="size-3.5 text-info" /> : <MessageCircle className="size-3.5 text-success" />}
+                  {n.label || n.verifiedName || (n.channel === "email" ? "Email inbox" : "WhatsApp number")}
                   {n.isDefault && (
                     <span className="inline-flex items-center gap-0.5 bg-accent-muted px-1.5 py-0.5 text-[10px] font-medium text-accent">
                       <Star className="size-2.5" /> Default
@@ -133,7 +137,8 @@ export function NumbersManager({
             )}
             {expanded && (
               <div className="flex flex-col gap-4 border-t border-border p-4">
-                {n.provider !== "meta_es" && n.status !== "disconnected" && (
+                {n.channel === "email" && n.status !== "disconnected" && <ForwardingHelp address={n.callbackUrl} />}
+                {n.channel !== "email" && n.provider !== "meta_es" && n.status !== "disconnected" && (
                   <div className="flex flex-col gap-2">
                     <SecretValue title="Webhook address for this number" value={n.callbackUrl} />
                     <p className="text-xs text-muted-foreground">

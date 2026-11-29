@@ -17,7 +17,12 @@ from janus_api.whatsapp import providers
 from janus_api.whatsapp.models import ChatMedia, Conversation, Message, WhatsAppConnection
 
 # What each kind of message needs from the number's provider.
-CAPABILITY = {"template": "templates", "reaction": "reactions", "text": "session"}
+CAPABILITY = {
+    "template": "templates",
+    "reaction": "reactions",
+    "text": "session",
+    "email": "session",
+}
 CAPABILITY.update({k: "media" for k in ("image", "video", "audio", "document")})
 
 # Meta's "slow down" answers (rate, pair rate and throughput limits): nothing was sent.
@@ -73,7 +78,10 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
             return True
         upload: tuple[str, str, str] | None = None
         part = message.payload.get(message.kind)
-        if message.media_id and isinstance(part, dict) and not part.get("id"):
+        # Files go to the provider at send time (WhatsApp) or into the mail itself (email).
+        if message.media_id and (
+            message.kind == "email" or (isinstance(part, dict) and not part.get("id"))
+        ):
             media = await db.get(ChatMedia, message.media_id)
             if media is None or not media.storage_key:
                 message.status, message.error_code = "failed", "media_missing"

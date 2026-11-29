@@ -5,7 +5,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   AlarmClock,
-  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -314,8 +313,9 @@ function Inbox() {
                 </div>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
+                    {c.channel === "email" && <Mail className="size-3 shrink-0 text-info" aria-label="Email" />}
                     <span className={cn("block truncate text-[13px]", unread > 0 ? "font-semibold" : "font-medium")}>
-                      {c.name || c.phone}
+                      {c.name || c.phone || c.email}
                     </span>
                     {c.priority === "urgent" && (
                       <span className="shrink-0 bg-danger/10 px-1 py-0.5 text-[9px] font-medium text-danger">URGENT</span>
@@ -646,12 +646,19 @@ function ConversationView({
         {/* Channel tabs */}
         <div className="border-b border-border bg-surface px-4 pt-1">
           <div className="flex items-center gap-1" role="tablist" aria-label="Conversation channels">
-            {([
-              ["whatsapp", MessageCircle, "WhatsApp"],
-              ["all", List, "All activity"],
-              ["email", Mail, "Email"],
-              ["call", Phone, "Calls"],
-            ] as const).map(([key, Icon, label]) => (
+            {(thread?.channel === "email"
+              ? ([
+                  ["whatsapp", Mail, "Email"],
+                  ["all", List, "All activity"],
+                  ["call", Phone, "Calls"],
+                ] as const)
+              : ([
+                  ["whatsapp", MessageCircle, "WhatsApp"],
+                  ["all", List, "All activity"],
+                  ["email", Mail, "Email"],
+                  ["call", Phone, "Calls"],
+                ] as const)
+            ).map(([key, Icon, label]) => (
               <button
                 key={key}
                 type="button"
@@ -696,7 +703,7 @@ function ConversationView({
         ) : channel === "call" ? (
           <UnifiedTimeline timeline={callRows} loading={calls.loading && !calls.data} />
         ) : thread ? (
-          <ChannelPanel channel={channel} thread={thread} />
+          <OtherChannel thread={thread} />
         ) : null}
 
         {/* Composer */}
@@ -839,53 +846,57 @@ function UnifiedTimeline({
   );
 }
 
-function ChannelPanel({
-  channel,
-  thread,
-}: {
-  channel: "email" | "call";
-  thread: WhatsAppConversation;
-}) {
-  const [subject, setSubject] = useState("Following up on your Janus enquiry");
-  const [body, setBody] = useState(
-    "Hi,\n\nThanks for reaching out. I have a few options that should fit your requirement. Would you like to review them together?\n\nRegards,\nJanus team",
+/** From a WhatsApp chat: the same customer's email chat on one of the company's inboxes. */
+function OtherChannel({ thread }: { thread: WhatsAppConversation }) {
+  const router = useRouter();
+  const mailboxes = (useApi<WhatsAppConnection[]>("/whatsapp/numbers").data ?? []).filter(
+    (n) => n.channel === "email" && n.status === "connected",
   );
-  const [outcome, setOutcome] = useState("Connected");
-  const [notes, setNotes] = useState("");
-  const [saved, setSaved] = useState(false);
-  const email = "";
-  if (channel === "email") {
-    return (
-      <form
-        className="flex-1 overflow-y-auto p-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setSaved(true);
-          toast.success("Email draft prepared. Connect an email provider to send it.");
-        }}
-      >
-        <div className="mx-auto flex max-w-2xl flex-col gap-3 border border-border bg-surface p-4">
-          <div className="flex items-center justify-between">
-            <div><h3 className="text-sm font-semibold">Email follow-up</h3><p className="text-xs text-muted-foreground">Draft a context-aware email without leaving the customer timeline.</p></div>
-            <Mail className="size-4 text-accent" />
-          </div>
-          <div className="grid gap-1"><Label htmlFor="email-to">To</Label><Input id="email-to" value={email} readOnly /></div>
-          <div className="grid gap-1"><Label htmlFor="email-subject">Subject</Label><Input id="email-subject" value={subject} onChange={(event) => setSubject(event.target.value)} /></div>
-          <div className="grid gap-1"><Label htmlFor="email-body">Message</Label><Textarea id="email-body" value={body} onChange={(event) => setBody(event.target.value)} className="min-h-36" /></div>
-          {saved && <p role="status" className="text-xs text-success">Draft saved to this conversation.</p>}
-          <Button type="submit" className="self-end"><Send className="size-3.5" /> Save email draft</Button>
-        </div>
-      </form>
-    );
+  const [busy, setBusy] = useState(false);
+  async function open(numberId: string) {
+    setBusy(true);
+    try {
+      const chat = await api<WhatsAppConversation>("/whatsapp/conversations", {
+        method: "POST",
+        body: JSON.stringify({ contactId: Number(thread.contactId), numberId: Number(numberId) }),
+      });
+      router.replace(`/inbox?c=${chat.id}`, { scroll: false });
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
   }
   return (
     <div className="flex-1 overflow-y-auto p-4">
-      <div className="mx-auto flex max-w-2xl flex-col gap-4 border border-border bg-surface p-4">
-        <div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold">Call workspace</h3><p className="text-xs text-muted-foreground">Start a call, capture the outcome and keep the next step on the timeline.</p></div><Phone className="size-4 text-accent" /></div>
-        <div className="flex flex-wrap items-center gap-2 bg-surface-2 p-3"><span className="text-sm font-medium">{thread.phone}</span><span className="text-xs text-muted-foreground">Connected phone provider</span><Button type="button" size="sm" onClick={() => toast.success("Call handoff opened.")}><Phone className="size-3.5" /> Start call</Button></div>
-        <div className="grid gap-1"><Label htmlFor="call-outcome">Call outcome</Label><select id="call-outcome" className={selectClass} value={outcome} onChange={(event) => setOutcome(event.target.value)}><option>Connected</option><option>No answer</option><option>Callback requested</option><option>Qualified</option></select></div>
-        <div className="grid gap-1"><Label htmlFor="call-notes">Call notes</Label><Textarea id="call-notes" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Capture the requirement, objections and next step…" className="min-h-24" /></div>
-        <Button type="button" className="self-end" onClick={() => toast.success(`${outcome} call note saved.`)}><CalendarClock className="size-3.5" /> Save call note</Button>
+      <div className="mx-auto flex max-w-xl flex-col gap-3 border border-border bg-surface p-4 text-sm">
+        <div className="flex items-center gap-2">
+          <Mail className="size-4 text-info" />
+          <h3 className="font-semibold">Email {thread.name || "this customer"}</h3>
+        </div>
+        {!thread.email ? (
+          <p className="text-xs text-muted-foreground">
+            No email address on file. <Link href={`/customers/${thread.contactId}`} className="text-accent">Add one to the customer</Link>.
+          </p>
+        ) : mailboxes.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            Connect an email inbox in <Link href="/lead-sources/whatsapp" className="text-accent">Lead Sources → WhatsApp and email</Link> to
+            email customers from Chats, with replies coming back here.
+          </p>
+        ) : (
+          <>
+            <p className="text-xs text-muted-foreground">
+              Opens the email chat with {thread.email}. Notes, owner and lead stay with the customer.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {mailboxes.map((m) => (
+                <Button key={m.id} size="sm" variant="outline" disabled={busy} onClick={() => void open(m.id)}>
+                  <Mail className="size-3.5" /> From {m.displayPhone}
+                </Button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -942,7 +953,11 @@ function Composer({
       {tab === "note" ? (
         <NoteComposer thread={thread} agents={agents} onSent={onSent} />
       ) : (
-        <ReplyComposer thread={thread} replyTo={replyTo} onClearReply={onClearReply} onSent={onSent} />
+        thread.channel === "email" ? (
+          <EmailComposer thread={thread} replyTo={replyTo} onClearReply={onClearReply} onSent={onSent} />
+        ) : (
+          <ReplyComposer thread={thread} replyTo={replyTo} onClearReply={onClearReply} onSent={onSent} />
+        )
       )}
     </div>
   );
@@ -1045,6 +1060,127 @@ function NoteComposer({
           <Button type="submit" size="sm" variant="outline" disabled={busy || !body.trim()} className="border-warning/50">
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : <StickyNote className="size-3.5" />}
             Save note
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+/** An email reply: subject (Re: their subject when left empty), message and one attachment.
+ * Enter adds a line; Ctrl or Cmd + Enter sends. */
+function EmailComposer({
+  thread,
+  replyTo,
+  onClearReply,
+  onSent,
+}: {
+  thread: WhatsAppConversation;
+  replyTo: WhatsAppMessage | null;
+  onClearReply: () => void;
+  onSent: () => void;
+}) {
+  const session = useSession();
+  const allowed = can(session, "leads:write") && !!session.user.email_verified_at;
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [file, setFile] = useState<ChatMediaFile | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const attempt = useRef<{ signature: string; key: string } | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const fallback = thread.subject ? (thread.subject.toLowerCase().startsWith("re:") ? thread.subject : `Re: ${thread.subject}`) : "Subject";
+  if (!allowed)
+    return <p className="p-4 text-sm text-muted-foreground">Verify your email and ask for lead write access to send emails.</p>;
+  if (thread.doNotContact)
+    return <p className="bg-warning/5 p-4 text-sm text-warning">Outbound communication is suppressed for this customer.</p>;
+  async function attach(picked: File | undefined) {
+    if (!picked) return;
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", picked);
+      setFile(await api<ChatMediaFile>(`/whatsapp/conversations/${thread.id}/media`, { method: "POST", body: form }));
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setUploading(false);
+      if (input.current) input.current.value = "";
+    }
+  }
+  async function send() {
+    if (busy || uploading || (!body.trim() && !file)) return;
+    const payload = {
+      kind: "email",
+      subject: subject.trim(),
+      body,
+      ...(file ? { mediaId: Number(file.id) } : {}),
+      ...(replyTo ? { replyToId: Number(replyTo.id) } : {}),
+    };
+    const signature = JSON.stringify(payload);
+    if (attempt.current?.signature !== signature) attempt.current = { signature, key: crypto.randomUUID() };
+    setBusy(true);
+    try {
+      await api(`/whatsapp/conversations/${thread.id}/messages`, {
+        method: "POST",
+        body: signature,
+        headers: { "Idempotency-Key": attempt.current.key },
+      });
+      setBody("");
+      setSubject("");
+      setFile(null);
+      onClearReply();
+      attempt.current = null;
+      onSent();
+      toast.success("Email queued.");
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="max-h-[45vh] overflow-y-auto p-3" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+      <div className="mx-auto flex max-w-2xl flex-col gap-2">
+        <p className="text-[11px] text-muted-foreground">
+          To <span className="text-foreground">{thread.email}</span> from {thread.numberLabel}
+        </p>
+        {replyTo && (
+          <div className="flex items-start gap-2 border-l-2 border-accent bg-surface-2 px-2 py-1 text-[11px]">
+            <span className="min-w-0 flex-1 truncate">Replying to: {replyTo.subject || replyTo.body}</span>
+            <button type="button" aria-label="Cancel reply" onClick={onClearReply}><X className="size-3" /></button>
+          </div>
+        )}
+        <Input aria-label="Subject" value={subject} maxLength={500} placeholder={fallback} onChange={(e) => setSubject(e.target.value)} className="h-8 text-[13px]" />
+        <Textarea
+          data-chat-reply
+          aria-label="Email message"
+          placeholder="Write your email… (Ctrl/Cmd + Enter to send)"
+          value={body}
+          maxLength={4096}
+          className="min-h-28 text-[13px]"
+          onChange={(e) => setBody(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); }
+          }}
+          onDrop={(e) => {
+            const dropped = e.dataTransfer.files?.[0];
+            if (dropped) { e.preventDefault(); void attach(dropped); }
+          }}
+        />
+        <div className="flex items-center gap-2">
+          <input ref={input} type="file" className="hidden" onChange={(e) => void attach(e.target.files?.[0])} />
+          <button type="button" onClick={() => input.current?.click()} disabled={uploading} className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground">
+            <Paperclip className="size-3" /> {uploading ? "Uploading…" : "Attach"}
+          </button>
+          {file && (
+            <span className="flex min-w-0 items-center gap-1 bg-surface-2 px-2 py-0.5 text-[11px]">
+              <span className="truncate">{file.filename}</span>
+              <button type="button" aria-label="Remove attachment" onClick={() => setFile(null)}><X className="size-3" /></button>
+            </span>
+          )}
+          <Button className="ml-auto" size="sm" disabled={busy || uploading || (!body.trim() && !file)}>
+            <Send className="size-3.5" /> {busy ? "Sending…" : "Send email"}
           </Button>
         </div>
       </div>

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { ArrowRight, CircleCheck, FileCheck2, Gavel } from "lucide-react";
 
 /** Where leads came from, in words. */
-const sourceWords: Record<string, string> = { website: "your website", whatsapp: "WhatsApp", phone_call: "phone calls", webhook: "connected apps", api: "connected apps", csv_import: "imports", meta_lead_ads: "Meta ads", indiamart: "IndiaMART", manual: "entered by hand", referral: "referrals" };
+const sourceWords: Record<string, string> = { website: "your website", whatsapp: "WhatsApp", email: "email", phone_call: "phone calls", webhook: "connected apps", api: "connected apps", csv_import: "imports", meta_lead_ads: "Meta ads", indiamart: "IndiaMART", manual: "entered by hand", referral: "referrals" };
 const deals = (count: number) => `${count} open deal${count === 1 ? "" : "s"}`;
 import { useApi } from "@/lib/api/use-api";
 import { ChaseList, GrowthTrend, MonthTargets, WinBack, useMonths } from "@/components/business/growth-panels";

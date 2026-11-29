@@ -103,6 +103,9 @@ export function MessageBubble({
               <span className="line-clamp-2">{m.replyTo.body || (m.replyTo.kind === "image" ? "📷 Photo" : m.replyTo.kind)}</span>
             </div>
           )}
+          {m.kind === "email" && m.subject && (
+            <p className="mb-1 border-b border-border/60 pb-1 text-[12px] font-semibold">{m.subject}</p>
+          )}
           {m.media && <Media m={m} />}
           {where ? (
             <a href={where} target="_blank" rel="noreferrer" className="inline-flex items-start gap-1 hover:text-accent">

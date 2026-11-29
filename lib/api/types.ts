@@ -166,11 +166,13 @@ export interface APIKey {
   key?: string;
 }
 
-export type WhatsAppProvider = "meta" | "meta_es" | "360dialog" | "gupshup" | "wati" | "doubletick" | "aisensy" | "interakt";
+export type WhatsAppProvider = "meta" | "meta_es" | "360dialog" | "gupshup" | "wati" | "doubletick" | "aisensy" | "interakt" | "email";
 /** One WhatsApp number; `id` is the numberId used across chats. */
 export interface WhatsAppConnection {
   id: string;
   label: string;
+  /** A WhatsApp number or an email inbox. */
+  channel: "whatsapp" | "email";
   provider: WhatsAppProvider;
   providerLabel: string;
   isDefault: boolean;
@@ -234,6 +236,10 @@ export interface WhatsAppConversation {
   slaDueAt: string | null;
   numberId: string | null;
   numberLabel: string | null;
+  channel: "whatsapp" | "email";
+  email: string | null;
+  /** Email chats: the latest subject. */
+  subject: string | null;
   members: ChatMember[];
 }
 export type ChatStatus = "open" | "pending" | "snoozed" | "closed";
@@ -273,6 +279,7 @@ export interface WhatsAppMessage {
   reactions: Record<string, string>;
   /** "phone" when typed in the WhatsApp Business app on the same number. */
   source: "janus" | "phone";
+  subject: string | null;
 }
 export interface ChatMediaFile {
   id: string;

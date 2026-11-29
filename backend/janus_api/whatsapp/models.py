@@ -54,6 +54,8 @@ class WhatsAppConnection(Base):
     # Numbers and providers (0134). Secrets (token, API key) stay in access_token_encrypted;
     # provider_config holds only non-secret settings (app id, API host, sender number).
     provider: Mapped[str] = mapped_column(String(20), server_default="meta")
+    # 'whatsapp' or 'email' (0135): a mailbox is a channel account like a number.
+    channel: Mapped[str] = mapped_column(String(10), server_default="whatsapp")
     label: Mapped[str] = mapped_column(String(80), server_default="")
     is_default: Mapped[bool] = mapped_column(Boolean, server_default="false")
     provider_config: Mapped[dict[str, str]] = mapped_column(JSONB, server_default="{}")
@@ -102,6 +104,7 @@ class Conversation(Base):
     sla_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reassigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     first_replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    subject: Mapped[str | None] = mapped_column(String(500))
 
 
 class ConversationMember(Base):
@@ -218,6 +221,7 @@ class Message(Base):
     source: Mapped[str] = mapped_column(String(10), server_default="janus")
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    subject: Mapped[str | None] = mapped_column(String(500))
 
 
 class ChatMedia(Base):

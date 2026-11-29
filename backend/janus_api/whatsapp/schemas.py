@@ -1,7 +1,15 @@
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    SecretStr,
+    StringConstraints,
+    model_validator,
+)
 
 from janus_api.auth.schemas import Identifier
 
@@ -22,6 +30,7 @@ class ConnectionOut(BaseModel):
 
     id: str
     label: str = ""
+    channel: str = "whatsapp"
     provider: str = "meta"
     providerLabel: str = ""
     isDefault: bool = False
@@ -64,7 +73,7 @@ MEDIA_KINDS = ("image", "video", "audio", "document")
 
 class SendMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["text", "template", "image", "video", "audio", "document"]
+    kind: Literal["text", "template", "image", "video", "audio", "document", "email"]
     body: str = Field(default="", max_length=4096, pattern=r"^[^\x00]*$")
     templateName: str = Field(default="", max_length=512, pattern=r"^[a-z0-9_]*$")
     language: str = Field(default="", max_length=20, pattern=r"^[A-Za-z_]*$")
@@ -76,9 +85,17 @@ class SendMessage(BaseModel):
     mediaId: Identifier | None = None
     # The message this one answers (shown quoted on the customer's phone).
     replyToId: Identifier | None = None
+    # Email only: the subject line ("Re: …" of the customer's mail when left empty).
+    subject: str = Field(default="", max_length=500, pattern=r"^[^\x00\r\n]*$")
 
     @model_validator(mode="after")
     def valid_message(self) -> Self:
+        if self.kind == "email":
+            if (not self.body.strip() and not self.mediaId) or self.templateName or self.parameters:
+                raise ValueError("Write the email or attach a file")
+            return self
+        if self.subject:
+            raise ValueError("Only emails have a subject")
         if self.kind == "text":
             if (
                 not self.body.strip()
@@ -174,6 +191,9 @@ class ConversationOut(BaseModel):
     slaDueAt: datetime | None = None
     numberId: str | None = None
     numberLabel: str | None = None
+    channel: str = "whatsapp"
+    email: str | None = None
+    subject: str | None = None
     members: list[MemberOut] = Field(default_factory=list)
 
 
@@ -333,6 +353,7 @@ class MessageOut(BaseModel):
     reactions: dict[str, str] = Field(default_factory=dict)
     # 'phone' when typed in the WhatsApp Business app on the same number.
     source: str = "janus"
+    subject: str | None = None
 
 
 class UsageOut(BaseModel):
@@ -382,3 +403,17 @@ class EmbeddedSignupInput(BaseModel):
     # The business keeps using the WhatsApp Business app on this number (coexistence).
     coexistence: bool = False
     label: str = Field(default="", max_length=80, pattern=r"^[^\x00]*$")
+
+
+class MailboxInput(BaseModel):
+    """A mailbox that sends through its own mail server and receives forwarded mail."""
+
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(default="", max_length=80, pattern=r"^[^\x00]*$")
+    address: EmailStr
+    fromName: str = Field(default="", max_length=120, pattern=r"^[^\x00\r\n]*$")
+    smtpHost: str = Field(min_length=3, max_length=200, pattern=r"^[A-Za-z0-9.-]+$")
+    smtpPort: int = Field(default=587)
+    smtpSecurity: Literal["starttls", "ssl"] = "starttls"
+    smtpUsername: str = Field(default="", max_length=254)
+    smtpPassword: SecretStr = Field(min_length=1, max_length=1024)

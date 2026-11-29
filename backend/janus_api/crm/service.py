@@ -201,7 +201,6 @@ async def capture(
 
 
 _LEGACY_SOURCE_MAP: dict[str, LeadSource] = {
-    "email": "manual",
     "linkedin": "manual",
     "meta_ads": "manual",
     "facebook": "meta_lead_ads",
@@ -216,6 +215,7 @@ def canonical_source(value: str) -> LeadSource:
     if value in {
         "website",
         "whatsapp",
+        "email",
         "phone_call",
         "webhook",
         "api",

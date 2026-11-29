@@ -1,11 +1,12 @@
 import {
   Globe, MessageCircle, Phone, Zap, Code2, FileSpreadsheet,
-  Megaphone, Pencil, Users, Building2, type LucideIcon,
+  Megaphone, Pencil, Users, Building2, Mail, type LucideIcon,
 } from "lucide-react";
 
 export type LeadSource =
   | "website"
   | "whatsapp"
+  | "email"
   | "phone_call"
   | "webhook"
   | "api"
@@ -19,6 +20,7 @@ export const LEAD_SOURCES: LeadSource[] = [
   "manual",
   "website",
   "whatsapp",
+  "email",
   "phone_call",
   "webhook",
   "api",
@@ -38,6 +40,7 @@ interface SourceMeta {
 const META: Record<LeadSource, SourceMeta> = {
   website: { label: "Website", icon: Globe, color: "text-accent", bg: "bg-accent/10" },
   whatsapp: { label: "WhatsApp", icon: MessageCircle, color: "text-success", bg: "bg-success/10" },
+  email: { label: "Email", icon: Mail, color: "text-info", bg: "bg-info/10" },
   phone_call: { label: "Phone Call", icon: Phone, color: "text-warning", bg: "bg-warning/10" },
   webhook: { label: "Webhook", icon: Zap, color: "text-info", bg: "bg-info/10" },
   api: { label: "API", icon: Code2, color: "text-info", bg: "bg-info/10" },
@@ -59,6 +62,7 @@ export function sourceLabel(source: string): string {
 const CHART_COLORS: Record<LeadSource, string> = {
   website: "#3b82f6",
   whatsapp: "#22c55e",
+  email: "#0ea5e9",
   phone_call: "#f59e0b",
   webhook: "#06b6d4",
   api: "#8b5cf6",

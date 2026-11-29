@@ -67,6 +67,14 @@ async def connect_provider(
     return await service.connect_provider(db, actor, data, request_ip(request))
 
 
+@router.post("/whatsapp/numbers/email", response_model=schemas.ConnectionOut, status_code=201)
+async def connect_mailbox(
+    data: schemas.MailboxInput, actor: Manager, db: Db, request: Request
+) -> schemas.ConnectionOut:
+    """An email inbox in the same chats: sends through its SMTP, receives forwarded mail."""
+    return await service.connect_mailbox(db, actor, data, request_ip(request))
+
+
 @router.get("/whatsapp/embedded-signup", response_model=schemas.EmbeddedSignupConfig)
 async def signup_config(actor: Manager) -> schemas.EmbeddedSignupConfig:
     return service.signup_config()

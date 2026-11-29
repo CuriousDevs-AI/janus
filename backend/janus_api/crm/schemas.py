@@ -177,6 +177,7 @@ class ContactConsentUpdate(BaseModel):
 LeadSource = Literal[
     "website",
     "whatsapp",
+    "email",
     "phone_call",
     "webhook",
     "api",

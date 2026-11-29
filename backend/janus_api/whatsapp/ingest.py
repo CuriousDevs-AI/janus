@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -8,6 +9,7 @@ from fastapi import Request
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.core import blobstore
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import digest, now
@@ -20,6 +22,7 @@ from janus_api.sources.ingest import parse_json, read_body, store_event
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
 from janus_api.whatsapp import providers
 from janus_api.whatsapp.models import ChatMedia, Message, WhatsAppConnection
+from janus_api.whatsapp.providers import email as email_provider
 from janus_api.whatsapp.providers.cloud import parse_cloud_webhook
 from janus_api.whatsapp.routing import (
     CLOSED_STAGES,
@@ -78,13 +81,73 @@ async def verify(db: AsyncSession, key: str, request: Request) -> str:
 async def receive(db: AsyncSession, key: str, request: Request) -> None:
     """A webhook on one number's own address: its provider checks it is genuine and turns it
     into Cloud API shapes, which are stored for the worker in one go."""
-    body = await read_body(request)
     source, account = await resolve(db, key)
+    if account.channel == "email":
+        await receive_email(db, source, account, request)
+        return
+    body = await read_body(request)
     headers = {k.lower(): v for k, v in request.headers.items()}
     values = providers.get(account.provider).inbound(providers.account_for(account), body, headers)
     if source.status != "connected":
         raise ApiError("whatsapp_not_ready", "Verify the WhatsApp callback first.", 409)
     await store_values(db, source, values)
+
+
+MAX_EMAIL = 25 * 1024 * 1024
+
+
+async def receive_email(
+    db: AsyncSession, source: SourceConnection, account: WhatsAppConnection, request: Request
+) -> None:
+    """Mail forwarded to this mailbox's secret address (raw MIME or Postmark JSON). Files are
+    saved now, so the stored event stays small; the worker files the mail like a chat message."""
+    if source.status != "connected":
+        raise ApiError("whatsapp_not_ready", "This mailbox is disconnected.", 409)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > MAX_EMAIL:
+            raise ApiError("payload_too_large", "Emails up to 25 MB are accepted.", 413)
+    parsed = email_provider.parse(bytes(raw), request.headers.get("content-type", ""))
+    own = account.provider_config.get("from_address", "").lower()
+    if parsed.sender == own:
+        return  # Our own mail coming back (a loop or a copy): never filed as the customer's.
+    files = []
+    for attachment in parsed.attachments[:10]:
+        key = f"chat-in/{source.tenant_id}/{uuid.uuid4().hex}"
+        await blobstore.put(key, attachment.data)
+        files.append(
+            {
+                "key": key,
+                "filename": attachment.filename,
+                "mime": attachment.mime,
+                "size": len(attachment.data),
+                "sha256": hashlib.sha256(attachment.data).hexdigest(),
+            }
+        )
+    item: dict[str, object] = {
+        "id": parsed.message_id,
+        "from": parsed.sender,
+        "name": parsed.name,
+        "subject": parsed.subject,
+        "text": parsed.text,
+        "timestamp": parsed.sent_at,
+        "in_reply_to": parsed.in_reply_to,
+        "references": parsed.references,
+        "automatic": parsed.automatic,
+        "attachments": files,
+    }
+    if parsed.in_reply_to:
+        item["context"] = {"id": parsed.in_reply_to}
+    event: dict[str, object] = {"kind": "email", "item": item}
+    await store_event(
+        db,
+        source,
+        event,
+        json.dumps(event, ensure_ascii=False).encode(),
+        "email:" + hashlib.sha256(parsed.message_id.encode()).hexdigest(),
+        strict_payload=False,
+    )
 
 
 async def verify_app(request: Request) -> str:
@@ -210,22 +273,37 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         await apply_reaction(db, receipt.connection_id, item, "customer")
         event.result = "reaction"
         return
-    sender = item.get("from")
-    if not isinstance(sender, str) or not sender.isdigit():
-        raise ProcessingError("whatsapp_phone_required")
-    phone = normalize_phone("+" + sender)
-    received_at = event_time(item.get("timestamp"))
-    name = ""
-    contacts = event.payload.get("contacts", [])
-    if isinstance(contacts, list):
-        for entry in contacts:
-            if (
-                isinstance(entry, dict)
-                and entry.get("wa_id") == sender
-                and isinstance(entry.get("profile"), dict)
-            ):
-                name = str(entry["profile"].get("name", ""))[:160]
-    kind, body, media = read_content(item)
+    is_email = event.payload.get("kind") == "email"
+    subject: str | None = None
+    automatic = False
+    if is_email:
+        address = str(item.get("from", "")).strip().lower()
+        if "@" not in address or len(address) > 254:
+            raise ProcessingError("email_sender_required")
+        phone = None
+        received_at = event_time(item.get("timestamp"))
+        name = str(item.get("name", ""))[:160]
+        kind, body, media = "email", str(item.get("text", ""))[:12000], None
+        subject = str(item.get("subject", ""))[:500] or None
+        automatic = bool(item.get("automatic"))
+    else:
+        sender = item.get("from")
+        if not isinstance(sender, str) or not sender.isdigit():
+            raise ProcessingError("whatsapp_phone_required")
+        address = ""
+        phone = normalize_phone("+" + sender)
+        received_at = event_time(item.get("timestamp"))
+        name = ""
+        contacts = event.payload.get("contacts", [])
+        if isinstance(contacts, list):
+            for entry in contacts:
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("wa_id") == sender
+                    and isinstance(entry.get("profile"), dict)
+                ):
+                    name = str(entry["profile"].get("name", ""))[:160]
+        kind, body, media = read_content(item)
     account = (
         await db.scalars(
             select(WhatsAppConnection).where(
@@ -239,7 +317,9 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"crm:{event.tenant_id}"},
     )
-    contact = await db.scalar(select(Contact).where(Contact.phone_e164 == phone))
+    contact = await db.scalar(
+        select(Contact).where(Contact.email == address if is_email else Contact.phone_e164 == phone)
+    )
     lead = None
     if contact is not None:
         # The customer's open lead in this number's workspace; when all are won or lost, either a
@@ -258,9 +338,9 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             db,
             event.tenant_id,
             event.receipt_id,
-            {"phone": phone or "", "name": name},
+            {"email": address, "name": name} if is_email else {"phone": phone or "", "name": name},
             event.owner_id,
-            "whatsapp",
+            "email" if is_email else "whatsapp",
             crm_id=crm_id,
         )
         lead = await db.get(Lead, lead_id)
@@ -272,10 +352,15 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     first = thread.last_inbound_at is None and thread.assigned_user_id is None
     thread.last_inbound_at = max(thread.last_inbound_at or received_at, received_at)
     thread.last_message_at = max(thread.last_message_at, received_at)
-    thread.last_message_body = preview(kind, body)
+    thread.last_message_body = (
+        " · ".join(filter(None, [subject, body]))[:200] or None if is_email else preview(kind, body)
+    )
+    if subject:
+        thread.subject = subject
     thread.unread_count = (thread.unread_count or 0) + 1
     # The customer now waits for an answer; the reply target counts from their first message.
-    if thread.awaiting_since is None:
+    # An out-of-office or bounce is filed but starts no wait.
+    if thread.awaiting_since is None and not automatic:
         thread.awaiting_since = received_at
         target = (
             account.sla_first_minutes
@@ -297,6 +382,27 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         )
         db.add(media_row)
         await db.flush()
+    files = []
+    for file in item.get("attachments", []) if is_email else []:
+        if not isinstance(file, dict) or not str(file.get("key", "")).startswith("chat-in/"):
+            continue
+        stored = ChatMedia(
+            tenant_id=event.tenant_id,
+            conversation_id=thread.id,
+            direction="inbound",
+            mime_type=str(file.get("mime", ""))[:120],
+            filename=str(file.get("filename", ""))[:255],
+            size_bytes=int(file.get("size") or 0),
+            sha256=str(file.get("sha256", ""))[:64] or None,
+            storage_key=str(file["key"])[:500],
+            status="stored",
+        )
+        db.add(stored)
+        files.append(stored)
+    if files:
+        await db.flush()
+        media_row = files[0]
+    payload = {k: v for k, v in item.items() if k != "attachments"} if is_email else item
     db.add(
         Message(
             tenant_id=event.tenant_id,
@@ -305,14 +411,32 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             direction="inbound",
             kind=kind,
             body=body[:12000],
-            payload=item,
+            payload=payload,
             provider_id=item["id"],
             status="received",
             created_at=received_at,
             media_id=media_row.id if media_row else None,
             reply_to_id=await quoted(db, thread.id, item),
+            subject=subject,
         )
     )
+    # Further attachments each get a line of their own (one file per message in the thread).
+    for extra in files[1:]:
+        db.add(
+            Message(
+                tenant_id=event.tenant_id,
+                connection_id=receipt.connection_id,
+                conversation_id=thread.id,
+                direction="inbound",
+                kind="email",
+                body="",
+                payload={"attachment_of": item["id"]},
+                provider_id=f"{item['id']}#{extra.id}",
+                status="received",
+                created_at=received_at,
+                media_id=extra.id,
+            )
+        )
     await db.flush()
     if thread.lead_id != lead.id:
         if thread.lead_id is not None:
@@ -359,6 +483,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         user_id, how, keyword = await pick(db, account, thread, lead, body, new_lead=new_lead)
         await assign(db, thread, user_id, how, keyword=keyword, lead=lead, new_lead=new_lead)
         if user_id is None:
+            who = contact.name or contact.phone_e164 or contact.email
             fallback = account.fallback_user_id or event.owner_id
             if fallback is not None:
                 notify(
@@ -366,7 +491,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
                     [fallback],
                     {
                         "title": "A chat is waiting in Unassigned",
-                        "body": f"{contact.name or contact.phone_e164}: {body[:150]}",
+                        "body": f"{who}: {body[:150]}",
                         "url": f"/inbox?c={thread.id}",
                         "tag": f"chat-{thread.id}",
                     },
@@ -376,7 +501,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             event.tenant_id,
             [current],
             {
-                "title": contact.name or contact.phone_e164 or "Customer",
+                "title": contact.name or contact.phone_e164 or contact.email or "Customer",
                 "body": body[:200],
                 "url": f"/inbox?c={thread.id}",
                 "tag": f"chat-{thread.id}",

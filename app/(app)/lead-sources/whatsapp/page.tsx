@@ -20,10 +20,10 @@ export default function WhatsAppSetup() {
       </Link>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">WhatsApp</h1>
+          <h1 className="text-xl font-semibold">WhatsApp and email</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Connect one or more WhatsApp numbers. Every chat becomes a lead with an owner, in the number&apos;s CRM
-            workspace.
+            Connect WhatsApp numbers and email inboxes. Every customer chat becomes a lead with an owner, in the
+            number&apos;s or inbox&apos;s CRM workspace.
           </p>
         </div>
         {list.length > 0 && (

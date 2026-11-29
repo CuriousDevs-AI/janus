@@ -6,6 +6,7 @@ from janus_api.whatsapp.models import WhatsAppConnection
 from janus_api.whatsapp.providers.base import Account, Health, Provider, Sent, Upload
 from janus_api.whatsapp.providers.bsp import AiSensy, Dialog360, DoubleTick, Gupshup, Interakt, Wati
 from janus_api.whatsapp.providers.cloud import CloudApi
+from janus_api.whatsapp.providers.email import EmailSmtp
 
 _REGISTRY: dict[str, Provider] = {
     "meta": CloudApi("meta"),
@@ -16,6 +17,7 @@ _REGISTRY: dict[str, Provider] = {
     "doubletick": DoubleTick(),
     "aisensy": AiSensy(),
     "interakt": Interakt(),
+    "email": EmailSmtp(),
 }
 
 LABELS = {
@@ -27,6 +29,7 @@ LABELS = {
     "doubletick": "DoubleTick",
     "aisensy": "AiSensy",
     "interakt": "Interakt",
+    "email": "Email (your mail server)",
 }
 
 

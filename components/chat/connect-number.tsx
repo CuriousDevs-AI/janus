@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
-type Way = "facebook" | "provider" | "meta";
+type Way = "facebook" | "provider" | "meta" | "email";
 
 interface SignupConfig { enabled: boolean; appId: string; configId: string; graphVersion: string }
 
@@ -129,6 +129,7 @@ export function ConnectNumber({ onConnected, first }: { onConnected: () => void;
           ["facebook", "Connect with Facebook"],
           ["provider", "Through your provider"],
           ["meta", "Meta Cloud API (own app)"],
+          ["email", "Email inbox"],
         ] as const).map(([key, text]) => (
           <button
             key={key}
@@ -246,9 +247,11 @@ export function ConnectNumber({ onConnected, first }: { onConnected: () => void;
       )}
 
       {way === "meta" && <MetaDirectForm label={label} onSaved={(n) => { setResult(n); onConnected(); }} />}
+      {way === "email" && <MailboxForm label={label} onSaved={(n) => { setResult(n); onConnected(); }} />}
 
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-      {result && (result.verifyToken || (result.provider !== "meta_es" && !result.webhookRegistered)) && (
+      {result?.channel === "email" && <ForwardingHelp address={result.callbackUrl} />}
+      {result && result.channel !== "email" && (result.verifyToken || (result.provider !== "meta_es" && !result.webhookRegistered)) && (
         <div className="flex flex-col gap-2 border border-accent/40 bg-accent-muted/30 p-3">
           <p className="text-xs font-medium">One more step in {result.providerLabel}</p>
           <SecretValue title="Webhook address" value={result.callbackUrl} />
@@ -324,5 +327,123 @@ function MetaDirectForm({ label, onSaved }: { label: string; onSaved: (n: WhatsA
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <Button className="self-start" disabled={busy}>{busy ? "Checking with Meta…" : "Check credentials & save"}</Button>
     </form>
+  );
+}
+
+/** A mailbox: replies go out through its own mail server (so they come from the business's
+ * address and domain), incoming mail is forwarded to Janus. */
+function MailboxForm({ label, onSaved }: { label: string; onSaved: (n: WhatsAppConnection) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [security, setSecurity] = useState<"starttls" | "ssl">("starttls");
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const data = Object.fromEntries(new FormData(form)) as Record<string, string>;
+        setBusy(true);
+        setError("");
+        try {
+          const saved = await api<WhatsAppConnection>("/whatsapp/numbers/email", {
+            method: "POST",
+            body: JSON.stringify({
+              label,
+              address: data.address,
+              fromName: data.fromName,
+              smtpHost: data.smtpHost,
+              smtpPort: Number(data.smtpPort),
+              smtpSecurity: security,
+              smtpUsername: data.smtpUsername,
+              smtpPassword: data.smtpPassword,
+            }),
+          });
+          form.reset();
+          onSaved(saved);
+          toast.success("Mail server login works. Now forward incoming mail to Janus.");
+        } catch (err) {
+          setError(message(err));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <p className="text-xs text-muted-foreground">
+        Customers&apos; emails land in Chats with a lead and an owner, like WhatsApp. Replies are sent through your own
+        mail server, from your address. For Gmail or Google Workspace use smtp.gmail.com with an app password; for
+        Microsoft 365, smtp.office365.com; for Zoho, smtp.zoho.in.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-1.5">
+          <Label htmlFor="mail-address">Email address</Label>
+          <Input id="mail-address" name="address" type="email" required placeholder="sales@yourcompany.in" />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="mail-name">Name customers see</Label>
+          <Input id="mail-name" name="fromName" maxLength={120} placeholder="Your Company Sales" />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="smtp-host">SMTP server</Label>
+          <Input id="smtp-host" name="smtpHost" required placeholder="smtp.gmail.com" pattern="[A-Za-z0-9.\-]+" />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="grid gap-1.5">
+            <Label htmlFor="smtp-port">Port</Label>
+            <select
+              id="smtp-port"
+              name="smtpPort"
+              className={selectClass}
+              defaultValue="587"
+              onChange={(e) => setSecurity(e.target.value === "465" ? "ssl" : "starttls")}
+            >
+              <option value="587">587 (STARTTLS)</option>
+              <option value="465">465 (SSL)</option>
+              <option value="2525">2525</option>
+              <option value="25">25</option>
+            </select>
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="smtp-security">Security</Label>
+            <select id="smtp-security" className={selectClass} value={security} onChange={(e) => setSecurity(e.target.value as "starttls" | "ssl")}>
+              <option value="starttls">STARTTLS</option>
+              <option value="ssl">SSL/TLS</option>
+            </select>
+          </div>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="smtp-user">SMTP username</Label>
+          <Input id="smtp-user" name="smtpUsername" autoComplete="off" placeholder="Usually the email address" />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="smtp-pass">SMTP password or app password</Label>
+          <Input id="smtp-pass" name="smtpPassword" type="password" autoComplete="new-password" required />
+        </div>
+      </div>
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      <Button className="self-start" disabled={busy}>{busy ? "Trying the mail server…" : "Check & connect mailbox"}</Button>
+    </form>
+  );
+}
+
+/** Where to send incoming mail: any service that posts each message to this address. */
+export function ForwardingHelp({ address }: { address: string }) {
+  return (
+    <div className="flex flex-col gap-2 border border-accent/40 bg-accent-muted/30 p-3 text-xs">
+      <p className="font-medium">Forward incoming mail to Janus</p>
+      <SecretValue title="Janus mail intake address (keep it private)" value={address} />
+      <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+        <li>
+          <span className="font-medium text-foreground">Postmark inbound:</span> set this as the inbound webhook URL, then
+          forward your address to the Postmark inbound address.
+        </li>
+        <li>
+          <span className="font-medium text-foreground">Cloudflare Email Routing:</span> route the address to a Worker that
+          posts the message: <code className="bg-surface-2 px-1">fetch(URL, &#123; method: &quot;POST&quot;, headers: &#123; &quot;Content-Type&quot;: &quot;message/rfc822&quot; &#125;, body: message.raw &#125;)</code>
+        </li>
+        <li>Any other service that POSTs the raw email (MIME) or Postmark-style JSON to this address works too.</li>
+      </ul>
+      <p className="text-muted-foreground">Mail up to 25 MB with up to 10 attachments. Auto-replies are shown but never answered.</p>
+    </div>
   );
 }

@@ -95,6 +95,7 @@ async def connection_out(
     return schemas.ConnectionOut(
         id=str(source.id),
         label=row.label,
+        channel=row.channel,
         provider=row.provider,
         providerLabel=providers.LABELS.get(row.provider, row.provider),
         isDefault=row.is_default,
@@ -240,11 +241,17 @@ async def open_conversation(
     contact = await get_contact(
         db, actor.session.tenant_id, actor.user.id, actor.permissions, contact_id
     )
-    if not contact.phone:
+    if number_id is None and contact.phone:
+        # Without a choice: the default WhatsApp number when the customer has a phone.
+        whatsapp = [n for n in await all_numbers(db) if n.channel == "whatsapp"]
+        number_id = whatsapp[0].connection_id if whatsapp else None
+    row = await ensure_ready(db, await number(db, number_id))
+    if row.channel == "email" and not contact.email:
+        raise ApiError("email_required", "This customer needs an email address first.", 422)
+    if row.channel != "email" and not contact.phone:
         raise ApiError(
             "phone_required", "This customer needs a phone number before using WhatsApp.", 422
         )
-    row = await ensure_ready(db, await number(db, number_id))
     thread = await get_or_create_conversation(
         db, actor.session.tenant_id, row.connection_id, contact_id
     )
@@ -429,7 +436,7 @@ async def conversations(
             schemas.TagOut(id=str(tag.id), name=tag.name, color=tag.color)
         )
     members_by_conv = await _members(db, conv_ids)
-    labels = {n.connection_id: n.label or n.display_phone for n in await all_numbers(db)}
+    accounts = {n.connection_id: n for n in await all_numbers(db)}
     return [
         schemas.ConversationOut(
             id=str(c.id),
@@ -466,7 +473,16 @@ async def conversations(
             awaitingSince=c.awaiting_since,
             slaDueAt=c.sla_due_at,
             numberId=str(c.connection_id),
-            numberLabel=labels.get(c.connection_id),
+            numberLabel=(
+                accounts[c.connection_id].label or accounts[c.connection_id].display_phone
+                if c.connection_id in accounts
+                else None
+            ),
+            channel=accounts[c.connection_id].channel
+            if c.connection_id in accounts
+            else "whatsapp",
+            email=p.email,
+            subject=c.subject,
             members=members_by_conv.get(c.id, []),
         )
         for (
@@ -550,6 +566,7 @@ def message_out(
         else None,
         reactions=dict(row.reactions or {}),
         source=row.source,
+        subject=row.subject,
         id=str(row.id),
         direction=row.direction,
         kind=row.kind,
@@ -634,91 +651,97 @@ async def queue_message(
         )
     contact = await db.get(Contact, thread.contact_id)
     assert contact is not None
-    if not contact.phone_e164:
-        raise ApiError("phone_required", "The customer has no phone number.", 422)
-    if contact.do_not_contact:
-        raise ApiError(
-            "do_not_contact",
-            "This customer is suppressed from outbound communication.",
-            409,
-        )
-    if thread.opted_out_at is not None:
-        raise ApiError(
-            "opted_out",
-            "This customer sent STOP. They can be messaged again after they write START.",
-            409,
-        )
-    if data.kind == "template" and not contact.whatsapp_opt_in:
-        raise ApiError(
-            "whatsapp_opt_in_required",
-            "Record WhatsApp opt-in before sending a template message.",
-            409,
-        )
-    body = data.body.strip()
-    payload: dict[str, object] = {
-        "messaging_product": "whatsapp",
-        "recipient_type": "individual",
-        "to": contact.phone_e164.lstrip("+"),
-        "type": data.kind,
-    }
-    if data.kind == "text":
-        _require_window(thread)
-        payload["text"] = {"body": body, "preview_url": False}
-    elif data.kind in schemas.MEDIA_KINDS:
-        _require_window(thread)
-        media = await db.get(ChatMedia, int(data.mediaId or 0))
-        if (
-            media is None
-            or media.conversation_id != thread.id
-            or media.direction != "outbound"
-            or media.status != "stored"
-        ):
-            raise ApiError("media_not_found", "Upload the file to this chat first.", 422)
-        if media_kind(media.mime_type) != data.kind:
-            raise ApiError("media_kind_mismatch", "This file cannot be sent as that type.", 422)
-        part: dict[str, object] = {"id": None}  # The worker uploads the file to Meta.
-        if body and data.kind != "audio":
-            part["caption"] = body
-        if data.kind == "document":
-            part["filename"] = media.filename or "document"
-        payload[data.kind] = part
+    if row.channel == "email":
+        payload = await email_payload(db, row, thread, contact, data)
+        body = data.body.strip()
     else:
-        if "templates" not in providers.capabilities(row.provider):
-            raise ApiError("provider_unsupported", "This number cannot send templates.", 422)
-        options = await providers.get(row.provider).templates(
-            providers.account_for(row), name=data.templateName
-        )
-        template = next(
-            (t for t in options if t.name == data.templateName and t.language == data.language),
-            None,
-        )
-        if template is None or template.parameterCount != len(data.parameters):
+        if not contact.phone_e164:
+            raise ApiError("phone_required", "The customer has no phone number.", 422)
+        if contact.do_not_contact:
             raise ApiError(
-                "template_unavailable",
-                "Choose an approved text template and fill every parameter.",
-                422,
+                "do_not_contact",
+                "This customer is suppressed from outbound communication.",
+                409,
             )
-        # Single substitution pass: parameter text cannot introduce another placeholder.
-        body = re.sub(r"\{\{(\d+)\}\}", lambda m: data.parameters[int(m[1]) - 1], template.body)
-        body = "\n".join(filter(None, [template.header, body, template.footer]))
-        if len(body) > 12000:
-            raise ApiError("message_too_long", "The rendered template is too long.", 422)
-        payload["template"] = {
-            "name": template.name,
-            "language": {"code": template.language},
-            **(
-                {
-                    "components": [
-                        {
-                            "type": "body",
-                            "parameters": [{"type": "text", "text": p} for p in data.parameters],
-                        }
-                    ]
-                }
-                if data.parameters
-                else {}
-            ),
+        if thread.opted_out_at is not None:
+            raise ApiError(
+                "opted_out",
+                "This customer sent STOP. They can be messaged again after they write START.",
+                409,
+            )
+        if data.kind == "template" and not contact.whatsapp_opt_in:
+            raise ApiError(
+                "whatsapp_opt_in_required",
+                "Record WhatsApp opt-in before sending a template message.",
+                409,
+            )
+        body = data.body.strip()
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": contact.phone_e164.lstrip("+"),
+            "type": data.kind,
         }
+        if data.kind == "text":
+            _require_window(thread)
+            payload["text"] = {"body": body, "preview_url": False}
+        elif data.kind in schemas.MEDIA_KINDS:
+            _require_window(thread)
+            media = await db.get(ChatMedia, int(data.mediaId or 0))
+            if (
+                media is None
+                or media.conversation_id != thread.id
+                or media.direction != "outbound"
+                or media.status != "stored"
+            ):
+                raise ApiError("media_not_found", "Upload the file to this chat first.", 422)
+            if media_kind(media.mime_type) != data.kind:
+                raise ApiError("media_kind_mismatch", "This file cannot be sent as that type.", 422)
+            part: dict[str, object] = {"id": None}  # The worker uploads the file to Meta.
+            if body and data.kind != "audio":
+                part["caption"] = body
+            if data.kind == "document":
+                part["filename"] = media.filename or "document"
+            payload[data.kind] = part
+        else:
+            if "templates" not in providers.capabilities(row.provider):
+                raise ApiError("provider_unsupported", "This number cannot send templates.", 422)
+            options = await providers.get(row.provider).templates(
+                providers.account_for(row), name=data.templateName
+            )
+            template = next(
+                (t for t in options if t.name == data.templateName and t.language == data.language),
+                None,
+            )
+            if template is None or template.parameterCount != len(data.parameters):
+                raise ApiError(
+                    "template_unavailable",
+                    "Choose an approved text template and fill every parameter.",
+                    422,
+                )
+            # Single substitution pass: parameter text cannot introduce another placeholder.
+            body = re.sub(r"\{\{(\d+)\}\}", lambda m: data.parameters[int(m[1]) - 1], template.body)
+            body = "\n".join(filter(None, [template.header, body, template.footer]))
+            if len(body) > 12000:
+                raise ApiError("message_too_long", "The rendered template is too long.", 422)
+            payload["template"] = {
+                "name": template.name,
+                "language": {"code": template.language},
+                **(
+                    {
+                        "components": [
+                            {
+                                "type": "body",
+                                "parameters": [
+                                    {"type": "text", "text": p} for p in data.parameters
+                                ],
+                            }
+                        ]
+                    }
+                    if data.parameters
+                    else {}
+                ),
+            }
     reply_to = None
     if data.replyToId:
         reply_to = await db.scalar(
@@ -728,7 +751,10 @@ async def queue_message(
         )
         if reply_to is None or not reply_to.provider_id:
             raise ApiError("reply_target_invalid", "That message cannot be replied to.", 422)
-        payload["context"] = {"message_id": reply_to.provider_id}
+        if row.channel == "email":
+            payload["in_reply_to"] = reply_to.provider_id
+        else:
+            payload["context"] = {"message_id": reply_to.provider_id}
     callback = random_token()
     payload["biz_opaque_callback_data"] = callback
     message = Message(
@@ -746,11 +772,14 @@ async def queue_message(
         status="queued",
         media_id=int(data.mediaId) if data.mediaId else None,
         reply_to_id=reply_to.id if reply_to else None,
+        subject=str(payload.get("subject") or "")[:500] or None,
     )
     db.add(message)
     thread.last_message_at = now()
     thread.last_message_body = (
-        ingest_preview(data.kind, body) if data.kind in schemas.MEDIA_KINDS else body[:200] or None
+        ingest_preview(data.kind, body)
+        if data.kind in schemas.MEDIA_KINDS
+        else (body or str(payload.get("subject") or ""))[:200] or None
     )
     routing.answered(thread, now())
     await db.flush()
@@ -781,6 +810,66 @@ async def queue_message(
         },
     )
     return message_out(message)
+
+
+async def email_payload(
+    db: AsyncSession,
+    row: WhatsAppConnection,
+    thread: Conversation,
+    contact: Contact,
+    data: schemas.SendMessage,
+) -> dict[str, object]:
+    """An email reply: our own Message-ID, the subject carried on ("Re: …"), and In-Reply-To /
+    References to the customer's latest mail so it threads in their mail app."""
+    if data.kind != "email":
+        raise ApiError("email_kind_required", "This chat is email: write an email.", 422)
+    if not contact.email:
+        raise ApiError("email_required", "This customer has no email address.", 422)
+    if contact.do_not_contact:
+        raise ApiError(
+            "do_not_contact", "This customer is suppressed from outbound communication.", 409
+        )
+    last = await db.scalar(
+        select(Message)
+        .where(
+            Message.conversation_id == thread.id,
+            Message.direction == "inbound",
+            Message.kind == "email",
+            Message.provider_id.is_not(None),
+            ~Message.provider_id.contains("#"),
+        )
+        .order_by(Message.id.desc())
+        .limit(1)
+    )
+    subject = data.subject.strip()
+    if not subject and thread.subject:
+        subject = (
+            thread.subject if thread.subject.lower().startswith("re:") else f"Re: {thread.subject}"
+        )
+    if not subject:
+        subject = f"Message from {row.verified_name or row.label or 'us'}"
+    domain = (row.provider_config.get("from_address", "").rsplit("@", 1) + ["janus.local"])[1]
+    payload: dict[str, object] = {
+        "type": "email",
+        "to": contact.email,
+        "subject": subject[:500],
+        "text": data.body.strip(),
+        "message_id": f"<janus.{random_token()[:24]}@{domain}>",
+    }
+    if last is not None and last.provider_id:
+        payload["in_reply_to"] = last.provider_id
+        earlier = str(last.payload.get("references") or "")
+        payload["references"] = f"{earlier} {last.provider_id}".strip()[-2000:]
+    if data.mediaId:
+        media = await db.get(ChatMedia, int(data.mediaId))
+        if (
+            media is None
+            or media.conversation_id != thread.id
+            or media.direction != "outbound"
+            or media.status != "stored"
+        ):
+            raise ApiError("media_not_found", "Upload the file to this chat first.", 422)
+    return payload
 
 
 def _require_window(thread: Conversation) -> None:
@@ -897,6 +986,8 @@ async def react(
 ) -> schemas.MessageOut:
     """The team's reaction to a customer message, sent to WhatsApp and shown on the message."""
     thread = await get_conversation(db, actor, conversation_id)
+    if "reactions" not in providers.capabilities((await thread_number(db, thread)).provider):
+        raise ApiError("provider_unsupported", "Reactions are not possible on this chat.", 422)
     if thread.opted_out_at is not None:
         raise ApiError("opted_out", "This customer sent STOP.", 409)
     _require_window(thread)
@@ -955,7 +1046,7 @@ async def retry(
         raise ApiError("not_retryable", "Only failed or uncertain messages can be sent again.", 409)
     if thread.opted_out_at is not None:
         raise ApiError("opted_out", "This customer sent STOP.", 409)
-    if old.kind != "template":
+    if old.kind not in ("template", "email"):
         _require_window(thread)
     key = f"retry:{old.id}"
     existing = await db.scalar(
@@ -1912,3 +2003,85 @@ async def connect_provider(
         details={"connection_id": source.id, "provider": data.provider},
     )
     return out
+
+
+async def connect_mailbox(
+    db: AsyncSession, actor: Actor, data: schemas.MailboxInput, ip: str
+) -> schemas.ConnectionOut:
+    """A mailbox as a chat channel. The SMTP login is tried before anything is saved; the reply
+    shows the secret address to forward incoming mail to."""
+    tenant_id = actor.session.tenant_id
+    await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
+    address = str(data.address).lower()
+    config = {
+        "from_address": address,
+        "from_name": data.fromName.strip(),
+        "smtp_host": data.smtpHost.strip().lower(),
+        "smtp_port": str(data.smtpPort),
+        "smtp_security": data.smtpSecurity,
+        "smtp_username": data.smtpUsername.strip(),
+    }
+    provider = providers.get("email")
+    account = providers.Account(
+        provider="email",
+        phone_id=f"email:{address}",
+        waba_id="",
+        secret=data.smtpPassword.get_secret_value(),
+        webhook_secret="",
+        config=config,
+    )
+    await provider.health(account)
+    row = await db.scalar(
+        select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == f"email:{address}")
+    )
+    if row is not None:
+        source = await db.get(SourceConnection, row.connection_id)
+        assert source is not None
+    else:
+        source = SourceConnection(
+            tenant_id=tenant_id,
+            name="Email inbox",
+            description=f"Mail to {address}",
+            kind="oauth",
+            preset="custom",
+            field_mapping=[],
+            public_key=random_token(),
+            secret_encrypted=None,
+            owner_id=actor.user.id,
+            allowed_origins=[],
+        )
+        db.add(source)
+        await db.flush()
+        row = WhatsAppConnection(
+            tenant_id=tenant_id,
+            connection_id=source.id,
+            phone_number_id=f"email:{address}",
+            channel="email",
+            provider="email",
+            is_default=not await db.scalar(
+                select(WhatsAppConnection.id).where(WhatsAppConnection.is_default.is_(True))
+            ),
+        )
+        db.add(row)
+    encrypt = cipher().encrypt
+    row.waba_id = ""
+    row.label = data.label.strip() or row.label or "Email"
+    row.access_token_encrypted = encrypt(account.secret.encode()).decode()
+    row.app_secret_encrypted = encrypt(random_token().encode()).decode()
+    row.verify_token_hash = digest(random_token())
+    row.webhook_verified_at = now()
+    row.provider_config = config
+    row.display_phone = address[:80]
+    row.verified_name = config["from_name"][:200]
+    row.health_checked_at = now()
+    source.status = "connected"
+    await db.flush()
+    record(
+        db,
+        "whatsapp.mailbox_connected",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        ip=ip,
+        details={"connection_id": source.id},
+    )
+    return await connection_out(db, row)

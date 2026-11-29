@@ -115,6 +115,7 @@ export interface Customer {
 export type LeadSource =
   | "website"
   | "whatsapp"
+  | "email"
   | "phone_call"
   | "webhook"
   | "api"
