@@ -243,7 +243,7 @@ function WorkspacesPanel() {
         <WorkspaceMetric label="Available to activate" value={ready ? String(available.length) : "—"} detail="Department workspaces" />
       </div>
 
-      <SectionCard title="Active workspaces" description="Switched on for this business. Open one to work in it.">
+      <SectionCard title="Active workspaces" description="Switched on for this business. Open one to work in it." action={<Link href="/audit?area=settings&workspace=business" className="text-xs font-medium text-accent hover:underline">History of changes</Link>}>
         <div className="grid gap-3">
           {!ready && <p className="text-sm text-muted-foreground">Loading workspaces…</p>}
           {created.map((workspace) => {

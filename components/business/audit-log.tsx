@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { ChevronDown, ChevronRight, Download, Loader2 } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,7 +47,9 @@ const KEEP = [
 
 /** Who changed what in this company, from its own audit trail, newest first. */
 export function LiveAuditLog() {
-  const [area, setArea] = React.useState<Area | "all">("all");
+  // A link may open it on one area (/audit?area=settings, as the Workspaces page does).
+  const asked = useSearchParams().get("area");
+  const [area, setArea] = React.useState<Area | "all">(() => areas.find((item) => item.value === asked)?.value ?? "all");
   const [person, setPerson] = React.useState("all");
   const [from, setFrom] = React.useState("");
   const [to, setTo] = React.useState("");

@@ -7,4 +7,8 @@
 export const businessRoutes: RegExp[] = [
   // Changing the sign-in email and the profile photo (the main list only had password and switch).
   /^me\/(change-email|avatar)$/,
+  // My notes: your own notes, tasks and reminders.
+  /^me\/notes(\/(\d+|import))?$/,
+  // Business Settings → Organization Structure, counted on the server.
+  /^business\/structure$/,
 ];
