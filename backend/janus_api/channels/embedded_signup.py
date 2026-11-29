@@ -17,7 +17,7 @@ def is_embedded_signup_enabled() -> bool:
     s = get_settings()
     return bool(
         getattr(s, "meta_app_id", "")
-        and getattr(s, "meta_app_secret", "")
+        and s.meta_secret
         and getattr(s, "meta_es_config_id", "")
     )
 
@@ -40,7 +40,7 @@ async def exchange_code(code: str) -> dict:
     """Exchange the Embedded Signup code for a business token + WABA info."""
     s = get_settings()
     app_id = getattr(s, "meta_app_id", "")
-    app_secret = getattr(s, "meta_app_secret", "")
+    app_secret = s.meta_secret
     if not app_id or not app_secret:
         raise ApiError("embedded_signup_unavailable", "Meta app not configured.", 503)
 

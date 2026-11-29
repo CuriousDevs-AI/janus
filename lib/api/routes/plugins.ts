@@ -19,4 +19,7 @@ export const pluginsRoutes: RegExp[] = [
   // Email inboxes: the ways this server offers, IMAP, and Microsoft 365 / Gmail sign-in.
   /^plugins\/email\/(ways|imap)$/,
   /^plugins\/email\/oauth\/(microsoft|gmail)\/(start|finish)$/,
+  // Meta: Facebook Login for Business, Lead Ads Pages and forms, backfill.
+  /^plugins\/meta\/(status|login|finish)$/,
+  /^plugins\/meta\/connections\/\d+\/(pages|backfill)$/,
 ];

@@ -30,6 +30,10 @@ from janus_api.sources.presets import CANONICAL, MARKETPLACE_PRESETS, PRESETS, T
 from janus_api.whatsapp.models import WhatsAppConnection
 
 LEAD_ENDPOINTS = {"webhook", "embed", "api_key", "csv"}
+# A chat channel's plugin, by the channel of its number or inbox.
+CHAT_PLUGIN = {"email": "email_inbox", "messenger": "messenger", "instagram": "instagram_dm"}
+# Plugins connected with Facebook Login for Business (plugins/meta_service.py).
+META_PLUGINS = {"meta_lead_ads", "messenger", "instagram_dm"}
 CANONICAL_MAPPING = [{"rawField": raw, "mapsTo": target} for raw, target in CANONICAL]
 
 
@@ -42,7 +46,7 @@ def plugin_key_for(source: SourceConnection, number: WhatsAppConnection | None =
     if source.kind == "csv":
         return "csv_import"
     if source.kind == "oauth":
-        return "email_inbox" if number is not None and number.channel == "email" else "whatsapp"
+        return CHAT_PLUGIN.get(number.channel if number is not None else "", "whatsapp")
     if source.preset == "custom":
         return "webhook"
     if source.preset == "google_ads_lead_form":
@@ -108,7 +112,7 @@ async def adopt_number(
         user_id=user_id,
         crm_id=row.crm_id,
         label=row.label or row.display_phone or source.name,
-        plugin_key="email_inbox" if row.channel == "email" else "whatsapp",
+        plugin_key=CHAT_PLUGIN.get(row.channel, "whatsapp"),
     )
     row.plugin_connection_id = plugin.id
     route = await _first_route(db, plugin.id)
@@ -387,6 +391,9 @@ def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
         "api_key": "api",
         "oauth": "whatsapp",
     }.get(source.kind)
+    if source.preset == "meta_lead_ads":
+        # Janus's own Meta app receives these leads: nothing to paste anywhere.
+        path = None
     if source.kind == "webhook" and source.preset in MARKETPLACE_PRESETS:
         from janus_api.plugins.marketplaces.service import intake_base
 
@@ -398,8 +405,9 @@ def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
             ingestUrl=intake_base(source),
             auth="url_token",
         )
-    if source.kind == "webhook" and source.preset in OWN_RECEIVER:
-        # Janus reads the sheet itself, or registered its own signed webhook: nothing to paste.
+    if source.kind == "webhook" and (source.preset in OWN_RECEIVER or path is None):
+        # Janus reads the sheet itself, registered its own signed webhook, or its own Meta app
+        # receives them: nothing to paste.
         auth = "provider"
     elif source.kind == "webhook":
         auth = (
@@ -608,6 +616,10 @@ async def connect(
         raise ApiError(
             "use_sign_in", f"Connect {spec.name} with its Sign in button on this page.", 422
         )
+    if spec.key in META_PLUGINS:
+        raise ApiError(
+            "use_meta_login", f"Connect {spec.name} with the Connect with Facebook button.", 422
+        )
     if spec.endpoint not in LEAD_ENDPOINTS:
         raise ApiError(
             "use_number_setup",
@@ -735,6 +747,11 @@ async def disconnect(db: AsyncSession, actor: Actor, connection_id: int, ip: str
     await forget_sign_in(db, plugin)
     plugin.status = "disconnected"
     plugin.updated_at = now()
+    if plugin.plugin in META_PLUGINS:
+        # Meta stops sending this Page's webhooks unless another account still needs them.
+        from janus_api.plugins.meta_service import after_disconnect
+
+        await after_disconnect(db, plugin, number)
     record(
         db,
         "plugin.disconnected",
@@ -755,6 +772,13 @@ async def reconnect(
     if refusal:
         raise ApiError("sign_in_again", refusal, 422)
     sources = await _sources(db, plugin)
+    if plugin.plugin in META_PLUGINS:
+        raise ApiError(
+            "use_meta_login",
+            "Connect with Facebook again (same button); Janus keeps this account's Pages, "
+            "routes and history.",
+            422,
+        )
     if not sources or any(s.kind == "oauth" for s in sources):
         raise ApiError(
             "use_number_setup",

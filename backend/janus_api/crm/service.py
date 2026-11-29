@@ -104,12 +104,15 @@ async def capture(
     stage: str | None = None,
     repeat_mode: str = "new_lead",
     source_label: str | None = None,
+    contact_id: int | None = None,
 ) -> tuple[int, int, str]:
     """A contact and lead from an enquiry (a source, an import, a chat, a person typing it).
 
     rotate: whether a turn may choose the owner (off for a fixed person); rotation: the route's
     own round-robin (default: the CRM's). repeat_mode "open_lead": a known customer's enquiry
     joins their open lead in this CRM as a note instead of a new lead ("added_to_lead").
+    contact_id: a customer already known by other means (a Messenger or Instagram chat, where
+    there is no phone or email to find them by).
     """
     try:
         data = CapturedContact.model_validate(fields)
@@ -120,13 +123,22 @@ async def capture(
         raise ProcessingError("invalid_contact_fields") from error
     phone = normalize_phone(data.phone)
     email = str(data.email).casefold() if data.email else None
-    if not phone and not email:
+    if not phone and not email and contact_id is None:
         raise ProcessingError("missing_contact_identity")
     # ponytail: serialize merges per tenant; use identity-specific locks if throughput requires it.
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"crm:{tenant_id}"}
     )
-    by_phone = (
+    known = (
+        await db.scalar(
+            select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
+        )
+        if contact_id is not None
+        else None
+    )
+    if contact_id is not None and known is None:
+        raise ProcessingError("missing_contact_identity")
+    by_phone = known or (
         await db.scalar(
             select(Contact).where(Contact.tenant_id == tenant_id, Contact.phone_e164 == phone)
         )
@@ -306,6 +318,8 @@ def canonical_source(value: str) -> LeadSource:
         "api",
         "csv_import",
         "meta_lead_ads",
+        "messenger",
+        "instagram_dm",
         "indiamart",
         "manual",
         "referral",

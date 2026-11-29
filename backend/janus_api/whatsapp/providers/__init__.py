@@ -34,7 +34,18 @@ LABELS = {
     "aisensy": "AiSensy",
     "interakt": "Interakt",
     "email": "Email (your mail server)",
+    "messenger": "Facebook Messenger (connected with Facebook)",
+    "instagram": "Instagram Direct (connected with Facebook)",
 }
+
+
+def _meta_chat(name: str) -> None:
+    # Messenger and Instagram Direct speak the same send contract (plugins/providers/meta_chat),
+    # registered on first use so the two packages can import each other's shapes.
+    if name in ("messenger", "instagram") and name not in _REGISTRY:
+        from janus_api.plugins.providers.meta_chat import MetaChat
+
+        _REGISTRY[name] = MetaChat(name)
 
 
 # Providers whose API lives on a per-customer host: only their own domains are allowed, so a key
@@ -61,6 +72,7 @@ def register(name: str, provider: Provider) -> None:
 
 
 def get(name: str) -> Provider:
+    _meta_chat(name)
     provider = _REGISTRY.get(name)
     if provider is None:
         raise ApiError("provider_unavailable", "This WhatsApp provider is not available.", 503)
@@ -68,6 +80,7 @@ def get(name: str) -> Provider:
 
 
 def capabilities(name: str) -> frozenset[str]:
+    _meta_chat(name)
     provider = _REGISTRY.get(name)
     return provider.capabilities if provider else frozenset()
 
@@ -88,8 +101,8 @@ def account_for(row: WhatsAppConnection) -> Account:
 
     # Numbers connected through Embedded Signup are signed with our own Meta app's secret.
     webhook_secret = (
-        get_settings().meta_app_secret
-        if row.provider == "meta_es"
+        get_settings().meta_secret
+        if row.provider in ("meta_es", "messenger", "instagram")
         else _decrypt(row.app_secret_encrypted)
     )
     return Account(

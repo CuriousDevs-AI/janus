@@ -4,7 +4,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import Field, HttpUrl, SecretStr, model_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -51,12 +51,23 @@ class Settings(BaseSettings):
     janus_gstin: str = ""
     janus_state_code: str = ""
     janus_address: str = ""
-    meta_graph_version: str = Field(default="", pattern=r"^(?:v[0-9]{1,3}\.0)?$")
+    # Meta (one Janus app for WhatsApp Embedded Signup, Lead Ads, Messenger and Instagram).
+    # The Graph API version is pinned here, in one place: Meta keeps each version about two years
+    # (https://developers.facebook.com/docs/graph-api/changelog); v27.0 is the latest (Nov 2026).
+    meta_graph_version: str = Field(default="v27.0", pattern=r"^(?:v[0-9]{1,3}\.0)?$")
     meta_app_id: str = ""
-    meta_app_secret: str = ""
+    meta_app_secret: SecretStr = SecretStr("")
+    # Facebook Login for Business configurations (App Dashboard → Facebook Login for Business →
+    # Configurations): Embedded Signup for WhatsApp, one for Lead Ads, one for Messenger and
+    # Instagram DMs (falls back to the Lead Ads one when it asks for every permission).
     meta_es_config_id: str = ""
+    meta_login_config_id: str = ""
+    meta_messaging_config_id: str = ""
     # The verify token typed into the Meta app's webhook settings (app-level callback).
-    meta_webhook_verify_token: str = ""
+    meta_webhook_verify_token: SecretStr = SecretStr("")
+    # Set once Meta approves the Human Agent feature: replies to Messenger and Instagram chats up
+    # to 7 days after the customer's last message (otherwise 24 hours).
+    meta_human_agent: bool = False
     # Google sign-in, shared by the Google plugins (Sheets, Forms and Gmail): an OAuth web client
     # in a Google Cloud project with the Sheets API and the Picker API on, a browser API key for
     # the Picker (restricted to the Janus origin), and the project number (the Picker's app id).
@@ -97,6 +108,26 @@ class Settings(BaseSettings):
     # Empty turns push off; announcements still go by email and in-app alerts.
     vapid_private_key: SecretStr = SecretStr("")
     vapid_subject: str = "mailto:support@janus.local"
+
+    @field_validator("meta_graph_version", mode="before")
+    @classmethod
+    def meta_graph_default(cls, value: object) -> object:
+        """An empty JANUS_META_GRAPH_VERSION (as older .env files have) means the pinned default,
+        not "no version"."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return cls.model_fields["meta_graph_version"].default
+        return value
+
+    @property
+    def meta_secret(self) -> str:
+        """The Meta app secret as text ("" when this deployment has none)."""
+        value = self.meta_app_secret
+        return value.get_secret_value() if isinstance(value, SecretStr) else str(value or "")
+
+    @property
+    def meta_verify_token(self) -> str:
+        value = self.meta_webhook_verify_token
+        return value.get_secret_value() if isinstance(value, SecretStr) else str(value or "")
 
     @property
     def stun_list(self) -> list[str]:

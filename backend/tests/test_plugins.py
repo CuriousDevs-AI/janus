@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -85,8 +86,9 @@ async def test_catalogue_is_complete_and_honest(
 ) -> None:
     owner = await signup(client, mailbox)
     settings = get_settings()
-    for key in ("meta_app_id", "meta_app_secret", "meta_es_config_id"):
+    for key in ("meta_app_id", "meta_es_config_id"):
         monkeypatch.setattr(settings, key, "")
+    monkeypatch.setattr(settings, "meta_app_secret", SecretStr(""))
     response = await client.get("/v1/plugins/catalog", headers=owner.headers)
     assert response.status_code == 200, response.text
     by_key = {p["key"]: p for c in response.json() for p in c["plugins"]}
@@ -101,11 +103,12 @@ async def test_catalogue_is_complete_and_honest(
         "Automation tools",
         "Bring your data",
     ]
-    # Marketplaces (tests/test_marketplaces.py) and the forms family (tests/test_forms_family.py)
-    # are built; this one is still being built.
-    for key in ("meta_lead_ads",):
-        assert by_key[key]["availability"] == "coming_next", key
-        assert not any(m["available"] for m in by_key[key]["methods"])
+    # Every lead plugin family is built now: marketplaces (tests/test_marketplaces.py), forms
+    # (tests/test_forms_family.py) and Meta (tests/test_meta_plugins.py); none is "coming next".
+    for key in ("indiamart", "justdial", "tradeindia", "google_sheets", "meta_lead_ads"):
+        assert by_key[key]["availability"] != "coming_next", key
+    # Built, but this server has no Meta app yet: it says so (tests/test_meta_plugins.py).
+    assert by_key["meta_lead_ads"]["availability"] == "needs_approval"
     assert by_key["razorpay"]["availability"] == "later"
     assert by_key["indiamart"]["india"] and by_key["indiamart"]["repeatDefault"] == "open_lead"
     for key in (
@@ -131,8 +134,9 @@ async def test_catalogue_is_complete_and_honest(
     assert methods["number"]["available"]
     for key, value in {
         "meta_app_id": "1",
-        "meta_app_secret": "s",
+        "meta_app_secret": SecretStr("s"),
         "meta_es_config_id": "c",
+        "meta_graph_version": "v27.0",
     }.items():
         monkeypatch.setattr(settings, key, value)
     again = (await client.get("/v1/plugins/catalog", headers=owner.headers)).json()
@@ -651,8 +655,6 @@ async def test_template_submission_uses_the_real_number(
 def test_multifernet_reads_old_secrets_after_a_key_rotation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pydantic import SecretStr
-
     settings = get_settings()
     old_key = settings.encryption_key.get_secret_value()
     old = Fernet(old_key.encode()).encrypt(b"stored before rotation").decode()

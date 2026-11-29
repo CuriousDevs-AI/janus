@@ -556,6 +556,11 @@ async def process_event(db: AsyncSession, receipt_id: int) -> None:
         await process_whatsapp(db, event)
         event.status, event.processed_at, event.error_code = "processed", now(), None
         return
+    if event.preset == "meta_lead_ads":
+        # The webhook named the lead; read it from Meta before it is filed.
+        from janus_api.plugins.providers.meta_leads import complete
+
+        await complete(db, event)
     flat = event.source == "csv_import"
     payload = contact_payload(event.preset, event.payload)
     fields = mapped_fields(payload, event.field_mapping, flat=flat)
@@ -726,8 +731,9 @@ def list_presets() -> list[schemas.PresetOut]:
             }
         )
         for key, preset in PRESETS.items()
-        # Marketplaces are connected in Plugins, with their own receivers.
-        if preset.group != "Marketplaces"
+        # Marketplaces are connected in Plugins, with their own receivers, and Meta Lead Ads with
+        # Facebook in Plugins: never as a pasted webhook.
+        if preset.group != "Marketplaces" and key != "meta_lead_ads"
     ]
 
 

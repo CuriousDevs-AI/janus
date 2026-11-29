@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from janus_api.core.config import get_settings
@@ -64,9 +65,9 @@ def graph(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     for key, value in {
         "meta_graph_version": "v99.0",
         "meta_app_id": "1234",
-        "meta_app_secret": APP_SECRET,
+        "meta_app_secret": SecretStr(APP_SECRET),
         "meta_es_config_id": "5678",
-        "meta_webhook_verify_token": "app-verify-token",
+        "meta_webhook_verify_token": SecretStr("app-verify-token"),
     }.items():
         monkeypatch.setattr(settings, key, value)
     return state
@@ -231,7 +232,10 @@ async def test_connect_with_facebook_and_one_webhook_for_every_company(
     owner = await signup(client, mailbox)
     other = await signup(client, mailbox, "other@example.com")
     config = (await client.get("/v1/whatsapp/embedded-signup", headers=owner.headers)).json()
+    limits = config.pop("limits")
     assert config == {"enabled": True, "appId": "1234", "configId": "5678", "graphVersion": "v99.0"}
+    # Meta's number and onboarding limits are said before anyone starts.
+    assert any("2 WhatsApp numbers" in line for line in limits)
 
     made = await client.post(
         "/v1/whatsapp/embedded-signup",

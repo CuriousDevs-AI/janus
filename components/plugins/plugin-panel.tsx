@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, formatDateTime } from "@/lib/utils";
 import { FAMILY, FamilyConnect, FamilyConnection } from "./forms-family";
+import { META_PURPOSE, MetaConnect, MetaPages } from "./meta-connect";
 import { AVAILABILITY_LABEL, HEALTH_LABEL, HealthDot, IndiaBadge } from "./plugin-meta";
 import { MarketplaceConnect, MarketplaceDetailsPanel } from "./marketplace";
 import { SyncLog } from "./sync-log";
@@ -121,6 +122,8 @@ export function PluginPanel({
             <MarketplaceConnect plugin={plugin} crms={crms} onConnected={reload} />
           ) : FAMILY.has(plugin.key) ? (
             <FamilyConnect plugin={plugin} crms={crms} />
+          ) : META_PURPOSE[plugin.key] ? (
+            <MetaConnect purpose={META_PURPOSE[plugin.key]} again={connections.length > 0} />
           ) : plugin.methods.some((m) => m.method === "upload") ? (
             <UploadForm crms={crms} onDone={reload} />
           ) : (
@@ -347,6 +350,12 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           {connection.category === "Marketplaces" && <MarketplaceDetailsPanel connection={connection} onChanged={onChanged} />}
           {family && <FamilyConnection connection={connection} onChanged={onChanged} />}
           {connection.category === "Telephony" && connection.status !== "disconnected" && <CallSettingsPanel connection={connection} />}
+          {connection.plugin === "meta_lead_ads" && connection.status !== "disconnected" && (
+            <MetaPages connectionId={connection.id} onChanged={onChanged} />
+          )}
+          {META_PURPOSE[connection.plugin] && (connection.status === "disconnected" || connection.health === "needs_attention") && (
+            <MetaConnect purpose={META_PURPOSE[connection.plugin]} again />
+          )}
           {endpoint?.kind === "webhook" && endpoint.ingestUrl && connection.category !== "Marketplaces" && (
             <div className="flex flex-col gap-2">
               <SecretValue title="URL to paste" value={endpoint.ingestUrl} />
@@ -385,7 +394,7 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
             )}
             <Button size="sm" variant="ghost" onClick={() => setRenaming((v) => !v)}>Rename</Button>
             {connection.status === "disconnected" ? (
-              !chat && !family && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api(`${base}/reconnect`, { method: "POST" }), "Reconnected.")}>Reconnect</Button>
+              !chat && !family && !META_PURPOSE[connection.plugin] && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api(`${base}/reconnect`, { method: "POST" }), "Reconnected.")}>Reconnect</Button>
             ) : (
               <Button size="sm" variant="destructive" onClick={() => setConfirming(true)}>Disconnect</Button>
             )}

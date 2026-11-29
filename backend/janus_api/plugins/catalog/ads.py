@@ -1,6 +1,6 @@
 """Ad platforms' lead forms."""
 
-from janus_api.plugins.catalog import FormField, Plugin
+from janus_api.plugins.catalog import FormField, Plugin, Requirement, meta_leads_app
 
 PLUGINS = (
     Plugin(
@@ -10,11 +10,21 @@ PLUGINS = (
         summary="Facebook and Instagram Instant Forms from every Page and ad account you pick.",
         plug_and_play="Click and pick",
         methods=("oauth",),
-        stage="next",
+        stage="built",
+        india=False,
+        endpoint="webhook",
+        preset="meta_lead_ads",
         repeat_default="open_lead",
-        note="Needs Meta to approve Janus (business verification and app review are under way). "
-        "Then: sign in with Facebook, pick Pages and forms, and the last 90 days come in too. "
-        "Today, send these leads through Zapier or Make.",
+        steps=(
+            "Connect with Facebook and pick the business and Pages to share with Janus.",
+            "Choose which Pages (and, if you like, which forms) send leads. Janus subscribes to "
+            "each Page and brings in the last 90 days (Meta keeps leads for 90 days).",
+            "If a Page uses Leads Access in Meta Business Suite, give Janus access there.",
+        ),
+        note="Several Facebook logins and many Pages are fine. In Lead Sources, a route can take "
+        "only some forms (filter on form_id or form_name).",
+        docs_url="https://www.facebook.com/business/help/1440176552713521",
+        requirements=(Requirement("oauth", meta_leads_app),),
     ),
     Plugin(
         key="google_ads",

@@ -18,6 +18,14 @@ REASONS = {
     "whatsapp_message_id_conflict": "The provider sent the same message id twice with "
     "different content.",
     "whatsapp_recipient_conflict": "A delivery update named a different customer.",
+    "invalid_meta_lead": "Meta sent a lead Janus could not read.",
+    "meta_page_missing": "The Page this lead came from is no longer connected; connect it "
+    "again in Plugins → Meta Lead Ads, then retry.",
+    "meta_lead_access": "Meta did not let Janus read this lead: give Janus lead access in Meta "
+    "Business Suite → Settings → Leads access, then retry.",
+    "meta_sign_in_expired": "The Facebook sign-in expired or was removed: connect Meta again in "
+    "Plugins, then retry.",
+    "meta_lead_gone": "Meta no longer has this lead (Meta keeps leads for 90 days).",
 }
 
 RESULTS = {
@@ -30,6 +38,9 @@ RESULTS = {
     "call_logged": "Call logged on the customer",
     "call_skipped": "Call not filed: not a customer, and this account makes no lead of it",
     "call_agent_noted": "Agent noted on the call",
+    "echo": "Reply sent from Meta's own inbox",
+    "duplicate": "Already in Janus",
+    "ignored": "Not part of a chat in Janus",
 }
 
 

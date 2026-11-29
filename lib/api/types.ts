@@ -168,13 +168,15 @@ export interface APIKey {
   key?: string;
 }
 
-export type WhatsAppProvider = "meta" | "meta_es" | "360dialog" | "gupshup" | "wati" | "doubletick" | "aisensy" | "interakt" | "email";
+export type WhatsAppProvider = "meta" | "meta_es" | "360dialog" | "gupshup" | "wati" | "doubletick" | "aisensy" | "interakt" | "email" | "messenger" | "instagram";
+/** WhatsApp numbers, email inboxes, and Messenger / Instagram accounts connected with Facebook. */
+export type ChatChannel = "whatsapp" | "email" | "messenger" | "instagram";
 /** One WhatsApp number; `id` is the numberId used across chats. */
 export interface WhatsAppConnection {
   id: string;
   label: string;
-  /** A WhatsApp number or an email inbox. */
-  channel: "whatsapp" | "email";
+  /** A WhatsApp number, an email inbox, or a Messenger / Instagram account. */
+  channel: ChatChannel;
   provider: WhatsAppProvider;
   providerLabel: string;
   isDefault: boolean;
@@ -224,6 +226,8 @@ export interface WhatsAppConversation {
   lastMessageAt: string;
   lastInboundAt: string | null;
   replyWindowEndsAt: string | null;
+  /** Messenger / Instagram with Meta's Human Agent approval: a person may still reply until. */
+  extendedWindowEndsAt?: string | null;
   tags: ConversationTag[];
   leadId: string | null;
   leadStage: string | null;
@@ -238,7 +242,7 @@ export interface WhatsAppConversation {
   slaDueAt: string | null;
   numberId: string | null;
   numberLabel: string | null;
-  channel: "whatsapp" | "email";
+  channel: ChatChannel;
   email: string | null;
   /** Email chats: the latest subject. */
   subject: string | null;

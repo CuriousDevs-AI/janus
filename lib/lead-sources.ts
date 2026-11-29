@@ -12,6 +12,8 @@ export type LeadSource =
   | "api"
   | "csv_import"
   | "meta_lead_ads"
+  | "messenger"
+  | "instagram_dm"
   | "indiamart"
   | "manual"
   | "referral";
@@ -26,6 +28,8 @@ export const LEAD_SOURCES: LeadSource[] = [
   "api",
   "csv_import",
   "meta_lead_ads",
+  "messenger",
+  "instagram_dm",
   "indiamart",
   "referral",
 ];
@@ -46,6 +50,8 @@ const META: Record<LeadSource, SourceMeta> = {
   api: { label: "API", icon: Code2, color: "text-info", bg: "bg-info/10" },
   csv_import: { label: "CSV Import", icon: FileSpreadsheet, color: "text-muted-foreground", bg: "bg-surface-2" },
   meta_lead_ads: { label: "Meta Ads", icon: Megaphone, color: "text-accent", bg: "bg-accent/10" },
+  messenger: { label: "Messenger", icon: MessageCircle, color: "text-info", bg: "bg-info/10" },
+  instagram_dm: { label: "Instagram", icon: MessageCircle, color: "text-accent", bg: "bg-accent/10" },
   indiamart: { label: "IndiaMart", icon: Building2, color: "text-warning", bg: "bg-warning/10" },
   manual: { label: "Manual", icon: Pencil, color: "text-muted-foreground", bg: "bg-surface-2" },
   referral: { label: "Referral", icon: Users, color: "text-success", bg: "bg-success/10" },
@@ -68,6 +74,8 @@ const CHART_COLORS: Record<LeadSource, string> = {
   api: "#8b5cf6",
   csv_import: "#6b7280",
   meta_lead_ads: "#ec4899",
+  messenger: "#2563eb",
+  instagram_dm: "#d946ef",
   indiamart: "#f97316",
   manual: "#94a3b8",
   referral: "#10b981",

@@ -49,6 +49,7 @@ from janus_api.operations.router import router as operations_router
 from janus_api.org.router import router as org_router
 from janus_api.plugins.comms_router import router as plugin_comms_router
 from janus_api.plugins.marketplaces.router import router as marketplaces_router
+from janus_api.plugins.meta_router import router as plugins_meta_router
 from janus_api.plugins.providers.router import router as forms_family_router
 from janus_api.plugins.router import router as plugins_router
 from janus_api.portfolio.router import router as portfolio_router
@@ -131,6 +132,7 @@ app.include_router(marketplaces_router)
 app.include_router(forms_family_router)
 app.include_router(plugin_comms_router)
 app.include_router(imports_router)
+app.include_router(plugins_meta_router)
 app.include_router(calls_router)
 app.include_router(calls_public_router)
 app.include_router(push_router)

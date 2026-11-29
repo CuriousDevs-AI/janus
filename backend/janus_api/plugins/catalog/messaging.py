@@ -1,6 +1,6 @@
 """Chat channels. A number files every conversation in one CRM."""
 
-from janus_api.plugins.catalog import Plugin, Requirement, meta_app
+from janus_api.plugins.catalog import Plugin, Requirement, meta_app, meta_messaging_app
 
 PLUGINS = (
     Plugin(
@@ -28,8 +28,19 @@ PLUGINS = (
         summary="Instagram DMs answered from Chats, with the sender as a lead.",
         plug_and_play="Click",
         methods=("oauth",),
-        stage="next",
-        note="Uses the same Meta approval as Meta Lead Ads; switched on once Meta approves Janus.",
+        stage="built",
+        endpoint="oauth",
+        single_route=True,
+        steps=(
+            "Connect with Facebook and pick the Pages whose Instagram professional accounts "
+            "Janus should answer for.",
+            "In the Instagram app: Settings → Messages and story replies → Message controls → "
+            "Connected tools → Allow access to messages.",
+        ),
+        note="Instagram lets a business reply within 24 hours of the customer's last message "
+        "(7 days for a person replying, once Meta approves Janus for Human Agent). Text replies "
+        "only for now; files are opened in Meta Business Suite.",
+        requirements=(Requirement("oauth", meta_messaging_app),),
     ),
     Plugin(
         key="messenger",
@@ -38,7 +49,16 @@ PLUGINS = (
         summary="Messages to your Facebook Page, answered from Chats.",
         plug_and_play="Click",
         methods=("oauth",),
-        stage="next",
-        note="Uses the same Meta approval as Meta Lead Ads; switched on once Meta approves Janus.",
+        stage="built",
+        endpoint="oauth",
+        single_route=True,
+        steps=(
+            "Connect with Facebook and pick the Pages Janus should answer for.",
+            "Each Page becomes a chat channel; new customers become leads with an owner.",
+        ),
+        note="Messenger lets a business reply within 24 hours of the customer's last message "
+        "(7 days for a person replying, once Meta approves Janus for Human Agent). Text replies "
+        "only for now.",
+        requirements=(Requirement("oauth", meta_messaging_app),),
     ),
 )
