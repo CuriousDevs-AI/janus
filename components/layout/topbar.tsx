@@ -8,6 +8,7 @@ import { useSession, useSignOut } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { Button } from "@/components/ui/button";
 import { CallPill } from "@/components/team/voice-stage";
+import { NotificationBell } from "@/components/layout/notification-bell";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { roleLabel } from "@/lib/access";
 import { cn, initials } from "@/lib/utils";
@@ -74,6 +75,7 @@ export function Topbar() {
           <Search className="size-3.5" />
           <span className="hidden sm:inline">Go to… ⌘K</span>
         </Button>
+        <NotificationBell />
 
         {/* Profile dropdown — the only profile menu in the app */}
         <DropdownMenu>
