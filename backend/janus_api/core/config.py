@@ -54,6 +54,16 @@ class Settings(BaseSettings):
     meta_es_config_id: str = ""
     # The verify token typed into the Meta app's webhook settings (app-level callback).
     meta_webhook_verify_token: str = ""
+    # Google (Sheets and Forms plugins): an OAuth web client in a Google Cloud project with the
+    # Sheets API and the Picker API on, a browser API key for the Picker (restricted to the
+    # Janus origin), and the project number (the Picker's app id). Empty: "waiting for setup".
+    google_client_id: SecretStr = SecretStr("")
+    google_client_secret: SecretStr = SecretStr("")
+    google_picker_api_key: str = ""
+    google_app_id: str = Field(default="", pattern=r"^[0-9]{0,20}$")
+    # Typeform plugin: an app registered in Typeform's developer area.
+    typeform_client_id: SecretStr = SecretStr("")
+    typeform_client_secret: SecretStr = SecretStr("")
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person

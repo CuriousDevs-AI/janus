@@ -23,6 +23,8 @@ from janus_api.sources.service import webhook_secret
 from janus_api.worker.service import enqueue
 
 MAX_PAYLOAD = 256 * 1024
+# Endpoints fed by their own receiver or poller (plugins/providers), never this generic door.
+OWN_RECEIVER = frozenset({"google_sheets", "typeform"})
 
 
 async def read_body(request: Request) -> bytes:
@@ -66,6 +68,8 @@ async def receive(
 ) -> tuple[ReceiptOut | None, int]:
     body = await read_body(request)
     connection = await resolve_connection(db, public_key, "webhook")
+    if connection.preset in OWN_RECEIVER:
+        raise ApiError("not_found", "Source not found.", 404)
     secret = webhook_secret(connection)
     if connection.preset == "custom":
         if request.method != "POST":

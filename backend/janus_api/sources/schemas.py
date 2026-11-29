@@ -120,6 +120,9 @@ class ConnectionOut(BaseModel):
         "zapier",
         "make",
         "pabbly",
+        # Plugin endpoints Janus feeds itself (plugins/providers): listed, never created here.
+        "google_sheets",
+        "typeform",
     ] = "custom"
     status: Literal["connected", "available", "disconnected"]
     fieldMapping: list[FieldMapping]

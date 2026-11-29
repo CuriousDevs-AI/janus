@@ -101,7 +101,7 @@ async def test_catalogue_is_complete_and_honest(
         "Automation tools",
         "Bring your data",
     ]
-    for key in ("indiamart", "justdial", "tradeindia", "meta_lead_ads", "google_sheets"):
+    for key in ("indiamart", "justdial", "tradeindia", "meta_lead_ads"):
         assert by_key[key]["availability"] == "coming_next", key
         assert not any(m["available"] for m in by_key[key]["methods"])
     assert by_key["razorpay"]["availability"] == "later"
