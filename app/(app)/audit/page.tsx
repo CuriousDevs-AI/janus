@@ -1,5 +1,5 @@
 "use client";
-import { LiveAuditLog } from "@/components/crm/live-audit";
+import { LiveAuditLog } from "@/components/business/audit-log";
 
 export default function Page() {
   return <LiveAuditLog />;
