@@ -54,6 +54,17 @@ class Settings(BaseSettings):
     meta_es_config_id: str = ""
     # The verify token typed into the Meta app's webhook settings (app-level callback).
     meta_webhook_verify_token: str = ""
+    # Microsoft 365 / Outlook mail sign-in (Microsoft identity platform, multi-tenant app with
+    # delegated Mail.Read, Mail.Send, offline_access). Empty: the sign-in shows as waiting for
+    # approval. Other organisations' users can consent only once the app is publisher verified.
+    microsoft_client_id: str = ""
+    microsoft_client_secret: SecretStr = SecretStr("")
+    microsoft_tenant: str = Field(default="common", pattern=r"^[A-Za-z0-9.-]{1,100}$")
+    # Google sign-in (shared by the Google plugins). Gmail also needs Google's restricted-scope
+    # verification and the yearly CASA assessment: gmail_approved stays off until both are done.
+    google_client_id: str = ""
+    google_client_secret: SecretStr = SecretStr("")
+    gmail_approved: bool = False
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person

@@ -329,7 +329,16 @@ def _health(
     ):
         return "disconnected", "Disconnected: nothing is received. Reconnect it to start again."
     reasons: list[str] = []
-    if number is not None and (number.webhook_verified_at is None or plugin.status != "connected"):
+    pulled = number is not None and (number.provider_config or {}).get("email_provider") in {
+        "imap_smtp",
+        "microsoft",
+        "gmail",
+    }
+    if pulled and plugin.status == "needs_attention":
+        reasons.append(plugin.last_error or "Janus cannot read this inbox: check its sign-in.")
+    elif number is not None and (
+        number.webhook_verified_at is None or plugin.status != "connected"
+    ):
         reasons.append(
             "Waiting for the provider's first check: finish the webhook step for this number."
             if number.channel == "whatsapp"
@@ -670,6 +679,11 @@ async def disconnect(db: AsyncSession, actor: Actor, connection_id: int, ip: str
         await disconnect_number(db, actor, number.connection_id, ip)
     for source in await _sources(db, plugin):
         source.status = "disconnected"
+    from janus_api.plugins.mail import forget_sign_in
+
+    # Polling stops; a signed-in inbox's tokens are revoked (where the provider allows) and
+    # forgotten.
+    await forget_sign_in(db, plugin)
     plugin.status = "disconnected"
     plugin.updated_at = now()
     record(

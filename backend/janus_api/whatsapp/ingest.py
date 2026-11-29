@@ -115,9 +115,20 @@ async def receive_email(
         if len(raw) > MAX_EMAIL:
             raise ApiError("payload_too_large", "Emails up to 25 MB are accepted.", 413)
     parsed = email_provider.parse(bytes(raw), request.headers.get("content-type", ""))
+    await store_email(db, source, account, parsed)
+
+
+async def store_email(
+    db: AsyncSession,
+    source: SourceConnection,
+    account: WhatsAppConnection,
+    parsed: email_provider.ParsedEmail,
+) -> bool:
+    """One email for this mailbox's chats, however it arrived (forwarded, IMAP, Microsoft 365,
+    Gmail). Kept once per Message-ID; False when it is not filed (our own mail coming back)."""
     own = account.provider_config.get("from_address", "").lower()
     if parsed.sender == own:
-        return  # Our own mail coming back (a loop or a copy): never filed as the customer's.
+        return False  # Our own mail coming back (a loop or a copy): never filed as the customer's.
     files = []
     for attachment in parsed.attachments[:10]:
         key = f"chat-in/{source.tenant_id}/{uuid.uuid4().hex}"
@@ -154,6 +165,7 @@ async def receive_email(
         "email:" + hashlib.sha256(parsed.message_id.encode()).hexdigest(),
         strict_payload=False,
     )
+    return True
 
 
 async def verify_app(request: Request) -> str:

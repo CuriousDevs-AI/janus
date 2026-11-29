@@ -2059,6 +2059,7 @@ async def connect_mailbox(
         "smtp_port": str(data.smtpPort),
         "smtp_security": data.smtpSecurity,
         "smtp_username": data.smtpUsername.strip(),
+        "email_provider": "forwarding",
     }
     provider = providers.get("email")
     account = providers.Account(
@@ -2070,9 +2071,45 @@ async def connect_mailbox(
         config=config,
     )
     await provider.health(account)
+    row, _ = await save_mailbox(
+        db,
+        actor,
+        address=address,
+        provider="email",
+        config=config,
+        secret=account.secret,
+        label=data.label,
+        ip=ip,
+    )
+    if row.plugin_connection_id is not None:
+        from janus_api.plugins.pulls import unschedule
+
+        # Forwarded from now on: an earlier IMAP or sign-in polling for this inbox stops.
+        await unschedule(db, tenant_id, row.plugin_connection_id)
+    return await connection_out(db, row)
+
+
+async def save_mailbox(
+    db: AsyncSession,
+    actor: Actor,
+    *,
+    address: str,
+    provider: str,
+    config: dict[str, str],
+    secret: str,
+    label: str,
+    ip: str,
+) -> tuple[WhatsAppConnection, SourceConnection]:
+    """Saves a mailbox that was checked with its provider: forwarding + SMTP ("email"), IMAP +
+    SMTP ("email_imap"), Microsoft 365 ("email_microsoft") or Gmail ("email_gmail"). The same
+    address connected again keeps its chats and its plugin account; another company's inbox with
+    that address is refused."""
+    tenant_id = actor.session.tenant_id
     row = await db.scalar(
         select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == f"email:{address}")
     )
+    if row is not None and row.tenant_id != tenant_id:
+        raise ApiError("mailbox_taken", "This inbox is connected to another company.", 409)
     if row is not None:
         source = await db.get(SourceConnection, row.connection_id)
         assert source is not None
@@ -2096,22 +2133,26 @@ async def connect_mailbox(
             connection_id=source.id,
             phone_number_id=f"email:{address}",
             channel="email",
-            provider="email",
+            provider=provider,
             is_default=not await db.scalar(
-                select(WhatsAppConnection.id).where(WhatsAppConnection.is_default.is_(True))
+                select(WhatsAppConnection.id).where(
+                    WhatsAppConnection.tenant_id == tenant_id,
+                    WhatsAppConnection.is_default.is_(True),
+                )
             ),
         )
         db.add(row)
     encrypt = cipher().encrypt
+    row.provider = provider
     row.waba_id = ""
-    row.label = data.label.strip() or row.label or "Email"
-    row.access_token_encrypted = encrypt(account.secret.encode()).decode()
+    row.label = label.strip()[:80] or row.label or "Email"
+    row.access_token_encrypted = encrypt(secret.encode()).decode()
     row.app_secret_encrypted = encrypt(random_token().encode()).decode()
     row.verify_token_hash = digest(random_token())
     row.webhook_verified_at = now()
     row.provider_config = config
     row.display_phone = address[:80]
-    row.verified_name = config["from_name"][:200]
+    row.verified_name = config.get("from_name", "")[:200]
     row.health_checked_at = now()
     source.status = "connected"
     await db.flush()
@@ -2122,6 +2163,6 @@ async def connect_mailbox(
         user_id=actor.user.id,
         tenant_id=tenant_id,
         ip=ip,
-        details={"connection_id": source.id},
+        details={"connection_id": source.id, "provider": provider},
     )
-    return await connection_out(db, row)
+    return row, source
