@@ -254,7 +254,9 @@ async def test_search_understands_hindi_hinglish_typos_and_leaves_out_what_is_no
 ) -> None:
     owner = await signup(client, mailbox)
     await add_text(client, owner, "रिफंड नीति", "डिलीवरी के 7 दिन के अंदर पूरा पैसा वापस मिलता है।")
-    await add_text(client, owner, "Motors", "Warranty covers motors for two years.")
+    await add_text(
+        client, owner, "Motors", "Warranty covers motors for two years. Fitted in 2 working days."
+    )
     await add_text(client, owner, "Bank details", "UPI: shop@okaxis", internal=True)
     await upload(client, owner, "prices.xlsx", price_list(), XLSX)
     await run_worker(worker)

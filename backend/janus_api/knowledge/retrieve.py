@@ -8,12 +8,13 @@ catches typos ("warrenty"). No model, no cost.
 
 from dataclasses import dataclass, field
 from decimal import Decimal
+from difflib import SequenceMatcher
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.ai.models import KnowledgeHit
-from janus_api.knowledge.text import expanded, terms, tsquery
+from janus_api.knowledge.text import expanded, terms, tsquery, words
 
 FUZZY = 0.45
 
@@ -105,6 +106,22 @@ def _hit(row: object, bonus: float) -> Hit:
     )
 
 
+def _misspelt(searched: list[str], passage: str) -> bool:
+    """Whether the passage holds a close spelling of a searched word ("warrenty" for
+    "warranty"): same first letter, nearly the same length, 75% alike. Trigrams alone also match
+    words that only rhyme ("parking" and "working")."""
+    found = set(words(passage))
+    for term in searched:
+        for word in found:
+            if (
+                word[:1] == term[:1]
+                and abs(len(word) - len(term)) <= 2
+                and SequenceMatcher(None, term, word).ratio() >= 0.75
+            ):
+                return True
+    return False
+
+
 def _passes(found: list[str]) -> list[tuple[dict[str, str], float]]:
     """Every word (or a synonym of it) first; then any word that is not only a number, ranked
     with the numbers too, so "2 inch" ranks the 2 inch row first without every row that holds
@@ -146,7 +163,8 @@ async def search(
         )
         for row in await db.execute(text(TRIGRAM), {**params, "words": fuzzy}):
             hit = _hit(row, 0.0)
-            hits.setdefault(hit.chunk_id, hit)
+            if _misspelt(fuzzy, hit.text):
+                hits.setdefault(hit.chunk_id, hit)
     ranked = sorted(hits.values(), key=lambda h: (-h.score, h.chunk_id))[:limit]
     return Found(ranked, expanded(found))
 

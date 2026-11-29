@@ -209,7 +209,8 @@ def downgrade() -> None:
         """ALTER TABLE knowledge_sources
           DROP COLUMN format, DROP COLUMN error, DROP COLUMN content_hash,
           DROP COLUMN refreshed_at, DROP COLUMN version, DROP COLUMN language,
-          DROP COLUMN updated_by, DROP COLUMN review, DROP COLUMN attempts, DROP COLUMN claimed_at"""
+          DROP COLUMN updated_by, DROP COLUMN review, DROP COLUMN attempts,
+          DROP COLUMN claimed_at"""
     )
     op.execute("ALTER TABLE knowledge_sources DROP CONSTRAINT knowledge_sources_type_check")
     op.execute(

@@ -23,10 +23,10 @@ STOPWORDS = frozenset(
     hai hain ho hoga hogi kya kyaa ka ki ke ko se me mein mai main par pe aur ya bhi to toh tha
     thi the kaise kaisa kaisi kitna kitni kitne kab kahan kaha kya koi kuch hum ham aap ap tum
     mera meri mere hamara hamari apna apni batao bataiye bataye bata chahiye milega milegi wala
-    wali wale ji haan nahi nahin na
+    wali wale ji haan nahi nahin na hota hoti hote raha rahi rahe
     है हैं हो था थी थे का की के को से में मैं पर और या भी तो क्या कैसे कितना कितनी कितने कब कहाँ
     कहां कोई कुछ हम आप तुम मेरा मेरी मेरे हमारा हमारी अपना अपनी बताओ बताइए बताएं चाहिए मिलेगा
-    मिलेगी वाला वाली वाले जी हाँ नहीं ना
+    मिलेगी वाला वाली वाले जी हाँ नहीं ना होता होती होते रहा रही रहे
     """.split()
 )
 

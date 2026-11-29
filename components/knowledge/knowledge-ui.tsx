@@ -30,7 +30,7 @@ export function StatusBadge({ source }: { source: Pick<KnowledgeSource, "status"
   if (source.status === "failed") return <Badge variant="danger" title={source.error ?? undefined}><AlertTriangle className="size-3" aria-hidden />Failed</Badge>;
   if (source.status === "needs_review") return <Badge variant="warning"><Clock className="size-3" aria-hidden />Waiting for review</Badge>;
   if (source.status === "outdated") return <Badge variant="warning">Outdated</Badge>;
-  return <Badge variant="success"><CheckCircle2 className="size-3" aria-hidden />Ready · {source.passages} passage{source.passages === 1 ? "" : "s"}</Badge>;
+  return <Badge variant="success" className="whitespace-nowrap"><CheckCircle2 className="size-3" aria-hidden />Ready · {source.passages} passage{source.passages === 1 ? "" : "s"}</Badge>;
 }
 
 export function InternalBadge() {
