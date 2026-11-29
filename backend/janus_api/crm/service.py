@@ -947,7 +947,7 @@ async def _existing_active_leads(
             .where(
                 Lead.tenant_id == tenant_id,
                 Lead.contact_id == contact.id,
-                Lead.stage.not_in(("won", "lost")),
+                Lead.stage.not_in(("converted", "lost")),
             )
             .order_by(Lead.id.desc())
             .limit(5)
@@ -1111,15 +1111,23 @@ async def list_customers(
 
     # Filter.
     if filter_kind == "active":
-        base = base.having(func.bool_or(Lead.stage.not_in(("won", "lost"))))
+        base = base.having(func.bool_or(Lead.stage.not_in(("converted", "lost"))))
     elif filter_kind == "won":
-        base = base.having(func.bool_or(Lead.stage == "won"))
+        # A lead whose deal was won stays "converted"; the win is on the deal.
+        won_deal = (
+            select(Deal.id)
+            .where(Deal.tenant_id == Lead.tenant_id, Deal.lead_id == Lead.id, Deal.stage == "won")
+            .exists()
+        )
+        base = base.having(func.bool_or(won_deal))
     elif filter_kind == "needs_attention":
         from datetime import UTC, datetime, timedelta
 
         cutoff = datetime.now(UTC) - timedelta(days=3)
         base = base.having(
-            func.bool_or((Lead.last_activity_at <= cutoff) & Lead.stage.not_in(("won", "lost")))
+            func.bool_or(
+                (Lead.last_activity_at <= cutoff) & Lead.stage.not_in(("converted", "lost"))
+            )
         )
 
     sub = base.subquery()
@@ -1368,7 +1376,9 @@ async def contact_bulk_stage(
             .where(
                 Lead.tenant_id == tenant_id,
                 Lead.contact_id.in_(contact_ids),
-                Lead.stage.not_in(("won", "lost")) if data.stage not in ("won", "lost") else True,
+                Lead.stage.not_in(("converted", "lost"))
+                if data.stage not in ("converted", "lost")
+                else True,
             )
             .with_for_update()
         )

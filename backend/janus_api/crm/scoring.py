@@ -152,7 +152,7 @@ async def bulk_score_leads(
             await db.execute(
                 select(Lead).where(
                     Lead.tenant_id == tenant_id,
-                    Lead.stage.not_in(("won", "lost")),
+                    Lead.stage.not_in(("converted", "lost")),
                 )
             )
         )
