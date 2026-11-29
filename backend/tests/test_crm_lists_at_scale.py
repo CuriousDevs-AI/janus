@@ -33,7 +33,8 @@ async def test_lead_list_counts_filters_and_sorts_on_the_server(
     assert len(page.json()) == 2 and page.headers["X-Total-Count"] == "5"
     # Newest first, and the next page continues without repeats.
     assert page.json()[0]["id"] == leads[-1]["id"]
-    nxt = await client.get(f"/v1/leads?limit=2&after_id={page.json()[-1]['id']}", headers=owner.headers)
+    last = page.json()[-1]["id"]
+    nxt = await client.get(f"/v1/leads?limit=2&after_id={last}", headers=owner.headers)
     assert {r["id"] for r in nxt.json()}.isdisjoint({r["id"] for r in page.json()})
 
     by_name = (await client.get("/v1/leads?sort=name", headers=owner.headers)).json()
@@ -133,7 +134,8 @@ async def test_deals_board_totals_paging_and_bulk_changes(
         json={"ids": ids[:2], "action": "stage", "stage": "qualified"},
     )
     assert moved.status_code == 200 and moved.json() == {"changed": 2, "failed": []}
-    board = {b["stage"]: b for b in (await client.get("/v1/deals/board", headers=owner.headers)).json()}
+    totals = (await client.get("/v1/deals/board", headers=owner.headers)).json()
+    board = {b["stage"]: b for b in totals}
     assert board["qualified"]["count"] == 2 and board["new"]["amount"] == "400.00"
     dated = await client.post(
         "/v1/deals/bulk", headers=owner.headers,
@@ -146,7 +148,9 @@ async def test_deals_board_totals_paging_and_bulk_changes(
         "X-Total-Count"
     ] == "3"
     lost = await client.post(
-        "/v1/deals/bulk", headers=owner.headers, json={"ids": ids, "action": "stage", "stage": "lost"}
+        "/v1/deals/bulk",
+        headers=owner.headers,
+        json={"ids": ids, "action": "stage", "stage": "lost"},
     )
     assert lost.status_code == 422
     # Someone else's deals are reported, not changed.
@@ -172,7 +176,8 @@ async def test_customers_filter_by_tag_and_deals_with_a_true_total(
         f"/v1/contacts/{first['customerId']}/tags", headers=owner.headers, json={"tagId": tag["id"]}
     )
     assert tagged.status_code == 204, tagged.text
-    assert (await client.get("/v1/customers", headers=owner.headers)).headers["X-Total-Count"] == "2"
+    everyone = await client.get("/v1/customers", headers=owner.headers)
+    assert everyone.headers["X-Total-Count"] == "2"
     only = await client.get(f"/v1/customers?tag_id={tag['id']}", headers=owner.headers)
     assert [r["name"] for r in only.json()] == ["Anand"] and only.headers["X-Total-Count"] == "1"
     none = await client.get("/v1/customers?has_deals=true", headers=owner.headers)

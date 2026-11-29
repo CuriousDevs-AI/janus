@@ -650,7 +650,7 @@ class ActivityRescheduleIn(BaseModel):
 
 class ActivityBulkIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ids: list[str] = Field(min_length=1, max_length=50)
+    ids: list[str] = Field(min_length=1, max_length=200)
     action: Literal["complete", "reassign", "reschedule", "delete"]
     assigneeId: str | None = None
     dueAt: datetime | None = None
