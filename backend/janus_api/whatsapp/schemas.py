@@ -354,6 +354,8 @@ class MessageOut(BaseModel):
     # 'phone' when typed in the WhatsApp Business app on the same number.
     source: str = "janus"
     subject: str | None = None
+    # Sent or written by a workflow: its name ("Automatic reply · Welcome").
+    automation: str | None = None
 
 
 class UsageOut(BaseModel):
@@ -417,3 +419,7 @@ class MailboxInput(BaseModel):
     smtpSecurity: Literal["starttls", "ssl"] = "starttls"
     smtpUsername: str = Field(default="", max_length=254)
     smtpPassword: SecretStr = Field(min_length=1, max_length=1024)
+
+
+class AiText(BaseModel):
+    text: str

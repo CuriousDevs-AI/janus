@@ -1,5 +1,6 @@
 import httpx
 
+from janus_api.business import engine
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
 
@@ -73,18 +74,18 @@ async def test_templates_start_by_hand_and_only_automation_managers_change_folde
     assert len(templates) >= 3
     # Every template runs as it is once its channel or project is chosen: no step Janus refuses.
     for item in templates:
-        assert item["trigger"]["type"] in {
-            "lead_created",
-            "ticket_created",
-            "spend_requested",
-            "credit_note_raised",
-        }
-        assert item["needs"]
-        assert all(
-            (step["action"], step["module"])
-            in {("send_notification", "communication"), ("create_task", "projects_delivery")}
-            for step in item["steps"]
-        )
+        assert item["trigger"]["type"] in engine.EVENT_TRIGGERS
+        assert not engine.refusals(item["steps"])
+        if item["trigger"]["type"] in engine.CHAT_TRIGGERS:
+            # Chat templates need nothing chosen: they are ready as they are.
+            assert not item["needs"] and engine.problems(item["trigger"], item["steps"]) == []
+        else:
+            assert item["needs"]
+            assert all(
+                (step["action"], step["module"])
+                in {("send_notification", "communication"), ("create_task", "projects_delivery")}
+                for step in item["steps"]
+            )
 
     refused = await client.post(
         "/v1/business/automation-folders", headers=agent, json={"name": "Mine"}
@@ -103,6 +104,7 @@ async def test_the_editor_catalog_offers_what_runs(
         "ticket_created",
         "spend_requested",
         "credit_note_raised",
+        *engine.CHAT_TRIGGERS,
     ]
     assert {"crm_sales", "hr_people"} <= {module["id"] for module in catalog["modules"]}
     assert any(module["connected"] for module in catalog["modules"])

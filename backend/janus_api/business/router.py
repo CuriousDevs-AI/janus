@@ -116,7 +116,9 @@ async def all_settings(actor: SettingsManager, db: Db) -> list[schemas.BusinessS
 
 
 @router.get("/business/settings/{category}", response_model=schemas.BusinessSettingsOut)
-async def get_settings(category: str, actor: SettingsManager, db: Db) -> schemas.BusinessSettingsOut:
+async def get_settings(
+    category: str, actor: SettingsManager, db: Db
+) -> schemas.BusinessSettingsOut:
     return await service.get_settings(db, actor.session.tenant_id, category)
 
 
@@ -245,6 +247,90 @@ TEMPLATES = [
 ]
 
 
+def _chat_step(action: str, title: str, config: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": action,
+        "type": "action",
+        "module": "crm_sales",
+        "action": action,
+        "title": title,
+        "config": config,
+    }
+
+
+TEMPLATES += [
+    schemas.TemplateOut(
+        id="chat-after-hours",
+        name="Reply to chats after working hours",
+        description="When a customer writes outside 9:30 AM to 6:30 PM (Monday to Saturday), "
+        "tell them when you will reply, once a day per chat. A person still owes the answer.",
+        trigger={"type": "chat_message", "hours": "outside", "from": "09:30", "to": "18:30"},
+        steps=[
+            _chat_step(
+                "send_chat_message",
+                "Send the after-hours reply",
+                {
+                    "message": "Hi {{chat.first_name}}, thanks for your message. We are closed "
+                    "right now and will reply by 10 AM.",
+                    "oncePerDay": True,
+                },
+            )
+        ],
+        modules=["CRM & Sales"],
+        needs=[],
+    ),
+    schemas.TemplateOut(
+        id="chat-welcome",
+        name="Welcome every new chat",
+        description="Answer a new customer at once so they know they reached the right place, "
+        "while the chat goes to its owner.",
+        trigger={"type": "chat_started"},
+        steps=[
+            _chat_step(
+                "send_chat_message",
+                "Send a welcome",
+                {
+                    "message": "Hi {{chat.first_name}}, thanks for reaching out. "
+                    "{{chat.assignee}} will help you shortly.",
+                    "oncePerDay": True,
+                },
+            )
+        ],
+        modules=["CRM & Sales"],
+        needs=[],
+    ),
+    schemas.TemplateOut(
+        id="chat-summary-on-close",
+        name="Summarise every closed chat",
+        description="When a chat is closed, save a short AI summary as an internal note, so the "
+        "next person knows the story. Needs your AI key in Settings → AI.",
+        trigger={"type": "chat_closed"},
+        steps=[_chat_step("summarize_chat", "Save an AI summary note", {})],
+        modules=["CRM & Sales"],
+        needs=[],
+    ),
+    schemas.TemplateOut(
+        id="chat-overdue-escalate",
+        name="Hand overdue chats to someone free",
+        description="When a reply is overdue, give the chat to the next available person and "
+        "leave a note saying why.",
+        trigger={"type": "chat_overdue"},
+        steps=[
+            _chat_step(
+                "assign_chat", "Give it to the next available person", {"assignTo": "round_robin"}
+            ),
+            _chat_step(
+                "add_chat_note",
+                "Note why",
+                {"note": "Moved because the reply was overdue (was with {{chat.assignee}})."},
+            ),
+        ],
+        modules=["CRM & Sales"],
+        needs=[],
+    ),
+]
+
+
 MODULE_LABELS = {
     "crm_sales": "CRM & Sales",
     "hr_people": "HR & People",
@@ -264,6 +350,12 @@ CORE_ACTIONS = [
     {"type": "create_activity", "label": "Create CRM activity", "module": "crm_sales"},
     {"type": "add_tag", "label": "Tag lead", "module": "crm_sales"},
     {"type": "create_deal", "label": "Create deal from lead", "module": "crm_sales"},
+    {"type": "send_chat_message", "label": "Chat: send a message", "module": "crm_sales"},
+    {"type": "assign_chat", "label": "Chat: assign", "module": "crm_sales"},
+    {"type": "add_chat_note", "label": "Chat: add a note", "module": "crm_sales"},
+    {"type": "tag_chat", "label": "Chat: tag", "module": "crm_sales"},
+    {"type": "close_chat", "label": "Chat: close", "module": "crm_sales"},
+    {"type": "summarize_chat", "label": "Chat: AI summary note", "module": "crm_sales"},
 ]
 TRIGGERS: list[dict[str, object]] = [
     {"type": "manual", "label": "Run by hand"},
@@ -283,6 +375,11 @@ TRIGGERS: list[dict[str, object]] = [
         "label": "When a credit note or write-off is raised",
         "module": "finance_accounting",
     },
+    {"type": "chat_started", "label": "When a new customer chat starts", "module": "crm_sales"},
+    {"type": "chat_message", "label": "When a customer sends a message", "module": "crm_sales"},
+    {"type": "chat_overdue", "label": "When a chat reply is overdue", "module": "crm_sales"},
+    {"type": "chat_closed", "label": "When a chat is closed", "module": "crm_sales"},
+    {"type": "chat_opted_out", "label": "When a customer sends STOP", "module": "crm_sales"},
 ]
 
 

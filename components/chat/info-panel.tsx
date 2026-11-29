@@ -5,6 +5,7 @@ import {
   Building2,
   CalendarClock,
   Handshake,
+  Sparkles,
   ChevronDown,
   ExternalLink,
   Phone,
@@ -72,6 +73,32 @@ export function InfoPanel({
   const addable = (agents.data ?? []).filter(
     (a) => a.userId !== thread.assignedUserId && !thread.members.some((m) => m.userId === a.userId),
   );
+
+  const [summary, setSummary] = useState("");
+  const [summarising, setSummarising] = useState(false);
+  async function summarise() {
+    setSummarising(true);
+    try {
+      setSummary((await api<{ text: string }>(`/whatsapp/conversations/${thread.id}/ai/summary`, { method: "POST" })).text);
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setSummarising(false);
+    }
+  }
+  async function saveSummary() {
+    try {
+      await api(`/whatsapp/conversations/${thread.id}/notes`, {
+        method: "POST",
+        body: JSON.stringify({ body: `Summary (AI):\n${summary}`.slice(0, 4000), mentions: [] }),
+      });
+      toast.success("Saved as a note.");
+      setSummary("");
+      onChanged();
+    } catch (e) {
+      toast.error(message(e));
+    }
+  }
 
   async function addMember(userId: string) {
     try {
@@ -400,6 +427,24 @@ export function InfoPanel({
               </Button>
             </form>
           </div>
+        )}
+      </div>
+
+      {/* AI summary */}
+      <div className="border-b border-border p-4">
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><Sparkles className="size-3" /> Summary</span>
+          <button type="button" disabled={summarising} onClick={() => void summarise()} className="text-[11px] text-accent disabled:opacity-60">
+            {summarising ? "Reading the chat…" : summary ? "Again" : "Summarise"}
+          </button>
+        </div>
+        {summary ? (
+          <div className="mt-2 flex flex-col gap-2">
+            <p className="whitespace-pre-wrap text-xs leading-relaxed">{summary}</p>
+            <button type="button" onClick={() => void saveSummary()} className="self-start text-[11px] text-accent">Save as a note</button>
+          </div>
+        ) : (
+          <p className="mt-1 text-[11px] text-muted-foreground">A few lines on what they want and what is next, from your company&apos;s AI. Handy before taking over a chat.</p>
         )}
       </div>
 

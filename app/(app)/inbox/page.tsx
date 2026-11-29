@@ -20,6 +20,7 @@ import {
   Phone,
   RotateCcw,
   Send,
+  Sparkles,
   StickyNote,
   UserPlus,
   X,
@@ -429,6 +430,32 @@ const EMPTY_VIEW: Record<ChatView, string> = {
   closed: "No closed chats.",
   all: "No open chats.",
 };
+
+/** Asks the company's AI for a reply the agent then edits; it never sends anything itself. */
+function SuggestButton({ chatId, onText }: { chatId: string; onText: (text: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      title="Draft a reply with AI from this conversation and the CRM; you edit it before sending"
+      className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-60"
+      onClick={async () => {
+        setBusy(true);
+        try {
+          const result = await api<{ text: string }>(`/whatsapp/conversations/${chatId}/ai/suggest`, { method: "POST" });
+          onText(result.text);
+        } catch (e) {
+          toast.error(message(e));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <Sparkles className="size-3" /> {busy ? "Thinking…" : "Suggest"}
+    </button>
+  );
+}
 
 /** "waiting 12 min", red once past the reply target. */
 function Waiting({ since, due }: { since: string; due: string | null }) {
@@ -1173,6 +1200,7 @@ function EmailComposer({
           <button type="button" onClick={() => input.current?.click()} disabled={uploading} className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground">
             <Paperclip className="size-3" /> {uploading ? "Uploading…" : "Attach"}
           </button>
+          <SuggestButton chatId={thread.id} onText={(text) => setBody(text)} />
           {file && (
             <span className="flex min-w-0 items-center gap-1 bg-surface-2 px-2 py-0.5 text-[11px]">
               <span className="truncate">{file.filename}</span>
@@ -1407,6 +1435,9 @@ function ReplyComposer({
             >
               <Zap className="size-3" /> Quick replies
             </button>
+          )}
+          {mode === "text" && canReply && (
+            <SuggestButton chatId={thread.id} onText={(text) => setBody(text)} />
           )}
         </div>
         {showQuickReplies && mode === "text" && (

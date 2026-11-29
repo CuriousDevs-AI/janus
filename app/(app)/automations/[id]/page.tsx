@@ -19,7 +19,7 @@ import { useApi } from "@/lib/api/use-api";
 import type { BusinessAutomationCatalog, BusinessWorkflowRun, BusinessWorkflowStep } from "@/lib/types";
 import { toast } from "sonner";
 import { WorkspaceCopyDialog, workspaceCopyOptions } from "@/components/workspace-copy-dialog";
-import { StepConfigForm } from "@/components/business/step-config-form";
+import { CHAT_TRIGGERS, StepConfigForm } from "@/components/business/step-config-form";
 
 type WorkflowRecord = {
   id: string;
@@ -290,6 +290,18 @@ function EditorSurface({ editing, workflow, selectedStepId, selectedStep, panelT
 /** Only the steps Janus carries out (engine.SUPPORTED): a workflow with any other step is refused. */
 const paletteNodes = [
   { group: "Steps Janus carries out", nodes: [{ label: "Post in Team Chat", kind: "action", module: "communication", action: "send_notification" }, { label: "Add a project task", kind: "action", module: "projects_delivery", action: "create_task" }, { label: "Wait for approval", kind: "action", module: "business", action: "approval" }] },
+  { group: "CRM and chats", nodes: [
+    { label: "Chat: send a message", kind: "action", module: "crm_sales", action: "send_chat_message" },
+    { label: "Chat: assign", kind: "action", module: "crm_sales", action: "assign_chat" },
+    { label: "Chat: add a note", kind: "action", module: "crm_sales", action: "add_chat_note" },
+    { label: "Chat: tag", kind: "action", module: "crm_sales", action: "tag_chat" },
+    { label: "Chat: close", kind: "action", module: "crm_sales", action: "close_chat" },
+    { label: "Chat: AI summary note", kind: "action", module: "crm_sales", action: "summarize_chat" },
+    { label: "Lead: change stage", kind: "action", module: "crm_sales", action: "update_lead_stage" },
+    { label: "Lead: assign owner", kind: "action", module: "crm_sales", action: "assign_owner" },
+    { label: "Lead: tag", kind: "action", module: "crm_sales", action: "add_tag" },
+    { label: "Lead: plan an activity", kind: "action", module: "crm_sales", action: "create_activity" },
+  ] },
 ];
 
 function NodePalette({ editing, onAdd }: { editing: boolean; onAdd: (kind: string, module?: string, action?: string) => void }) {
@@ -352,7 +364,7 @@ function StepPanel({ editing, workflow, selectedStepId, selectedStep, panelTab, 
 }
 
 function SetupPanel({ editing, isTrigger, step, trigger, catalog, catalogError, onUpdate, onTrigger }: { editing: boolean; isTrigger: boolean; step?: BusinessWorkflowStep; trigger: Record<string, unknown>; catalog?: BusinessAutomationCatalog; catalogError?: string; onUpdate: (id: string, patch: Partial<BusinessWorkflowStep>) => void; onTrigger: (trigger: Record<string, unknown>) => void }) {
-  if (isTrigger) return <div className="grid gap-4"><Field label="Trigger type" id="trigger-type"><select disabled={!editing} id="trigger-type" value={String(trigger.type ?? "manual")} onChange={(e) => onTrigger({ ...trigger, type: e.target.value })} className="h-9 w-full border border-input bg-surface px-3 text-sm">{(catalog?.triggers?.length ? catalog.triggers : [{ type: "manual", label: "Run by hand" }]).map((item) => <option key={String(item.type)} value={String(item.type)}>{String(item.label ?? item.type)}</option>)}</select></Field><p className="text-xs leading-5 text-muted-foreground">{triggerHelp[String(trigger.type ?? "manual")] ?? "Runs when this happens."}</p>{catalogError && <p className="text-xs text-amber-700">Connected trigger catalog unavailable: {catalogError}</p>}</div>;
+  if (isTrigger) return <div className="grid gap-4"><Field label="Trigger type" id="trigger-type"><select disabled={!editing} id="trigger-type" value={String(trigger.type ?? "manual")} onChange={(e) => onTrigger({ ...trigger, type: e.target.value })} className="h-9 w-full border border-input bg-surface px-3 text-sm">{(catalog?.triggers?.length ? catalog.triggers : [{ type: "manual", label: "Run by hand" }]).map((item) => <option key={String(item.type)} value={String(item.type)}>{String(item.label ?? item.type)}</option>)}</select></Field><p className="text-xs leading-5 text-muted-foreground">{triggerHelp[String(trigger.type ?? "manual")] ?? "Runs when this happens."}</p>{CHAT_TRIGGERS.includes(String(trigger.type)) && <ChatTriggerFilters trigger={trigger} editing={editing} onTrigger={onTrigger} />}{catalogError && <p className="text-xs text-amber-700">Connected trigger catalog unavailable: {catalogError}</p>}</div>;
   if (!step) return <p className="text-xs text-muted-foreground">Select the trigger or a step on the canvas.</p>;
   const modules = catalog?.modules?.length ? catalog.modules : fallbackConnectedModules;
   const options = catalog?.actions?.length ? catalog.actions.filter((item) => !item.module || item.module === step.module) : fallbackStepActions;
@@ -410,6 +422,21 @@ function Field({ label, id, children }: { label: string; id: string; children: R
 function StatusBadge({ status }: { status: string }) { const normalized = normalizeStatus(status); return <Badge variant={normalized === "on" ? "success" : normalized === "error" ? "danger" : normalized === "draft" ? "warning" : "neutral"}>{normalized === "on" ? "On" : normalized === "off" ? "Off" : normalized === "error" ? "Error" : "Draft"}</Badge>; }
 function normalizeStatus(status: string) { return status === "active" || status === "on" ? "on" : status === "paused" || status === "off" ? "off" : status === "needs_attention" ? "error" : status; }
 function normalizeWorkflow(value: WorkflowRecord): WorkflowRecord { const actions = Array.isArray(value.actions) ? value.actions : []; const steps = Array.isArray(value.steps) && value.steps.length ? value.steps : actions.map((action, index) => { const raw = typeof action === "object" && action !== null ? action as Record<string, unknown> : {}; const actionName = typeof raw.action === "string" ? raw.action : typeof raw.type === "string" ? raw.type : String(action); return { id: String(raw.id ?? "step-" + index), type: String(raw.type ?? "action"), module: typeof raw.module === "string" ? raw.module : undefined, action: actionName, title: typeof raw.title === "string" ? raw.title : actionName.replaceAll("_", " "), config: raw.config && typeof raw.config === "object" ? raw.config as Record<string, unknown> : {}, disabled: raw.disabled === true }; }); return { ...emptyWorkflow, ...value, scope: "business", steps, actions }; }
+/** Which chat events start the workflow: one number or inbox, a keyword, only after hours. */
+function ChatTriggerFilters({ trigger, editing, onTrigger }: { trigger: Record<string, unknown>; editing: boolean; onTrigger: (trigger: Record<string, unknown>) => void }) {
+  const numbers = useApi<{ id: string; label: string; displayPhone: string }[]>("/whatsapp/numbers");
+  const set = (key: string, value: unknown) => onTrigger({ ...trigger, [key]: value || undefined });
+  const type = String(trigger.type);
+  const afterHours = trigger.hours === "outside";
+  return <div className="grid gap-3 border-t border-border pt-3">
+    <Field label="Only on" id="trigger-number"><select disabled={!editing} id="trigger-number" value={String(trigger.numberId ?? "")} onChange={(e) => set("numberId", e.target.value)} className="h-9 w-full border border-input bg-surface px-3 text-sm"><option value="">Any number or inbox</option>{(numbers.data ?? []).map((n) => <option key={n.id} value={n.id}>{n.label || n.displayPhone}</option>)}</select></Field>
+    {type === "chat_message" && <Field label="Only when the message has the word" id="trigger-keyword"><Input disabled={!editing} id="trigger-keyword" value={String(trigger.keyword ?? "")} maxLength={60} placeholder="price" onChange={(e) => set("keyword", e.target.value)} /></Field>}
+    {type === "chat_closed" && <Field label="Only when closed as" id="trigger-reason"><select disabled={!editing} id="trigger-reason" value={String(trigger.reason ?? "")} onChange={(e) => set("reason", e.target.value)} className="h-9 w-full border border-input bg-surface px-3 text-sm"><option value="">Any reason</option>{[["resolved", "Resolved"], ["deal_won", "Deal won"], ["deal_lost", "Deal lost"], ["no_response", "No response"], ["spam", "Spam"]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>}
+    {(type === "chat_message" || type === "chat_started") && <label className="flex items-center gap-2 text-xs"><input type="checkbox" disabled={!editing} checked={afterHours} onChange={(e) => onTrigger({ ...trigger, hours: e.target.checked ? "outside" : undefined, from: trigger.from ?? "09:30", to: trigger.to ?? "18:30" })} /> Only outside working hours (India time)</label>}
+    {afterHours && <div className="grid grid-cols-3 gap-2"><Field label="Opens" id="trigger-from"><Input type="time" disabled={!editing} id="trigger-from" value={String(trigger.from ?? "09:30")} onChange={(e) => set("from", e.target.value)} /></Field><Field label="Closes" id="trigger-to"><Input type="time" disabled={!editing} id="trigger-to" value={String(trigger.to ?? "18:30")} onChange={(e) => set("to", e.target.value)} /></Field><Field label="Days" id="trigger-days"><select disabled={!editing} id="trigger-days" value={String(trigger.days ?? "")} onChange={(e) => set("days", e.target.value)} className="h-9 w-full border border-input bg-surface px-2 text-sm"><option value="">Mon–Sat</option><option value="all">Every day</option></select></Field></div>}
+  </div>;
+}
+
 /** When each trigger starts a run, in words: once for each new record, never for earlier ones. */
 const triggerHelp: Record<string, string> = {
   manual: "Runs only when someone presses Run on the Workflows page.",
@@ -417,8 +444,13 @@ const triggerHelp: Record<string, string> = {
   ticket_created: "Runs once for each support ticket opened from now on.",
   spend_requested: "Runs once for each spend request raised in Finance from now on.",
   credit_note_raised: "Runs once for each credit note or write-off raised in Finance from now on.",
+  chat_started: "Runs once when a customer starts a new chat (WhatsApp or email), after it gets its owner.",
+  chat_message: "Runs for each customer message (not auto-replies). Narrow it with a keyword, a number or after-hours.",
+  chat_overdue: "Runs once each time a chat passes its reply target (set the targets on the number).",
+  chat_closed: "Runs when someone closes a chat.",
+  chat_opted_out: "Runs when a customer sends STOP.",
 };
-const triggerWords: Record<string, string> = { manual: "Run by hand", lead_created: "When a lead is captured", ticket_created: "When a support ticket is opened", spend_requested: "When a spend request is raised", credit_note_raised: "When a credit note or write-off is raised" };
+const triggerWords: Record<string, string> = { manual: "Run by hand", lead_created: "When a lead is captured", ticket_created: "When a support ticket is opened", spend_requested: "When a spend request is raised", credit_note_raised: "When a credit note or write-off is raised", chat_started: "When a new customer chat starts", chat_message: "When a customer sends a message", chat_overdue: "When a chat reply is overdue", chat_closed: "When a chat is closed", chat_opted_out: "When a customer sends STOP" };
 function triggerText(trigger: Record<string, unknown>) { const value = typeof trigger.type === "string" ? trigger.type : typeof trigger.event === "string" ? trigger.event : ""; return triggerWords[value] ?? (value ? value.replaceAll("_", " ") : "Choose how it starts"); }
 function stepSummary(step: BusinessWorkflowStep) {
   if (step.disabled) return "Switched off";
@@ -426,7 +458,20 @@ function stepSummary(step: BusinessWorkflowStep) {
   if (step.action === "send_notification") return config.channel ? `Posts in #${String(config.channel)}` : "Choose a channel";
   if (step.action === "create_task") return config.project ? `Adds a task, due ${Number(config.dueInDays ?? 1) === 0 ? "the same day" : `in ${Number(config.dueInDays ?? 1)} day${Number(config.dueInDays ?? 1) === 1 ? "" : "s"}`}` : "Choose a project";
   if (["approval", "request_approval", "require_approval"].includes(step.action ?? "")) return "Waits for someone to approve";
-  return "Janus does not carry this out";
+  const words: Record<string, string> = {
+    send_chat_message: config.templateName ? `Sends template ${String(config.templateName)}` : config.message ? "Sends an automatic message" : "Write the message",
+    assign_chat: config.assignTo === "round_robin" ? "Gives it to the next free person" : config.assignTo ? "Gives it to a set person" : "Choose who gets it",
+    add_chat_note: config.note ? "Adds an internal note" : "Write the note",
+    tag_chat: config.tagName ? `Tags “${String(config.tagName)}”` : "Enter the tag",
+    close_chat: config.reason ? `Closes as ${String(config.reason).replaceAll("_", " ")}` : "Choose the reason",
+    summarize_chat: "Saves an AI summary note",
+    update_lead_stage: config.stage ? `Moves the lead to ${String(config.stage)}` : "Choose the stage",
+    assign_owner: config.ownerId ? "Assigns the lead" : "Choose the owner",
+    add_tag: config.tagName ? `Tags the lead “${String(config.tagName)}”` : "Enter the tag",
+    create_activity: config.subject ? "Plans an activity" : "Describe the activity",
+    create_deal: "Creates a deal from the lead",
+  };
+  return words[step.action ?? ""] ?? "Janus does not carry this out";
 }
 function moduleLabel(value: string) { return value.replaceAll("_", " ").replace(/\b\w/g, (char) => char.toUpperCase()); }
 function hasOutboundMessage(workflow: WorkflowRecord) { return workflow.steps.some((step) => ["send_whatsapp", "send_email", "bulk_message"].includes(step.action ?? "")); }

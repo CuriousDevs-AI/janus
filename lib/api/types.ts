@@ -280,6 +280,8 @@ export interface WhatsAppMessage {
   /** "phone" when typed in the WhatsApp Business app on the same number. */
   source: "janus" | "phone";
   subject: string | null;
+  /** Sent or written by a workflow: its name. */
+  automation: string | null;
 }
 export interface ChatMediaFile {
   id: string;

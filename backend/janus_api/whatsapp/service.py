@@ -567,6 +567,9 @@ def message_out(
         reactions=dict(row.reactions or {}),
         source=row.source,
         subject=row.subject,
+        automation=str(row.payload.get("workflow_name"))
+        if row.payload.get("workflow_name")
+        else None,
         id=str(row.id),
         direction=row.direction,
         kind=row.kind,
@@ -1212,6 +1215,10 @@ async def update_status(
             text = f"{who} marked this pending (waiting on the customer)"
     routing.system_event(db, thread, text, "status", actor.user.id, status=thread.status)
     await db.flush()
+    if status == "closed":
+        from janus_api.whatsapp.automation import fire
+
+        await fire(db, thread, "chat_closed", reason=reason or "")
     record(
         db,
         "whatsapp.conversation_status",

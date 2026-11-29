@@ -40,7 +40,24 @@ SUPPORTED: dict[str, frozenset[str]] = {
     "create_activity": frozenset({"crm_sales"}),
     "add_tag": frozenset({"crm_sales"}),
     "create_deal": frozenset({"crm_sales"}),
+    # Customer chats (WhatsApp and email): the steps of an auto-reply or a hand-off.
+    "send_chat_message": frozenset({"crm_sales"}),
+    "assign_chat": frozenset({"crm_sales"}),
+    "add_chat_note": frozenset({"crm_sales"}),
+    "tag_chat": frozenset({"crm_sales"}),
+    "close_chat": frozenset({"crm_sales"}),
+    "summarize_chat": frozenset({"crm_sales"}),
 }
+CHAT_ACTIONS = frozenset(
+    {
+        "send_chat_message",
+        "assign_chat",
+        "add_chat_note",
+        "tag_chat",
+        "close_chat",
+        "summarize_chat",
+    }
+)
 # Why a step Janus does not carry out is refused, when there is more to say than "not yet".
 UNSUPPORTED_REASONS = {
     ("create_task", "crm_sales"): (
@@ -48,9 +65,17 @@ UNSUPPORTED_REASONS = {
         "Use a Projects & Delivery task or a Team Chat message instead."
     ),
 }
+CHAT_TRIGGERS = ("chat_started", "chat_message", "chat_overdue", "chat_closed", "chat_opted_out")
 EVENT_TRIGGERS = (
-    "lead_created", "ticket_created", "spend_requested", "credit_note_raised",
-    "deal_won", "deal_lost", "deal_stage_changed", "deal_reopened",
+    "lead_created",
+    "ticket_created",
+    "spend_requested",
+    "credit_note_raised",
+    "deal_won",
+    "deal_lost",
+    "deal_stage_changed",
+    "deal_reopened",
+    *CHAT_TRIGGERS,
 )
 # The fields of the record a run is about, by record: {"lead": {"name": ...}}.
 Values = dict[str, dict[str, Any]]
@@ -117,6 +142,12 @@ REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "add_tag": (("tagName", "enter the tag name"),),
     "create_deal": (),
+    "send_chat_message": (),  # a message or a template: checked in problems()
+    "assign_chat": (("assignTo", "choose who gets the chat"),),
+    "add_chat_note": (("note", "write the note"),),
+    "tag_chat": (("tagName", "enter the tag name"),),
+    "close_chat": (("reason", "choose why the chat is closed"),),
+    "summarize_chat": (),
 }
 # The record a workflow's trigger gives its steps, for {{lead.name}} and the like.
 TRIGGER_RECORD = {
@@ -124,13 +155,17 @@ TRIGGER_RECORD = {
     "ticket_created": "ticket",
     "spend_requested": "spend",
     "credit_note_raised": "credit_note",
+    **{trigger: "chat" for trigger in CHAT_TRIGGERS},
 }
+# A chat's run also knows the chat's lead, so lead steps and {{lead.name}} work there too.
+ALSO_GIVES = {trigger: {"lead"} for trigger in CHAT_TRIGGERS}
 # Each record in words, for a step that uses a field its trigger does not give.
 RECORD_WORDS = {
     "lead": "lead",
     "ticket": "ticket",
     "spend": "spend request",
     "credit_note": "credit note or write-off",
+    "chat": "customer chat",
 }
 
 
@@ -145,7 +180,9 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
     ]
     if not enabled:
         return ["Add a step: this workflow does nothing yet."]
-    record = TRIGGER_RECORD.get(str((trigger or {}).get("type") or ""))
+    trigger_type = str((trigger or {}).get("type") or "")
+    record = TRIGGER_RECORD.get(trigger_type)
+    given = {record, *ALSO_GIVES.get(trigger_type, set())}
     for index, step in enabled:
         action, module = step_action(step)
         if not is_supported(action, module) or not isinstance(step, dict):
@@ -155,9 +192,18 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
         for field, ask in REQUIRED.get(action, ()):
             if not str(config.get(field) or "").strip():
                 found.append(f"Step {index + 1}: {ask}.")
-        for field, _ in REQUIRED.get(action, ()):
+        if action in CHAT_ACTIONS and record != "chat":
+            found.append(f"Step {index + 1}: chat steps need a workflow that starts from a chat.")
+        if action == "send_chat_message" and not (
+            str(config.get("message") or "").strip() or str(config.get("templateName") or "")
+        ):
+            found.append(f"Step {index + 1}: write the message or choose a template.")
+        fields = [f for f, _ in REQUIRED.get(action, ())]
+        if action == "send_chat_message":
+            fields += ["message", "subject"]
+        for field in fields:
             for match in TOKEN.finditer(str(config.get(field) or "")):
-                if match.group(1) != record:
+                if match.group(1) not in given:
                     found.append(
                         f"Step {index + 1} uses {match.group(0)}, but this workflow does not start"
                         f" from a {RECORD_WORDS.get(match.group(1), match.group(1))}."
@@ -192,10 +238,47 @@ def initial_status(workflow: AutomationWorkflow) -> str:
     return "pending_approval" if workflow.requires_approval else "queued"
 
 
+def _in_hours(moment: Any, start: str, end: str, every_day: bool = False) -> bool:
+    """Whether an instant falls in working hours, India time: Monday to Saturday, or every
+    day when the business opens on Sundays too."""
+    from datetime import timezone
+
+    local = moment.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    clock = local.strftime("%H:%M")
+    return bool((every_day or local.weekday() < 6) and start <= clock < end)
+
+
+def matches(trigger: dict[str, Any], facts: dict[str, Any]) -> bool:
+    """The trigger's own filters, for events that carry facts (chats): a keyword in the
+    message, one number or inbox, only outside working hours, one closing reason."""
+    keyword = str(trigger.get("keyword") or "").strip().casefold()
+    if keyword and not re.search(
+        rf"(?<!\w){re.escape(keyword)}(?!\w)", str(facts.get("text") or "").casefold()
+    ):
+        return False
+    number = str(trigger.get("numberId") or "")
+    if number and number != str(facts.get("number_id") or ""):
+        return False
+    reason = str(trigger.get("reason") or "")
+    if reason and reason != str(facts.get("reason") or ""):
+        return False
+    if trigger.get("hours") == "outside" and facts.get("at") is not None:
+        start = str(trigger.get("from") or "09:30")
+        end = str(trigger.get("to") or "18:30")
+        if _in_hours(facts["at"], start, end, trigger.get("days") == "all"):
+            return False
+    return True
+
+
 async def enqueue_event(
-    db: AsyncSession, tenant_id: int, event: str, record_ref: dict[str, int]
+    db: AsyncSession,
+    tenant_id: int,
+    event: str,
+    record_ref: dict[str, int],
+    facts: dict[str, Any] | None = None,
 ) -> None:
-    """Start a run of every switched-on workflow this event triggers. Runs wait for the worker."""
+    """Start a run of every switched-on workflow this event triggers. Runs wait for the worker.
+    Facts (a chat's message, number, time) let a trigger filter which events start it."""
     workflows = (
         await db.scalars(
             select(AutomationWorkflow).where(
@@ -205,6 +288,8 @@ async def enqueue_event(
             )
         )
     ).all()
+    if facts is not None:
+        workflows = [w for w in workflows if matches(dict(w.trigger or {}), facts)]
     for workflow in workflows:
         status = initial_status(workflow)
         db.add(
@@ -297,6 +382,14 @@ async def _context(db: AsyncSession, run: AutomationExecution) -> Values:
             "requested_by": spend.requested_by_name,
             "budget_line": spend.budget_line_key,
         }
+    chat_id = run.event.get("conversation_id")
+    if isinstance(chat_id, int):
+        from janus_api.whatsapp.automation import chat_values
+
+        found_chat = await chat_values(db, run.tenant_id, chat_id)
+        if found_chat is None:
+            raise StepError("record_missing", "The chat this run is about no longer exists.")
+        values["chat"] = found_chat
     note_id = run.event.get("credit_note_id")
     if isinstance(note_id, int):
         from janus_api.finance.models import FinanceCreditNote, FinanceInvoice
@@ -605,9 +698,7 @@ async def _create_activity(
     # One activity per run and step: a retried step finds the one it already made.
     key = f"workflow-run-{run.id}-{index}"
     existing = await db.scalar(
-        select(Activity.id).where(
-            Activity.tenant_id == run.tenant_id, Activity.source_key == key
-        )
+        select(Activity.id).where(Activity.tenant_id == run.tenant_id, Activity.source_key == key)
     )
     if existing is None:
         due_days = config.get("dueInDays")
@@ -782,6 +873,39 @@ async def _create_deal(
     }
 
 
+def _chat(action: str) -> Any:
+    async def step(
+        db: AsyncSession,
+        run: AutomationExecution,
+        index: int,
+        config: dict[str, Any],
+        values: Values,
+        who: Runner,
+    ) -> dict[str, Any]:
+        from janus_api.whatsapp import automation
+
+        chat_id = run.event.get("conversation_id")
+        if not isinstance(chat_id, int):
+            raise StepError("missing_record", "This run is not about a chat.")
+
+        def fill(key: str, value: Any) -> Any:
+            if isinstance(value, str) and value.strip():
+                return _fill(value, values, key)
+            if isinstance(value, list):
+                return [fill(key, item) for item in value]
+            return value
+
+        filled = {key: fill(key, value) for key, value in config.items()}
+        try:
+            return await automation.run_step(
+                db, action, run.tenant_id, chat_id, filled, who.user_id, who.permissions, run
+            )
+        except automation.ChatStepError as error:
+            raise StepError(error.code, error.message) from error
+
+    return step
+
+
 HANDLERS = {
     "send_notification": _send_notification,
     "create_task": _create_task,
@@ -790,6 +914,7 @@ HANDLERS = {
     "create_activity": _create_activity,
     "add_tag": _add_tag,
     "create_deal": _create_deal,
+    **{action: _chat(action) for action in CHAT_ACTIONS},
 }
 
 

@@ -301,6 +301,9 @@ async def sla_alert_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         ).one()
         thread.sla_alerted_at = now()
         system_event(db, thread, "Reply overdue: the reply target has passed", "sla_breached")
+        from janus_api.whatsapp.automation import fire
+
+        await fire(db, thread, "chat_overdue", text=thread.last_message_body or "")
         who = thread.assigned_user_id or account.fallback_user_id
         if who is not None:
             notify(

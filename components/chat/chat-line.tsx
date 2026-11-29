@@ -51,7 +51,7 @@ export function ChatLine({
         </p>
         <p className="whitespace-pre-wrap break-words">{withMentions(m.body, mentioned)}</p>
         <p className="mt-1 text-right text-[10px] text-muted-foreground">
-          {m.senderName ?? "Teammate"} · {time(m.createdAt)}
+          {m.automation ? `Workflow · ${m.automation}` : m.senderName ?? "Teammate"} · {time(m.createdAt)}
         </p>
       </div>
     </div>

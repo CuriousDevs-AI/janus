@@ -7,7 +7,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
-from janus_api.whatsapp import ingest, live, providers, schemas, service
+from janus_api.whatsapp import assist, ingest, live, providers, schemas, service
 
 router = APIRouter(prefix="/v1", tags=["WhatsApp"])
 Manager = Annotated[Actor, Depends(require("sources:manage"))]
@@ -182,6 +182,20 @@ async def typing(conversation_id: Identifier, actor: Sender, db: Db) -> Response
     """Shows "typing…" to the customer (and marks their message read)."""
     await service.signal_read(db, actor, conversation_id, typing=True)
     return Response(status_code=204)
+
+
+@router.post("/whatsapp/conversations/{conversation_id}/ai/suggest", response_model=schemas.AiText)
+async def ai_suggest(conversation_id: Identifier, actor: Sender, db: Db) -> schemas.AiText:
+    """A suggested reply for the agent to edit; never sent by itself."""
+    thread = await service.get_conversation(db, actor, conversation_id)
+    return schemas.AiText(text=await assist.suggest(db, thread))
+
+
+@router.post("/whatsapp/conversations/{conversation_id}/ai/summary", response_model=schemas.AiText)
+async def ai_summary(conversation_id: Identifier, actor: Reader, db: Db) -> schemas.AiText:
+    """A short summary of the chat for a hand-over (save it as a note if useful)."""
+    thread = await service.get_conversation(db, actor, conversation_id)
+    return schemas.AiText(text=await assist.summarize(db, thread))
 
 
 @router.get("/whatsapp/usage", response_model=schemas.UsageOut)

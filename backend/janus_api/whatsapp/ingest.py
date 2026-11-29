@@ -20,7 +20,7 @@ from janus_api.crm.service import capture, normalize_phone
 from janus_api.org.service import active_member
 from janus_api.sources.ingest import parse_json, read_body, store_event
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
-from janus_api.whatsapp import providers
+from janus_api.whatsapp import automation, providers
 from janus_api.whatsapp.models import ChatMedia, Message, WhatsAppConnection
 from janus_api.whatsapp.providers import email as email_provider
 from janus_api.whatsapp.providers.cloud import parse_cloud_webhook
@@ -349,7 +349,8 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     thread = await get_or_create_conversation(
         db, event.tenant_id, receipt.connection_id, contact_id
     )
-    first = thread.last_inbound_at is None and thread.assigned_user_id is None
+    new_chat = thread.last_inbound_at is None
+    first = new_chat and thread.assigned_user_id is None
     thread.last_inbound_at = max(thread.last_inbound_at or received_at, received_at)
     thread.last_message_at = max(thread.last_message_at, received_at)
     thread.last_message_body = (
@@ -507,6 +508,13 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
                 "tag": f"chat-{thread.id}",
             },
         )
+    # Workflows: a new chat, each customer message, an opt-out (never for auto-replies).
+    if new_chat:
+        await automation.fire(db, thread, "chat_started", text=body)
+    if not automatic:
+        await automation.fire(db, thread, "chat_message", text=body)
+    if thread.opted_out_at is not None and word in STOP_WORDS:
+        await automation.fire(db, thread, "chat_opted_out", text=body)
     event.contact_id, event.lead_id, event.result = contact_id, lead_id, result
 
 

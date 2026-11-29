@@ -152,6 +152,7 @@ export function MessageBubble({
       </div>
       {reactions.length > 0 && <span className="h-2" aria-hidden />}
       {m.source === "phone" && <span className="text-[10px] text-muted-foreground">From the WhatsApp Business app</span>}
+      {m.automation && outbound && <span className="text-[10px] text-muted-foreground">Automatic · {m.automation}</span>}
       {m.kind === "template" && <span className="text-[10px] text-muted-foreground">Template</span>}
       {m.errorCode && (
         <div className={cn("flex max-w-sm items-start gap-2 text-xs text-danger", outbound && "flex-row-reverse text-right")}>

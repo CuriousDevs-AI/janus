@@ -17,6 +17,11 @@ const recordFields: Record<string, { record: string; fields: [string, string][] 
   spend_requested: { record: "spend", fields: [["number", "Request number"], ["amount", "Amount"], ["purpose", "Purpose"], ["requested_by", "Raised by"], ["budget_line", "Budget line"]] },
   credit_note_raised: { record: "credit_note", fields: [["kind", "Credit note or write-off"], ["number", "Number"], ["amount", "Amount"], ["reason", "Reason"], ["invoice", "Invoice"], ["customer", "Customer"]] },
 };
+/** What a chat gives its steps: {{chat.first_name}}, {{chat.message}} … (and the chat's lead). */
+const chatFields: [string, string][] = [["first_name", "First name"], ["name", "Name"], ["message", "Their message"], ["company", "Company"], ["phone", "Phone"], ["email", "Email"], ["subject", "Email subject"], ["number", "Number or inbox"], ["assignee", "Who has the chat"], ["reason", "Why it closed"]];
+export const CHAT_TRIGGERS = ["chat_started", "chat_message", "chat_overdue", "chat_closed", "chat_opted_out"];
+for (const t of CHAT_TRIGGERS) recordFields[t] = { record: "chat", fields: chatFields };
+const CLOSE_REASONS: [string, string][] = [["resolved", "Resolved"], ["deal_won", "Deal won"], ["deal_lost", "Deal lost"], ["no_response", "No response"], ["spam", "Spam"], ["duplicate", "Duplicate"], ["other", "Other"]];
 const select = "h-9 w-full rounded-md border border-input bg-surface px-3 text-sm";
 
 /** Text with the record's fields shown as [Lead's name] instead of {{lead.name}}. */
@@ -37,7 +42,7 @@ function FieldChips({ trigger, editing, onInsert }: { trigger: string; editing: 
 export function StepConfigForm({ action, config, trigger, editing, onChange }: { action: string; config: Record<string, unknown>; trigger: string; editing: boolean; onChange: (config: Record<string, unknown>) => void }) {
   const channels = useApi<Channel[]>(action === "send_notification" ? "/team/channels" : null);
   const projects = useApi<Project[]>(action === "create_task" ? "/project-records" : null);
-  const members = useApi<Member[]>(action === "assign_owner" ? "/members/directory" : null);
+  const members = useApi<Member[]>(action === "assign_owner" || action === "assign_chat" ? "/members/directory" : null);
   const text = React.useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const set = (key: string, value: unknown) => onChange({ ...config, [key]: value });
   const insert = (key: string, token: string) => {
@@ -145,8 +150,67 @@ export function StepConfigForm({ action, config, trigger, editing, onChange }: {
 
   if (action === "create_deal") {
     return <div className="grid gap-4">
-      <p className="text-sm text-muted-foreground">Creates a deal from the lead and converts it. The deal takes the lead's name and starts at ₹0 in the "New" stage. If the lead already has a deal, nothing changes.</p>
+      <p className="text-sm text-muted-foreground">Creates a deal from the lead and converts it. The deal takes the lead&apos;s name and starts at ₹0 in the &quot;New&quot; stage. If the lead already has a deal, nothing changes.</p>
     </div>;
+  }
+
+  if (action === "send_chat_message") {
+    const template = String(config.templateName ?? "");
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-chat-message">Message</Label>
+        <Textarea id="step-chat-message" ref={(node) => { text.current = node; }} disabled={!editing} value={String(config.message ?? "")} maxLength={2000} onChange={(event) => set("message", event.target.value)} className="mt-1 min-h-24 text-sm" placeholder="Hi [chat's first name], thanks for writing. We reply by 10 AM." />
+        <div className="mt-1.5"><FieldChips trigger={trigger} editing={editing} onInsert={(token) => insert("message", token)} /></div>
+        <p className="mt-1 text-[11px] text-muted-foreground">On WhatsApp a free message only goes within 24 hours of the customer&apos;s last message; for later, name an approved template below. On email it is sent as a reply.</p>
+      </div>
+      <div><Label htmlFor="step-chat-template">WhatsApp template (optional)</Label>
+        <Input id="step-chat-template" disabled={!editing} value={template} maxLength={512} onChange={(event) => set("templateName", event.target.value.trim())} className="mt-1" placeholder="order_update" />
+        {template && <Input aria-label="Template values" disabled={!editing} value={Array.isArray(config.parameters) ? (config.parameters as string[]).join(" | ") : ""} onChange={(event) => set("parameters", event.target.value.split("|").map((v) => v.trim()).filter(Boolean))} className="mt-2" placeholder="{{chat.first_name}} | A-17  (values for {{1}}, {{2}} … separated by |)" />}
+      </div>
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" disabled={!editing} checked={config.oncePerDay !== false} onChange={(event) => set("oncePerDay", event.target.checked)} /> At most once a day per chat (recommended)</label>
+      <p className="text-[11px] text-muted-foreground">Marked as an automatic message in the chat. It does not count as the team&apos;s answer: the customer still waits for a person.</p>
+    </div>;
+  }
+
+  if (action === "assign_chat") {
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-chat-assign">Give the chat to</Label>
+        <select id="step-chat-assign" disabled={!editing} className={`${select} mt-1`} value={String(config.assignTo ?? "")} onChange={(event) => set("assignTo", event.target.value)}>
+          <option value="">Choose</option>
+          <option value="round_robin">The next available person (not the current one)</option>
+          {(members.data ?? []).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select>
+      </div>
+    </div>;
+  }
+
+  if (action === "add_chat_note") {
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-chat-note">Internal note</Label>
+        <Textarea id="step-chat-note" ref={(node) => { text.current = node; }} disabled={!editing} value={String(config.note ?? "")} maxLength={2000} onChange={(event) => set("note", event.target.value)} className="mt-1 min-h-20 text-sm" placeholder="Asked about price: [chat's message]" />
+        <div className="mt-1.5"><FieldChips trigger={trigger} editing={editing} onInsert={(token) => insert("note", token)} /></div>
+        <p className="mt-1 text-[11px] text-muted-foreground">Only your team sees notes; they are never sent.</p>
+      </div>
+    </div>;
+  }
+
+  if (action === "tag_chat") {
+    return <div><Label htmlFor="step-chat-tag">Tag</Label>
+      <Input id="step-chat-tag" disabled={!editing} value={String(config.tagName ?? "")} maxLength={50} onChange={(event) => set("tagName", event.target.value)} className="mt-1" placeholder="pricing" />
+    </div>;
+  }
+
+  if (action === "close_chat") {
+    return <div><Label htmlFor="step-chat-close">Close it as</Label>
+      <select id="step-chat-close" disabled={!editing} className={`${select} mt-1`} value={String(config.reason ?? "")} onChange={(event) => set("reason", event.target.value)}>
+        <option value="">Choose a reason</option>
+        {CLOSE_REASONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+      <p className="mt-1 text-[11px] text-muted-foreground">If the customer writes again, the chat reopens by itself.</p>
+    </div>;
+  }
+
+  if (action === "summarize_chat") {
+    return <p className="text-sm text-muted-foreground">Saves a short AI summary of the chat (what they want, what was promised, next step) as an internal note. Uses your company&apos;s AI key from Settings → AI; nothing is sent to the customer.</p>;
   }
 
   if (["approval", "request_approval", "require_approval"].includes(action)) {
