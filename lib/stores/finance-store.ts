@@ -31,6 +31,8 @@ export interface Invoice {
   sameState: boolean; lines: InvoiceLine[]; payments: Payment[]; createdBy: string; cancelled?: boolean; dealId?: string;
   /** The server's total, in rupees, which the amount due is worked from, so no paise are left over. */
   serverTotal?: number;
+  /** The server's taxable value and tax, in rupees (equal CGST and SGST halves per line). */
+  serverTax?: { taxable: number; cgst: number; sgst: number; igst: number };
   /** An opening balance from before Janus: owed and aged like any invoice, but never a sale or GST. */
   opening?: boolean;
 }
@@ -92,6 +94,8 @@ export const lineTotals = (line: InvoiceLine) => {
 export function invoiceTotals(invoice: Invoice) {
   // An opening balance has no lines: what is owed is the server's total, and none of it is a sale.
   if (invoice.opening) return { taxable: 0, cgst: 0, sgst: 0, igst: 0, total: invoice.serverTotal ?? 0 };
+  // The server worked the tax out (discounts before tax, CGST and SGST each half the rate).
+  if (invoice.serverTax && invoice.serverTotal !== undefined) return { ...invoice.serverTax, total: invoice.serverTotal };
   let taxable = 0, cgst = 0, sgst = 0, igst = 0;
   for (const line of invoice.lines) {
     const { taxable: t, tax } = lineTotals(line);

@@ -310,6 +310,11 @@ async def update(
         await crm_workspace.check_deal_stage(
             db, actor.session.tenant_id, deal.crm_id, data.stage
         )
+    if deal.stage == "won" and data.stage != "won":
+        # Reopening a deal won from a quote cancels that quote (or is refused once invoiced).
+        from janus_api.crm.quotes import on_deal_reopened
+
+        await on_deal_reopened(db, deal.tenant_id, deal.id, actor.user.id)
     old_stage = deal.stage
     old_name = deal.name
     old_amount = format(deal.amount, ".2f")
@@ -414,6 +419,8 @@ async def events(
                 "deal.close_date_changed", "deal.amount_changed",
                 "deal.details_changed", "deal.owner_changed", "deal.splits_changed",
                 "quote.created", "quote.status_changed", "quote.revised",
+                "quote.hsn_corrected", "quote.approval_requested", "quote.approved",
+                "quote.approval_rejected",
             ]),
             AuditLog.details["deal_id"].astext == str(deal_id),
         )

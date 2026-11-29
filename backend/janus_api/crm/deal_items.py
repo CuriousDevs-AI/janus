@@ -34,7 +34,8 @@ def _out(item: DealItem, product_name: str | None = None) -> schemas.DealItemOut
         unitPrice=format(item.unit_price, ".2f"),
         discountPct=format(item.discount_pct, ".2f"),
         hsn=item.hsn,
-        gstRate=item.gst_rate,
+        unit=item.unit,
+        gstRate=format(item.gst_rate, ".2f"),
         lineTotal=format(_taxable(item), ".2f"),
         createdAt=item.created_at,
     )
@@ -100,9 +101,14 @@ async def add_item(
         )
         if product is None:
             raise ApiError("not_found", "Product not found.", 404)
-    rate: int = data.gstRate if data.gstRate is not None else 18
-    if data.gstRate is None and product is not None and int(product.tax_pct) in gst.SLABS:
-        rate = int(product.tax_pct)
+    rate = data.gstRate if data.gstRate is not None else Decimal(18)
+    if data.gstRate is None and product is not None and gst.valid_rate(product.tax_pct):
+        rate = product.tax_pct
+    unit = (data.unit or "").strip().upper() or (
+        product.unit.strip().upper()[:10]
+        if product and product.unit and product.unit != "unit"
+        else None
+    )
     item = DealItem(
         tenant_id=tenant_id,
         deal_id=deal_id,
@@ -113,9 +119,12 @@ async def add_item(
         discount_pct=data.discountPct,
         hsn=data.hsn or (product.hsn if product else None),
         gst_rate=rate,
+        unit=unit,
     )
     if not item.description:
-        raise ApiError("item_needs_description", "Describe the line or choose one from the catalogue.", 422)
+        raise ApiError(
+            "item_needs_description", "Describe the line or choose one from the catalogue.", 422
+        )
     db.add(item)
     await db.flush()
     await _recalc(db, actor, deal)
@@ -154,6 +163,8 @@ async def update_item(
         item.hsn = data.hsn
     if data.gstRate is not None:
         item.gst_rate = data.gstRate
+    if "unit" in sent:
+        item.unit = (data.unit or "").strip().upper() or None
     await db.flush()
     await _recalc(db, actor, deal)
     record(

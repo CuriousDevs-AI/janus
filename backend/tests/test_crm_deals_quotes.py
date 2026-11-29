@@ -7,11 +7,14 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from janus_api.crm.quotes import fy_label, today
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 
 MAHARASHTRA = "27AAPFU0939F1ZV"
 KARNATAKA = "29AAPFU0939F1ZQ"
+SERIES = f"QT/{fy_label(today())}"
+YES = {"status": "accepted", "note": "Said yes on WhatsApp"}
 
 
 async def _deal(client: httpx.AsyncClient, owner: Account, key: str, company: str = "") -> str:
@@ -146,10 +149,11 @@ async def test_quote_gst_within_and_across_states(
     within = await client.post(f"/v1/deals/{deal_id}/quote", headers=owner.headers, json={})
     assert within.status_code == 201, within.text
     q = within.json()
-    # Taxable 1810.20; GST 324.00 + 0.51 = 324.51, split in two.
-    assert (q["taxable"], q["igst"], q["total"]) == ("1810.20", "0.00", "2134.71")
-    assert float(q["cgst"]) + float(q["sgst"]) == 324.51
-    assert q["number"] == "Q-0001"
+    # Taxable 1810.20. CGST and SGST are each half the rate on every line, so always equal:
+    # 162.00 + 0.255 -> 0.26 each, 324.52 in all (one paisa more than tax worked out in one go).
+    assert (q["taxable"], q["igst"], q["total"]) == ("1810.20", "0.00", "2134.72")
+    assert q["cgst"] == q["sgst"] == "162.26"
+    assert q["number"] == f"{SERIES}/0001"
     assert [i["hsn"] for i in q["items"]] == ["9403", "996511"]
 
     await _buyer_gstin(client, owner, KARNATAKA)
@@ -157,7 +161,7 @@ async def test_quote_gst_within_and_across_states(
         await client.post(f"/v1/deals/{deal_id}/quote", headers=owner.headers, json={})
     ).json()
     assert (across["cgst"], across["sgst"], across["igst"]) == ("0.00", "0.00", "324.51")
-    assert across["number"] == "Q-0002"
+    assert across["number"] == f"{SERIES}/0002"
 
 
 async def test_quote_status_rules_and_accepting_wins_the_deal(
@@ -181,14 +185,16 @@ async def test_quote_status_rules_and_accepting_wins_the_deal(
     assert (await client.patch(path, headers=owner.headers, json={"status": "sent"})).json()[
         "sentAt"
     ]
-    rejected = await client.patch(path, headers=owner.headers, json={"status": "rejected"})
+    unsaid = await client.patch(path, headers=owner.headers, json={"status": "rejected"})
+    assert unsaid.status_code == 422 and unsaid.json()["error"]["code"] == "note_required"
+    rejected = await client.patch(
+        path, headers=owner.headers, json={"status": "rejected", "note": "Went with another"}
+    )
     assert rejected.status_code == 200
-    back = await client.patch(path, headers=owner.headers, json={"status": "accepted"})
+    back = await client.patch(path, headers=owner.headers, json=YES)
     assert back.status_code == 409 and back.json()["error"]["code"] == "invalid_quote_status"
 
-    accepted = await client.patch(
-        f"/v1/quotes/{second['id']}", headers=owner.headers, json={"status": "accepted"}
-    )
+    accepted = await client.patch(f"/v1/quotes/{second['id']}", headers=owner.headers, json=YES)
     assert accepted.status_code == 200, accepted.text
     deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
     assert deal["stage"] == "won" and deal["amount"] == "1810.20" and deal["wonAt"]
@@ -214,14 +220,25 @@ async def test_revising_takes_the_current_items(
         headers=owner.headers,
         json={"description": "Installation", "unitPrice": "500", "hsn": "998719", "gstRate": 18},
     )
+    # A draft is edited on the quote itself; only a sent (declined, expired) one is revised.
+    draft = await client.post(f"/v1/quotes/{quote['id']}/revise", headers=owner.headers, json={})
+    assert draft.status_code == 409
+    sent = await client.patch(
+        f"/v1/quotes/{quote['id']}", headers=owner.headers, json={"status": "sent"}
+    )
+    assert sent.status_code == 200, sent.text
     revised = await client.post(f"/v1/quotes/{quote['id']}/revise", headers=owner.headers, json={})
     assert revised.status_code == 201, revised.text
     body = revised.json()
-    assert body["version"] == 2 and len(body["items"]) == 3 and body["taxable"] == "2310.20"
+    # The new version keeps what was sent; it takes the deal's current pricing when asked.
+    assert body["version"] == 2 and len(body["items"]) == 2 and body["status"] == "draft"
+    refreshed = await client.post(f"/v1/quotes/{quote['id']}/refresh", headers=owner.headers)
+    assert refreshed.status_code == 200, refreshed.text
+    assert len(refreshed.json()["items"]) == 3 and refreshed.json()["taxable"] == "2310.20"
     versions = (
         await client.get(f"/v1/quotes/{quote['id']}/versions", headers=owner.headers)
     ).json()
-    assert versions[0]["snapshot"]["taxable"] == "1810.20"
+    assert versions[0]["version"] == 1 and versions[0]["snapshot"]["taxable"] == "1810.20"
 
 
 async def test_an_accepted_quote_becomes_one_invoice_with_the_same_figures(
@@ -242,16 +259,15 @@ async def test_an_accepted_quote_becomes_one_invoice_with_the_same_figures(
     )
     assert early.status_code == 409
 
-    await client.patch(
-        f"/v1/quotes/{quote['id']}", headers=owner.headers, json={"status": "accepted"}
-    )
+    await client.patch(f"/v1/quotes/{quote['id']}", headers=owner.headers, json=YES)
     made = await client.post(
         f"/v1/finance/invoices/from-quote/{quote['id']}", headers=owner.headers, json=body
     )
     assert made.status_code == 201, made.text
     invoice = made.json()
-    assert invoice["total_paise"] == 213471 and invoice["taxable_paise"] == 181020
-    assert invoice["cgst_paise"] + invoice["sgst_paise"] == 32451
+    assert invoice["total_paise"] == 213472 and invoice["taxable_paise"] == 181020
+    assert invoice["cgst_paise"] == invoice["sgst_paise"] == 16226
+    assert invoice["total_paise"] == int(quote["total"].replace(".", ""))
     assert invoice["deal_ref"] == deal_id
     assert [line["hsn"] for line in invoice["lines"]] == ["9403", "996511"]
 
@@ -264,6 +280,8 @@ async def test_an_accepted_quote_becomes_one_invoice_with_the_same_figures(
 
 
 async def test_an_invoice_needs_hsn_codes(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
+    """The company is not GST-registered here, so the quote may be accepted without codes; the
+    invoice still needs them, and they are added on the accepted quote (test_crm_quotes.py)."""
     owner = await signup(client, mailbox)
     deal_id = await _deal(client, owner, "hsn-1")
     await client.post(
@@ -276,9 +294,8 @@ async def test_an_invoice_needs_hsn_codes(client: httpx.AsyncClient, mailbox: Ma
             f"/v1/deals/{deal_id}/quote", headers=owner.headers, json={"sameState": True}
         )
     ).json()
-    await client.patch(
-        f"/v1/quotes/{quote['id']}", headers=owner.headers, json={"status": "accepted"}
-    )
+    accepted = await client.patch(f"/v1/quotes/{quote['id']}", headers=owner.headers, json=YES)
+    assert accepted.status_code == 200, accepted.text
     today = date.today().isoformat()
     refused = await client.post(
         f"/v1/finance/invoices/from-quote/{quote['id']}",
@@ -401,10 +418,12 @@ async def test_the_printed_quote_shows_only_recorded_details(
             f"/v1/deals/{deal_id}/quote", headers=owner.headers, json={"sameState": False}
         )
     ).json()
-    doc = (await client.get(f"/v1/quotes/{quote['id']}/document", headers=owner.headers)).json()
+    doc = (await client.get(f"/v1/quotes/{quote['id']}/document", headers=owner.headers)).json()[
+        "document"
+    ]
     # The company's GSTIN was never recorded: it is shown as missing, never made up.
-    assert doc["seller"]["gstin"] is None
-    assert doc["buyer"]["gstin"] == KARNATAKA and doc["buyer"]["state"] == "Karnataka"
-    assert doc["buyer"]["company"] == "Acme Traders"
-    assert doc["quote"]["igst"] == "324.51"
+    assert doc["seller"]["gstin"] == "" and doc["bank"] is None
+    assert doc["billTo"]["gstin"] == KARNATAKA and doc["billTo"]["state"] == "Karnataka"
+    assert doc["billTo"]["company"] == "Acme Traders"
+    assert doc["totals"]["igst"] == "324.51"
     assert (await client.get(f"/v1/quotes/{quote['id']}/document", headers=rep)).status_code == 404
