@@ -30,6 +30,8 @@ import {
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import type { ChatSuggestion, KnowledgeCitation } from "@/lib/api/knowledge-types";
+import { SuggestionBasis } from "@/components/knowledge/knowledge-ui";
 import {
   CLOSE_REASONS,
   type AgentState,
@@ -439,19 +441,19 @@ const EMPTY_VIEW: Record<ChatView, string> = {
 };
 
 /** Asks the company's AI for a reply the agent then edits; it never sends anything itself. */
-function SuggestButton({ chatId, onText }: { chatId: string; onText: (text: string) => void }) {
+function SuggestButton({ chatId, onText }: { chatId: string; onText: (text: string, sources: KnowledgeCitation[]) => void }) {
   const [busy, setBusy] = useState(false);
   return (
     <button
       type="button"
       disabled={busy}
-      title="Draft a reply with AI from this conversation and the CRM; you edit it before sending"
+      title="Draft a reply with AI from this conversation, your knowledge and product prices; you edit it before sending"
       className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-60"
       onClick={async () => {
         setBusy(true);
         try {
-          const result = await api<{ text: string }>(`/whatsapp/conversations/${chatId}/ai/suggest`, { method: "POST" });
-          onText(result.text);
+          const result = await api<ChatSuggestion>(`/knowledge/chats/${chatId}/suggest`, { method: "POST" });
+          onText(result.text, result.sources);
         } catch (e) {
           toast.error(message(e));
         } finally {
@@ -1134,6 +1136,7 @@ function EmailComposer({
   const allowed = can(session, "leads:write") && !!session.user.email_verified_at;
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [basis, setBasis] = useState<KnowledgeCitation[] | null>(null);
   const [file, setFile] = useState<ChatMediaFile | null>(null);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -1223,7 +1226,7 @@ function EmailComposer({
           <button type="button" onClick={() => input.current?.click()} disabled={uploading} className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground">
             <Paperclip className="size-3" /> {uploading ? "Uploading…" : "Attach"}
           </button>
-          <SuggestButton chatId={thread.id} onText={(text) => setBody(text)} />
+          <SuggestButton chatId={thread.id} onText={(text, sources) => { setBody(text); setBasis(sources); }} />
           {file && (
             <span className="flex min-w-0 items-center gap-1 bg-surface-2 px-2 py-0.5 text-[11px]">
               <span className="truncate">{file.filename}</span>
@@ -1234,6 +1237,7 @@ function EmailComposer({
             <Send className="size-3.5" /> {busy ? "Sending…" : "Send email"}
           </Button>
         </div>
+        {basis && body.trim() && <SuggestionBasis sources={basis} />}
       </div>
     </form>
   );
@@ -1260,6 +1264,7 @@ function ReplyComposer({
   const windowOpen = !!thread.replyWindowEndsAt && new Date(thread.replyWindowEndsAt).getTime() > clock;
   const [mode, setMode] = useState<"text" | "template">(windowOpen ? "text" : "template");
   const [body, setBody] = useState("");
+  const [basis, setBasis] = useState<KnowledgeCitation[] | null>(null);
   const [selected, setSelected] = useState("");
   const [parameters, setParameters] = useState<string[]>([]);
   const [optIn, setOptIn] = useState(false);
@@ -1460,9 +1465,10 @@ function ReplyComposer({
             </button>
           )}
           {mode === "text" && canReply && (
-            <SuggestButton chatId={thread.id} onText={(text) => setBody(text)} />
+            <SuggestButton chatId={thread.id} onText={(text, sources) => { setBody(text); setBasis(sources); }} />
           )}
         </div>
+        {basis && body.trim() && mode === "text" && <SuggestionBasis sources={basis} />}
         {showQuickReplies && mode === "text" && (
           <div className="flex flex-wrap gap-1.5 border border-border bg-surface-2 p-2">
             {quickReplies.loading && <span className="text-xs text-muted-foreground">Loading…</span>}

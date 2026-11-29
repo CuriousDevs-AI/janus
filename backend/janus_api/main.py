@@ -33,6 +33,7 @@ from janus_api.finance.router import router as finance_router
 from janus_api.goals.router import router as goals_router
 from janus_api.hr.router import router as hr_router
 from janus_api.it.router import router as it_router
+from janus_api.knowledge.router import router as knowledge_router
 from janus_api.operations.router import router as operations_router
 from janus_api.org.router import router as org_router
 from janus_api.portfolio.router import router as portfolio_router
@@ -127,6 +128,7 @@ app.include_router(it_router)
 app.include_router(support_router)
 app.include_router(operations_router)
 app.include_router(team_router)
+app.include_router(knowledge_router)
 
 
 @app.get("/health")

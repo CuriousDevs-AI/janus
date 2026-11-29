@@ -7,7 +7,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { PORTFOLIO_ROLES } from "@/lib/access";
-import { KnowledgeCard, usePortfolioApi, type PortfolioSummary } from "@/features/portfolio";
+import { usePortfolioApi, type PortfolioSummary } from "@/features/portfolio";
 
 /** The company open now, as the Portfolio reads it for this person; undefined while it loads. */
 function useCompany() {
@@ -20,15 +20,6 @@ function useCompany() {
 function Status({ loading, error, what }: { loading: boolean; error?: string; what: string }) {
   return loading ? <p className="text-sm text-muted-foreground">Reading your records…</p>
     : <p role="alert" className="text-sm text-danger">{error ? `${what} could not be read: ${error}` : `Your role does not include this company's ${what.toLowerCase()}.`}</p>;
-}
-
-/** What Janus may use beside the records: facts and documents the owner added, kept on the server. */
-export function LiveKnowledge() {
-  const { company, loading, error } = useCompany();
-  return <div className="mx-auto flex max-w-[1000px] flex-col pb-10">
-    <PageHeader title="Knowledge" description="Facts and documents Janus uses beside your records: your refund policy, price list, how a customer pays. Everyone who can see the company's figures can see them, and only the Owner adds them." />
-    <div className="px-6">{company ? <KnowledgeCard list={[company]} bare /> : loading || error ? <Status loading={loading} error={error} what="Knowledge" /> : <p className="text-sm text-muted-foreground">Knowledge is managed in the Portfolio. Ask the Owner for access if you need it.</p>}</div>
-  </div>;
 }
 
 /** Decisions waiting across the company: leave, claims, spend, credit notes, workflow runs and the rest. */

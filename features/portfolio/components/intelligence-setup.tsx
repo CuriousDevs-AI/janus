@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Check, FileText, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,7 @@ export function KnowledgeCard({ list, bare = false }: { list: PortfolioCompany[]
       {facts.length === 0 && documents.length === 0 && !items.loading && <p className="text-sm text-muted-foreground">Nothing yet. Add what is not in your records, such as &quot;Kavita Stores pays on the 20th&quot; or your refund policy.</p>}
       {facts.length > 0 && <ul className="divide-y divide-border border-y border-border">{facts.map((item) => <li key={item.id} className="flex items-center justify-between gap-2 py-2 text-sm"><span><span className="text-muted-foreground">{item.company}: </span>{item.body}</span>{ownsCompany(item.companyId) && <Button size="sm" variant="ghost" aria-label={`Remove fact: ${item.body}`} onClick={() => decide(item, false)}><Trash2 className="size-4" /></Button>}</li>)}</ul>}
       {documents.length > 0 && <ul className="flex flex-col gap-2">{documents.map((parts) => <li key={parts[0].document ?? parts[0].id} className="flex items-center justify-between gap-2 text-sm"><span className="flex items-center gap-2"><FileText className="size-4 text-muted-foreground" aria-hidden />{parts[0].title}<span className="text-xs text-muted-foreground">{parts[0].company} · {parts.length} passage{parts.length === 1 ? "" : "s"}</span></span>{ownsCompany(parts[0].companyId) && <Button size="sm" variant="ghost" aria-label={`Remove document ${parts[0].title}`} onClick={() => decide(parts[0], false)}><Trash2 className="size-4" /></Button>}</li>)}</ul>}
+      <p className="text-xs text-muted-foreground">To upload a price list, catalogue or policy file, add a web page, or test a question, open <Link href="/knowledge" className="font-medium text-accent hover:underline">Knowledge</Link>. It is the same knowledge chat suggestions use.</p>
       {owned.length > 0 ? <div className="flex flex-col gap-2 border-t border-border pt-3">
         <div className="flex flex-wrap gap-2">
           <Select value={companyId} onValueChange={setCompanyId}><SelectTrigger className="w-[200px]" aria-label="Company"><SelectValue /></SelectTrigger><SelectContent>{owned.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>
