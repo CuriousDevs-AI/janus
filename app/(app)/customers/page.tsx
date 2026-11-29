@@ -756,7 +756,26 @@ export default function CustomersPage() {
       {/* ── Table ── */}
       {!loading && !loadError && sorted.length > 0 && (
         <div className="flex-1 overflow-x-auto px-4 py-3 sm:px-6">
-          <table className="w-full min-w-[500px] text-left text-sm">
+          {/* On a phone, one card per customer: who, stage, value, owner and follow-up. */}
+          <ul className="divide-y divide-border/40 sm:hidden" aria-label="Customers">
+            {sorted.map((row) => {
+              const name = displayName(row);
+              const fu = followUpStatus(row.nextFollowUpOn);
+              const hasDeals = (row.dealCount ?? 0) > 0;
+              const val = Number(row.dealValue);
+              return <li key={row.contactId}>
+                <button type="button" onClick={() => setSelectedContactId(row.contactId)} className="flex w-full items-start justify-between gap-3 py-3 text-left">
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">{name}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{[row.company, row.phone || row.email].filter(Boolean).join(" · ") || "—"}</span>
+                    <span className="mt-1 block truncate text-[11px] text-muted-foreground">{(hasDeals && row.dealStage ? row.dealStage : row.stage).replaceAll("_", " ")} · {row.ownerName || "Unassigned"}{row.nextFollowUpOn ? <> · <span className={fu.cls}>{fu.label}</span></> : null}</span>
+                  </span>
+                  {val > 0 && <span className="shrink-0 text-sm tabular-nums">{formatCurrencyINR(val)}</span>}
+                </button>
+              </li>;
+            })}
+          </ul>
+          <table className="hidden w-full min-w-[500px] text-left text-sm sm:table">
             <thead>
               <tr className="border-b border-border/50 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                 <th className="w-8 pb-2 pr-2">

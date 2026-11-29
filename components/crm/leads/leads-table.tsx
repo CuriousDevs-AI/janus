@@ -113,7 +113,25 @@ export function LeadsTable({
   claim,
 }: LeadsTableProps) {
   return (
-    <div className="isolate overflow-x-auto">
+    <>
+    {/* On a phone, one card per lead: who, stage, owner, follow-up, and the number to tap. */}
+    <ul className="divide-y divide-border/60 sm:hidden" aria-label="Leads">
+      {rows.map(({ lead }) => {
+        const phone = phoneParts(lead.phone);
+        const name = lead.contactName?.trim() || phone.mobile || lead.email || `Lead #${lead.id}`;
+        const dial = phone.countryCode !== "—" ? `${phone.countryCode}${phone.mobile}`.replace(/\s+/g, "") : "";
+        const owner = lead.ownerId ? (lead.ownerId === userId ? userName : lead.ownerName || `#${lead.ownerId}`) : "Unassigned";
+        return <li key={lead.id} className="flex items-start gap-3 px-4 py-3">
+          <Link href={`/leads/${lead.id}`} className="min-w-0 flex-1">
+            <span className="flex items-center gap-2"><span className="truncate text-sm font-medium">{name}</span><Badge variant={stageBadgeVariant(lead.stage)} className="shrink-0 text-[10px]">{label(lead.stage)}</Badge></span>
+            {lead.company && <span className="block truncate text-xs text-muted-foreground">{lead.company}</span>}
+            <span className="mt-1 block truncate text-[11px] text-muted-foreground">{owner}{lead.nextFollowUpOn ? <> · <span className={isDue(lead.nextFollowUpOn) ? "font-medium text-warning" : ""}>{followUpWords(lead.nextFollowUpOn)}</span></> : null}</span>
+          </Link>
+          {dial && <a href={`tel:${dial}`} className="shrink-0 border border-border px-2.5 py-1.5 text-xs font-medium text-accent" aria-label={`Call ${name}`}>Call</a>}
+        </li>;
+      })}
+    </ul>
+    <div className="isolate hidden overflow-x-auto sm:block">
       <table className="min-w-full text-left text-[13px]">
         <thead className="sticky top-0 z-20 border-b border-border bg-surface text-[11px] text-muted-foreground">
           <tr>
@@ -234,5 +252,6 @@ export function LeadsTable({
         </tbody>
       </table>
     </div>
+    </>
   );
 }

@@ -270,7 +270,29 @@ export default function TemplatesPage() {
             }
           />
         ) : (
-          <Table>
+          <>
+          {/* On a phone, one card per template: channel, name, status and category. */}
+          <ul className="divide-y divide-border sm:hidden" aria-label="Templates">
+            {filtered.map((t) => {
+              const sc = STATUS_CONFIG[t.status] ?? STATUS_CONFIG.draft;
+              return <li key={t.id}>
+                <button type="button" onClick={() => setPreview(t)} className="flex w-full items-start gap-3 py-3 text-left">
+                  <span className="mt-0.5 shrink-0"><ChannelIcon channel={t.channel} /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{t.name}</span>
+                    {t.description && <span className="block truncate text-xs text-muted-foreground">{t.description}</span>}
+                    <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1"><span className={`size-1.5 rounded-full ${sc.color}`} />{sc.label}</span>
+                      {t.category && <span>{t.category}</span>}
+                      <span>{t.language}</span>
+                      <span>{formatRelativeTime(t.updatedAt)}</span>
+                    </span>
+                  </span>
+                </button>
+              </li>;
+            })}
+          </ul>
+          <Table className="hidden sm:table">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10">Channel</TableHead>
@@ -358,6 +380,7 @@ export default function TemplatesPage() {
               })}
             </TableBody>
           </Table>
+          </>
         )}
       </div>
 
