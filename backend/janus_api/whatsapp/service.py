@@ -1,10 +1,10 @@
 import hashlib
 import json
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import delete, or_, select
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -16,14 +16,18 @@ from janus_api.core import paging
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, digest, now, random_token
-from janus_api.crm.models import Contact, Lead
-from janus_api.crm.service import get_contact, visible_owners
-from janus_api.org.service import lock_workspace
+from janus_api.crm.crm_access import crm_scope
+from janus_api.crm.models import Contact, CrmWorkspace, Lead
+from janus_api.crm.service import get_contact
+from janus_api.org.models import Membership
+from janus_api.org.service import active_member, lock_workspace
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import meta, schemas
+from janus_api.whatsapp import meta, routing, schemas
 from janus_api.whatsapp.models import (
+    ChatAgentStatus,
+    ChatEvent,
     Conversation,
-    ConversationNote,
+    ConversationMember,
     ConversationTag,
     ConversationTagLink,
     Message,
@@ -192,7 +196,77 @@ async def open_conversation(
     thread = await get_or_create_conversation(
         db, actor.session.tenant_id, row.connection_id, contact_id
     )
+    if thread.lead_id is None:
+        lead = await db.scalar(
+            select(Lead)
+            .where(Lead.tenant_id == actor.session.tenant_id, Lead.contact_id == contact_id)
+            .order_by(Lead.stage.in_(routing.CLOSED_STAGES), Lead.id.desc())
+            .limit(1)
+        )
+        if lead is not None:
+            thread.lead_id, thread.crm_id = lead.id, lead.crm_id
+            await db.flush()
     return (await conversations(db, actor, conversation_id=thread.id))[0]
+
+
+async def visibility(db: AsyncSession, actor: Actor) -> ColumnElement[bool] | None:
+    """Who sees a chat: its assignee, its collaborators, anyone who may see its lead (the same CRM
+    scope as every CRM screen, workspace included), and, while nobody has it, the workspace's
+    people (the shared queue). None means everything (company-wide readers)."""
+    tenant_id, me = actor.session.tenant_id, actor.user.id
+    scope = await crm_scope(db, tenant_id, me, actor.permissions)
+    if scope.owners is None and scope.crm_ids is None:
+        return None
+    lead_visible = select(Lead.id).where(Lead.id == Conversation.lead_id, *scope.leads())
+    older = select(Lead.id).where(Lead.contact_id == Conversation.contact_id, *scope.leads())
+    member = select(ConversationMember.id).where(
+        ConversationMember.conversation_id == Conversation.id, ConversationMember.user_id == me
+    )
+    return or_(
+        Conversation.assigned_user_id == me,
+        member.exists(),
+        and_(Conversation.assigned_user_id.is_(None), *scope.workspace(Conversation.crm_id)),
+        lead_visible.exists(),
+        and_(Conversation.lead_id.is_(None), older.exists()),
+    )
+
+
+def _view(view: str, me: int) -> list[ColumnElement[bool]]:
+    member = select(ConversationMember.id).where(
+        ConversationMember.conversation_id == Conversation.id, ConversationMember.user_id == me
+    )
+    mentioned = select(Message.id).where(
+        Message.conversation_id == Conversation.id,
+        Message.direction == "note",
+        Message.payload["mentions"].contains([me]),
+    )
+    active = Conversation.status.in_(("open", "pending"))
+    views: dict[str, list[ColumnElement[bool]]] = {
+        "mine": [Conversation.assigned_user_id == me, active],
+        "unassigned": [Conversation.assigned_user_id.is_(None), active],
+        "collaborating": [member.exists(), Conversation.status != "closed"],
+        "mentions": [mentioned.exists()],
+        "snoozed": [Conversation.status == "snoozed"],
+        "closed": [Conversation.status == "closed"],
+        "all": [Conversation.status != "closed"],
+    }
+    return views[view]
+
+
+VIEWS = ("mine", "unassigned", "collaborating", "mentions", "snoozed", "closed", "all")
+
+
+async def view_counts(db: AsyncSession, actor: Actor) -> schemas.ViewCounts:
+    """How many chats each view holds, counted by the database over everything visible."""
+    seen = await visibility(db, actor)
+    columns = [
+        func.count(Conversation.id).filter(and_(*_view(v, actor.user.id))).label(v) for v in VIEWS
+    ]
+    query = select(*columns).where(Conversation.tenant_id == actor.session.tenant_id)
+    if seen is not None:
+        query = query.where(seen)
+    row = (await db.execute(query)).one()
+    return schemas.ViewCounts(**{v: int(getattr(row, v) or 0) for v in VIEWS})
 
 
 async def conversations(
@@ -203,46 +277,62 @@ async def conversations(
     limit: int = 50,
     conversation_id: int | None = None,
     contact_id: int | None = None,
+    view: str | None = None,
+    q: str = "",
+    crm_id: int | None = None,
 ) -> list[schemas.ConversationOut]:
-    owners = await visible_owners(db, actor.session.tenant_id, actor.user.id, actor.permissions)
-    visible = select(Lead.id).where(
-        Lead.contact_id == Conversation.contact_id,
-        Lead.tenant_id == actor.session.tenant_id,
-    )
-    if owners is not None:
-        visible = visible.where(Lead.owner_id.in_(owners))
-    primary_lead = (
-        select(Lead.owner_id)
+    seen = await visibility(db, actor)
+    chat_lead = (
+        select(Lead.id)
         .where(
-            Lead.contact_id == Conversation.contact_id,
-            Lead.tenant_id == actor.session.tenant_id,
+            Lead.contact_id == Conversation.contact_id, Lead.tenant_id == actor.session.tenant_id
         )
         .order_by(Lead.id.desc())
         .limit(1)
         .correlate(Conversation)
         .scalar_subquery()
-        .label("lead_owner_id")
     )
+    the_lead = func.coalesce(Conversation.lead_id, chat_lead)
+    ChatLead = aliased(Lead, name="chat_lead")
     LeadOwner = aliased(User, name="lead_owner")
     AssignedUser = aliased(User, name="assigned_user")
     query = (
         select(
             Conversation,
             Contact,
-            primary_lead,
+            ChatLead.owner_id.label("lead_owner_id"),
+            ChatLead.id.label("lead_id"),
+            ChatLead.stage.label("lead_stage"),
             LeadOwner.name.label("owner_name"),
             AssignedUser.name.label("assigned_user_name"),
+            CrmWorkspace.name.label("crm_name"),
         )
         .join(Contact, Contact.id == Conversation.contact_id)
-        .outerjoin(LeadOwner, LeadOwner.id == primary_lead)
+        .outerjoin(ChatLead, ChatLead.id == the_lead)
+        .outerjoin(LeadOwner, LeadOwner.id == ChatLead.owner_id)
         .outerjoin(AssignedUser, AssignedUser.id == Conversation.assigned_user_id)
-        # Visible when the person can see the customer's lead, or the chat is assigned to them.
-        .where(or_(visible.exists(), Conversation.assigned_user_id == actor.user.id))
+        .outerjoin(CrmWorkspace, CrmWorkspace.id == Conversation.crm_id)
+        .where(Conversation.tenant_id == actor.session.tenant_id)
     )
+    if seen is not None:
+        query = query.where(seen)
     if conversation_id is not None:
         query = query.where(Conversation.id == conversation_id)
     if contact_id is not None:
         query = query.where(Conversation.contact_id == contact_id)
+    if view is not None:
+        query = query.where(*_view(view, actor.user.id))
+    if crm_id is not None:
+        query = query.where(Conversation.crm_id == crm_id)
+    if q.strip():
+        term = f"%{q.strip().replace('%', '').replace('_', '')}%"
+        query = query.where(
+            or_(
+                Contact.name.ilike(term),
+                Contact.phone_e164.ilike(term),
+                Contact.company.ilike(term),
+            )
+        )
     # Latest message first; "Older" continues after the given chat in that same order.
     keys = [
         paging.SortKey(Conversation.last_message_at, descending=True),
@@ -278,6 +368,7 @@ async def conversations(
         tags_by_conv.setdefault(link_conv_id, []).append(
             schemas.TagOut(id=str(tag.id), name=tag.name, color=tag.color)
         )
+    members_by_conv = await _members(db, conv_ids)
     return [
         schemas.ConversationOut(
             id=str(c.id),
@@ -303,9 +394,58 @@ async def conversations(
             if c.last_inbound_at
             else None,
             tags=tags_by_conv.get(c.id, []),
+            leadId=str(lead_id) if lead_id else None,
+            leadStage=lead_stage,
+            crmId=str(c.crm_id) if c.crm_id else None,
+            crmName=crm_name,
+            snoozedUntil=c.snoozed_until,
+            closedReason=c.closed_reason,
+            optedOut=c.opted_out_at is not None,
+            assignedAt=c.assigned_at,
+            members=members_by_conv.get(c.id, []),
         )
-        for c, p, lead_owner_id, owner_name, assigned_user_name in rows
+        for (
+            c,
+            p,
+            lead_owner_id,
+            lead_id,
+            lead_stage,
+            owner_name,
+            assigned_user_name,
+            crm_name,
+        ) in rows
     ]
+
+
+async def _members(db: AsyncSession, conv_ids: list[int]) -> dict[int, list[schemas.MemberOut]]:
+    if not conv_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(ConversationMember, User.name)
+            .join(User, User.id == ConversationMember.user_id)
+            .where(ConversationMember.conversation_id.in_(conv_ids))
+            .order_by(ConversationMember.id)
+        )
+    ).all()
+    out: dict[int, list[schemas.MemberOut]] = {}
+    for m, name in rows:
+        out.setdefault(m.conversation_id, []).append(
+            schemas.MemberOut(
+                userId=str(m.user_id),
+                name=name,
+                addedBy=str(m.added_by) if m.added_by else None,
+                createdAt=m.created_at,
+            )
+        )
+    return out
+
+
+async def one(db: AsyncSession, actor: Actor, conversation_id: int) -> schemas.ConversationOut:
+    rows = await conversations(db, actor, conversation_id=conversation_id)
+    if not rows:
+        raise ApiError("not_found", "Conversation not found.", 404)
+    return rows[0]
 
 
 async def get_conversation(db: AsyncSession, actor: Actor, conversation_id: int) -> Conversation:
@@ -316,7 +456,21 @@ async def get_conversation(db: AsyncSession, actor: Actor, conversation_id: int)
     return row
 
 
-def message_out(row: Message) -> schemas.MessageOut:
+async def visible_ids(db: AsyncSession, actor: Actor, ids: list[int]) -> set[int]:
+    """Which of these chats this person may see (for the live feed)."""
+    if not ids:
+        return set()
+    seen = await visibility(db, actor)
+    query = select(Conversation.id).where(
+        Conversation.tenant_id == actor.session.tenant_id, Conversation.id.in_(ids)
+    )
+    if seen is not None:
+        query = query.where(seen)
+    return set((await db.scalars(query)).all())
+
+
+def message_out(row: Message, sender_name: str | None = None) -> schemas.MessageOut:
+    mentions = row.payload.get("mentions") if row.direction == "note" else None
     return schemas.MessageOut(
         id=str(row.id),
         direction=row.direction,
@@ -325,18 +479,27 @@ def message_out(row: Message) -> schemas.MessageOut:
         status=row.status,
         errorCode=row.error_code,
         createdAt=row.created_at,
+        senderId=str(row.sender_id) if row.sender_id else None,
+        senderName=sender_name,
+        event=str(row.payload.get("event")) if row.direction == "system" else None,
+        mentions=[str(m) for m in mentions] if isinstance(mentions, list) else [],
     )
 
 
 async def messages(
     db: AsyncSession, actor: Actor, conversation_id: int, before_id: int, limit: int
 ) -> list[schemas.MessageOut]:
+    """The whole timeline: the customer's and the team's messages, notes and system events."""
     await get_conversation(db, actor, conversation_id)
-    query = select(Message).where(Message.conversation_id == conversation_id)
+    query = (
+        select(Message, User.name)
+        .outerjoin(User, User.id == Message.sender_id)
+        .where(Message.conversation_id == conversation_id)
+    )
     if before_id:
         query = query.where(Message.id < before_id)
-    rows = (await db.scalars(query.order_by(Message.id.desc()).limit(limit))).all()
-    return [message_out(row) for row in reversed(rows)]
+    rows = (await db.execute(query.order_by(Message.id.desc()).limit(limit))).all()
+    return [message_out(row, name) for row, name in reversed(rows)]
 
 
 async def queue_message(
@@ -371,6 +534,12 @@ async def queue_message(
         raise ApiError(
             "do_not_contact",
             "This customer is suppressed from outbound communication.",
+            409,
+        )
+    if thread.opted_out_at is not None:
+        raise ApiError(
+            "opted_out",
+            "This customer sent STOP. They can be messaged again after they write START.",
             409,
         )
     if data.kind == "template" and not contact.whatsapp_opt_in:
@@ -449,6 +618,20 @@ async def queue_message(
     thread.last_message_at = now()
     thread.last_message_body = body[:200] if body else None
     await db.flush()
+    # Replying makes the chat yours if nobody had it, and brings a closed chat back.
+    if thread.status in ("closed", "snoozed"):
+        _reopen(thread)
+        routing.system_event(
+            db,
+            thread,
+            f"{actor.user.name} reopened this chat by replying",
+            "reopened",
+            actor.user.id,
+        )
+    if thread.assigned_user_id is None:
+        lead = await db.get(Lead, thread.lead_id) if thread.lead_id else None
+        await routing.assign(db, thread, actor.user.id, "replied", lead=lead)
+    await db.flush()
     record(
         db,
         "whatsapp.message_queued",
@@ -464,10 +647,18 @@ async def queue_message(
     return message_out(message)
 
 
+def _reopen(thread: Conversation) -> None:
+    thread.status = "open"
+    thread.snoozed_until = None
+    thread.closed_reason = None
+    thread.closed_at = None
+
+
 async def assign_conversation(
     db: AsyncSession, actor: Actor, conversation_id: int, user_id: int | None
 ) -> schemas.ConversationOut:
     thread = await get_conversation(db, actor, conversation_id)
+    await db.refresh(thread, with_for_update=True)
     if user_id is not None:
         # Only an active member of this company, and only someone the assigner may give work to.
         from janus_api.crm.activities import check_assignable
@@ -475,32 +666,97 @@ async def assign_conversation(
         await check_assignable(
             db, actor.session.tenant_id, actor.user.id, actor.permissions, user_id
         )
-    thread.assigned_user_id = user_id
+    if user_id != thread.assigned_user_id:
+        lead = await db.get(Lead, thread.lead_id) if thread.lead_id else None
+        previous = thread.assigned_user_id
+        await routing.assign(db, thread, user_id, "manual", actor_id=actor.user.id, lead=lead)
+        # The person handing a chat over keeps following it as a collaborator.
+        if previous is not None and user_id is not None and previous != user_id:
+            await routing.add_member(db, thread, previous, actor.user.id)
+        await db.execute(
+            delete(ConversationMember).where(
+                ConversationMember.conversation_id == thread.id,
+                ConversationMember.user_id == user_id,
+            )
+        )
     await db.flush()
     record(
         db,
         "whatsapp.conversation_assigned",
         user_id=actor.user.id,
         tenant_id=actor.session.tenant_id,
-        details={"conversation_id": thread.id, "assigned_to": user_id},
+        details={"conversation_id": thread.id, "assigned_to": user_id or 0},
     )
-    return (await conversations(db, actor, conversation_id=conversation_id))[0]
+    return await one(db, actor, conversation_id)
+
+
+CLOSE_WORDS = {
+    "resolved": "resolved",
+    "deal_won": "deal won",
+    "deal_lost": "deal lost",
+    "no_response": "no response",
+    "spam": "spam",
+    "duplicate": "duplicate",
+    "other": "other",
+}
 
 
 async def update_status(
-    db: AsyncSession, actor: Actor, conversation_id: int, status: str
+    db: AsyncSession, actor: Actor, conversation_id: int, data: schemas.StatusInput
 ) -> schemas.ConversationOut:
     thread = await get_conversation(db, actor, conversation_id)
-    thread.status = status
+    await db.refresh(thread, with_for_update=True)
+    status = "closed" if data.status == "resolved" else data.status
+    reason = data.reason or ("resolved" if data.status == "resolved" else None)
+    who = actor.user.name
+    if status == "snoozed":
+        until = data.snoozeUntil
+        if until is None or until.tzinfo is None:
+            raise ApiError("snooze_time_required", "Choose when the chat should come back.", 422)
+        if not now() + timedelta(minutes=1) <= until <= now() + timedelta(days=90):
+            raise ApiError("snooze_time_invalid", "Snooze for between a minute and 90 days.", 422)
+        thread.status, thread.snoozed_until = "snoozed", until
+        thread.closed_reason = thread.closed_at = None
+        text = f"{who} snoozed this chat until {_ist(until)}"
+    elif status == "closed":
+        if reason is None:
+            raise ApiError("close_reason_required", "Choose why the chat is closed.", 422)
+        thread.status, thread.snoozed_until = "closed", None
+        thread.closed_reason, thread.closed_at = reason, now()
+        text = f"{who} closed this chat: {CLOSE_WORDS[reason]}"
+        if data.note.strip():
+            text += f" ({data.note.strip()})"
+    else:
+        was = thread.status
+        thread.status, thread.snoozed_until = status, None
+        thread.closed_reason = thread.closed_at = None
+        if status == "open":
+            text = (
+                f"{who} reopened this chat"
+                if was in ("closed", "snoozed")
+                else f"{who} marked this open"
+            )
+        else:
+            text = f"{who} marked this pending (waiting on the customer)"
+    routing.system_event(db, thread, text, "status", actor.user.id, status=thread.status)
     await db.flush()
     record(
         db,
         "whatsapp.conversation_status",
         user_id=actor.user.id,
         tenant_id=actor.session.tenant_id,
-        details={"conversation_id": thread.id, "status": status},
+        details={
+            "conversation_id": thread.id,
+            "status": thread.status,
+            "reason": reason or "",
+        },
     )
-    return (await conversations(db, actor, conversation_id=conversation_id))[0]
+    return await one(db, actor, conversation_id)
+
+
+def _ist(moment: datetime) -> str:
+    local = moment.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    return local.strftime("%-d %b, %-I:%M %p")
 
 
 async def update_priority(
@@ -509,32 +765,33 @@ async def update_priority(
     thread = await get_conversation(db, actor, conversation_id)
     thread.priority = priority
     await db.flush()
-    return (await conversations(db, actor, conversation_id=conversation_id))[0]
+    return await one(db, actor, conversation_id)
 
 
 async def mark_read(
     db: AsyncSession, actor: Actor, conversation_id: int
 ) -> schemas.ConversationOut:
     thread = await get_conversation(db, actor, conversation_id)
-    thread.unread_count = 0
-    await db.flush()
-    return (await conversations(db, actor, conversation_id=conversation_id))[0]
+    if thread.unread_count:
+        thread.unread_count = 0
+        await db.flush()
+    return await one(db, actor, conversation_id)
 
 
 async def list_notes(db: AsyncSession, actor: Actor, conversation_id: int) -> list[schemas.NoteOut]:
     await get_conversation(db, actor, conversation_id)
     rows = (
         await db.execute(
-            select(ConversationNote, User.name.label("user_name"))
-            .outerjoin(User, User.id == ConversationNote.user_id)
-            .where(ConversationNote.conversation_id == conversation_id)
-            .order_by(ConversationNote.id.desc())
+            select(Message, User.name.label("user_name"))
+            .outerjoin(User, User.id == Message.sender_id)
+            .where(Message.conversation_id == conversation_id, Message.direction == "note")
+            .order_by(Message.id.desc())
         )
     ).all()
     return [
         schemas.NoteOut(
             id=str(n.id),
-            userId=str(n.user_id),
+            userId=str(n.sender_id),
             userName=user_name or "",
             body=n.body,
             createdAt=n.created_at,
@@ -544,23 +801,285 @@ async def list_notes(db: AsyncSession, actor: Actor, conversation_id: int) -> li
 
 
 async def add_note(
-    db: AsyncSession, actor: Actor, conversation_id: int, body: str
-) -> schemas.NoteOut:
-    await get_conversation(db, actor, conversation_id)
-    note = ConversationNote(
-        tenant_id=actor.session.tenant_id,
-        conversation_id=conversation_id,
-        user_id=actor.user.id,
-        body=body,
+    db: AsyncSession, actor: Actor, conversation_id: int, data: schemas.NoteInput
+) -> schemas.MessageOut:
+    """An internal note in the timeline. Stored as direction 'note', status 'internal', which the
+    send queue never claims, so it can never reach the customer. Mentioned teammates become
+    collaborators and are notified."""
+    thread = await get_conversation(db, actor, conversation_id)
+    tenant_id = actor.session.tenant_id
+    mentions: list[int] = []
+    for user_id in dict.fromkeys(int(m) for m in data.mentions):
+        if user_id == actor.user.id:
+            continue
+        if not await active_member(db, tenant_id, user_id):
+            raise ApiError("not_in_company", "A mentioned person is not in this company.", 422)
+        mentions.append(user_id)
+    note = Message(
+        tenant_id=tenant_id,
+        connection_id=thread.connection_id,
+        conversation_id=thread.id,
+        direction="note",
+        kind="note",
+        body=data.body.strip(),
+        payload={"mentions": mentions},
+        sender_id=actor.user.id,
+        status="internal",
     )
     db.add(note)
     await db.flush()
-    return schemas.NoteOut(
-        id=str(note.id),
-        userId=str(actor.user.id),
-        userName=actor.user.name,
-        body=note.body,
-        createdAt=note.created_at,
+    added = []
+    for user_id in mentions:
+        if await routing.add_member(db, thread, user_id, actor.user.id):
+            added.append(await routing.name_of(db, user_id))
+    if added:
+        routing.system_event(
+            db,
+            thread,
+            f"{actor.user.name} added {', '.join(added)} (mentioned in a note)",
+            "members",
+            actor.user.id,
+        )
+    await db.flush()
+    routing.notify(
+        tenant_id,
+        mentions,
+        {
+            "title": f"{actor.user.name} mentioned you",
+            "body": note.body[:200],
+            "url": f"/inbox?c={thread.id}",
+            "tag": f"chat-note-{note.id}",
+        },
+    )
+    record(
+        db,
+        "whatsapp.note_added",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        details={
+            "conversation_id": thread.id,
+            "message_id": note.id,
+            "mentions": ",".join(map(str, mentions)),
+        },
+    )
+    return message_out(note, actor.user.name)
+
+
+async def add_collaborator(
+    db: AsyncSession, actor: Actor, conversation_id: int, user_id: int
+) -> schemas.ConversationOut:
+    thread = await get_conversation(db, actor, conversation_id)
+    if not await active_member(db, actor.session.tenant_id, user_id):
+        raise ApiError("not_in_company", "That person is not in this company.", 422)
+    if user_id == thread.assigned_user_id:
+        raise ApiError("already_assigned", "This person already has the chat.", 409)
+    if await routing.add_member(db, thread, user_id, actor.user.id):
+        name = await routing.name_of(db, user_id)
+        text = (
+            f"{actor.user.name} joined as a collaborator"
+            if user_id == actor.user.id
+            else f"{actor.user.name} added {name} as a collaborator"
+        )
+        routing.system_event(db, thread, text, "members", actor.user.id, added=user_id)
+        await db.flush()
+        if user_id != actor.user.id:
+            routing.notify(
+                actor.session.tenant_id,
+                [user_id],
+                {
+                    "title": f"{actor.user.name} added you to a chat",
+                    "body": (thread.last_message_body or "")[:200],
+                    "url": f"/inbox?c={thread.id}",
+                    "tag": f"chat-{thread.id}",
+                },
+            )
+    return await one(db, actor, conversation_id)
+
+
+async def remove_collaborator(
+    db: AsyncSession, actor: Actor, conversation_id: int, user_id: int
+) -> schemas.ConversationOut | None:
+    thread = await get_conversation(db, actor, conversation_id)
+    if user_id != actor.user.id and "leads:write" not in actor.permissions:
+        raise ApiError("forbidden", "You can only remove yourself from a chat.", 403)
+    gone = await db.execute(
+        delete(ConversationMember).where(
+            ConversationMember.conversation_id == thread.id,
+            ConversationMember.user_id == user_id,
+        )
+    )
+    if gone.rowcount:  # type: ignore[attr-defined]
+        name = await routing.name_of(db, user_id)
+        text = (
+            f"{actor.user.name} left the chat"
+            if user_id == actor.user.id
+            else f"{actor.user.name} removed {name}"
+        )
+        routing.system_event(db, thread, text, "members", actor.user.id, removed=user_id)
+        await db.flush()
+    # Leaving may mean you can no longer see it: then the answer is null.
+    rows = await conversations(db, actor, conversation_id=conversation_id)
+    return rows[0] if rows else None
+
+
+async def agent_status(db: AsyncSession, actor: Actor) -> schemas.AgentStatusOut:
+    tenant_id = actor.session.tenant_id
+    row = await db.scalar(
+        select(ChatAgentStatus).where(
+            ChatAgentStatus.tenant_id == tenant_id, ChatAgentStatus.user_id == actor.user.id
+        )
+    )
+    return schemas.AgentStatusOut(
+        status=row.status if row else "available",
+        maxOpen=row.max_open if row else 0,
+        openChats=await routing.open_chats(db, tenant_id, actor.user.id),
+    )
+
+
+async def set_agent_status(
+    db: AsyncSession, actor: Actor, data: schemas.AgentStatusInput
+) -> schemas.AgentStatusOut:
+    await db.execute(
+        insert(ChatAgentStatus)
+        .values(
+            tenant_id=actor.session.tenant_id,
+            user_id=actor.user.id,
+            status=data.status,
+            max_open=data.maxOpen,
+        )
+        .on_conflict_do_update(
+            constraint="uq_chat_agent_status",
+            set_={"status": data.status, "max_open": data.maxOpen, "updated_at": func.now()},
+        )
+    )
+    return await agent_status(db, actor)
+
+
+async def agents(db: AsyncSession, actor: Actor) -> list[schemas.AgentOut]:
+    """The company's people with their chat status and load, for assigning and @mentions."""
+    tenant_id = actor.session.tenant_id
+    open_count = (
+        select(func.count(Conversation.id))
+        .where(
+            Conversation.tenant_id == tenant_id,
+            Conversation.assigned_user_id == Membership.user_id,
+            Conversation.status.in_(routing.OPEN_STATES),
+        )
+        .correlate(Membership)
+        .scalar_subquery()
+    )
+    rows = (
+        await db.execute(
+            select(User.id, User.name, ChatAgentStatus.status, ChatAgentStatus.max_open, open_count)
+            .select_from(Membership)
+            .join(User, User.id == Membership.user_id)
+            .outerjoin(
+                ChatAgentStatus,
+                and_(
+                    ChatAgentStatus.tenant_id == tenant_id,
+                    ChatAgentStatus.user_id == Membership.user_id,
+                ),
+            )
+            .where(Membership.tenant_id == tenant_id, Membership.status == "active")
+            .order_by(User.name)
+        )
+    ).all()
+    return [
+        schemas.AgentOut(
+            userId=str(uid),
+            name=name,
+            status=status or "available",
+            openChats=int(count or 0),
+            maxOpen=int(cap or 0),
+        )
+        for uid, name, status, cap, count in rows
+    ]
+
+
+async def routing_settings(db: AsyncSession) -> schemas.RoutingOut:
+    row = await connection(db)
+    crm_name = (
+        await db.scalar(select(CrmWorkspace.name).where(CrmWorkspace.id == row.crm_id))
+        if row.crm_id
+        else None
+    )
+    return schemas.RoutingOut(
+        crmId=str(row.crm_id) if row.crm_id else None,
+        crmName=crm_name,
+        closedLeadRule=row.closed_lead_rule,
+        fallbackUserId=str(row.fallback_user_id) if row.fallback_user_id else None,
+        rules=[
+            {"keyword": str(r["keyword"]), "userId": str(r["userId"])} for r in row.assign_rules
+        ],
+    )
+
+
+async def set_routing(
+    db: AsyncSession, actor: Actor, data: schemas.RoutingInput
+) -> schemas.RoutingOut:
+    tenant_id = actor.session.tenant_id
+    row = await connection(db)
+    if data.crmId is not None:
+        exists = await db.scalar(
+            select(CrmWorkspace.id).where(
+                CrmWorkspace.tenant_id == tenant_id,
+                CrmWorkspace.id == data.crmId,
+                CrmWorkspace.active.is_(True),
+            )
+        )
+        if exists is None:
+            raise ApiError("not_found", "CRM workspace not found.", 404)
+    for user_id in {r.userId for r in data.rules} | (
+        {data.fallbackUserId} if data.fallbackUserId else set()
+    ):
+        if not await active_member(db, tenant_id, int(user_id)):
+            raise ApiError("not_in_company", "That person is not in this company.", 422)
+    row.crm_id = data.crmId
+    row.closed_lead_rule = data.closedLeadRule
+    row.fallback_user_id = data.fallbackUserId
+    row.assign_rules = [{"keyword": r.keyword.strip(), "userId": int(r.userId)} for r in data.rules]
+    await db.flush()
+    record(
+        db,
+        "whatsapp.routing_changed",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        details={"crm_id": data.crmId or 0, "rules": len(data.rules)},
+    )
+    return await routing_settings(db)
+
+
+async def events_after(
+    db: AsyncSession, actor: Actor, after: int, limit: int = 200
+) -> schemas.ChatFeedOut:
+    """Changes since `after` to chats this person may see, oldest first. The live stream sends
+    these; a browser that reconnects replays from its last id, so nothing is missed."""
+    rows = (
+        await db.scalars(
+            select(ChatEvent)
+            .where(ChatEvent.tenant_id == actor.session.tenant_id, ChatEvent.id > after)
+            .order_by(ChatEvent.id)
+            .limit(limit)
+        )
+    ).all()
+    allowed = await visible_ids(db, actor, list({r.conversation_id for r in rows}))
+    # The cursor moves past changes this person may not see too, so they never block the feed.
+    return schemas.ChatFeedOut(
+        cursor=str(rows[-1].id if rows else after),
+        events=[
+            schemas.ChatEventOut(id=str(r.id), conversationId=str(r.conversation_id), kind=r.kind)
+            for r in rows
+            if r.conversation_id in allowed
+        ],
+    )
+
+
+async def last_event_id(db: AsyncSession, actor: Actor) -> int:
+    return int(
+        await db.scalar(
+            select(func.max(ChatEvent.id)).where(ChatEvent.tenant_id == actor.session.tenant_id)
+        )
+        or 0
     )
 
 

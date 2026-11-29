@@ -41,6 +41,13 @@ class WhatsAppConnection(Base):
     app_secret_encrypted: Mapped[str] = mapped_column(String)
     verify_token_hash: Mapped[str] = mapped_column(String(64))
     webhook_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Routing (migration 0132): the workspace this number feeds, what a known customer whose leads
+    # are all closed gets ("new" lead or "reopen" the last), keyword rules, and who is told when
+    # nobody can take a chat.
+    crm_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("crm_workspaces.id"))
+    closed_lead_rule: Mapped[str] = mapped_column(String(10), server_default="new")
+    assign_rules: Mapped[list[dict[str, object]]] = mapped_column(JSONB, server_default="[]")
+    fallback_user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
 
 
 class Conversation(Base):
@@ -66,14 +73,52 @@ class Conversation(Base):
     last_message_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    lead_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("leads.id", ondelete="SET NULL")
+    )
+    crm_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("crm_workspaces.id"))
+    snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_reason: Mapped[str | None] = mapped_column(String(30))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class ConversationNote(Base):
-    __tablename__ = "conversation_notes"
-    tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    conversation_id: Mapped[int] = mapped_column(BigInteger, index=True)
+class ConversationMember(Base):
+    """A collaborator: a teammate who follows the chat and may write notes in it."""
+
+    __tablename__ = "conversation_members"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "user_id", name="uq_conversation_members"),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    conversation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("whatsapp_conversations.id", ondelete="CASCADE")
+    )
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
-    body: Mapped[str] = mapped_column(String(4000))
+    added_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ChatAgentStatus(Base):
+    """Whether a person takes new chats now (available / busy / away) and how many at most."""
+
+    __tablename__ = "chat_agent_status"
+    __table_args__ = (UniqueConstraint("tenant_id", "user_id", name="uq_chat_agent_status"),)
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(String(10), server_default="available")
+    max_open: Mapped[int] = mapped_column(Integer, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ChatEvent(Base):
+    """One change to a chat, written by database triggers; the live stream replays from an id."""
+
+    __tablename__ = "chat_events"
+    tenant_id: Mapped[int] = mapped_column(BigInteger)
+    conversation_id: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -119,11 +164,13 @@ class Message(Base):
                 "whatsapp_conversations.id",
             ],
         ),
-        CheckConstraint("direction IN ('inbound', 'outbound')"),
+        CheckConstraint("direction IN ('inbound', 'outbound', 'note', 'system')"),
         CheckConstraint(
             "status IN ('received', 'queued', 'sending', 'accepted', 'sent', "
-            "'delivered', 'read', 'failed', 'unknown')"
+            "'delivered', 'read', 'failed', 'unknown', 'internal')"
         ),
+        # Notes and system events are never sendable: the queue only claims 'queued'.
+        CheckConstraint("(direction IN ('note', 'system')) = (status = 'internal')"),
         Index("ix_whatsapp_outbox", "id", postgresql_where=text("status IN ('queued', 'sending')")),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)

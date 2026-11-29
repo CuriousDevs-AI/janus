@@ -4,7 +4,11 @@ import { can } from "@/lib/permissions";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
+  AlarmClock,
   CalendarClock,
+  Check,
+  CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   Info,
   List,
@@ -14,19 +18,40 @@ import {
   MessageCircle,
   Minimize2,
   Phone,
-  RefreshCw,
+  RotateCcw,
   Send,
+  StickyNote,
+  UserPlus,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type {
-  QuickReply,
-  WhatsAppConversation,
-  WhatsAppMessage,
-  WhatsAppTemplate,
+import {
+  CLOSE_REASONS,
+  type AgentState,
+  type AgentStatus,
+  type ChatAgent,
+  type ChatView,
+  type ChatViewCounts,
+  type CloseReason,
+  type QuickReply,
+  type WhatsAppConversation,
+  type WhatsAppMessage,
+  type WhatsAppTemplate,
 } from "@/lib/api/types";
+import { useChatEvents, type ChatEvent } from "@/lib/chat-stream";
+import { istDay } from "@/lib/today";
+import { ChatLine, isInternal } from "@/components/chat/chat-line";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useSession } from "@/components/auth/session-provider";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
 import { SearchInput } from "@/components/shared/search-input";
@@ -53,7 +78,7 @@ type TimelineItem = {
 const statusColors: Record<string, string> = {
   open: "bg-success",
   pending: "bg-warning",
-  resolved: "bg-muted-foreground",
+  snoozed: "bg-accent",
   closed: "bg-muted-foreground/50",
 };
 
@@ -65,55 +90,58 @@ export default function InboxPage() {
   );
 }
 
+const VIEWS: { value: ChatView; label: string }[] = [
+  { value: "mine", label: "Mine" },
+  { value: "unassigned", label: "Unassigned" },
+  { value: "collaborating", label: "Following" },
+  { value: "mentions", label: "Mentions" },
+  { value: "snoozed", label: "Snoozed" },
+  { value: "closed", label: "Closed" },
+  { value: "all", label: "All open" },
+];
+
 function Inbox() {
-  const session = useSession();
-  const userId = String(session.user.id);
   const router = useRouter();
   const selected = useSearchParams().get("c");
   const [before, setBefore] = useState("0");
   const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
-  const [listView, setListView] = useState<"mine" | "unassigned" | "all">("mine");
-  const [statusFilter, setStatusFilter] = useState<"open" | "all">("open");
+  const [view, setView] = useState<ChatView>("mine");
   const [showInfo, setShowInfo] = useState(true);
-  const list = useApi<WhatsAppConversation[]>(
-    `/whatsapp/conversations?limit=50&before_id=${before}`,
-  );
-  const reload = list.reload;
+  // Search runs on the server over every chat, a moment after typing stops.
   useEffect(() => {
-    const timer = setInterval(reload, 5000);
-    return () => clearInterval(timer);
-  }, [reload]);
-
-  const allRows = useMemo(
-    () =>
-      (list.data ?? []).filter((c) => {
-        if (query) {
-          const q = query.toLowerCase();
-          if (![c.name, c.phone, c.company].some((v) => v?.toLowerCase().includes(q))) return false;
-        }
-        if (statusFilter === "open") {
-          const s = c.status ?? "open";
-          if (s !== "open" && s !== "pending") return false;
-        }
-        return true;
-      }),
-    [list.data, query, statusFilter],
+    const timer = setTimeout(() => { setSearch(query.trim()); setBefore("0"); }, 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const list = useApi<WhatsAppConversation[]>(
+    `/whatsapp/conversations?limit=50&before_id=${before}&view=${view}${search ? `&q=${encodeURIComponent(search)}` : ""}`,
   );
+  const counts = useApi<ChatViewCounts>("/whatsapp/views");
+  const reloadList = list.reload;
+  const reloadCounts = counts.reload;
+  const reload = useCallback(() => { reloadList(); reloadCounts(); }, [reloadList, reloadCounts]);
 
-  const rows = useMemo(
-    () =>
-      allRows.filter((c) => {
-        const owner = c.assignedUserId ?? c.ownerId;
-        if (listView === "mine") return owner === userId;
-        if (listView === "unassigned") return !owner;
-        return true;
-      }),
-    [allRows, listView, userId],
-  );
+  // Live: a change to any chat reloads the list once (bursts are gathered), and the open chat.
+  const [ticks, setTicks] = useState<Record<string, number>>({});
+  const pending = useRef<number | undefined>(undefined);
+  const changed = useRef(new Set<string>());
+  useChatEvents(useCallback((events: ChatEvent[]) => {
+    for (const e of events) changed.current.add(e.conversationId);
+    window.clearTimeout(pending.current);
+    pending.current = window.setTimeout(() => {
+      const ids = [...changed.current];
+      changed.current.clear();
+      reload();
+      setTicks((t) => {
+        const next = { ...t };
+        for (const id of ids) next[id] = (next[id] ?? 0) + 1;
+        return next;
+      });
+    }, 250);
+  }, [reload]));
 
-  const mineCount = useMemo(() => allRows.filter((c) => (c.assignedUserId ?? c.ownerId) === userId).length, [allRows, userId]);
-  const unassignedCount = useMemo(() => allRows.filter((c) => !(c.assignedUserId ?? c.ownerId)).length, [allRows]);
+  const rows = list.data ?? [];
 
   const markRead = useCallback(async (id: string) => {
     try {
@@ -133,55 +161,40 @@ function Inbox() {
         )}
       >
         <div className="flex flex-col gap-2 border-b border-border p-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h1 className="text-sm font-semibold">Chats</h1>
             <div className="flex items-center gap-1">
-              <Button variant="ghost" size="icon" aria-label="Refresh inbox" onClick={reload}>
-                <RefreshCw className="size-3.5" />
-              </Button>
+              <AgentStatusToggle />
               <Button variant="ghost" size="icon" aria-label={fullscreen ? "Exit full screen" : "Full screen"} onClick={() => setFullscreen((v) => !v)}>
                 {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
               </Button>
             </div>
           </div>
-          <SearchInput value={query} onChange={setQuery} placeholder="Search chats…" />
-          <div className="flex items-center gap-1 bg-surface-2 p-1">
-            {([
-              ["mine", `Mine ${mineCount}`],
-              ["unassigned", `Open ${unassignedCount}`],
-              ["all", `All ${allRows.length}`],
-            ] as const).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={cn(
-                  "flex-1 px-2 py-1.5 text-[11px] font-medium",
-                  listView === value
-                    ? "bg-surface text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-                onClick={() => setListView(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setStatusFilter("open")}
-              className={cn("text-[11px] font-medium", statusFilter === "open" ? "text-accent" : "text-muted-foreground")}
-            >
-              Active
-            </button>
-            <span className="text-[10px] text-muted-foreground">·</span>
-            <button
-              type="button"
-              onClick={() => setStatusFilter("all")}
-              className={cn("text-[11px] font-medium", statusFilter === "all" ? "text-accent" : "text-muted-foreground")}
-            >
-              All statuses
-            </button>
+          <SearchInput value={query} onChange={setQuery} placeholder="Search name, phone or company…" />
+          <div className="flex flex-wrap gap-1" role="tablist" aria-label="Chat views">
+            {VIEWS.map((v) => {
+              const n = counts.data?.[v.value];
+              return (
+                <button
+                  key={v.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={view === v.value}
+                  className={cn(
+                    "inline-flex items-center gap-1 border px-2 py-1 text-[11px] font-medium",
+                    view === v.value
+                      ? "border-accent bg-accent-muted text-foreground"
+                      : "border-border text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => { setView(v.value); setBefore("0"); }}
+                >
+                  {v.label}
+                  {n !== undefined && n > 0 && (
+                    <span className={cn("tabular-nums", view === v.value ? "text-accent" : "")}>{n}</span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
         <div className="flex-1 overflow-y-auto">
@@ -193,16 +206,16 @@ function Inbox() {
           )}
           {!list.loading && !list.error && rows.length === 0 && (
             <div className="flex flex-col gap-2 p-4 text-sm">
-              {allRows.length > 0 ? (
+              {search ? (
+                <p className="text-muted-foreground">No chats match “{search}”.</p>
+              ) : (counts.data?.all ?? 0) + (counts.data?.closed ?? 0) > 0 ? (
                 <>
-                  <p className="text-muted-foreground">
-                    {listView === "mine"
-                      ? "No conversations assigned to you."
-                      : "No unassigned conversations."}
-                  </p>
-                  <button type="button" onClick={() => setListView("all")} className="text-xs text-accent">
-                    View all conversations →
-                  </button>
+                  <p className="text-muted-foreground">{EMPTY_VIEW[view]}</p>
+                  {view !== "all" && (
+                    <button type="button" onClick={() => setView("all")} className="self-start text-xs text-accent">
+                      See all open chats →
+                    </button>
+                  )}
                 </>
               ) : (
                 <>
@@ -246,8 +259,8 @@ function Inbox() {
                     {c.priority === "high" && (
                       <span className="shrink-0 bg-warning/10 px-1 py-0.5 text-[9px] font-medium text-warning">HIGH</span>
                     )}
-                    {c.doNotContact && (
-                      <span className="shrink-0 bg-warning-muted px-1 py-0.5 text-[9px] text-warning">DNC</span>
+                    {(c.doNotContact || c.optedOut) && (
+                      <span className="shrink-0 bg-warning-muted px-1 py-0.5 text-[9px] text-warning">{c.optedOut ? "STOP" : "DNC"}</span>
                     )}
                   </span>
                   {c.lastMessageBody && (
@@ -263,10 +276,16 @@ function Inbox() {
                   )}
                   <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
                     <span>{formatDateTime(c.lastMessageAt)}</span>
-                    {(c.assignedUserName || c.ownerName) && (
+                    <span aria-hidden="true">·</span>
+                    {c.assignedUserName ? (
+                      <span className="truncate">{c.assignedUserName}</span>
+                    ) : (
+                      <span className="font-medium text-warning">Unassigned</span>
+                    )}
+                    {c.status === "snoozed" && c.snoozedUntil && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="truncate">{c.assignedUserName || c.ownerName}</span>
+                        <span className="inline-flex items-center gap-0.5"><AlarmClock className="size-2.5" />{formatDateTime(c.snoozedUntil)}</span>
                       </>
                     )}
                   </span>
@@ -303,6 +322,7 @@ function Inbox() {
               <ConversationView
                 key={selected}
                 id={selected}
+                tick={ticks[selected] ?? 0}
                 onChanged={reload}
                 showInfo={showInfo}
                 onToggleInfo={() => setShowInfo((v) => !v)}
@@ -314,7 +334,7 @@ function Inbox() {
             <MessageCircle className="size-8 text-muted-foreground/40" />
             <h2 className="text-sm font-medium">Select a conversation</h2>
             <p className="max-w-xs text-xs text-muted-foreground">
-              Customer messages and delivery status appear here in real time.
+              Customer messages, notes and assignments appear here as they happen.
             </p>
           </div>
         )}
@@ -323,13 +343,73 @@ function Inbox() {
   );
 }
 
+const EMPTY_VIEW: Record<ChatView, string> = {
+  mine: "No open chats are assigned to you.",
+  unassigned: "Nothing is waiting in Unassigned.",
+  collaborating: "You are not following any open chat.",
+  mentions: "Nobody has mentioned you in a note.",
+  snoozed: "No snoozed chats.",
+  closed: "No closed chats.",
+  all: "No open chats.",
+};
+
+const AGENT_STATES: { value: AgentState; label: string; dot: string }[] = [
+  { value: "available", label: "Available", dot: "bg-success" },
+  { value: "busy", label: "Busy", dot: "bg-warning" },
+  { value: "away", label: "Away", dot: "bg-muted-foreground" },
+];
+
+/** Whether new chats are routed to me. Busy and Away keep current chats but take no new ones. */
+function AgentStatusToggle() {
+  const state = useApi<AgentStatus>("/whatsapp/agent-status");
+  const current = AGENT_STATES.find((s) => s.value === state.data?.status) ?? AGENT_STATES[0];
+  async function change(status: AgentState) {
+    try {
+      await api("/whatsapp/agent-status", {
+        method: "PUT",
+        body: JSON.stringify({ status, maxOpen: state.data?.maxOpen ?? 0 }),
+      });
+      state.reload();
+      toast.success(status === "available" ? "You will get new chats." : "New chats will go to others.");
+    } catch (e) {
+      toast.error(message(e));
+    }
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-[11px]" aria-label={`Chat status: ${current.label}`}>
+          <span className={cn("size-2", current.dot)} aria-hidden />
+          {current.label}
+          <ChevronDown className="size-3 text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+          {state.data ? `${state.data.openChats} open chat${state.data.openChats === 1 ? "" : "s"} with you` : "New chats"}
+        </DropdownMenuLabel>
+        {AGENT_STATES.map((s) => (
+          <DropdownMenuItem key={s.value} onSelect={() => void change(s.value)}>
+            <span className={cn("size-2", s.dot)} aria-hidden />
+            <span className="flex-1">{s.label}</span>
+            {s.value === current.value && <Check className="size-3.5" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function ConversationView({
   id,
+  tick,
   onChanged,
   showInfo,
   onToggleInfo,
 }: {
   id: string;
+  /** Goes up when the live feed reports a change to this chat. */
+  tick: number;
   onChanged: () => void;
   showInfo: boolean;
   onToggleInfo: () => void;
@@ -358,22 +438,25 @@ function ConversationView({
   const timeline = [...(messageRows?.map((m) => ({
     id: m.id,
     channel: "whatsapp" as const,
-    direction: m.direction === "inbound" ? "inbound" as const : "outbound" as const,
-    title: m.kind === "template" ? "WhatsApp template" : "WhatsApp message",
+    direction: m.direction === "inbound" ? "inbound" as const : m.direction === "outbound" ? "outbound" as const : "internal" as const,
+    title: m.direction === "note" ? `Note by ${m.senderName ?? "teammate"}` : m.direction === "system" ? "Update" : m.kind === "template" ? "WhatsApp template" : "WhatsApp message",
     body: m.body,
-    status: m.status === "accepted" ? "Accepted by Meta · Template" : sentenceCase(m.status),
+    status: m.status === "internal" ? undefined : m.status === "accepted" ? "Accepted by Meta · Template" : sentenceCase(m.status),
     createdAt: m.createdAt,
   })) ?? []), ...callRows].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
   const reloadThread = liveThread.reload;
   const reloadMessages = liveMessages.reload;
+  const agents = useApi<ChatAgent[]>("/whatsapp/agents");
+  const names = useMemo(
+    () => Object.fromEntries((agents.data ?? []).map((a) => [a.userId, a.name])),
+    [agents.data],
+  );
   useEffect(() => {
-    const timer = setInterval(() => {
-      reloadThread();
-      if (before === "0") reloadMessages();
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [reloadThread, reloadMessages, before]);
+    if (tick === 0) return;
+    reloadThread();
+    if (before === "0") reloadMessages();
+  }, [tick, reloadThread, reloadMessages, before]);
 
   const bottom = useRef<HTMLDivElement>(null);
   const lastId = messageRows?.at(-1)?.id;
@@ -407,7 +490,7 @@ function ConversationView({
                     statusColors[thread.status ?? "open"] ?? "bg-muted-foreground",
                   )} />
                 </div>
-                <div className="min-w-0">
+                <div className="min-w-[9rem]">
                   <div className="flex items-center gap-2">
                     <Link
                       href={`/customers/${thread.contactId}`}
@@ -416,17 +499,20 @@ function ConversationView({
                       {thread.name || thread.phone}
                     </Link>
                     <span className={cn(
-                      "shrink-0 px-1.5 py-0.5 text-[10px] font-medium capitalize",
+                      "hidden shrink-0 px-1.5 py-0.5 text-[10px] font-medium sm:inline",
                       thread.status === "open" ? "bg-success-muted text-success"
                         : thread.status === "pending" ? "bg-warning-muted text-warning"
                           : "bg-surface-2 text-muted-foreground",
-                    )}>
-                      {thread.status ?? "open"}
+                    )} title={statusLabel(thread)}>
+                      {thread.status === "snoozed" ? "Snoozed" : statusLabel(thread)}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
                     {thread.phone}
                     {thread.company && <> · {thread.company}</>}
+                    {" · "}
+                    {thread.assignedUserName ? <>With <span className="text-foreground">{thread.assignedUserName}</span></> : <span className="font-medium text-warning">Unassigned</span>}
+                    {thread.members.length > 0 && <> · {thread.members.length} following</>}
                   </p>
                 </div>
               </div>
@@ -447,9 +533,7 @@ function ConversationView({
                 onChanged={calls.reload}
               />
             ) : null}
-            <Button size="sm" variant="ghost" onClick={() => { setBefore("0"); reloadMessages(); reloadThread(); }}>
-              <RefreshCw className="size-3" />
-            </Button>
+            {thread && <ChatActions thread={thread} onChanged={() => { reloadMessages(); handleChanged(); }} />}
             <Button
               size="icon"
               variant={showInfo ? "secondary" : "ghost"}
@@ -494,6 +578,7 @@ function ConversationView({
         {/* Messages */}
         {channel === "whatsapp" ? (
           <WhatsAppMessages
+            names={names}
             messages={messageRows}
             loading={liveMessages.loading}
             error={liveMessages.error}
@@ -514,6 +599,7 @@ function ConversationView({
         {thread && (channel === "all" || channel === "whatsapp") && (
           <Composer
             thread={thread}
+            agents={agents.data ?? []}
             onSent={() => {
               setBefore("0");
               reloadMessages();
@@ -535,6 +621,7 @@ function ConversationView({
 }
 
 function WhatsAppMessages({
+  names,
   messages,
   loading,
   error,
@@ -543,6 +630,7 @@ function WhatsAppMessages({
   hasOlder,
   bottomRef,
 }: {
+  names: Record<string, string>;
   messages: WhatsAppMessage[] | undefined;
   loading: boolean;
   error: string | null | undefined;
@@ -585,7 +673,7 @@ function WhatsAppMessages({
                   </span>
                 </div>
               )}
-              <div className={cn(
+              {isInternal(m) ? <ChatLine m={m} names={names} /> : <div className={cn(
                 "flex max-w-[80%] flex-col gap-0.5 py-0.5",
                 m.direction === "outbound" ? "ml-auto items-end" : "items-start",
               )}>
@@ -611,7 +699,7 @@ function WhatsAppMessages({
                       : `Failed: ${m.errorCode.replaceAll("_", " ")}`}
                   </p>
                 )}
-              </div>
+              </div>}
             </div>
           );
         })}
@@ -715,6 +803,151 @@ function ChannelPanel({
 
 function Composer({
   thread,
+  agents,
+  onSent,
+}: {
+  thread: WhatsAppConversation;
+  agents: ChatAgent[];
+  onSent: () => void;
+}) {
+  const [tab, setTab] = useState<"reply" | "note">("reply");
+  return (
+    <div className="shrink-0 border-t border-border bg-surface">
+      <div className="mx-auto flex max-w-2xl items-center gap-1 px-3 pt-2" role="tablist" aria-label="Write">
+        {([["reply", MessageCircle, "Reply"], ["note", StickyNote, "Note"]] as const).map(([key, Icon, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={cn(
+              "inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1 text-xs font-medium",
+              tab === key
+                ? key === "note" ? "border-warning text-warning" : "border-accent text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Icon className="size-3.5" />
+            {label}
+          </button>
+        ))}
+        {tab === "note" && <span className="ml-2 text-[11px] text-muted-foreground">Only your team sees notes. Type @ to mention someone.</span>}
+      </div>
+      {tab === "note" ? (
+        <NoteComposer thread={thread} agents={agents} onSent={onSent} />
+      ) : (
+        <ReplyComposer thread={thread} onSent={onSent} />
+      )}
+    </div>
+  );
+}
+
+function NoteComposer({
+  thread,
+  agents,
+  onSent,
+}: {
+  thread: WhatsAppConversation;
+  agents: ChatAgent[];
+  onSent: () => void;
+}) {
+  const session = useSession();
+  const me = String(session.user.id);
+  const [body, setBody] = useState("");
+  const [caret, setCaret] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [pick, setPick] = useState(0);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // The word being typed after "@", if any.
+  const typing = /(^|\s)@([^\s@]*)$/.exec(body.slice(0, caret));
+  const options = typing
+    ? agents.filter((a) => a.userId !== me && a.name.toLowerCase().includes(typing[2].toLowerCase())).slice(0, 6)
+    : [];
+  function choose(agent: ChatAgent) {
+    if (!typing) return;
+    const start = caret - typing[2].length - 1;
+    const next = `${body.slice(0, start)}@${agent.name} ${body.slice(caret)}`;
+    setBody(next);
+    const at = start + agent.name.length + 2;
+    setCaret(at);
+    setPick(0);
+    requestAnimationFrame(() => { box.current?.focus(); box.current?.setSelectionRange(at, at); });
+  }
+  async function save() {
+    if (!body.trim() || busy) return;
+    const mentions = agents.filter((a) => a.userId !== me && body.includes(`@${a.name}`)).map((a) => a.userId);
+    setBusy(true);
+    try {
+      await api(`/whatsapp/conversations/${thread.id}/notes`, {
+        method: "POST",
+        body: JSON.stringify({ body: body.trim(), mentions }),
+      });
+      setBody("");
+      onSent();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form
+      className="p-3"
+      onSubmit={(e) => { e.preventDefault(); void save(); }}
+    >
+      <div className="relative mx-auto flex max-w-2xl flex-col gap-2">
+        {options.length > 0 && (
+          <ul role="listbox" aria-label="Mention a teammate" className="absolute bottom-full left-0 z-10 mb-1 w-64 border border-border bg-surface shadow-md">
+            {options.map((a, i) => (
+              <li key={a.userId}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={i === pick}
+                  onMouseDown={(e) => { e.preventDefault(); choose(a); }}
+                  className={cn("flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs", i === pick ? "bg-accent-muted" : "hover:bg-surface-2")}
+                >
+                  <span className={cn("size-1.5", a.status === "available" ? "bg-success" : a.status === "busy" ? "bg-warning" : "bg-muted-foreground")} aria-hidden />
+                  <span className="flex-1 truncate">{a.name}</span>
+                  <span className="text-[10px] text-muted-foreground">{a.openChats} open</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Textarea
+          ref={box}
+          aria-label="Internal note"
+          placeholder="Write a note for your team… (Enter to save)"
+          value={body}
+          maxLength={4000}
+          disabled={busy}
+          className="min-h-16 border-warning/40 bg-warning-muted text-[13px]"
+          onChange={(e) => { setBody(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
+          onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
+          onKeyDown={(e) => {
+            if (options.length) {
+              if (e.key === "ArrowDown") { e.preventDefault(); setPick((p) => (p + 1) % options.length); return; }
+              if (e.key === "ArrowUp") { e.preventDefault(); setPick((p) => (p - 1 + options.length) % options.length); return; }
+              if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); choose(options[pick]); return; }
+            }
+            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void save(); }
+          }}
+        />
+        <div className="flex justify-end">
+          <Button type="submit" size="sm" variant="outline" disabled={busy || !body.trim()} className="border-warning/50">
+            {busy ? <Loader2 className="size-3.5 animate-spin" /> : <StickyNote className="size-3.5" />}
+            Save note
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function ReplyComposer({
+  thread,
   onSent,
 }: {
   thread: WhatsAppConversation;
@@ -759,20 +992,26 @@ function Composer({
 
   if (!allowed)
     return (
-      <p className="border-t border-border p-4 text-sm text-muted-foreground">
-        Verify your email and ask for lead write access to send messages.
+      <p className="p-4 text-sm text-muted-foreground">
+        Verify your email and ask for lead write access to send messages. You can still write notes.
+      </p>
+    );
+  if (thread.optedOut)
+    return (
+      <p className="bg-warning/5 p-4 text-sm text-warning">
+        This customer sent STOP, so messages are blocked. They can write START to hear from you again.
       </p>
     );
   if (thread.doNotContact)
     return (
-      <p className="border-t border-border bg-warning/5 p-4 text-sm text-warning">
+      <p className="bg-warning/5 p-4 text-sm text-warning">
         Outbound communication is suppressed for this customer.
       </p>
     );
 
   return (
     <form
-      className="max-h-[44%] shrink-0 overflow-y-auto border-t border-border bg-surface p-3"
+      className="max-h-[40vh] overflow-y-auto p-3"
       onSubmit={async (e) => {
         e.preventDefault();
         if (busy) return;
@@ -958,6 +1197,137 @@ function Composer({
         </div>
       </div>
     </form>
+  );
+}
+
+function statusLabel(thread: WhatsAppConversation) {
+  if (thread.status === "snoozed" && thread.snoozedUntil) return `Snoozed until ${formatDateTime(thread.snoozedUntil)}`;
+  if (thread.status === "closed") {
+    const reason = CLOSE_REASONS.find((r) => r.value === thread.closedReason)?.label;
+    return reason ? `Closed · ${reason}` : "Closed";
+  }
+  return thread.status === "pending" ? "Pending" : "Open";
+}
+
+/** India time today/tomorrow at an hour, as an instant. */
+function istAt(daysAhead: number, hour: number) {
+  return new Date(`${istDay(new Date(), daysAhead)}T${String(hour).padStart(2, "0")}:00:00+05:30`);
+}
+
+function snoozeChoices(): { label: string; until: Date }[] {
+  const now = Date.now();
+  const nextMonday = (() => {
+    const today = new Date(`${istDay(new Date())}T12:00:00+05:30`).getUTCDay();
+    return ((8 - today) % 7) || 7;
+  })();
+  return [
+    { label: "1 hour", until: new Date(now + 3600_000) },
+    { label: "3 hours", until: new Date(now + 3 * 3600_000) },
+    { label: "Tomorrow, 10 AM", until: istAt(1, 10) },
+    { label: "Monday, 10 AM", until: istAt(nextMonday, 10) },
+  ];
+}
+
+/** Take, snooze, close (with a reason) or reopen; each writes a line in the timeline. */
+function ChatActions({ thread, onChanged }: { thread: WhatsAppConversation; onChanged: () => void }) {
+  const session = useSession();
+  const me = String(session.user.id);
+  const canWrite = can(session, "leads:write");
+  const [closing, setClosing] = useState(false);
+  const [reason, setReason] = useState<CloseReason>("resolved");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function setStatus(body: Record<string, unknown>, done: string) {
+    setBusy(true);
+    try {
+      await api(`/whatsapp/conversations/${thread.id}/status`, { method: "PATCH", body: JSON.stringify(body) });
+      toast.success(done);
+      onChanged();
+      return true;
+    } catch (e) {
+      toast.error(message(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function take() {
+    try {
+      await api(`/whatsapp/conversations/${thread.id}/assign`, { method: "PATCH", body: JSON.stringify({ userId: Number(me) }) });
+      toast.success("This chat is yours now.");
+      onChanged();
+    } catch (e) {
+      toast.error(message(e));
+    }
+  }
+  if (!canWrite) return null;
+  const done = thread.status === "closed" || thread.status === "snoozed";
+  return (
+    <>
+      {!thread.assignedUserId && (
+        <Button size="sm" variant="outline" onClick={() => void take()} className="h-7 text-xs">
+          <UserPlus className="size-3.5" /> Take it
+        </Button>
+      )}
+      {done ? (
+        <Button size="sm" variant="outline" disabled={busy} className="h-7 text-xs" onClick={() => void setStatus({ status: "open" }, "Reopened.")}>
+          <RotateCcw className="size-3.5" /> Reopen
+        </Button>
+      ) : (
+        <>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="ghost" disabled={busy} className="h-7 text-xs" aria-label="Snooze">
+                <AlarmClock className="size-3.5" /> <span className="hidden xl:inline">Snooze</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">Bring it back in…</DropdownMenuLabel>
+              {snoozeChoices().map((c) => (
+                <DropdownMenuItem
+                  key={c.label}
+                  onSelect={() => void setStatus({ status: "snoozed", snoozeUntil: c.until.toISOString() }, `Snoozed until ${formatDateTime(c.until.toISOString())}.`)}
+                >
+                  {c.label}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void setStatus({ status: thread.status === "pending" ? "open" : "pending" }, thread.status === "pending" ? "Marked open." : "Marked pending.")}>
+                {thread.status === "pending" ? "Mark open" : "Mark pending (waiting on customer)"}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Popover open={closing} onOpenChange={setClosing}>
+            <PopoverTrigger asChild>
+              <Button size="sm" variant="outline" disabled={busy} className="h-7 text-xs">
+                <CheckCircle2 className="size-3.5" /> Close
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-64">
+              <form
+                className="flex flex-col gap-2"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (await setStatus({ status: "closed", reason, note }, "Chat closed.")) {
+                    setClosing(false);
+                    setNote("");
+                  }
+                }}
+              >
+                <Label htmlFor="close-reason" className="text-xs">Why is it closed?</Label>
+                <select id="close-reason" className={selectClass} value={reason} onChange={(e) => setReason(e.target.value as CloseReason)}>
+                  {CLOSE_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                </select>
+                <Input aria-label="Closing note" placeholder="Note (optional)" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
+                <p className="text-[11px] text-muted-foreground">If the customer writes again, the chat reopens by itself.</p>
+                <Button type="submit" size="sm" disabled={busy}>Close chat</Button>
+              </form>
+            </PopoverContent>
+          </Popover>
+        </>
+      )}
+    </>
   );
 }
 

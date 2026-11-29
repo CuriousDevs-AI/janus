@@ -5,11 +5,9 @@ import {
   Building2,
   ChevronDown,
   ExternalLink,
-  Loader2,
   Phone,
   Plus,
-  Send,
-  StickyNote,
+  Users,
   Tag,
   User2,
   X,
@@ -17,20 +15,12 @@ import {
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { ConversationNote, ConversationTag, WhatsAppConversation } from "@/lib/api/types";
+import type { ChatAgent, ConversationTag, WhatsAppConversation } from "@/lib/api/types";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
-import { cn, formatDateTime } from "@/lib/utils";
-
-const statusOptions = [
-  { value: "open", label: "Open", color: "bg-success" },
-  { value: "pending", label: "Pending", color: "bg-warning" },
-  { value: "resolved", label: "Resolved", color: "bg-muted-foreground" },
-  { value: "closed", label: "Closed", color: "bg-muted-foreground/50" },
-] as const;
+import { cn } from "@/lib/utils";
 
 const priorityOptions = [
   { value: "normal", label: "Normal" },
@@ -47,26 +37,30 @@ export function InfoPanel({
 }) {
   const session = useSession();
   const canWrite = can(session, "leads:write");
-  const members = useApi<{ user_id: string | number; name: string; status: string }[]>(
-    canWrite ? "/members/directory" : null,
-  );
-  const notes = useApi<ConversationNote[]>(
-    `/whatsapp/conversations/${thread.id}/notes`,
-  );
+  const me = String(session.user.id);
+  const agents = useApi<ChatAgent[]>("/whatsapp/agents");
   const allTags = useApi<ConversationTag[]>("/whatsapp/tags");
-  const [noteBody, setNoteBody] = useState("");
-  const [noteBusy, setNoteBusy] = useState(false);
   const [tagName, setTagName] = useState("");
   const [showTagInput, setShowTagInput] = useState(false);
+  const addable = (agents.data ?? []).filter(
+    (a) => a.userId !== thread.assignedUserId && !thread.members.some((m) => m.userId === a.userId),
+  );
 
-  const statusDot = statusOptions.find((s) => s.value === thread.status) ?? statusOptions[0];
-
-  async function updateStatus(status: string) {
+  async function addMember(userId: string) {
     try {
-      await api(`/whatsapp/conversations/${thread.id}/status`, {
-        method: "PATCH",
-        body: JSON.stringify({ status }),
+      await api(`/whatsapp/conversations/${thread.id}/members`, {
+        method: "POST",
+        body: JSON.stringify({ userId: Number(userId) }),
       });
+      onChanged();
+    } catch (e) {
+      toast.error(message(e));
+    }
+  }
+
+  async function removeMember(userId: string) {
+    try {
+      await api(`/whatsapp/conversations/${thread.id}/members/${userId}`, { method: "DELETE" });
       onChanged();
     } catch (e) {
       toast.error(message(e));
@@ -98,22 +92,6 @@ export function InfoPanel({
     }
   }
 
-  async function addNote() {
-    if (!noteBody.trim()) return;
-    setNoteBusy(true);
-    try {
-      await api(`/whatsapp/conversations/${thread.id}/notes`, {
-        method: "POST",
-        body: JSON.stringify({ body: noteBody.trim() }),
-      });
-      setNoteBody("");
-      notes.reload();
-    } catch (e) {
-      toast.error(message(e));
-    } finally {
-      setNoteBusy(false);
-    }
-  }
 
   async function addTag(name: string, color?: string) {
     try {
@@ -186,27 +164,25 @@ export function InfoPanel({
       <div className="border-b border-border p-4">
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Status</span>
-            {canWrite ? (
-              <div className="relative">
-                <select
-                  value={thread.status ?? "open"}
-                  onChange={(e) => updateStatus(e.target.value)}
-                  className="appearance-none bg-transparent pr-5 text-xs font-medium focus:outline-none"
-                >
-                  {statusOptions.map((s) => (
-                    <option key={s.value} value={s.value}>{s.label}</option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-0 top-0.5 size-3 text-muted-foreground" />
-              </div>
+            <span className="text-xs font-medium text-muted-foreground">Lead</span>
+            {thread.leadId ? (
+              <Link href={`/leads/${thread.leadId}`} className="text-xs font-medium capitalize hover:text-accent">
+                {(thread.leadStage ?? "new").replaceAll("_", " ")}
+              </Link>
             ) : (
-              <span className="flex items-center gap-1.5 text-xs font-medium">
-                <span className={cn("size-2 rounded-full", statusDot.color)} />
-                {statusDot.label}
-              </span>
+              <span className="text-xs text-muted-foreground">None</span>
             )}
           </div>
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-muted-foreground">Lead owner</span>
+            <span className="truncate text-xs">{thread.ownerName ?? "Nobody"}</span>
+          </div>
+          {thread.crmName && (
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-muted-foreground">Workspace</span>
+              <span className="truncate text-xs">{thread.crmName}</span>
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">Priority</span>
             {canWrite ? (
@@ -230,13 +206,13 @@ export function InfoPanel({
             <span className="text-xs font-medium text-muted-foreground">Consent</span>
             <span className={cn(
               "px-1.5 py-0.5 text-[10px] font-medium",
-              thread.doNotContact
+              thread.doNotContact || thread.optedOut
                 ? "bg-warning-muted text-warning"
                 : thread.whatsappOptIn
                   ? "bg-success-muted text-success"
                   : "bg-surface-2 text-muted-foreground",
             )}>
-              {thread.doNotContact ? "DNC" : thread.whatsappOptIn ? "Opted in" : "No opt-in"}
+              {thread.optedOut ? "Sent STOP" : thread.doNotContact ? "DNC" : thread.whatsappOptIn ? "Opted in" : "No opt-in"}
             </span>
           </div>
         </div>
@@ -246,17 +222,18 @@ export function InfoPanel({
       <div className="border-b border-border p-4">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-muted-foreground">Assigned to</span>
-          {canWrite && members.data ? (
+          {canWrite && agents.data ? (
             <div className="relative">
               <select
+                aria-label="Assigned to"
                 value={thread.assignedUserId ?? ""}
                 onChange={(e) => assign(e.target.value || null)}
-                className="max-w-[140px] appearance-none truncate bg-transparent pr-5 text-xs font-medium focus:outline-none"
+                className="max-w-[150px] appearance-none truncate bg-transparent pr-5 text-xs font-medium focus:outline-none"
               >
                 <option value="">Unassigned</option>
-                {members.data.filter((m) => m.status === "active").map((m) => (
-                  <option key={String(m.user_id)} value={String(m.user_id)}>
-                    {m.name}
+                {agents.data.map((a) => (
+                  <option key={a.userId} value={a.userId}>
+                    {a.name}{a.status !== "available" ? ` (${a.status})` : ""} · {a.openChats}
                   </option>
                 ))}
               </select>
@@ -336,56 +313,49 @@ export function InfoPanel({
         )}
       </div>
 
-      {/* Internal notes */}
+      {/* Collaborators */}
       <div className="flex-1 p-4">
-        <div className="mb-2 flex items-center gap-1.5">
-          <StickyNote className="size-3 text-muted-foreground" />
-          <span className="text-xs font-medium text-muted-foreground">Internal notes</span>
-        </div>
-        <div className="flex flex-col gap-2">
-          {canWrite && (
-            <form
-              onSubmit={(e) => { e.preventDefault(); addNote(); }}
-              className="flex flex-col gap-1.5"
+        <div className="mb-2 flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Users className="size-3" /> Following
+          </span>
+          {canWrite && addable.length > 0 && (
+            <select
+              aria-label="Add a collaborator"
+              value=""
+              onChange={(e) => e.target.value && void addMember(e.target.value)}
+              className="max-w-[130px] bg-transparent text-[11px] text-accent focus:outline-none"
             >
-              <Textarea
-                value={noteBody}
-                onChange={(e) => setNoteBody(e.target.value)}
-                placeholder="Add a note visible only to your team…"
-                className="min-h-16 text-xs"
-                maxLength={4000}
-                disabled={noteBusy}
-              />
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                className="self-end"
-                disabled={noteBusy || !noteBody.trim()}
-              >
-                {noteBusy ? <Loader2 className="size-3 animate-spin" /> : <Send className="size-3" />}
-                Add note
-              </Button>
-            </form>
+              <option value="">+ Add</option>
+              {addable.map((a) => <option key={a.userId} value={a.userId}>{a.name}</option>)}
+            </select>
           )}
-          {notes.loading && !notes.data && (
-            <p className="text-xs text-muted-foreground">Loading notes…</p>
-          )}
-          {notes.data?.map((note) => (
-            <div key={note.id} className="border-l-2 border-warning/40 bg-warning/5 px-3 py-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium">{note.userName}</span>
-                <time className="text-[10px] text-muted-foreground">
-                  {formatDateTime(note.createdAt)}
-                </time>
-              </div>
-              <p className="mt-1 whitespace-pre-wrap text-xs">{note.body}</p>
+        </div>
+        <div className="flex flex-col gap-1">
+          {thread.members.map((m) => (
+            <div key={m.userId} className="flex items-center justify-between gap-2 text-xs">
+              <span className="truncate">{m.name}{m.userId === me && " (you)"}</span>
+              {(canWrite || m.userId === me) && (
+                <button
+                  type="button"
+                  aria-label={m.userId === me ? "Stop following" : `Remove ${m.name}`}
+                  onClick={() => void removeMember(m.userId)}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" />
+                </button>
+              )}
             </div>
           ))}
-          {notes.data?.length === 0 && (
+          {thread.members.length === 0 && (
             <p className="text-[11px] text-muted-foreground">
-              No notes yet. Add one to share context with your team.
+              Nobody else yet. Add a teammate, or @mention them in a note; they will see the chat and its notes.
             </p>
+          )}
+          {!thread.members.some((m) => m.userId === me) && thread.assignedUserId !== me && (
+            <button type="button" onClick={() => void addMember(me)} className="mt-1 self-start text-[11px] text-accent">
+              Follow this chat
+            </button>
           )}
         </div>
       </div>

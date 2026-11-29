@@ -105,3 +105,36 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
             },
         )
     return True
+
+
+async def wake_once(factory: async_sessionmaker[AsyncSession]) -> bool:
+    """Brings one snoozed chat back when its time comes; False when none is due."""
+    from janus_api.whatsapp.routing import notify, system_event
+
+    async with factory() as db, db.begin():
+        claim = (await db.execute(text("SELECT * FROM public.claim_snoozed_chat()"))).first()
+        if claim is None:
+            return False
+        await set_context(db, tenant_id=claim.tenant_id)
+        thread = await db.get(Conversation, claim.id)
+        assert thread is not None
+        thread.status, thread.snoozed_until = "open", None
+        system_event(db, thread, "Snooze ended: back in the inbox", "reopened")
+        await db.flush()
+        if thread.assigned_user_id is not None:
+            notify(
+                claim.tenant_id,
+                [thread.assigned_user_id],
+                {
+                    "title": "A snoozed chat is back",
+                    "body": (thread.last_message_body or "")[:200],
+                    "url": f"/inbox?c={thread.id}",
+                    "tag": f"chat-{thread.id}",
+                },
+            )
+    return True
+
+
+async def prune_events(factory: async_sessionmaker[AsyncSession]) -> int:
+    async with factory() as db, db.begin():
+        return int(await db.scalar(text("SELECT public.prune_chat_events()")) or 0)

@@ -69,6 +69,13 @@ class TagOut(BaseModel):
     color: str
 
 
+class MemberOut(BaseModel):
+    userId: str
+    name: str
+    addedBy: str | None
+    createdAt: datetime
+
+
 class ConversationOut(BaseModel):
     id: str
     contactId: str
@@ -91,6 +98,25 @@ class ConversationOut(BaseModel):
     lastInboundAt: datetime | None
     replyWindowEndsAt: datetime | None
     tags: list[TagOut]
+    leadId: str | None = None
+    leadStage: str | None = None
+    crmId: str | None = None
+    crmName: str | None = None
+    snoozedUntil: datetime | None = None
+    closedReason: str | None = None
+    optedOut: bool = False
+    assignedAt: datetime | None = None
+    members: list[MemberOut] = Field(default_factory=list)
+
+
+class ViewCounts(BaseModel):
+    mine: int
+    unassigned: int
+    collaborating: int
+    mentions: int
+    snoozed: int
+    closed: int
+    all: int
 
 
 class NoteOut(BaseModel):
@@ -114,9 +140,78 @@ class AssignInput(BaseModel):
     userId: Identifier | None = None
 
 
+CloseReason = Literal[
+    "resolved", "deal_won", "deal_lost", "no_response", "spam", "duplicate", "other"
+]
+
+
 class StatusInput(BaseModel):
+    """Open, Pending (waiting on the customer), Snoozed until a time, or Closed with a reason.
+    "resolved" is still accepted from older screens and means Closed (resolved)."""
+
     model_config = ConfigDict(extra="forbid")
-    status: Literal["open", "pending", "resolved", "closed"]
+    status: Literal["open", "pending", "snoozed", "closed", "resolved"]
+    snoozeUntil: datetime | None = None
+    reason: CloseReason | None = None
+    note: str = Field(default="", max_length=500, pattern=r"^[^\x00]*$")
+
+
+class MemberInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    userId: Identifier
+
+
+class AgentStatusInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["available", "busy", "away"]
+    maxOpen: int = Field(default=0, ge=0, le=500)
+
+
+class AgentStatusOut(BaseModel):
+    status: Literal["available", "busy", "away"]
+    maxOpen: int
+    openChats: int
+
+
+class AgentOut(BaseModel):
+    userId: str
+    name: str
+    status: Literal["available", "busy", "away"]
+    openChats: int
+    maxOpen: int
+
+
+class AssignRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    keyword: str = Field(min_length=1, max_length=60, pattern=r"^[^\x00]*$")
+    userId: Identifier
+
+
+class RoutingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    crmId: Identifier | None = None
+    closedLeadRule: Literal["new", "reopen"] = "new"
+    fallbackUserId: Identifier | None = None
+    rules: list[AssignRule] = Field(default_factory=list, max_length=50)
+
+
+class RoutingOut(BaseModel):
+    crmId: str | None
+    crmName: str | None
+    closedLeadRule: Literal["new", "reopen"]
+    fallbackUserId: str | None
+    rules: list[dict[str, str]]
+
+
+class ChatEventOut(BaseModel):
+    id: str
+    conversationId: str
+    kind: str
+
+
+class ChatFeedOut(BaseModel):
+    cursor: str
+    events: list[ChatEventOut]
 
 
 class PriorityInput(BaseModel):
@@ -127,6 +222,8 @@ class PriorityInput(BaseModel):
 class NoteInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     body: str = Field(min_length=1, max_length=4000, pattern=r"^[^\x00]*$")
+    # Teammates @mentioned: each becomes a collaborator and is notified.
+    mentions: list[Identifier] = Field(default_factory=list, max_length=20)
 
 
 class TagInput(BaseModel):
@@ -144,9 +241,14 @@ class QuickReplyInput(BaseModel):
 
 class MessageOut(BaseModel):
     id: str
+    # inbound / outbound go to or come from the customer; note and system only the team sees.
     direction: str
     kind: str
     body: str
     status: str
     errorCode: str | None
     createdAt: datetime
+    senderId: str | None = None
+    senderName: str | None = None
+    event: str | None = None
+    mentions: list[str] = Field(default_factory=list)

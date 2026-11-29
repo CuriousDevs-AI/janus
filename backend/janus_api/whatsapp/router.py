@@ -1,13 +1,13 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import select
 
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
-from janus_api.whatsapp import ingest, meta, schemas, service
+from janus_api.whatsapp import ingest, live, meta, schemas, service
 from janus_api.whatsapp.models import WhatsAppConnection
 
 router = APIRouter(prefix="/v1", tags=["WhatsApp"])
@@ -39,9 +39,85 @@ async def templates(actor: Sender, db: Db) -> list[schemas.TemplateOut]:
 
 @router.get("/whatsapp/conversations", response_model=list[schemas.ConversationOut])
 async def conversations(
-    actor: Reader, db: Db, before_id: BeforeId = 0, limit: Limit = 50
+    actor: Reader,
+    db: Db,
+    before_id: BeforeId = 0,
+    limit: Limit = 50,
+    view: Annotated[
+        Literal["mine", "unassigned", "collaborating", "mentions", "snoozed", "closed", "all"]
+        | None,
+        Query(),
+    ] = None,
+    q: Annotated[str, Query(max_length=100)] = "",
+    crm_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
 ) -> list[schemas.ConversationOut]:
-    return await service.conversations(db, actor, before_id=before_id, limit=limit)
+    return await service.conversations(
+        db, actor, before_id=before_id, limit=limit, view=view, q=q, crm_id=crm_id
+    )
+
+
+@router.get("/whatsapp/views", response_model=schemas.ViewCounts)
+async def view_counts(actor: Reader, db: Db) -> schemas.ViewCounts:
+    return await service.view_counts(db, actor)
+
+
+@router.get("/whatsapp/agents", response_model=list[schemas.AgentOut])
+async def agents(actor: Reader, db: Db) -> list[schemas.AgentOut]:
+    return await service.agents(db, actor)
+
+
+@router.get("/whatsapp/agent-status", response_model=schemas.AgentStatusOut)
+async def agent_status(actor: Reader, db: Db) -> schemas.AgentStatusOut:
+    return await service.agent_status(db, actor)
+
+
+@router.put("/whatsapp/agent-status", response_model=schemas.AgentStatusOut)
+async def set_agent_status(
+    data: schemas.AgentStatusInput, actor: Reader, db: Db
+) -> schemas.AgentStatusOut:
+    return await service.set_agent_status(db, actor, data)
+
+
+@router.get("/whatsapp/routing", response_model=schemas.RoutingOut)
+async def routing_settings(actor: Reader, db: Db) -> schemas.RoutingOut:
+    return await service.routing_settings(db)
+
+
+@router.put("/whatsapp/routing", response_model=schemas.RoutingOut)
+async def set_routing(data: schemas.RoutingInput, actor: Manager, db: Db) -> schemas.RoutingOut:
+    return await service.set_routing(db, actor, data)
+
+
+@router.get("/whatsapp/events", response_model=schemas.ChatFeedOut)
+async def events(
+    actor: Reader, db: Db, after: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None
+) -> schemas.ChatFeedOut:
+    """Changes since `after` (the live stream's fallback and replay). Without `after` only the
+    current cursor comes back, to start following from now."""
+    if after is None:
+        return schemas.ChatFeedOut(cursor=str(await service.last_event_id(db, actor)), events=[])
+    return await service.events_after(db, actor, after)
+
+
+@router.get("/whatsapp/stream")
+async def stream(
+    request: Request,
+    actor: Reader,
+    db: Db,
+    after: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
+) -> StreamingResponse:
+    """Server-sent events: one `chat` event per change to a chat this person may see. Resumes
+    from Last-Event-ID (or `after`), so a dropped connection misses nothing; with neither it
+    starts from now."""
+    resume = request.headers.get("last-event-id", "")
+    start = int(resume) if resume.isdigit() else after
+    if start is None:
+        start = await service.last_event_id(db, actor)
+    return StreamingResponse(
+        live.events(request, actor, start),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/whatsapp/conversations", response_model=schemas.ConversationOut)
@@ -66,8 +142,7 @@ async def contact_conversation(
 async def conversation(
     conversation_id: Identifier, actor: Reader, db: Db
 ) -> schemas.ConversationOut:
-    await service.get_conversation(db, actor, conversation_id)
-    return (await service.conversations(db, actor, conversation_id=conversation_id))[0]
+    return await service.one(db, actor, conversation_id)
 
 
 @router.get(
@@ -114,7 +189,7 @@ async def assign(
 async def update_status(
     conversation_id: Identifier, data: schemas.StatusInput, actor: Sender, db: Db
 ) -> schemas.ConversationOut:
-    return await service.update_status(db, actor, conversation_id, data.status)
+    return await service.update_status(db, actor, conversation_id, data)
 
 
 @router.patch(
@@ -140,13 +215,33 @@ async def list_notes(conversation_id: Identifier, actor: Reader, db: Db) -> list
 
 @router.post(
     "/whatsapp/conversations/{conversation_id}/notes",
-    response_model=schemas.NoteOut,
+    response_model=schemas.MessageOut,
     status_code=201,
 )
 async def add_note(
-    conversation_id: Identifier, data: schemas.NoteInput, actor: Sender, db: Db
-) -> schemas.NoteOut:
-    return await service.add_note(db, actor, conversation_id, data.body)
+    conversation_id: Identifier, data: schemas.NoteInput, actor: Reader, db: Db
+) -> schemas.MessageOut:
+    """An internal note: only the team sees it; it is never sent to the customer."""
+    return await service.add_note(db, actor, conversation_id, data)
+
+
+@router.post(
+    "/whatsapp/conversations/{conversation_id}/members", response_model=schemas.ConversationOut
+)
+async def add_member(
+    conversation_id: Identifier, data: schemas.MemberInput, actor: Sender, db: Db
+) -> schemas.ConversationOut:
+    return await service.add_collaborator(db, actor, conversation_id, int(data.userId))
+
+
+@router.delete(
+    "/whatsapp/conversations/{conversation_id}/members/{user_id}",
+    response_model=schemas.ConversationOut | None,
+)
+async def remove_member(
+    conversation_id: Identifier, user_id: Identifier, actor: Reader, db: Db
+) -> schemas.ConversationOut | None:
+    return await service.remove_collaborator(db, actor, conversation_id, user_id)
 
 
 @router.get("/whatsapp/tags", response_model=list[schemas.TagOut])

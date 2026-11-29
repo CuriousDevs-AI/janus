@@ -21,6 +21,8 @@ import {
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, formatDateTime } from "@/lib/utils";
+import { useChatEvents } from "@/lib/chat-stream";
+import { ChatLine, isInternal } from "@/components/chat/chat-line";
 
 /**
  * Chat from any page: a side panel with the company's WhatsApp conversations, so an agent can
@@ -49,14 +51,13 @@ export function ChatPanel() {
   );
   const { reload: reloadList } = list;
   const { reload: reloadThread } = thread;
-  React.useEffect(() => {
+  // Live: reload when one of this person's chats changes, instead of asking every few seconds.
+  const onChatEvents = React.useCallback(() => {
     if (!live) return;
-    const timer = setInterval(() => {
-      reloadList();
-      reloadThread();
-    }, 5000);
-    return () => clearInterval(timer);
+    reloadList();
+    reloadThread();
   }, [live, reloadList, reloadThread]);
+  useChatEvents(onChatEvents, live);
 
   if (!canChat) return null;
 
@@ -234,7 +235,9 @@ function ThreadView({
     <>
       <div className="flex-1 space-y-2 overflow-y-auto p-4">
         {error ? <p className="text-sm text-destructive">{error}</p> : null}
-        {ordered.map((item) => (
+        {ordered.map((item) => isInternal(item) ? (
+          <ChatLine key={item.id} m={item} compact />
+        ) : (
           <div
             key={item.id}
             className={cn(

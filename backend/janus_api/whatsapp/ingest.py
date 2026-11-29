@@ -10,12 +10,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import digest, now
 from janus_api.core.tenancy import set_context
+from janus_api.crm.crm_workspace import ensure_default_crm
 from janus_api.crm.models import Contact, Lead
 from janus_api.crm.service import capture, normalize_phone
+from janus_api.org.service import active_member
 from janus_api.sources.ingest import parse_json, read_body, store_event
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
 from janus_api.whatsapp.models import Message, WhatsAppConnection
+from janus_api.whatsapp.routing import (
+    CLOSED_STAGES,
+    assign,
+    available,
+    notify,
+    pick,
+    system_event,
+)
 from janus_api.whatsapp.service import decrypt, get_or_create_conversation
+
+# What a customer types to stop or restart messages (Meta's own STOP handling only covers
+# marketing templates). Matched on the whole message, any case.
+STOP_WORDS = {"stop", "unsubscribe", "stop all", "band karo", "band kar do", "बंद करो", "बंद"}
+START_WORDS = {"start", "unstop", "subscribe", "shuru karo", "शुरू करो"}
 
 
 async def resolve(db: AsyncSession, key: str) -> tuple[SourceConnection, WhatsAppConnection]:
@@ -191,20 +206,31 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             body = str(content.get("caption", ""))
     if not body:
         body = f"[{kind} message received; this message type cannot be displayed yet]"
+    account = (
+        await db.scalars(
+            select(WhatsAppConnection).where(
+                WhatsAppConnection.connection_id == receipt.connection_id
+            )
+        )
+    ).one()
+    crm_id = account.crm_id or await ensure_default_crm(db, event.tenant_id, 0)
     # Same lock as ordinary lead capture: a WhatsApp reply reuses its customer and lead.
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"crm:{event.tenant_id}"},
     )
     contact = await db.scalar(select(Contact).where(Contact.phone_e164 == phone))
-    lead = (
-        await db.scalar(
-            select(Lead).where(Lead.contact_id == contact.id).order_by(Lead.id.desc()).limit(1)
+    lead = None
+    if contact is not None:
+        # The customer's open lead in this number's workspace; when all are won or lost, either a
+        # new lead (a new enquiry) or the last one, as the number is set up.
+        in_crm = select(Lead).where(Lead.contact_id == contact.id, Lead.crm_id == crm_id)
+        lead = await db.scalar(
+            in_crm.where(Lead.stage.not_in(CLOSED_STAGES)).order_by(Lead.id.desc()).limit(1)
         )
-        if contact
-        else None
-    )
-    if contact and lead:
+        if lead is None and account.closed_lead_rule == "reopen":
+            lead = await db.scalar(in_crm.order_by(Lead.id.desc()).limit(1))
+    if contact is not None and lead is not None:
         contact_id, lead_id, result = contact.id, lead.id, "merged"
         lead.last_activity_at = now()
     else:
@@ -215,16 +241,19 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             {"phone": phone or "", "name": name},
             event.owner_id,
             "whatsapp",
+            crm_id=crm_id,
         )
+        lead = await db.get(Lead, lead_id)
+        contact = await db.get(Contact, contact_id)
+    assert lead is not None and contact is not None
     thread = await get_or_create_conversation(
         db, event.tenant_id, receipt.connection_id, contact_id
     )
+    first = thread.last_inbound_at is None and thread.assigned_user_id is None
     thread.last_inbound_at = max(thread.last_inbound_at or received_at, received_at)
     thread.last_message_at = max(thread.last_message_at, received_at)
     thread.last_message_body = body[:200] if body else None
     thread.unread_count = (thread.unread_count or 0) + 1
-    if thread.status in ("resolved", "closed"):
-        thread.status = "open"
     db.add(
         Message(
             tenant_id=event.tenant_id,
@@ -239,6 +268,75 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             created_at=received_at,
         )
     )
+    await db.flush()
+    if thread.lead_id != lead.id:
+        if thread.lead_id is not None:
+            system_event(db, thread, "New enquiry: a new lead was created", "lead", lead=lead.id)
+        thread.lead_id, thread.crm_id = lead.id, lead.crm_id
+    word = " ".join(body.casefold().split()).strip(".!")
+    if word in STOP_WORDS and thread.opted_out_at is None:
+        thread.opted_out_at = now()
+        contact.whatsapp_opt_in = False
+        contact.consent_source, contact.consent_updated_at = "whatsapp_stop", now()
+        system_event(
+            db,
+            thread,
+            "The customer opted out (sent STOP). Messages are blocked until they write START.",
+            "opt_out",
+        )
+    elif word in START_WORDS and thread.opted_out_at is not None:
+        thread.opted_out_at = None
+        contact.whatsapp_opt_in = True
+        contact.consent_source, contact.consent_updated_at = "whatsapp_start", now()
+        system_event(db, thread, "The customer opted back in (sent START)", "opt_in")
+    reopened = thread.status in ("closed", "snoozed")
+    if reopened:
+        system_event(
+            db,
+            thread,
+            "Reopened: the customer wrote again"
+            if thread.status == "closed"
+            else "Snooze ended early: the customer wrote",
+            "reopened",
+        )
+        thread.status, thread.snoozed_until = "open", None
+        thread.closed_reason = thread.closed_at = None
+    elif thread.status == "pending":
+        thread.status = "open"  # The customer answered what we were waiting on.
+    current = thread.assigned_user_id
+    keep = current is not None and (
+        await active_member(db, event.tenant_id, current)
+        if not reopened
+        else await available(db, event.tenant_id, current)
+    )
+    if not keep and (current is not None or first or reopened):
+        new_lead = result != "merged"
+        user_id, how, keyword = await pick(db, account, thread, lead, body, new_lead=new_lead)
+        await assign(db, thread, user_id, how, keyword=keyword, lead=lead, new_lead=new_lead)
+        if user_id is None:
+            fallback = account.fallback_user_id or event.owner_id
+            if fallback is not None:
+                notify(
+                    event.tenant_id,
+                    [fallback],
+                    {
+                        "title": "A chat is waiting in Unassigned",
+                        "body": f"{contact.name or contact.phone_e164}: {body[:150]}",
+                        "url": f"/inbox?c={thread.id}",
+                        "tag": f"chat-{thread.id}",
+                    },
+                )
+    elif current is not None:
+        notify(
+            event.tenant_id,
+            [current],
+            {
+                "title": contact.name or contact.phone_e164 or "Customer",
+                "body": body[:200],
+                "url": f"/inbox?c={thread.id}",
+                "tag": f"chat-{thread.id}",
+            },
+        )
     event.contact_id, event.lead_id, event.result = contact_id, lead_id, result
 
 

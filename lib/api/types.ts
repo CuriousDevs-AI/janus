@@ -193,7 +193,7 @@ export interface WhatsAppConversation {
   company: string;
   ownerId: string | null;
   ownerName: string | null;
-  status: "open" | "pending" | "resolved" | "closed";
+  status: ChatStatus;
   assignedUserId: string | null;
   assignedUserName: string | null;
   unreadCount: number;
@@ -207,15 +207,46 @@ export interface WhatsAppConversation {
   lastInboundAt: string | null;
   replyWindowEndsAt: string | null;
   tags: ConversationTag[];
+  leadId: string | null;
+  leadStage: string | null;
+  crmId: string | null;
+  crmName: string | null;
+  snoozedUntil: string | null;
+  closedReason: CloseReason | null;
+  optedOut: boolean;
+  assignedAt: string | null;
+  members: ChatMember[];
 }
+export type ChatStatus = "open" | "pending" | "snoozed" | "closed";
+export type ChatView = "mine" | "unassigned" | "collaborating" | "mentions" | "snoozed" | "closed" | "all";
+export type ChatViewCounts = Record<ChatView, number>;
+export type CloseReason = "resolved" | "deal_won" | "deal_lost" | "no_response" | "spam" | "duplicate" | "other";
+export const CLOSE_REASONS: { value: CloseReason; label: string }[] = [
+  { value: "resolved", label: "Resolved" },
+  { value: "deal_won", label: "Deal won" },
+  { value: "deal_lost", label: "Deal lost" },
+  { value: "no_response", label: "No response" },
+  { value: "spam", label: "Spam" },
+  { value: "duplicate", label: "Duplicate" },
+  { value: "other", label: "Other" },
+];
+export interface ChatMember { userId: string; name: string; addedBy: string | null; createdAt: string }
+export type AgentState = "available" | "busy" | "away";
+export interface ChatAgent { userId: string; name: string; status: AgentState; openChats: number; maxOpen: number }
+export interface AgentStatus { status: AgentState; maxOpen: number; openChats: number }
 export interface WhatsAppMessage {
   id: string;
-  direction: "inbound" | "outbound";
+  /** inbound/outbound reach the customer; note and system are seen only by the team. */
+  direction: "inbound" | "outbound" | "note" | "system";
   kind: string;
   body: string;
   status: string;
   errorCode: string | null;
   createdAt: string;
+  senderId: string | null;
+  senderName: string | null;
+  event: string | null;
+  mentions: string[];
 }
 export interface ConversationNote {
   id: string;
