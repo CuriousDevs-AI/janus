@@ -1055,6 +1055,21 @@ class StageBreakdownItem(BaseModel):
     weightedValue: str
 
 
+class ForecastDeal(BaseModel):
+    id: str
+    name: str
+    amount: str
+    stage: str
+    owner: str | None
+    expectedCloseAt: date | None
+
+
+class ForecastBucket(BaseModel):
+    count: int
+    value: str
+    deals: list[ForecastDeal] = []
+
+
 class ForecastOut(BaseModel):
     period: str
     targetAmount: str
@@ -1062,6 +1077,14 @@ class ForecastOut(BaseModel):
     wonToDate: str
     gap: str
     stageBreakdown: list[StageBreakdownItem] = []
+    # Won so far plus the deals closing this month marked Commit.
+    commit: str = "0.00"
+    # Commit plus the deals closing this month marked Best case.
+    bestCase: str = "0.00"
+    # Open deals whose close date has passed before this month: they need a new date or a decision.
+    slipped: ForecastBucket = ForecastBucket(count=0, value="0.00")
+    # Open deals with no close date: in no month's forecast until one is set.
+    undated: ForecastBucket = ForecastBucket(count=0, value="0.00")
 
 
 class RepAttainmentOut(BaseModel):

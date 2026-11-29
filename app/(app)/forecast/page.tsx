@@ -7,7 +7,8 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
-import type { ForecastData, RepAttainment, SalesTarget } from "@/lib/api/types";
+import Link from "next/link";
+import type { ForecastBucket, ForecastData, RepAttainment, SalesTarget } from "@/lib/api/types";
 import { PageHeader } from "@/components/shared/page-header";
 import { MetricCard } from "@/components/shared/metric-card";
 import { formatCurrencyINR } from "@/lib/utils";
@@ -17,6 +18,25 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+/** Open deals that sit outside this month's forecast, largest first, each opening the deal. */
+function DealBucket({ title, hint, bucket }: { title: string; hint: string; bucket: ForecastBucket }) {
+  if (!bucket.count) return null;
+  return <section className="rounded-lg border border-border bg-surface">
+    <header className="border-b border-border px-4 py-3">
+      <h3 className="flex items-baseline justify-between gap-2 text-sm font-semibold">{title}<span className="text-xs font-normal tabular-nums text-muted-foreground">{bucket.count} {bucket.count === 1 ? "deal" : "deals"} · {formatCurrencyINR(Number(bucket.value))}</span></h3>
+      <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>
+    </header>
+    <ul className="divide-y divide-border">{bucket.deals.map((deal) => <li key={deal.id}>
+      <Link href={`/deals/${deal.id}`} className="grid gap-x-3 px-4 py-2 text-sm hover:bg-surface-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <span className="min-w-0 truncate font-medium">{deal.name}</span>
+        <span className="tabular-nums text-muted-foreground">{formatCurrencyINR(Number(deal.amount))}</span>
+        <span className="truncate text-xs text-muted-foreground sm:col-span-2">{[deal.stage, deal.owner, deal.expectedCloseAt ? `was due ${new Date(deal.expectedCloseAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : null].filter(Boolean).join(" · ")}</span>
+      </Link>
+    </li>)}</ul>
+    {bucket.count > bucket.deals.length && <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">And {bucket.count - bucket.deals.length} more on the Deals page.</p>}
+  </section>;
+}
 
 function periodLabel(p: string) {
   const [y, m] = p.split("-");
@@ -117,12 +137,20 @@ export default function ForecastPage() {
       )}
 
       <div className="flex-1 overflow-auto px-6 py-5 space-y-6">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
           <MetricCard label="Target" value={targetVal > 0 ? formatCurrencyINR(targetVal) : "Not set"} />
-          <MetricCard label="Won to date" value={formatCurrencyINR(wonVal)} />
-          <MetricCard label="Weighted pipeline" value={formatCurrencyINR(pipelineVal)} />
-          <MetricCard label="Attainment" value={targetVal > 0 ? `${attainPct}%` : "—"} />
+          <MetricCard label="Won to date" value={formatCurrencyINR(wonVal)} delta={targetVal > 0 ? `${attainPct}% of target` : undefined} />
+          <MetricCard label="Commit" value={formatCurrencyINR(Number(f?.commit ?? 0))} delta="Won + deals marked Commit" />
+          <MetricCard label="Best case" value={formatCurrencyINR(Number(f?.bestCase ?? 0))} delta="Commit + deals marked Best case" />
+          <MetricCard label="Weighted pipeline" value={formatCurrencyINR(pipelineVal)} delta="Closing this month × stage chance" />
+          <MetricCard label="Gap to target" value={targetVal <= 0 ? "—" : Number(f?.gap ?? 0) <= 0 ? "On track" : formatCurrencyINR(Number(f?.gap ?? 0))}
+            delta={targetVal > 0 && Number(f?.gap ?? 0) > 0 && pipelineVal > 0 ? `Pipeline covers ${Math.round((pipelineVal / Number(f?.gap)) * 100)}%` : undefined} />
         </div>
+
+        {f && (f.slipped.count > 0 || f.undated.count > 0) && <div className="grid gap-4 lg:grid-cols-2">
+          <DealBucket title="Slipped" hint="Open deals whose close date has passed. Give each a new date, or mark it lost." bucket={f.slipped} />
+          <DealBucket title="No close date" hint="Open deals in no month's forecast until they get a close date." bucket={f.undated} />
+        </div>}
 
         {targetVal > 0 && (
           <div className="rounded-lg border border-border bg-surface p-4">
@@ -147,31 +175,6 @@ export default function ForecastPage() {
           </div>
         )}
 
-        {f && (
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border border-border bg-surface p-4">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Won to Date</p>
-              <p className="mt-2 text-xl font-bold tabular-nums text-success">{formatCurrencyINR(wonVal)}</p>
-              {targetVal > 0 && <p className="mt-1 text-[11px] text-muted-foreground">{attainPct}% of target</p>}
-            </div>
-            <div className="rounded-lg border border-border bg-surface p-4">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Weighted Pipeline</p>
-              <p className="mt-2 text-xl font-bold tabular-nums text-accent">{formatCurrencyINR(pipelineVal)}</p>
-              <p className="mt-1 text-[11px] text-muted-foreground">Open deals expected to close this month, by stage probability</p>
-            </div>
-            <div className="rounded-lg border border-border bg-surface p-4">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Gap to Target</p>
-              <p className={`mt-2 text-xl font-bold tabular-nums ${targetVal <= 0 ? "text-muted-foreground" : Number(f.gap ?? 0) <= 0 ? "text-success" : "text-warning"}`}>
-                {targetVal <= 0 ? "No target set" : Number(f.gap ?? 0) <= 0 ? "On track" : formatCurrencyINR(Number(f.gap))}
-              </p>
-              {Number(f.gap ?? 0) > 0 && pipelineVal > 0 && (
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  Pipeline covers {Math.round((pipelineVal / Number(f.gap)) * 100)}% of gap
-                </p>
-              )}
-            </div>
-          </div>
-        )}
 
         <p className="text-xs text-muted-foreground md:hidden">Swipe the table sideways to see more columns.</p>
         <section className="rounded-lg border border-border bg-surface">

@@ -157,3 +157,54 @@ async def test_a_reps_pipeline_leaves_out_the_unassigned_pool(
     # The owner, who hands leads out, sees both.
     stats = (await client.get("/v1/dashboard/stats", headers=owner.headers)).json()
     assert stats["pipelineValue"] == "107000.00"
+
+
+async def test_forecast_shows_commit_slipped_and_undated_and_agrees_on_target(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    from datetime import date as day
+
+    owner = await signup(client, mailbox)
+    this_month = day.today().strftime("%Y-%m")
+    deals = {}
+    for key, phone in (
+        ("commit", "9000000801"),
+        ("slipped", "9000000802"),
+        ("undated", "9000000803"),
+    ):
+        lead = await _lead(client, owner.headers, f"fc-{key}", phone)
+        made = await client.post(
+            f"/v1/leads/{lead['id']}/deal",
+            headers=owner.headers,
+            json={"name": f"Deal {key}", "amount": "10000", "stage": "negotiation"},
+        )
+        assert made.status_code == 200, made.text
+        deals[key] = made.json()["id"]
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE deals SET expected_close_at = CURRENT_DATE WHERE id = :id"),
+            {"id": int(deals["commit"])},
+        )
+        await db.execute(
+            text("UPDATE deals SET expected_close_at = CURRENT_DATE - 60 WHERE id = :id"),
+            {"id": int(deals["slipped"])},
+        )
+        await db.execute(
+            text("UPDATE deals SET expected_close_at = NULL WHERE id = :id"),
+            {"id": int(deals["undated"])},
+        )
+    f = (await client.get(f"/v1/forecast?period={this_month}", headers=owner.headers)).json()
+    # Negotiation is a Commit stage by default.
+    assert f["commit"] == "10000.00" and f["bestCase"] == "10000.00"
+    assert f["slipped"]["count"] == 1 and f["slipped"]["deals"][0]["name"] == "Deal slipped"
+    assert f["undated"]["count"] == 1 and f["undated"]["value"] == "10000.00"
+
+    goal = await client.post(
+        "/v1/targets",
+        headers=owner.headers,
+        json={"period": this_month, "targetAmount": "50000", "ownerId": None},
+    )
+    assert goal.status_code in (200, 201), goal.text
+    f = (await client.get(f"/v1/forecast?period={this_month}", headers=owner.headers)).json()
+    t = (await client.get("/v1/crm/analytics/target", headers=owner.headers)).json()
+    assert f["targetAmount"] == "50000.00" and t["target"] == "50000.00"

@@ -720,6 +720,20 @@ export interface ForecastData {
     weight: number;
     weightedValue: string;
   }>;
+  /** Won so far plus this month's deals marked Commit. */
+  commit: string;
+  /** Commit plus this month's deals marked Best case. */
+  bestCase: string;
+  /** Open deals whose close date passed before this month. */
+  slipped: ForecastBucket;
+  /** Open deals with no close date. */
+  undated: ForecastBucket;
+}
+
+export interface ForecastBucket {
+  count: number;
+  value: string;
+  deals: { id: string; name: string; amount: string; stage: string; owner: string | null; expectedCloseAt: string | null }[];
 }
 
 /** One person's month, exactly as /forecast/reps sends it. */

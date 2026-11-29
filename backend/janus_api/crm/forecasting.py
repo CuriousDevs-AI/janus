@@ -68,14 +68,23 @@ async def _probabilities(db: AsyncSession, tenant_id: int) -> dict[int | None, d
     return result
 
 
+def _mine(scope: CrmScope, pool: bool) -> list[Any]:
+    """A rep's deals are those credited to them; the unassigned pool counts only for people who
+    hand leads out (as on the Overview, Customers and Analytics)."""
+    if scope.owners is None or pool:
+        return []
+    return [_owner().in_(scope.owners)]
+
+
 async def _open_in_month(
-    db: AsyncSession, scope: CrmScope, first: date, last: date
+    db: AsyncSession, scope: CrmScope, first: date, last: date, pool: bool = True
 ) -> list[Any]:
-    """Open deals expected to close in the month: (stage, amount, crm_id, credited owner)."""
+    """Open deals expected to close in the month: (stage, amount, crm_id, credited owner,
+    forecast category)."""
     return list(
         (
             await db.execute(
-                select(Deal.stage, Deal.amount, Deal.crm_id, _owner())
+                select(Deal.stage, Deal.amount, Deal.crm_id, _owner(), Deal.forecast_category)
                 .select_from(Deal)
                 .join(Lead, (Lead.id == Deal.lead_id) & (Lead.tenant_id == Deal.tenant_id))
                 .where(
@@ -83,6 +92,7 @@ async def _open_in_month(
                     Deal.stage.not_in(["won", "lost"]),
                     Deal.expected_close_at >= first,
                     Deal.expected_close_at <= last,
+                    *_mine(scope, pool),
                 )
             )
         ).all()
@@ -90,11 +100,19 @@ async def _open_in_month(
 
 
 async def _target(db: AsyncSession, scope: CrmScope, period: str, people: list[int]) -> Decimal:
-    """The goal in view: workspace or company goal when it exists, else the people's goals."""
+    """The goal in view, found the way Sales Analytics finds it: one person's own goal; else the
+    workspace's goal; else, for the whole company, the company's; else the people's goals."""
+    if scope.owners is not None and len(scope.owners) == 1:
+        own = await goals.goal_for(db, scope.tenant_id, METRIC, "person", scope.owners[0], period)
+        return own or Decimal(0)
+    if scope.crm_ids is not None and len(scope.crm_ids) == 1:
+        top = await goals.goal_for(
+            db, scope.tenant_id, METRIC, "workspace", scope.crm_ids[0], period
+        )
+        if top:
+            return top
     if scope.owners is None:
-        single_workspace = scope.crm_ids is not None and len(scope.crm_ids) == 1
-        kind, subject = ("workspace", scope.crm_ids[0]) if single_workspace else ("company", None)
-        top = await goals.goal_for(db, scope.tenant_id, METRIC, kind, subject, period)
+        top = await goals.goal_for(db, scope.tenant_id, METRIC, "company", None, period)
         if top:
             return top
     if not people:
@@ -109,7 +127,7 @@ async def _target(db: AsyncSession, scope: CrmScope, period: str, people: list[i
 
 
 async def get_forecast(
-    db: AsyncSession, scope: CrmScope, clock: CompanyCalendar, period: str
+    db: AsyncSession, scope: CrmScope, clock: CompanyCalendar, period: str, *, pool: bool = True
 ) -> schemas.ForecastOut:
     year, month = _month(period)
     start, end = cal.month_boundaries(year, month, clock.timezone)
@@ -126,12 +144,18 @@ async def get_forecast(
 
     buckets: dict[str, list[tuple[Decimal, Decimal]]] = defaultdict(list)
     weighted = Decimal(0)
-    for stage, amount, crm_id, _owner_id in await _open_in_month(
-        db, scope, start.date(), end.date()
+    commit, best = Decimal(0), Decimal(0)
+    for stage, amount, crm_id, _owner_id, category in await _open_in_month(
+        db, scope, start.date(), end.date(), pool
     ):
         p = probs.get(crm_id, probs[None]).get(stage, Decimal(0))
         buckets[stage].append((Decimal(amount), p))
         weighted += Decimal(amount) * p
+        # The rep's own call on the deal (or the stage's default when they have not made one).
+        if category == "commit":
+            commit += Decimal(amount)
+        elif category == "best_case":
+            best += Decimal(amount)
 
     # Stage order as the default pipeline lists them.
     order = [str(s["key"]) for s in crm_workspace.DEFAULT_STAGES]
@@ -158,6 +182,47 @@ async def get_forecast(
         wonToDate=_fmt(won),
         gap=_fmt(max(Decimal(0), target - won)) if target > 0 else _fmt(0),
         stageBreakdown=breakdown,
+        commit=_fmt(won + commit),
+        bestCase=_fmt(won + commit + best),
+        slipped=await _bucket(db, scope, pool, Deal.expected_close_at < start.date()),
+        undated=await _bucket(db, scope, pool, Deal.expected_close_at.is_(None)),
+    )
+
+
+SHOWN = 10
+
+
+async def _bucket(
+    db: AsyncSession, scope: CrmScope, pool: bool, when: Any
+) -> schemas.ForecastBucket:
+    """Open deals in view matching `when` (slipped or undated): totals and the largest few."""
+    from janus_api.crm.analytics import names as member_names
+
+    base = (
+        select(Deal.id, Deal.name, Deal.amount, Deal.stage, _owner(), Deal.expected_close_at)
+        .select_from(Deal)
+        .join(Lead, (Lead.id == Deal.lead_id) & (Lead.tenant_id == Deal.tenant_id))
+        .where(*scope.deals(), Deal.stage.not_in(["won", "lost"]), when, *_mine(scope, pool))
+    )
+    total = (
+        await db.execute(select(func.count(), func.coalesce(func.sum(base.subquery().c.amount), 0)))
+    ).one()
+    rows = (await db.execute(base.order_by(Deal.amount.desc(), Deal.id).limit(SHOWN))).all()
+    names = await member_names(db) if rows else {}
+    return schemas.ForecastBucket(
+        count=int(total[0]),
+        value=_fmt(Decimal(total[1])),
+        deals=[
+            schemas.ForecastDeal(
+                id=str(r[0]),
+                name=r[1],
+                amount=_fmt(Decimal(r[2])),
+                stage=r[3],
+                owner=names.get(r[4]) if r[4] is not None else None,
+                expectedCloseAt=r[5],
+            )
+            for r in rows
+        ],
     )
 
 
@@ -186,7 +251,7 @@ async def rep_attainment(
     won_by: dict[int, Decimal] = {r[0]: Decimal(r[1]) for r in won_rows if r[0] is not None}
 
     pipeline_by: dict[int, Decimal] = defaultdict(Decimal)
-    for stage, amount, crm_id, person in await _open_in_month(
+    for stage, amount, crm_id, person, _category in await _open_in_month(
         db, scope, start.date(), end.date()
     ):
         if person is not None:

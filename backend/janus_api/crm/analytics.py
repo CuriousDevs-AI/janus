@@ -1650,7 +1650,21 @@ async def _goal(db: AsyncSession, c: Ctx, month: str) -> tuple[Decimal | None, s
         got = await db.scalar(amount("company", None))
         if got is not None:
             return Decimal(got), "company"
-    return None, ""
+        return None, ""
+    # A manager's team with no workspace goal: their people's goals, as Forecast reads it.
+    if len(c.owners) == 1:
+        got = await db.scalar(amount("person", c.owners[0]))
+        return (Decimal(got), "person") if got is not None else (None, "")
+    total = await db.scalar(
+        select(func.sum(Goal.amount)).where(
+            Goal.tenant_id == c.tenant_id,
+            Goal.metric == "bookings",
+            Goal.subject_kind == "person",
+            Goal.subject_id.in_(c.owners),
+            Goal.period_key == month,
+        )
+    )
+    return (Decimal(total), "people") if total is not None else (None, "")
 
 
 async def target(db: AsyncSession, c: Ctx, st: Stages | None = None) -> Target:

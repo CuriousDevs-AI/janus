@@ -596,8 +596,12 @@ async def activities_summary(
     crm_id: int | None = None,
 ) -> schemas.ActivitySummaryOut:
     return await activities.activity_summary(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions,
-        scope=scope, crm_id=crm_id,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        scope=scope,
+        crm_id=crm_id,
     )
 
 
@@ -610,8 +614,13 @@ async def activities_analysis(
     days: Annotated[int, Query(ge=1, le=366)] = 30,
 ) -> schemas.ActivityAnalysisOut:
     return await activities.analysis(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions,
-        scope=scope, crm_id=crm_id, days=days,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        scope=scope,
+        crm_id=crm_id,
+        days=days,
     )
 
 
@@ -622,7 +631,10 @@ async def activities_team(
     crm_id: int | None = None,
 ) -> list[schemas.ActivityTeamMemberOut]:
     return await activities.team_stats(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
         crm_id=crm_id,
     )
 
@@ -634,7 +646,11 @@ async def create_activity(
     db: Db,
 ) -> schemas.ActivityOut:
     return await activities.create_activity(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, data,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        data,
     )
 
 
@@ -675,7 +691,12 @@ async def update_activity(
     db: Db,
 ) -> schemas.ActivityOut:
     return await activities.update_activity(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id, data,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        activity_id,
+        data,
     )
 
 
@@ -687,7 +708,12 @@ async def complete_activity(
     db: Db,
 ) -> schemas.ActivityOut:
     return await activities.complete_activity(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id, data,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        activity_id,
+        data,
     )
 
 
@@ -699,7 +725,12 @@ async def reschedule_activity(
     db: Db,
 ) -> schemas.ActivityOut:
     return await activities.reschedule_activity(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id, data,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        activity_id,
+        data,
     )
 
 
@@ -710,7 +741,11 @@ async def reopen_activity(
     db: Db,
 ) -> schemas.ActivityOut:
     return await activities.reopen_activity(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        activity_id,
     )
 
 
@@ -721,14 +756,22 @@ async def activities_bulk(
     db: Db,
 ) -> dict:
     return await activities.bulk_action(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, data,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        data,
     )
 
 
 @router.delete("/activities/{activity_id}", status_code=204)
 async def delete_activity(activity_id: Identifier, actor: Writer, db: Db) -> None:
     await activities.delete_activity(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, activity_id,
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        activity_id,
     )
 
 
@@ -882,9 +925,7 @@ async def update_deal_item(
 
 
 @router.delete("/deals/{deal_id}/items/{item_id}", status_code=204)
-async def remove_deal_item(
-    deal_id: Identifier, item_id: Identifier, actor: Writer, db: Db
-) -> None:
+async def remove_deal_item(deal_id: Identifier, item_id: Identifier, actor: Writer, db: Db) -> None:
     await deal_items.remove_item(db, actor, deal_id, item_id)
 
 
@@ -917,9 +958,7 @@ async def _report_scope(
 ) -> tuple[crm_access.CrmScope, CompanyCalendar]:
     """What this person may see, and the company's clock: the same for every dashboard figure."""
     tenant_id = actor.session.tenant_id
-    scope = await crm_access.crm_scope(
-        db, tenant_id, actor.user.id, actor.permissions, crm_id
-    )
+    scope = await crm_access.crm_scope(db, tenant_id, actor.user.id, actor.permissions, crm_id)
     return scope, await company_calendar(db, tenant_id)
 
 
@@ -1088,7 +1127,12 @@ async def get_forecast(
     period: str = Query(pattern=r"^\d{4}-\d{2}$"),
     crm_id: int | None = None,
 ) -> schemas.ForecastOut:
-    return await forecasting.get_forecast(db, *await _report_scope(db, actor, crm_id), period)
+    return await forecasting.get_forecast(
+        db,
+        *await _report_scope(db, actor, crm_id),
+        period,
+        pool="leads:assign" in actor.permissions,
+    )
 
 
 @router.get("/forecast/reps", response_model=list[schemas.RepAttainmentOut])
