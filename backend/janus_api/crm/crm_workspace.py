@@ -1,8 +1,9 @@
 """CRM workspace CRUD: list, create, update, archive, member management."""
 
 import re
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -104,18 +105,44 @@ def _member_out(m: CrmMember, name: str | None = None) -> schemas.CrmMemberOut:
     )
 
 
+def _counted(owners: list[int] | None, pool: bool) -> list[Any]:
+    """Whose leads a person's counts cover: everyone's (None), or their own or their team's,
+    and the unassigned pool only for people who hand leads out."""
+    if owners is None:
+        return []
+    mine = Lead.owner_id.in_(owners)
+    return [or_(mine, Lead.owner_id.is_(None)) if pool else mine]
+
+
 async def list_crms(
-    db: AsyncSession, tenant_id: int, active_only: bool = True
+    db: AsyncSession,
+    tenant_id: int,
+    active_only: bool = True,
+    *,
+    owners: list[int] | None = None,
+    pool: bool = True,
+    crm_ids: list[int] | None = None,
 ) -> list[schemas.CrmWorkspaceOut]:
+    """The workspaces this person may see, with their counts as this person sees them: a rep's
+    own leads and deals, a manager's team's, an owner's everyone's."""
+    counted = _counted(owners, pool)
     lead_count = (
         select(func.count(Lead.id))
-        .where(Lead.tenant_id == tenant_id, Lead.crm_id == CrmWorkspace.id)
+        .where(Lead.tenant_id == tenant_id, Lead.crm_id == CrmWorkspace.id, *counted)
         .correlate(CrmWorkspace)
         .scalar_subquery()
     )
     deal_count = (
         select(func.count(Deal.id))
-        .where(Deal.tenant_id == tenant_id, Deal.crm_id == CrmWorkspace.id)
+        .where(
+            Deal.tenant_id == tenant_id,
+            Deal.crm_id == CrmWorkspace.id,
+            *(
+                [Deal.lead_id.in_(select(Lead.id).where(Lead.tenant_id == tenant_id, *counted))]
+                if counted
+                else []
+            ),
+        )
         .correlate(CrmWorkspace)
         .scalar_subquery()
     )
@@ -138,6 +165,8 @@ async def list_crms(
     )
     if active_only:
         q = q.where(CrmWorkspace.active.is_(True))
+    if crm_ids is not None:
+        q = q.where(CrmWorkspace.id.in_(crm_ids))
     q = q.order_by(CrmWorkspace.is_default.desc(), CrmWorkspace.name)
     rows = (await db.execute(q)).all()
     out = []
@@ -168,16 +197,30 @@ async def list_crms_brief(
 
 
 async def get_crm(
-    db: AsyncSession, tenant_id: int, crm_id: int
+    db: AsyncSession,
+    tenant_id: int,
+    crm_id: int,
+    *,
+    owners: list[int] | None = None,
+    pool: bool = True,
 ) -> schemas.CrmWorkspaceOut:
+    counted = _counted(owners, pool)
     lead_count = (
         select(func.count(Lead.id))
-        .where(Lead.tenant_id == tenant_id, Lead.crm_id == crm_id)
+        .where(Lead.tenant_id == tenant_id, Lead.crm_id == crm_id, *counted)
         .scalar_subquery()
     )
     deal_count = (
         select(func.count(Deal.id))
-        .where(Deal.tenant_id == tenant_id, Deal.crm_id == crm_id)
+        .where(
+            Deal.tenant_id == tenant_id,
+            Deal.crm_id == crm_id,
+            *(
+                [Deal.lead_id.in_(select(Lead.id).where(Lead.tenant_id == tenant_id, *counted))]
+                if counted
+                else []
+            ),
+        )
         .scalar_subquery()
     )
     member_count = (
@@ -217,6 +260,7 @@ async def create_crm(
     user_id: int,
     data: schemas.CrmWorkspaceIn,
 ) -> schemas.CrmWorkspaceOut:
+    await _refuse_taken_name(db, tenant_id, data.name, None)
     slug = _slugify(data.name)
     existing = await db.scalar(
         select(CrmWorkspace.id).where(
@@ -248,6 +292,24 @@ async def create_crm(
     return _out(ws)
 
 
+async def _refuse_taken_name(
+    db: AsyncSession, tenant_id: int, name: str, keep: int | None
+) -> None:
+    """Two workspaces with one name cannot be told apart in the switcher or on a lead."""
+    clash = await db.scalar(
+        select(CrmWorkspace.id).where(
+            CrmWorkspace.tenant_id == tenant_id,
+            CrmWorkspace.active.is_(True),
+            func.lower(CrmWorkspace.name) == " ".join(name.split()).lower(),
+            *([CrmWorkspace.id != keep] if keep is not None else []),
+        )
+    )
+    if clash is not None:
+        raise ApiError(
+            "name_taken", "Another CRM workspace already has that name. Choose another.", 409
+        )
+
+
 async def update_crm(
     db: AsyncSession,
     tenant_id: int,
@@ -263,6 +325,7 @@ async def update_crm(
     if ws is None:
         raise ApiError("not_found", "CRM workspace not found.", 404)
     if data.name is not None:
+        await _refuse_taken_name(db, tenant_id, data.name, ws.id)
         ws.name = data.name.strip()
     if data.description is not None:
         ws.description = data.description.strip()

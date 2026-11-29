@@ -1662,7 +1662,17 @@ async def dismiss_duplicate(
 
 @router.get("/crm-workspaces", response_model=list[schemas.CrmWorkspaceOut])
 async def list_crm_workspaces(actor: Reader, db: Db) -> list[schemas.CrmWorkspaceOut]:
-    return await crm_workspace.list_crms(db, actor.session.tenant_id)
+    """The workspaces this person may open, counted as they see them."""
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions
+    )
+    return await crm_workspace.list_crms(
+        db,
+        actor.session.tenant_id,
+        owners=scope.owners,
+        pool="leads:assign" in actor.permissions,
+        crm_ids=scope.crm_ids,
+    )
 
 
 @router.post(
@@ -1689,10 +1699,15 @@ async def get_crm_workspace(
     actor: Reader,
     db: Db,
 ) -> schemas.CrmWorkspaceOut:
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
+    )
     return await crm_workspace.get_crm(
         db,
         actor.session.tenant_id,
         crm_id,
+        owners=scope.owners,
+        pool="leads:assign" in actor.permissions,
     )
 
 

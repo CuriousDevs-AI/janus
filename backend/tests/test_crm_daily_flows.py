@@ -208,3 +208,22 @@ async def test_forecast_shows_commit_slipped_and_undated_and_agrees_on_target(
     f = (await client.get(f"/v1/forecast?period={this_month}", headers=owner.headers)).json()
     t = (await client.get("/v1/crm/analytics/target", headers=owner.headers)).json()
     assert f["targetAmount"] == "50000.00" and t["target"] == "50000.00"
+
+
+async def test_workspaces_refuse_a_taken_name_and_count_what_each_person_sees(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    made = await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    assert made.status_code == 201, made.text
+    again = await client.post(
+        "/v1/crm-workspaces", headers=owner.headers, json={"name": "  exports "}
+    )
+    assert again.status_code == 409 and again.json()["error"]["code"] == "name_taken"
+    await _lead(client, rep, "ws-mine", "9000000901")
+    await _lead(client, owner.headers, "ws-owner", "9000000902")
+    default = lambda rows: next(w for w in rows if w["isDefault"])  # noqa: E731
+    mine = default((await client.get("/v1/crm-workspaces", headers=rep)).json())
+    everyone = default((await client.get("/v1/crm-workspaces", headers=owner.headers)).json())
+    assert mine["leadCount"] == 1 and everyone["leadCount"] == 2
