@@ -254,7 +254,9 @@ async def test_outside_the_send_window_the_step_moves_to_the_next_morning(kit: K
     # A window that is certainly closed now: one hour that started two hours ago.
     start = (now_ist - timedelta(hours=2)).strftime("%H:00")
     end = (now_ist - timedelta(hours=1)).strftime("%H:00")
-    if end <= start:
+    # Before 2 am the window "two hours ago" began yesterday, so it next opens tonight, not
+    # tomorrow: the check below only holds once today's window has passed.
+    if end <= start or now_ist.hour < 2:
         pytest.skip("Too close to midnight for this window")
     seq = await kit.sequence(
         [CALL], settings={"windowStart": start, "windowEnd": end, "days": [0, 1, 2, 3, 4, 5, 6]}
