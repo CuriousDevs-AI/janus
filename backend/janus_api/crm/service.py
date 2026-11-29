@@ -1,13 +1,15 @@
 import hashlib
 import json
 import secrets
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import phonenumbers
 from pydantic import ValidationError
-from sqlalchemy import case, func, literal, or_, select, text, update
+from sqlalchemy import Select, case, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,6 +36,8 @@ from janus_api.org.service import (
     teammate_user_ids,
 )
 from janus_api.sources.models import IngestReceipt, SourceConnection
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 def normalize_phone(value: str | None) -> str | None:
@@ -364,6 +368,9 @@ async def _hand_over(
         )
 
 
+LEAD_SORTS = ("newest", "oldest", "follow_up", "last_activity", "name")
+
+
 def _lead_sort(sort: str | None) -> list[paging.SortKey]:
     """The lead list's order; every option ends with the id so it is total."""
     if sort == "follow_up":
@@ -373,9 +380,114 @@ def _lead_sort(sort: str | None) -> list[paging.SortKey]:
             paging.SortKey(Lead.last_activity_at, descending=True),
             paging.SortKey(Lead.id, descending=True),
         ]
+    if sort == "name":
+        return [paging.SortKey(func.lower(Contact.name)), paging.SortKey(Lead.id)]
     if sort == "oldest":
         return [paging.SortKey(Lead.id)]
     return [paging.SortKey(Lead.id, descending=True)]
+
+
+@dataclass(frozen=True)
+class LeadFilters:
+    """What a lead list is narrowed to; the same for the page, its total and its export."""
+
+    search: str | None = None
+    stage: str | None = None
+    source: str | None = None
+    owner_id: int | None = None
+    unassigned: bool = False
+    tag_id: int | None = None
+    crm_id: int | None = None
+    # has | none | overdue | due (overdue or due today)
+    follow_up: str | None = None
+    # Still new and nobody has called, messaged or written a note yet.
+    not_contacted: bool = False
+
+
+def _lead_where(f: LeadFilters, today: date) -> list[Any]:
+    where: list[Any] = []
+    if f.stage is not None:
+        where.append(Lead.stage == f.stage)
+    if f.source is not None:
+        where.append(Lead.source == f.source)
+    if f.owner_id is not None:
+        where.append(Lead.owner_id == f.owner_id)
+    if f.unassigned:
+        where.append(Lead.owner_id.is_(None))
+    if f.follow_up == "has":
+        where.append(Lead.next_follow_up_on.is_not(None))
+    elif f.follow_up == "none":
+        where.append(Lead.next_follow_up_on.is_(None))
+    elif f.follow_up == "overdue":
+        where.append(Lead.next_follow_up_on < today)
+    elif f.follow_up == "due":
+        where.append(Lead.next_follow_up_on <= today)
+    if f.follow_up in ("overdue", "due"):
+        # Past follow-ups count only while the lead is still being worked.
+        where.append(Lead.stage.in_(("new", "contacted", "qualified")))
+    if f.not_contacted:
+        where.append(Lead.stage == "new")
+        where.append(text("leads.first_touched_at IS NULL"))
+    if f.tag_id is not None:
+        from janus_api.crm.models import LeadTag
+
+        where.append(
+            select(LeadTag.id)
+            .where(
+                LeadTag.tenant_id == Lead.tenant_id,
+                LeadTag.lead_id == Lead.id,
+                LeadTag.tag_id == f.tag_id,
+            )
+            .exists()
+        )
+    if f.search:
+        pattern = f"%{f.search}%"
+        # Match contact fields or any note written on this lead.
+        note_match = (
+            select(Activity.id)
+            .where(
+                Activity.tenant_id == Lead.tenant_id,
+                Activity.lead_id == Lead.id,
+                Activity.kind == "note",
+                Activity.deleted_at.is_(None),
+                Activity.description.ilike(pattern),
+            )
+            .exists()
+        )
+        where.append(
+            Contact.name.ilike(pattern)
+            | Contact.phone_e164.ilike(pattern)
+            | Contact.email.ilike(pattern)
+            | Contact.company.ilike(pattern)
+            | Lead.requirement.ilike(pattern)
+            | note_match
+        )
+    return where
+
+
+async def lead_query(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], f: LeadFilters
+) -> Select[Any]:
+    """Every lead this person may see that matches the filters, with its customer and owner."""
+    # Whose leads and which workspaces this person may see; a workspace they may not see is a 404.
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, f.crm_id)
+    today = datetime.now(IST).date()
+    return (
+        select(Lead, Contact, User)
+        .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+        .outerjoin(User, User.id == Lead.owner_id)
+        .where(*scope.leads(), *_lead_where(f, today))
+    )
+
+
+async def count_leads(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], f: LeadFilters
+) -> int:
+    query = await lead_query(db, tenant_id, user_id, permissions, f)
+    total = await db.scalar(
+        select(func.count()).select_from(query.with_only_columns(Lead.id).subquery())
+    )
+    return int(total or 0)
 
 
 async def list_leads(
@@ -393,18 +505,29 @@ async def list_leads(
     tag_id: int | None = None,
     crm_id: int | None = None,
     sort: str | None = None,
+    filters: LeadFilters | None = None,
 ) -> list[LeadOut]:
-    # Whose leads and which workspaces this person may see; a workspace they may not see is a 404.
-    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
-    query = select(Lead).where(*scope.leads())
+    f = filters or LeadFilters(
+        search=search,
+        stage=stage,
+        source=source,
+        owner_id=owner_id,
+        tag_id=tag_id,
+        crm_id=crm_id,
+    )
+    query = await lead_query(db, tenant_id, user_id, permissions, f)
     keys = _lead_sort(sort)
     if after_id:
         # Continue after that row in this sort's order, so pages never repeat or skip.
         anchor = (
             await db.execute(
-                select(*[k.column for k in keys]).where(
-                    Lead.tenant_id == tenant_id, Lead.id == after_id
+                select(*[k.column for k in keys])
+                .select_from(Lead)
+                .join(
+                    Contact,
+                    (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id),
                 )
+                .where(Lead.tenant_id == tenant_id, Lead.id == after_id)
             )
         ).first()
         if anchor is None:
@@ -412,59 +535,11 @@ async def list_leads(
         query = query.where(paging.after(keys, list(anchor)))
     if lead_id is not None:
         query = query.where(Lead.id == lead_id)
-    if stage is not None:
-        query = query.where(Lead.stage == stage)
-    if source is not None:
-        query = query.where(Lead.source == source)
-    if owner_id is not None:
-        query = query.where(Lead.owner_id == owner_id)
-    if tag_id is not None:
-        from janus_api.crm.models import LeadTag
+    rows = (await db.execute(query.order_by(*paging.order_by(keys)).limit(limit))).all()
+    return await _lead_rows(db, tenant_id, rows)
 
-        tag_exists = (
-            select(LeadTag.id)
-            .where(
-                LeadTag.tenant_id == Lead.tenant_id,
-                LeadTag.lead_id == Lead.id,
-                LeadTag.tag_id == tag_id,
-            )
-            .exists()
-        )
-        query = query.where(tag_exists)
-    if search:
-        pattern = f"%{search}%"
-        # Match contact fields or any follow-up note body for this lead.
-        note_match = (
-            select(Activity.id)
-            .where(
-                Activity.tenant_id == Lead.tenant_id,
-                Activity.lead_id == Lead.id,
-                Activity.kind == "note",
-                Activity.deleted_at.is_(None),
-                Activity.description.ilike(pattern),
-            )
-            .exists()
-        )
-        query = query.where(
-            Contact.name.ilike(pattern)
-            | Contact.phone_e164.ilike(pattern)
-            | Contact.email.ilike(pattern)
-            | Contact.company.ilike(pattern)
-            | Lead.requirement.ilike(pattern)
-            | note_match
-        )
-    rows = (
-        await db.execute(
-            query.join(
-                Contact,
-                (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id),
-            )
-            .outerjoin(User, User.id == Lead.owner_id)
-            .with_only_columns(Lead, Contact, User)
-            .order_by(*paging.order_by(keys))
-            .limit(limit)
-        )
-    ).all()
+
+async def _lead_rows(db: AsyncSession, tenant_id: int, rows: Any) -> list[LeadOut]:
     leads = [lead for lead, _contact, _owner in rows]
     contacts = {lead.id: contact for lead, contact, _owner in rows}
     owners_by_lead = {lead.id: owner for lead, _contact, owner in rows}
@@ -1159,8 +1234,15 @@ async def list_customers(
     crm_id: int | None = None,
     owner_id: int | None = None,
     include_archived: bool = False,
-) -> list[schemas.CustomerListRow]:
-    """Paged customer list with lead/deal summaries, respecting lead-owner visibility."""
+    *,
+    tag_id: int | None = None,
+    has_deals: bool | None = None,
+    unassigned: bool = False,
+    sort: str | None = None,
+    count_only: bool = False,
+) -> Any:
+    """Paged customer list with lead/deal summaries, respecting lead-owner visibility.
+    With count_only, the number of customers matching instead (for "1–50 of 1,240")."""
     scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
 
     # Stage rank for furthest-stage aggregation.
@@ -1201,6 +1283,20 @@ async def list_customers(
         base = base.where(Contact.archived_at.is_(None))
     if owner_id is not None:
         base = base.where(Lead.owner_id == owner_id)
+    if unassigned:
+        base = base.where(Lead.owner_id.is_(None))
+    if tag_id is not None:
+        from janus_api.crm.models import ContactTag
+
+        base = base.where(
+            select(ContactTag.tag_id)
+            .where(
+                ContactTag.tenant_id == Contact.tenant_id,
+                ContactTag.contact_id == Contact.id,
+                ContactTag.tag_id == tag_id,
+            )
+            .exists()
+        )
 
     # Text search across contact fields.
     if query:
@@ -1235,20 +1331,38 @@ async def list_customers(
             )
         )
 
-    sub = base.subquery()
+    if has_deals is True:
+        base = base.having(func.count(Deal.id) > 0)
+    elif has_deals is False:
+        base = base.having(func.count(Deal.id) == 0)
 
-    # Most recently active first; pages continue after the given customer in that same order.
-    keys = [
-        paging.SortKey(sub.c.last_activity_at, descending=True),
-        paging.SortKey(sub.c.contact_id),
-    ]
+    sub = base.subquery()
+    if count_only:
+        return int(await db.scalar(select(func.count()).select_from(sub)) or 0)
+
+    # Most recently active first unless asked otherwise; pages continue after the given customer
+    # in that same order.
+    keys = {
+        "name": [paging.SortKey(func.lower(sub.c.name)), paging.SortKey(sub.c.contact_id)],
+        "value": [
+            paging.SortKey(sub.c.deal_value, descending=True),
+            paging.SortKey(sub.c.contact_id),
+        ],
+        "follow_up": [paging.SortKey(sub.c.next_follow_up_on), paging.SortKey(sub.c.contact_id)],
+    }.get(
+        sort or "",
+        [
+            paging.SortKey(sub.c.last_activity_at, descending=True),
+            paging.SortKey(sub.c.contact_id),
+        ],
+    )
     outer = select(sub)
     if after_id:
+        # The filter on the grouping key is pushed into the aggregate, so only that one
+        # customer's leads are summed again to find where the page continues.
         anchor = (
             await db.execute(
-                select(sub.c.last_activity_at, sub.c.contact_id).where(
-                    sub.c.contact_id == after_id
-                )
+                select(*[k.column for k in keys]).where(sub.c.contact_id == after_id)
             )
         ).first()
         if anchor is None:

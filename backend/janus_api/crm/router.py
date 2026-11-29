@@ -1,4 +1,5 @@
 import os
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -23,6 +24,7 @@ from janus_api.crm import (
     deal_items,
     deals,
     duplicates,
+    exports,
     forecasting,
     products,
     schemas,
@@ -90,37 +92,61 @@ async def lead_summary(actor: Reader, db: Db, crm_id: int | None = None) -> sche
     )
 
 
+FollowUpQ = Annotated[str | None, Query(pattern="^(has|none|overdue|due)$")]
+LeadSortQ = Annotated[str | None, Query(pattern="^(newest|oldest|follow_up|last_activity|name)$")]
+OwnerQ = Annotated[str | None, Query(pattern="^(me|none|[0-9]{1,18})$")]
+
+
+def lead_filters(
+    actor: Reader,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    stage: str | None = None,
+    source: str | None = None,
+    owner_id: int | None = None,
+    owner: OwnerQ = None,
+    tag_id: int | None = None,
+    crm_id: int | None = None,
+    follow_up: FollowUpQ = None,
+    not_contacted: bool = False,
+) -> service.LeadFilters:
+    """The lead list's filters, read the same way by the list, its total and its export.
+    `owner` is "me", "none" (nobody's) or a person's id."""
+    if owner == "me":
+        owner_id = actor.user.id
+    elif owner and owner != "none":
+        owner_id = int(owner)
+    return service.LeadFilters(
+        search=(q or "").strip() or None,
+        stage=stage,
+        source=source,
+        owner_id=owner_id,
+        unassigned=owner == "none",
+        tag_id=tag_id,
+        crm_id=crm_id,
+        follow_up=follow_up,
+        not_contacted=not_contacted,
+    )
+
+
+LeadFiltersQ = Annotated[service.LeadFilters, Depends(lead_filters)]
+
+
 @router.get("/leads", response_model=list[schemas.LeadOut])
 async def leads(
     actor: Reader,
     db: Db,
     response: Response,
+    filters: LeadFiltersQ,
     after_id: AfterId = 0,
     limit: Limit = 100,
-    q: str | None = None,
-    stage: str | None = None,
-    source: str | None = None,
-    owner_id: int | None = None,
-    tag_id: int | None = None,
-    crm_id: int | None = None,
-    sort: str | None = None,
+    sort: LeadSortQ = None,
 ) -> list[schemas.LeadOut]:
+    tid, uid, perms = actor.session.tenant_id, actor.user.id, actor.permissions
     rows = await service.list_leads(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        actor.permissions,
-        after_id,
-        limit,
-        search=q,
-        stage=stage,
-        source=source,
-        owner_id=owner_id,
-        tag_id=tag_id,
-        crm_id=crm_id,
-        sort=sort,
+        db, tid, uid, perms, after_id, limit, sort=sort, filters=filters
     )
-    response.headers["X-Total-Count"] = str(len(rows))
+    # The whole list's size, not this page's, so the page can say "26–50 of 1,240".
+    response.headers["X-Total-Count"] = str(await service.count_leads(db, tid, uid, perms, filters))
     return rows
 
 
@@ -149,30 +175,38 @@ async def create_lead(
 
 @router.get("/leads/filter-options")
 async def lead_filter_options(actor: Reader, db: Db, crm_id: int | None = None) -> dict[str, Any]:
-    """Distinct stages, sources and owners for filter dropdowns."""
-    tid = actor.session.tenant_id
-    stage_q = select(Lead.stage).where(Lead.tenant_id == tid).distinct()
-    if crm_id is not None:
-        stage_q = stage_q.where(Lead.crm_id == crm_id)
-    stages = [str(r[0]) for r in (await db.execute(stage_q)).all()]
-    src_q = select(Lead.source).where(Lead.tenant_id == tid).distinct()
-    if crm_id is not None:
-        src_q = src_q.where(Lead.crm_id == crm_id)
-    sources_q = [str(r[0]) for r in (await db.execute(src_q)).all()]
-    own_q = (
-        select(User.id, User.name)
-        .select_from(Lead)
-        .join(User, User.id == Lead.owner_id)
-        .where(Lead.tenant_id == tid, Lead.owner_id.isnot(None))
-        .distinct()
+    """Stages, sources and owners for the filter dropdowns, with how many leads each has —
+    counted over the leads this person may see, not the page on screen."""
+    from sqlalchemy import func
+
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
     )
-    if crm_id is not None:
-        own_q = own_q.where(Lead.crm_id == crm_id)
-    owner_rows = (await db.execute(own_q)).all()
+
+    async def counts(column: Any) -> dict[str, int]:
+        rows = await db.execute(
+            select(column, func.count()).where(*scope.leads()).group_by(column)
+        )
+        return {str(value): int(n) for value, n in rows.all() if value is not None}
+
+    stage_counts = await counts(Lead.stage)
+    source_counts = await counts(Lead.source)
+    owner_rows = (
+        await db.execute(
+            select(User.id, User.name, func.count(Lead.id))
+            .select_from(Lead)
+            .join(User, User.id == Lead.owner_id)
+            .where(*scope.leads())
+            .group_by(User.id, User.name)
+            .order_by(User.name)
+        )
+    ).all()
     return {
-        "stages": sorted(stages),
-        "sources": sorted(sources_q),
-        "owners": [{"id": str(r[0]), "name": r[1]} for r in owner_rows],
+        "stages": sorted(stage_counts),
+        "sources": sorted(source_counts),
+        "stageCounts": stage_counts,
+        "sourceCounts": source_counts,
+        "owners": [{"id": str(r[0]), "name": r[1], "count": int(r[2])} for r in owner_rows],
     }
 
 
@@ -363,18 +397,47 @@ async def customer_summary(
     )
 
 
-@router.get("/customers", response_model=list[schemas.CustomerListRow])
-async def customers(
+@dataclass(frozen=True)
+class CustomerFilters:
+    q: str | None
+    filter: str
+    crm_id: int | None
+    owner_id: int | None
+    unassigned: bool
+    include_archived: bool
+    tag_id: int | None
+    has_deals: bool | None
+
+
+def customer_filters(
     actor: Reader,
-    db: Db,
-    after_id: AfterId = 0,
-    limit: Limit = 50,
-    q: str | None = None,
-    filter: str = "all",
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    filter: Annotated[str, Query(pattern="^(all|active|won|needs_attention)$")] = "all",
     crm_id: int | None = None,
     owner_id: int | None = None,
+    owner: OwnerQ = None,
     include_archived: bool = False,
-) -> list[schemas.CustomerListRow]:
+    tag_id: int | None = None,
+    has_deals: bool | None = None,
+) -> CustomerFilters:
+    if owner == "me":
+        owner_id = actor.user.id
+    elif owner and owner != "none":
+        owner_id = int(owner)
+    return CustomerFilters(
+        (q or "").strip() or None, filter, crm_id, owner_id, owner == "none",
+        include_archived, tag_id, has_deals,
+    )
+
+
+CustomerFiltersQ = Annotated[CustomerFilters, Depends(customer_filters)]
+CustomerSortQ = Annotated[str | None, Query(pattern="^(recent|name|value|follow_up)$")]
+
+
+async def customer_rows(
+    db: Any, actor: Actor, f: CustomerFilters, after_id: int, limit: int, sort: str | None,
+    count_only: bool = False,
+) -> Any:
     return await service.list_customers(
         db,
         actor.session.tenant_id,
@@ -382,12 +445,34 @@ async def customers(
         actor.permissions,
         after_id,
         limit,
-        q,
-        filter,
-        crm_id=crm_id,
-        owner_id=owner_id,
-        include_archived=include_archived,
+        f.q,
+        f.filter,
+        crm_id=f.crm_id,
+        owner_id=f.owner_id,
+        include_archived=f.include_archived,
+        tag_id=f.tag_id,
+        has_deals=f.has_deals,
+        unassigned=f.unassigned,
+        sort=sort,
+        count_only=count_only,
     )
+
+
+@router.get("/customers", response_model=list[schemas.CustomerListRow])
+async def customers(
+    actor: Reader,
+    db: Db,
+    response: Response,
+    filters: CustomerFiltersQ,
+    after_id: AfterId = 0,
+    limit: Limit = 50,
+    sort: CustomerSortQ = None,
+) -> list[schemas.CustomerListRow]:
+    rows = await customer_rows(db, actor, filters, after_id, limit, sort)
+    response.headers["X-Total-Count"] = str(
+        await customer_rows(db, actor, filters, 0, 1, None, count_only=True)
+    )
+    return rows
 
 
 @router.post("/contacts/{contact_id}/archive", status_code=204)
@@ -438,25 +523,62 @@ async def contacts_bulk_stage(
     )
 
 
+def deal_filters(
+    actor: Reader,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    stage: str | None = None,
+    owner_id: int | None = None,
+    owner: OwnerQ = None,
+    crm_id: int | None = None,
+    status: Annotated[str | None, Query(pattern="^(open|won|lost)$")] = None,
+    stale: bool = False,
+    closing: Annotated[str | None, Query(pattern="^(overdue|this_month|next_30)$")] = None,
+) -> deals.DealFilters:
+    if owner == "me":
+        owner_id = actor.user.id
+    elif owner and owner != "none":
+        owner_id = int(owner)
+    return deals.DealFilters(
+        search=(q or "").strip() or None,
+        stage=stage,
+        owner_id=owner_id,
+        unassigned=owner == "none",
+        crm_id=crm_id,
+        status=status,
+        stale=stale,
+        closing=closing,
+    )
+
+
+DealFiltersQ = Annotated[deals.DealFilters, Depends(deal_filters)]
+DealSortQ = Annotated[str | None, Query(pattern="^(updated|newest|oldest|close|amount)$")]
+
+
 @router.get("/deals", response_model=list[schemas.DealOut])
 async def deals_list(
     actor: Reader,
     db: Db,
+    response: Response,
+    filters: DealFiltersQ,
     after_id: AfterId = 0,
     limit: Limit = 100,
-    stage: str | None = None,
-    owner_id: int | None = None,
-    crm_id: int | None = None,
+    sort: DealSortQ = None,
 ) -> list[schemas.DealOut]:
-    return await deals.list_deals(
-        db,
-        actor,
-        after_id,
-        limit,
-        stage=stage,
-        owner_id=owner_id,
-        crm_id=crm_id,
-    )
+    """Deals this person may see, recently changed first; the total is in X-Total-Count."""
+    rows = await deals.list_deals(db, actor, after_id, limit, filters=filters, sort=sort)
+    response.headers["X-Total-Count"] = str(await deals.count_deals(db, actor, filters))
+    return rows
+
+
+@router.get("/deals/board", response_model=list[schemas.DealStageTotal])
+async def deals_board(actor: Reader, db: Db, filters: DealFiltersQ) -> list[schemas.DealStageTotal]:
+    """Each stage's number of deals and their value, over every deal that matches the filters."""
+    return await deals.board(db, actor, filters)
+
+
+@router.post("/deals/bulk", response_model=schemas.DealBulkOut)
+async def deals_bulk(data: schemas.DealBulkIn, actor: Writer, db: Db) -> schemas.DealBulkOut:
+    return await deals.bulk(db, actor, data)
 
 
 @router.get("/deals/{deal_id}", response_model=schemas.DealOut)
@@ -1843,4 +1965,125 @@ async def _visible_lead(db: Db, actor: Actor, lead_id: int) -> Lead:
     """The lead if this person may see it, else 404 (the same rule as the lead list)."""
     return await service._visible_lead(
         db, actor.session.tenant_id, actor.user.id, actor.permissions, lead_id
+    )
+
+
+# ── Exports: every list as CSV or Excel, with its filters and the person's reach ──
+ExportFormat = Annotated[str, Query(pattern="^(csv|xlsx)$")]
+
+
+@router.get("/crm/exports/leads")
+async def export_leads(
+    actor: Reader, db: Db, filters: LeadFiltersQ, format: ExportFormat = "csv",
+    sort: LeadSortQ = None,
+) -> Any:
+    tid, uid, perms = actor.session.tenant_id, actor.user.id, actor.permissions
+
+    async def page(cursor: str | None, n: int) -> tuple[list[Any], str | None]:
+        rows = await service.list_leads(
+            db, tid, uid, perms, int(cursor or 0), n, sort=sort, filters=filters
+        )
+        return rows, rows[-1].id if len(rows) == n else None
+
+    return await exports.respond(
+        db, actor, "leads", format, exports.LEAD_COLUMNS, page, vars(filters)
+    )
+
+
+@router.get("/crm/exports/deals")
+async def export_deals(
+    actor: Reader, db: Db, filters: DealFiltersQ, format: ExportFormat = "csv",
+    sort: DealSortQ = None,
+) -> Any:
+    async def page(cursor: str | None, n: int) -> tuple[list[Any], str | None]:
+        rows = await deals.list_deals(
+            db, actor, int(cursor or 0), n, filters=filters, sort=sort
+        )
+        return rows, rows[-1].id if len(rows) == n else None
+
+    return await exports.respond(
+        db, actor, "deals", format, exports.DEAL_COLUMNS, page, vars(filters)
+    )
+
+
+@router.get("/crm/exports/customers")
+async def export_customers(
+    actor: Reader, db: Db, filters: CustomerFiltersQ, format: ExportFormat = "csv",
+    sort: CustomerSortQ = None,
+) -> Any:
+    async def page(cursor: str | None, n: int) -> tuple[list[Any], str | None]:
+        rows = await customer_rows(db, actor, filters, int(cursor or 0), n, sort)
+        return rows, rows[-1].contactId if len(rows) == n else None
+
+    return await exports.respond(
+        db, actor, "customers", format, exports.CUSTOMER_COLUMNS, page, vars(filters)
+    )
+
+
+@router.get("/crm/exports/activities")
+async def export_activities(
+    actor: Reader,
+    db: Db,
+    format: ExportFormat = "csv",
+    scope: Annotated[str, Query(pattern="^(mine|team|all)$")] = "mine",
+    bucket: str | None = None,
+    assignee_id: Identifier | None = None,
+    crm_id: int | None = None,
+    kind: str | None = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+) -> Any:
+    async def page(cursor: str | None, n: int) -> tuple[list[Any], str | None]:
+        rows = await activities.list_activities(
+            db,
+            actor.session.tenant_id,
+            actor.user.id,
+            actor.permissions,
+            scope=scope,
+            bucket=bucket,
+            assignee_id=assignee_id,
+            kind=kind,
+            crm_id=crm_id,
+            q=q,
+            limit=n,
+            cursor=cursor,
+        )
+        if len(rows) < n:
+            return rows, None
+        last = rows[-1]
+        stamp = last.completedAt if bucket == "done" else last.dueAt
+        return rows, f"{stamp.isoformat() if stamp else 'null'},{last.id}"
+
+    filters = {
+        "scope": scope, "bucket": bucket, "assignee": assignee_id, "crm": crm_id,
+        "kind": kind, "q": q,
+    }
+    return await exports.respond(
+        db, actor, "activities", format, exports.ACTIVITY_COLUMNS, page, filters
+    )
+
+
+@router.get("/crm/exports/quotes")
+async def export_quotes(
+    actor: Reader,
+    db: Db,
+    format: ExportFormat = "csv",
+    status: str | None = None,
+    q: Annotated[str, Query(max_length=80)] = "",
+    owner: Annotated[str | None, Query(pattern=r"^(me|\d{1,18})$")] = None,
+) -> Any:
+    from janus_api.crm import quotes
+
+    async def page(cursor: str | None, n: int) -> tuple[list[Any], str | None]:
+        found = await quotes.list_quotes(
+            db,
+            actor,
+            quotes.ListFilters(
+                status=status, q=q, owner=owner, limit=min(n, 100), cursor=int(cursor or 0)
+            ),
+        )
+        return found.items, found.nextCursor
+
+    filters = {"status": status, "q": q, "owner": owner}
+    return await exports.respond(
+        db, actor, "quotes", format, exports.QUOTE_COLUMNS, page, filters
     )

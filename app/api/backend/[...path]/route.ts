@@ -9,11 +9,13 @@ import { automationsRoutes } from "@/lib/api/routes/automations";
 import { knowledgeRoutes } from "@/lib/api/routes/knowledge";
 import { quotesRoutes } from "@/lib/api/routes/quotes";
 import { sequencesRoutes } from "@/lib/api/routes/sequences";
+import { crmRoutes, crmDownloads } from "@/lib/api/routes/crm";
 import { sessionCookieNames } from "@/lib/session-cookies";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
 const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
-  ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes];
+  ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes,
+  ...crmRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
 const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification"]);
@@ -84,6 +86,10 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
     if (upstream.ok && request.method === "GET" && /^(team\/attachments\/\d+|attachments\/\d+\/file|portfolio\/companies\/\d+\/documents\/\d+\/file|business\/export|whatsapp\/media\/\d+)$/.test(route)) {
       return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
     }
+    // A CRM list export (CSV or Excel) streams through as the file the API built.
+    if (upstream.ok && request.method === "GET" && crmDownloads.some((pattern) => pattern.test(route))) {
+      return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
+    }
     if (streaming && upstream.ok) {
       return new Response(upstream.body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" } });
     }
@@ -110,6 +116,9 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       ? new NextResponse(null, { status: upstream.status })
       : NextResponse.json(data, { status: upstream.status });
     response.headers.set("Cache-Control", "no-store");
+    // A paged list's true total, so the page can say "1–25 of 1,240".
+    const total = upstream.headers.get("x-total-count");
+    if (total && /^\d+$/.test(total)) response.headers.set("X-Total-Count", total);
     if ((upstream.ok && ["auth/logout", "auth/logout-all"].includes(route)) || (route === "auth/refresh" && [401, 403].includes(upstream.status))) {
       response.cookies.set(accessCookie, "", { ...cookieOptions, maxAge: 0 });
       response.cookies.set(refreshCookie, "", { ...cookieOptions, maxAge: 0 });

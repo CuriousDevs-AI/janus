@@ -344,6 +344,47 @@ class DealUpdate(DealValues):
     forecastCategory: ForecastCategory | None = None
 
 
+class DealStageTotal(BaseModel):
+    stage: str
+    count: int
+    amount: str
+
+
+class DealBulkIn(BaseModel):
+    """One change for many deals: a new owner, a new stage or a new expected close date."""
+
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[str, StringConstraints(pattern=r"^\d{1,18}$")]] = Field(
+        min_length=1, max_length=200
+    )
+    action: Literal["owner", "stage", "close_date"]
+    ownerId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
+    stage: DealStage | None = None
+    expectedCloseAt: date | None = None
+    lostCategory: LostCategory | None = None
+    lostReason: LostNote = ""
+
+    @model_validator(mode="after")
+    def needs_value(self) -> "DealBulkIn":
+        if self.action == "stage" and not self.stage:
+            raise ValueError("Choose the stage to move the deals to.")
+        if self.action == "stage" and self.stage == "lost" and not self.lostCategory:
+            raise ValueError("Say why these deals were lost.")
+        if self.action == "close_date" and self.expectedCloseAt is None:
+            raise ValueError("Choose the new close date.")
+        return self
+
+
+class DealBulkFailure(BaseModel):
+    id: str
+    reason: str
+
+
+class DealBulkOut(BaseModel):
+    changed: int
+    failed: list[DealBulkFailure]
+
+
 class DealOwnerIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ownerId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
@@ -1345,6 +1386,11 @@ class AccountIn(BaseModel):
     def gstin_format(cls, value: str | None) -> str | None:
         return check_gstin(value)
 
+    @field_validator("placeOfSupply")
+    @classmethod
+    def state_from_list(cls, value: str | None) -> str | None:
+        return check_state(value)
+
 
 class AccountRow(BaseModel):
     id: str
@@ -1373,11 +1419,6 @@ class AccountOut(AccountRow):
     industry: str
     website: str
     people: list[AccountContact]
-
-    @field_validator("placeOfSupply")
-    @classmethod
-    def state_from_list(cls, value: str | None) -> str | None:
-        return check_state(value)
 
 
 class ContactAccountLink(BaseModel):

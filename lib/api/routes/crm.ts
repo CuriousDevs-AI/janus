@@ -11,4 +11,13 @@ export const crmRoutes: RegExp[] = [
   /^deals\/\d+\/notes$/,
   // The product catalogue's header counts, and switching many products on or off in one request.
   /^products\/(summary|bulk-active)$/,
+  // Every list exports with its filters; deals board totals per stage; bulk changes.
+  /^crm\/exports\/(leads|deals|customers|activities|quotes)$/,
+  /^deals\/(board|bulk)$/,
+  /^crm\/views(\/\d+)?$/,
+];
+
+/** CRM list exports, passed through to the browser as files rather than JSON. */
+export const crmDownloads: RegExp[] = [
+  /^crm\/exports\/(leads|deals|customers|activities|quotes)$/,
 ];
