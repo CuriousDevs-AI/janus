@@ -101,7 +101,8 @@ async def test_catalogue_is_complete_and_honest(
         "Automation tools",
         "Bring your data",
     ]
-    for key in ("indiamart", "justdial", "tradeindia", "meta_lead_ads", "google_sheets"):
+    # Marketplaces are built (tests/test_marketplaces.py); these are still being built.
+    for key in ("meta_lead_ads", "google_sheets"):
         assert by_key[key]["availability"] == "coming_next", key
         assert not any(m["available"] for m in by_key[key]["methods"])
     assert by_key["razorpay"]["availability"] == "later"
@@ -140,7 +141,7 @@ async def test_catalogue_is_complete_and_honest(
     refused = await client.post(
         "/v1/plugins/connections",
         headers=owner.headers,
-        json={"plugin": "indiamart", "label": "Delhi"},
+        json={"plugin": "meta_lead_ads", "label": "Delhi"},
     )
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "plugin_unavailable"
 

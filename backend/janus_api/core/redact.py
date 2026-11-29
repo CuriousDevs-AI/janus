@@ -4,11 +4,15 @@ puts the token in the URL, and access logs print URLs."""
 import logging
 import re
 
-_TOKEN = re.compile(r"(?i)([?&](?:token|google_key|hub\.verify_token)=)[^&\s\"']+")
+_TOKEN = re.compile(
+    r"(?i)([?&](?:token|google_key|hub\.verify_token|glusr_crm_key|key)=)[^&\s\"']+"
+)
+# Marketplace intake URLs carry their token as the last path segment (IndiaMART, JustDial).
+_PATH_TOKEN = re.compile(r"(/v1/ingest/marketplaces/[A-Za-z0-9_-]+/)[A-Za-z0-9_-]+")
 
 
 def redact(text: str) -> str:
-    return _TOKEN.sub(r"\1[redacted]", text)
+    return _PATH_TOKEN.sub(r"\1[redacted]", _TOKEN.sub(r"\1[redacted]", text))
 
 
 class RedactTokens(logging.Filter):

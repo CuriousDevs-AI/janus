@@ -16,6 +16,8 @@ class Preset:
     event_id_field: str | None
     instructions: str
     documentation_url: str | None = None
+    # The lead's source when it is not "webhook"/"phone_call" (marketplaces).
+    source: str | None = None
 
 
 PRESETS = {
@@ -101,6 +103,33 @@ PRESETS = {
     ),
 }
 
+# Marketplaces (plugins/marketplaces/): their own receivers and pollers shape every lead into the
+# canonical fields first, so the default mapping is the canonical one.
+for _key, _label, _source in (
+    ("indiamart", "IndiaMART", "indiamart"),
+    ("justdial", "JustDial", "webhook"),
+    ("tradeindia", "TradeIndia", "webhook"),
+    ("exportersindia", "ExportersIndia", "email"),
+    ("sulekha", "Sulekha", "webhook"),
+    ("99acres", "99acres", "webhook"),
+    ("magicbricks", "MagicBricks", "webhook"),
+    ("housing", "Housing.com", "webhook"),
+    ("shiksha", "Shiksha", "webhook"),
+    ("collegedekho", "CollegeDekho", "webhook"),
+    ("email_portal", "Portal email", "email"),
+):
+    PRESETS[_key] = Preset(
+        _label,
+        "Marketplaces",
+        CANONICAL,
+        None,
+        "Connect it in Business Management → Plugins.",
+        source=_source,
+    )
+MARKETPLACE_PRESETS = frozenset(
+    k for k, p in PRESETS.items() if p.group == "Marketplaces"
+)
+
 # Providers that cannot send a header: their token rides in the callback URL (and is redacted
 # from logs). Everyone else sends X-Janus-Token.
 TOKEN_IN_URL = frozenset({"exotel", "knowlarity"})
@@ -115,7 +144,10 @@ def source_value(kind: str, preset: str) -> str:
         return "website"
     if kind == "api_key":
         return "api"
-    return "phone_call" if PRESETS[preset].group == "Calls" else "webhook"
+    spec = PRESETS[preset]
+    if spec.source:
+        return spec.source
+    return "phone_call" if spec.group == "Calls" else "webhook"
 
 
 def value_at(payload: dict[str, object], path: str) -> object:
