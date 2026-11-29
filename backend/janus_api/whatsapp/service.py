@@ -17,7 +17,7 @@ from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, digest, now, random_token
 from janus_api.crm.crm_access import crm_scope
-from janus_api.crm.models import Contact, CrmWorkspace, Lead
+from janus_api.crm.models import Contact, CrmWorkspace, Deal, Lead
 from janus_api.crm.service import get_contact
 from janus_api.org.models import Membership
 from janus_api.org.service import active_member, lock_workspace
@@ -1144,7 +1144,12 @@ async def list_quick_replies(db: AsyncSession, actor: Actor) -> list[schemas.Qui
     ).all()
     return [
         schemas.QuickReplyOut(
-            id=str(r.id), title=r.title, body=r.body, shared=r.shared, createdAt=r.created_at
+            id=str(r.id),
+            title=r.title,
+            body=r.body,
+            shared=r.shared,
+            createdAt=r.created_at,
+            mine=r.user_id == actor.user.id,
         )
         for r in rows
     ]
@@ -1192,3 +1197,62 @@ async def delete_quick_reply(db: AsyncSession, actor: Actor, reply_id: int) -> N
         raise ApiError("forbidden", "You can only delete your own quick replies.", 403)
     await db.delete(row)
     await db.flush()
+
+
+FREE_SERVICE_PER_MONTH = 1000  # Meta: free service messages per number per month (Oct 2026).
+
+
+async def usage(db: AsyncSession) -> schemas.UsageOut:
+    """This India month's sends on the number, for the cost hint in the composer. Counts what
+    Janus queued; messages typed elsewhere on the same number are not included."""
+    row = await connection(db)
+    month_start = func.date_trunc("month", func.timezone("Asia/Kolkata", func.now()))
+    since = func.timezone("Asia/Kolkata", month_start)
+    counts = (
+        await db.execute(
+            select(
+                func.count(Message.id).filter(Message.kind == "text"),
+                func.count(Message.id).filter(Message.kind == "template"),
+            ).where(
+                Message.connection_id == row.connection_id,
+                Message.direction == "outbound",
+                Message.status.not_in(("failed", "queued")),
+                Message.created_at >= since,
+            )
+        )
+    ).one()
+    return schemas.UsageOut(
+        serviceThisMonth=int(counts[0] or 0),
+        templatesThisMonth=int(counts[1] or 0),
+        freeServicePerMonth=FREE_SERVICE_PER_MONTH,
+    )
+
+
+async def variables(db: AsyncSession, actor: Actor, conversation_id: int) -> dict[str, str]:
+    """Values from the CRM for template parameters and quick replies ({{name}}, {{company}} …)."""
+    thread = await get_conversation(db, actor, conversation_id)
+    contact = await db.get(Contact, thread.contact_id)
+    assert contact is not None
+    lead = await db.get(Lead, thread.lead_id) if thread.lead_id else None
+    owner = await routing.name_of(db, lead.owner_id) if lead and lead.owner_id else ""
+    deal = (
+        await db.scalar(
+            select(Deal).where(Deal.lead_id == lead.id, Deal.tenant_id == lead.tenant_id)
+        )
+        if lead
+        else None
+    )
+    account = await connection(db)
+    me = actor.user.name or ""
+    return {
+        "name": contact.name or "",
+        "first_name": (contact.name or "").split(" ")[0],
+        "company": contact.company or "",
+        "phone": contact.phone_e164 or "",
+        "owner": owner,
+        "agent": me,
+        "agent_first_name": me.split(" ")[0],
+        "business": account.verified_name or "",
+        "deal": deal.name if deal else "",
+        "deal_value": f"₹{deal.amount:,.2f}" if deal else "",
+    }

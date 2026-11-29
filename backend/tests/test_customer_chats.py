@@ -401,3 +401,37 @@ async def test_the_live_feed_only_carries_chats_you_may_see(
     theirs = (await number.client.get(f"/v1/whatsapp/events?after={start}", headers=other)).json()
     # Nothing for someone who cannot see it, but their cursor still moves past it.
     assert theirs["events"] == [] and int(theirs["cursor"]) >= int(mine["cursor"])
+
+
+async def test_usage_counts_sent_replies_and_variables_come_from_the_crm(
+    number: Number, mailbox: Mailbox
+) -> None:
+    await number.customer_says("919800000060", "Hello")
+    chat = await number.chat(number.owner.headers, "919800000060")
+    values = (
+        await number.client.get(
+            f"/v1/whatsapp/conversations/{chat['id']}/variables", headers=number.owner.headers
+        )
+    ).json()
+    assert values["first_name"] == "Buyer" and values["business"] == "Shop"
+    assert values["agent"] == "Owner" and values["deal"] == ""
+
+    before = (await number.client.get("/v1/whatsapp/usage", headers=number.owner.headers)).json()
+    assert before == {"serviceThisMonth": 0, "templatesThisMonth": 0, "freeServicePerMonth": 1000}
+    sent = await number.client.post(
+        f"/v1/whatsapp/conversations/{chat['id']}/messages",
+        headers={**number.owner.headers, "Idempotency-Key": "usage-1"},
+        json={"kind": "text", "body": "Hi Buyer"},
+    )
+    assert sent.status_code == 202
+    # Queued is not counted yet; once Meta accepts it, it is.
+    queued = (await number.client.get("/v1/whatsapp/usage", headers=number.owner.headers)).json()
+    assert queued["serviceThisMonth"] == 0
+    assert await send_once(number.worker)
+    after = (await number.client.get("/v1/whatsapp/usage", headers=number.owner.headers)).json()
+    assert after["serviceThisMonth"] == 1
+    rep, _ = await _rep(number, mailbox, "rep@example.com")
+    hidden = await number.client.get(
+        f"/v1/whatsapp/conversations/{chat['id']}/variables", headers=rep
+    )
+    assert hidden.status_code == 404

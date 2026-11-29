@@ -3,6 +3,8 @@ import { useState } from "react";
 import Link from "next/link";
 import {
   Building2,
+  CalendarClock,
+  Handshake,
   ChevronDown,
   ExternalLink,
   Phone,
@@ -15,12 +17,17 @@ import {
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { ChatAgent, ConversationTag, WhatsAppConversation } from "@/lib/api/types";
+import type { ChatAgent, ConversationTag, LeadDetail, WhatsAppConversation } from "@/lib/api/types";
+import { stageLabel } from "@/lib/lead-stages";
+import { ActivityForm } from "@/components/crm/activity-form";
+
+/** Stages a chat can move a lead to; converting and losing happen on the lead itself. */
+const EDITABLE_STAGES = ["new", "contacted", "qualified"];
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { cn, formatCurrencyINR, formatDateTime } from "@/lib/utils";
 
 const priorityOptions = [
   { value: "normal", label: "Normal" },
@@ -39,6 +46,26 @@ export function InfoPanel({
   const canWrite = can(session, "leads:write");
   const me = String(session.user.id);
   const agents = useApi<ChatAgent[]>("/whatsapp/agents");
+  const detail = useApi<LeadDetail>(thread.leadId ? `/leads/${thread.leadId}/detail` : null);
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [openedAt] = useState(() => Date.now());
+  const nextTask = (detail.data?.activities ?? [])
+    .filter((a) => !a.completedAt)
+    .sort((a, b) => (a.dueAt ?? "9999").localeCompare(b.dueAt ?? "9999"))[0];
+
+  async function moveLead(stage: string) {
+    try {
+      await api("/leads/bulk-stage", {
+        method: "POST",
+        body: JSON.stringify({ leadIds: [thread.leadId], stage }),
+      });
+      toast.success(`Lead moved to ${stageLabel(stage)}.`);
+      onChanged();
+      detail.reload();
+    } catch (e) {
+      toast.error(message(e));
+    }
+  }
   const allTags = useApi<ConversationTag[]>("/whatsapp/tags");
   const [tagName, setTagName] = useState("");
   const [showTagInput, setShowTagInput] = useState(false);
@@ -165,14 +192,31 @@ export function InfoPanel({
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">Lead</span>
-            {thread.leadId ? (
-              <Link href={`/leads/${thread.leadId}`} className="text-xs font-medium capitalize hover:text-accent">
-                {(thread.leadStage ?? "new").replaceAll("_", " ")}
+            {thread.leadId && canWrite && EDITABLE_STAGES.includes(thread.leadStage ?? "new") ? (
+              <div className="relative">
+                <select
+                  aria-label="Lead stage"
+                  value={thread.leadStage ?? "new"}
+                  onChange={(e) => void moveLead(e.target.value)}
+                  className="appearance-none bg-transparent pr-5 text-xs font-medium focus:outline-none"
+                >
+                  {EDITABLE_STAGES.map((st) => <option key={st} value={st}>{stageLabel(st)}</option>)}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-0 top-0.5 size-3 text-muted-foreground" />
+              </div>
+            ) : thread.leadId ? (
+              <Link href={`/leads/${thread.leadId}`} className="text-xs font-medium hover:text-accent">
+                {stageLabel(thread.leadStage ?? "new")}
               </Link>
             ) : (
               <span className="text-xs text-muted-foreground">None</span>
             )}
           </div>
+          {thread.leadId && (
+            <Link href={`/leads/${thread.leadId}`} className="-mt-1 self-end text-[11px] text-accent hover:underline">
+              Open lead <ExternalLink className="inline size-2.5" />
+            </Link>
+          )}
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">Lead owner</span>
             <span className="truncate text-xs">{thread.ownerName ?? "Nobody"}</span>
@@ -217,6 +261,52 @@ export function InfoPanel({
           </div>
         </div>
       </div>
+
+      {/* Deal and next step */}
+      {thread.leadId && (
+        <div className="flex flex-col gap-3 border-b border-border p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><Handshake className="size-3" /> Deal</span>
+            {detail.data?.deal ? (
+              <Link href={`/deals/${detail.data.deal.id}`} className="truncate text-xs font-medium hover:text-accent" title={detail.data.deal.name}>
+                {formatCurrencyINR(Number(detail.data.deal.amount))} · {stageLabel(detail.data.deal.stage)}
+              </Link>
+            ) : (
+              <span className="text-xs text-muted-foreground">No deal yet</span>
+            )}
+          </div>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><CalendarClock className="size-3" /> Next step</span>
+              {canWrite && (
+                <button type="button" onClick={() => setTaskOpen(true)} className="text-[11px] text-accent">+ Task</button>
+              )}
+            </div>
+            {nextTask ? (
+              <Link href={`/activities?open=${nextTask.id}`} className="text-xs hover:text-accent">
+                <span className="font-medium">{nextTask.subject}</span>
+                {nextTask.dueAt && (
+                  <span className={cn("ml-1 text-[11px]", new Date(nextTask.dueAt).getTime() < openedAt ? "text-danger" : "text-muted-foreground")}>
+                    · {formatDateTime(nextTask.dueAt)}
+                  </span>
+                )}
+              </Link>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">Nothing planned. Add a call or task so this lead does not go cold.</p>
+            )}
+          </div>
+          {taskOpen && (
+            <ActivityForm
+              open={taskOpen}
+              onOpenChange={setTaskOpen}
+              leadId={thread.leadId}
+              dealId={detail.data?.deal?.id ?? null}
+              contactId={thread.contactId}
+              onSaved={() => detail.reload()}
+            />
+          )}
+        </div>
+      )}
 
       {/* Assignment */}
       <div className="border-b border-border p-4">

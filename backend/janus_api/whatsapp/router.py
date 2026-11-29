@@ -56,6 +56,17 @@ async def conversations(
     )
 
 
+@router.get("/whatsapp/usage", response_model=schemas.UsageOut)
+async def usage(actor: Reader, db: Db) -> schemas.UsageOut:
+    return await service.usage(db)
+
+
+@router.get("/whatsapp/conversations/{conversation_id}/variables")
+async def variables(conversation_id: Identifier, actor: Reader, db: Db) -> dict[str, str]:
+    """CRM values for template parameters and quick replies."""
+    return await service.variables(db, actor, conversation_id)
+
+
 @router.get("/whatsapp/views", response_model=schemas.ViewCounts)
 async def view_counts(actor: Reader, db: Db) -> schemas.ViewCounts:
     return await service.view_counts(db, actor)

@@ -133,6 +133,7 @@ class QuickReplyOut(BaseModel):
     body: str
     shared: bool
     createdAt: datetime
+    mine: bool = True
 
 
 class AssignInput(BaseModel):
@@ -252,3 +253,9 @@ class MessageOut(BaseModel):
     senderName: str | None = None
     event: str | None = None
     mentions: list[str] = Field(default_factory=list)
+
+
+class UsageOut(BaseModel):
+    serviceThisMonth: int
+    templatesThisMonth: int
+    freeServicePerMonth: int

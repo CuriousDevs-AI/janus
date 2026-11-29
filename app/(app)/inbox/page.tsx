@@ -32,6 +32,7 @@ import {
   type AgentState,
   type AgentStatus,
   type ChatAgent,
+  type ChatUsage,
   type ChatView,
   type ChatViewCounts,
   type CloseReason,
@@ -41,6 +42,8 @@ import {
   type WhatsAppTemplate,
 } from "@/lib/api/types";
 import { useChatEvents, type ChatEvent } from "@/lib/chat-stream";
+import { VARIABLE_LABELS, fillVariables, sendErrorWords, windowLeft } from "@/lib/chat-words";
+import { QuickRepliesManager } from "@/components/chat/quick-replies-manager";
 import { istDay } from "@/lib/today";
 import { ChatLine, isInternal } from "@/components/chat/chat-line";
 import {
@@ -141,7 +144,43 @@ function Inbox() {
     }, 250);
   }, [reload]));
 
-  const rows = list.data ?? [];
+  const rows = useMemo(() => list.data ?? [], [list.data]);
+
+  // Keyboard: / search, j/k next and previous chat, r reply, n note, a take, e close, ? help.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
+      if (document.querySelector("[role=dialog], [role=menu]")) return;
+      const at = rows.findIndex((c) => c.id === selected);
+      const go = (i: number) => {
+        const next = rows[Math.max(0, Math.min(rows.length - 1, i))];
+        if (next) router.replace(`/inbox?c=${next.id}`, { scroll: false });
+      };
+      const send = (name: string, detail?: string) => window.dispatchEvent(new CustomEvent(name, { detail }));
+      switch (e.key) {
+        case "/":
+          e.preventDefault();
+          document.querySelector<HTMLInputElement>("[data-chat-search] input")?.focus();
+          break;
+        case "j": go(at + 1); break;
+        case "k": go(at < 0 ? 0 : at - 1); break;
+        case "r": e.preventDefault(); send("janus:chat-compose", "reply"); break;
+        case "n": e.preventDefault(); send("janus:chat-compose", "note"); break;
+        case "a": send("janus:chat-take"); break;
+        case "e": send("janus:chat-close"); break;
+        case "?":
+          toast("Chat shortcuts", {
+            description: "/ search · j / k next or previous chat · r reply · n note · a take the chat · e close · in a reply, / for quick replies",
+            duration: 8000,
+          });
+          break;
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [rows, selected, router]);
 
   const markRead = useCallback(async (id: string) => {
     try {
@@ -170,7 +209,9 @@ function Inbox() {
               </Button>
             </div>
           </div>
-          <SearchInput value={query} onChange={setQuery} placeholder="Search name, phone or company…" />
+          <div data-chat-search>
+            <SearchInput value={query} onChange={setQuery} placeholder="Search name, phone or company… ( / )" />
+          </div>
           <div className="flex flex-wrap gap-1" role="tablist" aria-label="Chat views">
             {VIEWS.map((v) => {
               const n = counts.data?.[v.value];
@@ -693,11 +734,7 @@ function WhatsAppMessages({
                   <span className="text-[10px] text-muted-foreground">Template</span>
                 )}
                 {m.errorCode && (
-                  <p className="max-w-lg text-xs text-danger">
-                    {m.status === "unknown"
-                      ? "Send result uncertain. It may have reached the customer."
-                      : `Failed: ${m.errorCode.replaceAll("_", " ")}`}
-                  </p>
+                  <p className="max-w-sm text-right text-xs text-danger">{sendErrorWords(m.errorCode, m.status)}</p>
                 )}
               </div>}
             </div>
@@ -811,6 +848,17 @@ function Composer({
   onSent: () => void;
 }) {
   const [tab, setTab] = useState<"reply" | "note">("reply");
+  useEffect(() => {
+    function onCompose(e: Event) {
+      const want = (e as CustomEvent<string>).detail === "note" ? "note" : "reply";
+      setTab(want);
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLTextAreaElement>(want === "note" ? "[data-chat-note]" : "[data-chat-reply]")?.focus();
+      });
+    }
+    window.addEventListener("janus:chat-compose", onCompose);
+    return () => window.removeEventListener("janus:chat-compose", onCompose);
+  }, []);
   return (
     <div className="shrink-0 border-t border-border bg-surface">
       <div className="mx-auto flex max-w-2xl items-center gap-1 px-3 pt-2" role="tablist" aria-label="Write">
@@ -918,6 +966,7 @@ function NoteComposer({
         )}
         <Textarea
           ref={box}
+          data-chat-note
           aria-label="Internal note"
           placeholder="Write a note for your team… (Enter to save)"
           value={body}
@@ -969,13 +1018,35 @@ function ReplyComposer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showQuickReplies, setShowQuickReplies] = useState(false);
+  const [managing, setManaging] = useState(false);
+  const [pick, setPick] = useState(0);
   const attempt = useRef<{ signature: string; key: string } | null>(null);
   const templates = useApi<WhatsAppTemplate[]>(
     allowed && mode === "template" ? "/whatsapp/templates" : null,
   );
-  const quickReplies = useApi<QuickReply[]>(
-    allowed && showQuickReplies ? "/whatsapp/quick-replies" : null,
-  );
+  const quickReplies = useApi<QuickReply[]>(allowed ? "/whatsapp/quick-replies" : null);
+  const values = useApi<Record<string, string>>(allowed ? `/whatsapp/conversations/${thread.id}/variables` : null).data;
+  const usage = useApi<ChatUsage>(allowed ? "/whatsapp/usage" : null);
+  const reloadUsage = usage.reload;
+  // "/price" at the start of the box finds a quick reply by its title.
+  const slash = mode === "text" ? /^\/(\S*)$/.exec(body) : null;
+  const slashMatches = slash
+    ? (quickReplies.data ?? []).filter((q) => q.title.toLowerCase().includes(slash[1].toLowerCase())).slice(0, 6)
+    : [];
+  function applyReply(qr: QuickReply) {
+    setBody(fillVariables(qr.body, values));
+    setShowQuickReplies(false);
+    setPick(0);
+  }
+  const window_ = thread.replyWindowEndsAt ? windowLeft(thread.replyWindowEndsAt, clock) : null;
+  const freeLeft = usage.data ? Math.max(0, usage.data.freeServicePerMonth - usage.data.serviceThisMonth) : null;
+  const costHint = mode === "template"
+    ? "Template: Meta charges per message by category (marketing, utility, authentication)."
+    : freeLeft === null
+      ? ""
+      : freeLeft > 0
+        ? `Service reply: free (${freeLeft.toLocaleString("en-IN")} of ${usage.data!.freeServicePerMonth.toLocaleString("en-IN")} free left this month)`
+        : "Service reply: this month's free replies are used; Meta charges per message.";
   const template = templates.data?.find((t) => `${t.name}:${t.language}` === selected);
   const preview = template
     ? [
@@ -1010,6 +1081,7 @@ function ReplyComposer({
     );
 
   return (
+    <>
     <form
       className="max-h-[40vh] overflow-y-auto p-3"
       onSubmit={async (e) => {
@@ -1041,6 +1113,7 @@ function ReplyComposer({
           setOptIn(false);
           attempt.current = null;
           onSent();
+          reloadUsage();
           toast.success("Message queued.");
         } catch (e) {
           setError(message(e));
@@ -1062,16 +1135,18 @@ function ReplyComposer({
             <option value="text" disabled={!canReply}>Text reply</option>
             <option value="template">Template</option>
           </select>
-          <span className="text-[11px] text-muted-foreground">
-            {canReply
-              ? `Window until ${formatDateTime(thread.replyWindowEndsAt!)}`
-              : "Template required (no reply window)"}
+          <span
+            className={cn("text-[11px]", window_?.urgent ? "font-medium text-warning" : "text-muted-foreground")}
+            title={thread.replyWindowEndsAt ? `Customers can get free-form replies until ${formatDateTime(thread.replyWindowEndsAt)}` : undefined}
+          >
+            {window_ ? window_.text : "No reply window yet · templates only"}
           </span>
           {mode === "text" && (
             <button
               type="button"
               onClick={() => setShowQuickReplies((v) => !v)}
               className={cn("ml-auto flex items-center gap-1 text-[11px] font-medium", showQuickReplies ? "text-accent" : "text-muted-foreground hover:text-foreground")}
+              title="Or type / in the message box"
             >
               <Zap className="size-3" /> Quick replies
             </button>
@@ -1085,26 +1160,54 @@ function ReplyComposer({
               <button
                 key={qr.id}
                 type="button"
-                onClick={() => { setBody(qr.body); setShowQuickReplies(false); }}
+                onClick={() => applyReply(qr)}
                 className="bg-surface px-2 py-1 text-xs hover:bg-accent-muted"
-                title={qr.body}
+                title={fillVariables(qr.body, values)}
               >
                 {qr.title}
               </button>
             ))}
+            <button type="button" onClick={() => setManaging(true)} className="ml-auto text-xs text-accent">
+              Manage…
+            </button>
           </div>
         )}
         {mode === "text" ? (
+          <div className="relative">
+          {slashMatches.length > 0 && (
+            <ul role="listbox" aria-label="Quick replies" className="absolute bottom-full left-0 z-10 mb-1 w-80 border border-border bg-surface shadow-md">
+              {slashMatches.map((qr, i) => (
+                <li key={qr.id}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={i === pick}
+                    onMouseDown={(e) => { e.preventDefault(); applyReply(qr); }}
+                    className={cn("flex w-full flex-col px-3 py-1.5 text-left", i === pick ? "bg-accent-muted" : "hover:bg-surface-2")}
+                  >
+                    <span className="text-xs font-medium">/{qr.title}</span>
+                    <span className="truncate text-[11px] text-muted-foreground">{fillVariables(qr.body, values)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <Textarea
+            data-chat-reply
             aria-label="Reply to customer"
-            placeholder="Type a message… (Enter to send, Shift+Enter for new line)"
+            placeholder="Type a message, or / for quick replies (Enter to send, Shift+Enter for new line)"
             value={body}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={(e) => { setBody(e.target.value); setPick(0); }}
             maxLength={4096}
             required
             disabled={busy || !canReply}
             className="min-h-16 text-[13px]"
             onKeyDown={(e) => {
+              if (slashMatches.length) {
+                if (e.key === "ArrowDown") { e.preventDefault(); setPick((p) => (p + 1) % slashMatches.length); return; }
+                if (e.key === "ArrowUp") { e.preventDefault(); setPick((p) => (p - 1 + slashMatches.length) % slashMatches.length); return; }
+                if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); applyReply(slashMatches[pick] ?? slashMatches[0]); return; }
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 if (body.trim() && canReply && !busy) {
@@ -1113,6 +1216,7 @@ function ReplyComposer({
               }
             }}
           />
+          </div>
         ) : (
           <>
             <div className="flex items-center gap-2">
@@ -1125,7 +1229,8 @@ function ReplyComposer({
                 onChange={(e) => {
                   setSelected(e.target.value);
                   const t = templates.data?.find((t) => `${t.name}:${t.language}` === e.target.value);
-                  setParameters(Array(t?.parameterCount || 0).fill(""));
+                  // The first placeholder is almost always the customer's name.
+                  setParameters(Array.from({ length: t?.parameterCount || 0 }, (_, i) => (i === 0 ? values?.first_name ?? "" : "")));
                 }}
               >
                 <option value="">Choose an approved template</option>
@@ -1146,7 +1251,22 @@ function ReplyComposer({
             )}
             {parameters.map((value, index) => (
               <div key={index} className="flex flex-col gap-1">
-                <Label htmlFor={`parameter-${index}`}>Parameter {index + 1}</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={`parameter-${index}`}>{`{{${index + 1}}}`}</Label>
+                  {values && (
+                    <select
+                      aria-label={`Fill {{${index + 1}}} from the CRM`}
+                      value=""
+                      className="bg-transparent text-[11px] text-accent focus:outline-none"
+                      onChange={(e) => e.target.value && setParameters((v) => v.map((p, i) => (i === index ? values[e.target.value] : p)))}
+                    >
+                      <option value="">Fill from CRM…</option>
+                      {Object.entries(VARIABLE_LABELS).filter(([k]) => values[k]).map(([k, label]) => (
+                        <option key={k} value={k}>{label}: {values[k]}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
                 <Input
                   id={`parameter-${index}`}
                   value={value}
@@ -1183,6 +1303,7 @@ function ReplyComposer({
           </p>
         )}
         <div className="flex items-center justify-end gap-2">
+          {costHint && <span className="mr-auto text-[11px] text-muted-foreground">{costHint}</span>}
           <Button
             disabled={
               busy ||
@@ -1197,6 +1318,8 @@ function ReplyComposer({
         </div>
       </div>
     </form>
+    <QuickRepliesManager open={managing} onOpenChange={setManaging} onChanged={quickReplies.reload} />
+    </>
   );
 }
 
@@ -1261,6 +1384,19 @@ function ChatActions({ thread, onChanged }: { thread: WhatsAppConversation; onCh
       toast.error(message(e));
     }
   }
+  const takeRef = useRef(take);
+  useEffect(() => { takeRef.current = take; });
+  useEffect(() => {
+    if (!canWrite) return;
+    const onTake = () => { if (!thread.assignedUserId) void takeRef.current(); };
+    const onClose = () => { if (thread.status !== "closed") setClosing(true); };
+    window.addEventListener("janus:chat-take", onTake);
+    window.addEventListener("janus:chat-close", onClose);
+    return () => {
+      window.removeEventListener("janus:chat-take", onTake);
+      window.removeEventListener("janus:chat-close", onClose);
+    };
+  }, [canWrite, thread.assignedUserId, thread.status]);
   if (!canWrite) return null;
   const done = thread.status === "closed" || thread.status === "snoozed";
   return (

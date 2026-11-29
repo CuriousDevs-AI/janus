@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { formatDateTime } from "@/lib/utils";
+import { ChatRouting } from "@/components/chat/chat-routing";
 
 export default function WhatsAppSetup() {
   const session = useSession();
@@ -104,6 +105,7 @@ export default function WhatsAppSetup() {
               </div>
             </section>
           )}
+          {current && <ChatRouting />}
           <section className="flex flex-col gap-4 border border-border p-4">
             <h2 className="text-sm font-semibold">
               {current ? "Update credentials" : "Connect your number"}

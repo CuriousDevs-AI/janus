@@ -233,6 +233,7 @@ export const CLOSE_REASONS: { value: CloseReason; label: string }[] = [
 export interface ChatMember { userId: string; name: string; addedBy: string | null; createdAt: string }
 export type AgentState = "available" | "busy" | "away";
 export interface ChatAgent { userId: string; name: string; status: AgentState; openChats: number; maxOpen: number }
+export interface ChatUsage { serviceThisMonth: number; templatesThisMonth: number; freeServicePerMonth: number }
 export interface AgentStatus { status: AgentState; maxOpen: number; openChats: number }
 export interface WhatsAppMessage {
   id: string;
@@ -265,6 +266,8 @@ export interface QuickReply {
   title: string;
   body: string;
   shared: boolean;
+  /** Written by me: only the author edits or deletes it. */
+  mine: boolean;
   createdAt: string;
 }
 
