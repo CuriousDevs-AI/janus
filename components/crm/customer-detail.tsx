@@ -29,6 +29,7 @@ import { ActivityForm } from "./activity-form";
 import { TagsManager } from "./tags-manager";
 import { RecordDocuments } from "@/components/shared/record-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
 import { todayIso } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
@@ -373,7 +374,12 @@ export function CustomerDetailPanel({
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [editForm, setEditForm] = useState({ name: "", phone: "", email: "", company: "", paymentTerms: "", creditLimit: "", gstin: "", placeOfSupply: "" });
+  const [editForm, setEditForm] = useState({ name: "", phone: "", email: "", company: "" });
+  // The billing profile: the company's for a person in one (shared by everyone there), else the
+  // individual customer's own. Only what changed is sent.
+  const emptyBilling: BillingForm = { gstin: "", placeOfSupply: "", paymentTerms: "", creditLimit: "" };
+  const [billing, setBilling] = useState<BillingForm>(emptyBilling);
+  const [billingBefore, setBillingBefore] = useState<BillingForm>(emptyBilling);
   const [editSaving, setEditSaving] = useState(false);
 
   const c = detail.data?.contact;
@@ -498,13 +504,16 @@ export function CustomerDetailPanel({
       phone: c.phone ?? "",
       email: c.email ?? "",
       company: c.company,
-      paymentTerms: c.paymentTerms ?? "",
-      creditLimit: c.creditLimit ? String(c.creditLimit) : "",
-      gstin: c.gstin ?? "",
-      placeOfSupply: c.placeOfSupply ?? "",
     });
+    const loaded = billingForm(c);
+    setBilling(loaded);
+    setBillingBefore(loaded);
     setEditOpen(true);
   }
+
+  const billingChanged = billingChanges(billingBefore, billing);
+  const billingProblems = billingErrors(billing, { gstinAllowed: !!editForm.company.trim() });
+  const billingBlocked = Object.keys(billingChanged).some((key) => billingProblems[key as keyof BillingForm]);
 
   async function saveContact() {
     setEditSaving(true);
@@ -516,10 +525,7 @@ export function CustomerDetailPanel({
           phone: editForm.phone.trim() || null,
           email: editForm.email.trim() || null,
           company: editForm.company.trim(),
-          paymentTerms: editForm.paymentTerms.trim() || null,
-          creditLimit: editForm.creditLimit ? Number(editForm.creditLimit) : null,
-          gstin: editForm.gstin.trim() || null,
-          placeOfSupply: editForm.placeOfSupply.trim() || null,
+          ...billingChanged,
         }),
       });
       setEditOpen(false);
@@ -1252,6 +1258,13 @@ export function CustomerDetailPanel({
                 <div className="rounded-lg border border-border bg-surface">
                   <div className="border-b border-border px-4 py-2.5">
                     <h4 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Billing details</h4>
+                    {c.billingOn === "company" && c.accountId && (
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        From the company{" "}
+                        <Link href={`/customers/companies/${c.accountId}?workspace=crm-sales`} className="underline-offset-2 hover:underline">{c.company || "account"}</Link>
+                        , shared by everyone there.
+                      </p>
+                    )}
                   </div>
                   <div className="grid gap-px sm:grid-cols-2">
                     <div className="flex items-center gap-3 px-4 py-3 border-b border-border sm:border-r">
@@ -1405,29 +1418,25 @@ export function CustomerDetailPanel({
               </div>
             </div>
             <div className="border-t border-border pt-3">
-              <p className="mb-3 text-xs font-semibold uppercase tracking-widest text-muted-foreground">Billing</p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-terms">Payment terms</Label>
-                  <Input id="edit-terms" placeholder="e.g. Net 30" value={editForm.paymentTerms} onChange={(e) => setEditForm({ ...editForm, paymentTerms: e.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-limit">Credit limit</Label>
-                  <Input id="edit-limit" type="number" placeholder="0" value={editForm.creditLimit} onChange={(e) => setEditForm({ ...editForm, creditLimit: e.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-gstin">GSTIN</Label>
-                  <Input id="edit-gstin" placeholder="22AAAAA0000A1Z5" maxLength={15} className="font-mono" value={editForm.gstin} onChange={(e) => setEditForm({ ...editForm, gstin: e.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-pos">Place of supply</Label>
-                  <Input id="edit-pos" placeholder="e.g. Maharashtra" value={editForm.placeOfSupply} onChange={(e) => setEditForm({ ...editForm, placeOfSupply: e.target.value })} />
-                </div>
-              </div>
+              <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                {c.billingOn === "company" && c.company ? `Billing for ${c.company}` : "Billing"}
+              </p>
+              <p className="mb-3 text-xs text-muted-foreground">
+                {c.billingOn === "company" && c.company
+                  ? `These are ${c.company}'s details, shared by everyone there. Changes here change them for the whole company.`
+                  : "An individual customer's own details. A GSTIN needs a company or trade name above."}
+              </p>
+              <BillingFields
+                idPrefix="edit"
+                value={billing}
+                onChange={setBilling}
+                errors={billingProblems}
+                gstinHint={editForm.company.trim() ? undefined : "Add the company or trade name first to record a GSTIN."}
+              />
             </div>
             <DialogFooter>
               <Button type="button" variant="ghost" onClick={() => setEditOpen(false)}>Cancel</Button>
-              <Button type="submit" disabled={editSaving}>{editSaving ? "Saving…" : "Save changes"}</Button>
+              <Button type="submit" disabled={editSaving || billingBlocked}>{editSaving ? "Saving…" : "Save changes"}</Button>
             </DialogFooter>
           </form>
         </DialogContent>

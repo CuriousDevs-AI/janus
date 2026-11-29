@@ -124,6 +124,9 @@ export interface Contact {
   doNotContact: boolean;
   consentSource: string | null;
   consentUpdatedAt: string | null;
+  /** Whose billing profile the four fields below are: the company's (shared by everyone in it)
+   *  or, for an individual customer, the person's own. One GST profile per customer. */
+  billingOn?: "company" | "person";
   paymentTerms: string | null;
   creditLimit: number | null;
   gstin: string | null;
