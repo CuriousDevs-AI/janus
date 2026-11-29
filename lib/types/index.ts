@@ -121,6 +121,8 @@ export type LeadSource =
   | "api"
   | "csv_import"
   | "meta_lead_ads"
+  | "messenger"
+  | "instagram_dm"
   | "indiamart"
   | "manual"
   | "referral";

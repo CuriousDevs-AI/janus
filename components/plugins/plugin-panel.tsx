@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, formatDateTime } from "@/lib/utils";
+import { META_PURPOSE, MetaConnect, MetaPages } from "./meta-connect";
 import { AVAILABILITY_LABEL, HEALTH_LABEL, HealthDot, IndiaBadge } from "./plugin-meta";
 import { SyncLog } from "./sync-log";
 
@@ -111,6 +112,8 @@ export function PluginPanel({
                 ways={plugin.key === "email_inbox" ? ["email"] : ["facebook", "provider", "meta"]}
               />
             </>
+          ) : META_PURPOSE[plugin.key] ? (
+            <MetaConnect purpose={META_PURPOSE[plugin.key]} again={connections.length > 0} />
           ) : plugin.methods.some((m) => m.method === "upload") ? (
             <UploadForm crms={crms} onDone={reload} />
           ) : (
@@ -329,6 +332,12 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           {connection.tokenExpiresAt && <p className="text-xs text-muted-foreground">Sign-in expires {formatDateTime(connection.tokenExpiresAt)}.</p>}
 
           {chat && number && <NumbersManager numbers={[number]} onChanged={onChanged} />}
+          {connection.plugin === "meta_lead_ads" && connection.status !== "disconnected" && (
+            <MetaPages connectionId={connection.id} onChanged={onChanged} />
+          )}
+          {META_PURPOSE[connection.plugin] && (connection.status === "disconnected" || connection.health === "needs_attention") && (
+            <MetaConnect purpose={META_PURPOSE[connection.plugin]} again />
+          )}
           {endpoint?.kind === "webhook" && endpoint.ingestUrl && (
             <div className="flex flex-col gap-2">
               <SecretValue title="URL to paste" value={endpoint.ingestUrl} />
@@ -366,7 +375,7 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
             )}
             <Button size="sm" variant="ghost" onClick={() => setRenaming((v) => !v)}>Rename</Button>
             {connection.status === "disconnected" ? (
-              !chat && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api(`${base}/reconnect`, { method: "POST" }), "Reconnected.")}>Reconnect</Button>
+              !chat && !META_PURPOSE[connection.plugin] && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api(`${base}/reconnect`, { method: "POST" }), "Reconnected.")}>Reconnect</Button>
             ) : (
               <Button size="sm" variant="destructive" onClick={() => setConfirming(true)}>Disconnect</Button>
             )}

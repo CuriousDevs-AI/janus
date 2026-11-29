@@ -13,7 +13,14 @@ import { cn } from "@/lib/utils";
 
 export type Way = "facebook" | "provider" | "meta" | "email";
 
-interface SignupConfig { enabled: boolean; appId: string; configId: string; graphVersion: string }
+interface SignupConfig { enabled: boolean; appId: string; configId: string; graphVersion: string; limits?: string[] }
+
+/** Embedded Signup v4 session event (WA_EMBEDDED_SIGNUP), as Meta posts it to this window. */
+interface SignupEvent {
+  type?: string;
+  event?: string;
+  data?: { waba_id?: string; phone_number_id?: string; business_id?: string; current_step?: string; error_message?: string };
+}
 
 /** What each provider needs, in the words of its own dashboard (from its API docs). */
 const PROVIDERS: {
@@ -74,17 +81,28 @@ export function ConnectNumber({ onConnected, first, initialWay = "facebook", way
     try {
       await loadFacebook(config.data.appId, config.data.graphVersion);
       // Meta's popup posts the chosen account and number to this window when it finishes.
-      const ids = new Promise<{ waba: string; phone: string }>((resolve, reject) => {
+      // FINISH: a number for the Cloud API; FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING: a number that
+      // stays on the WhatsApp Business app (coexistence); CANCEL and ERROR say where and why.
+      const ids = new Promise<{ waba: string; phone: string; business?: string; coexistence: boolean }>((resolve, reject) => {
         const onMessage = (event: MessageEvent) => {
           if (!/^https:\/\/([a-z0-9-]+\.)?facebook\.com$/.test(event.origin)) return;
-          let data: { type?: string; event?: string; data?: { waba_id?: string; phone_number_id?: string } };
+          let data: SignupEvent;
           try { data = typeof event.data === "string" ? JSON.parse(event.data) : event.data; } catch { return; }
           if (data?.type !== "WA_EMBEDDED_SIGNUP") return;
           window.removeEventListener("message", onMessage);
           if (data.event?.startsWith("FINISH") && data.data?.waba_id && data.data?.phone_number_id) {
-            resolve({ waba: data.data.waba_id, phone: data.data.phone_number_id });
+            resolve({
+              waba: data.data.waba_id,
+              phone: data.data.phone_number_id,
+              business: data.data.business_id,
+              coexistence: data.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING",
+            });
+          } else if (data.event === "ERROR") {
+            reject(new Error(`Facebook reported a problem: ${data.data?.error_message || "the sign-up did not finish"}. Nothing was connected.`));
+          } else if (data.event === "FINISH_ONLY_WABA") {
+            reject(new Error("The business account was shared but no number was picked. Connect again and choose a number."));
           } else {
-            reject(new Error("The Facebook window was closed before a number was chosen."));
+            reject(new Error(`The Facebook window was closed before a number was chosen${data.data?.current_step ? ` (at ${data.data.current_step.replace(/_/g, " ").toLowerCase()})` : ""}.`));
           }
         };
         window.addEventListener("message", onMessage);
@@ -100,10 +118,17 @@ export function ConnectNumber({ onConnected, first, initialWay = "facebook", way
           },
         );
       });
-      const { waba, phone } = await ids;
+      const { waba, phone, business, coexistence } = await ids;
       const saved = await api<WhatsAppConnection>("/whatsapp/embedded-signup", {
         method: "POST",
-        body: JSON.stringify({ code, wabaId: waba, phoneNumberId: phone, coexistence: coexist, label }),
+        body: JSON.stringify({
+          code,
+          wabaId: waba,
+          phoneNumberId: phone,
+          coexistence: coexistence || coexist,
+          label,
+          ...(business && /^[0-9]{1,40}$/.test(business) ? { businessId: business } : {}),
+        }),
       });
       setResult(saved);
       toast.success(`${saved.displayPhone} is connected.`);
@@ -160,11 +185,21 @@ export function ConnectNumber({ onConnected, first, initialWay = "facebook", way
             <input type="checkbox" checked={coexist} onChange={(e) => setCoexist(e.target.checked)} className="mt-0.5" />
             <span>
               Keep using the WhatsApp Business app on this phone too. Chats typed on the phone appear in Janus.
+              (Facebook asks which number you use; Janus also checks with Meta and never re-registers a number that
+              stays on the app.)
             </span>
           </label>
+          {config.data?.enabled && (config.data.limits?.length ?? 0) > 0 && (
+            <details className="border border-border p-2 text-xs text-muted-foreground">
+              <summary className="cursor-pointer font-medium text-foreground">More than one number, and Meta&apos;s limits</summary>
+              <ul className="mt-2 list-disc space-y-1 pl-4">
+                {config.data.limits!.map((line) => <li key={line}>{line}</li>)}
+              </ul>
+            </details>
+          )}
           {config.data && !config.data.enabled ? (
             <p className="border border-dashed border-border p-3 text-xs text-muted-foreground">
-              Connect with Facebook needs Janus&apos;s Meta app approval (Tech Provider). Until then use your provider
+              Janus is being approved by Meta for Connect with Facebook (Tech Provider). Until then use your provider
               or your own Meta app.
             </p>
           ) : (

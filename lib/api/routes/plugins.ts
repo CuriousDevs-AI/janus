@@ -7,4 +7,7 @@ export const pluginsRoutes: RegExp[] = [
   /^plugins\/connections\/\d+(\/(disconnect|reconnect|rotate-secret|test|events))?$/,
   /^plugins\/connections\/\d+\/events\/\d+\/retry$/,
   /^plugins\/routes\/\d+$/,
+  // Meta: Facebook Login for Business, Lead Ads Pages and forms, backfill.
+  /^plugins\/meta\/(status|login|finish)$/,
+  /^plugins\/meta\/connections\/\d+\/(pages|backfill)$/,
 ];

@@ -324,6 +324,11 @@ function Inbox() {
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
                     {c.channel === "email" && <Mail className="size-3 shrink-0 text-info" aria-label="Email" />}
+                    {(c.channel === "messenger" || c.channel === "instagram") && (
+                      <span className="shrink-0 border border-border px-1 text-[9px] font-medium text-muted-foreground" title={c.channel === "instagram" ? "Instagram Direct" : "Facebook Messenger"}>
+                        {c.channel === "instagram" ? "IG" : "FB"}
+                      </span>
+                    )}
                     <span className={cn("block truncate text-[13px]", unread > 0 ? "font-semibold" : "font-medium")}>
                       {c.name || c.phone || c.email}
                     </span>
@@ -1264,7 +1269,12 @@ function ReplyComposer({
     const timer = setInterval(() => setClock(Date.now()), 5000);
     return () => clearInterval(timer);
   }, []);
-  const windowOpen = !!thread.replyWindowEndsAt && new Date(thread.replyWindowEndsAt).getTime() > clock;
+  // Messenger / Instagram: Meta allows replies for 24 hours after the customer's last message
+  // (7 days for a person, with Meta's Human Agent approval); there are no templates.
+  const metaChat = thread.channel === "messenger" || thread.channel === "instagram";
+  const standardOpen = !!thread.replyWindowEndsAt && new Date(thread.replyWindowEndsAt).getTime() > clock;
+  const humanAgent = metaChat && !standardOpen && !!thread.extendedWindowEndsAt && new Date(thread.extendedWindowEndsAt).getTime() > clock;
+  const windowOpen = standardOpen || humanAgent;
   const [mode, setMode] = useState<"text" | "template">(windowOpen ? "text" : "template");
   const [body, setBody] = useState("");
   const [basis, setBasis] = useState<KnowledgeCitation[] | null>(null);
@@ -1359,6 +1369,16 @@ function ReplyComposer({
         Its API does not let Janus send, so reply from {chatNumber.providerLabel}. Notes, owners and the lead work here as usual.
       </p>
     );
+  if (metaChat && !windowOpen)
+    return (
+      <p className="bg-surface-2 p-4 text-sm text-muted-foreground">
+        {thread.channel === "instagram" ? "Instagram" : "Messenger"} lets a business reply only within{" "}
+        {thread.extendedWindowEndsAt !== null && thread.extendedWindowEndsAt !== undefined ? "7 days" : "24 hours"} of the customer&apos;s last
+        message{thread.lastInboundAt ? `, which was ${formatDateTime(thread.lastInboundAt)}` : ""}. There are no templates
+        on {thread.channel === "instagram" ? "Instagram" : "Messenger"}: you can reply as soon as they write again. Notes, owners
+        and the lead work here as usual.
+      </p>
+    );
   if (thread.optedOut)
     return (
       <p className="bg-warning/5 p-4 text-sm text-warning">
@@ -1429,13 +1449,15 @@ function ReplyComposer({
             onChange={(e) => setMode(e.target.value as "text" | "template")}
           >
             <option value="text" disabled={!canReply}>Text reply</option>
-            <option value="template">Template</option>
+            {!metaChat && <option value="template">Template</option>}
           </select>
           <span
             className={cn("text-[11px]", window_?.urgent ? "font-medium text-warning" : "text-muted-foreground")}
             title={thread.replyWindowEndsAt ? `Customers can get free-form replies until ${formatDateTime(thread.replyWindowEndsAt)}` : undefined}
           >
-            {window_ ? window_.text : "No reply window yet · templates only"}
+            {humanAgent && thread.extendedWindowEndsAt
+              ? `Past 24 hours: a person may reply until ${formatDateTime(thread.extendedWindowEndsAt)} (Human Agent)`
+              : window_ ? window_.text : "No reply window yet · templates only"}
           </span>
           {mode === "text" && canReply && (!chatNumber || chatNumber.capabilities.includes("media")) && (
             <>

@@ -106,6 +106,8 @@ export const leadSourceMeta: Record<LeadSource, { label: string; icon: Component
   api: { label: "REST API", icon: Code2 },
   csv_import: { label: "CSV Import", icon: FileSpreadsheet },
   meta_lead_ads: { label: "Meta Lead Ads", icon: Megaphone },
+  messenger: { label: "Messenger", icon: MessageCircle },
+  instagram_dm: { label: "Instagram Direct", icon: MessageCircle },
   indiamart: { label: "IndiaMART", icon: Store },
   manual: { label: "Manual", icon: PenLine },
   referral: { label: "Referral", icon: Users },
