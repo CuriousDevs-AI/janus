@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from janus_api.audit.service import purge_expired as purge_expired_audit
 from janus_api.auth import models as auth_models
 from janus_api.business.engine import run_once as run_workflow_once
 from janus_api.business.report_mail import run_once as report_once
@@ -33,6 +34,7 @@ from janus_api.whatsapp.worker import run_once as send_once
 from janus_api.worker.service import run_once
 
 DEFAULTS_EVERY = 600.0
+AUDIT_PURGE_EVERY = 86_400.0
 
 Job = Callable[[async_sessionmaker[AsyncSession]], Awaitable[bool]]
 # Run several workers with JANUS_WORKER_LANES (e.g. "outbound" on one, "media" on another) so a
@@ -98,6 +100,7 @@ async def main() -> None:
     logging.getLogger("janus").info(json.dumps({"event": "worker_started", "lanes": lanes()}))
     # Owners who never chose get the weekly email and red alerts; checked every ten minutes.
     defaults_due = 0.0
+    audit_purge_due = 0.0
     try:
         while not stop.is_set():
             if loop.time() >= defaults_due:
@@ -105,6 +108,10 @@ async def main() -> None:
                 try:
                     await add_owner_defaults(factory)
                     await prune_events(factory)
+                    # Audit events past what each company keeps them for, once a day.
+                    if loop.time() >= audit_purge_due:
+                        audit_purge_due = loop.time() + AUDIT_PURGE_EVERY
+                        await purge_expired_audit(factory)
                 except Exception as error:
                     logging.getLogger("janus").error(
                         json.dumps(
