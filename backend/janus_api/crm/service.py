@@ -229,6 +229,11 @@ async def capture(
         },
     )
     await enqueue_event(db, tenant_id, "lead_created", {"lead_id": lead.id})
+    from janus_api.crm import notifications
+
+    await notifications.lead_given(
+        db, tenant_id, lead.id, owner_id, contact.name, source, lead.requirement or "", actor_id
+    )
     return contact.id, lead.id, result
 
 
@@ -1451,6 +1456,9 @@ async def contact_bulk_assign(
             .with_for_update()
         )
     ).all()
+    from janus_api.crm import notifications
+
+    await notifications.leads_assigned(db, tenant_id, user_id, owner.id if owner else None, leads)
     for lead in leads:
         lead.owner_id = owner.id if owner else None
     await _hand_over(db, tenant_id, [lead.id for lead in leads], owner.id if owner else None)
@@ -1682,6 +1690,9 @@ async def assign_leads(
     ).all()
     if len(leads) != len(ids):
         raise ApiError("not_found", "One of these leads no longer exists.", 404)
+    from janus_api.crm import notifications
+
+    await notifications.leads_assigned(db, tenant_id, user_id, owner.id if owner else None, leads)
     for lead in leads:
         lead.owner_id = owner.id if owner else None
     await _hand_over(db, tenant_id, [lead.id for lead in leads], owner.id if owner else None)

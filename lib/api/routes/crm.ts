@@ -4,6 +4,8 @@
  * /api/backend/ (no leading slash). Append new CRM paths here.
  */
 export const crmRoutes: RegExp[] = [
+  // Notifications: the list, the bell's unread summary, mark one or all read.
+  /^notifications(\/(unread|read-all|\d{1,18}\/read))?$/,
   // Links on a lead, deal or customer (kept with its files), and a deal's notes from every record.
   /^attachments\/(customer|lead|deal|contact)\/\d+\/links$/,
   /^deals\/\d+\/notes$/,
