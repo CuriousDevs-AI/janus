@@ -103,7 +103,43 @@ class Plugin:
     requirements: tuple[Requirement, ...] = field(default_factory=tuple)
 
 
+META_APPROVAL = "Janus is being approved by Meta for this."
+META_WAITING = f"{META_APPROVAL} Until then, connect through your provider."
+
+
 def meta_app(settings: Settings) -> str | None:
-    if settings.meta_app_id and settings.meta_app_secret and settings.meta_es_config_id:
+    """WhatsApp Embedded Signup: the app, its secret and the Embedded Signup configuration."""
+    if (
+        settings.meta_app_id
+        and settings.meta_secret
+        and settings.meta_es_config_id
+        and settings.meta_graph_version
+    ):
         return None
-    return "Janus is being approved by Meta for this. Until then, connect through your provider."
+    return META_WAITING
+
+
+def meta_leads_app(settings: Settings) -> str | None:
+    """Lead Ads: the app, its secret, the webhook verify token and the Lead Ads Facebook Login
+    for Business configuration (set only once Meta has approved the permissions)."""
+    if (
+        settings.meta_app_id
+        and settings.meta_secret
+        and settings.meta_verify_token
+        and settings.meta_login_config_id
+        and settings.meta_graph_version
+    ):
+        return None
+    return f"{META_APPROVAL} Until then, send these leads through Zapier or Make."
+
+
+def meta_messaging_app(settings: Settings) -> str | None:
+    if (
+        settings.meta_app_id
+        and settings.meta_secret
+        and settings.meta_verify_token
+        and (settings.meta_messaging_config_id or settings.meta_login_config_id)
+        and settings.meta_graph_version
+    ):
+        return None
+    return f"{META_APPROVAL} Until then, answer these chats in Meta Business Suite."

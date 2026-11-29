@@ -18,6 +18,7 @@ from janus_api.crm.crm_workspace import ensure_default_crm
 from janus_api.crm.models import Contact, Lead
 from janus_api.crm.service import capture, normalize_phone
 from janus_api.org.service import active_member
+from janus_api.plugins.providers import meta_chat, meta_graph
 from janus_api.sources.ingest import parse_json, read_body, store_event
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
 from janus_api.whatsapp import automation, providers
@@ -155,7 +156,7 @@ async def receive_email(
 
 async def verify_app(request: Request) -> str:
     """Meta's check of the app-level callback (Embedded Signup numbers share it)."""
-    expected = get_settings().meta_webhook_verify_token
+    expected = get_settings().meta_verify_token
     supplied = request.query_params.get("hub.verify_token", "")
     challenge = request.query_params.get("hub.challenge", "")
     if (
@@ -173,7 +174,7 @@ async def receive_app(db: AsyncSession, request: Request) -> None:
     """One callback for every company connected through our Meta app (Embedded Signup). The
     signature is our app's; each change is filed under the company that owns its number."""
     body = await read_body(request)
-    secret = get_settings().meta_app_secret
+    secret = get_settings().meta_secret
     if not secret:
         raise ApiError("embedded_signup_unavailable", "Meta app is not configured.", 503)
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
@@ -181,7 +182,12 @@ async def receive_app(db: AsyncSession, request: Request) -> None:
         expected.encode(), request.headers.get("X-Hub-Signature-256", "").encode()
     ):
         raise ApiError("invalid_signature", "Invalid WhatsApp signature.", 401)
-    payload = parse_json(body)
+    await file_app_payload(db, parse_json(body))
+
+
+async def file_app_payload(db: AsyncSession, payload: dict[str, Any]) -> None:
+    """A signed WhatsApp Business Account webhook from our app, filed per number's company
+    (also reached through the one Meta app callback, /v1/ingest/meta)."""
     by_phone: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for field, value in parse_cloud_webhook(payload, "", ""):
         metadata = value.get("metadata")
@@ -272,14 +278,36 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     if event.payload.get("kind") == "echo":
         await apply_echo(db, event, receipt.connection_id, item)
         return
+    if event.payload.get("kind") == "meta_echo":
+        await meta_chat.apply_echo(db, event, receipt.connection_id, item)
+        return
+    if event.payload.get("kind") == "meta_receipt":
+        await meta_chat.apply_watermark(db, event, receipt.connection_id, item)
+        return
     if item.get("type") == "reaction":
         await apply_reaction(db, receipt.connection_id, item, "customer")
         event.result = "reaction"
         return
     is_email = event.payload.get("kind") == "email"
+    # Messenger / Instagram Direct: the customer is known by their id on that channel only.
+    is_meta = event.payload.get("kind") == "meta_message"
+    external_id = ""
     subject: str | None = None
     automatic = False
-    if is_email:
+    if is_meta:
+        sender_info = item.get("sender")
+        external_id = str(sender_info.get("id", "")) if isinstance(sender_info, dict) else ""
+        message_info = meta_graph.as_dict(item.get("message"))
+        mid = message_info.get("mid") or (
+            f"postback:{item.get('timestamp')}" if isinstance(item.get("postback"), dict) else None
+        )
+        if not external_id.isdigit() or not isinstance(mid, str) or not mid:
+            raise ProcessingError("invalid_whatsapp_message")
+        item = {**item, "id": mid[:512]}
+        address, phone, name, media = "", None, "", None
+        received_at = meta_chat.event_time(item)
+        kind, body = meta_chat.read_message(item)
+    elif is_email:
         address = str(item.get("from", "")).strip().lower()
         if "@" not in address or len(address) > 254:
             raise ProcessingError("email_sender_required")
@@ -322,9 +350,15 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"crm:{event.tenant_id}"},
     )
-    contact = await db.scalar(
-        select(Contact).where(Contact.email == address if is_email else Contact.phone_e164 == phone)
-    )
+    if is_meta:
+        known = await meta_chat.find_contact(db, receipt.connection_id, external_id)
+        contact = await db.get(Contact, known) if known else None
+    else:
+        contact = await db.scalar(
+            select(Contact).where(
+                Contact.email == address if is_email else Contact.phone_e164 == phone
+            )
+        )
     lead = None
     if contact is not None:
         # The customer's open lead in this number's workspace; when all are won or lost, either a
@@ -338,6 +372,28 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     if contact is not None and lead is not None:
         contact_id, lead_id, result = contact.id, lead.id, "merged"
         lead.last_activity_at = now()
+    elif is_meta:
+        if contact is None:
+            name = await meta_chat.profile_name(
+                account.channel, providers.account_for(account).secret, external_id
+            )
+            known_id = await meta_chat.new_contact(db, event.tenant_id, name, account.channel)
+        else:
+            known_id = contact.id
+        contact_id, lead_id, result = await capture(
+            db,
+            event.tenant_id,
+            event.receipt_id,
+            {"name": name},
+            event.owner_id,
+            "instagram_dm" if account.channel == "instagram" else "messenger",
+            crm_id=crm_id,
+            contact_id=known_id,
+        )
+        if contact is None:
+            result = "new_profile"
+        lead = await db.get(Lead, lead_id)
+        contact = await db.get(Contact, contact_id)
     else:
         contact_id, lead_id, result = await capture(
             db,
@@ -354,6 +410,8 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     thread = await get_or_create_conversation(
         db, event.tenant_id, receipt.connection_id, contact_id
     )
+    if is_meta and thread.external_id != external_id:
+        thread.external_id = external_id
     new_chat = thread.last_inbound_at is None
     first = new_chat and thread.assigned_user_id is None
     thread.last_inbound_at = max(thread.last_inbound_at or received_at, received_at)

@@ -191,6 +191,8 @@ class ConversationOut(BaseModel):
     lastMessageAt: datetime
     lastInboundAt: datetime | None
     replyWindowEndsAt: datetime | None
+    # Messenger / Instagram with Meta's Human Agent approval: a person may still reply until.
+    extendedWindowEndsAt: datetime | None = None
     tags: list[TagOut]
     leadId: str | None = None
     leadStage: str | None = None
@@ -411,6 +413,9 @@ class EmbeddedSignupConfig(BaseModel):
     appId: str = ""
     configId: str = ""
     graphVersion: str = ""
+    # Meta's limits, said plainly before anyone starts (Embedded Signup → Onboarding as a Tech
+    # Provider; Business phone numbers).
+    limits: list[str] = Field(default_factory=list)
 
 
 class EmbeddedSignupInput(BaseModel):
@@ -420,8 +425,10 @@ class EmbeddedSignupInput(BaseModel):
     code: str = Field(min_length=10, max_length=2048, pattern=r"^[A-Za-z0-9_.#-]+$")
     wabaId: MetaId
     phoneNumberId: MetaId
-    # The business keeps using the WhatsApp Business app on this number (coexistence).
+    # The business keeps using the WhatsApp Business app on this number (coexistence): from
+    # Meta's session event FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING.
     coexistence: bool = False
+    businessId: str | None = Field(default=None, pattern=r"^[0-9]{1,40}$")
     label: str = Field(default="", max_length=80, pattern=r"^[^\x00]*$")
 
 

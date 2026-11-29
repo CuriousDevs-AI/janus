@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -22,6 +22,7 @@ from janus_api.crm.models import Contact, CrmWorkspace, Deal, Lead
 from janus_api.crm.service import get_contact
 from janus_api.org.models import Membership
 from janus_api.org.service import active_member, lock_workspace
+from janus_api.plugins.providers import meta_chat
 from janus_api.sources.models import SourceConnection
 from janus_api.whatsapp import meta, providers, routing, schemas
 from janus_api.whatsapp.models import (
@@ -261,6 +262,21 @@ async def open_conversation(
         whatsapp = [n for n in await all_numbers(db) if n.channel == "whatsapp"]
         number_id = whatsapp[0].connection_id if whatsapp else None
     row = await ensure_ready(db, await number(db, number_id))
+    if row.channel in meta_chat.CHANNELS:
+        existing = await db.scalar(
+            select(Conversation.id).where(
+                Conversation.connection_id == row.connection_id,
+                Conversation.contact_id == contact_id,
+                Conversation.external_id.is_not(None),
+            )
+        )
+        if existing is None:
+            raise ApiError(
+                "meta_customer_first",
+                f"{meta_chat.NAMES[row.channel]} chats start when the customer writes to you.",
+                422,
+            )
+        return (await conversations(db, actor, conversation_id=existing))[0]
     if row.channel == "email" and not contact.email:
         raise ApiError("email_required", "This customer needs an email address first.", 422)
     if row.channel != "email" and not contact.phone:
@@ -476,6 +492,11 @@ async def conversations(
             replyWindowEndsAt=c.last_inbound_at + timedelta(hours=24)
             if c.last_inbound_at
             else None,
+            extendedWindowEndsAt=meta_chat.window(
+                accounts[c.connection_id].channel, c.last_inbound_at
+            )[1]
+            if c.connection_id in accounts
+            else None,
             tags=tags_by_conv.get(c.id, []),
             leadId=str(lead_id) if lead_id else None,
             leadStage=lead_stage,
@@ -672,6 +693,16 @@ async def queue_message(
     if row.channel == "email":
         payload = await email_payload(db, row, thread, contact, data)
         body = data.body.strip()
+    elif row.channel in meta_chat.CHANNELS:
+        if contact.do_not_contact:
+            raise ApiError(
+                "do_not_contact", "This customer is suppressed from outbound communication.", 409
+            )
+        body = data.body.strip()
+        # A reply inside Meta's window (24 hours; 7 days by a person with Human Agent).
+        payload = meta_chat.build_payload(
+            row.channel, thread.external_id, thread.last_inbound_at, data.kind, body
+        )
     else:
         if not contact.phone_e164:
             raise ApiError("phone_required", "The customer has no phone number.", 422)
@@ -1803,7 +1834,10 @@ async def disconnect_number(db: AsyncSession, actor: Actor, number_id: int, ip: 
         other = await db.scalar(
             select(WhatsAppConnection)
             .join(SourceConnection, SourceConnection.id == WhatsAppConnection.connection_id)
-            .where(SourceConnection.status == "connected")
+            .where(
+                SourceConnection.status == "connected",
+                WhatsAppConnection.channel.not_in(meta_chat.CHANNELS),
+            )
             .order_by(WhatsAppConnection.id)
             .limit(1)
         )
@@ -1840,13 +1874,33 @@ async def check_health(db: AsyncSession, actor: Actor, number_id: int) -> schema
 
 def signup_config() -> schemas.EmbeddedSignupConfig:
     s = get_settings()
-    enabled = bool(s.meta_app_id and s.meta_app_secret and s.meta_es_config_id)
+    enabled = bool(s.meta_app_id and s.meta_secret and s.meta_es_config_id)
     return schemas.EmbeddedSignupConfig(
         enabled=enabled and bool(s.meta_graph_version),
         appId=s.meta_app_id if enabled else "",
         configId=s.meta_es_config_id if enabled else "",
         graphVersion=s.meta_graph_version if enabled else "",
+        limits=list(SIGNUP_LIMITS),
     )
+
+
+# Meta's limits as its docs state them (checked Nov 2026):
+# https://developers.facebook.com/docs/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider
+# https://developers.facebook.com/docs/whatsapp/overview/phone-numbers
+# https://developers.facebook.com/docs/whatsapp/embedded-signup/custom-flows/onboarding-business-app-users
+SIGNUP_LIMITS = (
+    "One number per Facebook window: run Connect with Facebook again for each extra number.",
+    "A new Meta business portfolio can register 2 WhatsApp numbers; Meta raises it to 20 once the "
+    "business is verified or reaches a 2,000 messaging limit.",
+    "Janus can bring in up to 10 new businesses a week until Meta finishes verifying Janus "
+    "(then 200).",
+    "Keeping the WhatsApp Business app on the phone needs app version 2.24.17 or later; groups, "
+    "broadcast lists, disappearing and view-once messages stay on the phone only, and sending is "
+    "limited to 20 messages a second.",
+    "Janus does not copy the phone's past chats or contacts; new chats from now on appear in "
+    "Janus.",
+    "To send templates, add a payment method in WhatsApp Manager.",
+)
 
 
 async def embedded_signup(
@@ -1861,23 +1915,44 @@ async def embedded_signup(
     if not signup_config().enabled:
         raise ApiError("embedded_signup_unavailable", "Connect with Facebook is not set up.", 503)
     s = get_settings()
-    token = await meta.exchange_code(s.meta_app_id, s.meta_app_secret, data.code)
-    await meta.request("POST", f"{data.wabaId}/subscribed_apps", token)
-    pin = ""
-    if not data.coexistence:
-        pin = f"{secrets.randbelow(10**6):06d}"
-        await meta.request(
-            "POST",
-            f"{data.phoneNumberId}/register",
-            token,
-            payload={"messaging_product": "whatsapp", "pin": pin},
+    # One number belongs to one company in Janus (its webhooks can only be filed once).
+    owner = (
+        await db.execute(
+            text("SELECT * FROM public.whatsapp_number_for_phone(:p)"), {"p": data.phoneNumberId}
         )
+    ).first()
+    if owner is not None and int(owner.tenant_id) != tenant_id:
+        raise ApiError(
+            "number_in_other_company",
+            "This number is already connected to another company in Janus. Disconnect it there "
+            "first.",
+            409,
+        )
+    # The code is valid for a few minutes only (Embedded Signup → Implementation).
+    token = await meta.exchange_code(s.meta_app_id, s.meta_secret, data.code)
+    await meta.request("POST", f"{data.wabaId}/subscribed_apps", token)
     phone = await meta.request(
         "GET",
         data.phoneNumberId,
         token,
         params={"fields": "display_phone_number,verified_name,quality_rating"},
     )
+    # Coexistence: Meta's session event says the number stays on the WhatsApp Business app
+    # (FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING); Meta's own flag on the number confirms it.
+    coexistence = data.coexistence or await _on_business_app(data.phoneNumberId, token)
+    pin = ""
+    if not coexistence:
+        # A Business app number is already registered and must never be registered again.
+        pin = f"{secrets.randbelow(10**6):06d}"
+        try:
+            await meta.request(
+                "POST",
+                f"{data.phoneNumberId}/register",
+                token,
+                payload={"messaging_product": "whatsapp", "pin": pin},
+            )
+        except ApiError as error:
+            raise _register_error(error) from error
     row = await db.scalar(
         select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == data.phoneNumberId)
     )
@@ -1918,7 +1993,8 @@ async def embedded_signup(
     row.verify_token_hash = digest(random_token())
     row.webhook_verified_at = now()
     row.provider_config = {
-        "coexistence": "yes" if data.coexistence else "no",
+        "coexistence": "yes" if coexistence else "no",
+        "business_id": data.businessId or "",
         **({"pin_encrypted": encrypt(pin.encode()).decode()} if pin else {}),
     }
     row.display_phone = str(phone.get("display_phone_number", ""))[:80]
@@ -1933,9 +2009,39 @@ async def embedded_signup(
         user_id=actor.user.id,
         tenant_id=tenant_id,
         ip=ip,
-        details={"connection_id": source.id, "coexistence": data.coexistence},
+        details={"connection_id": source.id, "coexistence": coexistence},
     )
     return await connection_out(db, row)
+
+
+async def _on_business_app(phone_number_id: str, token: str) -> bool:
+    """Meta's own word on whether the number is on the WhatsApp Business app (coexistence):
+    is_on_biz_app on the phone number. False when Meta does not say."""
+    try:
+        info = await meta.request(
+            "GET", phone_number_id, token, params={"fields": "is_on_biz_app,platform_type"}
+        )
+    except ApiError:
+        return False
+    return info.get("is_on_biz_app") is True
+
+
+# Registering a number (Cloud API): https://developers.facebook.com/docs/whatsapp/cloud-api/reference/registration
+REGISTER_WORDS = {
+    "meta_133016": "Meta allows 10 registration tries per number in 72 hours and this number has "
+    "used them. Try again after 72 hours.",
+    "meta_133005": "This number has two-step verification with a PIN Janus does not know. Turn "
+    "two-step verification off in WhatsApp Manager (or on the phone), then connect again.",
+    "meta_133006": "Meta needs this number verified first: finish the phone verification in the "
+    "Facebook window, then connect again.",
+}
+
+
+def _register_error(error: ApiError) -> ApiError:
+    words = REGISTER_WORDS.get(error.code)
+    if words is None:
+        return error
+    return ApiError(error.code, words, 422)
 
 
 async def connect_provider(

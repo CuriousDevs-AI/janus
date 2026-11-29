@@ -101,9 +101,11 @@ async def test_catalogue_is_complete_and_honest(
         "Automation tools",
         "Bring your data",
     ]
-    for key in ("indiamart", "justdial", "tradeindia", "meta_lead_ads", "google_sheets"):
+    for key in ("indiamart", "justdial", "tradeindia", "google_sheets"):
         assert by_key[key]["availability"] == "coming_next", key
         assert not any(m["available"] for m in by_key[key]["methods"])
+    # Built, but this server has no Meta app yet: it says so (tests/test_meta_plugins.py).
+    assert by_key["meta_lead_ads"]["availability"] == "needs_approval"
     assert by_key["razorpay"]["availability"] == "later"
     assert by_key["indiamart"]["india"] and by_key["indiamart"]["repeatDefault"] == "open_lead"
     for key in (
@@ -131,6 +133,7 @@ async def test_catalogue_is_complete_and_honest(
         "meta_app_id": "1",
         "meta_app_secret": "s",
         "meta_es_config_id": "c",
+        "meta_graph_version": "v27.0",
     }.items():
         monkeypatch.setattr(settings, key, value)
     again = (await client.get("/v1/plugins/catalog", headers=owner.headers)).json()

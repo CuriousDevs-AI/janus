@@ -107,6 +107,8 @@ class Conversation(Base):
     reassigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     first_replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     subject: Mapped[str | None] = mapped_column(String(500))
+    # Messenger / Instagram (0200): the customer's Page- or Instagram-scoped id on this channel.
+    external_id: Mapped[str | None] = mapped_column(String(64))
 
 
 class ConversationMember(Base):

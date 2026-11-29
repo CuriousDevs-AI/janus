@@ -14,7 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from janus_api.core.db import Base
@@ -77,5 +77,43 @@ class PluginRoute(Base):
     # open_lead: a known customer's enquiry joins their open lead in this CRM; new_lead: always new.
     repeat_mode: Mapped[str] = mapped_column(String(20), server_default="new_lead")
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MetaPage(Base):
+    """A Facebook Page a Meta connection reaches: its token, whether its leads come to Janus,
+    which forms, and where the 90-day backfill stands (migration 0200)."""
+
+    __tablename__ = "meta_pages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "plugin_connection_id"],
+            ["plugin_connections.tenant_id", "plugin_connections.id"],
+            ondelete="CASCADE",
+            name="fk_meta_pages_connection",
+        ),
+        UniqueConstraint("plugin_connection_id", "page_id", name="uq_meta_pages_page"),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"), index=True)
+    plugin_connection_id: Mapped[int] = mapped_column(BigInteger)
+    page_id: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(200), server_default="")
+    page_token_encrypted: Mapped[str] = mapped_column(Text)
+    # What the person who connected may do on the Page (ADVERTISE is needed for leads).
+    tasks: Mapped[list[str]] = mapped_column(ARRAY(String(30)), server_default="{}")
+    ig_account_id: Mapped[str | None] = mapped_column(String(40))
+    ig_username: Mapped[str | None] = mapped_column(String(100))
+    leads: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    # Picked form ids; empty: every form on the Page.
+    form_ids: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
+    forms: Mapped[list[dict[str, str]]] = mapped_column(JSONB, server_default="[]")
+    # Per form id: {"since": unix, "after": cursor, "done": bool, "count": n}.
+    backfill: Mapped[dict[str, dict[str, object]]] = mapped_column(JSONB, server_default="{}")
+    # active | needs_attention | removed
+    status: Mapped[str] = mapped_column(String(20), server_default="active")
+    last_error: Mapped[str | None] = mapped_column(String(300))
+    subscribed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

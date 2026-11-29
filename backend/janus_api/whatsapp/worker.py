@@ -12,6 +12,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.org.service import membership
+from janus_api.plugins.providers import meta_chat
 from janus_api.sources.models import SourceConnection
 from janus_api.whatsapp import providers
 from janus_api.whatsapp.models import ChatMedia, Conversation, Message, WhatsAppConnection
@@ -67,7 +68,14 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
             _, role = await membership(db, message.sender_id, claim.tenant_id)
             if "leads:write" not in role.permissions:
                 raise ApiError("sender_forbidden", "Sender no longer has send permission.")
-            if message.kind == "text" and (
+            if account.channel in meta_chat.CHANNELS:
+                # Messenger / Instagram: re-checked at send time; the tag follows the clock.
+                message.payload = {
+                    **message.payload,
+                    **{"messaging_type": "RESPONSE", "tag": None},
+                    **meta_chat.reply_mode(account.channel, thread.last_inbound_at),
+                }
+            elif message.kind == "text" and (
                 thread.last_inbound_at is None
                 or thread.last_inbound_at + timedelta(hours=24) <= now()
             ):

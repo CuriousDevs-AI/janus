@@ -75,6 +75,23 @@ PRESETS = {
         "acknowledged without creating contacts.",
         "https://developers.google.com/google-ads/webhook/docs/implementation",
     ),
+    # Meta Lead Ads: Janus's own Meta app receives the leadgen webhook and reads each lead
+    # (plugins/providers/meta_leads.py); there is no URL to paste.
+    "meta_lead_ads": Preset(
+        "Meta Lead Ads",
+        "Forms/ads",
+        (
+            ("name", "name"),
+            ("email", "email"),
+            ("phone", "phone"),
+            ("company", "company"),
+            ("requirement", "requirement"),
+            ("campaign", "campaign"),
+        ),
+        "leadgen_id",
+        "Connect with Facebook in Plugins and pick Pages and forms.",
+        "https://developers.facebook.com/docs/marketing-api/guides/lead-ads/retrieving/",
+    ),
     "zapier": Preset(
         "Zapier",
         "Automation",
@@ -115,6 +132,8 @@ def source_value(kind: str, preset: str) -> str:
         return "website"
     if kind == "api_key":
         return "api"
+    if preset == "meta_lead_ads":
+        return "meta_lead_ads"
     return "phone_call" if PRESETS[preset].group == "Calls" else "webhook"
 
 
@@ -126,6 +145,10 @@ def value_at(payload: dict[str, object], path: str) -> object:
 
 
 def contact_payload(preset: str, payload: dict[str, object]) -> dict[str, object]:
+    if preset == "meta_lead_ads":
+        from janus_api.plugins.providers.meta_leads import shape
+
+        return shape(payload)
     if preset != "google_ads_lead_form":
         return payload
     columns = payload.get("user_column_data")

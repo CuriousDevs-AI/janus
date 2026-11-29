@@ -231,7 +231,10 @@ async def test_connect_with_facebook_and_one_webhook_for_every_company(
     owner = await signup(client, mailbox)
     other = await signup(client, mailbox, "other@example.com")
     config = (await client.get("/v1/whatsapp/embedded-signup", headers=owner.headers)).json()
+    limits = config.pop("limits")
     assert config == {"enabled": True, "appId": "1234", "configId": "5678", "graphVersion": "v99.0"}
+    # Meta's number and onboarding limits are said before anyone starts.
+    assert any("2 WhatsApp numbers" in line for line in limits)
 
     made = await client.post(
         "/v1/whatsapp/embedded-signup",
