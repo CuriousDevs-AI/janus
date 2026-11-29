@@ -68,6 +68,19 @@ class OpenConversation(BaseModel):
     numberId: Identifier | None = None
 
 
+class StartConversation(BaseModel):
+    """A chat with someone who is not a lead yet: a mobile number (or an email for an inbox)."""
+
+    model_config = ConfigDict(extra="forbid")
+    numberId: Identifier | None = None
+    phone: str = Field(default="", max_length=32)
+    email: EmailStr | None = None
+    name: str = Field(default="", max_length=160)
+    # The CRM workspace for a new lead; the number's own workspace when left out.
+    crmId: Identifier | None = None
+    requirement: str = Field(default="", max_length=1000)
+
+
 MEDIA_KINDS = ("image", "video", "audio", "document")
 
 
@@ -195,6 +208,11 @@ class ConversationOut(BaseModel):
     email: str | None = None
     subject: str | None = None
     members: list[MemberOut] = Field(default_factory=list)
+
+
+class StartedConversation(BaseModel):
+    chat: ConversationOut
+    leadCreated: bool
 
 
 class ViewCounts(BaseModel):

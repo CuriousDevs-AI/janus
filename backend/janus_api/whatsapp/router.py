@@ -7,7 +7,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
-from janus_api.whatsapp import assist, ingest, live, providers, schemas, service
+from janus_api.whatsapp import assist, ingest, live, providers, schemas, service, start
 
 router = APIRouter(prefix="/v1", tags=["WhatsApp"])
 Manager = Annotated[Actor, Depends(require("sources:manage"))]
@@ -273,6 +273,15 @@ async def stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/whatsapp/conversations/start", response_model=schemas.StartedConversation)
+async def start_conversation(
+    data: schemas.StartConversation, actor: Sender, db: Db
+) -> schemas.StartedConversation:
+    """A chat with a mobile number or email that is not a lead yet: finds or creates the customer
+    and their lead as the number is set up, and gives the chat to the person who started it."""
+    return await start.start(db, actor, data)
 
 
 @router.post("/whatsapp/conversations", response_model=schemas.ConversationOut)

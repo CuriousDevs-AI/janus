@@ -73,6 +73,7 @@ import { cn, formatDateTime } from "@/lib/utils";
 import { CustomerCallButton, callSummary, type CustomerCall } from "@/components/calls/customer-call";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import { InfoPanel } from "@/components/chat/info-panel";
+import { NewChatButton } from "@/components/chat/new-chat";
 
 type TimelineItem = {
   id: string;
@@ -126,6 +127,7 @@ function Inbox() {
     const timer = setTimeout(() => { setSearch(query.trim()); setBefore("0"); }, 300);
     return () => clearTimeout(timer);
   }, [query]);
+  const canStart = can(useSession(), "leads:write");
   const numbers = useApi<WhatsAppConnection[]>("/whatsapp/numbers");
   const manyNumbers = (numbers.data?.length ?? 0) > 1;
   const [numberId, setNumberId] = useState("");
@@ -216,6 +218,7 @@ function Inbox() {
             <h1 className="text-sm font-semibold">Chats</h1>
             <div className="flex items-center gap-1">
               <AgentStatusToggle />
+              {canStart && <NewChatButton onStarted={reload} />}
               <Button variant="ghost" size="icon" aria-label={fullscreen ? "Exit full screen" : "Full screen"} onClick={() => setFullscreen((v) => !v)}>
                 {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
               </Button>
