@@ -1,4 +1,3 @@
-import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -14,6 +13,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from janus_api.crm import gst
 
 # ---------------------------------------------------------------------------
 # CRM Workspaces
@@ -143,6 +144,9 @@ class ContactOut(BaseModel):
     consentSource: str | None
     consentUpdatedAt: datetime | None
     accountId: str | None = None
+    # The billing profile in use: the company's when the person is in one ("company"), else the
+    # person's own as an individual customer ("person"). Never two copies.
+    billingOn: Literal["company", "person"] = "person"
     paymentTerms: str | None = None
     creditLimit: int | None = None
     gstin: str | None = None
@@ -151,13 +155,19 @@ class ContactOut(BaseModel):
 
 
 def check_gstin(value: str | None) -> str | None:
-    """An Indian GSTIN: 2-digit state, 10-character PAN, entity number, 'Z', check character."""
+    """A GSTIN as it is kept: trimmed, in capitals. Whether it is a real one (state code and
+    check character) is checked by accounts.check_billing, so the reason reaches the person."""
     if value is None or not value.strip():
         return value
-    cleaned = value.strip().upper()
-    if not re.fullmatch(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]", cleaned):
-        raise ValueError("Enter a valid 15-character GSTIN, like 27ABCDE1234F1Z5.")
-    return cleaned
+    return value.strip().upper()
+
+
+def check_state(value: str | None) -> str | None:
+    """A place of supply by the state list's name when it is one (an old name or a code is
+    read too); anything else is refused by accounts.check_billing."""
+    if value is None or not value.strip():
+        return None if value is None else ""
+    return gst.state_name(value) or value.strip()
 
 
 class ContactUpdate(BaseModel):
@@ -167,15 +177,22 @@ class ContactUpdate(BaseModel):
     phone: str | None = Field(default=None, max_length=64)
     email: EmailStr | None = None
     company: str = Field(default="", max_length=200)
+    # The billing profile. For a person in a company these are the company's (one GST profile
+    # per company) and are saved on it; a GSTIN needs a company.
     paymentTerms: str | None = Field(default=None, max_length=30)
-    creditLimit: int | None = None
-    gstin: str | None = Field(default=None, max_length=15)
+    creditLimit: int | None = Field(default=None, ge=0)
+    gstin: str | None = Field(default=None, max_length=20)
     placeOfSupply: str | None = Field(default=None, max_length=60)
 
     @field_validator("gstin")
     @classmethod
     def gstin_format(cls, value: str | None) -> str | None:
         return check_gstin(value)
+
+    @field_validator("placeOfSupply")
+    @classmethod
+    def state_from_list(cls, value: str | None) -> str | None:
+        return check_state(value)
 
 
 class ContactConsentUpdate(BaseModel):
@@ -1391,7 +1408,7 @@ class AccountIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=200)
-    gstin: str | None = Field(default=None, max_length=15)
+    gstin: str | None = Field(default=None, max_length=20)
     placeOfSupply: str | None = Field(default=None, max_length=60)
     paymentTerms: str | None = Field(default=None, max_length=30)
     creditLimit: int | None = Field(default=None, ge=0)
@@ -1432,6 +1449,11 @@ class AccountOut(AccountRow):
     industry: str
     website: str
     people: list[AccountContact]
+
+    @field_validator("placeOfSupply")
+    @classmethod
+    def state_from_list(cls, value: str | None) -> str | None:
+        return check_state(value)
 
 
 class ContactAccountLink(BaseModel):

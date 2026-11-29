@@ -16,6 +16,7 @@ Which state split applies is decided from the seller's state and the place of su
 either is unknown a person decides it, never a guess.
 """
 
+import re
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
@@ -115,6 +116,43 @@ def state_code(gstin: str | None = None, state: str | None = None) -> str | None
     if text.isdigit() and text.zfill(2) in STATES:
         return text.zfill(2)
     return _BY_NAME.get(text) or _ALIASES.get(text)
+
+
+_GSTIN_SHAPE = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
+_BASE36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# "Foreign Country" is a place of supply, never the start of an Indian registration.
+_NOT_A_GSTIN_STATE = {"96"}
+
+
+def gstin_check_character(first14: str) -> str:
+    """The 15th character of a GSTIN, from the first 14 (the published mod-36 checksum)."""
+    total = 0
+    for i, ch in enumerate(first14):
+        product = _BASE36.index(ch) * (2 if i % 2 else 1)
+        total += product // 36 + product % 36
+    return _BASE36[(36 - total % 36) % 36]
+
+
+def gstin_problem(gstin: str) -> str | None:
+    """What is wrong with a GSTIN (already upper-cased), in words a person can act on; None if
+    it is right."""
+    if not _GSTIN_SHAPE.fullmatch(gstin):
+        return (
+            f"GSTIN {gstin} is not in the right format: 15 characters, like 27AAPFU0939F1ZV "
+            "(state code, PAN, entity number, Z, check character)."
+        )
+    if gstin[:2] not in STATES or gstin[:2] in _NOT_A_GSTIN_STATE:
+        return f"GSTIN {gstin} starts with {gstin[:2]}, which is not an Indian state code."
+    if gstin_check_character(gstin[:14]) != gstin[14]:
+        return f"GSTIN {gstin} has a wrong last character — check it against the GST certificate."
+    return None
+
+
+def state_name(value: str | None) -> str | None:
+    """The state's name as the list writes it, from a name, an old name or a code; None when it
+    is not a state on the list."""
+    code = state_code(None, value)
+    return STATES[code] if code else None
 
 
 def state_label(code: str | None) -> str | None:

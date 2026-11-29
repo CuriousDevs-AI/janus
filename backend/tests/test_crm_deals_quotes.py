@@ -12,7 +12,7 @@ from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 
 MAHARASHTRA = "27AAPFU0939F1ZV"
-KARNATAKA = "29AAPFU0939F1ZQ"
+KARNATAKA = "29AAPFU0939F1ZR"
 SERIES = f"QT/{fy_label(today())}"
 YES = {"status": "accepted", "note": "Said yes on WhatsApp"}
 

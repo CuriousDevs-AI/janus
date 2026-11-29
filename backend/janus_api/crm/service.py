@@ -19,7 +19,15 @@ from janus_api.core import paging
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
 from janus_api.crm import crm_access, schemas
-from janus_api.crm.models import Activity, Contact, CustomerNote, Deal, Lead, LeadNote
+from janus_api.crm.models import (
+    Activity,
+    Contact,
+    CrmAccount,
+    CustomerNote,
+    Deal,
+    Lead,
+    LeadNote,
+)
 from janus_api.crm.schemas import CapturedContact, ContactOut, LeadOut, LeadSource, ManualLeadIn
 from janus_api.org.service import (
     active_member,
@@ -42,7 +50,14 @@ def normalize_phone(value: str | None) -> str | None:
     return str(phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.E164))
 
 
-def _contact_out(c: Contact) -> ContactOut:
+async def _billing_account(db: AsyncSession, c: Contact) -> CrmAccount | None:
+    """The company whose billing profile this person uses, if they are in one."""
+    return await db.get(CrmAccount, c.account_id) if c.account_id else None
+
+
+def _contact_out(c: Contact, account: CrmAccount | None = None) -> ContactOut:
+    # One GST profile per customer: the company's for its people, else the person's own.
+    billing: Contact | CrmAccount = account if account is not None else c
     return ContactOut(
         id=str(c.id),
         name=c.name,
@@ -55,10 +70,11 @@ def _contact_out(c: Contact) -> ContactOut:
         doNotContact=c.do_not_contact,
         consentSource=c.consent_source,
         consentUpdatedAt=c.consent_updated_at,
-        paymentTerms=c.payment_terms,
-        creditLimit=c.credit_limit,
-        gstin=c.gstin,
-        placeOfSupply=c.place_of_supply,
+        billingOn="company" if account is not None else "person",
+        paymentTerms=billing.payment_terms,
+        creditLimit=billing.credit_limit,
+        gstin=billing.gstin,
+        placeOfSupply=billing.place_of_supply,
         archivedAt=c.archived_at,
     )
 
@@ -702,7 +718,7 @@ async def get_contact(
     )
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)
-    return _contact_out(contact)
+    return _contact_out(contact, await _billing_account(db, contact))
 
 
 async def update_contact(
@@ -769,14 +785,32 @@ async def update_contact(
         from janus_api.crm.accounts import link_to_company
 
         await link_to_company(db, tenant_id, contact, user_id)
+    # The billing profile is saved where it lives: on the company for its people (shared by all
+    # of them), on the person only for an individual customer.
+    from janus_api.crm.accounts import check_billing
+
+    check_billing(data)
+    account = await _billing_account(db, contact)
+    if account is None and "gstin" in sent and (data.gstin or "").strip():
+        raise ApiError(
+            "gstin_needs_company",
+            "A GSTIN belongs to a business. Add the company or trade name first, then the GSTIN.",
+            422,
+        )
+    billing: Contact | CrmAccount = account if account is not None else contact
+    billing_sent = sorted(
+        f for f in ("paymentTerms", "creditLimit", "gstin", "placeOfSupply") if f in sent
+    )
     if "paymentTerms" in sent:
-        contact.payment_terms = data.paymentTerms or None
+        billing.payment_terms = (data.paymentTerms or "").strip() or None
     if "creditLimit" in sent:
-        contact.credit_limit = data.creditLimit
+        billing.credit_limit = data.creditLimit
     if "gstin" in sent:
-        contact.gstin = (data.gstin or "").strip().upper() or None
+        billing.gstin = (data.gstin or "").strip().upper() or None
     if "placeOfSupply" in sent:
-        contact.place_of_supply = data.placeOfSupply or None
+        billing.place_of_supply = data.placeOfSupply or None
+    if account is not None and billing_sent:
+        account.updated_at = now()
     await db.flush()
     record(
         db,
@@ -785,7 +819,15 @@ async def update_contact(
         tenant_id=tenant_id,
         details={"contact_id": contact.id},
     )
-    return _contact_out(contact)
+    if account is not None and billing_sent:
+        record(
+            db,
+            "account.updated",
+            user_id=user_id,
+            tenant_id=tenant_id,
+            details={"account_id": account.id, "fields": billing_sent, "via_contact": contact.id},
+        )
+    return _contact_out(contact, account)
 
 
 async def update_contact_consent(
@@ -839,7 +881,7 @@ async def update_contact_consent(
             "source": contact.consent_source or "",
         },
     )
-    return _contact_out(contact)
+    return _contact_out(contact, await _billing_account(db, contact))
 
 
 async def contact_impact(
@@ -1822,7 +1864,7 @@ async def contact_detail(
     from janus_api.crm import tags as tag_svc
 
     contact = await _visible_contact(db, tenant_id, user_id, permissions, contact_id)
-    contact_out = _contact_out(contact)
+    contact_out = _contact_out(contact, await _billing_account(db, contact))
 
     leads_rows = (
         (
