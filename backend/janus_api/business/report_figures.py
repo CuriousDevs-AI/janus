@@ -42,6 +42,7 @@ NAMES: dict[str, str] = {
 AGENT_NAMES: dict[str, str] = {
     "health-brief": "Business health brief",
     "monthly-review": "Monthly business review",
+    "sales-agent": "Your sales morning list",
 }
 ALL_NAMES = {**NAMES, **AGENT_NAMES}
 SEVERITY = {"high": "Needs you now", "medium": "Needs you soon", "low": "Worth a look"}

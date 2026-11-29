@@ -91,6 +91,18 @@ async def _sales(db: AsyncSession, user_id: int, row: ReportSchedule) -> Figures
     )
 
 
+async def _agent(db: AsyncSession, user_id: int, row: ReportSchedule) -> Figures | None:
+    from janus_api.crm import sales_agent
+    from janus_api.org.service import membership, permissions_of
+
+    await set_context(db, user_id=user_id, tenant_id=row.tenant_id)
+    try:
+        member, role = await membership(db, user_id, row.tenant_id)
+    except ApiError:
+        return None
+    return await sales_agent.brief(db, row.tenant_id, user_id, permissions_of(member, role))
+
+
 async def _company_name(db: AsyncSession, tenant_id: int) -> str:
     from sqlalchemy import select
 
@@ -107,9 +119,18 @@ def message(
     frontend = get_settings().frontend_url.rstrip("/")
     agent = report in AGENT_NAMES
     link = (
-        f"{frontend}/settings?tab=workspace&view=overview&workspace=business"
+        f"{frontend}/dashboard?workspace=crm-sales"
+        if report == "sales-agent"
+        else f"{frontend}/settings?tab=workspace&view=overview&workspace=business"
         if agent
         else f"{frontend}/analytics?workspace=business&tab=library&report={report}&period={period}"
+    )
+    opener = (
+        "Open CRM & Sales"
+        if report == "sales-agent"
+        else "Open the Business Overview"
+        if agent
+        else "Open the report"
     )
     lines = [f"Hello {name},", ""]
     assert found is not None
@@ -117,6 +138,11 @@ def message(
         lines.append(f"{title} for {company}, {label}, against the month before:")
     elif report == "health-brief":
         lines.append(f"{title} for {company}, this morning:")
+    elif report == "sales-agent":
+        lines.append(f"{title} at {company}, from your own leads and deals:")
+        if found.note:
+            # The brief written by the company's AI comes first; the records behind it follow.
+            lines += ["", found.note]
     elif found.covers == "period":
         lines.append(
             f"{title} for {company}, {PERIOD_WORDS[period]}, against the same days before:"
@@ -131,11 +157,11 @@ def message(
         moved = f" · {row.change}" if row.change else ""
         flag = "  ← needs a look" if row.warn else ""
         lines.append(f"  {row.label}: {row.value}{detail}{moved}{flag}")
-    if found.note:
+    if found.note and report != "sales-agent":
         lines += ["", found.note]
     lines += [
         "",
-        f"{'Open the Business Overview' if agent else 'Open the report'}: {link}",
+        f"{opener}: {link}",
         "You get this because someone in your business set it up for you. Ask them, or an"
         f" admin, to take you off it in {'AI Agents' if agent else 'Business Reports, Scheduled'}.",
     ]
@@ -147,6 +173,21 @@ async def deliver(db: AsyncSession, row: ReportSchedule, recipients: list[dict[s
     problems: list[str] = []
     sent = 0
     for person in recipients:
+        if row.report == "sales-agent":
+            # Each salesperson's own list, from what their CRM role lets them see.
+            found = await _agent(db, int(person["id"]), row)
+            if found is None:
+                problems.append(f"{person['name']}: their role does not include the CRM")
+                continue
+            name = await _company_name(db, row.tenant_id)
+            subject, body = message(person["name"], name, row.report, row.period, found)
+            try:
+                await email.get_sender().send(person["email"], subject, body)
+            except ApiError:
+                problems.append(f"{person['name']}: the email could not be sent")
+                continue
+            sent += 1
+            continue
         seen = await current(db, int(person["id"]), row.tenant_id, row.period, row.report)
         company = seen[0] if seen else None
         found = figures(row.report, company) if company else None

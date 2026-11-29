@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { ArrowRight, CalendarRange, HeartPulse, Loader2, Workflow } from "lucide-react";
+import { ArrowRight, CalendarRange, HeartPulse, Loader2, PhoneCall, Sparkles, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -17,16 +17,23 @@ import { useApi } from "@/lib/api/use-api";
 type Member = { user_id: string; name: string; email: string; status: string };
 type Frequency = ReportSchedule["frequency"];
 
-/** The agents Janus runs: each reads the business on a schedule and emails what it finds. */
-const agents: { report: string; name: string; text: string; reads: string; icon: React.ComponentType<{ className?: string }>; frequencies: [Frequency, string][] }[] = [
+/** The agents Janus runs: each reads the business on a schedule and emails what it finds. `ai` says
+ * plainly whether a model writes any of it. */
+const agents: { report: string; name: string; text: string; reads: string; ai: boolean; icon: React.ComponentType<{ className?: string }>; frequencies: [Frequency, string][] }[] = [
   {
-    report: "health-brief", name: "Business Health Monitor", icon: HeartPulse,
+    report: "sales-agent", name: "Sales Morning Agent", icon: PhoneCall, ai: true,
+    text: "Every morning, emails each salesperson their own list: follow-ups due and overdue, deals going quiet, new leads nobody has called and the best leads to call, each with its customer. With the company's AI key it also writes a three-line brief on what to do first.",
+    reads: "Reads each person's own leads, deals and follow-ups (a manager's team, an owner's everyone).",
+    frequencies: [["daily", "Every morning at 9"], ["weekly", "Every Monday at 9"]],
+  },
+  {
+    report: "health-brief", name: "Business Health Monitor", icon: HeartPulse, ai: false,
     text: "Every morning or every Monday, emails what needs the owner most urgently, then sales, money owed, cash in the bank, filings due and decisions waiting.",
     reads: "Reads CRM, Finance, HR and filings.",
     frequencies: [["daily", "Every morning at 9"], ["weekly", "Every Monday at 9"]],
   },
   {
-    report: "monthly-review", name: "Monthly Business Review", icon: CalendarRange,
+    report: "monthly-review", name: "Monthly Business Review", icon: CalendarRange, ai: false,
     text: "On the 1st, emails the month just ended against the one before: leads, deals won, sales, collections, supplier bills, profit, the biggest customer and headcount.",
     reads: "Reads CRM, Finance and HR.",
     frequencies: [["monthly", "On the 1st at 9"]],
@@ -45,14 +52,14 @@ export function LiveAgents() {
   const [previewing, setPreviewing] = React.useState<(typeof agents)[number] | null>(null);
   const { workspaceId } = useWorkspace();
 
-  return <AiPageShell page="agents" title="AI Agents" description="Each agent reads your records on a schedule and emails what it finds. Every person gets only the figures their own role can see, read the morning it goes out.">
+  return <AiPageShell page="agents" title="AI Agents" description="Each agent reads your records on a schedule and emails what it finds. Every person gets only what their own role can see, read the morning it goes out. Each card says whether AI writes any of it.">
 
     <div className="grid gap-3 md:grid-cols-2">{agents.map((agent) => {
       const running = mine.filter((item) => item.report === agent.report);
       return <article key={agent.report} className="flex flex-col rounded-lg border border-border bg-surface p-4">
         <div className="flex items-start gap-3">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-accent-muted text-accent"><agent.icon className="size-4" /></span>
-          <div className="min-w-0"><h2 className="text-sm font-semibold">{agent.name}</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">{agent.text}</p><p className="mt-1 text-[11px] text-muted-foreground">{agent.reads}</p></div>
+          <div className="min-w-0"><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">{agent.name}{agent.ai ? <span className="inline-flex items-center gap-1 border border-accent/30 bg-accent-muted px-1.5 py-0.5 text-[10px] font-medium text-accent"><Sparkles className="size-3" aria-hidden />Writes with your AI key</span> : <span className="border border-border px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Figures only, no AI</span>}</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">{agent.text}</p><p className="mt-1 text-[11px] text-muted-foreground">{agent.reads}</p></div>
         </div>
         <div className="mt-3 flex items-center justify-between gap-2">
           <span className="text-xs text-muted-foreground">{running.length ? `${running.filter((item) => !item.paused).length} running` : "Not set up"}</span>
@@ -64,7 +71,7 @@ export function LiveAgents() {
       </article>;
     })}</div>
 
-    <SchedulesPanel schedules={mine} loading={schedules.loading} error={schedules.error} demo={false} onNew={() => setSetting(agents[0])} onChanged={() => schedules.reload()} words={{ title: "Your agents", description: "Each runs at 9 in the morning, India time. Send one now to see exactly what it emails.", emptyTitle: "No agent is running yet", emptyText: "Set up the Business Health Monitor above to start your mornings with what needs you.", action: "Set up an agent", hidePeriod: true }} />
+    <SchedulesPanel schedules={mine} loading={schedules.loading} error={schedules.error} demo={false} onNew={() => setSetting(agents[0])} onChanged={() => schedules.reload()} words={{ title: "Your agents", description: "Each runs at 9 in the morning, India time. Send one now to see exactly what it emails.", emptyTitle: "No agent is running yet", emptyText: "Set up the Sales Morning Agent for your salespeople, or the Business Health Monitor for yourself.", action: "Set up an agent", hidePeriod: true }} />
 
     <SectionCard title="Agents that act when something happens" description="Telling approvers about a spend request, flagging a credit note or write-off, alerting the team to a new lead or ticket: these run the moment it happens, as Workflows.">
       <Button size="sm" variant="outline" asChild><Link href={`/automations?workspace=${workspaceId}`}><Workflow className="size-3.5" />Open Workflows<ArrowRight className="size-3.5" /></Link></Button>
@@ -112,15 +119,18 @@ function PreviewDialog({ agent, onClose, onSetUp }: { agent: (typeof agents)[num
   const rows = preview.data?.figures?.rows ?? [];
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent className="max-w-lg">
     <DialogHeader><DialogTitle>{agent.name}: preview</DialogTitle><DialogDescription>What it would email if it went out now, from today&apos;s figures. Nothing is sent, and each person gets only what their role can see.</DialogDescription></DialogHeader>
+    {agent.ai && preview.data?.figures?.note && <p className="flex items-start gap-2 border border-accent/30 bg-accent-muted px-3 py-2 text-sm"><Sparkles className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden />{preview.data.figures.note}</p>}
     {preview.loading ? <p className="text-sm text-muted-foreground">Reading your records…</p>
       : preview.error ? <p className="text-sm text-danger">{preview.error}</p>
       : !rows.length ? <p className="text-sm text-muted-foreground">There is nothing in your records for this yet.</p>
-      : <ul className="max-h-[55vh] divide-y divide-border overflow-y-auto rounded-md border border-border">{rows.map((row, index) => <li key={`${row.label}-${index}`} className="px-3 py-2.5 text-sm">
+      : <ul className="max-h-[55vh] divide-y divide-border overflow-y-auto rounded-md border border-border">{rows.map((row, index) => row.label.startsWith("  ") ? <li key={`${row.label}-${index}`} className="flex items-baseline justify-between gap-3 bg-surface-2/50 py-2 pl-6 pr-3 text-sm">
+        <span className="min-w-0 truncate font-medium">{row.label.trim()}</span><span className="min-w-0 truncate text-xs text-muted-foreground">{row.value}</span>
+      </li> : <li key={`${row.label}-${index}`} className="px-3 py-2.5 text-sm">
         <p className={`text-[11px] font-semibold uppercase tracking-wide ${row.warn ? "text-warning" : "text-muted-foreground"}`}>{row.label}</p>
         <p className="mt-0.5">{row.value}</p>
         {row.change && <p className="mt-0.5 text-xs text-muted-foreground">{row.change}</p>}
       </li>)}</ul>}
-    {preview.data?.figures?.note && <p className="text-xs text-muted-foreground">{preview.data.figures.note}</p>}
+    {!agent.ai && preview.data?.figures?.note && <p className="text-xs text-muted-foreground">{preview.data.figures.note}</p>}
     <DialogFooter><Button variant="secondary" onClick={onClose}>Close</Button><Button onClick={onSetUp}>Set it up</Button></DialogFooter>
   </DialogContent></Dialog>;
 }

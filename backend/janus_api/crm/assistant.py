@@ -111,7 +111,8 @@ async def _rows(
         rows.sort(key=lambda r: rank.get(r.id, len(rank)))
     out = []
     for r in rows[:MAX_ITEMS]:
-        bits = [r.detail, r.stage or "", f"₹{r.amount}" if r.amount else "", r.owner or ""]
+        amount = engine.rupees(Decimal(r.amount)) if r.amount else ""
+        bits = [r.detail, r.stage or "", amount, r.owner or ""]
         out.append(Item(r.title, " · ".join(b for b in bits if b), r.href))
     return out
 

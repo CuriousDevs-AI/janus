@@ -62,8 +62,9 @@ ReportId = Literal[
     # The AI Agents' scheduled briefs.
     "health-brief",
     "monthly-review",
+    "sales-agent",
 ]
-AgentId = Literal["health-brief", "monthly-review"]
+AgentId = Literal["health-brief", "monthly-review", "sales-agent"]
 PeriodKey = Literal["month", "quarter", "fy"]
 Frequency = Literal["daily", "weekly", "monthly"]
 PERIOD_WORDS = {"month": "this month", "quarter": "this quarter", "fy": "this financial year"}
@@ -182,6 +183,15 @@ class PreviewOut(BaseModel):
 @router.get("/business/agents/{report}/preview", response_model=PreviewOut)
 async def preview_agent(report: AgentId, actor: Reports, db: Db) -> PreviewOut:
     """What an agent's next email would say, from today's figures, without sending anything."""
+    if report == "sales-agent":
+        from janus_api.crm import sales_agent
+
+        found = await sales_agent.brief(
+            db, actor.session.tenant_id, actor.user.id, actor.permissions
+        )
+        if found is None:
+            raise ApiError("forbidden", "Your role does not include the CRM.", 403)
+        return PreviewOut(name=AGENT_NAMES[report], figures=found)
     seen = await current(db, actor.user.id, actor.session.tenant_id, "month", report)
     if seen is None:
         raise ApiError("forbidden", "Your role does not include this company's figures.", 403)

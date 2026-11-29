@@ -28,6 +28,7 @@ FEATURES = {
     "chat_summary": "Chat summaries",
     "knowledge_test": "Knowledge test answers",
     "crm_assistant": "Janus Intelligence (CRM)",
+    "sales_agent": "Sales Morning Agent briefs",
     "portfolio_question": "Janus Intelligence (Portfolio and departments)",
     "workflow": "Workflow AI steps",
     "connection_test": "Key tests",
@@ -124,9 +125,9 @@ async def summary(db: AsyncSession, month: str | None) -> UsageSummary:
     budgets = [
         Budget(
             name="AI help in chats",
-            covers="Reply suggestions, chat summaries, Knowledge test answers and Janus"
-            " Intelligence in CRM. When it is used up, these answer from your records only until"
-            " the 1st.",
+            covers="Reply suggestions, chat summaries, Knowledge test answers, Janus"
+            " Intelligence in CRM and the Sales Morning Agent. When it is used up, these answer"
+            " from your records only until the 1st.",
             spentUsd=await spent(CHAT_FEATURES),
             capUsd=chat_ai_monthly_usd(),
         ),
