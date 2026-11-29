@@ -12,19 +12,9 @@ from pydantic import (
     model_validator,
 )
 
-SystemRole = Literal[
-    "owner",
-    "admin",
-    "manager",
-    "agent",
-    "group_finance",
-    "group_analyst",
-    "group_admin",
-    "company_admin",
-    "finance_manager",
-    "operations_manager",
-]
 MemberStatus = Literal["active", "disabled"]
+# A built-in role (owner, admin, manager, ...) or one of the company's own roles, by its name.
+RoleName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
@@ -56,62 +46,6 @@ class WorkspaceOut(BaseModel):
     timezone: str
     businessHours: BusinessHours
     defaultChannel: str
-
-
-class OrganizationProfileOut(BaseModel):
-    id: str
-    name: str
-    displayName: str
-    legalName: str
-    logoUrl: str
-    website: str
-    industry: str
-    companySize: str
-    country: str
-    address: str
-    timezone: str
-    defaultLanguage: str
-    dateFormat: str
-    currency: str
-    fiscalYearStart: str
-    contactEmail: str
-    contactPhone: str
-    businessModel: str
-    businessHours: BusinessHours
-    defaultChannel: str
-
-
-class OrganizationProfileUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
-    displayName: str | None = Field(default=None, max_length=160)
-    legalName: str | None = Field(default=None, max_length=200)
-    logoUrl: str | None = Field(default=None, max_length=500)
-    website: str | None = Field(default=None, max_length=300)
-    industry: str | None = Field(default=None, max_length=120)
-    companySize: str | None = Field(default=None, max_length=80)
-    country: str | None = Field(default=None, max_length=80)
-    address: str | None = Field(default=None, max_length=500)
-    timezone: str | None = None
-    defaultLanguage: str | None = Field(default=None, max_length=10)
-    dateFormat: str | None = Field(default=None, max_length=20)
-    currency: str | None = Field(default=None, max_length=10)
-    fiscalYearStart: str | None = Field(default=None, pattern=r"^\d{2}-\d{2}$", max_length=10)
-    contactEmail: str | None = Field(default=None, max_length=320)
-    contactPhone: str | None = Field(default=None, max_length=30)
-    businessModel: str | None = Field(default=None, max_length=20)
-    businessHours: BusinessHours | None = None
-    defaultChannel: Literal["website_chat", "email", "whatsapp", "call"] | None = None
-
-    @field_validator("timezone")
-    @classmethod
-    def valid_timezone(cls, value: str | None) -> str | None:
-        if value is not None:
-            try:
-                ZoneInfo(value)
-            except (ZoneInfoNotFoundError, ValueError) as error:
-                raise ValueError("Unknown timezone") from error
-        return value
 
 
 class WorkspaceUpdate(BaseModel):
@@ -148,7 +82,7 @@ class WorkspaceUpdate(BaseModel):
 class InvitationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: EmailStr
-    role: SystemRole
+    role: RoleName
 
 
 class InvitationOut(BaseModel):
@@ -175,7 +109,7 @@ class InvitationReceipt(BaseModel):
 class MembershipUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: MemberStatus | None = None
-    role: SystemRole | None = None
+    role: RoleName | None = None
     manager_id: int | None = None
 
     @model_validator(mode="after")
@@ -216,6 +150,37 @@ class WorkspaceAccess(BaseModel):
 class RoleOut(BaseModel):
     id: str
     name: str
+    permissions: list[str]
+    # Built-in roles are Janus's and read-only; the others are the company's own.
+    builtIn: bool = True
+    # Active people holding the role.
+    members: int = 0
+
+
+RoleLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=60)]
+
+
+class RoleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: RoleLabel
+    permissions: list[str] = Field(default_factory=list, max_length=80)
+
+
+class RoleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: RoleLabel | None = None
+    permissions: list[str] | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def nonempty_patch(self) -> Self:
+        if self.name is None and self.permissions is None:
+            raise ValueError("Supply a name or permissions to change")
+        return self
+
+
+class PermissionsOut(BaseModel):
+    """Every permission a custom role may hold (the server refuses any other)."""
+
     permissions: list[str]
 
 

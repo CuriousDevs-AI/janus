@@ -1,4 +1,4 @@
-"""IT change requests on the server. Each step needs settings:manage, as the IT screen checks.
+"""IT change requests on the server. Each step needs it:manage, as the IT screen checks.
 
 The requester cannot approve their own change, a change is decided once, and only an approved change
 can be carried out. Every step writes an audit row in the same transaction as the change.
@@ -19,7 +19,7 @@ from janus_api.core.errors import ApiError
 from janus_api.it.models import ITChange
 
 router = APIRouter(prefix="/v1/it", tags=["IT"])
-Manage = Annotated[Actor, Depends(require("settings:manage"))]
+Manage = Annotated[Actor, Depends(require("it:manage"))]
 Limit = Annotated[int, Query(ge=1, le=100)]
 AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
 

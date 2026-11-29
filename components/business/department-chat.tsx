@@ -61,7 +61,7 @@ export function DepartmentIntelligence({ workspaceId, workspaceName }: { workspa
   // the Portfolio roles may see; anyone else is told so, instead of meeting an error.
   const allowed = can(session, "portfolio:read");
   const [period, setPeriod] = React.useState<PortfolioPeriodKey>("month");
-  const summary = usePortfolioApi<PortfolioSummary>(allowed ? `/portfolio/summary?period=${period}` : null, { keepPrevious: true });
+  const summary = usePortfolioApi<PortfolioSummary>(allowed ? `/portfolio/summary?period=${period}&company=current` : null, { keepPrevious: true });
   const company = summary.data?.companies.find((item) => item.current);
   return <AiPageShell page="assistant" title="Janus Intelligence"
     description={`Ask ${department.name} questions in plain words. Answers come from the records of ${company?.name ?? "your business"}, with the figure behind each one. Janus does not guess, and says when the records cannot answer.`}

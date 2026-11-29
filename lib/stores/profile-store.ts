@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { userScoped } from "@/lib/stores/user-scoped";
+import { api } from "@/lib/api/client";
 
 export type UserStatus = "online" | "busy" | "away" | "offline";
 
@@ -72,12 +73,9 @@ function stamp(): string {
   return new Date().toISOString();
 }
 
+/** Saves to your account (PATCH /me), so it follows you to every browser. */
 function syncToServer(fields: Record<string, string | null>) {
-  fetch("/api/v1/auth/me", {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(fields),
-  }).catch(() => {});
+  void api("/me", { method: "PATCH", body: JSON.stringify(fields) }).catch(() => {});
 }
 
 export const useProfileStore = create<ProfileState>()(
@@ -109,16 +107,16 @@ export const useProfileStore = create<ProfileState>()(
   ),
 );
 
-export function hydrateProfileFromServer(user: { name?: string; bio?: string | null; title?: string | null; status_text?: string | null }) {
+/** Your photo, title and bio live in your account: the server's copy always wins over this browser's. */
+export function hydrateProfileFromServer(user: { name?: string; bio?: string | null; title?: string | null; avatar_url?: string | null; status_text?: string | null }) {
   const state = useProfileStore.getState();
-  if (!state.updatedAt) {
-    useProfileStore.setState({
-      displayName: user.name ?? "",
-      bio: user.bio ?? "",
-      title: user.title ?? "",
-      customStatus: user.status_text ?? "",
-    });
-  }
+  useProfileStore.setState({
+    displayName: user.name ?? "",
+    bio: user.bio ?? "",
+    title: user.title ?? "",
+    avatarUrl: user.avatar_url ?? null,
+    customStatus: state.updatedAt ? state.customStatus : user.status_text ?? "",
+  });
 }
 
 export function useMyStatus() {

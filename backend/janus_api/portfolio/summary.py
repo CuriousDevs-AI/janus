@@ -687,9 +687,11 @@ def invalidate_summary(user_id: int) -> None:
 _warm_users: dict[int, tuple[float, int | None]] = {}
 
 
-def _cache_key(user_id: int, current_tenant: int | None, period_key: str, detail: bool) -> str:
+def _cache_key(
+    user_id: int, current_tenant: int | None, period_key: str, detail: bool, only_current: bool
+) -> str:
     # The open company is part of the answer (it is marked current), so it is part of the key.
-    return f"{user_id}:{current_tenant}:{period_key}:{detail}"
+    return f"{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}"
 
 
 _WARM_INTERVAL = 60
@@ -706,6 +708,7 @@ async def summary(
     *,
     detail: bool = True,
     as_of: date | None = None,
+    only_current: bool = False,
 ) -> schemas.PortfolioSummary:
     """Every company whose Portfolio this person may see: those they own, and those an Owner shared.
 
@@ -714,13 +717,24 @@ async def summary(
 
     Results are cached for 15 seconds per person, open company and period so concurrent requests
     coalesce. A summary for another day (`today` or `as_of`, as reports use) is never cached.
+    With only_current, only the open company is read: Business Management shows one company and
+    should not pay for every other one the person can see.
     """
     if today is not None or as_of is not None:
         return await _summary_uncached(
-            db, user_id, current_tenant, ip, period_key, today, detail=detail, as_of=as_of
+            db,
+            user_id,
+            current_tenant,
+            ip,
+            period_key,
+            today,
+            detail=detail,
+            as_of=as_of,
+            only_current=only_current,
         )
-    _warm_users[user_id] = (time.monotonic(), current_tenant)
-    cache_key = _cache_key(user_id, current_tenant, period_key, detail)
+    if not only_current:
+        _warm_users[user_id] = (time.monotonic(), current_tenant)
+    cache_key = _cache_key(user_id, current_tenant, period_key, detail, only_current)
     now = time.monotonic()
     cached = _summary_cache.get(cache_key)
     if cached and now - cached[0] < _SUMMARY_TTL:
@@ -732,7 +746,15 @@ async def summary(
         if cached and time.monotonic() - cached[0] < _SUMMARY_TTL:
             return cached[1]
         result = await _summary_uncached(
-            db, user_id, current_tenant, ip, period_key, today, detail=detail, as_of=as_of
+            db,
+            user_id,
+            current_tenant,
+            ip,
+            period_key,
+            today,
+            detail=detail,
+            as_of=as_of,
+            only_current=only_current,
         )
         _summary_cache[cache_key] = (time.monotonic(), result)
         expired = [k for k, (t, _) in _summary_cache.items() if now - t > _SUMMARY_TTL * 4]
@@ -757,6 +779,7 @@ async def _summary_uncached(
     *,
     detail: bool = True,
     as_of: date | None = None,
+    only_current: bool = False,
 ) -> schemas.PortfolioSummary:
     trade: dict[int, Trade] = {}
     # The period ends on `today` (the digest's week ends on Sunday); what is owed, late or due is
@@ -778,8 +801,10 @@ async def _summary_uncached(
             company = await org.company(setup, tenant_id)
             if company is None or "portfolio:read" not in role.permissions:
                 continue
+            # Every company's name still counts, so trade between them is still recognised.
             names.add(company.name.strip().casefold())
-            resolved.append((tenant_id, company, list(role.permissions)))
+            if not only_current or tenant_id == current_tenant:
+                resolved.append((tenant_id, company, list(role.permissions)))
     own = frozenset(names)
     # Read every company's figures in parallel, each on its own DB connection.
     # The parallel sessions are read-only: audit records are written afterwards on a single

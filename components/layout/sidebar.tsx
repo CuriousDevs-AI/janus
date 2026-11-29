@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { activeCompany, activeCompanyId, portfolioHome, scoped } from "@/lib/company";
+import { activeCompanyId, portfolioHome, scoped } from "@/lib/company";
 import { CompanyLogo } from "@/components/shared/company-logo";
 import { readPortfolioLogo } from "@/features/portfolio";
 import { LiveCompanySwitcher } from "@/components/layout/company-switcher";
@@ -10,7 +10,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import {
   ChevronsUpDown,
   Circle,
-  Inbox,
+  NotebookPen,
   LockKeyhole,
   Plus,
 } from "lucide-react";
@@ -24,7 +24,7 @@ import { useWorkspace } from "@/components/layout/workspace-context";
 import { cn } from "@/lib/utils";
 import { useCollapsed } from "@/lib/use-collapsed";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { OPERATIONAL_WORKSPACES, workspaceDefinitions } from "@/lib/workspace-config";
+import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { managesBusiness, mayOpenWorkspace, PORTFOLIO_ROLES } from "@/lib/access";
@@ -75,29 +75,22 @@ export function SidebarNav({
     window.addEventListener("janus:setup-changed", refresh);
     return () => window.removeEventListener("janus:setup-changed", refresh);
   }, [setupApi.reload, workspacesApi.reload]);
-  const [activationOverride, setActivationOverride] = React.useState<boolean | null>(null);
-  React.useEffect(() => {
-    const key = scoped("janus.setup.active-workspace");
-    const read = () => {
-      const stored = window.localStorage.getItem(key);
-      setActivationOverride(stored === null ? null : stored !== "none");
-    };
-    read();
-    window.addEventListener("janus:workspace-activation", read);
-    window.addEventListener("storage", read);
-    return () => { window.removeEventListener("janus:workspace-activation", read); window.removeEventListener("storage", read); };
-  }, []);
+  // Everything here comes from the server: the setup's steps and the workspaces switched on.
   const setupWorkspaceChosen = setupApi.data?.completedSteps?.includes("workspaces") ?? false;
-  const catalogHasActiveWorkspace = setupComplete && workspaceDefinitions.some((item) => item.id === "crm-sales" && item.status === "active");
   const apiHasActiveWorkspace = Boolean(workspacesApi.data?.some((item) => item.status === "active"));
-  // Only trust the catalog after setup is done; before that, rely on the API and activation override.
-  const hasActiveWorkspace = catalogHasActiveWorkspace || activationOverride === true || (activationOverride === null && setupWorkspaceChosen && apiHasActiveWorkspace);
-  // A workspace that is switched off for this company shows the business menu instead; its records are kept.
-  const switchedOff = OPERATIONAL_WORKSPACES.includes(workspaceId) && !activeCompany().workspaces.includes(workspaceId);
+  const hasActiveWorkspace = setupComplete || (setupWorkspaceChosen && apiHasActiveWorkspace);
+  // A department workspace that is not switched on for this company shows the business menu
+  // instead (the server refuses its pages too); its records are kept.
+  const switchedOff = OPERATIONAL_WORKSPACES.includes(workspaceId) && workspacesApi.data !== undefined && !workspacesApi.data.some((item) => item.status === "active" && item.type === workspaceId.replaceAll("-", "_"));
   const effectiveWorkspaceId = hasActiveWorkspace && !switchedOff ? workspaceId : "business";
   const rawNavSections = getNavSectionsForWorkspace(effectiveWorkspaceId);
-  const sidebarPrefs = React.useMemo(() => {
-    try { const raw = window.localStorage.getItem(scoped("janus.sidebar.prefs")); return raw ? JSON.parse(raw) : {}; } catch { return {}; }
+  // Your own sidebar choices (Workspaces → My view), read again whenever they change.
+  const [sidebarPrefs, setSidebarPrefs] = React.useState<Record<string, { hidden?: string[]; collapsed?: string[]; sectionOrder?: string[] }>>({});
+  React.useEffect(() => {
+    const read = () => { try { const raw = window.localStorage.getItem(scoped("janus.sidebar.prefs")); setSidebarPrefs(raw ? JSON.parse(raw) : {}); } catch { setSidebarPrefs({}); } };
+    read();
+    window.addEventListener("janus:sidebar-prefs", read);
+    return () => window.removeEventListener("janus:sidebar-prefs", read);
   }, []);
   const wsPrefs = sidebarPrefs[effectiveWorkspaceId] ?? {};
   const hiddenItems: string[] = wsPrefs.hidden ?? [];
@@ -211,7 +204,7 @@ export function SidebarNav({
                 collapsed && "justify-center px-0",
               )}
             >
-              <CompanyLogo company={{ id: activeCompanyId(), name: tenant.name, logo: activeCompany().logo || readPortfolioLogo(tenant.id) }} size={32} />
+              <CompanyLogo company={{ id: activeCompanyId(), name: tenant.name, logo: readPortfolioLogo(tenant.id) }} size={32} />
               {!collapsed && (
                 <>
                   <span className="flex min-w-0 flex-1 flex-col items-start leading-tight">
@@ -254,7 +247,7 @@ export function SidebarNav({
       {/* Nav. In Team Chat the chats themselves take the menu's place, as in WhatsApp. */}
       {teamChatList ? <TeamChatSidebarList onNavigate={onNavigate} /> : <nav className="flex-1 overflow-y-auto py-3">
         {workspaceId === "portfolio" && !collapsed && <div className="mb-4 rounded-lg mx-3 bg-accent/8 px-3.5 py-2.5"><p className="text-[13px] font-medium text-foreground">Hi, {session.user.name?.split(" ")[0] ?? "there"} <span className="text-[18px] leading-none">👋</span></p><p className="mt-0.5 text-[11px] text-muted-foreground">Your portfolio at a glance</p></div>}
-        {/* Work Inbox: the one cross-workspace page, always at the top of every sidebar. */}
+        {/* My notes: your own notes, tasks and reminders, kept on the server and the same in every workspace. */}
         {workspaceId !== "portfolio" && <div className={cn("mb-4", collapsed ? "px-2" : "px-3")}>
           <ul className="flex flex-col gap-0.5">
             <li>
@@ -272,10 +265,10 @@ export function SidebarNav({
                           : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
                       )}
                     >
-                      <Inbox className={cn("size-3.5 shrink-0", pathname === "/work" && "text-accent")} />
+                      <NotebookPen className={cn("size-3.5 shrink-0", pathname === "/work" && "text-accent")} />
                     </Link>
                   </TooltipTrigger>
-                  <TooltipContent side="right">Work Inbox</TooltipContent>
+                  <TooltipContent side="right">My notes</TooltipContent>
                 </Tooltip>
               ) : (
                 <Link
@@ -289,8 +282,8 @@ export function SidebarNav({
                       : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
                   )}
                 >
-                  <Inbox className={cn("size-3.5 shrink-0", pathname === "/work" && "text-accent")} />
-                  <span className="truncate">Work Inbox</span>
+                  <NotebookPen className={cn("size-3.5 shrink-0", pathname === "/work" && "text-accent")} />
+                  <span className="truncate">My notes</span>
                 </Link>
               )}
             </li>

@@ -18,7 +18,7 @@ import { TODAY, isExpired, stockOn, useOperationsStore, type Dispatch, type Purc
 import { syncBudgetLines } from "@/lib/finance-records";
 import { setWorkflowRule, syncCompanyRules } from "@/lib/company-rules-records";
 import { addRequisition, approveRequisition, orderRequisition, rejectRequisition, addItemRecord, addPurchaseOrder, approveAdjustment, authoriseReturn, checkpointDispatch, createDispatch, inspectReturn, markDelivered, receiveAgainstPO, receiveStock, recordCount, requestAdjustment, receiveTransfer, sendTransfer, syncOperations } from "@/lib/operations-records";
-import { useLocationsStore } from "@/lib/stores/company-locations-store";
+import { useCompanyLocations } from "@/lib/company-locations";
 import { useVendorsStore } from "@/lib/stores/vendors-store";
 import { useFinanceStore } from "@/lib/stores/finance-store";
 import { useWorkflowRulesStore, type WorkflowRules } from "@/lib/stores/workflow-rules-store";
@@ -83,7 +83,7 @@ export function OperationsWorkspace() {
 function TransfersView({ me }: { me: string }) {
   const items = useOperationsStore((state) => state.items);
   const transfers = useOperationsStore((state) => state.transfers);
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   const batches = useOperationsStore((state) => state.batches);
   const [itemId, setItemId] = React.useState("");
   const [batchNo, setBatchNo] = React.useState("");
@@ -154,7 +154,7 @@ function OperationsReportsView() {
   const requisitions = useOperationsStore((state) => state.requisitions);
   const transfers = useOperationsStore((state) => state.transfers);
   const adjustments = useOperationsStore((state) => state.adjustments);
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   const byLocation = locations.map((l) => {
     const value = items.filter((i) => !i.trackBatch).reduce((sum, i) => sum + stockOn(movements, i.id, l.id) * i.rate, 0);
     return { name: l.name, value };
@@ -250,7 +250,7 @@ function PhysicalCountView({ me }: { me: string }) {
   const items = useOperationsStore((state) => state.items);
   const movements = useOperationsStore((state) => state.movements);
   const counts = useOperationsStore((state) => state.counts);
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   const [locationId, setLocationId] = React.useState("");
   const [entries, setEntries] = React.useState<Record<string, string>>({});
   const batches = useOperationsStore((state) => state.batches);
@@ -317,7 +317,7 @@ function PhysicalCountView({ me }: { me: string }) {
 function RequisitionsView({ me }: { me: string }) {
   const items = useOperationsStore((state) => state.items);
   const requisitions = useOperationsStore((state) => state.requisitions);
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   const vendors = useVendorsStore((state) => state.vendors);
   const budgetLines = useFinanceStore((state) => state.budgetLines);
   const [itemId, setItemId] = React.useState("");
@@ -410,7 +410,7 @@ function RequisitionsView({ me }: { me: string }) {
 function PurchaseOrdersView({ me }: { me: string }) {
   const items = useOperationsStore((state) => state.items);
   const orders = useOperationsStore((state) => state.purchaseOrders);
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   const vendors = useVendorsStore((state) => state.vendors);
   const [vendor, setVendor] = React.useState("");
   const [locationId, setLocationId] = React.useState("");
@@ -682,7 +682,7 @@ function OverviewView() {
   const session = useSession();
   const me = session.user.name ?? session.user.email ?? "You";
   const requisitions = useOperationsStore((state) => state.requisitions);
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   const budgetLines = useFinanceStore((state) => state.budgetLines);
   // Reorders are paid from the warehouse budget line. The person who raised one cannot approve it, so approval stays with someone else.
   const warehouseLine = budgetLines.find((line) => line.name === "Warehouse operations");
@@ -818,7 +818,7 @@ function InventoryView({ me }: { me: string }) {
   const batches = useOperationsStore((state) => state.batches);
   const movements = useOperationsStore((state) => state.movements);
   const adjustments = useOperationsStore((state) => state.adjustments);
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   const [itemId, setItemId] = React.useState("");
   const [locationId, setLocationId] = React.useState<number | "">("");
   const [batchNo, setBatchNo] = React.useState("");
@@ -894,7 +894,7 @@ function OrdersView({ me }: { me: string }) {
   const movements = useOperationsStore((state) => state.movements);
   const dispatches = useOperationsStore((state) => state.dispatches);
   const returns = useOperationsStore((state) => state.returns);
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   const [customer, setCustomer] = React.useState("");
   const [company, setCompany] = React.useState("");
   const [dealId, setDealId] = React.useState("");
@@ -1026,7 +1026,7 @@ function OrdersView({ me }: { me: string }) {
 }
 
 function WarehousesView() {
-  const locations = useLocationsStore((state) => state.locations);
+  const locations = useCompanyLocations();
   return (
     <>
       <Card>
@@ -1035,7 +1035,7 @@ function WarehousesView() {
           {locations.map((l) => <p key={l.id}><span className="font-medium">{l.name}</span> · {l.kind} · {l.address}{l.gst ? ` · ${l.gst}` : ""}</p>)}
         </CardContent>
       </Card>
-      <p className="text-xs text-muted-foreground">Locations are added and edited in <Link href="/settings?tab=workspace&view=settings&workspace=business" className="underline">Company Profile</Link>. Each location can hold stock.</p>
+      <p className="text-xs text-muted-foreground">Locations are added and edited in <Link href="/settings?tab=workspace&view=settings&workspace=business" className="underline">Business Management → Company Profile</Link>. Each location can hold stock.</p>
     </>
   );
 }

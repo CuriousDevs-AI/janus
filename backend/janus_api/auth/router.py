@@ -25,8 +25,11 @@ async def resend_verification(
     return await service.resend_verification(db, str(data.email), request_ip(request))
 
 
-@router.post("/auth/login", response_model=schemas.TokenPair)
-async def login(data: schemas.Login, db: Db, request: Request) -> schemas.TokenPair:
+@router.post("/auth/login", response_model=schemas.TokenPair | schemas.TwoStepChallenge)
+async def login(
+    data: schemas.Login, db: Db, request: Request
+) -> schemas.TokenPair | schemas.TwoStepChallenge:
+    """Tokens, or, when the account uses two-step sign-in, a challenge for POST /auth/two-step."""
     return await service.login(db, data, request_ip(request), request_device(request))
 
 

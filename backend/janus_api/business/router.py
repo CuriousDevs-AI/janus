@@ -1,20 +1,20 @@
 # ruff: noqa: E501
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 
 from janus_api.auth.service import Actor
 from janus_api.business import automation_routes, export, schemas, service
 from janus_api.core.deps import CurrentActor, Db, request_ip, require
-from janus_api.org.service import membership
+from janus_api.core.errors import ApiError
 
 router = APIRouter(prefix="/v1", tags=["Business management"])
 # Workflows (automations) live in their own module, included here.
 router.include_router(automation_routes.router)
 Owner = Annotated[Actor, Depends(require("workspaces:manage"))]
-SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
 Reports = Annotated[Actor, Depends(require("reports:read"))]
+SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
 Agents = Annotated[Actor, Depends(require("agents:manage"))]
 Automations = Annotated[Actor, Depends(require("automations:manage"))]
 
@@ -34,9 +34,16 @@ async def update_setup(
 
 
 @router.get("/workspaces", response_model=list[schemas.WorkspaceOut])
-async def workspaces(actor: CurrentActor, db: Db) -> list[schemas.WorkspaceOut]:
-    member, _ = await membership(db, actor.user.id, actor.session.tenant_id)
-    return await service.list_workspaces(db, actor.session.tenant_id, member.id)
+async def workspaces(
+    actor: CurrentActor, db: Db, include: Literal["active", "all"] = "active"
+) -> list[schemas.WorkspaceOut]:
+    """The business's workspaces. With include=all (for whoever manages workspaces) the switched
+    off ones come too, so they can be switched on again."""
+    if include == "all" and "workspaces:manage" not in actor.permissions:
+        raise ApiError("forbidden", "You do not have permission for this action.", 403)
+    return await service.list_workspaces(
+        db, actor.session.tenant_id, actor.permissions, include_off=include == "all"
+    )
 
 
 @router.post("/workspaces", response_model=schemas.WorkspaceOut, status_code=201)
@@ -57,35 +64,6 @@ async def deactivate_workspace(
         db, actor.session.tenant_id, actor.user.id, workspace_id, request_ip(request)
     )
     return Response(status_code=204)
-
-
-@router.get("/workspaces/{workspace_id}/members", response_model=list[schemas.WorkspaceMemberOut])
-async def workspace_members(
-    workspace_id: int, actor: CurrentActor, db: Db
-) -> list[schemas.WorkspaceMemberOut]:
-    return await service.list_workspace_members(db, actor.session.tenant_id, workspace_id)
-
-
-@router.patch(
-    "/workspaces/{workspace_id}/members/{membership_id}", response_model=schemas.WorkspaceMemberOut
-)
-async def update_workspace_member(
-    workspace_id: int,
-    membership_id: int,
-    data: schemas.WorkspaceMemberUpdate,
-    actor: Owner,
-    db: Db,
-    request: Request,
-) -> schemas.WorkspaceMemberOut:
-    return await service.update_workspace_member(
-        db,
-        actor.session.tenant_id,
-        workspace_id,
-        membership_id,
-        data,
-        actor.user.id,
-        request_ip(request),
-    )
 
 
 @router.get(
@@ -111,29 +89,8 @@ async def report_summary(actor: Reports, db: Db) -> schemas.ReportSummary:
     return await service.report_summary(db, actor.session.tenant_id)
 
 
-# --- Business settings persistence ---
-
-
-@router.get("/business/settings", response_model=list[schemas.BusinessSettingsOut])
-async def all_settings(actor: SettingsManager, db: Db) -> list[schemas.BusinessSettingsOut]:
-    return await service.get_all_settings(db, actor.session.tenant_id)
-
-
-@router.get("/business/settings/{category}", response_model=schemas.BusinessSettingsOut)
-async def get_settings(
-    category: str, actor: SettingsManager, db: Db
-) -> schemas.BusinessSettingsOut:
-    return await service.get_settings(db, actor.session.tenant_id, category)
-
-
-@router.put("/business/settings/{category}", response_model=schemas.BusinessSettingsOut)
-async def update_settings(
-    category: str,
-    data: schemas.BusinessSettingsUpdate,
-    actor: SettingsManager,
-    db: Db,
-    request: Request,
-) -> schemas.BusinessSettingsOut:
-    return await service.update_settings(
-        db, actor.session.tenant_id, actor.user.id, category, data, request_ip(request)
-    )
+@router.get("/business/structure", response_model=schemas.StructureOut)
+async def structure(actor: SettingsManager, db: Db) -> schemas.StructureOut:
+    """The company's departments from HR & People, with their heads and how many people each
+    has, counted in the database (Business Settings → Organization Structure)."""
+    return await service.structure(db, actor.session.tenant_id)

@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { analyticsRoutes } from "@/lib/api/routes/analytics";
+import { auditRoutes } from "@/lib/api/routes/audit";
+import { businessRoutes } from "@/lib/api/routes/business";
+import { companyRoutes } from "@/lib/api/routes/company";
+import { peopleRoutes } from "@/lib/api/routes/people";
+import { securityRoutes } from "@/lib/api/routes/security";
 import { automationsRoutes } from "@/lib/api/routes/automations";
 import { knowledgeRoutes } from "@/lib/api/routes/knowledge";
 import { pluginsRoutes } from "@/lib/api/routes/plugins";
@@ -8,10 +13,11 @@ import { sequencesRoutes } from "@/lib/api/routes/sequences";
 import { sessionCookieNames } from "@/lib/session-cookies";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
-const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes, ...pluginsRoutes];
+const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
+  ...pluginsRoutes, ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
-const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification"]);
+const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification", "auth/two-step"]);
 
 function error(code: string, message: string, status: number) {
   return NextResponse.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } });
@@ -73,8 +79,9 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       body = bytes.buffer;
     }
     // A live stream stays open until the browser leaves; it is not buffered or subject to the request timeout.
+    // The whole-business export is built in one go and may take a few minutes for a large company.
     const streaming = route.endsWith("/stream") && request.method === "GET";
-    const upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "error", signal: streaming ? request.signal : AbortSignal.timeout(45000) });
+    const upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "error", signal: streaming ? request.signal : AbortSignal.timeout(route === "business/export" ? 300000 : 45000) });
     // A team file, a company document or the business export is passed through as bytes, with the type and disposition the API chose.
     if (upstream.ok && request.method === "GET" && /^(team\/attachments\/\d+|attachments\/\d+\/file|portfolio\/companies\/\d+\/documents\/\d+\/file|business\/export|whatsapp\/media\/\d+)$/.test(route)) {
       return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
@@ -83,7 +90,11 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       return new Response(upstream.body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" } });
     }
     const data = upstream.status === 204 ? undefined : await upstream.json();
-    const issuesTokens = route === "auth/login" || route === "auth/refresh" || route === "me/switch-tenant" || route.endsWith("/accept");
+    // The password was right and the account uses two-step sign-in: the browser sends a code next.
+    if (upstream.ok && route === "auth/login" && data?.two_step_required === true && typeof data?.challenge === "string") {
+      return NextResponse.json({ two_step_required: true, challenge: data.challenge }, { headers: { "Cache-Control": "no-store" } });
+    }
+    const issuesTokens = route === "auth/login" || route === "auth/two-step" || route === "auth/refresh" || route === "me/switch-tenant" || route.endsWith("/accept");
     if (upstream.ok && issuesTokens) {
       if (typeof data?.access_token !== "string" || typeof data?.refresh_token !== "string") return error("backend_error", "Invalid session response.", 502);
       const response = NextResponse.json({ message: "Signed in." }, { headers: { "Cache-Control": "no-store" } });

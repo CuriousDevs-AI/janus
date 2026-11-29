@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { getNavSectionsForWorkspace } from "@/lib/nav-config";
-import { activeCompany } from "@/lib/company";
+import { useApi } from "@/lib/api/use-api";
 import { OPERATIONAL_WORKSPACES, getWorkspaceDefinition, isWorkspaceId } from "@/lib/workspace-config";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { useSession } from "@/components/auth/session-provider";
@@ -43,6 +43,7 @@ function WorkspacePageInner({
   const { workspace } = useWorkspace();
   const session = useSession();
   const searchParams = useSearchParams();
+  const switchedOn = useApi<Array<{ type: string; status: string }>>("/workspaces");
 
   if (!isWorkspaceId(routeWorkspaceId) || routeWorkspaceId === "business" || routeWorkspaceId === "crm-sales") {
     return <p className="p-6 text-sm text-muted-foreground">This workspace is not available.</p>;
@@ -53,11 +54,12 @@ function WorkspacePageInner({
   }
 
   // A switched-off workspace is hidden, not deleted: its records stay and come back when it is switched on.
-  if (OPERATIONAL_WORKSPACES.includes(routeWorkspaceId) && !activeCompany().workspaces.includes(routeWorkspaceId)) {
+  // The server refuses a switched-off workspace's routes too (business/access.py).
+  if (OPERATIONAL_WORKSPACES.includes(routeWorkspaceId) && switchedOn.data && !switchedOn.data.some((item) => item.status === "active" && item.type === routeWorkspaceId.replaceAll("-", "_"))) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Not switched on" description="This workspace is off for the current company." />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">Switch it on in Portfolio to use it again. Its records are kept.</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">Its records are kept. The Owner or an admin can switch it on in Business Management → Workspaces.</CardContent></Card></div>
       </div>
     );
   }

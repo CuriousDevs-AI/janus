@@ -9,11 +9,13 @@ data.
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from janus_api.core.deps import CurrentActor, Db
+from janus_api.audit.service import record_coalesced
+from janus_api.business.access import ensure_on
+from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
 from janus_api.state.models import WorkspaceState
 
@@ -31,7 +33,7 @@ STORE_PERMISSIONS: dict[str, str] = {
     "janus.feedback.v1": "leads:read_team",
     "janus.locations.v1": "settings:manage",
     "janus.workflow-rules.v1": "settings:manage",
-    "janus.it.v1": "settings:manage",
+    "janus.it.v1": "it:manage",
     "janus.record-documents.v1": "settings:manage",
     "janus.crm-records.v1": "leads:read_team",
     "janus.pipeline.v1": "settings:manage",
@@ -49,7 +51,7 @@ READ_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "janus.feedback.v1": ("leads:read_team",),
     "janus.locations.v1": (),
     "janus.workflow-rules.v1": ("settings:manage", "billing:manage", "stock:adjust"),
-    "janus.it.v1": ("settings:manage",),
+    "janus.it.v1": ("it:manage",),
     "janus.record-documents.v1": (),
     # On a live account this holds support data (tickets, their emails, ticket activity); leads,
     # deals and chats come from their own APIs, which scope them to each person.
@@ -57,6 +59,38 @@ READ_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "janus.pipeline.v1": ("leads:read_team", "settings:manage"),
 }
 MAX_DOCUMENT_BYTES = 4_000_000
+# How a save of each store reads in the audit log (audit/words.py); its first part picks the area.
+# Saves come as people work, so one person's saves of one store within ten minutes count once.
+STORE_ACTIONS: dict[str, str] = {
+    "janus.finance.v1": "finance.records_saved",
+    "janus.period-lock.v1": "finance.period_locks_saved",
+    "janus.vendors.v1": "operations.vendors_saved",
+    "janus.operations.v1": "operations.records_saved",
+    "janus.projects.v1": "projects.records_saved",
+    "janus.renewals.v1": "support.records_saved",
+    "janus.feedback.v1": "support.records_saved",
+    "janus.locations.v1": "organization.locations_saved",
+    "janus.workflow-rules.v1": "business.workflow_rules_saved",
+    "janus.it.v1": "it.records_saved",
+    "janus.record-documents.v1": "business.record_documents_saved",
+    "janus.crm-records.v1": "crm.records_saved",
+    "janus.pipeline.v1": "crm.pipeline_saved",
+}
+assert set(STORE_ACTIONS) == set(STORE_PERMISSIONS)
+# The department workspace whose records each store holds: while the Owner has that workspace
+# switched off, its store is refused like the rest of its routes (business/access.py).
+STORE_WORKSPACES: dict[str, str] = {
+    "janus.finance.v1": "finance_accounting",
+    "janus.period-lock.v1": "finance_accounting",
+    "janus.vendors.v1": "operations_inventory",
+    "janus.operations.v1": "operations_inventory",
+    "janus.projects.v1": "projects_delivery",
+    "janus.renewals.v1": "customer_support",
+    "janus.feedback.v1": "customer_support",
+    "janus.it.v1": "it_infrastructure",
+    "janus.crm-records.v1": "customer_support",
+    "janus.pipeline.v1": "crm_sales",
+}
 
 
 class StateOut(BaseModel):
@@ -77,12 +111,18 @@ def _store(store_key: str) -> str:
     return store_key
 
 
+async def _workspace_on(db: Db, tenant_id: int, key: str) -> None:
+    if key in STORE_WORKSPACES:
+        await ensure_on(db, tenant_id, STORE_WORKSPACES[key])
+
+
 @router.get("/workspace-state/{store_key}", response_model=StateOut)
 async def read_state(store_key: str, actor: CurrentActor, db: Db) -> StateOut:
     key = _store(store_key)
     allowed = READ_PERMISSIONS[key]
     if allowed and not any(permission in actor.permissions for permission in allowed):
         raise ApiError("forbidden", "You do not have permission to see this workspace.", 403)
+    await _workspace_on(db, actor.session.tenant_id, key)
     row = await db.scalar(
         select(WorkspaceState).where(
             WorkspaceState.tenant_id == actor.session.tenant_id,
@@ -95,12 +135,15 @@ async def read_state(store_key: str, actor: CurrentActor, db: Db) -> StateOut:
 
 
 @router.put("/workspace-state/{store_key}", response_model=StateOut)
-async def write_state(store_key: str, data: StateWrite, actor: CurrentActor, db: Db) -> StateOut:
+async def write_state(
+    store_key: str, data: StateWrite, actor: CurrentActor, db: Db, request: Request
+) -> StateOut:
     key = _store(store_key)
     if STORE_PERMISSIONS[key] not in actor.permissions:
         raise ApiError("forbidden", "You do not have permission to change this workspace.", 403)
     if len(str(data.data)) > MAX_DOCUMENT_BYTES:
         raise ApiError("too_large", "This workspace is too large to save in one go.", 413)
+    await _workspace_on(db, actor.session.tenant_id, key)
     row = await db.scalar(
         select(WorkspaceState)
         .where(WorkspaceState.tenant_id == actor.session.tenant_id, WorkspaceState.store_key == key)
@@ -127,4 +170,13 @@ async def write_state(store_key: str, data: StateWrite, actor: CurrentActor, db:
         row.version = current + 1
         row.updated_by = actor.user.id
     await db.flush()
+    await record_coalesced(
+        db,
+        STORE_ACTIONS[key],
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={"store": key, "version": row.version},
+        same=("store",),
+    )
     return StateOut(store_key=key, version=row.version, data=row.data)

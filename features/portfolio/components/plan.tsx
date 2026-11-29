@@ -64,6 +64,7 @@ export function Plan() {
   return <>
     <CurrentPlan data={data} plan={current} />
     {data.payments === "test" && <p className="rounded-lg border border-warning/30 bg-warning-muted px-3 py-2 text-xs text-warning">Test mode: payments are not connected yet, so a change here takes effect at once and nothing is charged. Invoices marked Sample were made for testing.</p>}
+    {data.payments === "off" && <p className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-muted-foreground">Payments are not connected on this Janus yet, so paid plans cannot be bought here and nothing is charged. Your current plan keeps working.</p>}
     {data.payments === "razorpay" && <p className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-muted-foreground">Paid plans are paid through Razorpay, by card, UPI or net banking, a month at a time. The plan changes once the payment is confirmed, and a GST invoice is issued.</p>}
 
     <div>

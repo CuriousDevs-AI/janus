@@ -59,28 +59,27 @@ class WorkspaceUpdate(BaseModel):
     status: WorkspaceStatus | None = None
 
 
+class WorkspaceAccess(BaseModel):
+    """Who can open a workspace, from role permissions plus extra access (business/access.py)."""
+
+    people: int
+    # Up to three names of those who run it (not the Owner), and how many there are in all.
+    managers: list[str]
+    managerCount: int
+    # Whether the person asking can open it.
+    canOpen: bool
+
+
 class WorkspaceOut(BaseModel):
     id: str
     type: str
     name: str
     description: str
     status: str
+    # "manager" when the person asking runs this workspace, else "member".
     accessLevel: str
     createdAt: datetime
-
-
-class WorkspaceMemberOut(BaseModel):
-    membershipId: str
-    userId: str
-    name: str
-    email: str
-    accessLevel: str
-    permissions: list[str]
-
-
-class WorkspaceMemberUpdate(BaseModel):
-    accessLevel: Literal["owner", "manager", "member"]
-    permissions: list[str] = Field(default_factory=list, max_length=50)
+    access: WorkspaceAccess | None = None
 
 
 class WorkflowOut(BaseModel):
@@ -221,6 +220,21 @@ class ExecutionOut(BaseModel):
     error: str | None = None
 
 
+class Department(BaseModel):
+    id: str
+    name: str
+    head: str | None
+    people: int
+
+
+class StructureOut(BaseModel):
+    # False when HR & People is not switched on: departments are kept there.
+    hrOn: bool
+    departments: list[Department]
+    # People in HR whose department is none of the above.
+    unplaced: int
+
+
 class ReportSummary(BaseModel):
     leads: int
     openDeals: int
@@ -228,35 +242,6 @@ class ReportSummary(BaseModel):
     pipelineValue: str
     dataSources: list[str]
     unavailable: list[str]
-
-
-# --- Business settings persistence ---
-
-SETTINGS_CATEGORIES = frozenset(
-    {
-        "general",
-        "team_defaults",
-        "channels",
-        "templates",
-        "ai",
-        "knowledge",
-        "automation",
-        "notifications",
-        "security",
-        "data_management",
-    }
-)
-
-
-class BusinessSettingsOut(BaseModel):
-    category: str
-    settings: dict[str, Any]
-    updatedAt: datetime | None = None
-
-
-class BusinessSettingsUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    settings: dict[str, Any] = Field(default_factory=dict)
 
 
 class PublishPayload(BaseModel):

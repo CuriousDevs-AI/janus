@@ -13,8 +13,9 @@ import { useWorkspace } from "@/components/layout/workspace-context";
 import { SchedulesPanel, type ReportSchedule } from "@/components/business/report-keeping";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { useAllRows } from "@/lib/api/use-all-rows";
 
-type Member = { user_id: string; name: string; email: string; status: string };
+type Member = { id: string; user_id: string; name: string; email: string; status: string };
 type Frequency = ReportSchedule["frequency"];
 
 /** The agents Janus runs: each reads the business on a schedule and emails what it finds. `ai` says
@@ -83,7 +84,8 @@ export function LiveAgents() {
 }
 
 function SetupDialog({ agent, onClose, onDone }: { agent: (typeof agents)[number]; onClose: () => void; onDone: () => void }) {
-  const members = useApi<Member[]>("/members");
+  // Everyone, page after page, so a large team is never cut at the first hundred.
+  const members = useAllRows<Member>("/members");
   const active = (members.data ?? []).filter((item) => item.status === "active");
   const [frequency, setFrequency] = React.useState<Frequency>(agent.frequencies[0][0]);
   const [chosen, setChosen] = React.useState<string[]>([]);

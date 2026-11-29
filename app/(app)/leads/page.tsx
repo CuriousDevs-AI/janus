@@ -188,6 +188,10 @@ export default function LeadsPage() {
     window.addEventListener("janus:add-lead", onAdd);
     window.addEventListener("janus:import-leads", onImport);
     document.addEventListener("keydown", onKey);
+    // The command palette opens this page with ?add=lead or ?add=import.
+    const asked = new URLSearchParams(window.location.search).get("add");
+    if (canWrite && asked === "lead") window.setTimeout(onAdd, 0);
+    if (canWrite && asked === "import") window.setTimeout(onImport, 0);
     return () => { window.removeEventListener("janus:add-lead", onAdd); window.removeEventListener("janus:import-leads", onImport); document.removeEventListener("keydown", onKey); };
   }, [canWrite]);
 

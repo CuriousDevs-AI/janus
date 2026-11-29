@@ -12,7 +12,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from janus_api.core.db import Base
@@ -36,20 +36,6 @@ class BusinessWorkspace(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
-
-
-class WorkspaceMember(Base):
-    __tablename__ = "business_workspace_members"
-    __table_args__ = (
-        UniqueConstraint("workspace_id", "membership_id"),
-        Index("ix_business_workspace_members_tenant_id", "tenant_id"),
-    )
-    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
-    workspace_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("business_workspaces.id"))
-    membership_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("memberships.id"))
-    access_level: Mapped[str] = mapped_column(String(20), server_default="member")
-    permissions: Mapped[list[str]] = mapped_column(ARRAY(String), server_default="{}")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AutomationFolder(Base):

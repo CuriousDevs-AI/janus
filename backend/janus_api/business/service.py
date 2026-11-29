@@ -5,13 +5,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
-from janus_api.business import schemas
+from janus_api.business import access, schemas
 from janus_api.business.engine import enqueue_event as enqueue_event
-from janus_api.business.models import (
-    BusinessSettings,
-    BusinessWorkspace,
-    WorkspaceMember,
-)
+from janus_api.business.models import AutomationWorkflow, BusinessWorkspace
 from janus_api.core.errors import ApiError
 from janus_api.crm.models import Deal, Lead
 from janus_api.org.models import Membership, Tenant
@@ -45,32 +41,20 @@ async def ensure_crm_workspace(db: AsyncSession, tenant_id: int, user_id: int) -
     )
     db.add(item)
     await db.flush()
-    membership_id = await db.scalar(
-        select(Membership.id).where(
-            Membership.tenant_id == tenant_id, Membership.user_id == user_id
-        )
-    )
-    if membership_id:
-        db.add(
-            WorkspaceMember(
-                tenant_id=tenant_id,
-                workspace_id=item.id,
-                membership_id=membership_id,
-                access_level="owner",
-                permissions=["read", "write", "manage"],
-            )
-        )
 
 
-def workspace_out(item: BusinessWorkspace, access: str = "member") -> schemas.WorkspaceOut:
+def workspace_out(
+    item: BusinessWorkspace, level: str = "member", reach: schemas.WorkspaceAccess | None = None
+) -> schemas.WorkspaceOut:
     return schemas.WorkspaceOut(
         id=str(item.id),
         type=item.workspace_type,
         name=item.name,
         description=item.description,
         status=item.status,
-        accessLevel=access,
+        accessLevel=level,
         createdAt=item.created_at,
+        access=reach,
     )
 
 
@@ -99,6 +83,23 @@ async def update_setup(
     tenant = await db.get(Tenant, tenant_id, with_for_update=True)
     if tenant is None:
         raise ApiError("not_found", "Business not found.", 404)
+    from janus_api.org.company import guard_identity
+
+    # One rule wherever the company is renamed: only its Owner changes who it is.
+    await guard_identity(
+        db,
+        tenant,
+        user_id,
+        {
+            key: value
+            for key, value in (
+                ("name", data.businessName),
+                ("industry", data.industry),
+                ("companySize", data.companySize),
+            )
+            if value is not None
+        },
+    )
     for key, value in (
         ("name", data.businessName),
         ("industry", data.industry),
@@ -128,21 +129,49 @@ async def update_setup(
 
 
 async def list_workspaces(
-    db: AsyncSession, tenant_id: int, membership_id: int
+    db: AsyncSession, tenant_id: int, permissions: list[str], include_off: bool = False
 ) -> list[schemas.WorkspaceOut]:
-    rows = (
+    """The business's workspaces with, for each, how many people can open it and who leads it,
+    read from one pass over the members (role permissions plus extra access): the one access
+    model, so this never promises what the server does not do."""
+    from janus_api.org.models import Role
+    from janus_api.org.service import permissions_of
+
+    query = select(BusinessWorkspace).where(BusinessWorkspace.tenant_id == tenant_id)
+    if not include_off:
+        query = query.where(BusinessWorkspace.status == "active")
+    items = list((await db.scalars(query.order_by(BusinessWorkspace.id))).all())
+    people = (
         await db.execute(
-            select(BusinessWorkspace, WorkspaceMember.access_level)
-            .outerjoin(
-                WorkspaceMember,
-                (WorkspaceMember.workspace_id == BusinessWorkspace.id)
-                & (WorkspaceMember.membership_id == membership_id),
-            )
-            .where(BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.status == "active")
-            .order_by(BusinessWorkspace.id)
+            select(Membership, Role, User.name)
+            .join(Role, Role.id == Membership.role_id)
+            .join(User, User.id == Membership.user_id)
+            .where(Membership.tenant_id == tenant_id, Membership.status == "active")
+            .order_by(User.name)
         )
     ).all()
-    return [workspace_out(row[0], row[1] or "member") for row in rows]
+    held = [(name, role.name, set(permissions_of(member, role))) for member, role, name in people]
+    mine = set(permissions)
+    out = []
+    for item in items:
+        kind = item.workspace_type
+        opens = [entry for entry in held if access.may_open(kind, entry[2])]
+        leaders = [
+            name for name, role, perms in opens if role != "owner" and access.leads(kind, perms)
+        ]
+        out.append(
+            workspace_out(
+                item,
+                "manager" if access.leads(kind, mine) else "member",
+                schemas.WorkspaceAccess(
+                    people=len(opens),
+                    managers=leaders[:3],
+                    managerCount=len(leaders),
+                    canOpen=access.may_open(kind, mine),
+                ),
+            )
+        )
+    return out
 
 
 async def create_workspace(
@@ -156,8 +185,11 @@ async def create_workspace(
     if found is not None and found.status == "active":
         raise ApiError("workspace_exists", "This workspace already exists for the business.", 409)
     if found is not None:
-        # Switched off before: switching it on again brings back everything it had.
+        # Switched off before: switching it on again brings back everything it had, and its
+        # workflows start running again (the runner skips a switched-off workspace's runs).
         found.status = "active"
+        if data.name:
+            found.name = data.name
         await db.flush()
         record(
             db,
@@ -167,7 +199,7 @@ async def create_workspace(
             ip=ip,
             details={"workspace_id": found.id, "type": found.workspace_type},
         )
-        return workspace_out(found, "owner")
+        return workspace_out(found, "manager")
     item = BusinessWorkspace(
         tenant_id=tenant_id,
         workspace_type=data.type,
@@ -177,21 +209,6 @@ async def create_workspace(
     )
     db.add(item)
     await db.flush()
-    membership_id = await db.scalar(
-        select(Membership.id).where(
-            Membership.tenant_id == tenant_id, Membership.user_id == user_id
-        )
-    )
-    if membership_id:
-        db.add(
-            WorkspaceMember(
-                tenant_id=tenant_id,
-                workspace_id=item.id,
-                membership_id=membership_id,
-                access_level="owner",
-                permissions=["read", "write", "manage"],
-            )
-        )
     record(
         db,
         "business.workspace_created",
@@ -200,78 +217,74 @@ async def create_workspace(
         ip=ip,
         details={"workspace_id": item.id, "type": data.type},
     )
-    return workspace_out(item, "owner")
+    return workspace_out(item, "manager")
 
 
 async def deactivate_workspace(
     db: AsyncSession, tenant_id: int, user_id: int, workspace_id: int, ip: str
 ) -> None:
-    """Switches a workspace off: it leaves the menus and its people lose it, and every record it
-    holds is kept, so switching it on again brings all of it back."""
+    """Switches a workspace off. Every record it holds is kept; while it is off the server refuses
+    its pages and data for everyone (business/access.py) and its workflows do not run. Switching
+    it on again brings all of it back."""
     item = await db.scalar(
-        select(BusinessWorkspace).where(
-            BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.id == workspace_id
-        )
+        select(BusinessWorkspace)
+        .where(BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.id == workspace_id)
+        .with_for_update()
     )
     if item is None or item.status != "active":
         raise ApiError("not_found", "Workspace not found.", 404)
     item.status = "inactive"
     await db.flush()
+    paused = int(
+        await db.scalar(
+            select(func.count(AutomationWorkflow.id)).where(
+                AutomationWorkflow.tenant_id == tenant_id,
+                AutomationWorkflow.workspace_id == item.id,
+                AutomationWorkflow.status == "active",
+            )
+        )
+        or 0
+    )
     record(
         db,
         "business.workspace_deactivated",
         tenant_id=tenant_id,
         user_id=user_id,
         ip=ip,
-        details={"workspace_id": item.id, "type": item.workspace_type},
+        details={"workspace_id": item.id, "type": item.workspace_type, "workflows_paused": paused},
     )
 
 
-async def list_workspace_members(
-    db: AsyncSession, tenant_id: int, workspace_id: int
-) -> list[schemas.WorkspaceMemberOut]:
-    rows = (
-        await db.execute(
-            select(WorkspaceMember, Membership, User)
-            .join(Membership, Membership.id == WorkspaceMember.membership_id)
-            .join(User, User.id == Membership.user_id)
-            .where(
-                WorkspaceMember.tenant_id == tenant_id,
-                WorkspaceMember.workspace_id == workspace_id,
-                Membership.status == "active",
-            )
-            .order_by(WorkspaceMember.id)
+async def _resolve(db: AsyncSession, tenant_id: int, raw: str) -> BusinessWorkspace | None:
+    return await db.scalar(
+        select(BusinessWorkspace).where(
+            BusinessWorkspace.tenant_id == tenant_id,
+            or_(
+                BusinessWorkspace.workspace_type == raw.replace("-", "_"),
+                BusinessWorkspace.id == int(raw) if raw.isdigit() else false(),
+            ),
         )
-    ).all()
-    return [
-        schemas.WorkspaceMemberOut(
-            membershipId=str(member.id),
-            userId=str(user.id),
-            name=user.name,
-            email=user.email,
-            accessLevel=member.access_level,
-            permissions=member.permissions or [],
-        )
-        for member, _, user in rows
-    ]
+    )
+
+
+async def _permissions(db: AsyncSession, tenant_id: int, user_id: int) -> set[str]:
+    from janus_api.org.service import membership, permissions_of
+
+    member, role = await membership(db, user_id, tenant_id)
+    return set(permissions_of(member, role))
 
 
 async def accessible_workspace_ids(db: AsyncSession, tenant_id: int, user_id: int) -> list[int]:
-    """Return active department workspaces this user is explicitly assigned to."""
-    return list(
-        (
-            await db.scalars(
-                select(WorkspaceMember.workspace_id)
-                .join(Membership, Membership.id == WorkspaceMember.membership_id)
-                .where(
-                    WorkspaceMember.tenant_id == tenant_id,
-                    Membership.tenant_id == tenant_id,
-                    Membership.user_id == user_id,
-                    Membership.status == "active",
-                )
+    """The switched-on workspaces this person's permissions open."""
+    held = await _permissions(db, tenant_id, user_id)
+    rows = (
+        await db.execute(
+            select(BusinessWorkspace.id, BusinessWorkspace.workspace_type).where(
+                BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.status == "active"
             )
-        ).all()
-    )
+        )
+    ).all()
+    return [int(row[0]) for row in rows if access.may_open(str(row[1]), held)]
 
 
 async def ensure_workspace_access(
@@ -280,81 +293,18 @@ async def ensure_workspace_access(
     user_id: int,
     workspace_ref: str | int | None,
 ) -> int | None:
-    """Resolve a UI workspace id/type and require an active assignment."""
+    """Resolve a UI workspace id or type; it must be switched on and this person's permissions
+    must open it (the same rule the menus and the workspace routes use)."""
     if workspace_ref is None or str(workspace_ref) in {"", "business"}:
         return None
-    raw = str(workspace_ref)
-    workspace = await db.scalar(
-        select(BusinessWorkspace).where(
-            BusinessWorkspace.tenant_id == tenant_id,
-            BusinessWorkspace.status == "active",
-            or_(
-                BusinessWorkspace.workspace_type == raw.replace("-", "_"),
-                BusinessWorkspace.id == int(raw) if raw.isdigit() else false(),
-            ),
-        )
-    )
+    workspace = await _resolve(db, tenant_id, str(workspace_ref))
     if workspace is None:
         raise ApiError("not_found", "Workspace not found.", 404)
-    assigned = await db.scalar(
-        select(WorkspaceMember.id)
-        .join(Membership, Membership.id == WorkspaceMember.membership_id)
-        .where(
-            WorkspaceMember.tenant_id == tenant_id,
-            WorkspaceMember.workspace_id == workspace.id,
-            Membership.tenant_id == tenant_id,
-            Membership.user_id == user_id,
-            Membership.status == "active",
-        )
-    )
-    if assigned is None:
+    if workspace.status != "active":
+        access.refuse_off(workspace.workspace_type)
+    if not access.may_open(workspace.workspace_type, await _permissions(db, tenant_id, user_id)):
         raise ApiError("forbidden", "You do not have access to this workspace.", 403)
     return workspace.id
-
-
-async def update_workspace_member(
-    db: AsyncSession,
-    tenant_id: int,
-    workspace_id: int,
-    membership_id: int,
-    data: schemas.WorkspaceMemberUpdate,
-    user_id: int,
-    ip: str,
-) -> schemas.WorkspaceMemberOut:
-    row = (
-        await db.execute(
-            select(WorkspaceMember, Membership, User)
-            .join(Membership, Membership.id == WorkspaceMember.membership_id)
-            .join(User, User.id == Membership.user_id)
-            .where(
-                WorkspaceMember.tenant_id == tenant_id,
-                WorkspaceMember.workspace_id == workspace_id,
-                WorkspaceMember.membership_id == membership_id,
-            )
-            .with_for_update()
-        )
-    ).first()
-    if row is None:
-        raise ApiError("not_found", "Workspace member not found.", 404)
-    member, membership_record, user = row
-    member.access_level = data.accessLevel
-    member.permissions = data.permissions
-    record(
-        db,
-        "business.workspace_member_updated",
-        tenant_id=tenant_id,
-        user_id=user_id,
-        ip=ip,
-        details={"workspace_id": workspace_id, "membership_id": membership_id},
-    )
-    return schemas.WorkspaceMemberOut(
-        membershipId=str(member.id),
-        userId=str(user.id),
-        name=user.name,
-        email=user.email,
-        accessLevel=member.access_level,
-        permissions=member.permissions or [],
-    )
 
 
 async def report_summary(
@@ -409,87 +359,71 @@ async def report_summary(
     )
 
 
-# --- Business settings persistence ---
+async def structure(db: AsyncSession, tenant_id: int) -> schemas.StructureOut:
+    """Departments from HR & People (its org.departments setting), each with its head and how many
+    people it has. Counted in SQL over the employee records, never by sending them all."""
+    from janus_api.hr.models import HrRecord
 
-
-async def get_settings(
-    db: AsyncSession, tenant_id: int, category: str
-) -> schemas.BusinessSettingsOut:
-    if category not in schemas.SETTINGS_CATEGORIES:
-        raise ApiError("invalid_category", f"Unknown settings category: {category}", 400)
-    row = await db.scalar(
-        select(BusinessSettings).where(
-            BusinessSettings.tenant_id == tenant_id,
-            BusinessSettings.category == category,
+    hr_on = await db.scalar(
+        select(BusinessWorkspace.id).where(
+            BusinessWorkspace.tenant_id == tenant_id,
+            BusinessWorkspace.workspace_type == "hr_people",
+            BusinessWorkspace.status == "active",
         )
     )
-    return schemas.BusinessSettingsOut(
-        category=category,
-        settings=row.settings if row else {},
-        updatedAt=row.updated_at if row else None,
+    if hr_on is None:
+        return schemas.StructureOut(hrOn=False, departments=[], unplaced=0)
+    setting = await db.scalar(
+        select(HrRecord.data).where(
+            HrRecord.tenant_id == tenant_id,
+            HrRecord.kind == "config",
+            HrRecord.key == "org.departments",
+        )
     )
-
-
-async def get_all_settings(db: AsyncSession, tenant_id: int) -> list[schemas.BusinessSettingsOut]:
-    rows = (
-        await db.scalars(select(BusinessSettings).where(BusinessSettings.tenant_id == tenant_id))
-    ).all()
-    result = []
-    for category in sorted(schemas.SETTINGS_CATEGORIES):
-        row = next((r for r in rows if r.category == category), None)
-        result.append(
-            schemas.BusinessSettingsOut(
-                category=category,
-                settings=row.settings if row else {},
-                updatedAt=row.updated_at if row else None,
+    raw = (setting or {}).get("value")
+    listed = [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+    active = [item for item in listed if item.get("active") is not False and item.get("name")]
+    department = HrRecord.data["department"].astext
+    counts = dict(
+        (
+            await db.execute(
+                select(department, func.count(HrRecord.id))
+                .where(
+                    HrRecord.tenant_id == tenant_id,
+                    HrRecord.kind == "employee",
+                    func.coalesce(HrRecord.data["status"].astext, "") != "archived",
+                )
+                .group_by(department)
             )
-        )
-    return result
-
-
-async def update_settings(
-    db: AsyncSession,
-    tenant_id: int,
-    user_id: int,
-    category: str,
-    data: schemas.BusinessSettingsUpdate,
-    ip: str,
-) -> schemas.BusinessSettingsOut:
-    if category not in schemas.SETTINGS_CATEGORIES:
-        raise ApiError("invalid_category", f"Unknown settings category: {category}", 400)
-    row = await db.scalar(
-        select(BusinessSettings)
-        .where(
-            BusinessSettings.tenant_id == tenant_id,
-            BusinessSettings.category == category,
-        )
-        .with_for_update()
+        ).all()
     )
-    if row is None:
-        row = BusinessSettings(
-            tenant_id=tenant_id,
-            category=category,
-            settings=data.settings,
-            updated_by=user_id,
+    heads = [str(item.get("headId")) for item in active if item.get("headId")]
+    names = (
+        dict(
+            (
+                await db.execute(
+                    select(HrRecord.data["id"].astext, HrRecord.data["name"].astext).where(
+                        HrRecord.tenant_id == tenant_id,
+                        HrRecord.kind == "employee",
+                        HrRecord.data["id"].astext.in_(heads),
+                    )
+                )
+            ).all()
         )
-        db.add(row)
-    else:
-        row.settings = data.settings
-        row.updated_by = user_id
-    await db.flush()
-    # updated_at is set by the database on each save; read it back here, as an async session
-    # cannot load an expired column later (a second save used to fail).
-    await db.refresh(row, ["updated_at"])
-    record(
-        db,
-        f"business.settings_{category}_updated",
-        tenant_id=tenant_id,
-        user_id=user_id,
-        ip=ip,
-        details={"category": category},
+        if heads
+        else {}
     )
-    return schemas.BusinessSettingsOut(
-        category=category,
-        settings=row.settings,
-        updatedAt=row.updated_at,
+    known = {str(item["name"]) for item in active}
+    return schemas.StructureOut(
+        hrOn=True,
+        departments=[
+            schemas.Department(
+                id=str(item.get("id") or item["name"]),
+                name=str(item["name"]),
+                head=names.get(str(item.get("headId"))),
+                people=int(counts.get(str(item["name"]), 0)),
+            )
+            for item in active
+        ],
+        unplaced=sum(int(count) for name, count in counts.items() if name not in known),
     )

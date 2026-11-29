@@ -77,8 +77,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
         {item}
       </li>)}</ul>
       <div className="mt-3 flex flex-wrap gap-4">
-        <Link href={`/portfolio?view=companies&company=${company.id}`} className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Edit company details<ArrowRight className="size-3.5" aria-hidden /></Link>
-        <Link href="/settings?tab=workspace&view=settings&section=org-profile" className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Organization profile<ArrowRight className="size-3.5" aria-hidden /></Link>
+        <Link href="/settings?tab=workspace&view=settings&section=profile&workspace=business" className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Complete the company profile<ArrowRight className="size-3.5" aria-hidden /></Link>
       </div>
     </section>}
 
@@ -88,7 +87,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
         : <ul className="flex flex-col">{company.attention.map((item, index) => <li key={index}>
           <Link href={item.to.startsWith("/portfolio?view=compliance") ? compliance : item.to} className="-mx-2 flex items-start justify-between gap-3 rounded-md px-2 py-2 text-sm transition-colors hover:bg-surface-2">
             <span className="flex items-start gap-2.5"><span className={`mt-1.5 size-2 shrink-0 rounded-full ${dot[item.severity]}`} aria-label={`${item.severity} urgency`} />{item.text}</span>
-            <ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            {/* A link that leaves Business Management says where it goes. */}
+            <span className="flex shrink-0 items-center gap-1.5">{item.to.startsWith("/portfolio") && <span className="border border-border px-1.5 text-[10px] text-muted-foreground">Opens Portfolio</span>}<ArrowRight className="mt-0.5 size-4 text-muted-foreground" aria-hidden /></span>
           </Link>
         </li>)}</ul>}
     </section>

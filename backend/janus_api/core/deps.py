@@ -24,10 +24,28 @@ def request_device(request: Request) -> str:
     return request.headers.get("user-agent", "Unknown device")[:512]
 
 
-async def current_actor(db: Db, credentials: Credentials) -> Actor:
+# While a company requires two-step sign-in, someone without it may only read who they are, set
+# it up, switch company or sign out (auth/two_step.py).
+TWO_STEP_OPEN = ("/v1/me/two-step", "/v1/auth/logout", "/v1/me/switch-tenant")
+
+
+async def current_actor(db: Db, credentials: Credentials, request: Request) -> Actor:
     if credentials is None:
         raise ApiError("unauthorized", "Sign in to continue.", 401)
-    return await authenticate(db, credentials.credentials)
+    # A router dependency (business.access.workspace_on) may already have signed this request in.
+    cached: Actor | None = getattr(request.state, "actor", None)
+    actor = cached or await authenticate(db, credentials.credentials)
+    request.state.actor = actor
+    path = request.url.path
+    if actor.two_step_missing and not (
+        (path == "/v1/me" and request.method == "GET") or path.startswith(TWO_STEP_OPEN)
+    ):
+        raise ApiError(
+            "two_step_required",
+            "Your company asks everyone to use two-step sign-in. Set it up to carry on.",
+            403,
+        )
+    return actor
 
 
 CurrentActor = Annotated[Actor, Depends(current_actor)]

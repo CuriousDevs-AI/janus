@@ -1,6 +1,8 @@
 "use client";
-import { LiveAuditLog } from "@/components/crm/live-audit";
+import * as React from "react";
+import { LiveAuditLog } from "@/components/business/audit-log";
 
 export default function Page() {
-  return <LiveAuditLog />;
+  // The log reads ?area= to open on one area, which needs a Suspense boundary.
+  return <React.Suspense fallback={<div className="min-h-full bg-background" />}><LiveAuditLog /></React.Suspense>;
 }

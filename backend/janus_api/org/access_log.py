@@ -42,6 +42,8 @@ ACCESS_WORDS = {
     "billing:manage": "Finance",
     "stock:adjust": "Stock",
     "projects:manage": "Projects",
+    "it:manage": "IT & Infrastructure",
+    # Given before IT had its own permission (migration 0173).
     "settings:manage": "Settings and IT",
     "approvals:manage": "Approvals",
     "reports:read": "Reports",

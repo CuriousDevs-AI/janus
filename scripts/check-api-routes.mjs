@@ -31,7 +31,12 @@ function walk(dir, out = []) {
 const proxySource = readFileSync(join(root, "app/api/backend/[...path]/route.ts"), "utf8");
 const regexSource = proxySource.match(/const allowed = \/(.+)\/;\n/)?.[1];
 if (!regexSource) throw new Error("Could not find the allowlist in the proxy route.");
-const allowed = new RegExp(regexSource);
+const mainList = new RegExp(regexSource);
+// The per-area lists (lib/api/routes/*.ts) the proxy also accepts: one regex literal per line.
+const areaRoutes = readdirSync(join(root, "lib/api/routes"))
+  .filter((name) => name.endsWith(".ts"))
+  .flatMap((name) => [...readFileSync(join(root, "lib/api/routes", name), "utf8").matchAll(/^\s*\/(\^.*\$)\/[a-z]*,?\s*$/gm)].map((match) => new RegExp(match[1])));
+const allowed = { test: (route) => mainList.test(route) || areaRoutes.some((pattern) => pattern.test(route)) };
 
 // FastAPI routes, as regexes over concrete paths.
 function backendRoutes() {

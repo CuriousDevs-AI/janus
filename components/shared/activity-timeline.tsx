@@ -9,7 +9,8 @@ const relatedHref: Record<NonNullable<Activity["relatedKind"]>, (id: string) => 
   deal: (id) => `/deals/${id}`,
   ticket: (id) => `/tickets/${id}`,
   conversation: () => `/inbox`,
-  approval: (id) => `/approvals/${id}`,
+  // Approvals are decided where they were raised; the list of what waits is one page.
+  approval: () => "/approvals",
 };
 
 function actorTone(actor: Activity["actor"]) {

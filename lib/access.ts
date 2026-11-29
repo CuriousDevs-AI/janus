@@ -10,7 +10,7 @@ export const WORKSPACE_PERMISSION: Record<string, string> = {
   "projects-delivery": "projects:manage",
   "customer-support": "leads:read_team",
   "operations-inventory": "stock:adjust",
-  "it-infrastructure": "settings:manage",
+  "it-infrastructure": "it:manage",
 };
 
 function has(permissions: string[], permission: string) {

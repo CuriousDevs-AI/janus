@@ -12,8 +12,11 @@ from starlette.responses import Response
 
 from janus_api.ai.router import router as ai_router
 from janus_api.audit.router import router as audit_router
+from janus_api.auth.notes import router as notes_router
 from janus_api.auth.router import router as auth_router
+from janus_api.auth.security_router import router as security_router
 from janus_api.billing.router import router as billing_router
+from janus_api.business.access import on as workspace_on
 from janus_api.business.reports import router as reports_router
 from janus_api.business.router import router as business_router
 from janus_api.calls.router import public as calls_public_router
@@ -97,6 +100,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Janus API", version="0.1.0", lifespan=lifespan)
 install_errors(app)
 app.include_router(auth_router)
+app.include_router(notes_router)
+app.include_router(security_router)
 app.include_router(ai_router)
 app.include_router(business_router)
 app.include_router(reports_router)
@@ -105,34 +110,34 @@ app.include_router(audit_router)
 app.include_router(portfolio_router)
 app.include_router(billing_router)
 app.include_router(sources_router)
-app.include_router(crm_router)
-app.include_router(sequences_router)
-app.include_router(quotes_router)
+app.include_router(crm_router, dependencies=[workspace_on("crm_sales")])
+app.include_router(sequences_router, dependencies=[workspace_on("crm_sales")])
+app.include_router(quotes_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(quotes_public_router)
-app.include_router(crm_analytics_router)
-app.include_router(goals_router)
+app.include_router(crm_analytics_router, dependencies=[workspace_on("crm_sales")])
+app.include_router(goals_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(whatsapp_router)
 app.include_router(channels_router)
 app.include_router(plugins_router)
 app.include_router(calls_router)
 app.include_router(calls_public_router)
 app.include_router(push_router)
-app.include_router(hr_router)
+app.include_router(hr_router, dependencies=[workspace_on("hr_people")])
 app.include_router(state_router)
 app.include_router(vault_router)
 app.include_router(timeline_router)
-app.include_router(project_records_router)
-app.include_router(planning_router)
-app.include_router(effort_router)
-app.include_router(finance_router)
-app.include_router(finance_records_router)
-app.include_router(finance_bills_router)
-app.include_router(finance_books_router)
-app.include_router(finance_funds_router)
+app.include_router(project_records_router, dependencies=[workspace_on("projects_delivery")])
+app.include_router(planning_router, dependencies=[workspace_on("projects_delivery")])
+app.include_router(effort_router, dependencies=[workspace_on("projects_delivery")])
+app.include_router(finance_router, dependencies=[workspace_on("finance_accounting")])
+app.include_router(finance_records_router, dependencies=[workspace_on("finance_accounting")])
+app.include_router(finance_bills_router, dependencies=[workspace_on("finance_accounting")])
+app.include_router(finance_books_router, dependencies=[workspace_on("finance_accounting")])
+app.include_router(finance_funds_router, dependencies=[workspace_on("finance_accounting")])
 app.include_router(rules_router)
-app.include_router(it_router)
-app.include_router(support_router)
-app.include_router(operations_router)
+app.include_router(it_router, dependencies=[workspace_on("it_infrastructure")])
+app.include_router(support_router, dependencies=[workspace_on("customer_support")])
+app.include_router(operations_router, dependencies=[workspace_on("operations_inventory")])
 app.include_router(team_router)
 app.include_router(knowledge_router)
 
