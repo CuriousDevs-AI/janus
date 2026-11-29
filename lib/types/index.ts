@@ -550,36 +550,6 @@ export interface Ticket {
 }
 
 // ---------------------------------------------------------------------------
-// Knowledge / RAG
-// ---------------------------------------------------------------------------
-
-export type KnowledgeSourceType = "pdf" | "docx" | "faq" | "url" | "policy";
-
-export interface KnowledgeVersion {
-  version: number;
-  updatedAt: string;
-  updatedBy: string;
-  changeSummary: string;
-}
-
-export interface KnowledgeDocument {
-  id: ID;
-  title: string;
-  type: KnowledgeSourceType;
-  category: "product" | "pricing" | "policy" | "faq" | "support";
-  status: "published" | "draft" | "processing" | "archived";
-  version: number;
-  chunkCount: number;
-  usedByAgentIds: ID[];
-  updatedAt: string;
-  createdAt: string;
-  sizeLabel: string;
-  retrievalCount30d: number;
-  versions: KnowledgeVersion[];
-  excerpt: string;
-}
-
-// ---------------------------------------------------------------------------
 // Memory
 // ---------------------------------------------------------------------------
 

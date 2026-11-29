@@ -12,13 +12,14 @@ const SUPPORT_REPLIES = [
   "I understand the urgency here. I'm escalating this to a specialist on our team so we can get this resolved quickly.",
 ];
 
-export function generateAIReply(conversation: Conversation): { content: string; confidence: number; knowledgeUsed?: string[] } {
+/** A demo reply for the demo inbox. It names no knowledge: real chat suggestions, with the sources
+ * they used, come from /knowledge/chats/{id}/suggest. */
+export function generateAIReply(conversation: Conversation): { content: string; confidence: number } {
   const pool = conversation.category === "support" ? SUPPORT_REPLIES : SALES_REPLIES;
   const content = pool[Math.floor((Date.now() / 1000) % pool.length)];
   return {
     content,
     confidence: conversation.category === "support" ? 0.74 : 0.88,
-    knowledgeUsed: conversation.category === "support" ? undefined : ["Pricing 2026", "Enterprise FAQ"],
   };
 }
 
