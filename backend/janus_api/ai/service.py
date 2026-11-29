@@ -144,10 +144,15 @@ async def test_connection(db: AsyncSession, provider: schemas.Provider) -> schem
     )
 
 
-async def list_usage(db: AsyncSession, after_id: int, limit: int) -> list[schemas.UsageOut]:
-    rows = await db.scalars(
-        select(AIUsage).where(AIUsage.id > after_id).order_by(AIUsage.id).limit(limit)
+async def list_usage(
+    db: AsyncSession, after_id: int, limit: int, *, newest: bool = False
+) -> list[schemas.UsageOut]:
+    query = (
+        select(AIUsage).order_by(AIUsage.id.desc())
+        if newest
+        else select(AIUsage).where(AIUsage.id > after_id).order_by(AIUsage.id)
     )
+    rows = await db.scalars(query.limit(limit))
     return [gateway.usage_out(row) for row in rows]
 
 

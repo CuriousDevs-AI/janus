@@ -25,7 +25,7 @@ export default function AIDashboardPage() {
   const { permissions } = useSession();
   const canSeeUsage = permissions.includes("*") || permissions.includes("ai:manage");
   const history = useApi<PortfolioAsked[]>("/portfolio/intelligence/history");
-  const usage = useApi<Usage[]>(canSeeUsage ? "/ai/usage?limit=100" : null);
+  const usage = useApi<Usage[]>(canSeeUsage ? "/ai/usage?limit=100&order=newest" : null);
   const answers = history.data ?? [];
   const calls = (usage.data ?? []).filter((row) => row.status !== "pending");
 

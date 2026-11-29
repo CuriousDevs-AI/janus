@@ -1,11 +1,12 @@
 import json
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from janus_api.ai import chats, schemas, service
+from janus_api.ai import usage as usage_summary
 from janus_api.auth.service import Actor
 from janus_api.core.deps import CurrentActor, Db, request_ip, require
 from janus_api.core.errors import ApiError
@@ -52,14 +53,26 @@ async def test_connection(
     return await service.test_connection(db, provider)
 
 
+@router.get("/usage/summary", response_model=usage_summary.UsageSummary)
+async def usage_month(
+    actor: AIManager,
+    db: Db,
+    month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None,
+) -> usage_summary.UsageSummary:
+    """The month's AI cost over every call, by model and by use, with the monthly budgets."""
+    return await usage_summary.summary(db, month)
+
+
 @router.get("/usage", response_model=list[schemas.UsageOut])
 async def usage(
     actor: AIManager,
     db: Db,
     after_id: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    order: Literal["oldest", "newest"] = "oldest",
 ) -> list[schemas.UsageOut]:
-    return await service.list_usage(db, after_id, limit)
+    """Calls one page at a time: oldest first after `after_id`, or the latest `limit` calls."""
+    return await service.list_usage(db, after_id, limit, newest=order == "newest")
 
 
 # ── Janus Intelligence chats: each person's own, in each workspace ──
