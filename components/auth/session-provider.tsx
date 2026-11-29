@@ -10,6 +10,7 @@ import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { setStorePermissions } from "@/lib/stores/workspace-storage";
 import { rememberTenant, watchTenant } from "@/lib/live-company";
 import { scopeApiCache } from "@/lib/api/use-api";
+import { TwoStepCard } from "@/components/settings/two-step-card";
 
 const SessionContext = createContext<Me | null>(null);
 /** Fired to re-read the session, e.g. after a plan change archives or restores a company. */
@@ -109,9 +110,36 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         )}
       </div>
     );
+  // The company requires two-step sign-in and this person has not set it up: the API refuses
+  // everything else until they do, so the app shows only the set-up.
+  if (session.twoStep?.required && !session.twoStep.enabled)
+    return (
+      <SessionContext.Provider value={session}>
+        <TwoStepGate company={session.tenant.name} onDone={() => setAttempt((v) => v + 1)} />
+      </SessionContext.Provider>
+    );
   return (
     <SessionContext.Provider value={session}>
       {children}
     </SessionContext.Provider>
+  );
+}
+
+function TwoStepGate({ company, onDone }: { company: string; onDone: () => void }) {
+  const signOut = useSignOut();
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-5 bg-background px-4 py-10">
+      <div className="flex w-full max-w-2xl flex-col gap-4">
+        <div className="flex flex-col gap-2">
+          <CuriousdevsLogo className="size-12 text-accent" />
+          <h1 className="text-xl font-semibold tracking-tight">Set up two-step sign-in to carry on</h1>
+          <p className="text-sm text-muted-foreground">{company} asks everyone to sign in with a code from their phone as well as their password. It takes about a minute.</p>
+        </div>
+        <TwoStepCard onEnabled={onDone} />
+        <div className="flex justify-end">
+          <Button variant="ghost" onClick={() => void signOut()}>Sign out</Button>
+        </div>
+      </div>
+    </div>
   );
 }

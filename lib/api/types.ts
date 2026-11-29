@@ -24,6 +24,8 @@ export interface Me {
   permissions: string[];
   tenants: Me["tenant"][];
   crms?: CrmBrief[];
+  /** Two-step sign-in: on for this person; required by this company (then nothing else opens until it is on). */
+  twoStep?: { enabled: boolean; required: boolean };
 }
 export type SourceKind = "embed" | "webhook" | "api_key" | "csv" | "oauth";
 export type MappingTarget =

@@ -114,6 +114,18 @@ WORDS = {
     "activity.bulk_reassign": "Bulk-reassigned activities",
     "activity.bulk_reschedule": "Bulk-rescheduled activities",
     "activity.bulk_delete": "Bulk-deleted activities",
+    # Security
+    "auth.two_step_enabled": "Switched on two-step sign-in",
+    "auth.two_step_disabled": "Switched off two-step sign-in",
+    "auth.two_step_failed": "Entered a wrong two-step code",
+    "auth.recovery_code_used": "Signed in with a recovery code",
+    "auth.recovery_codes_regenerated": "Made new recovery codes",
+    "auth.session_timed_out": "Was signed out after a time without use",
+    "auth.session_revoked": "Signed out one of their devices",
+    "auth.logout_all": "Signed out everywhere",
+    "auth.member_session_ended": "Signed out someone's device",
+    "auth.member_signed_out": "Signed someone out of every device",
+    "organization.security_policy_updated": "Changed the sign-in policy",
 }
 AREAS: dict[str, Area] = {
     "auth": "sign-in",

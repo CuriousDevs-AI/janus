@@ -16,7 +16,7 @@ const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automatio
   ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
-const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification"]);
+const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification", "auth/two-step"]);
 
 function error(code: string, message: string, status: number) {
   return NextResponse.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } });
@@ -88,7 +88,11 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       return new Response(upstream.body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" } });
     }
     const data = upstream.status === 204 ? undefined : await upstream.json();
-    const issuesTokens = route === "auth/login" || route === "auth/refresh" || route === "me/switch-tenant" || route.endsWith("/accept");
+    // The password was right and the account uses two-step sign-in: the browser sends a code next.
+    if (upstream.ok && route === "auth/login" && data?.two_step_required === true && typeof data?.challenge === "string") {
+      return NextResponse.json({ two_step_required: true, challenge: data.challenge }, { headers: { "Cache-Control": "no-store" } });
+    }
+    const issuesTokens = route === "auth/login" || route === "auth/two-step" || route === "auth/refresh" || route === "me/switch-tenant" || route.endsWith("/accept");
     if (upstream.ok && issuesTokens) {
       if (typeof data?.access_token !== "string" || typeof data?.refresh_token !== "string") return error("backend_error", "Invalid session response.", 502);
       const response = NextResponse.json({ message: "Signed in." }, { headers: { "Cache-Control": "no-store" } });
