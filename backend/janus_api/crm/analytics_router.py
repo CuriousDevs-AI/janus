@@ -1,0 +1,693 @@
+"""Sales Analytics API: /v1/crm/analytics/*.
+
+Open to everyone with CRM access (leads:read_own). What each person sees follows their CrmScope:
+a rep their own records, a manager their team's, the owner everyone's. Every route takes the same
+filters, so a page, its drill-down and a shared link always cover the same records.
+"""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from janus_api.auth.service import Actor
+from janus_api.core import calendar as cal
+from janus_api.core.deps import Db, require
+from janus_api.core.errors import ApiError
+from janus_api.crm import analytics as engine
+from janus_api.crm.crm_access import crm_scope
+from janus_api.crm.models import Lead
+from janus_api.crm.schemas import _SOURCE_LABELS
+from janus_api.org.overview import company_calendar
+
+router = APIRouter(prefix="/v1/crm/analytics", tags=["CRM analytics"])
+Reader = Annotated[Actor, Depends(require("leads:read_own"))]
+CHANNELS = ("whatsapp", "email")
+
+
+def source_label(source: str) -> str:
+    return _SOURCE_LABELS.get(source, source.replace("_", " ").title())
+
+
+def _ids(raw: str | None) -> tuple[tuple[int, ...] | None, bool]:
+    if not raw:
+        return None, False
+    people, pool = [], False
+    for part in raw.split(","):
+        part = part.strip()
+        if part == "unassigned":
+            pool = True
+        elif part.isdigit():
+            people.append(int(part))
+        elif part:
+            raise ApiError("invalid_owner", "Choose people from the list.", 422)
+    return (tuple(dict.fromkeys(people)) or None), pool
+
+
+def _words(raw: str | None, allowed: tuple[str, ...] | None = None) -> tuple[str, ...] | None:
+    if not raw:
+        return None
+    items = tuple(dict.fromkeys(p.strip() for p in raw.split(",") if p.strip()))
+    if allowed is not None and any(i not in allowed for i in items):
+        raise ApiError("invalid_filter", "Choose from the list.", 422)
+    if any(len(i) > 30 for i in items):
+        raise ApiError("invalid_filter", "Choose from the list.", 422)
+    return items or None
+
+
+async def _context(
+    actor: Actor,
+    db: Db,
+    start: date | None,
+    end: date | None,
+    crm_id: int | None,
+    owner: str | None,
+    source: str | None,
+    channel: str | None,
+) -> engine.Ctx:
+    tenant_id = actor.session.tenant_id
+    scope = await crm_scope(db, tenant_id, actor.user.id, actor.permissions, crm_id)
+    clock = await company_calendar(db, tenant_id)
+    today = cal.today_in(clock.timezone)
+    owners, pool = _ids(owner)
+    f = engine.Filters(
+        start=start or today.replace(day=1),
+        end=end or today,
+        owners=owners,
+        unassigned=pool,
+        sources=_words(source),
+        channels=_words(channel, CHANNELS),
+    )
+    if f.days > 3660:
+        raise ApiError("invalid_period", "Choose a period of up to ten years.", 422)
+    return engine.context(scope, clock, f, may_assign=engine.may_assign(scope, actor.permissions))
+
+
+async def ctx(
+    actor: Reader,
+    db: Db,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    crm_id: int | None = None,
+    owner: Annotated[str | None, Query(max_length=400)] = None,
+    source: Annotated[str | None, Query(max_length=400)] = None,
+    channel: Annotated[str | None, Query(max_length=40)] = None,
+) -> engine.Ctx:
+    return await _context(actor, db, start, end, crm_id, owner, source, channel)
+
+
+Context = Annotated[engine.Ctx, Depends(ctx)]
+CompareQ = Annotated[engine.Compare, Query(alias="cmp")]
+
+
+class PeriodOut(BaseModel):
+    start: date
+    end: date
+    days: int
+
+
+def _period(f: engine.Filters | None) -> PeriodOut | None:
+    return PeriodOut(start=f.start, end=f.end, days=f.days) if f else None
+
+
+# ── Meta ──
+class Option(BaseModel):
+    value: str
+    label: str
+
+
+class Definition(BaseModel):
+    label: str
+    definition: str
+
+
+class MetaOut(BaseModel):
+    timezone: str
+    today: date
+    fiscalYearStart: str
+    # People the owner filter may pick; empty when the person sees only their own figures.
+    people: list[Option]
+    showUnassigned: bool
+    sources: list[Option]
+    definitions: dict[str, Definition]
+    scope: Literal["own", "team", "company"]
+
+
+@router.get("/meta", response_model=MetaOut)
+async def meta(actor: Reader, db: Db, crm_id: int | None = None) -> MetaOut:
+    tenant_id = actor.session.tenant_id
+    scope = await crm_scope(db, tenant_id, actor.user.id, actor.permissions, crm_id)
+    clock = await company_calendar(db, tenant_id)
+    who = await engine.names(db)
+    if scope.owners is None:
+        ids = sorted(who, key=lambda i: who[i])
+        kind: Literal["own", "team", "company"] = "company"
+    else:
+        ids = list(scope.owners)
+        kind = "team" if len(ids) > 1 else "own"
+    people = [Option(value=str(i), label=who.get(i, "A former member")) for i in ids]
+    found = (
+        (
+            await db.execute(
+                select(Lead.source)
+                .where(Lead.tenant_id == tenant_id, *scope.workspace(Lead.crm_id))
+                .distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    known = sorted({str(s) for s in found} | {"manual", "website", "whatsapp", "indiamart"})
+    return MetaOut(
+        timezone=clock.timezone,
+        today=cal.today_in(clock.timezone),
+        fiscalYearStart=clock.fiscal_year_start,
+        people=people if kind != "own" else [],
+        showUnassigned=engine.may_assign(scope, actor.permissions),
+        sources=[Option(value=s, label=source_label(s)) for s in known],
+        definitions={
+            k: Definition(label=v[0], definition=v[1]) for k, v in engine.DEFINITIONS.items()
+        },
+        scope=kind,
+    )
+
+
+# ── Summary ──
+class PeriodFigures(BaseModel):
+    leadsIn: int
+    contactedFast: int
+    contactedFastPct: float | None
+    notContacted: int
+    dealsWon: int
+    wonValue: str
+    dealsLost: int
+    leadsDropped: int
+    winRate: float | None
+    avgDeal: str | None
+    cycleMedianDays: float | None
+    cycleMeanDays: float | None
+
+
+class NowFigures(BaseModel):
+    openDeals: int
+    openValue: str
+    weightedValue: str
+    overdueActivities: int
+    overdueFollowUps: int
+
+
+class SummaryOut(BaseModel):
+    period: PeriodOut
+    previous: PeriodOut | None
+    current: PeriodFigures
+    before: PeriodFigures | None
+    now: NowFigures
+
+
+def _figures(s: engine.Summary) -> PeriodFigures:
+    closed = s.deals_won + s.deals_lost
+    return PeriodFigures(
+        leadsIn=s.leads_in,
+        contactedFast=s.contacted_fast,
+        contactedFastPct=engine.pct(s.contacted_fast, s.leads_in),
+        notContacted=s.not_contacted,
+        dealsWon=s.deals_won,
+        wonValue=engine.money(s.won_value),
+        dealsLost=s.deals_lost,
+        leadsDropped=s.leads_dropped,
+        winRate=engine.pct(s.deals_won, closed),
+        avgDeal=engine.money(s.won_value / s.deals_won) if s.deals_won else None,
+        cycleMedianDays=s.cycle_median,
+        cycleMeanDays=s.cycle_mean,
+    )
+
+
+@router.get("/summary", response_model=SummaryOut)
+async def summary(c: Context, db: Db, compare: CompareQ = "previous") -> SummaryOut:
+    before_f = c.f.compared(compare)
+    now = await engine.now_summary(db, c)
+    return SummaryOut(
+        period=PeriodOut(start=c.f.start, end=c.f.end, days=c.f.days),
+        previous=_period(before_f),
+        current=_figures(await engine.period_summary(db, c)),
+        before=_figures(await engine.period_summary(db, c.at(before_f))) if before_f else None,
+        now=NowFigures(
+            openDeals=now.open_deals,
+            openValue=engine.money(now.open_value),
+            weightedValue=engine.money(now.weighted),
+            overdueActivities=now.overdue_activities,
+            overdueFollowUps=now.overdue_followups,
+        ),
+    )
+
+
+# ── Funnel ──
+class FunnelStep(BaseModel):
+    key: str
+    label: str
+    count: int
+    previous: int | None
+    pctOfLeads: float | None
+    pctOfPrevious: float | None
+
+
+class FunnelOut(BaseModel):
+    period: PeriodOut
+    previous: PeriodOut | None
+    steps: list[FunnelStep]
+    lost: int
+    lostPrevious: int | None
+
+
+@router.get("/funnel", response_model=FunnelOut)
+async def funnel(c: Context, db: Db, compare: CompareQ = "previous") -> FunnelOut:
+    st = await engine.stages(db, c.tenant_id)
+    now = await engine.funnel(db, c, st)
+    before_f = c.f.compared(compare)
+    before = await engine.funnel(db, c.at(before_f), st) if before_f else None
+    steps, prior = [], None
+    for key, label in engine.FUNNEL_STEPS:
+        steps.append(
+            FunnelStep(
+                key=key,
+                label=label,
+                count=now[key],
+                previous=before[key] if before else None,
+                pctOfLeads=engine.pct(now[key], now["leads"]),
+                pctOfPrevious=engine.pct(now[key], prior) if prior is not None else None,
+            )
+        )
+        prior = now[key]
+    return FunnelOut(
+        period=PeriodOut(start=c.f.start, end=c.f.end, days=c.f.days),
+        previous=_period(before_f),
+        steps=steps,
+        lost=now["lost"],
+        lostPrevious=before["lost"] if before else None,
+    )
+
+
+# ── Pipeline ──
+class StageOut(BaseModel):
+    stage: str
+    label: str
+    deals: int
+    value: str
+    weighted: str
+
+
+class PipelineOut(BaseModel):
+    stages: list[StageOut]
+    slipped: int
+    undated: int
+
+
+@router.get("/pipeline", response_model=PipelineOut)
+async def pipeline(c: Context, db: Db) -> PipelineOut:
+    lines, slipped, undated = await engine.pipeline(db, c)
+    return PipelineOut(
+        stages=[
+            StageOut(
+                stage=s.stage,
+                label=s.label,
+                deals=s.deals,
+                value=engine.money(s.value),
+                weighted=engine.money(s.weighted),
+            )
+            for s in lines
+        ],
+        slipped=slipped,
+        undated=undated,
+    )
+
+
+# ── Sources ──
+class SourceOut(BaseModel):
+    source: str
+    label: str
+    leads: int
+    contactedFast: int
+    contactedFastPct: float | None
+    notContacted: int
+    qualified: int
+    qualifiedPct: float | None
+    deals: int
+    won: int
+    wonValue: str
+    winPct: float | None
+    avgWon: str | None
+    lost: int
+    open: int
+    revenue: str
+
+
+@router.get("/sources", response_model=list[SourceOut])
+async def sources(c: Context, db: Db) -> list[SourceOut]:
+    return [
+        SourceOut(
+            source=s.source,
+            label=source_label(s.source),
+            leads=s.leads,
+            contactedFast=s.contacted_fast,
+            contactedFastPct=engine.pct(s.contacted_fast, s.leads),
+            notContacted=s.not_contacted,
+            qualified=s.qualified,
+            qualifiedPct=engine.pct(s.qualified, s.leads),
+            deals=s.deals,
+            won=s.won,
+            wonValue=engine.money(s.won_value),
+            winPct=engine.pct(s.won, s.leads),
+            avgWon=engine.money(s.won_value / s.won) if s.won else None,
+            lost=s.lost,
+            open=s.open,
+            revenue=engine.money(s.revenue),
+        )
+        for s in await engine.sources(db, c)
+    ]
+
+
+# ── Reps ──
+class RepOut(BaseModel):
+    ownerId: str | None
+    name: str
+    kind: Literal["person", "unassigned", "median"]
+    leads: float
+    openLeads: float
+    notContacted: float
+    speedMedianMinutes: float | None
+    calls: float
+    connected: float
+    connectedPct: float | None
+    tasksDue: float
+    onTime: float
+    onTimePct: float | None
+    won: float
+    wonValue: str
+    lost: float
+    winRate: float | None
+    openValue: str
+    target: str | None
+    attainmentPct: float | None
+
+
+class RepsOut(BaseModel):
+    rows: list[RepOut]
+    # True when only the asker's own row is shown, with the team median beside it.
+    ownOnly: bool
+    targetsShown: bool
+
+
+def _rep(line: engine.RepLine, kind: Literal["person", "unassigned", "median"]) -> RepOut:
+    closed = line.won + line.lost
+    return RepOut(
+        ownerId=str(line.owner_id) if line.owner_id is not None else None,
+        name=line.name,
+        kind=kind,
+        leads=line.leads,
+        openLeads=line.open_leads,
+        notContacted=line.not_contacted,
+        speedMedianMinutes=line.speed_median,
+        calls=line.calls,
+        connected=line.connected,
+        connectedPct=round(line.connected * 100 / line.calls, 1) if line.calls else None,
+        tasksDue=line.tasks_due,
+        onTime=line.on_time,
+        onTimePct=round(line.on_time * 100 / line.tasks_due, 1) if line.tasks_due else None,
+        won=line.won,
+        wonValue=engine.money(line.won_value),
+        lost=line.lost,
+        winRate=round(line.won * 100 / closed, 1) if closed else None,
+        openValue=engine.money(line.open_value),
+        target=engine.money(line.target) if line.target else None,
+        attainmentPct=(
+            round(float(line.won_value / line.target * 100), 1) if line.target else None
+        ),
+    )
+
+
+@router.get("/reps", response_model=RepsOut)
+async def reps(actor: Reader, c: Context, db: Db) -> RepsOut:
+    own_only = c.scope.owners is not None and list(c.scope.owners) == [actor.user.id]
+    lines = await engine.reps(db, c)
+    rows = [_rep(line, "person" if line.owner_id is not None else "unassigned") for line in lines]
+    if own_only:
+        # A rep sees their own row and the middle of their team, with no names.
+        from janus_api.org.service import teammate_user_ids
+
+        mates = [
+            m for m in await teammate_user_ids(db, c.tenant_id, actor.user.id) if m != actor.user.id
+        ]
+        if mates:
+            month = engine.whole_month(c.f)
+            team = [
+                await engine.rep_line(db, c, person, "", month)
+                for person in [actor.user.id, *mates]
+            ]
+            rows.append(_rep(engine.team_median(team), "median"))
+    return RepsOut(rows=rows, ownOnly=own_only, targetsShown=engine.whole_month(c.f) is not None)
+
+
+# ── Losses ──
+class LossOut(BaseModel):
+    category: str
+    label: str
+    deals: int
+    leads: int
+    count: int
+    value: str
+    pctOfLost: float | None
+    stageAtLoss: str | None
+
+
+@router.get("/losses", response_model=list[LossOut])
+async def losses(c: Context, db: Db) -> list[LossOut]:
+    lines = await engine.losses(db, c)
+    total = sum(line.deals + line.leads for line in lines)
+    return [
+        LossOut(
+            category=line.category,
+            label=line.label,
+            deals=line.deals,
+            leads=line.leads,
+            count=line.deals + line.leads,
+            value=engine.money(line.value),
+            pctOfLost=engine.pct(line.deals + line.leads, total),
+            stageAtLoss=line.stage,
+        )
+        for line in lines
+    ]
+
+
+# ── Response ──
+class ResponseFigures(BaseModel):
+    leadsIn: int
+    touched: int
+    contactedFast: int
+    contactedFastPct: float | None
+    notContacted: int
+    speedMedianMinutes: float | None
+    speedP90Minutes: float | None
+    firstWaits: int
+    frtMedianMinutes: float | None
+    frtP90Minutes: float | None
+    waits: int
+    replied: int
+    replyMedianMinutes: float | None
+    replyP90Minutes: float | None
+    slaMeasured: int
+    slaMet: int
+    slaMetPct: float | None
+    missed: int
+    autoReplied: int
+
+
+class AgentOut(BaseModel):
+    userId: str | None
+    name: str
+    waits: int
+    replied: int
+    frtMedianMinutes: float | None
+    replyMedianMinutes: float | None
+    slaMetPct: float | None
+    missed: int
+    waitingNow: int
+
+
+class HeatCell(BaseModel):
+    weekday: int
+    hour: int
+    waits: int
+    medianMinutes: float | None
+
+
+class ResponseOut(BaseModel):
+    period: PeriodOut
+    previous: PeriodOut | None
+    current: ResponseFigures
+    before: ResponseFigures | None
+    waitingNow: int
+    oldestWaitMinutes: float | None
+    agents: list[AgentOut]
+    heatmap: list[HeatCell]
+
+
+def _response(r: engine.Response) -> ResponseFigures:
+    return ResponseFigures(
+        leadsIn=r.leads_in,
+        touched=r.touched,
+        contactedFast=r.contacted_fast,
+        contactedFastPct=engine.pct(r.contacted_fast, r.leads_in),
+        notContacted=r.not_contacted,
+        speedMedianMinutes=r.speed_median,
+        speedP90Minutes=r.speed_p90,
+        firstWaits=r.first_waits,
+        frtMedianMinutes=r.frt_median,
+        frtP90Minutes=r.frt_p90,
+        waits=r.waits,
+        replied=r.replied,
+        replyMedianMinutes=r.reply_median,
+        replyP90Minutes=r.reply_p90,
+        slaMeasured=r.sla_measured,
+        slaMet=r.sla_met,
+        slaMetPct=engine.pct(r.sla_met, r.sla_measured),
+        missed=r.missed,
+        autoReplied=r.auto_replied,
+    )
+
+
+@router.get("/response", response_model=ResponseOut)
+async def response(c: Context, db: Db, compare: CompareQ = "previous") -> ResponseOut:
+    now = await engine.response(db, c)
+    before_f = c.f.compared(compare)
+    before = await engine.response(db, c.at(before_f)) if before_f else None
+    return ResponseOut(
+        period=PeriodOut(start=c.f.start, end=c.f.end, days=c.f.days),
+        previous=_period(before_f),
+        current=_response(now),
+        before=_response(before) if before else None,
+        waitingNow=now.waiting_now,
+        oldestWaitMinutes=now.oldest_wait_minutes,
+        agents=[
+            AgentOut(
+                userId=str(a.user_id) if a.user_id is not None else None,
+                name=a.name,
+                waits=a.waits,
+                replied=a.replied,
+                frtMedianMinutes=a.frt_median,
+                replyMedianMinutes=a.reply_median,
+                slaMetPct=engine.pct(a.sla_met, a.sla_measured),
+                missed=a.missed,
+                waitingNow=a.waiting_now,
+            )
+            for a in await engine.agents(db, c)
+        ],
+        heatmap=[
+            HeatCell(weekday=d, hour=h, waits=n, medianMinutes=m)
+            for d, h, n, m in await engine.heatmap(db, c)
+        ],
+    )
+
+
+# ── Trend ──
+class TrendPoint(BaseModel):
+    bucket: date
+    value: str
+    previousBucket: date | None
+    previous: str | None
+
+
+class TrendOut(BaseModel):
+    metric: str
+    bucket: str
+    points: list[TrendPoint]
+
+
+def _fmt(metric: str, value: Decimal) -> str:
+    return engine.money(value) if metric == "won_value" else str(int(value))
+
+
+@router.get("/trend", response_model=TrendOut)
+async def trend(
+    c: Context,
+    db: Db,
+    metric: Literal["leads", "won_deals", "won_value"] = "leads",
+    bucket: Literal["day", "week", "month"] = "day",
+    compare: CompareQ = "previous",
+) -> TrendOut:
+    if bucket == "day" and c.f.days > 186:
+        raise ApiError("too_many_points", "Show a period this long by week or month.", 422)
+    now = await engine.trend(db, c, metric, bucket)
+    before_f = c.f.compared(compare)
+    before = await engine.trend(db, c.at(before_f), metric, bucket) if before_f else []
+    points = []
+    for i, (b, v) in enumerate(now):
+        pb = before[i] if i < len(before) else None
+        points.append(
+            TrendPoint(
+                bucket=b,
+                value=_fmt(metric, v),
+                previousBucket=pb[0] if pb else None,
+                previous=_fmt(metric, pb[1]) if pb else None,
+            )
+        )
+    return TrendOut(metric=metric, bucket=bucket, points=points)
+
+
+# ── Drill-down ──
+class DrillRowOut(BaseModel):
+    id: str
+    kind: str
+    title: str
+    detail: str
+    owner: str | None
+    at: datetime | None
+    stage: str | None
+    amount: str | None
+    minutes: float | None
+    href: str
+
+
+class DrillOut(BaseModel):
+    metric: str
+    bucket: str | None
+    kind: str
+    total: int
+    rows: list[DrillRowOut]
+    nextAfterId: str | None
+
+
+@router.get("/drill", response_model=DrillOut)
+async def drill(
+    c: Context,
+    db: Db,
+    metric: Annotated[str, Query(min_length=1, max_length=40, pattern=r"^[a-z_]+$")],
+    bucket: Annotated[str | None, Query(max_length=40, pattern=r"^[a-z0-9_-]+$")] = None,
+    after_id: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> DrillOut:
+    kind, total, rows = await engine.drill(db, c, metric, bucket, after_id, limit)
+    return DrillOut(
+        metric=metric,
+        bucket=bucket,
+        kind=kind,
+        total=total,
+        rows=[
+            DrillRowOut(
+                id=str(r.id),
+                kind=r.kind,
+                title=r.title,
+                detail=r.detail,
+                owner=r.owner,
+                at=r.at,
+                stage=r.stage,
+                amount=r.amount,
+                minutes=r.minutes,
+                href=r.href,
+            )
+            for r in rows
+        ],
+        nextAfterId=str(rows[-1].id) if len(rows) == limit else None,
+    )
