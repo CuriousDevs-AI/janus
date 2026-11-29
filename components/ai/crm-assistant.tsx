@@ -110,7 +110,7 @@ export function CrmAssistant() {
         </>}
         sidebarFooter={<>
           <PrivateChatFooter hasSaved={Boolean(saved.turns?.length)} onForget={() => void saved.forget().then((done) => { if (done) setTurns(() => []); })} />
-          {manage && <Link className={sidebarLink} href="/settings?tab=ai"><Cpu className="size-3.5 shrink-0" />Manage AI key</Link>}
+          {manage && <button type="button" className={sidebarLink} disabled={!catalog.data} onClick={() => setSettingUp(true)}><Cpu className="size-3.5 shrink-0" />Manage AI key</button>}
         </>}
         placeholder="Ask about your leads, deals or follow-ups…"
         hint={`Enter to send · ${aiOn ? "written by the company's AI from your records" : "Janus rules · free"}`}

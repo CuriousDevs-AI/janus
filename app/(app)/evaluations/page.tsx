@@ -6,6 +6,7 @@ import { Lock, ShieldCheck, ThumbsUp, TriangleAlert, Zap } from "lucide-react";
 import { AiPageShell } from "@/components/ai/ai-shell";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { useSession } from "@/components/auth/session-provider";
+import { CompanyKeyButton } from "@/components/ai/company-key-button";
 import { useApi } from "@/lib/api/use-api";
 import { can } from "@/lib/permissions";
 import { Badge } from "@/components/ui/badge";
@@ -54,7 +55,7 @@ export default function AIDashboardPage() {
           : quality.error ? <p role="alert" className="text-sm text-danger">{quality.error}</p>
           : !features.length ? <div className="rounded-lg border border-dashed border-border bg-surface px-6 py-10 text-center">
             <h2 className="text-base font-semibold">No AI used this month yet</h2>
-            <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">With the company&apos;s key from <Link href="/settings?tab=ai" className="text-accent hover:underline">Settings → AI</Link>, each AI feature is measured here as people use it.</p>
+            <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">With the company&apos;s key (<CompanyKeyButton className="text-accent hover:underline">set it up</CompanyKeyButton>), each AI feature is measured here as people use it.</p>
           </div>
           : <section className="overflow-x-auto rounded-lg border border-border bg-surface">
             <h2 className="border-b border-border px-4 py-3 text-sm font-semibold">By AI feature</h2>

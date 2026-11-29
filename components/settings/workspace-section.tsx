@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowRight, Bell, Building2, ChevronDown, ChevronUp, Eye, EyeOff, Globe, GripVertical, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Pencil, Plus, Power, RefreshCw, Settings2, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, UsersRound, X } from "lucide-react";
+import { ArrowRight, Bell, Building2, ChevronDown, ChevronUp, Eye, EyeOff, Globe, GripVertical, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Pencil, Plus, Power, RefreshCw, Settings2, SlidersHorizontal, Sparkles, Sun, Type, UserRound, UsersRound, X } from "lucide-react";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { PrismColorPicker } from "@/components/shared/prism-color-picker";
@@ -193,8 +193,6 @@ function WorkspacesPanel() {
   const [saving, setSaving] = React.useState(false);
   const [settingsFor, setSettingsFor] = React.useState<string | null>(null);
   const [deactivateTarget, setDeactivateTarget] = React.useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
-  const [deleteConfirm, setDeleteConfirm] = React.useState("");
   const departments = workspaceDefinitions.filter((workspace) => workspace.id !== "business" && workspace.id !== "portfolio");
   const recordFor = (id: string) => records?.find((item) => item.type === id.replaceAll("-", "_"));
   const isOn = (workspace: (typeof departments)[number]) => workspace.id === "team-chat" || records === null ? workspace.status === "active" : Boolean(recordFor(workspace.id));
@@ -234,28 +232,14 @@ function WorkspacesPanel() {
     if (!record) return;
     setSaving(true);
     try {
-      await api(`/workspaces/${record.id}`, { method: "PATCH", body: JSON.stringify({ status: "inactive" }) });
+      await api(`/workspaces/${record.id}/deactivate`, { method: "POST" });
       setRecords((items) => items?.filter((item) => item.id !== record.id) ?? []);
       setDeactivateTarget(null);
       toast.success(`${record.name} deactivated. Its records are kept.`);
     } catch (error) { toast.error(message(error)); } finally { setSaving(false); }
   }
 
-  async function deleteWorkspace(id: string) {
-    const record = recordFor(id);
-    if (!record) return;
-    setSaving(true);
-    try {
-      await api(`/workspaces/${record.id}`, { method: "DELETE" });
-      setRecords((items) => items?.filter((item) => item.id !== record.id) ?? []);
-      setDeleteTarget(null);
-      setDeleteConfirm("");
-      toast.success(`${record.name} deleted permanently.`);
-    } catch (error) { toast.error(message(error)); } finally { setSaving(false); }
-  }
-
   const deactivateDef = deactivateTarget ? departments.find((w) => w.id === deactivateTarget) : null;
-  const deleteDef = deleteTarget ? departments.find((w) => w.id === deleteTarget) : null;
 
   return (
     <div className="flex flex-col gap-5">
@@ -289,7 +273,6 @@ function WorkspacesPanel() {
                 <Button size="sm" variant="outline" onClick={() => setSettingsFor(workspace.id)} className="gap-1.5 text-muted-foreground hover:text-foreground"><Pencil className="size-3" />Edit</Button>
                 <div className="flex items-center rounded-md border border-border bg-surface-2 p-0.5">
                   {workspace.id !== "team-chat" && <button type="button" onClick={() => setDeactivateTarget(workspace.id)} title="Deactivate" className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-warning-muted hover:text-warning"><Power className="size-3.5" /></button>}
-                  {workspace.id !== "team-chat" && <button type="button" onClick={() => setDeleteTarget(workspace.id)} title="Delete" className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-danger/10 hover:text-danger"><Trash2 className="size-3.5" /></button>}
                 </div>
                 <Link href={workspace.id === "crm-sales" ? "/dashboard?workspace=crm-sales" : workspace.id === "team-chat" ? "/team?workspace=team-chat" : `/workspace/${workspace.id}?workspace=${workspace.id}`}><Button size="sm">Open<ArrowRight className="size-3 ml-1" /></Button></Link>
               </div>
@@ -396,33 +379,6 @@ function WorkspacesPanel() {
       </Dialog>
 
       {/* Delete confirmation */}
-      <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!open) { setDeleteTarget(null); setDeleteConfirm(""); } }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete {deleteDef?.name ?? "workspace"} permanently</DialogTitle>
-            <DialogDescription>This will permanently delete the workspace and all its records. This action cannot be undone.</DialogDescription>
-          </DialogHeader>
-          <div className="rounded-md border border-danger/30 bg-danger/5 p-3 text-xs text-danger">
-            <p className="font-medium">Warning — this is permanent:</p>
-            <ul className="mt-1.5 list-inside list-disc space-y-1">
-              <li>All records, conversations and files will be deleted</li>
-              <li>Member access will be revoked</li>
-              <li>Automations and workflows will be removed</li>
-              <li>This cannot be reversed</li>
-            </ul>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Type &quot;{deleteDef?.name}&quot; to confirm</label>
-            <Input value={deleteConfirm} onChange={(e) => setDeleteConfirm(e.target.value)} placeholder={deleteDef?.name ?? "workspace name"} />
-          </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => { setDeleteTarget(null); setDeleteConfirm(""); }}>Cancel</Button>
-            <Button variant="destructive" disabled={saving || deleteConfirm !== deleteDef?.name} onClick={() => deleteTarget && void deleteWorkspace(deleteTarget)}>
-              {saving ? "Deleting…" : "Delete permanently"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* Workspace settings sidebar panel */}
       {settingsFor && <WorkspaceSettingsDialog workspaceId={settingsFor as WorkspaceId} name={recordFor(settingsFor)?.name || departments.find((w) => w.id === settingsFor)?.name || settingsFor} onClose={() => { setSettingsFor(null); loadAndApplyAppearance(currentWorkspaceId); }} />}

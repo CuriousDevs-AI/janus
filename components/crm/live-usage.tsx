@@ -1,11 +1,11 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import { AiPageShell } from "@/components/ai/ai-shell";
 import { FilterChips, StatTile } from "@/components/shared/stat-tile";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
+import { CompanyKeyButton } from "@/components/ai/company-key-button";
 
 type Usage = { id: string; date: string; provider: string; model: string; feature: string; status: "pending" | "succeeded" | "failed"; inputTokens: number | null; outputTokens: number | null; costUsd: string | null; errorCode: string | null };
 type Line = { name: string; calls: number; costUsd: string };
@@ -63,7 +63,7 @@ export function LiveUsage() {
             })}</ul>
           </section>
 
-          {!s.calls ? <p className="rounded-lg border border-border bg-surface px-4 py-6 text-sm text-muted-foreground">No AI calls {thisMonth ? "this month yet" : "that month"}. Janus answers with its own rules for free; with the company&apos;s key from <Link href="/settings?tab=ai" className="text-accent hover:underline">Settings → AI</Link>, each AI answer is counted here.</p>
+          {!s.calls ? <p className="rounded-lg border border-border bg-surface px-4 py-6 text-sm text-muted-foreground">No AI calls {thisMonth ? "this month yet" : "that month"}. Janus answers with its own rules for free; with the company&apos;s key (<CompanyKeyButton className="text-accent hover:underline">set it up</CompanyKeyButton>), each AI answer is counted here.</p>
             : <>
               <div className="grid gap-4 lg:grid-cols-2">{([["By model", s.byModel], ["By what it was used for", s.byFeature]] as const).map(([title, list]) => <section key={title} className="rounded-lg border border-border bg-surface p-4">
                 <h2 className="text-sm font-semibold">{title}</h2>

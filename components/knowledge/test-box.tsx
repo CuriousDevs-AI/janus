@@ -1,5 +1,6 @@
 "use client";
 
+import { CompanyKeyButton } from "@/components/ai/company-key-button";
 import * as React from "react";
 import Link from "next/link";
 import { Search, Sparkles } from "lucide-react";
@@ -74,7 +75,7 @@ export function TestBox({ workspace, area, asker, examples, aiConfigured, empty 
             <BasedOn sources={answer.sources} workspace={workspace} empty="The answer cites none of the passages: check it before you trust it." />
           </>
           : answer.reason === "ai_not_configured"
-            ? <p className="text-sm">An AI answer needs your company&apos;s AI key. <Link href="/settings?tab=ai" className="font-medium text-accent hover:underline">Add it in Settings → AI</Link>. The passages below are what AI would answer from.</p>
+            ? <p className="text-sm">An AI answer needs your company&apos;s AI key: <CompanyKeyButton>add it</CompanyKeyButton>. The passages below are what AI would answer from.</p>
             : <p className="text-sm">Not in your knowledge yet, so AI would say it will check instead of guessing. Add a fact or a document that answers it.</p>}
       </div>}
 

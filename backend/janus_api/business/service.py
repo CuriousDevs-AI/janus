@@ -148,12 +148,26 @@ async def list_workspaces(
 async def create_workspace(
     db: AsyncSession, tenant_id: int, user_id: int, data: schemas.WorkspaceCreate, ip: str
 ) -> schemas.WorkspaceOut:
-    if await db.scalar(
-        select(BusinessWorkspace.id).where(
+    found = await db.scalar(
+        select(BusinessWorkspace).where(
             BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.workspace_type == data.type
         )
-    ):
+    )
+    if found is not None and found.status == "active":
         raise ApiError("workspace_exists", "This workspace already exists for the business.", 409)
+    if found is not None:
+        # Switched off before: switching it on again brings back everything it had.
+        found.status = "active"
+        await db.flush()
+        record(
+            db,
+            "business.workspace_reactivated",
+            tenant_id=tenant_id,
+            user_id=user_id,
+            ip=ip,
+            details={"workspace_id": found.id, "type": found.workspace_type},
+        )
+        return workspace_out(found, "owner")
     item = BusinessWorkspace(
         tenant_id=tenant_id,
         workspace_type=data.type,
@@ -187,6 +201,30 @@ async def create_workspace(
         details={"workspace_id": item.id, "type": data.type},
     )
     return workspace_out(item, "owner")
+
+
+async def deactivate_workspace(
+    db: AsyncSession, tenant_id: int, user_id: int, workspace_id: int, ip: str
+) -> None:
+    """Switches a workspace off: it leaves the menus and its people lose it, and every record it
+    holds is kept, so switching it on again brings all of it back."""
+    item = await db.scalar(
+        select(BusinessWorkspace).where(
+            BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.id == workspace_id
+        )
+    )
+    if item is None or item.status != "active":
+        raise ApiError("not_found", "Workspace not found.", 404)
+    item.status = "inactive"
+    await db.flush()
+    record(
+        db,
+        "business.workspace_deactivated",
+        tenant_id=tenant_id,
+        user_id=user_id,
+        ip=ip,
+        details={"workspace_id": item.id, "type": item.workspace_type},
+    )
 
 
 async def list_workspace_members(

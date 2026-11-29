@@ -102,14 +102,15 @@ export const crmNavSections: NavSection[] = [
   },
   aiAutomationSection("crm-sales"),
   {
+    // Only what sales needs set up or looked after. Company-wide things (approvals across every
+    // department, the audit trail, people and access) live in Business Management, once.
     title: "CRM Management",
     items: [
-      { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
-      { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
-      { label: "Integrations", href: "/integrations", icon: Plug, requiredPermission: "settings:manage" },
-      { label: "Approvals", href: "/approvals", icon: ShieldCheck, requiredPermission: "approvals:manage" },
       { label: "Notifications", href: "/notifications", icon: Bell },
-      { label: "Audit Logs", href: "/audit", icon: ScrollText, requiredPermission: "settings:manage" },
+      { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
+      { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
+      { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage" },
+      { label: "Integrations", href: "/integrations", icon: Plug, requiredPermission: "settings:manage" },
     ],
   },
 ];

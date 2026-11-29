@@ -75,7 +75,7 @@ export function LiveNotifications() {
       </section>}
       {company && company.attention.length > 0 && <section className="rounded-lg border border-border bg-surface p-4">
         <h2 className="text-sm font-semibold">Across the company</h2>
-        <ul className="mt-2 divide-y divide-border">{company.attention.map((item, index) => <li key={index}><Link href={item.to} className="flex items-start justify-between gap-3 py-2 text-sm hover:text-accent"><span className="flex items-start gap-2"><span className={dot(item.severity)} aria-hidden />{item.text}</span><ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden /></Link></li>)}</ul>
+        <ul className="mt-2 divide-y divide-border">{company.attention.map((item, index) => <li key={index}><Link href={item.to} className="flex items-start justify-between gap-3 py-2 text-sm hover:text-accent"><span className="flex items-start gap-2"><span className={dot(item.severity)} aria-hidden />{item.text}</span><span className="flex shrink-0 items-center gap-1.5">{item.to.startsWith("/portfolio") && <span className="border border-border px-1.5 text-[10px] text-muted-foreground">Portfolio</span>}<ArrowRight className="mt-0.5 size-4 text-muted-foreground" aria-hidden /></span></Link></li>)}</ul>
       </section>}
       <section className="rounded-lg border border-border bg-surface p-4">
         <h2 className="flex items-center gap-2 text-sm font-semibold"><Megaphone className="size-4 text-accent" aria-hidden />Team announcements</h2>

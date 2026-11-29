@@ -56,6 +56,14 @@ export function SourcesPage() {
 
   const sources = React.useMemo(() => list.data?.sources ?? [], [list.data]);
   const limits = list.data?.limits;
+  // Whether new knowledge waits for approval before AI uses it: changed here, where it applies.
+  const setReview = async (requireReview: boolean) => {
+    try {
+      await api("/knowledge/settings", { method: "PUT", body: JSON.stringify({ requireReview }) });
+      toast.success(requireReview ? "New sources now wait for review before AI uses them." : "AI now uses new sources as soon as they are ready.");
+      list.reload();
+    } catch (error) { toast.error(message(error)); }
+  };
   // Where the person may add: the page's workspace first, then the company-wide.
   const addable = (list.data?.areas ?? []).filter((a) => a.canManage);
   const manage = addable.length > 0;
@@ -150,7 +158,8 @@ export function SourcesPage() {
                 {limits && `${formatBytes(limits.usedBytes)} of ${formatBytes(limits.maxCompanyBytes)} of files used`}
                 {failed > 0 && ` · ${failed} failed`}
                 {waiting > 0 && ` · ${waiting} waiting for review`}
-                {limits?.requireReview && <> · New sources wait for review (<Link href="/settings?tab=knowledge" className="hover:underline">change</Link>)</>}
+                {limits && limits.canManage && <> · <button type="button" className="hover:underline" onClick={() => void setReview(!limits.requireReview)}>{limits.requireReview ? "New sources wait for review (stop waiting)" : "New sources are used at once (review them first)"}</button></>}
+                {limits && !limits.canManage && limits.requireReview && " · New sources wait for review"}
                 {!manage && " · Read only: the people who run this workspace change its knowledge"}
               </p>
             </div>

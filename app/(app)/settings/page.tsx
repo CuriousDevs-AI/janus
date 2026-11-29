@@ -143,7 +143,8 @@ function SettingsPageInner() {
                 : { title: "Settings", description: "Manage your profile, access, notifications and business configuration." };
 
   function setTab(tab: SettingsTab) {
-    router.replace(`/settings?tab=${tab}`);
+    // Stay in the workspace the page was opened in.
+    router.replace(`/settings?tab=${tab}${workspaceId !== "business" ? `&workspace=${workspaceId}` : ""}`);
   }
 
   return (

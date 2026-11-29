@@ -48,6 +48,17 @@ async def create_workspace(
     )
 
 
+@router.post("/workspaces/{workspace_id}/deactivate", status_code=204)
+async def deactivate_workspace(
+    workspace_id: int, actor: Owner, db: Db, request: Request
+) -> Response:
+    """Switch a workspace off, keeping its records; activating it again brings them back."""
+    await service.deactivate_workspace(
+        db, actor.session.tenant_id, actor.user.id, workspace_id, request_ip(request)
+    )
+    return Response(status_code=204)
+
+
 @router.get("/workspaces/{workspace_id}/members", response_model=list[schemas.WorkspaceMemberOut])
 async def workspace_members(
     workspace_id: int, actor: CurrentActor, db: Db
