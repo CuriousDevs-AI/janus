@@ -4,6 +4,7 @@ import * as React from "react";
 import { Banknote, CalendarOff, Clock, Coins, FileCheck2, Handshake, Landmark, PackageX, Receipt, Scale, Siren, Timer, TrendingDown, TriangleAlert, Users, Wallet } from "lucide-react";
 import { FilterChips } from "@/components/shared/stat-tile";
 import { AiNoCompany, AiPageShell } from "@/components/ai/ai-shell";
+import { AssistantChat, ModelLine } from "@/components/ai/assistant-chat";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import { Intelligence, usePortfolioApi, type DepartmentChat, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
@@ -62,12 +63,16 @@ export function DepartmentIntelligence({ workspaceId, workspaceName }: { workspa
   const [period, setPeriod] = React.useState<PortfolioPeriodKey>("month");
   const summary = usePortfolioApi<PortfolioSummary>(allowed ? `/portfolio/summary?period=${period}` : null, { keepPrevious: true });
   const company = summary.data?.companies.find((item) => item.current);
-  return <AiPageShell page="assistant" title="AI Assistant"
+  return <AiPageShell page="assistant" title="Janus Intelligence"
     description={`Ask ${department.name} questions in plain words. Answers come from the records of ${company?.name ?? "your business"}, with the figure behind each one. Janus does not guess, and says when the records cannot answer.`}
-    actions={<FilterChips label="Period" value={period} options={periods} onChange={setPeriod} />}>
-    {!allowed ? <p className="border border-border bg-surface-2 px-4 py-3 text-sm text-muted-foreground">The {department.name} assistant answers from the company&apos;s overall figures, which your role does not include. Ask an owner or admin, or use the pages of this workspace.</p>
+    actions={allowed ? <FilterChips label="Period" value={period} options={periods} onChange={setPeriod} /> : undefined}>
+    {!allowed ? <AssistantChat name={`Janus · ${department.name}`} subtitle="Answers from the company's overall figures"
+        welcome={{ title: `Ask about ${department.name}`, text: "Janus answers from the company's records, with the figure behind each answer." }}
+        suggestions={department.questions.map(([text, icon]) => ({ text, icon }))} turns={[]} onAsk={() => undefined} onNewChat={() => undefined}
+        model={<ModelLine>Janus rules (no AI) · free</ModelLine>} placeholder={department.placeholder} hint=""
+        locked={<>This assistant reads the company&apos;s overall figures (money, payroll), which your role does not include. Ask an owner or admin for access, or use the pages of this workspace.</>} />
       : summary.error && !summary.data ? <p role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">Janus could not read this company&apos;s records: {summary.error}</p>
       : !company ? <AiNoCompany loading={summary.loading} onRetry={summary.reload} />
-      : <Intelligence key={workspaceId} list={[company]} company={company} period={summary.data?.period} department={department} />}
+      : <Intelligence key={workspaceId} list={[company]} company={company} period={summary.data?.period} department={department} workspace={workspaceId} />}
   </AiPageShell>;
 }

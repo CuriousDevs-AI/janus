@@ -677,17 +677,30 @@ class AssistantOut(BaseModel):
 @router.post("/assistant", response_model=AssistantOut)
 async def assistant(data: AssistantIn, c: Context, db: Db) -> AssistantOut:
     """A salesperson's question, answered from their own CRM (their scope), this month."""
+    from janus_api.ai import chats
     from janus_api.crm import assistant as crm_assistant
 
-    found, mode = await crm_assistant.ask(db, c, data.question.strip())
-    return AssistantOut(
-        question=data.question.strip(),
+    question = data.question.strip()
+    found, mode = await crm_assistant.ask(db, c, question)
+    out = AssistantOut(
+        question=question,
         answer=found.text,
         mode=mode,
         intent=found.intent,
         items=[AssistantItem(label=i.label, detail=i.detail, href=i.href) for i in found.items],
         canAnswer=crm_assistant.CAN_ANSWER,
     )
+    # Kept in the asker's own chat, which nobody else can read.
+    await chats.save_turn(
+        db,
+        c.tenant_id,
+        c.scope.user_id,
+        "crm-sales",
+        question,
+        found.text,
+        {"mode": mode, "intent": found.intent, "items": [i.model_dump() for i in out.items]},
+    )
+    return out
 
 
 # ── What changed ──

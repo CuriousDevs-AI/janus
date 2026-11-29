@@ -35,19 +35,19 @@ export function JanusIntelligence({ requested }: { requested: string | null }) {
   const summary = usePortfolioApi<PortfolioSummary>(`/portfolio/summary?period=${period}`, { keepPrevious: true });
   const company = summary.data?.companies.find((item) => item.current);
 
-  return <AiPageShell page="assistant" title="AI Assistant"
+  return <AiPageShell page="assistant" title="Janus Intelligence"
     description={view === "ask" ? `Ask about ${company?.name ?? "your business"} in plain words. Janus answers from its records and shows the figure behind each answer.`
       : view === "advisor" ? `Janus as your business advisor: how each part of ${company?.name ?? "the business"} stands, what it sees and why it matters, what went wrong this week, and a 30-day plan it keeps and checks.`
       : view === "todo" ? "Everything waiting on someone, most urgent first: overdue money, approvals, filings and late work. Open one to deal with it."
       : "What Janus may use beside your records: facts you told it, documents you added and the plan you keep in Advisor. Everyone who can see the company's figures can see it, and Janus never remembers anything on its own."}
     actions={view === "ask" ? <FilterChips label="Period" value={period} options={periods} onChange={setPeriod} /> : undefined}>
-    <nav className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-lg bg-surface-2 p-1" aria-label="AI Assistant sections">
+    <nav className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-lg bg-surface-2 p-1" aria-label="Janus Intelligence sections">
       {views.map((item) => <Link key={item.value} replace scroll={false} href={`/ai?workspace=business&view=${item.value}`} aria-current={item.value === view ? "page" : undefined}
         className={`shrink-0 rounded-sm px-3 py-2 text-xs transition-colors ${item.value === view ? "bg-surface font-medium text-foreground shadow-sm" : "text-muted-foreground hover:bg-surface/70 hover:text-foreground"}`}>{item.label}</Link>)}
     </nav>
     {summary.error && !summary.data ? <p role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">Janus could not read this company&apos;s records: {summary.error}</p>
       : !company ? <AiNoCompany loading={summary.loading} onRetry={summary.reload} />
-      : view === "ask" ? <Intelligence list={[company]} company={company} period={summary.data?.period} />
+      : view === "ask" ? <Intelligence list={[company]} company={company} period={summary.data?.period} offset={290} />
       : view === "advisor" ? <Advisor company={company} />
       : view === "todo" ? <WorkInbox list={[company]} />
       : <KnowledgeCard list={[company]} bare />}

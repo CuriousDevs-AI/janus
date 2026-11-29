@@ -1,10 +1,14 @@
-from typing import Annotated
+import json
+from datetime import datetime
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 
-from janus_api.ai import schemas, service
+from janus_api.ai import chats, schemas, service
 from janus_api.auth.service import Actor
-from janus_api.core.deps import Db, request_ip, require
+from janus_api.core.deps import CurrentActor, Db, request_ip, require
+from janus_api.core.errors import ApiError
 
 router = APIRouter(prefix="/v1/ai", tags=["AI settings"])
 AIManager = Annotated[Actor, Depends(require("ai:manage"))]
@@ -56,3 +60,48 @@ async def usage(
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
 ) -> list[schemas.UsageOut]:
     return await service.list_usage(db, after_id, limit)
+
+
+# ── Janus Intelligence chats: each person's own, in each workspace ──
+ChatWorkspace = Annotated[str, Path(pattern=r"^[a-z][a-z-]{1,39}$")]
+
+
+class ChatTurnIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=8000)
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChatTurnOut(BaseModel):
+    id: str
+    question: str
+    answer: str
+    meta: dict[str, Any]
+    createdAt: datetime
+
+
+@router.get("/chats/{workspace}", response_model=list[ChatTurnOut])
+async def my_chat(workspace: ChatWorkspace, actor: CurrentActor, db: Db) -> list[ChatTurnOut]:
+    """Your own chat in this workspace. Nobody else can read it, owners and admins included."""
+    turns = await chats.history(db, actor.session.tenant_id, actor.user.id, workspace)
+    return [ChatTurnOut.model_validate(turn) for turn in turns]
+
+
+@router.post("/chats/{workspace}", status_code=204)
+async def keep_turn(
+    workspace: ChatWorkspace, data: ChatTurnIn, actor: CurrentActor, db: Db
+) -> Response:
+    """Keeps a question answered on the page (Janus rules) in your own chat."""
+    if len(json.dumps(data.meta)) > 20_000:
+        raise ApiError("chat_too_large", "This answer is too large to keep.", 422)
+    await chats.save_turn(
+        db, actor.session.tenant_id, actor.user.id, workspace, data.question, data.answer, data.meta
+    )
+    return Response(status_code=204)
+
+
+@router.delete("/chats/{workspace}", status_code=204)
+async def forget_chat(workspace: ChatWorkspace, actor: CurrentActor, db: Db) -> Response:
+    await chats.forget(db, actor.session.tenant_id, actor.user.id, workspace)
+    return Response(status_code=204)

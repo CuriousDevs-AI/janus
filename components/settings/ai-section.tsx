@@ -9,9 +9,9 @@ import { SectionCard } from "@/components/settings/section-ui";
 import { Button } from "@/components/ui/button";
 import { can } from "@/lib/permissions";
 import { useSession } from "@/components/auth/session-provider";
-import { SetupModelDialog, providerName, type AiProvider, type KeyTarget, type PortfolioModels } from "@/features/portfolio";
+import { SetupModelDialog, providerName, type AiProvider, type PortfolioModels } from "@/features/portfolio";
+import { companyKeyTarget, type CompanyKey } from "@/components/ai/company-key";
 
-interface Credential { id: string; provider: AiProvider; model: string; keyLastFour: string; baseUrl: string | null; enabled: boolean; updatedAt: string }
 interface Completion { text: string }
 
 /**
@@ -22,7 +22,7 @@ interface Completion { text: string }
 export function AISection() {
   const session = useSession();
   const manage = can(session, "ai:manage");
-  const keys = useApi<Credential[]>(manage ? "/ai/credentials" : null);
+  const keys = useApi<CompanyKey[]>(manage ? "/ai/credentials" : null);
   const catalog = useApi<PortfolioModels>(manage ? "/portfolio/intelligence/models" : null);
   const [editing, setEditing] = React.useState<AiProvider | "new" | null>(null);
 
@@ -45,7 +45,7 @@ export function AISection() {
           {saved.map((key) => <SavedKey key={key.provider} credential={key} onChange={() => setEditing(key.provider)} onChanged={keys.reload} />)}
         </ul>}
         {saved.length > 0 && editing === null && <Button variant="outline" className="w-fit" disabled={!catalog.data} onClick={() => setEditing("new")}><KeyRound className="size-4" />Add another provider</Button>}
-        {editing !== null && catalog.data && <SetupModelDialog models={catalog.data} target={target(saved)} start={editing === "new" ? undefined : { provider: editing }}
+        {editing !== null && catalog.data && <SetupModelDialog models={catalog.data} target={companyKeyTarget(saved)} start={editing === "new" ? undefined : { provider: editing }}
           onClose={() => setEditing(null)} onSaved={() => { setEditing(null); keys.reload(); }} />}
         <p className="text-xs text-muted-foreground">The first working key is used. AI help in chats, Janus Intelligence and Knowledge answers share one monthly budget, shown under AI Usage &amp; Cost.</p>
       </div>
@@ -53,19 +53,7 @@ export function AISection() {
   );
 }
 
-/** The company's key, set up with the same dialog as the Portfolio's. */
-function target(keys: Credential[]): KeyTarget {
-  return {
-    path: "/ai/credentials",
-    keys,
-    description: "Janus sends the provider only the records behind each question, and answers only from them.",
-    note: "The key is the company's. Chat suggestions, Janus Intelligence, Knowledge answers and workflows' AI steps all use it; the provider bills the key's account and Janus adds no charge.",
-    ready: (name) => `${name} is ready for the whole company.`,
-    optionId: (provider) => provider,
-  };
-}
-
-function SavedKey({ credential, onChange, onChanged }: { credential: Credential; onChange: () => void; onChanged: () => void }) {
+function SavedKey({ credential, onChange, onChanged }: { credential: CompanyKey; onChange: () => void; onChanged: () => void }) {
   const [busy, setBusy] = React.useState<"test" | "remove" | null>(null);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | null>(null);
   async function test() {
