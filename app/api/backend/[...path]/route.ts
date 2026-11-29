@@ -8,8 +8,14 @@ import { sequencesRoutes } from "@/lib/api/routes/sequences";
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
 const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes];
 
-const accessCookie = "janus_access";
-const refreshCookie = "janus_refresh";
+// A browser shares cookies across every port of one host, so two local copies of Janus (the app on
+// :3011 and a branch's copy on :3021, say) would overwrite each other's sign-in and sign you out.
+// Outside production each port keeps its own cookies; in production the names stay as they are.
+function cookieNames(request: NextRequest) {
+  const port = process.env.NODE_ENV === "production" ? "" : new URL(request.url).port;
+  const suffix = port ? `_${port}` : "";
+  return { accessCookie: `janus_access${suffix}`, refreshCookie: `janus_refresh${suffix}` };
+}
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
 const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification"]);
 
@@ -30,6 +36,7 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
   if (mutating && request.headers.get("origin") !== (process.env.JANUS_APP_ORIGIN || new URL(request.url).origin)) {
     return error("invalid_origin", "Reload Janus and try again.", 403);
   }
+  const { accessCookie, refreshCookie } = cookieNames(request);
   const access = request.cookies.get(accessCookie)?.value;
   // A customer on a browser call link has no account: the link's token is the key.
   const publicRoute = publicAuth.has(route) || route.startsWith("invitations/") || route.startsWith("public/calls/");
