@@ -28,7 +28,7 @@ from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import record
@@ -37,6 +37,7 @@ from janus_api.business.models import (
     AutomationNotice,
     AutomationWorkflow,
     AutomationWorkflowVersion,
+    BusinessWorkspace,
 )
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
@@ -900,10 +901,16 @@ async def enqueue_event(
                 (AutomationWorkflowVersion.workflow_id == AutomationWorkflow.id)
                 & (AutomationWorkflowVersion.version == AutomationWorkflow.live_version),
             )
+            .outerjoin(BusinessWorkspace, BusinessWorkspace.id == AutomationWorkflow.workspace_id)
             .where(
                 AutomationWorkflow.tenant_id == tenant_id,
                 AutomationWorkflow.status == "active",
                 AutomationWorkflowVersion.trigger["type"].astext == event,
+                # A workspace the Owner switched off keeps its workflows but runs none of them.
+                or_(
+                    AutomationWorkflow.workspace_id.is_(None),
+                    BusinessWorkspace.status == "active",
+                ),
             )
             .order_by(AutomationWorkflow.id)
         )

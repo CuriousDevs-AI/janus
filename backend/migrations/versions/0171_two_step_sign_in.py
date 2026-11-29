@@ -9,7 +9,7 @@
   whose tenant is this company), checked in the database.
 
 Revision ID: 0171
-Revises: 0151
+Revises: 0170
 """
 
 from collections.abc import Sequence
@@ -19,7 +19,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import ARRAY
 
 revision: str = "0171"
-down_revision: str = "0151"
+down_revision: str = "0170"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

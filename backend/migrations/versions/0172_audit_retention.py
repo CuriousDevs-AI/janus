@@ -8,7 +8,7 @@ remove anything less than a year old.
 An index on (tenant_id, created_at) serves the date filters and the purge.
 
 Revision ID: 0172
-Revises: 0151
+Revises: 0171
 """
 
 from collections.abc import Sequence
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0172"
-down_revision: str = "0151"
+down_revision: str = "0171"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

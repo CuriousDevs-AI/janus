@@ -3,6 +3,8 @@
 import * as React from "react";
 import Link from "next/link";
 import { AiNoCompany, AiPageShell } from "@/components/ai/ai-shell";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 import { FilterChips } from "@/components/shared/stat-tile";
 import { Advisor, Intelligence, KnowledgeCard, usePortfolioApi, WorkInbox, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
 
@@ -32,7 +34,11 @@ const periods: { value: PortfolioPeriodKey; label: string }[] = [
 export function JanusIntelligence({ requested }: { requested: string | null }) {
   const view = intelligenceView(requested);
   const [period, setPeriod] = React.useState<PortfolioPeriodKey>("month");
-  const summary = usePortfolioApi<PortfolioSummary>(`/portfolio/summary?period=${period}`, { keepPrevious: true });
+  const session = useSession();
+  // It reads this company's own figures (the Portfolio summary of this one company), which the
+  // server gives to roles holding portfolio:read.
+  const allowed = can(session, "portfolio:read");
+  const summary = usePortfolioApi<PortfolioSummary>(allowed ? `/portfolio/summary?period=${period}&company=current` : null, { keepPrevious: true });
   const company = summary.data?.companies.find((item) => item.current);
 
   return <AiPageShell page="assistant" title="Janus Intelligence"
@@ -45,7 +51,8 @@ export function JanusIntelligence({ requested }: { requested: string | null }) {
       {views.map((item) => <Link key={item.value} replace scroll={false} href={`/ai?workspace=business&view=${item.value}`} aria-current={item.value === view ? "page" : undefined}
         className={`shrink-0 rounded-sm px-3 py-2 text-xs transition-colors ${item.value === view ? "bg-surface font-medium text-foreground shadow-sm" : "text-muted-foreground hover:bg-surface/70 hover:text-foreground"}`}>{item.label}</Link>)}
     </nav>
-    {summary.error && !summary.data ? <p role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">Janus could not read this company&apos;s records: {summary.error}</p>
+    {!allowed ? <p className="rounded-lg border border-border bg-surface px-4 py-3 text-sm text-muted-foreground">Janus Intelligence for the business answers from the company&apos;s figures, which your role does not include. Ask the Owner if you need them.</p>
+      : summary.error && !summary.data ? <p role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">Janus could not read this company&apos;s records: {summary.error}</p>
       : !company ? <AiNoCompany loading={summary.loading} onRetry={summary.reload} />
       : view === "ask" ? <Intelligence list={[company]} company={company} period={summary.data?.period} offset={290} />
       : view === "advisor" ? <Advisor company={company} />

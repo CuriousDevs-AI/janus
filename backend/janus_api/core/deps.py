@@ -32,7 +32,10 @@ TWO_STEP_OPEN = ("/v1/me/two-step", "/v1/auth/logout", "/v1/me/switch-tenant")
 async def current_actor(db: Db, credentials: Credentials, request: Request) -> Actor:
     if credentials is None:
         raise ApiError("unauthorized", "Sign in to continue.", 401)
-    actor = await authenticate(db, credentials.credentials)
+    # A router dependency (business.access.workspace_on) may already have signed this request in.
+    cached: Actor | None = getattr(request.state, "actor", None)
+    actor = cached or await authenticate(db, credentials.credentials)
+    request.state.actor = actor
     path = request.url.path
     if actor.two_step_missing and not (
         (path == "/v1/me" and request.method == "GET") or path.startswith(TWO_STEP_OPEN)

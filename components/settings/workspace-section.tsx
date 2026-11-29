@@ -2,8 +2,8 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { ArrowRight, Bell, Building2, ChevronDown, ChevronUp, Eye, EyeOff, GripVertical, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Pencil, Plus, Power, RefreshCw, Settings2, Sparkles, Sun, Type, UserRound, UsersRound } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowRight, ChevronDown, ChevronUp, Eye, EyeOff, GripVertical, Monitor, Moon, Palette, PanelLeft, Pencil, Plus, Power, RefreshCw, Settings2, Sparkles, Sun, Type } from "lucide-react";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { PrismColorPicker } from "@/components/shared/prism-color-picker";
@@ -27,10 +27,8 @@ import { api, message } from "@/lib/api/client";
 import { useApi as apiUse } from "@/lib/api/use-api";
 import { scoped } from "@/lib/company";
 import { applyAppearance, clearAppearance, loadAndApplyAppearance } from "@/lib/appearance";
-import { CompanyProfileSection } from "@/components/settings/company-profile-section";
-import { OrgProfileSection } from "@/components/settings/org-profile-section";
-import { ProfileCard } from "@/components/settings/profile-card";
-import { BillingSection } from "@/components/settings/billing-section";
+import { CompanyProfile } from "@/components/business/company-profile";
+import { can } from "@/lib/permissions";
 import { formatCurrencyINR } from "@/lib/utils";
 import { LiveBusinessOverview } from "@/components/business/business-overview";
 import { inr, usePortfolioApi, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
@@ -39,59 +37,46 @@ import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 
 
+/** Business Settings, one tab each. The company's identity has one home: Company Profile. */
+const SETTINGS_SECTIONS = [["profile", "Company Profile"], ["structure", "Organization Structure"], ["security", "Access & Security"], ["data", "Export Your Data"]];
+
 export function WorkspaceSection() {
   const searchParams = useSearchParams();
+  const router = useRouter();
   const view = searchParams.get("view");
-  const requestedSection = searchParams.get("section");
-  const [settingsSection, setSettingsSection] = React.useState(() => requestedSection || "profile");
+  const requested = searchParams.get("section");
+  // Older links: the Organization Profile is now part of Company Profile; Administration and
+  // billing moved to their own pages.
+  const section = requested === "org-profile" || !SETTINGS_SECTIONS.some(([value]) => value === requested) ? "profile" : requested!;
+  React.useEffect(() => {
+    if (view === "administration") router.replace(requested === "profile" ? "/account?tab=profile&workspace=business" : "/settings?tab=workspace&view=settings&section=profile&workspace=business");
+    if (view === "settings" && requested === "billing") router.replace("/business/billing?workspace=business");
+  }, [view, requested, router]);
 
   if (view === "overview") return <BusinessOverviewPanel />;
   if (view === "workspaces") return <WorkspacesPanel />;
-  if (view === "administration") return <AdministrationPanel section={requestedSection} />;
-  if (view === "settings" && requestedSection === "billing") return <BillingSection />;
-  if (view === "settings" && requestedSection === "org-profile") return <OrgProfileSection />;
+  if (view === "administration" || (view === "settings" && requested === "billing")) return null;
 
-  const settingsSections = [["profile", "Company Profile"], ["org-profile", "Organization Profile"], ["structure", "Organization Structure"], ["security", "Access & Security"], ["data", "Export Your Data"]];
+  const open = (value: string) => router.replace(`/settings?tab=workspace&view=settings&section=${value}&workspace=business`, { scroll: false });
   return (
     <div className="flex flex-col gap-5">
-      <SectionTabs items={settingsSections} value={settingsSection} onChange={setSettingsSection} />
+      <SectionTabs items={SETTINGS_SECTIONS} value={section} onChange={open} />
       <main className="min-w-0">
-          {settingsSection === "profile" && <CompanyProfileSection />}
-          {settingsSection === "org-profile" && <OrgProfileSection />}
-          {settingsSection === "structure" && <SectionCard title="Organization structure" description="Organize your teams, departments and workspace ownership."><RealStructure /></SectionCard>}
-          {settingsSection === "security" && <SectionCard title="Who can get in" description="Everyone with access to this business, from its member list. Check it whenever someone leaves."><LiveAccessReview /></SectionCard>}
-          {settingsSection === "data" && <SectionCard title="Export your records" description="Everything your business keeps in Janus, as spreadsheets you own."><LiveDataExport /></SectionCard>}
+          {section === "profile" && <CompanyProfile />}
+          {section === "structure" && <SectionCard title="Organization structure" description="The company's departments and who heads them, kept in HR & People."><RealStructure /></SectionCard>}
+          {section === "security" && <SectionCard title="Who can get in" description="Everyone with access to this business, from its member list. Check it whenever someone leaves."><LiveAccessReview /></SectionCard>}
+          {section === "data" && <SectionCard title="Export your records" description="Everything your business keeps in Janus, as spreadsheets you own."><LiveDataExport /></SectionCard>}
       </main>
     </div>
   );
 }
 
-function AdministrationPanel({ section }: { section: string | null }) {
-  if (section === "profile") return <ProfileCard />;
-  if (section === "billing") return <BillingSection />;
-
-  const sections = [
-    { title: "Profile", description: "Your name, phone and sign-in email, and the companies you belong to.", href: "/settings?tab=workspace&view=administration&section=profile&workspace=business", icon: UserRound },
-    { title: "Organization Profile", description: "Company identity, contact details, timezone, currency and regional preferences.", href: "/settings?tab=workspace&view=settings&section=org-profile&workspace=business", icon: Building2 },
-    { title: "People & Access", description: "Members, invitations, roles, permissions and workspace access.", href: "/settings?tab=team&workspace=business", icon: UsersRound },
-    { title: "Notifications", description: "The Monday summary, alerts when a company needs you, and this browser's notifications.", href: "/settings?tab=notifications&workspace=business", icon: Bell },
-    { title: "Security & Sessions", description: "Your password, and every device signed in as you.", href: "/settings?tab=security&workspace=business", icon: LockKeyhole },
-  ];
-
-  return <div className="flex flex-col gap-5">
-    <div><p className="text-[11px] font-medium uppercase tracking-wide text-accent">Administration</p><h2 className="mt-1 text-xl font-semibold tracking-tight">Administration</h2><p className="mt-1 text-sm text-muted-foreground">Manage your Janus account, team access and everyday preferences from one place.</p></div>
-    <SectionCard title="Account administration" description="Common controls for the people and settings that keep your business running.">
-      <div className="grid gap-3 sm:grid-cols-2">
-        {sections.map(({ title, description, href, icon: Icon }) => <Link key={title} href={href} className="group rounded-lg border border-border bg-surface p-4 transition-colors hover:border-accent-border hover:bg-surface-2"><div className="flex items-start gap-3"><span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-accent-muted text-accent"><Icon className="size-4" /></span><span className="min-w-0 flex-1"><span className="flex items-center justify-between gap-2 text-sm font-medium text-foreground">{title}<ArrowRight className="size-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-accent" /></span><span className="mt-1 block text-xs leading-5 text-muted-foreground">{description}</span></span></div></Link>)}
-      </div>
-    </SectionCard>
-  </div>;
-}
-
 function BusinessOverviewPanel() {
   const session = useSession();
-  const canReadReports = session.permissions.includes("*") || session.permissions.includes("reports:read");
-  const canView = canReadReports;
+  // The menu, this page and /business/reports/summary all use reports:read; the company's own
+  // figures beside it come from /portfolio/summary for this company only, which needs portfolio:read.
+  const canView = can(session, "reports:read");
+  const canReadFigures = canView && can(session, "portfolio:read");
   const live = apiUse<{ leads: number; openDeals: number; wonDeals: number; pipelineValue: string; unavailable: string[] }>(canView ? "/business/reports/summary" : null);
   const data = live.data;
   const loading = live.loading;
@@ -103,7 +88,7 @@ function BusinessOverviewPanel() {
   const unavailable = loading ? "Reading your records…" : error ? "CRM summary is unavailable right now." : null;
 
   const [periodKey, setPeriodKey] = React.useState<PortfolioPeriodKey>("month");
-  const figures = usePortfolioApi<PortfolioSummary>(canView ? `/portfolio/summary?period=${periodKey}` : null, { keepPrevious: true });
+  const figures = usePortfolioApi<PortfolioSummary>(canReadFigures ? `/portfolio/summary?period=${periodKey}&company=current` : null, { keepPrevious: true });
   const shown = figures.data;
   const mine = shown?.companies.find((item) => item.current);
   const top = mine?.attention[0];
@@ -111,7 +96,7 @@ function BusinessOverviewPanel() {
     <div className="mt-4 flex flex-col gap-6 rounded-xl bg-surface-2 p-4 sm:mt-5 sm:p-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Business Overview</h1>
-        <p className="mt-3 text-sm text-muted-foreground">This view is for the Owner and users with Report access. Ask an Owner to grant you the Reports permission if you need it.</p>
+        <p className="mt-3 text-sm text-muted-foreground">This view is for the Owner and people whose role includes reports. Ask the Owner if you need it.</p>
       </div>
     </div>
   );
@@ -146,8 +131,6 @@ function BusinessOverviewPanel() {
         <OverviewKpi label="Open deals" value={loading || error ? "—" : String(openDeals)} detail="Active deals" />
         <OverviewKpi label="Pipeline" value={loading || error ? "—" : pipeline} detail="Open CRM pipeline" />
       </div>}
-
-      <SectionCard title="Owner attention" description="Only verified alerts and approvals appear here."><UnavailableMessage text={unavailable ?? "No verified alerts or pending approvals yet."} /></SectionCard>
     </div>
   );
 }
@@ -168,53 +151,63 @@ function UnavailableMessage({ text }: { text: string }) { return <div className=
 
 type SidebarPrefs = Record<string, { hidden?: string[]; sectionOrder?: string[]; collapsed?: string[] }>;
 function readSidebarPrefs(): SidebarPrefs { try { return JSON.parse(window.localStorage.getItem(scoped("janus.sidebar.prefs")) ?? "{}"); } catch { return {}; } }
-function saveSidebarPrefs(prefs: SidebarPrefs) { try { window.localStorage.setItem(scoped("janus.sidebar.prefs"), JSON.stringify(prefs)); } catch {} }
+function saveSidebarPrefs(prefs: SidebarPrefs) { try { window.localStorage.setItem(scoped("janus.sidebar.prefs"), JSON.stringify(prefs)); } catch {} window.dispatchEvent(new Event("janus:sidebar-prefs")); }
 
 function WorkspacesPanel() {
   const { workspaceId: currentWorkspaceId } = useWorkspace();
   const searchParams = useSearchParams();
+  const session = useSession();
+  const manages = can(session, "workspaces:manage");
+  // The sidebar's "Create workspace" opens this with create=1; a workspace can also be named.
   const activate = searchParams.get("activate");
+  const createAsked = searchParams.get("create") === "1";
   const activationDefinition = workspaceDefinitions.find((workspace) => workspace.id === activate && workspace.id !== "business" && workspace.id !== "portfolio");
   const [createOpen, setCreateOpen] = React.useState(Boolean(activationDefinition));
   const [workspaceName, setWorkspaceName] = React.useState(activationDefinition?.name ?? "");
   const [workspaceType, setWorkspaceType] = React.useState(activationDefinition?.id ?? "");
   const [records, setRecords] = React.useState<WorkspaceRecord[] | null>(null);
-  const [members, setMembers] = React.useState<Record<string, WorkspacePerson[]>>({});
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [settingsFor, setSettingsFor] = React.useState<string | null>(null);
   const [deactivateTarget, setDeactivateTarget] = React.useState<string | null>(null);
   const departments = workspaceDefinitions.filter((workspace) => workspace.id !== "business" && workspace.id !== "portfolio");
   const recordFor = (id: string) => records?.find((item) => item.type === id.replaceAll("-", "_"));
-  const isOn = (workspace: (typeof departments)[number]) => workspace.id === "team-chat" || records === null ? workspace.status === "active" : Boolean(recordFor(workspace.id));
+  const isOn = (workspace: (typeof departments)[number]) => workspace.id === "team-chat" || (records === null ? workspace.status === "active" : recordFor(workspace.id)?.status === "active");
   const ready = records !== null || Boolean(loadError);
   const created = ready ? departments.filter(isOn) : [];
   const available = ready ? departments.filter((workspace) => !isOn(workspace)) : [];
 
-  React.useEffect(() => {
-    let cancelled = false;
-    api<WorkspaceRecord[]>("/workspaces")
-      .then(async (items) => {
-        if (cancelled) return;
+  const askedOnce = React.useRef(false);
+  const load = React.useCallback(() => {
+    // One request: each workspace comes with who can open it and who runs it (no call per workspace).
+    api<WorkspaceRecord[]>(`/workspaces${manages ? "?include=all" : ""}`)
+      .then((items) => {
         setRecords(items);
-        const lists = await Promise.all(items.map((item) => api<WorkspacePerson[]>(`/workspaces/${item.id}/members`).then((people) => [item.id, people] as const).catch(() => [item.id, null] as const)));
-        if (!cancelled) setMembers(Object.fromEntries(lists.filter((entry): entry is readonly [string, WorkspacePerson[]] => entry[1] !== null)));
+        setLoadError(null);
+        if (createAsked && !askedOnce.current) {
+          askedOnce.current = true;
+          const first = workspaceDefinitions.find((workspace) => !["business", "portfolio", "team-chat"].includes(workspace.id) && items.find((item) => item.type === workspace.id.replaceAll("-", "_"))?.status !== "active");
+          if (first) { setWorkspaceType(first.id); setWorkspaceName(first.name); setCreateOpen(true); }
+        }
       })
-      .catch((error) => { if (!cancelled) setLoadError(message(error)); });
-    return () => { cancelled = true; };
-  }, []);
+      .catch((error) => setLoadError(message(error)));
+  }, [manages, createAsked]);
+  React.useEffect(() => { load(); }, [load]);
+
   function staffing(workspaceId: string) {
-    const record = recordFor(workspaceId);
-    const people = record ? members[record.id] : undefined;
-    if (!people) return undefined;
-    const leads = people.filter((person) => person.accessLevel === "manager" || person.accessLevel === "owner");
-    const managers = people.filter((person) => person.accessLevel === "manager");
-    return { text: `${people.length} ${people.length === 1 ? "person" : "people"} · ${managers.length ? `managed by ${managers.slice(0, 2).map((person) => person.name).join(", ")}${managers.length > 2 ? ` and ${managers.length - 2} more` : ""}` : leads.length ? "no manager yet, only the Owner" : "nobody leads it yet"}`, warn: managers.length === 0 };
+    const reach = recordFor(workspaceId)?.access;
+    if (!reach) return undefined;
+    const names = reach.managers.join(", ");
+    const more = reach.managerCount - reach.managers.length;
+    return {
+      text: `${reach.people} ${reach.people === 1 ? "person can" : "people can"} open it · ${reach.managerCount ? `run by ${names}${more > 0 ? ` and ${more} more` : ""}` : "nobody runs it but the Owner"}`,
+      warn: reach.managerCount === 0,
+    };
   }
   function openActivate(id?: string) {
     const definition = departments.find((workspace) => workspace.id === (id ?? available[0]?.id));
     setWorkspaceType(definition?.id ?? "");
-    setWorkspaceName(definition?.name ?? "");
+    setWorkspaceName(recordFor(definition?.id ?? "")?.name ?? definition?.name ?? "");
     setCreateOpen(true);
   }
 
@@ -224,73 +217,74 @@ function WorkspacesPanel() {
     setSaving(true);
     try {
       await api(`/workspaces/${record.id}/deactivate`, { method: "POST" });
-      setRecords((items) => items?.filter((item) => item.id !== record.id) ?? []);
       setDeactivateTarget(null);
-      toast.success(`${record.name} deactivated. Its records are kept.`);
+      toast.success(`${record.name} is switched off. Its records are kept.`);
+      load();
+      window.dispatchEvent(new Event("janus:setup-changed"));
     } catch (error) { toast.error(message(error)); } finally { setSaving(false); }
   }
 
   const deactivateDef = deactivateTarget ? departments.find((w) => w.id === deactivateTarget) : null;
+
+  if (!manages) return <SectionCard title="Workspaces" description="Switching workspaces on and off is for the Owner and admins."><p className="text-sm text-muted-foreground">Your role does not include managing workspaces. Ask the Owner if a department needs one.</p></SectionCard>;
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-end">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Workspaces</h1>
-          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">Create and manage the workspaces your business uses. Customize each workspace&apos;s sidebar, appearance and behavior.</p>
+          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">The departments this business runs in Janus. Who can open each one comes from their role and any extra access given in People &amp; Access.</p>
         </div>
         {available.length > 0 && <Button size="sm" onClick={() => openActivate()}><Plus className="size-3.5" />Activate workspace</Button>}
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <WorkspaceMetric label="Active workspaces" value={ready ? String(created.length) : "—"} detail={ready && created.some((workspace) => staffing(workspace.id)?.warn) ? `${created.filter((workspace) => staffing(workspace.id)?.warn).length} without a manager` : "Switched on for this business"} />
+        <WorkspaceMetric label="Active workspaces" value={ready ? String(created.length) : "—"} detail={ready && created.some((workspace) => staffing(workspace.id)?.warn) ? `${created.filter((workspace) => staffing(workspace.id)?.warn).length} run by nobody but the Owner` : "Switched on for this business"} />
         <WorkspaceMetric label="Available to activate" value={ready ? String(available.length) : "—"} detail="Department workspaces" />
       </div>
 
-      <SectionCard title="Active workspaces" description="These are the workspaces currently enabled for this business. Open one to enter its workflow.">
+      <SectionCard title="Active workspaces" description="Switched on for this business. Open one to work in it.">
         <div className="grid gap-3">
           {!ready && <p className="text-sm text-muted-foreground">Loading workspaces…</p>}
           {created.map((workspace) => {
             const team = staffing(workspace.id);
             const wsName = recordFor(workspace.id)?.name || workspace.name;
             const wsDesc = recordFor(workspace.id)?.description || workspace.description;
-            return <div key={workspace.id} className="group flex items-center gap-3 rounded-lg border border-border bg-surface px-4 py-4 shadow-sm transition-all hover:shadow-md hover:border-accent-border/40" style={{ borderLeft: "3px solid var(--accent)" }}>
+            return <div key={workspace.id} className="group flex flex-col gap-3 border border-border bg-surface px-4 py-4 sm:flex-row sm:items-center" style={{ borderLeft: "3px solid var(--accent)" }}>
               <span className="flex min-w-0 flex-1 flex-col gap-1">
                 <span className="flex items-center gap-2 text-sm font-medium text-foreground">{wsName}<Badge variant="success">Active</Badge></span>
                 <span className="text-xs text-muted-foreground">{wsDesc}</span>
                 {team && <span className={`text-xs ${team.warn ? "text-warning" : "text-muted-foreground"}`}>{team.text}</span>}
                 {/* Each workspace's own setup lives inside it, once; this panel only switches it on and off. */}
                 {workspace.id === "crm-sales" && <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
-                  <span className="text-muted-foreground">Set up in CRM:</span>
-                  <Link href="/crm?workspace=crm-sales" className="text-accent hover:underline">Pipeline, assignment &amp; members</Link>
+                  <span className="text-muted-foreground">Opens CRM &amp; Sales:</span>
+                  <Link href="/crm?workspace=crm-sales" className="text-accent hover:underline">Pipeline, assignment &amp; CRM members</Link>
                   <Link href="/quotes/settings?workspace=crm-sales" className="text-accent hover:underline">Quote settings</Link>
                   <Link href="/custom-fields?workspace=crm-sales" className="text-accent hover:underline">Custom fields</Link>
-                  <Link href="/integrations?workspace=crm-sales" className="text-accent hover:underline">Integrations</Link>
                 </span>}
               </span>
               <div className="flex items-center gap-2">
-                <Button size="sm" variant="outline" onClick={() => setSettingsFor(workspace.id)} className="gap-1.5 text-muted-foreground hover:text-foreground"><Pencil className="size-3" />Edit</Button>
-                <div className="flex items-center rounded-md border border-border bg-surface-2 p-0.5">
-                  {workspace.id !== "team-chat" && <button type="button" onClick={() => setDeactivateTarget(workspace.id)} title="Deactivate" className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-warning-muted hover:text-warning"><Power className="size-3.5" /></button>}
-                </div>
-                <Link href={workspace.id === "crm-sales" ? "/dashboard?workspace=crm-sales" : workspace.id === "team-chat" ? "/team?workspace=team-chat" : `/workspace/${workspace.id}?workspace=${workspace.id}`}><Button size="sm">Open<ArrowRight className="size-3 ml-1" /></Button></Link>
+                <Button size="sm" variant="outline" onClick={() => setSettingsFor(workspace.id)} className="gap-1.5 text-muted-foreground hover:text-foreground" title="Your own sidebar and look for this workspace, in this browser"><Pencil className="size-3" />My view</Button>
+                {workspace.id !== "team-chat" && <Button size="sm" variant="outline" onClick={() => setDeactivateTarget(workspace.id)} title="Switch off" aria-label={`Switch off ${wsName}`} className="text-muted-foreground hover:text-warning"><Power className="size-3.5" /></Button>}
+                {recordFor(workspace.id)?.access?.canOpen !== false && <Link href={workspace.id === "crm-sales" ? "/dashboard?workspace=crm-sales" : workspace.id === "team-chat" ? "/team?workspace=team-chat" : `/workspace/${workspace.id}?workspace=${workspace.id}`}><Button size="sm">Open {wsName}<ArrowRight className="ml-1 size-3" /></Button></Link>}
               </div>
             </div>;
           })}
         </div>
-        {created.some((workspace) => staffing(workspace.id)?.warn) && <p className="mt-3 text-xs text-muted-foreground">A workspace without a manager leaves its approvals and follow-ups to you. <Link href="/settings?tab=team" className="text-accent hover:underline">Give it a manager in People & Access</Link></p>}
-        {loadError && <div className="mt-3 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-800">The workspace list could not be loaded: {loadError}. Showing the usual workspaces.</div>}
+        {created.some((workspace) => staffing(workspace.id)?.warn) && <p className="mt-3 text-xs text-muted-foreground">A workspace nobody runs leaves its approvals and follow-ups to you. Give someone a role that runs it, or extra access to it, in <Link href="/settings?tab=team&workspace=business" className="text-accent hover:underline">People &amp; Access</Link>.</p>}
+        {loadError && <div className="mt-3 border border-warning/40 bg-warning-muted px-3 py-2 text-xs text-warning">The workspace list could not be loaded: {loadError}. Showing the usual workspaces.</div>}
       </SectionCard>
 
-      {ready && available.length > 0 && <SectionCard title="Available workspaces" description="Switch on a department when you are ready. Its records stay separate, and you choose who joins it.">
+      {ready && available.length > 0 && <SectionCard title="Available workspaces" description="Switch on a department when you are ready. A workspace switched off before comes back with all its records.">
         <div className="grid gap-3 sm:grid-cols-2">
-          {available.map((workspace) => (
-            <div key={workspace.id} className="flex items-center gap-3 rounded-lg border border-dashed border-border bg-surface px-4 py-3 transition-all hover:border-accent-border/60 hover:bg-accent-muted/20 hover:shadow-sm">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-muted text-accent transition-transform group-hover:scale-105"><Plus className="size-4" /></span>
-              <span className="min-w-0 flex-1"><span className="block text-sm font-medium text-foreground">{workspace.name}</span><span className="mt-1 block text-xs text-muted-foreground">{workspace.description}</span></span>
-              <Button size="sm" variant="outline" onClick={() => openActivate(workspace.id)} className="gap-1.5 border-accent-border/60 text-accent hover:bg-accent hover:text-white"><Plus className="size-3" />Activate</Button>
-            </div>
-          ))}
+          {available.map((workspace) => {
+            const before = recordFor(workspace.id);
+            return <div key={workspace.id} className="flex items-center gap-3 border border-dashed border-border bg-surface px-4 py-3">
+              <span className="flex size-9 shrink-0 items-center justify-center bg-accent-muted text-accent"><Plus className="size-4" /></span>
+              <span className="min-w-0 flex-1"><span className="block text-sm font-medium text-foreground">{before?.name ?? workspace.name}{before && <Badge variant="neutral" className="ml-2">Switched off</Badge>}</span><span className="mt-1 block text-xs text-muted-foreground">{before ? "Its records are kept; switching it on brings them back and its workflows run again." : workspace.description}</span></span>
+              <Button size="sm" variant="outline" onClick={() => openActivate(workspace.id)} className="gap-1.5"><Plus className="size-3" />{before ? "Switch on" : "Activate"}</Button>
+            </div>;
+          })}
         </div>
       </SectionCard>}
 
@@ -300,7 +294,7 @@ function WorkspacesPanel() {
           <DialogHeader>
               <DialogTitle>Activate workspace</DialogTitle>
             <DialogDescription>
-              Switch on a department for this business. Its records stay in it, and only the people you add can open it.
+              Switch on a department for this business. Its records stay in it. People whose role includes it, or who are given access to it in People &amp; Access, can open it.
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-1.5">
@@ -331,14 +325,15 @@ function WorkspacesPanel() {
               onClick={async () => {
                 setSaving(true);
                 try {
-                  const created = await api<WorkspaceRecord>("/workspaces", {
+                  await api<WorkspaceRecord>("/workspaces", {
                     method: "POST",
                     body: JSON.stringify({ type: workspaceType.replaceAll("-", "_"), name: workspaceName.trim() }),
                   });
-                  setRecords((items) => [...(items ?? []), created]);
                   setWorkspaceName("");
                   setCreateOpen(false);
-                  toast.success("Workspace activated");
+                  toast.success("Workspace switched on");
+                  load();
+                  window.dispatchEvent(new Event("janus:setup-changed"));
                 } catch (error) {
                   toast.error(message(error));
                 } finally {
@@ -352,34 +347,30 @@ function WorkspacesPanel() {
         </DialogContent>
       </Dialog>
 
-      {/* Deactivate confirmation */}
+      {/* Deactivate confirmation: every line here is what the server does. */}
       <Dialog open={Boolean(deactivateTarget)} onOpenChange={(open) => !open && setDeactivateTarget(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Deactivate {deactivateDef?.name ?? "workspace"}</DialogTitle>
-            <DialogDescription>This will hide the workspace from your sidebar and lock access. All records and data inside it are kept and can be restored by re-activating.</DialogDescription>
+            <DialogTitle>Switch off {deactivateDef?.name ?? "workspace"}</DialogTitle>
+            <DialogDescription>Nothing is deleted. You can switch it on again at any time from this page.</DialogDescription>
           </DialogHeader>
-          <div className="rounded-md border border-amber-300/60 bg-amber-50 p-3 text-xs text-amber-800">
-            <p className="font-medium">What happens when you deactivate:</p>
+          <div className="border border-warning/40 bg-warning-muted p-3 text-xs text-warning">
+            <p className="font-medium">While it is off:</p>
             <ul className="mt-1.5 list-inside list-disc space-y-1">
-              <li>Members lose access to this workspace immediately</li>
-              <li>All records, conversations and files are preserved</li>
-              <li>Automations and workflows in this workspace are paused</li>
-              <li>You can re-activate it any time from this page</li>
+              <li>Nobody can open it or read its records, the Owner included</li>
+              <li>Its workflows do not run; runs already waiting carry on when it is back</li>
+              <li>All its records, files and history are kept as they are</li>
             </ul>
           </div>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setDeactivateTarget(null)}>Cancel</Button>
             <Button variant="destructive" disabled={saving} onClick={() => deactivateTarget && void deactivateWorkspace(deactivateTarget)}>
-              {saving ? "Deactivating…" : "Deactivate workspace"}
+              {saving ? "Switching off…" : "Switch off workspace"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Delete confirmation */}
-
-      {/* Workspace settings sidebar panel */}
       {settingsFor && <WorkspaceSettingsDialog workspaceId={settingsFor as WorkspaceId} name={recordFor(settingsFor)?.name || departments.find((w) => w.id === settingsFor)?.name || settingsFor} onClose={() => { setSettingsFor(null); loadAndApplyAppearance(currentWorkspaceId); }} />}
     </div>
   );
@@ -517,8 +508,8 @@ function WorkspaceSettingsDialog({ workspaceId, name, onClose }: { workspaceId: 
   return <Dialog open onOpenChange={(open) => !open && onClose()}>
     <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
       <DialogHeader>
-        <DialogTitle><Settings2 className="mr-2 inline size-4" />{name} — Workspace settings</DialogTitle>
-        <DialogDescription>Customize sidebar, theme, colors, notifications and behavior. Changes apply to your view only.</DialogDescription>
+        <DialogTitle><Settings2 className="mr-2 inline size-4" />Your view of {name}</DialogTitle>
+        <DialogDescription>Your own sidebar and look for this workspace, kept in this browser only. Nobody else sees these changes.</DialogDescription>
       </DialogHeader>
 
       <div className="flex gap-1 overflow-x-auto rounded-lg border border-border bg-surface-2 p-1" role="tablist">
@@ -693,8 +684,7 @@ function WorkspaceMetric({ label, value, detail }: { label: string; value: strin
   return <div className="rounded-lg border border-border bg-surface p-4 shadow-sm transition-shadow hover:shadow-md"><span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</span><p className="mt-2 text-2xl font-semibold tabular-nums text-foreground">{value}</p><p className="mt-1 text-xs text-muted-foreground">{detail}</p></div>;
 }
 
-type WorkspaceRecord = { id: string; type: string; name: string; description: string };
-type WorkspacePerson = { membershipId: string; name: string; email: string; accessLevel: string };
+type WorkspaceRecord = { id: string; type: string; name: string; description: string; status: string; access?: { people: number; managers: string[]; managerCount: number; canOpen: boolean } };
 
 
 function SectionTabs({ items, value, onChange }: { items: string[][]; value: string; onChange: (value: string) => void }) {
@@ -716,36 +706,28 @@ function SectionTabs({ items, value, onChange }: { items: string[][]; value: str
   );
 }
 
-type HrRecords = { records: Record<string, Array<{ key: string; data: Record<string, unknown> }>> };
-type Department = { id: string; name: string; active?: boolean; headId?: string | null };
+type Structure = { hrOn: boolean; departments: Array<{ id: string; name: string; head: string | null; people: number }>; unplaced: number };
 
+/** Departments are kept in HR & People; this counts them on the server rather than reading every HR record. */
 function RealStructure() {
-  const spaces = apiUse<Array<{ type: string; status: string }>>("/workspaces");
-  const hrOn = spaces.data?.some((item) => item.type === "hr_people" && item.status === "active");
-  const hr = apiUse<HrRecords>(hrOn ? "/hr/records" : null);
-  if (spaces.loading || (hrOn && hr.loading)) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  const live = apiUse<Structure>("/business/structure");
+  if (live.loading) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  if (live.error || !live.data) return <UnavailableMessage text={`Departments could not be read: ${live.error ?? "try again"}`} />;
+  const { hrOn, departments, unplaced } = live.data;
   if (!hrOn) return <div className="flex flex-col items-start gap-2"><UnavailableMessage text="Departments are kept in HR & People, which is not switched on for this business." /><Link href="/settings?tab=workspace&view=workspaces&workspace=business&activate=hr-people" className="text-sm font-medium text-accent hover:underline">Switch on HR &amp; People</Link></div>;
-  if (hr.error) return <UnavailableMessage text={`Departments could not be read: ${hr.error}`} />;
-  const setting = hr.data?.records.config?.find((item) => item.key === "org.departments")?.data.value;
-  const departments = (Array.isArray(setting) ? (setting as Department[]) : []).filter((item) => item.active !== false);
-  const employees = (hr.data?.records.employee ?? []).map((item) => item.data as { id: string; name?: string; department?: string; status?: string }).filter((item) => item.status !== "archived");
-  if (departments.length === 0) return <div className="flex flex-col items-start gap-2"><UnavailableMessage text={`No departments yet${employees.length ? `, so the ${employees.length} ${employees.length === 1 ? "person" : "people"} in HR belong to none` : ""}.`} /><Link href="/workspace/hr-people?view=organization&workspace=hr-people" className="text-sm font-medium text-accent hover:underline">Add departments in HR &amp; People</Link></div>;
-  const unplaced = employees.filter((item) => !departments.some((department) => department.name === item.department)).length;
+  if (departments.length === 0) return <div className="flex flex-col items-start gap-2"><UnavailableMessage text={`No departments yet${unplaced ? `, so the ${unplaced} ${unplaced === 1 ? "person" : "people"} in HR belong to none` : ""}.`} /><Link href="/workspace/hr-people?view=organization&workspace=hr-people" className="text-sm font-medium text-accent hover:underline">Add departments (opens HR &amp; People)</Link></div>;
   return (
-    <ul className="divide-y divide-border">
-      {departments.map((department) => {
-        const people = employees.filter((item) => item.department === department.name).length;
-        const head = employees.find((item) => item.id === department.headId)?.name;
-        return (
+    <div className="flex flex-col gap-3">
+      <ul className="divide-y divide-border">
+        {departments.map((department) => (
           <li key={department.id} className="flex items-center justify-between gap-3 py-3 text-sm">
-            <span className="font-medium">{department.name}{head ? <span className="font-normal text-muted-foreground"> · head {head}</span> : <span className="font-normal text-warning"> · no head</span>}</span>
-            <span className="text-muted-foreground">{people} {people === 1 ? "person" : "people"}</span>
+            <span className="font-medium">{department.name}{department.head ? <span className="font-normal text-muted-foreground"> · head {department.head}</span> : <span className="font-normal text-warning"> · no head</span>}</span>
+            <span className="text-muted-foreground">{department.people} {department.people === 1 ? "person" : "people"}</span>
           </li>
-        );
-      })}
-      {unplaced > 0 && <li className="flex items-center justify-between gap-3 py-3 text-sm"><span className="text-muted-foreground">In no department</span><span className="text-muted-foreground">{unplaced} {unplaced === 1 ? "person" : "people"}</span></li>}
-    </ul>
+        ))}
+        {unplaced > 0 && <li className="flex items-center justify-between gap-3 py-3 text-sm"><span className="text-muted-foreground">In no department</span><span className="text-muted-foreground">{unplaced} {unplaced === 1 ? "person" : "people"}</span></li>}
+      </ul>
+      <Link href="/workspace/hr-people?view=organization&workspace=hr-people" className="text-xs font-medium text-accent hover:underline">Change departments (opens HR &amp; People)</Link>
+    </div>
   );
 }
-
-

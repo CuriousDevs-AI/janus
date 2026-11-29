@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
@@ -54,10 +54,21 @@ router = APIRouter(
 
 @router.get("/summary", response_model=schemas.PortfolioSummary)
 async def read_summary(
-    actor: CurrentActor, db: Db, request: Request, period: schemas.PeriodKey = "month"
+    actor: CurrentActor,
+    db: Db,
+    request: Request,
+    period: schemas.PeriodKey = "month",
+    company: Literal["all", "current"] = "all",
 ) -> schemas.PortfolioSummary:
+    """Every company this person sees, or with company=current only the open one (Business
+    Management's overview, profile and Janus Intelligence)."""
     return await summary.summary(
-        db, actor.user.id, actor.session.tenant_id, request_ip(request), period
+        db,
+        actor.user.id,
+        actor.session.tenant_id,
+        request_ip(request),
+        period,
+        only_current=company == "current",
     )
 
 

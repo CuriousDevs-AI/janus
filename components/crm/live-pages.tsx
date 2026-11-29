@@ -6,14 +6,15 @@ import { ArrowRight, Loader2, Megaphone } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
-import { PORTFOLIO_ROLES } from "@/lib/access";
+import { can } from "@/lib/permissions";
 import { usePortfolioApi, type PortfolioSummary } from "@/features/portfolio";
 
-/** The company open now, as the Portfolio reads it for this person; undefined while it loads. */
+/** The company open now, as the Portfolio reads it for this person; undefined while it loads. Only
+ * this company is read (company=current), not every company the person can see. */
 function useCompany() {
   const session = useSession();
-  const hasPortfolio = session.tenants.some((item) => PORTFOLIO_ROLES.includes(item.role) && item.status === "active");
-  const summary = usePortfolioApi<PortfolioSummary>(hasPortfolio ? "/portfolio/summary?period=month" : null, { keepPrevious: true });
+  const hasPortfolio = can(session, "portfolio:read");
+  const summary = usePortfolioApi<PortfolioSummary>(hasPortfolio ? "/portfolio/summary?period=month&company=current" : null, { keepPrevious: true });
   return { company: summary.data?.companies.find((item) => item.current), loading: summary.loading, error: summary.error };
 }
 

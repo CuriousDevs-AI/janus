@@ -12,7 +12,7 @@ Operations recorded against a location keeps pointing at it. A GST note that is 
 is not imported as one; the old document is left untouched, so it can still be read.
 
 Revision ID: 0174
-Revises: 0151
+Revises: 0173
 """
 
 import json
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0174"
-down_revision: str = "0151"
+down_revision: str = "0173"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -12,13 +12,13 @@ Custom roles (roles.tenant_id set) already have row-level policies from 0002; no
 needed for them.
 
 Revision ID: 0173
-Revises: 0151
+Revises: 0172
 """
 
 from alembic import op
 
 revision: str = "0173"
-down_revision: str = "0151"
+down_revision: str = "0172"
 branch_labels = None
 depends_on = None
 

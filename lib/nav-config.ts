@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   KeyRound,
+  LockKeyhole,
   Calculator,
   CreditCard,
   BarChart3,
@@ -71,11 +72,14 @@ export function aiAutomationSection(workspace: WorkspaceId): NavSection {
   return {
     title: "AI & Automation",
     items: [
-      { label: "Janus Intelligence", href: workspace === "portfolio" ? "/portfolio?view=intelligence" : at("/ai"), icon: CuriousdevsLogo },
-      { label: "AI Agents", href: at("/agents"), icon: Bot, requiredPermission: "ai:manage" },
+      // In Business it answers from the company's own figures, which need portfolio:read.
+      { label: "Janus Intelligence", href: workspace === "portfolio" ? "/portfolio?view=intelligence" : at("/ai"), icon: CuriousdevsLogo, requiredPermission: workspace === "business" ? "portfolio:read" : undefined },
+      // The server's agent routes require agents:manage.
+      { label: "AI Agents", href: at("/agents"), icon: Bot, requiredPermission: "agents:manage" },
       { label: "Knowledge", href: at("/knowledge"), icon: Database },
       { label: "Workflows", href: at("/automations"), icon: Workflow, requiredPermission: "automations:manage" },
-      { label: "AI Dashboard", href: at("/evaluations"), icon: FlaskConical, requiredPermission: "ai:manage" },
+      // Everyone sees their own part of it (how their AI answers did); ai:manage adds the company's.
+      { label: "AI Dashboard", href: at("/evaluations"), icon: FlaskConical },
       { label: "AI Usage & Cost", href: at("/usage"), icon: Gauge, requiredPermission: "ai:manage" },
     ],
   };
@@ -115,20 +119,29 @@ export const crmNavSections: NavSection[] = [
   },
 ];
 
+/**
+ * Business Management. Each item's requiredPermission is the one its page checks and its server
+ * routes require, so nobody is offered a page that would only refuse them.
+ */
 export const businessNavSections: NavSection[] = [
   {
     title: "Business",
     items: [
-      { label: "Business Overview", href: "/settings?tab=workspace&view=overview", icon: LayoutDashboard, requiredPermission: "settings:manage", essential: true },
+      // /business/reports/summary needs reports:read; the company figures beside it need portfolio:read.
+      { label: "Business Overview", href: "/settings?tab=workspace&view=overview", icon: LayoutDashboard, requiredPermission: "reports:read", essential: true },
+      // Decisions waiting in every workspace, from this company's own records (/portfolio/summary?company=current).
+      { label: "Approvals", href: "/approvals", icon: ShieldCheck, requiredPermission: "portfolio:read" },
+      { label: "Business Reports", href: "/analytics", icon: BarChart3, requiredPermission: "reports:read" },
     ],
   },
   {
     title: "Management",
     items: [
       { label: "People & Access", href: "/settings?tab=team", icon: Users, requiredPermission: "members:manage" },
-      { label: "Workspaces", href: "/settings?tab=workspace&view=workspaces", icon: Building2, requiredPermission: "settings:manage" },
-      // Who changed what across the company: the same audit trail CRM & Sales shows.
-      { label: "Audit Logs", href: "/audit?workspace=business", icon: ScrollText, requiredPermission: "settings:manage" },
+      { label: "Workspaces", href: "/settings?tab=workspace&view=workspaces", icon: Building2, requiredPermission: "workspaces:manage" },
+      // Who changed what across the company, with filters, details and a CSV download.
+      { label: "Audit Logs", href: "/audit", icon: ScrollText, requiredPermission: "settings:manage" },
+      { label: "Sign-in & security", href: "/business/security", icon: LockKeyhole, requiredPermission: "settings:manage" },
     ],
   },
   aiAutomationSection("business"),
@@ -137,8 +150,10 @@ export const businessNavSections: NavSection[] = [
   {
     title: "Settings",
     items: [
-      { label: "Organization Profile", href: "/settings?tab=workspace&view=settings&section=org-profile", icon: Building2, requiredPermission: "settings:manage" },
-      { label: "Business Settings", href: "/settings?tab=workspace&view=settings", icon: Settings2, requiredPermission: "settings:manage" },
+      { label: "Company Profile", href: "/settings?tab=workspace&view=settings&section=profile", icon: Building2, requiredPermission: "settings:manage" },
+      { label: "Business Settings", href: "/settings?tab=workspace&view=settings&section=structure", icon: Settings2, requiredPermission: "settings:manage" },
+      // The plan is the Owner's account; others are told so on the page.
+      { label: "Plan & billing", href: "/business/billing", icon: CreditCard, requiredPermission: "billing:manage" },
     ],
   },
 ];

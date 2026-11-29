@@ -78,8 +78,9 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       body = bytes.buffer;
     }
     // A live stream stays open until the browser leaves; it is not buffered or subject to the request timeout.
+    // The whole-business export is built in one go and may take a few minutes for a large company.
     const streaming = route.endsWith("/stream") && request.method === "GET";
-    const upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "error", signal: streaming ? request.signal : AbortSignal.timeout(45000) });
+    const upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "error", signal: streaming ? request.signal : AbortSignal.timeout(route === "business/export" ? 300000 : 45000) });
     // A team file, a company document or the business export is passed through as bytes, with the type and disposition the API chose.
     if (upstream.ok && request.method === "GET" && /^(team\/attachments\/\d+|attachments\/\d+\/file|portfolio\/companies\/\d+\/documents\/\d+\/file|business\/export|whatsapp\/media\/\d+)$/.test(route)) {
       return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
