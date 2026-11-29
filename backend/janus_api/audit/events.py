@@ -2,156 +2,92 @@
 
 Everything is already recorded as it happens (audit.service.record). Reading a page and refreshing a
 sign-in are left out: they are thousands of rows a day and say nothing about who changed what.
+
+Every filter (area, person, dates) runs in SQL, so an old event is found however many newer ones
+there are, and each page says where the next one starts.
 """
 
+import csv
+import io
+import re
+from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, Select, and_, func, not_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
+from janus_api.audit.words import WORDS
 
-Area = Literal["sign-in", "sales", "money", "people", "workflows", "settings", "support", "other"]
+IST = ZoneInfo("Asia/Kolkata")
+Area = Literal[
+    "sign-in",
+    "sales",
+    "chats",
+    "money",
+    "people",
+    "hr",
+    "workflows",
+    "settings",
+    "support",
+    "operations",
+    "projects",
+    "it",
+    "other",
+]
 # Reads and token refreshes: recorded for security, not shown as changes.
 QUIET = ("portfolio.company_read", "auth.refresh")
-WORDS = {
-    "auth.login": "Signed in",
-    "auth.login_failed": "Sign-in failed",
-    "auth.logout": "Signed out",
-    "auth.signup": "Created the account",
-    "auth.email_verified": "Confirmed their email",
-    "auth.tenant_switched": "Switched company",
-    "auth.invitation_accepted": "Accepted an invitation",
-    "auth.password_changed": "Changed their password",
-    "lead.captured": "A lead came in",
-    "deal.created": "Created a deal",
-    "deal.updated": "Updated a deal",
-    "deal.stage_changed": "Changed a deal's stage",
-    "deal.won": "Won a deal",
-    "deal.lost": "Lost a deal",
-    "deal.reopened": "Reopened a deal",
-    "deal.close_date_changed": "Changed a deal's close date",
-    "deal.amount_changed": "Changed a deal's amount",
-    "goal.set": "Set a goal",
-    "goal.deleted": "Deleted a goal",
-    "quote.created": "Created a quote",
-    "quote.status_changed": "Changed a quote's status",
-    "quote.revised": "Revised a quote",
-    "business.automation_created": "Created a workflow",
-    "business.automation_published": "Switched a workflow on",
-    "business.automation_run_finished": "A workflow ran",
-    "business.automation_approved": "Approved a workflow run",
-    "business.export_downloaded": "Downloaded all records",
-    "invitation.created": "Invited someone",
-    "invitation.revoked": "Cancelled an invitation",
-    "membership.updated": "Changed someone's role or access",
-    "membership.workspace_access_set": "Changed someone's workspace access",
-    "organization.profile_updated": "Updated the organization profile",
-    "business.settings_updated": "Changed business settings",
-    "business.settings_general_updated": "Changed general settings",
-    "business.settings_ai_updated": "Changed AI settings",
-    "business.settings_automation_updated": "Changed automation settings",
-    "business.settings_notifications_updated": "Changed notification settings",
-    "business.settings_security_updated": "Changed security settings",
-    "business.settings_data_management_updated": "Changed data management settings",
-    "business.exported": "Downloaded all records",
-    "workspace.updated": "Updated workspace settings",
-    "report.saved": "Saved a report",
-    "report.deleted": "Deleted a saved report",
-    "report.scheduled": "Scheduled a report delivery",
-    "billing.details_set": "Updated billing details",
-    "billing.plan_changed": "Changed the plan",
-    "billing.paid": "Payment confirmed",
-    "crm.sequence.created": "Created a sequence",
-    "crm.sequence.updated": "Changed a sequence",
-    "crm.sequence.steps_changed": "Changed a sequence's steps",
-    "crm.sequence.activated": "Turned a sequence on",
-    "crm.sequence.paused": "Paused a sequence",
-    "crm.sequence.resumed": "Resumed a sequence",
-    "crm.sequence.archived": "Archived a sequence",
-    "crm.sequence.duplicated": "Copied a sequence",
-    "crm.sequence.enrolled": "Added people to a sequence",
-    "crm.sequence.enrollment_changed": "Paused, resumed or stopped someone in a sequence",
-    "crm.sequence.task_outcome": "Logged a sequence call or task",
-    "crm.sequence.step_sent": "A sequence message went out",
-    "channel.unsubscribed": "A customer unsubscribed",
-    "support.ticket_created": "Opened a support ticket",
-    "support.ticket_status_changed": "Changed a ticket's status",
-    "support.ticket_assigned": "Assigned a support ticket",
-    "support.ticket_resolved": "Resolved a support ticket",
-    "auth.account_deleted": "Deleted their account",
-    "auth.avatar_updated": "Changed their avatar",
-    "auth.email_changed": "Changed their email address",
-    "auth.password_reset_requested": "Requested a password reset",
-    "auth.password_reset": "Reset their password",
-    "auth.profile_updated": "Updated their profile",
-    "auth.refresh_rejected": "Session refresh rejected",
-    "auth.reset_email_failed": "Password-reset email failed to send",
-    "auth.verification_resent": "Resent the verification email",
-    "billing.checkout": "Started a checkout",
-    "billing.company_archived": "Archived a company",
-    "billing.company_restored": "Restored a company",
-    "billing.sample_invoices": "Viewed sample invoices",
-    "business.setup_updated": "Updated the business setup",
-    "portfolio.ai_key_saved": "Saved an AI provider key",
-    "portfolio.ai_key_revoked": "Revoked an AI provider key",
-    "portfolio.company_updated": "Updated a company's details",
-    "portfolio.compliance_plan_set": "Set a compliance plan",
-    "portfolio.digest_sent": "Sent a portfolio digest",
-    "portfolio.questions_cleared": "Cleared AI question history",
-    "portfolio.registration_set": "Updated company registration",
-    "portfolio.targets_set": "Set company targets",
-    "tag.created": "Created a tag",
-    "tag.deleted": "Deleted a tag",
-    "activity.created": "Logged an activity",
-    "activity.updated": "Updated an activity",
-    "activity.completed": "Completed an activity",
-    "activity.rescheduled": "Rescheduled an activity",
-    "activity.reopened": "Reopened an activity",
-    "activity.deleted": "Deleted an activity",
-    "activity.bulk_complete": "Bulk-completed activities",
-    "activity.bulk_reassign": "Bulk-reassigned activities",
-    "activity.bulk_reschedule": "Bulk-rescheduled activities",
-    "activity.bulk_delete": "Bulk-deleted activities",
-    # Security
-    "auth.two_step_enabled": "Switched on two-step sign-in",
-    "auth.two_step_disabled": "Switched off two-step sign-in",
-    "auth.two_step_failed": "Entered a wrong two-step code",
-    "auth.recovery_code_used": "Signed in with a recovery code",
-    "auth.recovery_codes_regenerated": "Made new recovery codes",
-    "auth.session_timed_out": "Was signed out after a time without use",
-    "auth.session_revoked": "Signed out one of their devices",
-    "auth.logout_all": "Signed out everywhere",
-    "auth.member_session_ended": "Signed out someone's device",
-    "auth.member_signed_out": "Signed someone out of every device",
-    "organization.security_policy_updated": "Changed the sign-in policy",
+# Each area is the actions whose first part (before the first dot) is one of these. Workflows are
+# the business.automation* actions, which are otherwise Business settings.
+PREFIXES: dict[str, tuple[str, ...]] = {
+    "sign-in": ("auth",),
+    "sales": (
+        "lead",
+        "deal",
+        "crm",
+        "contact",
+        "activity",
+        "tag",
+        "goal",
+        "forecast",
+        "quote",
+        "product",
+        "csv",
+        "account",
+        "source",
+    ),
+    "chats": ("whatsapp", "channel", "chat"),
+    "money": ("finance", "billing", "vendor_bank"),
+    "people": ("invitation", "membership", "team"),
+    "hr": ("hr",),
+    "settings": (
+        "business",
+        "organization",
+        "workspace",
+        "portfolio",
+        "org",
+        "ai",
+        "report",
+        "knowledge",
+        "company",
+        "api_key",
+    ),
+    "support": ("support",),
+    "operations": ("operations",),
+    "projects": ("project", "project_timeline", "projects"),
+    "it": ("it",),
 }
-AREAS: dict[str, Area] = {
-    "auth": "sign-in",
-    "lead": "sales",
-    "deal": "sales",
-    "crm": "sales",
-    "contact": "sales",
-    "activity": "sales",
-    "tag": "sales",
-    "goal": "sales",
-    "forecast": "sales",
-    "finance": "money",
-    "billing": "money",
-    "invitation": "people",
-    "membership": "people",
-    "team": "people",
-    "hr": "people",
-    "business": "settings",
-    "organization": "settings",
-    "workspace": "settings",
-    "portfolio": "settings",
-    "org": "settings",
-    "ai": "settings",
-    "report": "settings",
-    "support": "support",
-}
+AREA_OF_PREFIX = {prefix: area for area, prefixes in PREFIXES.items() for prefix in prefixes}
+WORKFLOWS = "business.automation"
+# The most rows one CSV download holds; the note in the file says when there were more.
+EXPORT_LIMIT = 50_000
+
+
+class Detail(BaseModel):
+    label: str
+    value: str
 
 
 class AuditEvent(BaseModel):
@@ -161,14 +97,29 @@ class AuditEvent(BaseModel):
     what: str
     action: str
     who: str | None
+    whoId: str | None = None
     ip: str | None
+    details: list[Detail] = []
+
+
+class AuditPage(BaseModel):
+    events: list[AuditEvent]
+    # Pass as `before` for the next (older) page; None when this is the last page.
+    next: str | None
+
+
+class Filters(BaseModel):
+    area: Area | None = None
+    user_id: int | None = None
+    date_from: date | None = None
+    date_to: date | None = None
 
 
 def _words(action: str) -> str:
     if action in WORDS:
         return WORDS[action]
     record, _, name = action.partition(".")
-    name = name.replace("_", " ")
+    name = name.replace("_", " ").replace(".", " ")
     # "lead.updated" says what changed only with its record: "Lead updated", not "Updated".
     if " " not in name:
         name = f"{record.replace('_', ' ')} {name}"
@@ -176,36 +127,217 @@ def _words(action: str) -> str:
 
 
 def _area(action: str) -> Area:
-    if action.startswith("business.automation"):
+    if action.startswith(WORKFLOWS):
         return "workflows"
-    return AREAS.get(action.split(".", 1)[0], "other")
+    return AREA_OF_PREFIX.get(action.split(".", 1)[0], "other")  # type: ignore[return-value]
+
+
+def _area_clause(area: str) -> ColumnElement[bool]:
+    prefix = func.split_part(AuditLog.action, ".", 1)
+    workflows = AuditLog.action.startswith(WORKFLOWS, autoescape=True)
+    if area == "workflows":
+        return workflows
+    if area == "other":
+        return not_(prefix.in_(list(AREA_OF_PREFIX)))
+    clause = prefix.in_(PREFIXES[area])
+    return and_(clause, not_(workflows)) if area == "settings" else clause
+
+
+def _query(tenant_id: int, filters: Filters) -> Select[tuple[AuditLog]]:
+    query = select(AuditLog).where(AuditLog.tenant_id == tenant_id, AuditLog.action.not_in(QUIET))
+    if filters.area:
+        query = query.where(_area_clause(filters.area))
+    if filters.user_id:
+        query = query.where(AuditLog.user_id == filters.user_id)
+    # Dates are whole days in India.
+    if filters.date_from:
+        query = query.where(AuditLog.created_at >= datetime.combine(filters.date_from, time(), IST))
+    if filters.date_to:
+        end = datetime.combine(filters.date_to + timedelta(days=1), time(), IST)
+        query = query.where(AuditLog.created_at < end)
+    return query
+
+
+# What a detail's key means, in words. Anything else is worded from the key itself.
+LABELS = {
+    "workspace_id": "Workspace number",
+    "type": "Workspace",
+    "fields": "What changed",
+    "store": "Records",
+    "kind": "Kind of record",
+    "key": "Record",
+    "category": "Settings",
+    "from_stage": "From stage",
+    "to_stage": "To stage",
+    "from_tenant": "Added from company number",
+    "membership_id": "Member number",
+    "role": "Role",
+    "email": "Email",
+    "years": "Keep for (years)",
+    "previous_years": "Was kept for (years)",
+    "rows": "Rows",
+    "version": "Version",
+    "saves": "Saves",
+}
+WORKSPACE_NAMES = {
+    "crm_sales": "CRM & Sales",
+    "hr_people": "HR & People",
+    "finance_accounting": "Finance & Accounting",
+    "projects_delivery": "Projects & Delivery",
+    "customer_support": "Customer Support & Success",
+    "operations_inventory": "Operations & Inventory",
+    "it_infrastructure": "IT & Infrastructure",
+}
+STORES = {
+    "janus.finance.v1": "Finance",
+    "janus.period-lock.v1": "Locked accounting periods",
+    "janus.vendors.v1": "Vendors",
+    "janus.operations.v1": "Operations",
+    "janus.projects.v1": "Projects",
+    "janus.renewals.v1": "Renewals",
+    "janus.feedback.v1": "Customer feedback",
+    "janus.locations.v1": "Company locations",
+    "janus.workflow-rules.v1": "Approval rules",
+    "janus.it.v1": "IT",
+    "janus.record-documents.v1": "Documents on records",
+    "janus.crm-records.v1": "Support and CRM",
+    "janus.pipeline.v1": "Sales pipeline",
+}
+# Never shown, whatever was recorded under these names.
+SECRET = re.compile(r"secret|token|password|hash|otp|api_key|credential", re.IGNORECASE)
+
+
+def _label(key: str) -> str:
+    if key in LABELS:
+        return LABELS[key]
+    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", key).replace("_", " ").strip().lower()
+    if words.endswith(" id"):
+        words = words[:-3] + " number"
+    return words[:1].upper() + words[1:]
+
+
+def _value(key: str, value: Any) -> str:
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    text_value = str(value)
+    if key == "type" and text_value in WORKSPACE_NAMES:
+        return WORKSPACE_NAMES[text_value]
+    if key == "store" and text_value in STORES:
+        return STORES[text_value]
+    if key == "fields":
+        parts = [
+            re.sub(r"(?<=[a-z])(?=[A-Z])", " ", part).lower() for part in text_value.split(",")
+        ]
+        return ", ".join(part.replace("_", " ").strip() for part in parts if part.strip())
+    return text_value[:300]
+
+
+def details_out(details: dict[str, Any] | None) -> list[Detail]:
+    return [
+        Detail(label=_label(key), value=_value(key, value))
+        for key, value in (details or {}).items()
+        if not SECRET.search(key) and value not in (None, "")
+    ]
+
+
+async def _people(db: AsyncSession, rows: list[AuditLog]) -> dict[int, Any]:
+    from janus_api.auth.service import user_directory
+
+    return await user_directory(db, sorted({row.user_id for row in rows if row.user_id}))
+
+
+def _event(row: AuditLog, people: dict[int, Any]) -> AuditEvent:
+    return AuditEvent(
+        id=str(row.id),
+        at=row.created_at.isoformat(),
+        area=_area(row.action),
+        what=_words(row.action),
+        action=row.action,
+        who=people[row.user_id].name if row.user_id in people else None,
+        whoId=str(row.user_id) if row.user_id else None,
+        ip=row.ip,
+        details=details_out(row.details),
+    )
 
 
 async def events(
-    db: AsyncSession, tenant_id: int, area: Area | None, before: int | None, limit: int
-) -> list[AuditEvent]:
-    from janus_api.auth.service import user_directory
-
-    query = select(AuditLog).where(AuditLog.tenant_id == tenant_id, AuditLog.action.not_in(QUIET))
+    db: AsyncSession, tenant_id: int, filters: Filters, before: int | None, limit: int
+) -> AuditPage:
+    query = _query(tenant_id, filters)
     if before:
         query = query.where(AuditLog.id < before)
-    # Filtering by area happens in Python, so fetch more than one page's worth to fill it.
-    rows = (
-        await db.scalars(query.order_by(AuditLog.id.desc()).limit(limit * (5 if area else 1)))
-    ).all()
-    picked = [row for row in rows if area is None or _area(row.action) == area][:limit]
-    people: dict[int, Any] = await user_directory(
-        db, sorted({row.user_id for row in picked if row.user_id})
+    rows = list((await db.scalars(query.order_by(AuditLog.id.desc()).limit(limit + 1))).all())
+    more = len(rows) > limit
+    rows = rows[:limit]
+    people = await _people(db, rows)
+    return AuditPage(
+        events=[_event(row, people) for row in rows],
+        next=str(rows[-1].id) if more and rows else None,
     )
-    return [
-        AuditEvent(
-            id=str(row.id),
-            at=row.created_at.isoformat(),
-            area=_area(row.action),
-            what=_words(row.action),
-            action=row.action,
-            who=people[row.user_id].name if row.user_id in people else None,
-            ip=row.ip,
+
+
+async def export_csv(db: AsyncSession, tenant_id: int, filters: Filters) -> tuple[str, int, bool]:
+    """The filtered trail as CSV (newest first), how many rows it holds, and whether it was cut."""
+    rows = list(
+        (
+            await db.scalars(
+                _query(tenant_id, filters).order_by(AuditLog.id.desc()).limit(EXPORT_LIMIT + 1)
+            )
+        ).all()
+    )
+    truncated = len(rows) > EXPORT_LIMIT
+    rows = rows[:EXPORT_LIMIT]
+    people = await _people(db, rows)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["When (India time)", "Who", "Email", "What", "Area", "From", "Details"])
+    for row in rows:
+        event = _event(row, people)
+        person = people.get(row.user_id) if row.user_id else None
+        writer.writerow(
+            [
+                row.created_at.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S"),
+                event.who or "Janus",
+                person.email if person else "",
+                event.what,
+                event.area,
+                event.ip or "",
+                "; ".join(f"{item.label}: {item.value}" for item in event.details),
+            ]
         )
-        for row in picked
-    ]
+    if truncated:
+        writer.writerow([])
+        writer.writerow(
+            [
+                f"Only the newest {EXPORT_LIMIT:,} events are in this file. "
+                "Narrow the dates to download older ones."
+            ]
+        )
+    return out.getvalue(), len(rows), truncated
+
+
+# --- How long the trail is kept ---
+
+RETENTION_YEARS = (1, 2, 7)
+
+
+async def retention_years(db: AsyncSession, tenant_id: int) -> int:
+    years = await db.scalar(
+        text("SELECT audit_retention_years FROM tenants WHERE id = :tenant"), {"tenant": tenant_id}
+    )
+    return int(years or 7)
+
+
+async def set_retention_years(db: AsyncSession, tenant_id: int, years: int) -> int:
+    """Saves the setting and removes what is now older than it. Returns how many were removed."""
+    await db.execute(
+        text("UPDATE tenants SET audit_retention_years = :years WHERE id = :tenant"),
+        {"years": years, "tenant": tenant_id},
+    )
+    return await purge(db)
+
+
+async def purge(db: AsyncSession) -> int:
+    """Removes the current company's events older than it keeps them. Only this database function
+    can delete from the trail; the app itself never can."""
+    return int(await db.scalar(text("SELECT public.purge_audit_log()")) or 0)
