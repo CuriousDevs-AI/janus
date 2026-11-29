@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -12,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
-import { api, message } from "@/lib/api/client";
+import { api, APIError, message } from "@/lib/api/client";
 import { useSessionStore } from "@/lib/stores/session-store";
 import { useAuditLog } from "@/lib/stores/audit-log-store";
 import type { Me } from "@/lib/api/types";
@@ -38,12 +39,45 @@ export default function LoginPage() {
     defaultValues: { email: "", password: "" },
   });
 
+  // Set when the password was right and the account uses two-step sign-in.
+  const [challenge, setChallenge] = React.useState<string | null>(null);
+  const [code, setCode] = React.useState("");
+  const [checking, setChecking] = React.useState(false);
+
   async function onSubmit(values: FormValues) {
     try {
-      await api("/auth/login", {
+      const result = await api<{ two_step_required?: boolean; challenge?: string }>("/auth/login", {
         method: "POST",
         body: JSON.stringify(values),
       });
+      if (result?.two_step_required && result.challenge) {
+        setChallenge(result.challenge);
+        return;
+      }
+      await afterSignIn();
+    } catch (error) {
+      toast.error(message(error));
+    }
+  }
+
+  async function submitCode(event: React.FormEvent) {
+    event.preventDefault();
+    if (!challenge || !code.trim()) return;
+    setChecking(true);
+    try {
+      await api("/auth/two-step", { method: "POST", body: JSON.stringify({ challenge, code: code.trim() }) });
+      await afterSignIn();
+    } catch (error) {
+      toast.error(message(error));
+      // An expired challenge means starting again from the password.
+      if (error instanceof APIError && error.code === "challenge_expired") { setChallenge(null); setCode(""); }
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function afterSignIn() {
+    try {
       const me = await api<Me>("/me");
       if (!me.user.email_verified_at) {
         router.replace(`/verify-email?email=${encodeURIComponent(me.user.email)}`);
@@ -87,6 +121,32 @@ export default function LoginPage() {
         </p>
       </div>
 
+      {challenge ? (
+        <form onSubmit={submitCode} className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="code">Code from your authenticator app</Label>
+            <Input
+              id="code"
+              autoFocus
+              autoComplete="one-time-code"
+              inputMode="text"
+              placeholder="123456"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+            />
+            <p className="text-[11px] text-muted-foreground">
+              Lost your phone? Enter one of your recovery codes instead (like ABCD-2345).
+            </p>
+          </div>
+          <Button type="submit" className="mt-1 w-full" disabled={checking || !code.trim()}>
+            {checking ? "Checking…" : "Sign in"}
+            {!checking && <ArrowRight className="size-3.5" />}
+          </Button>
+          <Button type="button" variant="ghost" onClick={() => { setChallenge(null); setCode(""); }}>
+            Use a different account
+          </Button>
+        </form>
+      ) : (
       <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="email">Email or username</Label>
@@ -126,6 +186,7 @@ export default function LoginPage() {
           {!isSubmitting && <ArrowRight className="size-3.5" />}
         </Button>
       </form>
+      )}
 
       <p className="text-center text-[12px] text-muted-foreground">
         Don&apos;t have a workspace?{" "}
