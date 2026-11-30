@@ -95,7 +95,7 @@ export interface AnalyticsTarget {
   target?: string | null; targetOf: "person" | "people" | "workspace" | "company" | "";
   pctOfTarget?: number | null;
   daysTotal: number; daysGone: number;
-  onTrack?: string; onTrackPct?: number | null;
+  onTrack?: string | null; onTrackPct?: number | null;
   neededPerDay?: string | null;
   closingDeals: number; closingValue?: string; closingWeighted?: string;
 }

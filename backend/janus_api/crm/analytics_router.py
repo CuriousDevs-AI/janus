@@ -870,7 +870,8 @@ class TargetOut(BaseModel):
     pctOfTarget: float | None
     daysTotal: int
     daysGone: int
-    onTrack: str
+    # None until the month's 7th day (too early to project a pace).
+    onTrack: str | None
     onTrackPct: float | None
     neededPerDay: str | None
     closingDeals: int
@@ -897,8 +898,8 @@ async def target(c: Context, db: Db) -> TargetOut:
         pctOfTarget=share(t.won),
         daysTotal=t.days_total,
         daysGone=t.days_gone,
-        onTrack=engine.money(t.on_track),
-        onTrackPct=share(t.on_track),
+        onTrack=engine.money(t.on_track) if t.on_track is not None else None,
+        onTrackPct=share(t.on_track) if t.on_track is not None else None,
         neededPerDay=engine.money(t.needed_per_day) if t.needed_per_day is not None else None,
         closingDeals=t.closing_deals,
         closingValue=engine.money(t.closing_value),

@@ -329,7 +329,7 @@ function TargetCard() {
         loading={target.loading && !t} error={target.error} onRetry={target.reload}>
         {t && <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
           <div><dt className="text-xs text-muted-foreground">Deals won</dt><dd><DrillLink target={{ metric: "deals_won", title: `Won in ${month}`, range: { from: t.monthStart, to: t.today } }} className="text-2xl font-semibold">{count(t.wonDeals)}</DrillLink></dd></div>
-          <div><dt className="text-xs text-muted-foreground">Days left</dt><dd className="text-2xl font-semibold tabular-nums">{daysLeft}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">Days left, today included</dt><dd className="text-2xl font-semibold tabular-nums">{daysLeft}</dd></div>
           <div className="col-span-2 flex items-center justify-between gap-2 border-t border-border pt-2">
             <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">Closing by {Number(t.monthEnd.slice(8, 10))} {month.slice(0, 3)}<Definition id="closing" /></dt>
             <dd className="text-right tabular-nums"><DrillLink target={{ metric: "closing", title: `Expected to close in ${month}` }} className="font-medium">{count(t.closingDeals)} {t.closingDeals === 1 ? "deal" : "deals"}</DrillLink><span className="block text-xs text-muted-foreground">{HIDDEN_FOR_ROLE}</span></dd>
@@ -346,13 +346,13 @@ function TargetCard() {
           <DrillLink target={{ metric: "won_value", title: `Won in ${month}`, range: { from: t.monthStart, to: t.today } }} className="text-2xl font-semibold">{inr(t.won)}</DrillLink>
           <span className="text-sm text-muted-foreground">{t.target ? <>of {inr(t.target)} · {pct(t.pctOfTarget)}<span className="block text-right text-xs">{of}</span></> : `${count(t.wonDeals)} ${t.wonDeals === 1 ? "deal" : "deals"} won`}</span>
         </div>
-        {t.target && <div className="relative h-3 w-full" style={{ background: "var(--viz-track)" }} role="img" aria-label={`${pct(t.pctOfTarget)} of the target won; on track for ${pct(t.onTrackPct)}`}>
+        {t.target && <div className="relative h-3 w-full" style={{ background: "var(--viz-track)" }} role="img" aria-label={`${pct(t.pctOfTarget)} of the target won${t.onTrack ? `; on track for ${pct(t.onTrackPct)}` : ""}`}>
           <div className="h-3" style={{ width: `${Math.min(100, share)}%`, background: share >= 100 ? "var(--viz-3)" : "var(--viz-1)" }} />
-          <div className="absolute top-[-3px] h-[18px] w-[2px]" style={{ left: `calc(${Math.min(100, pace)}% - 1px)`, background: "var(--foreground)" }} title={`On track for ${inr(Math.round(Number(t.onTrack)), true)}`} />
+          {t.onTrack && <div className="absolute top-[-3px] h-[18px] w-[2px]" style={{ left: `calc(${Math.min(100, pace)}% - 1px)`, background: "var(--foreground)" }} title={`On track for ${inr(Math.round(Number(t.onTrack)), true)} at today's pace`} />}
         </div>}
         <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-          <div><dt className="text-xs text-muted-foreground">On track for</dt><dd className="font-medium tabular-nums">{inr(Math.round(Number(t.onTrack)), true)}{t.onTrackPct !== null && <span className={cn("ml-1 text-xs", (t.onTrackPct ?? 0) >= 100 ? "text-success" : "text-amber-700 dark:text-amber-400")}>{pct(t.onTrackPct)}</span>}</dd></div>
-          <div><dt className="text-xs text-muted-foreground">{t.target ? "Needed per day" : "Days left"}</dt><dd className="font-medium tabular-nums">{t.target ? (Number(t.neededPerDay ?? 0) === 0 ? "Target reached" : `${inr(Math.ceil(Number(t.neededPerDay)), true)} · ${daysLeft} ${daysLeft === 1 ? "day" : "days"} left`) : daysLeft}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">{t.onTrack ? "On track for, at today's pace" : "On track for"}</dt><dd className="font-medium tabular-nums">{t.onTrack ? <>{inr(Math.round(Number(t.onTrack)), true)}{t.onTrackPct != null && <span className={cn("ml-1 text-xs", t.onTrackPct >= 100 ? "text-success" : "text-amber-700 dark:text-amber-400")}>{pct(t.onTrackPct)}</span>}</> : <span className="text-muted-foreground" title="A pace is projected from the 7th of the month">Too early to project</span>}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">{t.target ? "Needed per day" : "Days left, today included"}</dt><dd className="font-medium tabular-nums">{t.target ? (Number(t.neededPerDay ?? 0) === 0 ? "Target reached" : `${inr(Math.ceil(Number(t.neededPerDay)), true)} · ${daysLeft} ${daysLeft === 1 ? "day" : "days"} left`) : daysLeft}</dd></div>
           <div className="col-span-2 flex items-center justify-between gap-2 border-t border-border pt-2">
             <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">Closing by {Number(t.monthEnd.slice(8, 10))} {month.slice(0, 3)}<Definition id="closing" /></dt>
             <dd className="text-right tabular-nums"><DrillLink target={{ metric: "closing", title: `Expected to close in ${month}` }} className="font-medium">{count(t.closingDeals)} {t.closingDeals === 1 ? "deal" : "deals"} · {inr(t.closingValue, true)}</DrillLink><span className="block text-xs text-muted-foreground">weighted {inr(t.closingWeighted, true)}</span></dd>

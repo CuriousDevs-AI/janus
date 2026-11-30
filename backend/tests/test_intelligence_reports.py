@@ -286,7 +286,9 @@ async def test_each_report_matches_sales_analytics_in_the_askers_scope(
     assert rows["won"]["count"] == summary["current"]["dealsWon"]
     assert rows["leads"]["count"] == summary["current"]["leadsIn"]
     assert rows["target"]["amount"] == _money(target["target"]) == 100000
-    assert rows["on_track"]["amount"] == _money(target["onTrack"])
+    # Before the month's 7th day there is no pace to project, in the report as on /target.
+    on_track = target["onTrack"]
+    assert rows["on_track"]["amount"] == (_money(on_track) if on_track is not None else None)
     assert rows["open"]["amount"] == _money(summary["now"]["openValue"])
 
     # Losses by reason: the same as /losses.

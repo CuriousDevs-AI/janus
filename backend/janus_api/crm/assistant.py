@@ -702,7 +702,9 @@ async def rules(
     if target is not None:
         facts += [
             f"Target this month: ₹{_inr(goal)}" if goal else "No target set",
-            f"On track for ₹{_inr(target.on_track)} by month end",
+            f"On track for ₹{_inr(target.on_track)} by month end, at this month's pace"
+            if target.on_track is not None
+            else "Too early in the month to project a pace",
         ]
     subject = f"{who} has" if who else "you have"
     text = (
