@@ -96,6 +96,14 @@ BULK_CANT = (
     " someone at a time (“Give lead #12 to Priya”), or use Leads, where you can pick several and"
     " assign them together."
 )
+BULK_MOVE = re.compile(
+    r"\b(all|every|each|sab|sabhi|saare|saari)( of)?( the| my| our| mere)?( open| new| pending)?"
+    r" (deals?|leads?)\b"
+)
+BULK_MOVE_CANT = (
+    "I can't move many deals or leads at once. Name one (“Move deal #28 to Won”), or use Deals"
+    " or Leads, where you can pick several and change their stage together."
+)
 MOVE = re.compile(
     r"\b(move|mark|shift|push|put|change|set|update)\b|\b(mein|me|par)\s+(daal|dal|kar|move|shift)"
     r"|\b(jeet|jeeta|jeet liya|haar|haar gaye|won|lost)\b"
@@ -404,42 +412,141 @@ async def _deals(
     return [r for r in found if r is not None]
 
 
+def _whole(word: str, text: str) -> bool:
+    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text) is not None
+
+
+def _named_in(name: str, q: str) -> int:
+    """The length of a record's name when the request holds all of it, else 0."""
+    n = _norm(name or "")
+    return len(n) if len(n) >= 4 and _whole(n, q) else 0
+
+
 async def search(
-    db: AsyncSession, asker: acts.Asker, words: list[str], kinds: tuple[str, ...]
+    db: AsyncSession,
+    asker: acts.Asker,
+    words: list[str],
+    kinds: tuple[str, ...],
+    q: str = "",
 ) -> list[acts.Rec]:
-    """Leads and deals in reach whose customer, company or deal name has the most of these words.
-    A lead that became a deal is offered as its deal where both are wanted."""
+    """Leads and deals in reach that the request names. A lead that became a deal is offered as
+    its deal where both are wanted.
+
+    Only a strong match counts: the request holds the record's full customer, company or deal
+    name ("QA AUTO Website Lead 3", not its twin "… Lead 2"); or it has every name word asked
+    for; or a word of the customer's own name or company ("Sharma"). One shared word of a deal's
+    title among several asked for ("rayon" of "Surat Weaves rayon") never picks a record."""
     if not words:
         return []
     words = words[:6]
-    scored: dict[tuple[str, int], tuple[int, acts.Rec]] = {}
+    found: dict[tuple[str, int], tuple[int, int, bool, acts.Rec]] = {}
 
     def has(column: Any, w: str) -> Any:
         return func.lower(func.coalesce(column, "")).contains(w, autoescape=True)
 
+    async def names_of(rec: acts.Rec) -> tuple[str, str]:
+        row = (
+            await db.execute(
+                select(Contact.name, Contact.company).where(
+                    Contact.tenant_id == asker.tenant_id, Contact.id == rec.contact_id
+                )
+            )
+        ).first()
+        return (row[0] or "", row[1] or "") if row else ("", "")
+
+    def weigh(rec: acts.Rec, person: str, company: str, title: str) -> None:
+        own = f"{person} {company}".casefold()
+        hay = f"{own} {title}".casefold()
+        matched = sum(1 for w in words if w in hay)
+        if not matched:
+            return
+        # A deal title of one word ("Order") is too common to name a deal by itself.
+        titled = _named_in(title, q) if " " in title.strip() else 0
+        full = max(_named_in(person, q), _named_in(company, q), titled)
+        strong = full > 0 or matched == len(words) or any(_whole(w, own) for w in words if w in hay)
+        if strong:
+            found[(rec.kind, rec.id)] = (full, matched, strong, rec)
+
     if "lead" in kinds:
         any_word = or_(*[or_(has(Contact.name, w), has(Contact.company, w)) for w in words])
         for rec in await _leads(db, asker, [any_word], 40):
-            text = rec.name.casefold()
-            company = (
-                await db.scalar(select(Contact.company).where(Contact.id == rec.contact_id)) or ""
-            ).casefold()
-            score = sum(1 for w in words if w in text or w in company)
-            scored[("lead", rec.id)] = (score, rec)
+            person, company = await names_of(rec)
+            weigh(rec, person, company, "")
     if "deal" in kinds:
         any_word = or_(
             *[or_(has(Contact.name, w), has(Contact.company, w), has(Deal.name, w)) for w in words]
         )
         for rec in await _deals(db, asker, [any_word], 40):
-            text = rec.name.casefold()
-            score = sum(1 for w in words if w in text)
-            scored[("deal", rec.id)] = (max(score, 1), rec)
-            if "lead" in kinds:
-                scored.pop(("lead", rec.lead_id), None)
-    if not scored:
+            person, company = await names_of(rec)
+            title = await db.scalar(
+                select(Deal.name).where(Deal.tenant_id == asker.tenant_id, Deal.id == rec.id)
+            )
+            weigh(rec, person, company, title or "")
+            if "lead" in kinds and ("deal", rec.id) in found:
+                found.pop(("lead", rec.lead_id), None)
+    if not found:
         return []
-    best = max(score for score, _ in scored.values())
-    return [rec for score, rec in scored.values() if score == best][:6]
+    named = [v for v in found.values() if v[0]]
+    if named:
+        longest = max(v[0] for v in named)
+        return [v[3] for v in named if v[0] == longest][:6]
+    best = max(v[1] for v in found.values())
+    return [v[3] for v in found.values() if v[1] == best][:6]
+
+
+async def outside(
+    db: AsyncSession, asker: acts.Asker, words: list[str], kinds: tuple[str, ...]
+) -> str | None:
+    """The kind ("deal" or "lead") of a record with every one of these name words that the
+    company has but this person cannot reach (someone else's), so the answer can say so instead
+    of guessing; None when there is none."""
+    if not words:
+        return None
+    words = words[:6]
+
+    def has(column: Any, w: str) -> Any:
+        return func.lower(func.coalesce(column, "")).contains(w, autoescape=True)
+
+    if "deal" in kinds:
+        every = [
+            or_(has(Contact.name, w), has(Contact.company, w), has(Deal.name, w)) for w in words
+        ]
+        theirs = await db.scalar(
+            select(Deal.id)
+            .join(Lead, (Lead.id == Deal.lead_id) & (Lead.tenant_id == Deal.tenant_id))
+            .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+            .where(Deal.tenant_id == asker.tenant_id, *every)
+            .where(Deal.id.not_in(select(Deal.id).where(*asker.scope.deals())))
+            .limit(1)
+        )
+        if theirs is not None:
+            return "deal"
+    if "lead" in kinds:
+        every = [or_(has(Contact.name, w), has(Contact.company, w)) for w in words]
+        theirs = await db.scalar(
+            select(Lead.id)
+            .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+            .where(Lead.tenant_id == asker.tenant_id, *every)
+            .where(Lead.id.not_in(select(Lead.id).where(*asker.scope.leads())))
+            .limit(1)
+        )
+        if theirs is not None:
+            return "lead"
+    return None
+
+
+def not_yours(kind: str, named: str) -> str:
+    return (
+        f"That {kind} isn't yours: “{named}” is in someone else's CRM, so I can't change it."
+        " Ask its owner or your manager."
+    )
+
+
+REOPEN = re.compile(r"\b(re-?open\w*|wapas (khol\w*|la\w*|open\w*)|revive|bring (it )?back)\b")
+
+
+def reopen_asked(question: str) -> bool:
+    return REOPEN.search(_norm(question)) is not None
 
 
 async def resolve(
@@ -478,7 +585,7 @@ async def resolve(
             order=[Deal.amount.desc(), Deal.id.desc()],
         )
         return biggest, "your biggest open deal"
-    found = await search(db, asker, words, kinds)
+    found = await search(db, asker, words, kinds, q)
     return found, " ".join(w.title() for w in words)
 
 
@@ -498,6 +605,9 @@ async def _choose(
     if not found:
         if not named:
             return None, Plan(f"Tell me which {what} — by name, or as “lead #61”.", None)
+        theirs = None if REF.search(q) else await outside(db, asker, words, kinds)
+        if theirs:
+            return None, Plan(not_yours(theirs, named), None)
         return None, Plan(
             f"I couldn't find “{named}” among the {what}s you can see. Check the name, or open"
             " the record and ask again with its number (“lead #61”).",
@@ -679,6 +789,8 @@ async def plan(db: AsyncSession, asker: acts.Asker, question: str) -> Plan | Non
         return Plan(blocked, kind)
     if kind == "assign_lead" and BULK.search(q):
         return Plan(BULK_CANT, kind)
+    if kind == "move_stage" and BULK_MOVE.search(q):
+        return Plan(BULK_MOVE_CANT, kind)
     if kind == "create_task":
         return await _task(db, asker, question, q)
     if kind == "log_activity":
@@ -843,9 +955,12 @@ async def _lead(db: AsyncSession, asker: acts.Asker, question: str, q: str) -> P
     if comp:
         company = comp.group(1).strip(" .")
     source = None
-    for key, label in _SOURCE_LABELS.items():
-        if re.search(rf"\b(?:from|via|source|through)\s+{re.escape(label.casefold())}\b", q):
-            source = key
+    said = {label.casefold(): label for label in _SOURCE_LABELS.values()}
+    said |= {"india mart": "IndiaMart", "just dial": "JustDial", "justdial": "JustDial"}
+    said |= {"trade india": "TradeIndia", "tradeindia": "TradeIndia", "sulekha": "Sulekha"}
+    for words_said, label in said.items():
+        if re.search(rf"\b(?:from|via|source|through|on)\s+{re.escape(words_said)}\b", q):
+            source = label
     owner = None
     if "leads:assign" in asker.permissions:
         people, _ = await _people_in(db, asker, q)
@@ -944,6 +1059,13 @@ async def _move(db: AsyncSession, asker: acts.Asker, question: str, q: str) -> P
         )
     if stage == rec.stage:
         return Plan(f"{rec.name} is already at {dict(stages).get(stage, stage)}.", kind)
+    if rec.kind == "deal" and rec.stage in CLOSED_DEAL_STAGES and not reopen_asked(question):
+        was = dict(stages).get(rec.stage, rec.stage)
+        return Plan(
+            f"{rec.name} is {was}. I won't reopen it unless you ask: say “reopen deal"
+            f" #{rec.id} and move it to {dict(stages).get(stage, stage)}”.",
+            kind,
+        )
     payload: dict[str, Any] = {"stage": stage, **_rec_ids(rec)}
     if stage == "lost":
         reason = _lost_reason(q)

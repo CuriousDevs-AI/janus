@@ -101,7 +101,10 @@ async def test_tasks_are_proposed_in_english_and_hinglish_and_made_only_on_appro
     when = next(e for e in task["editable"] if e["name"] == "due_at")
     assert when["type"] == "datetime" and datetime.fromisoformat(when["value"]) == _tomorrow(11)
     # Nothing is made before approval.
-    assert await _rows(admin_engine, "SELECT id FROM crm_activities WHERE source = 'ai'") == []
+    assert (
+        await _rows(admin_engine, "SELECT id FROM crm_activities WHERE source IN ('ai', 'manual')")
+        == []
+    )
 
     done = await _approve(client, rep, task["id"])
     assert done["status"] == "done" and done["result"]["recordKind"] == "task"
@@ -113,7 +116,8 @@ async def test_tasks_are_proposed_in_english_and_hinglish_and_made_only_on_appro
         i=int(done["result"]["recordId"]),
     )
     kind, lead_id, assigned, due, source, subject, completed = rows[0]
-    assert (kind, lead_id, assigned, source) == ("call", int(lead), rep_id, "ai")
+    # The rules planner drafted it and the rep approved it: their own work, not the model's.
+    assert (kind, lead_id, assigned, source) == ("call", int(lead), rep_id, "manual")
     assert due == _tomorrow(11) and completed is None and subject == "Call Ramesh Sharma"
     audit = await _rows(
         admin_engine, "SELECT details FROM audit_log WHERE action = 'ai.action_approved'"
@@ -123,7 +127,14 @@ async def test_tasks_are_proposed_in_english_and_hinglish_and_made_only_on_appro
     # Approving again changes nothing more.
     again = await _approve(client, rep, task["id"])
     assert again["result"] == done["result"]
-    assert len(await _rows(admin_engine, "SELECT id FROM crm_activities WHERE source = 'ai'")) == 1
+    assert (
+        len(
+            await _rows(
+                admin_engine, "SELECT id FROM crm_activities WHERE source IN ('ai', 'manual')"
+            )
+        )
+        == 1
+    )
 
     hinglish = await _one(
         client, rep, "Sharma ko kal shaam 5 baje call karna hai, task bana do", "create_task"
@@ -201,7 +212,7 @@ async def test_calls_are_logged_in_english_and_hinglish(
         assert (
             await _rows(
                 admin_engine,
-                "SELECT id FROM crm_activities WHERE source = 'ai' AND outcome = :o",
+                "SELECT id FROM crm_activities WHERE source IN ('ai', 'manual') AND outcome = :o",
                 o=outcome,
             )
             == []
@@ -215,7 +226,7 @@ async def test_calls_are_logged_in_english_and_hinglish(
             " FROM crm_activities WHERE id = :i",
             i=int(done["result"]["recordId"]),
         )
-        assert rows[0][:5] == ("call", outcome, "ai", True, int(lead))
+        assert rows[0][:5] == ("call", outcome, "manual", True, int(lead))
     assert rows[0][5] == "phone nahi uthaya"
 
 
@@ -385,11 +396,15 @@ async def test_reject_expiry_and_privacy(
     assert lapsed.status_code == 409 and lapsed.json()["error"]["code"] == "action_expired"
     listed = (await client.get(f"/v1/ai/actions?ids={second['id']}", headers=rep)).json()
     assert [a["status"] for a in listed] == ["expired"]
-    assert await _rows(admin_engine, "SELECT id FROM crm_activities WHERE source = 'ai'") == []
+    assert (
+        await _rows(admin_engine, "SELECT id FROM crm_activities WHERE source IN ('ai', 'manual')")
+        == []
+    )
 
     # Another rep's lead is out of reach: not found, so nothing is proposed.
     other = await _ask(client, rep, "Create a task to call Kavita tomorrow at 11")
-    assert other["proposals"] == [] and "couldn't find" in other["answer"]
+    # Said plainly: it is someone else's, never another record of the asker's in its place.
+    assert other["proposals"] == [] and other["answer"].startswith("That lead isn't yours")
     edited = await _one(client, rep, "Create a task to call Sharma tomorrow at 11", "create_task")
     # Pointing the card at her lead is refused too.
     sneaky = await client.post(
@@ -425,7 +440,10 @@ async def test_reject_expiry_and_privacy(
     assert handed.status_code == 200, handed.text
     failed = await _approve(client, rep, edited["id"])
     assert failed["status"] == "failed" and failed["error"] == "Lead not found."
-    assert await _rows(admin_engine, "SELECT id FROM crm_activities WHERE source = 'ai'") == []
+    assert (
+        await _rows(admin_engine, "SELECT id FROM crm_activities WHERE source IN ('ai', 'manual')")
+        == []
+    )
 
     # The chat keeps the cards, so they redraw after a reload.
     chat = (await client.get("/v1/ai/chats/crm-sales", headers=rep)).json()

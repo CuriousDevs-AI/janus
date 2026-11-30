@@ -57,6 +57,7 @@ def usage_out(row: AIUsage) -> schemas.UsageOut:
         costUsd=row.cost_usd,
         costEstimated=row.cost_usd is not None,
         errorCode=row.error_code,
+        errorDetail=row.error_detail,
         latencyMs=row.latency_ms,
         finishedAt=row.finished_at,
     )
@@ -111,6 +112,8 @@ async def provider_call(
 
 
 def capture_usage(row: AIUsage, response: litellm.ModelResponse) -> None:
+    """Adds one response's tokens and price to the call's record (a retry after a cut-off answer
+    is the same call, so its tokens are added, not replaced)."""
     usage = response.model_dump().get("usage")
     if not isinstance(usage, dict):
         return
@@ -119,7 +122,10 @@ def capture_usage(row: AIUsage, response: litellm.ModelResponse) -> None:
         return
     if counts[2] == 0:
         return  # Some compatible providers omit usage; the SDK supplies zero defaults.
-    row.input_tokens, row.output_tokens, row.total_tokens = counts
+    used, made, total = (int(count or 0) for count in counts)
+    row.input_tokens = (row.input_tokens or 0) + used
+    row.output_tokens = (row.output_tokens or 0) + made
+    row.total_tokens = (row.total_tokens or 0) + total
     if row.provider not in BASE_URLS:
         return  # A custom deployment's prices cannot be inferred from its model name.
     try:
@@ -128,9 +134,32 @@ def capture_usage(row: AIUsage, response: litellm.ModelResponse) -> None:
         )
         cost = Decimal(str(amount))
         if cost.is_finite() and 0 <= cost < 10**10:
-            row.cost_usd = cost.quantize(Decimal("0.0000000001"))
+            row.cost_usd = ((row.cost_usd or Decimal(0)) + cost).quantize(Decimal("0.0000000001"))
     except Exception:
         pass  # Unknown model prices remain NULL; successful calls still return their output.
+
+
+MAX_OUTPUT = 4096
+
+
+def _choice(response: litellm.ModelResponse) -> tuple[dict[str, Any], str | None]:
+    """The first choice's message and why it stopped ("length": the output limit was reached)."""
+    choice = response.model_dump()["choices"][0]
+    return choice.get("message") or {}, choice.get("finish_reason")
+
+
+def _empty(finish: str | None, limit: int) -> ApiError:
+    cut = f" (it stopped at the {limit}-token output limit)" if finish == "length" else ""
+    return ApiError("ai_empty_response", f"The provider returned no text{cut}.", 502)
+
+
+def _failed(row: AIUsage, error: Exception) -> ApiError:
+    safe = provider_error(error)
+    row.status, row.error_code = "failed", safe.code
+    row.error_detail = (
+        (_reason(error) if not isinstance(error, ApiError) else "") or safe.message
+    )[:300]
+    return safe
 
 
 def _reason(error: Exception) -> str:
@@ -242,19 +271,27 @@ async def complete(
         await db.flush()
     started = monotonic()
     try:
-        response = await provider_call(credential, key, messages, max_tokens)
-        capture_usage(row, response)
-        value = response.model_dump()["choices"][0]["message"].get("content")
-        if not isinstance(value, str) or not value.strip():
-            raise ApiError("ai_empty_response", "The provider returned no text.", 502)
+        limit = max_tokens
+        while True:
+            response = await provider_call(credential, key, messages, limit)
+            capture_usage(row, response)
+            message, finish = _choice(response)
+            value = message.get("content")
+            value = value if isinstance(value, str) else ""
+            # A reasoning model can spend the whole limit thinking, or be cut off mid-answer:
+            # asked once more with room to finish.
+            if finish == "length" and limit < MAX_OUTPUT:
+                limit = min(limit * 2, MAX_OUTPUT)
+                continue
+            break
+        if not value.strip():
+            raise _empty(finish, limit)
         row.status = "succeeded"
     except asyncio.CancelledError:
         row.status, row.error_code = "failed", "request_cancelled"
         raise
     except Exception as error:
-        safe = provider_error(error)
-        row.status, row.error_code = "failed", safe.code
-        raise safe from None
+        raise _failed(row, error) from None
     finally:
         row.latency_ms = round((monotonic() - started) * 1000)
         row.finished_at = now()
@@ -314,6 +351,7 @@ async def complete_with_tools(
     *,
     feature: str,
     max_tokens: int,
+    tool_choice: str = "auto",
 ) -> ToolTurn:
     """One model turn that may ask for tools (OpenAI's tool format, which LiteLLM converts for
     Anthropic, Gemini and the compatible providers). Same limits, timeouts, usage record and error
@@ -340,24 +378,28 @@ async def complete_with_tools(
         await db.flush()
     started = monotonic()
     try:
-        response = await provider_call(
-            credential, key, messages, max_tokens, tools=tools, tool_choice="auto"
-        )
-        capture_usage(row, response)
-        message = response.model_dump()["choices"][0]["message"]
-        text = message.get("content")
-        text = text if isinstance(text, str) else ""
-        calls = _tool_calls(message)
+        limit = max_tokens
+        while True:
+            response = await provider_call(
+                credential, key, messages, limit, tools=tools, tool_choice=tool_choice
+            )
+            capture_usage(row, response)
+            message, finish = _choice(response)
+            text = message.get("content")
+            text = text if isinstance(text, str) else ""
+            calls = _tool_calls(message)
+            if finish == "length" and limit < MAX_OUTPUT:
+                limit = min(limit * 2, MAX_OUTPUT)
+                continue
+            break
         if not calls and not text.strip():
-            raise ApiError("ai_empty_response", "The provider returned no text.", 502)
+            raise _empty(finish, limit)
         row.status = "succeeded"
     except asyncio.CancelledError:
         row.status, row.error_code = "failed", "request_cancelled"
         raise
     except Exception as error:
-        safe = provider_error(error)
-        row.status, row.error_code = "failed", safe.code
-        raise safe from None
+        raise _failed(row, error) from None
     finally:
         row.latency_ms = round((monotonic() - started) * 1000)
         row.finished_at = now()
