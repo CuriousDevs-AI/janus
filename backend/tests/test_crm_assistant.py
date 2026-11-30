@@ -24,7 +24,8 @@ def test_questions_go_to_the_intent_that_fits_them() -> None:
     asks = {
         # A bare "today" or "sales" no longer decides.
         "what's the weather today": None,
-        "compare this month vs last month": None,
+        "compare this month vs last month": "numbers",
+        "make a chart of won deals by month": "trend",
         "how many leads did I get today": "leads_in",
         "leads I got today": "leads_in",
         "show me my cold leads": "cold_leads",
@@ -145,7 +146,8 @@ async def test_reports_refusals_and_honest_answers_in_the_askers_scope(
     weather = await _ask(client, rahul, "what's the weather today")
     assert weather["intent"] is None and weather["answer"].startswith(assistant.CANT_ANSWER)
     chart = await _ask(client, owner.headers, "make a chart of won deals by month")
-    assert chart["answer"].startswith(assistant.NO_FILES_TEXT) and chart["proposals"] == []
+    assert chart["intent"] == "trend" and chart["proposals"] == []
+    assert chart["report"]["chart"] and chart["reportAction"] == "chart"
 
     today = await _ask(client, rahul, "how many leads did I get today")
     assert today["intent"] == "leads_in"

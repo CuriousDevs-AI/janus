@@ -11,6 +11,8 @@ import { useSession } from "@/components/auth/session-provider";
 import { APIError, api, message } from "@/lib/api/client";
 import { Markdown } from "@/components/ai/markdown";
 import { markdownToPlain } from "@/lib/ai/markdown";
+import { ReportView } from "@/components/ai/report-view";
+import { NO_REPORT_TEXT, actedText, isReport, keepable, reportActionIn, reportTsv, type Report, type ReportAction } from "@/lib/ai/report";
 import { answerFromKnowledge, answerLive, type Answer } from "@/features/portfolio/lib/answer";
 import { isAdviceQuestion, type AdvisorOut } from "@/features/portfolio/lib/advisor";
 import { PreviewRole } from "@/features/portfolio/lib/companies";
@@ -54,7 +56,7 @@ export type DepartmentChat = { name: string; topic?: "sales" | "people" | "finan
 
 /** One turn: Janus rules answer on the page; a model answers on the server with the facts it cited.
  * `busy`: the model was busy or failed, so Janus rules answered instead, and the turn says so. */
-type Turn = { id: string; q: string; rules?: Answer; ai?: PortfolioAsked; pending?: boolean; error?: string; savedModel?: string; busy?: boolean };
+type Turn = { id: string; q: string; rules?: Answer; ai?: PortfolioAsked; pending?: boolean; error?: string; savedModel?: string; busy?: boolean; report?: Report | null; action?: ReportAction | null };
 
 /** The provider could not answer just now (limits, load, a failed call): Janus rules answer
  * instead. A wrong key or model, or Janus's own limits, still show as errors to fix. */
@@ -110,7 +112,7 @@ export function Intelligence({ list: all, period, company, department, offset, w
   React.useEffect(() => {
     if (hydrated.current || !store.turns) return;
     hydrated.current = true;
-    setTurns(() => store.turns!.slice(-20).map((turn) => ({ id: turn.id, q: turn.question, rules: { text: turn.answer, rows: (turn.meta.rows as [string, string][] | undefined) ?? undefined }, savedModel: typeof turn.meta.model === "string" ? turn.meta.model : undefined })));
+    setTurns(() => store.turns!.slice(-20).map((turn) => ({ id: turn.id, q: turn.question, rules: { text: turn.answer, rows: (turn.meta.rows as [string, string][] | undefined) ?? undefined }, savedModel: typeof turn.meta.model === "string" ? turn.meta.model : undefined, report: isReport(turn.meta.report) ? turn.meta.report : null })));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.turns]);
   const [files, setFiles] = React.useState<{ name: string; text: string }[]>([]);
@@ -167,13 +169,35 @@ export function Intelligence({ list: all, period, company, department, offset, w
       const mine = (knowledge.data ?? []).filter((item) => list.some((entry) => entry.id === item.companyId));
       return fromRecords.matched === false ? answerFromKnowledge(clean, mine, fromRecords) : fromRecords;
     };
+    /** A report question: its table, worked out by Janus on the server (top customers, collected
+     * and owed by month, sales by workspace, the CRM's reports); null when it asks for none. */
+    const fromReports = async (): Promise<{ text: string; report: Report | null } | null> => {
+      if (previewRole) return null;
+      try {
+        const asked = await api<{ text: string | null; report: Report | null }>("/portfolio/intelligence/report", { method: "POST", body: JSON.stringify({ question: clean.slice(0, 2000), period: period?.key ?? "month", ...(company ? { companyId: company.id } : {}) }) });
+        return asked.text || asked.report ? { text: asked.text ?? "", report: asked.report } : null;
+      } catch { return null; /* the page's own answer still comes */ }
+    };
+    const kept = (report: Report | null | undefined) => report ? { report: keepable(report) } : {};
     setTurns((current) => [...current, { id: turnId, q: clean, pending: true }]);
     const settle = (done: Partial<Turn>) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, ...done, pending: false } : turn));
+    // "Export this", "make a chart", "as Excel": a report asked for with it, or the last one shown,
+    // with no model call.
+    const action = reportActionIn(clean);
+    if (action) {
+      const found = await fromReports();
+      const last = found?.report ?? [...turns].reverse().map((turn) => turn.report ?? turn.ai?.report ?? null).find(Boolean) ?? null;
+      const text = found?.report ? found.text : last ? actedText(last, action) : NO_REPORT_TEXT;
+      settle({ rules: { text }, report: last, action: last ? action : null });
+      void store.keep(clean, text, kept(last));
+      return;
+    }
     if (useRules) {
       try {
-        const rules = await fromRules();
-        settle({ rules });
-        void store.keep(clean, rules.text, { rows: rules.rows ?? [] });
+        const found = await fromReports();
+        const rules = found ? { text: found.text } : await fromRules();
+        settle({ rules, report: found?.report ?? null });
+        void store.keep(clean, rules.text, { rows: "rows" in rules ? rules.rows ?? [] : [], ...kept(found?.report) });
       } catch (error) {
         settle({ error: message(error) });
       }
@@ -184,8 +208,8 @@ export function Intelligence({ list: all, period, company, department, offset, w
       const withFiles = attached.length ? `${attached.map((f) => `[File: ${f.name}]\n${f.text}`).join("\n\n")}\n\n${clean}` : clean;
       const question = withFiles.slice(0, 2000);
       const answer = await api<PortfolioAsked>("/portfolio/intelligence/ask", { method: "POST", body: JSON.stringify({ question, model: modelId, period: period?.key ?? "month", ...(company ? { companyId: company.id } : {}), ...(department?.topic ? { topic: department.topic } : {}) }) });
-      settle({ ai: answer });
-      void store.keep(clean, answer.answer, { model: answer.model });
+      settle({ ai: answer, report: answer.report ?? null });
+      void store.keep(clean, answer.answer, { model: answer.model, ...kept(answer.report) });
     } catch (error) {
       if (!(error instanceof APIError && PROVIDER_BUSY.has(error.code))) { settle({ error: message(error) }); return; }
       // The AI could not answer just now: Janus rules answer, and the turn says why.
@@ -206,9 +230,9 @@ export function Intelligence({ list: all, period, company, department, offset, w
 
   const chatTurns: ChatTurn[] = shown.map((turn) => ({
     id: turn.id, q: turn.q, pending: turn.pending, error: turn.error,
-    body: turn.rules ? <RulesAnswer answer={turn.rules} model={turn.savedModel} busy={turn.busy} /> : turn.ai ? <ModelAnswer answer={turn.ai} /> : undefined,
+    body: turn.rules ? <RulesAnswer answer={turn.rules} model={turn.savedModel} busy={turn.busy} report={turn.report} action={turn.action} /> : turn.ai ? <ModelAnswer answer={turn.ai} /> : undefined,
     feedback: turn.ai ? "portfolio_question" : undefined,
-    copy: turn.ai ? markdownToPlain(turn.ai.answer) : turn.rules ? [markdownToPlain(turn.rules.text), ...(turn.rules.rows ?? []).map(([label, value]) => `${label.replace(/^↳\s*/, "")}: ${value}`)].join("\n") : undefined,
+    copy: turn.ai ? [markdownToPlain(turn.ai.answer), ...(turn.ai.report ? [reportTsv(turn.ai.report)] : [])].join("\n") : turn.rules ? [markdownToPlain(turn.rules.text), ...(turn.rules.rows ?? []).map(([label, value]) => `${label.replace(/^↳\s*/, "")}: ${value}`), ...(turn.report ? [reportTsv(turn.report)] : [])].join("\n") : undefined,
   }));
   const offered: Suggestion[] = department ? department.questions.map(([text, icon]) => ({ text, icon }))
     : company ? ownSuggestions.map(([text, , icon]) => ({ text, icon }))
@@ -276,11 +300,12 @@ function Rows({ rows }: { rows: [string, string][] }) {
 
 /** A Janus rules answer, or a model's answer kept from an earlier visit (`model`: who wrote it).
  * `busy`: the model could not answer just now, so Janus rules did. */
-function RulesAnswer({ answer, model, busy }: { answer: Answer; model?: string; busy?: boolean }) {
+function RulesAnswer({ answer, model, busy, report, action }: { answer: Answer; model?: string; busy?: boolean; report?: Report | null; action?: ReportAction | null }) {
   return <>
     {busy && <p className="mb-2 flex items-center gap-1.5 text-xs text-warning"><AlertTriangle className="size-3.5 shrink-0" aria-hidden />The AI was busy, so this answer comes from Janus rules. Ask again in a minute for a written answer.</p>}
     {model ? <Markdown text={answer.text} /> : <p className="whitespace-pre-line leading-relaxed">{answer.text}</p>}
     {answer.rows && answer.rows.length > 0 && <Rows rows={answer.rows} />}
+    {report && <ReportView report={report} action={action} />}
     <AnswerSource>{model ? `${model} · kept from earlier` : `Janus rules · free · ${answer.knowledge ? "quoted from what you told Janus" : "from your records"}`}</AnswerSource>
   </>;
 }
@@ -295,6 +320,7 @@ function ModelAnswer({ answer }: { answer: PortfolioAsked }) {
       <summary className="cursor-pointer text-xs font-medium text-muted-foreground">Sources ({answer.sources.length})</summary>
       <ul className="mt-2 flex flex-col gap-1.5">{answer.sources.map((source) => <li key={source.id} className="flex gap-2 text-xs"><span className="shrink-0 rounded border border-border px-1 font-mono">{source.id}</span><span><span className="text-muted-foreground">{kindWord[source.kind]}{source.title ? `, ${source.title}` : ""}: </span>{source.text}</span></li>)}</ul>
     </details>}
+    {answer.report && <ReportView report={answer.report} />}
     {answer.suggested.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Janus suggests remembering: {answer.suggested.join("; ")}. It waits for approval on the Knowledge page.</p>}
     <AnswerSource>{answer.model}{answer.costUsd ? ` · about $${Number(answer.costUsd).toFixed(4)}` : ""}</AnswerSource>
   </>;

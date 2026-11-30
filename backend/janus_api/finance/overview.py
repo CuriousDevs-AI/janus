@@ -1017,3 +1017,40 @@ async def customer_account(
         last_invoice_on=rows[0][2],
         latest=latest,
     )
+
+
+async def receivable_on(db: AsyncSession, tenant_id: int, day: date) -> int:
+    """What customers owed at the end of a day, in paise: each invoice raised by then, less what
+    was paid and the approved credit notes dated by then, counted only while still unpaid (as
+    `money` counts what is owed today)."""
+    paid = (
+        select(FinancePayment.invoice_id, func.sum(FinancePayment.amount_paise).label("paise"))
+        .where(FinancePayment.tenant_id == tenant_id, FinancePayment.paid_on <= day)
+        .group_by(FinancePayment.invoice_id)
+        .subquery()
+    )
+    credited = (
+        select(
+            FinanceCreditNote.invoice_id, func.sum(FinanceCreditNote.amount_paise).label("paise")
+        )
+        .where(
+            FinanceCreditNote.tenant_id == tenant_id,
+            FinanceCreditNote.status == "approved",
+            FinanceCreditNote.noted_on <= day,
+        )
+        .group_by(FinanceCreditNote.invoice_id)
+        .subquery()
+    )
+    balances = (
+        await db.execute(
+            select(
+                FinanceInvoice.total_paise
+                - func.coalesce(paid.c.paise, 0)
+                - func.coalesce(credited.c.paise, 0)
+            )
+            .outerjoin(paid, paid.c.invoice_id == FinanceInvoice.id)
+            .outerjoin(credited, credited.c.invoice_id == FinanceInvoice.id)
+            .where(FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.invoice_date <= day)
+        )
+    ).scalars()
+    return sum(max(0, int(b)) for b in balances)

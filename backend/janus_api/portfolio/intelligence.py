@@ -450,6 +450,22 @@ async def ask(
                     )
                 )
 
+        # A report question: the table is Janus's own, and the model is given its rows to quote.
+        from janus_api.portfolio import reports
+
+        _, report = await reports.report_for(
+            db, user_id, current_tenant, data.question, data.period, data.companyId
+        )
+        if report is not None:
+            sources.append(
+                schemas.Source(
+                    id=f"F{sum(s.kind == 'figure' for s in sources) + 1}",
+                    kind="figure",
+                    company=view.companies[0].name if len(view.companies) == 1 else "Portfolio",
+                    text=reports.as_fact(report),
+                )
+            )
+
         key_row = None
         if company_id == "portfolio":
             # The Portfolio's own key: its use is recorded in, and capped by, the company open now.
@@ -552,6 +568,7 @@ async def ask(
             costUsd=str(result.usage.costUsd) if result.usage.costUsd is not None else None,
             suggested=suggestions,
             createdAt=datetime.now(UTC).isoformat(),
+            report=report.model_copy(update={"source": "ai"}) if report else None,
         )
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)

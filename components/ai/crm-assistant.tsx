@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowRight, ArrowRightLeft, CalendarPlus, Clock, Cpu, Handshake, KeyRound, PhoneCall, Star, TrendingDown, TriangleAlert, UserRoundX } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, ChartColumn, CalendarPlus, ChartLine, Clock, Cpu, Handshake, KeyRound, PhoneCall, Star, TrendingDown, TriangleAlert, UserRoundX } from "lucide-react";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { AiPageShell } from "@/components/ai/ai-shell";
@@ -17,6 +17,8 @@ import { ActionCard, NeedsChoices } from "@/components/ai/action-card";
 import { actionsForIds, savedProposalIds, savedProposals, type ActionNeeds, type ActionOut } from "@/lib/ai/action-state";
 import { Markdown } from "@/components/ai/markdown";
 import { markdownToPlain } from "@/lib/ai/markdown";
+import { ReportView } from "@/components/ai/report-view";
+import { isReport, reportTsv, type Report, type ReportAction } from "@/lib/ai/report";
 
 interface AssistantItem { label: string; detail: string; href: string }
 /** POST /crm/analytics/assistant (AssistantOut). `proposals` are changes Janus prepared and has not
@@ -24,6 +26,10 @@ interface AssistantItem { label: string; detail: string; href: string }
 interface AssistantAnswer {
   question: string; answer: string; mode: "rules" | "ai"; intent: string | null; items: AssistantItem[]; canAnswer: string[];
   proposals?: ActionOut[]; needs?: ActionNeeds | null; proposalIds?: number[];
+  /** The table (and chart) under the answer, worked out by Janus; kept with the answer. */
+  report?: Report | null;
+  /** "export this", "make a chart": done once when the answer arrives, never after a reload. */
+  reportAction?: ReportAction | null;
 }
 type Turn = { id: string; q: string; a?: AssistantAnswer; pending?: boolean; error?: string };
 
@@ -35,6 +41,9 @@ const STARTERS: Suggestion[] = [
   { text: "Which new leads has nobody contacted?", icon: UserRoundX },
   { text: "How much have we won this month?", icon: Handshake },
   { text: "Why are we losing deals?", icon: TrendingDown },
+  // Reports: a table and a chart under the answer, to download or copy.
+  { text: "Sales by rep this month, compared with last month", icon: ChartColumn },
+  { text: "Won value by month this financial year", icon: ChartLine },
   // Asks Janus to do the work: each comes back as a card to approve, nothing changes before that.
   { text: "Add a call task for my newest lead tomorrow 11am", icon: CalendarPlus },
   { text: "Log a call with my newest lead: interested, send quote", icon: PhoneCall },
@@ -107,7 +116,7 @@ export function CrmAssistant() {
   const chatTurns: ChatTurn[] = turns.map((turn) => ({
     id: turn.id, q: turn.q, pending: turn.pending, error: turn.error,
     body: turn.a && <AnswerBody answer={turn.a} onAsk={(text) => void ask(text)} onAction={updateAction} busy={turns.some((other) => other.pending)} />,
-    copy: turn.a ? [markdownToPlain(turn.a.answer), ...turn.a.items.map((item) => `${item.label}: ${item.detail}`),
+    copy: turn.a ? [markdownToPlain(turn.a.answer), ...(turn.a.report ? [reportTsv(turn.a.report)] : turn.a.items.map((item) => `${item.label}: ${item.detail}`)),
       ...(turn.a.proposals ?? []).map((action) => `${action.status === "done" ? "Saved" : action.status === "proposed" ? "Proposed, not saved" : "Not saved"}: ${action.summary}`)].join("\n") : undefined,
     feedback: turn.a?.mode === "ai" ? "crm_assistant" : undefined,
   }));
@@ -147,11 +156,12 @@ export function CrmAssistant() {
 
 /** A kept answer, drawn as it was given. */
 function fromSaved(turn: SavedTurn): AssistantAnswer {
-  const meta = turn.meta as { mode?: "rules" | "ai"; intent?: string | null; items?: AssistantItem[]; needs?: ActionNeeds | null };
+  const meta = turn.meta as { mode?: "rules" | "ai"; intent?: string | null; items?: AssistantItem[]; needs?: ActionNeeds | null; report?: unknown };
   const proposalIds = savedProposalIds(turn.meta);
   return {
     question: turn.question, answer: turn.answer, mode: meta.mode ?? "rules", intent: meta.intent ?? "saved", items: meta.items ?? [], canAnswer: [],
     proposals: actionsForIds(proposalIds, savedProposals(turn.meta), []), proposalIds, needs: meta.needs ?? null,
+    report: isReport(meta.report) ? meta.report : null,
   };
 }
 
@@ -161,7 +171,8 @@ function AnswerBody({ answer, onAsk, onAction, busy }: { answer: AssistantAnswer
     <Markdown text={answer.answer} />
     {(answer.proposals ?? []).map((action) => <ActionCard key={action.id} action={action} onChange={onAction} />)}
     {needs && <NeedsChoices needs={needs} onAsk={onAsk} disabled={busy} showQuestion={!answer.answer.includes(needs.question)} />}
-    {answer.items.length > 0 && <ul className="mt-3 overflow-hidden rounded-lg border border-border bg-surface">{answer.items.map((item, row) => <li key={item.href + item.label} className={row ? "border-t border-border" : ""}>
+    {answer.report && <ReportView report={answer.report} action={answer.reportAction} />}
+    {!answer.report && answer.items.length > 0 && <ul className="mt-3 overflow-hidden rounded-lg border border-border bg-surface">{answer.items.map((item, row) => <li key={item.href + item.label} className={row ? "border-t border-border" : ""}>
       <Link href={item.href} className="group grid gap-x-4 gap-y-0.5 px-3 py-2 hover:bg-surface-2 sm:grid-cols-[minmax(140px,0.35fr)_1fr_auto] sm:items-center">
         <span className="truncate font-medium">{item.label}</span>
         <span className="truncate text-muted-foreground">{item.detail}</span>
