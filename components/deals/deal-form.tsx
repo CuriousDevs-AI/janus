@@ -10,6 +10,7 @@ import { dealStageOrder, dealStageMeta } from "@/lib/status-meta";
 import { useSession } from "@/components/auth/session-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/shared/money-input";
 import { Label } from "@/components/ui/label";
 import { LostReasonFields } from "@/components/crm/lost-reason-fields";
 import { FieldLock } from "@/components/crm/field-lock";
@@ -81,13 +82,9 @@ export function DealForm({
     ),
     amount: !valueHidden && <div className="space-y-1.5">
       <Label htmlFor="deal-amount" className="flex items-center gap-1">Value (₹){valueLocked && <FieldLock label="Deal value" />}</Label>
-      <Input
+      <MoneyInput
         id="deal-amount"
         name="amount"
-        type="number"
-        min="0"
-        max="999999999999.99"
-        step="0.01"
         required={!valueLocked}
         disabled={valueLocked}
         readOnly={amountFromItems}
