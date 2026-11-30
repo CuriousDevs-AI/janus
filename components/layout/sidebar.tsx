@@ -120,7 +120,11 @@ export function SidebarNav({
   // items fit (Quotes and Quote Settings, HR Overview and Employees) the most specific one wins.
   function matchScore(item: NavItem): number {
     const [itemPath, itemQuery] = item.href.split("?");
-    if (pathname !== itemPath && !pathname.startsWith(`${itemPath}/`)) return -1;
+    const under = (path: string) => pathname === path || pathname.startsWith(`${path}/`);
+    // A page that lives under the item (Products under Quote Settings) lights it.
+    const also = item.alsoFor?.find(under);
+    if (also) return also.length * 10;
+    if (!under(itemPath)) return -1;
     const params = new URLSearchParams(itemQuery ?? "");
     const ignored = new Set(["workspace", "period", "company", "preview", "add"]);
     let matched = 0;
