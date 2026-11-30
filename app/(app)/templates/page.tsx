@@ -26,10 +26,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { MetricCard } from "@/components/shared/metric-card";
-import { STATUS_CONFIG, CHANNELS } from "@/components/templates/constants";
+import { STATUS_CONFIG } from "@/components/templates/constants";
 import { WhatsAppPreview } from "@/components/templates/whatsapp-preview";
 import { EmailPreview } from "@/components/templates/email-preview";
 import { TemplateEditorDialog } from "@/components/templates/template-editor-dialog";
+import { useTemplateChannels } from "@/components/templates/use-channels";
 
 const CHANNEL_ICONS: Record<TemplateChannel, typeof Mail> = {
   email: Mail,
@@ -70,6 +71,10 @@ export default function TemplatesPage() {
     }
     return list;
   }, [allTemplates, channelTab, statusFilter, query]);
+
+  // Instagram's tab shows once its plugin can be connected (or when Instagram templates exist).
+  const channels = useTemplateChannels([...new Set(allTemplates.map((t) => t.channel))]);
+  const channelWords = channels.map((c) => c.label).join(", ").replace(/, ([^,]*)$/, " and $1");
 
   const channelCounts = useMemo(() => {
     const counts: Record<string, number> = { all: allTemplates.length };
@@ -181,7 +186,7 @@ export default function TemplatesPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Templates"
-        description="Omnichannel message templates for Email, WhatsApp and Instagram"
+        description={`Message templates for ${channelWords}`}
         actions={
           canWrite ? (
             <div className="flex gap-2">
@@ -213,7 +218,7 @@ export default function TemplatesPage() {
         <div className="flex gap-1 rounded-lg border border-border bg-surface p-0.5">
           {[
             { key: "all" as const, label: "All", icon: FileText },
-            ...CHANNELS.map((c) => ({ key: c.value as TemplateChannel, label: c.label, icon: CHANNEL_ICONS[c.value] })),
+            ...channels.map((c) => ({ key: c.value as TemplateChannel, label: c.label, icon: CHANNEL_ICONS[c.value] })),
           ].map(({ key, label, icon: Icon }) => (
             <button
               key={key}
@@ -258,7 +263,7 @@ export default function TemplatesPage() {
             title={allTemplates.length === 0 ? "No templates yet" : "No templates match your filters"}
             description={
               allTemplates.length === 0
-                ? "Create message templates for Email, WhatsApp and Instagram"
+                ? `Create message templates for ${channelWords}`
                 : "Try adjusting your search or filters"
             }
             action={
@@ -542,6 +547,7 @@ export default function TemplatesPage() {
       <TemplateEditorDialog
         open={editorOpen}
         template={editingTemplate}
+        channels={channels}
         onClose={() => { setEditorOpen(false); setEditingTemplate(undefined); }}
         onSaved={reload}
       />

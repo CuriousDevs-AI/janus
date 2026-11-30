@@ -142,7 +142,10 @@ export function LiveNotifications() {
   const quoteWait = quotes.data?.awaitingMyApproval ?? 0;
   const needs = mine.data ?? [];
   return <div className="mx-auto flex max-w-[1000px] flex-col pb-10">
-    <PageHeader title="Notifications" description="What needs you, what is waiting for your decision, and what the team announced. Choose what reaches you, and where, in My account → Notifications." />
+    {/* The one notifications page: the bell's "See all notifications" and CRM Management →
+        Notifications both open it. Preferences stay in My account; company defaults in
+        Business Settings → Notification Defaults. */}
+    <PageHeader title="Notifications" description={<>What needs you, what is waiting for your decision, and what the team announced: everything the bell shows, in full. Choose what reaches you, and where, in <Link href="/account?tab=notifications" className="font-medium text-accent hover:underline">My account → Notifications</Link>.</>} />
     <div className="flex flex-col gap-5 px-6">
       {inCrm && <YourNotifications />}
       {inCrm && <section className="rounded-lg border border-border bg-surface p-4">

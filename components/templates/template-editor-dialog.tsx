@@ -114,9 +114,12 @@ export function TemplateEditorDialog({
   template,
   onClose,
   onSaved,
+  channels = CHANNELS,
 }: {
   open: boolean;
   template?: MessageTemplate | null;
+  /** The channels a new template may use (Templates passes those open now). */
+  channels?: typeof CHANNELS;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -268,7 +271,7 @@ export function TemplateEditorDialog({
           {/* Step: Channel selection */}
           {step === "channel" && (
             <div className="grid gap-3 sm:grid-cols-3">
-              {CHANNELS.map((ch) => (
+              {channels.map((ch) => (
                 <button
                   key={ch.value}
                   className={`flex flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors ${

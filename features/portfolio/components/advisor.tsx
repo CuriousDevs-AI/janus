@@ -44,7 +44,7 @@ export function Advisor({ company }: { company: PortfolioCompany }) {
   const failed = (runs.data ?? []).filter((run) => run.status === "failed" && run.createdAt.slice(0, 10) >= weekAgo);
   const incidents = [
     ...company.compliance.filter((item) => item.status === "overdue").map((item) => ({ key: item.key, text: `${item.label} for ${item.period} was due ${day(item.dueOn)} and is not recorded as filed.`, href: `/portfolio?view=compliance&company=${company.id}` })),
-    ...(company.support?.urgent ? [{ key: "urgent", text: `${company.support.urgent} urgent support ticket${company.support.urgent === 1 ? " is" : "s are"} open.`, href: "/tickets?workspace=customer-support" }] : []),
+    ...(company.support?.urgent ? [{ key: "urgent", text: `${company.support.urgent} urgent support ticket${company.support.urgent === 1 ? " is" : "s are"} open.`, href: "/workspace/customer-support?view=tickets" }] : []),
     ...failed.map((run) => ({ key: run.id, text: `A workflow run failed on ${day(run.createdAt.slice(0, 10))}${typeof run.result.error === "string" ? `: ${run.result.error}` : "."}`, href: `/automations/${run.workflowId}?workspace=business&tab=runs` })),
   ];
 

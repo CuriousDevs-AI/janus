@@ -114,6 +114,7 @@ export const crmNavSections: NavSection[] = [
     // department, the audit trail, people and access) live in Business Management, once.
     title: "CRM Management",
     items: [
+      // The same page the bell's "See all notifications" opens: one list, not two.
       { label: "Notifications", href: "/notifications", icon: Bell },
       { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
