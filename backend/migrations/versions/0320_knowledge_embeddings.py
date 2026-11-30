@@ -14,7 +14,7 @@
 Existing tables keep their grants and row-level security.
 
 Revision ID: 0320
-Revises: 0290
+Revises: 0300
 """
 
 from collections.abc import Sequence
@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "0320"
-down_revision: str = "0290"
+down_revision: str = "0300"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
