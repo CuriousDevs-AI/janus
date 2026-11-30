@@ -12,6 +12,7 @@ import {
   Building2,
   CalendarClock,
   ClipboardList,
+  Code2,
   Database,
   Truck,
   FileText,
@@ -155,6 +156,8 @@ export const businessNavSections: NavSection[] = [
       { label: "Sign-in & security", href: "/business/security", icon: LockKeyhole, requiredPermission: "settings:manage" },
       // Everything Janus connects to, connected once for the company; workspaces switch it on.
       { label: "Plugins", href: "/plugins?workspace=business", icon: Plug, requiredPermission: "sources:manage" },
+      // API keys for the public REST API and outbound webhooks; its API docs page lives under it.
+      { label: "Developers / API", href: "/business/developers", icon: Code2, requiredPermission: "settings:manage", alsoFor: ["/business/api-docs"] },
     ],
   },
   aiAutomationSection("business"),
