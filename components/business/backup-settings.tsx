@@ -28,7 +28,7 @@ type Overview = { backups: Backup[]; schedule: Schedule; leftOut: { group: strin
 type Job = {
   id: string; kind: string; status: "queued" | "running" | "done" | "failed"; targetCompanyId: string; targetCompanyName: string;
   backupId: string | null; sample: boolean; rowsDone: number; tablesDone: number; tablesTotal: number;
-  result: { rows_restored?: number; rows_left_out?: number; files?: number }; error: string | null; createdAt: string; finishedAt: string | null;
+  result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number }; error: string | null; createdAt: string; finishedAt: string | null;
 };
 type SandboxState = {
   isSandbox: boolean;
@@ -264,6 +264,7 @@ function JobsCard({ jobs }: { jobs: Job[] }) {
         {when(job.createdAt)}
         {job.status === "done" && job.result.rows_restored !== undefined ? ` · ${job.result.rows_restored.toLocaleString("en-IN")} records${job.result.files ? `, ${job.result.files} files` : ""}` : ""}
         {job.status === "done" && job.result.rows_left_out ? ` · ${job.result.rows_left_out.toLocaleString("en-IN")} left out (they pointed at something not in the backup)` : ""}
+        {job.status === "done" && job.result.links_cleared ? ` · ${job.result.links_cleared.toLocaleString("en-IN")} ${job.result.links_cleared === 1 ? "setting" : "settings"} in workflows, layouts or reports cleared (they named something not in the backup)` : ""}
         {job.status === "failed" ? ` · ${job.error ?? "It did not finish; nothing was changed."}` : ""}
       </span>
     </li>)}</ul>

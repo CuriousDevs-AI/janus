@@ -8,7 +8,9 @@ is the order a restore inserts them in (and the reverse is the order it clears t
 import importlib
 import pkgutil
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import Table
 
@@ -144,13 +146,17 @@ SECRET = re.compile(
     r"approval_for_hash|state_hash|key_hash|refresh_hash|callback_token|access_token|verify_hash|"
     r"refresh_token|verify_token)"
 )
-# Stored files: the archive carries a copy of each, and a restore stores it again.
-FILE_COLUMNS = {
-    "chat_media": "storage_key",
-    "crm_attachments": "storage_key",
-    "crm_quote_versions": "pdf_key",
-    "call_recordings": "storage_key",
-    "crm_quote_signatures": "signature_key",
+# Stored files, by table and column: the archive carries one copy of each file (a key in two
+# columns, like a quote's PDF and its signed record's original, is one file), and a restore stores
+# it again and points every column that held the old key at the new one. Not here: export and
+# import files (their tables are not backed up) and knowledge_sources.file_path (never written).
+FILE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "chat_media": ("storage_key",),
+    "crm_attachments": ("storage_key",),
+    "crm_quote_versions": ("pdf_key",),
+    "crm_quote_esign": ("original_pdf_key", "signed_pdf_key"),
+    "crm_quote_signatures": ("signature_key",),
+    "call_recordings": ("storage_key",),
 }
 # Public addresses that are unique across every company: a restored copy gets a new one.
 NEW_SLUG = {
@@ -173,10 +179,18 @@ SOFT_REFS = {
     "activity_id": "crm_activities",
     "sent_conversation_id": "whatsapp_conversations",
 }
-# Records whose kind says which table an id belongs to (custom field values, attachments).
-POLYMORPHIC = {
-    "crm_custom_field_vals": ("entity_type", "entity_id"),
-    "crm_attachments": ("entity_type", "entity_id"),
+# Ids kept without a foreign key in one table's column, remapped like one. "role" means the
+# company's roles (matched by name). 0 in such a column means "none" and stays 0.
+TABLE_SOFT_REFS: dict[tuple[str, str], str] = {
+    ("crm_custom_records", "object_id"): "crm_custom_objects",
+    ("crm_custom_record_links", "record_id"): "crm_custom_records",
+    ("crm_field_rules", "role_id"): "role",
+    ("booking_pages", "whatsapp_template_id"): "message_templates",
+    ("crm_web_forms", "connection_id"): "source_connections",
+    ("crm_quote_events", "message_id"): "whatsapp_messages",
+    # 0 is the company's own scoring model; any other value is a CRM workspace's.
+    ("crm_scoring_versions", "crm_key"): "crm_workspaces",
+    ("crm_scoring_learned", "crm_key"): "crm_workspaces",
 }
 ENTITY_TABLES = {
     "lead": "leads",
@@ -190,6 +204,143 @@ ENTITY_TABLES = {
     "accounts": "crm_accounts",
     "company": "crm_accounts",
 }
+# Records whose kind says which table an id belongs to: (kind column, id column, kind -> table).
+POLYMORPHIC: dict[str, tuple[str, str, dict[str, str]]] = {
+    "crm_custom_field_vals": ("entity_type", "entity_id", ENTITY_TABLES),
+    "crm_attachments": ("entity_type", "entity_id", ENTITY_TABLES),
+    "crm_price_book_links": ("record_kind", "record_id", ENTITY_TABLES),
+    "crm_custom_record_links": (
+        "target_type",
+        "target_id",
+        {**ENTITY_TABLES, "record": "crm_custom_records"},
+    ),
+}
+
+
+@dataclass(frozen=True)
+class JsonRef:
+    """Record ids kept inside a JSON column. Anywhere in the value (at any depth), a dict's `keys`
+    hold an id, or a list of ids, of `target`; `when` limits it to dicts whose sibling key has one
+    of the given values; `prefix` is for ids written as text ("cf:12"). An id the restore cannot
+    translate is removed: the key is dropped, a list loses that entry, or with drop="item" the
+    whole dict leaves the list it is in (a rule about a field that is gone)."""
+
+    keys: tuple[str, ...]
+    target: str
+    when: tuple[str, tuple[str, ...]] | None = None
+    prefix: str = ""
+    drop: str = "key"
+
+
+_WORKFLOW_TRIGGER = (
+    JsonRef(("workspaceId",), "crm_workspaces"),
+    JsonRef(("numberId",), "source_connections"),
+)
+_WORKFLOW_ACTIONS = (
+    JsonRef(("templateId",), "message_templates"),
+    JsonRef(("sequenceId",), "crm_sequences"),
+    # An If/else rule on the lead's or deal's CRM workspace compares with its id.
+    JsonRef(("value",), "crm_workspaces", when=("field", ("lead.workspace", "deal.workspace"))),
+)
+# Ids inside JSON columns, translated once every table is in. Users are the same in every company,
+# and stages, tags and custom object fields are named by key, so those need nothing.
+JSON_REFS: dict[tuple[str, str], tuple[JsonRef, ...]] = {
+    ("automation_workflows", "trigger"): _WORKFLOW_TRIGGER,
+    ("automation_workflows", "actions"): _WORKFLOW_ACTIONS,
+    ("automation_workflow_versions", "trigger"): _WORKFLOW_TRIGGER,
+    ("automation_workflow_versions", "actions"): _WORKFLOW_ACTIONS,
+    ("crm_reports", "spec"): (
+        JsonRef(("value",), "crm_workspaces", when=("field", ("workspace",))),
+    ),
+    ("crm_page_layouts", "sections"): (
+        JsonRef(("fields",), "crm_custom_field_defs", prefix="cf:"),
+    ),
+    ("crm_scoring_versions", "rules"): (
+        JsonRef(("fieldId",), "crm_custom_field_defs", drop="item"),
+    ),
+    ("crm_sequences", "settings"): (
+        JsonRef(("whatsappNumberId", "mailboxId"), "source_connections"),
+    ),
+}
+# Custom records keep their lookup fields' ids in `values`, as the object's own field list says
+# (restore.py): a lookup links to a lead, deal, customer or another object's record.
+LOOKUP_TABLES = {
+    "lead": "leads",
+    "deal": "deals",
+    "customer": "contacts",
+    "contact": "contacts",
+    "record": "crm_custom_records",
+}
+
+
+def remap_json(
+    value: Any, refs: tuple[JsonRef, ...], translate: Callable[[str, int], int | None]
+) -> tuple[Any, int]:
+    """The value with every declared id translated, and how many ids were removed because they
+    could not be. `translate(table, old id)` gives the new id, or None."""
+    removed = 0
+
+    def one(raw: Any, ref: JsonRef) -> tuple[bool, Any]:
+        """(kept, new value) for one id as stored: a number, digits, or prefix and digits."""
+        nonlocal removed
+        if raw is None or raw == "" or isinstance(raw, bool):
+            return True, raw
+        text_id = str(raw)
+        if ref.prefix:
+            if not text_id.startswith(ref.prefix):
+                return True, raw  # another kind of entry (a custom object field's key)
+            text_id = text_id[len(ref.prefix) :]
+        if not text_id.isdigit():
+            return True, raw  # a word such as "unassigned"
+        new = translate(ref.target, int(text_id))
+        if new is None:
+            removed += 1
+            return False, None
+        if ref.prefix:
+            return True, f"{ref.prefix}{new}"
+        return True, new if isinstance(raw, int) else str(new)
+
+    def walk(node: Any) -> tuple[bool, Any]:
+        if isinstance(node, list):
+            out = []
+            for item in node:
+                kept, new = walk(item)
+                if kept:
+                    out.append(new)
+            return True, out
+        if not isinstance(node, dict):
+            return True, node
+        current = dict(node)
+        for ref in refs:
+            if ref.when is not None and current.get(ref.when[0]) not in ref.when[1]:
+                continue
+            for key in ref.keys:
+                if key not in current:
+                    continue
+                raw = current[key]
+                if isinstance(raw, list):
+                    items = []
+                    for item in raw:
+                        kept, new = one(item, ref)
+                        if kept:
+                            items.append(new)
+                    current[key] = items
+                    continue
+                kept, new = one(raw, ref)
+                if kept:
+                    current[key] = new
+                elif ref.drop == "item":
+                    return False, None
+                else:
+                    del current[key]
+        for key, child in list(current.items()):
+            if isinstance(child, list | dict):
+                current[key] = walk(child)[1]
+        return True, current
+
+    return walk(value)[1], removed
+
+
 # For a sandbox with sample records: at most this many of the newest rows of each, plus what they
 # point at. 0: only the rows the sampled records point at.
 SAMPLE = {
@@ -236,6 +387,9 @@ def _targets(table: Table) -> set[str]:
     for key in table.foreign_keys:
         target = key.target_fullname.split(".")[0]
         if target != table.name:
+            found.add(target)
+    for (name, _column), target in TABLE_SOFT_REFS.items():
+        if name == table.name and target != table.name:
             found.add(target)
     return found
 
@@ -300,6 +454,11 @@ def _column_reference(table: Table, column: str, seen: set[tuple[str, str]]) -> 
         # Part of a composite key (a message's connection is its conversation's connection):
         # follow that column to where it points.
         return _column_reference(every[target_table], target_column, seen)
+    declared = TABLE_SOFT_REFS.get((table.name, column))
+    if declared == "role":
+        return Reference("role")
+    if declared and declared in every:
+        return Reference("table", declared)
     soft = SOFT_REFS.get(column)
     if soft and soft != table.name and soft in every:
         return Reference("table", soft)
