@@ -68,6 +68,7 @@ export function BillingFields({
   errors,
   gstinHint,
   access,
+  only,
 }: {
   idPrefix: string;
   value: BillingForm;
@@ -76,9 +77,12 @@ export function BillingFields({
   gstinHint?: string;
   /** What the person's role may do with the GSTIN and the place of supply (Edit when left out). */
   access?: { gstin: FieldAccessLevel; placeOfSupply: FieldAccessLevel };
+  /** Only these fields (a page layout can place each elsewhere in the form); all when left out. */
+  only?: (keyof BillingForm)[];
 }) {
-  const gstinAccess = access?.gstin ?? "edit";
-  const posAccess = access?.placeOfSupply ?? "edit";
+  const shown = (key: keyof BillingForm) => !only || only.includes(key);
+  const gstinAccess = shown("gstin") ? access?.gstin ?? "edit" : "hidden";
+  const posAccess = shown("placeOfSupply") ? access?.placeOfSupply ?? "edit" : "hidden";
   const [touched, setTouched] = useState<Partial<Record<keyof BillingForm, boolean>>>({});
   const show = (key: keyof BillingForm) =>
     errors[key] && (touched[key] || (key === "gstin" && value.gstin.trim().length >= 15) || key === "placeOfSupply") ? errors[key] : undefined;
@@ -134,11 +138,11 @@ export function BillingFields({
         </Select>
         {err("placeOfSupply") ?? <p className="text-xs text-muted-foreground">The state the goods or services go to. It decides CGST + SGST or IGST on quotes.</p>}
       </div>}
-      <div className="space-y-1.5">
+      {shown("paymentTerms") && <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-terms`}>Payment terms</Label>
         <Input id={`${idPrefix}-terms`} placeholder="e.g. 30 days" maxLength={30} value={value.paymentTerms} onChange={(e) => onChange({ ...value, paymentTerms: e.target.value })} />
-      </div>
-      <div className="space-y-1.5">
+      </div>}
+      {shown("creditLimit") && <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-limit`}>Credit limit (₹)</Label>
         <Input
           id={`${idPrefix}-limit`}
@@ -153,7 +157,7 @@ export function BillingFields({
           onBlur={() => setTouched((t) => ({ ...t, creditLimit: true }))}
         />
         {err("creditLimit")}
-      </div>
+      </div>}
     </div>
   );
 }

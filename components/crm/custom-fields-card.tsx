@@ -13,53 +13,79 @@ import { FieldLock } from "@/components/crm/field-lock";
 import { Input } from "@/components/ui/input";
 import type { CustomFieldDef, CustomFieldValue } from "@/lib/api/types";
 import type { PageLayout } from "@/lib/custom-objects";
+import type { BuiltinValue, BuiltinValues } from "@/components/crm/layout-details";
 
 type Entity = "lead" | "contact" | "deal";
 const select = "h-8 w-full border border-input bg-surface px-2 text-sm text-foreground";
 
+type Item = { kind: "custom"; field: CustomFieldDef } | { kind: "builtin"; key: string; value: BuiltinValue };
+
 /**
- * The company's own fields on a lead, customer or deal (set up in CRM Management → Custom Fields),
- * filled in where the record is. Each saves on its own when it is changed; the server checks the
- * value against the field's type and choices.
+ * The page's layout sections on a lead, customer or deal (CRM Management → Page Layouts): the
+ * company's own fields (set up in CRM Management → Custom Fields), filled in where the record is,
+ * and any of Janus's built-in fields the layout moved into a section (`builtins` gives their values
+ * as the page draws them). Each custom field saves on its own when it is changed; the server checks
+ * the value against the field's type and choices. Built-in fields are changed in the record's
+ * edit form. With no layout saved this is one "More details" section of custom fields, as before.
  */
-export function CustomFieldsCard({ entity, id, editable = true }: { entity: Entity; id: string; editable?: boolean }) {
+export function CustomFieldsCard({ entity, id, editable = true, builtins }: { entity: Entity; id: string; editable?: boolean; builtins?: BuiltinValues }) {
   const session = useSession();
   const access = useFieldAccess();
   const defs = useApi<CustomFieldDef[]>(`/custom-fields/${entity}`);
   const values = useApi<CustomFieldValue[]>(`/custom-field-values/${entity}/${id}`);
   const layout = useApi<PageLayout>(`/page-layouts/${entity === "contact" ? "customer" : entity}`);
-  const fields = (defs.data ?? []).filter((d) => d.active).sort((a, b) => a.sortOrder - b.sortOrder);
   // The person's role hides custom fields: the server sends no values, and none are drawn.
-  if (access.hidden("custom_fields")) return null;
+  const customHidden = access.hidden("custom_fields");
+  const fields = customHidden ? [] : (defs.data ?? []).filter((d) => d.active).sort((a, b) => a.sortOrder - b.sortOrder);
   const locked = access.readOnly("custom_fields");
-  if (!fields.length) {
-    if (defs.loading || !can(session, "settings:manage")) return null;
-    return <section className="border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
-      Need to record something Janus does not ask for, such as fabric type or GST category? <Link href="/custom-fields" className="text-accent hover:underline">Add a custom field</Link>.
-    </section>;
-  }
   const byField = new Map((values.data ?? []).map((v) => [v.fieldDefId, v]));
   // Sections and order from CRM Management → Page Layouts; until a layout is saved (or while it
   // loads) this is one "More details" section in the fields' own order, as it always was.
   const byRef = new Map(fields.map((f) => [`cf:${f.id}`, f]));
+  const item = (ref: string): Item | null => {
+    if (ref.startsWith("bi:")) {
+      const value = builtins?.[ref.slice(3)];
+      // A built-in field the person's role hides is never drawn.
+      return value && !(value.access && access.hidden(value.access)) ? { kind: "builtin", key: ref.slice(3), value } : null;
+    }
+    const field = byRef.get(ref);
+    return field ? { kind: "custom", field } : null;
+  };
   const sections = (layout.data?.sections ?? [{ title: "More details", fields: fields.map((f) => ({ ref: `cf:${f.id}` })) }])
-    .map((s) => ({ title: s.title, fields: s.fields.map((f) => byRef.get(f.ref)).filter((f): f is CustomFieldDef => Boolean(f)) }))
-    .filter((s) => s.fields.length > 0);
-  const placed = new Set(sections.flatMap((s) => s.fields.map((f) => f.id)));
-  const rest = fields.filter((f) => !placed.has(f.id));
+    .map((s) => ({ title: s.title, items: s.fields.map((f) => item(f.ref)).filter((i): i is Item => Boolean(i)) }))
+    .filter((s) => s.items.length > 0);
+  const placed = new Set(sections.flatMap((s) => s.items.map((i) => (i.kind === "custom" ? i.field.id : null))));
+  const rest: Item[] = fields.filter((f) => !placed.has(f.id)).map((field) => ({ kind: "custom", field }));
   if (rest.length) {
-    if (sections.length) sections[sections.length - 1].fields.push(...rest);
-    else sections.push({ title: "More details", fields: rest });
+    if (sections.length) sections[sections.length - 1].items.push(...rest);
+    else sections.push({ title: "More details", items: rest });
   }
+  if (!sections.length) {
+    if (customHidden || defs.loading || !can(session, "settings:manage")) return null;
+    return <section className="border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
+      Need to record something Janus does not ask for, such as fabric type or GST category? <Link href="/custom-fields" className="text-accent hover:underline">Add a custom field</Link>.
+    </section>;
+  }
+  const writable = editable && !locked && can(session, "leads:write");
   return <div className="flex flex-col gap-4">
-    {sections.map((section) => (
-      <section key={section.title} className="border border-border bg-surface">
-        <h3 className="flex items-center gap-1.5 border-b border-border px-4 py-2.5 text-sm font-semibold">{section.title}{locked && <FieldLock label="Custom fields" />}</h3>
+    {sections.map((section, si) => (
+      <section key={`${si}:${section.title}`} className="border border-border bg-surface">
+        <h3 className="flex items-center gap-1.5 border-b border-border px-4 py-2.5 text-sm font-semibold">{section.title}{locked && section.items.some((i) => i.kind === "custom") && <FieldLock label="Custom fields" />}</h3>
         <dl className="grid gap-x-4 gap-y-3 px-4 py-3 sm:grid-cols-2">
-          {section.fields.map((field) => <Field key={`${field.id}:${shown(field, byField.get(field.id))}`} entity={entity} id={id} field={field} value={byField.get(field.id)} editable={editable && !locked && can(session, "leads:write")} onSaved={values.reload} />)}
+          {section.items.map((i) => i.kind === "custom"
+            ? <Field key={`${i.field.id}:${shown(i.field, byField.get(i.field.id))}`} entity={entity} id={id} field={i.field} value={byField.get(i.field.id)} editable={writable} onSaved={values.reload} />
+            : <Builtin key={`bi:${i.key}`} value={i.value} locked={Boolean(i.value.access && access.readOnly(i.value.access))} />)}
         </dl>
       </section>
     ))}
+  </div>;
+}
+
+/** A built-in field in a layout section: read here, changed in the record's edit form. */
+function Builtin({ value, locked }: { value: BuiltinValue; locked: boolean }) {
+  return <div>
+    <dt className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">{value.label}{locked && <FieldLock label={value.lockLabel ?? value.label} />}</dt>
+    <dd className="mt-0.5 text-sm">{value.value ?? "—"}</dd>
   </div>;
 }
 

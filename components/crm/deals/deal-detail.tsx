@@ -15,6 +15,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { ActivityForm } from "@/components/crm/activity-form";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { dealBuiltins, pick, usePageArrangement } from "@/components/crm/layout-details";
 import { FieldLock } from "@/components/crm/field-lock";
 import { useFieldAccess } from "@/lib/field-access";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
@@ -131,6 +132,8 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   const canWrite = can(session, "leads:write");
   const fields = useFieldAccess();
   const valueHidden = fields.hidden("amount");
+  // CRM Management → Page Layouts: built-in fields moved into sections or left off the page.
+  const arrange = usePageArrangement("deal");
   const drawer = variant === "drawer";
 
   const result = useApi<Deal>(`/deals/${id}`);
@@ -257,11 +260,11 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             )}
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-6">
-            {!valueHidden && deal.amount != null && <div>
+            {!valueHidden && !arrange.off("amount") && deal.amount != null && <div>
               <span className="flex items-center gap-1 text-xs text-muted-foreground">Value{fields.readOnly("amount") && <FieldLock label="Deal value" />}</span>
               <p className="flex items-center gap-1 text-xl font-semibold"><IndianRupee className="size-4" />{formatCurrencyINR(Number(deal.amount), false).replace("₹", "").trim()}</p>
             </div>}
-            {deal.expectedCloseAt && (
+            {deal.expectedCloseAt && !arrange.off("expected_close") && (
               <div>
                 <span className="text-xs text-muted-foreground">Expected close</span>
                 <p className={cn("text-sm font-medium", deal.expectedCloseAt < todayIst() && !isWon && !isLost && "text-warning")}>
@@ -270,7 +273,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 </p>
               </div>
             )}
-            {deal.nextStep && (
+            {deal.nextStep && !arrange.off("next_step") && (
               <div className="max-w-xs">
                 <span className="text-xs text-muted-foreground">Next step</span>
                 <p className="truncate text-sm font-medium">{deal.nextStep}</p>
@@ -371,7 +374,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                   />
                 ) : (
                   <dl className="space-y-3 text-sm">
-                    <div><dt className="text-muted-foreground">Expected close</dt><dd>{deal.expectedCloseAt || "Not set"}</dd></div>
+                    {arrange.home("expected_close") && <div><dt className="text-muted-foreground">Expected close</dt><dd>{deal.expectedCloseAt || "Not set"}</dd></div>}
                     {deal.stage === "lost" && (deal.lostCategory || deal.lostReason) && (
                       <div><dt className="text-muted-foreground">Why it was lost</dt><dd>{lostWords(deal.lostCategory, deal.lostReason)}</dd></div>
                     )}
@@ -380,9 +383,9 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 <p className="mt-4 text-xs text-muted-foreground">Created {formatDateTime(deal.createdAt)} · updated {formatDateTime(deal.updatedAt)}</p>
               </section>
 
-              {!fields.hidden("owner") && <DealCredit deal={deal} canAssign={can(session, "leads:assign") && !fields.readOnly("owner")} onChanged={() => { result.reload(); history.reload(); }} />}
+              {!fields.hidden("owner") && !arrange.off("owner") && <DealCredit deal={deal} canAssign={can(session, "leads:assign") && !fields.readOnly("owner")} onChanged={() => { result.reload(); history.reload(); }} />}
 
-              {deal.requirement && (() => {
+              {deal.requirement && arrange.home("requirement") && (() => {
                 const rs = REQ_STATUS[deal.requirementStatus] ?? REQ_STATUS.received;
                 const StatusIcon = rs.icon;
                 return (
@@ -540,7 +543,8 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               {(history.data?.length ?? 0) > 5 && <button type="button" onClick={() => setTab("history")} className="mt-3 text-xs text-accent hover:underline">View all history →</button>}
             </section>
           </div>
-          <CustomFieldsCard entity="deal" id={deal.id} />
+          {/* People who may edit change built-in fields in the form above; the rest read them here. */}
+          <CustomFieldsCard entity="deal" id={deal.id} builtins={canWrite ? pick(dealBuiltins(deal), ["owner", "requirement"]) : dealBuiltins(deal)} />
           <RelatedRecords kind="deal" id={deal.id} label={deal.name} className="border border-border bg-surface p-4" />
         </div>
       )}
