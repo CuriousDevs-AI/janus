@@ -21,7 +21,7 @@ const n = (value: string | null | undefined) => Number(value ?? 0);
 
 /** What a notification is about, from its words and where it opens. */
 export function categoryOf(text: string, to: string) {
-  if (/approval/.test(text)) return "Approvals";
+  if (/approval|workflow run/.test(text) || to.includes("#approvals")) return "Approvals";
   if (/document|licen[cs]e|renew/i.test(text)) return "Documents";
   if (to.includes("compliance")) return "Compliance";
   if (to.includes("finance") || /cash|loss|losing/i.test(text)) return "Money";
@@ -41,6 +41,7 @@ function destination(to: string) {
   if (to.includes("operations-inventory")) return "Operations & Inventory";
   if (to.startsWith("/tickets") || to.includes("customer-support")) return "Customer Support › Tickets";
   if (to.startsWith("/approvals")) return "Approvals";
+  if (to.startsWith("/automations")) return "Workflows › Runs waiting for approval";
   return "The company";
 }
 
