@@ -1,6 +1,10 @@
 """Emailing scheduled builder reports (CRM & Sales → Reports). Each recipient gets the report as
 their own role sees it when it is sent, never the figures of the person who set it up.
 
+A schedule can also attach the whole report as CSV, PDF or both. Each recipient's files are made
+from their own copy of the report (crm/report_builder_export.py), so a sales rep's attachment holds
+only the rep's records and leaves out any column the rep's role hides.
+
 Run by the worker beside the scheduled Business Reports (business/report_mail.py), with the same
 send time (9 in the morning in India) and the same mail sender.
 """
@@ -20,40 +24,25 @@ from janus_api.core.reports import Report
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.crm import report_builder as rb
+from janus_api.crm import report_builder_export as rbx
 from janus_api.crm.report_builder_models import BuilderReport
 
 MAIL_ROWS = 25
+ATTACH_KINDS: dict[str, tuple[str, ...]] = {
+    "none": (),
+    "csv": ("csv",),
+    "pdf": ("pdf",),
+    "both": ("csv", "pdf"),
+}
+_cell = rbx.cell
+_indian = rbx.indian
 
 
-def _cell(value: Any, kind: str) -> str:
-    if value is None or value == "":
-        return "-"
-    if kind == "money" and isinstance(value, (int, float)):
-        return "Rs " + _indian(value)
-    if kind == "percent":
-        return f"{value}%"
-    if isinstance(value, float):
-        return f"{value:,.2f}".rstrip("0").rstrip(".")
-    return str(value)
-
-
-def _indian(value: float) -> str:
-    """12345678.5 as 1,23,45,678.50: rupees grouped the Indian way."""
-    whole, _, paise = f"{abs(value):.2f}".partition(".")
-    head, tail = whole[:-3], whole[-3:]
-    groups = []
-    while len(head) > 2:
-        groups.insert(0, head[-2:])
-        head = head[:-2]
-    if head:
-        groups.insert(0, head)
-    text_value = ",".join([*groups, tail]) if groups else tail
-    text_value = text_value if paise == "00" else f"{text_value}.{paise}"
-    return ("-" if value < 0 else "") + text_value
-
-
-def message(name: str, company: str, saved: BuilderReport, report: Report) -> tuple[str, str]:
-    """The email: the report as plain lines (the first rows), and the link to open it."""
+def message(
+    name: str, company: str, saved: BuilderReport, report: Report, files: list[str] | None = None
+) -> tuple[str, str]:
+    """The email: the report as plain lines (the first rows), and the link to open it. `files`
+    names what is attached, or says why nothing could be."""
     link = f"{get_settings().frontend_url.rstrip('/')}/reports?report={saved.id}"
     lines = [f"Hello {name},", "", f"{saved.name} at {company}, as your role sees it today."]
     if report.period is not None:
@@ -80,9 +69,11 @@ def message(name: str, company: str, saved: BuilderReport, report: Report) -> tu
             lines += ["", "  Total · " + " · ".join(parts)]
     if report.note:
         lines += ["", report.note]
+    if files:
+        lines += ["", *files]
     lines += [
         "",
-        f"Open the report (download CSV or print it there): {link}",
+        f"Open the report (download CSV or PDF there): {link}",
         "You get this because someone in your business scheduled it for you. Ask them to take"
         " you off it in CRM & Sales → Reports.",
     ]
@@ -97,7 +88,7 @@ async def _company_name(db: AsyncSession, tenant_id: int) -> str:
 
 async def report_for(
     db: AsyncSession, saved: BuilderReport, user_id: int
-) -> Report | None:
+) -> rb.RunOut | None:
     """The saved report as this member's role sees it now; None when their role has no CRM."""
     from janus_api.org.service import membership, permissions_of
 
@@ -111,7 +102,29 @@ async def report_for(
         return None
     viewer = await rb.viewer_for(db, saved.tenant_id, user_id, permissions)
     spec = rb.Spec.model_validate(saved.spec)
-    return (await rb.run(db, viewer, spec, title=saved.name)).report
+    return await rb.run(db, viewer, spec, title=saved.name)
+
+
+def attachments_for(
+    out: rb.RunOut, saved: BuilderReport, company: str
+) -> tuple[list[email.Attachment], list[str]]:
+    """The files one recipient's email carries, made from their own copy of the report, and the
+    line that tells them so. Over the size cap nothing is attached and the line says why."""
+    files: list[email.Attachment] = []
+    for kind in ATTACH_KINDS.get(saved.schedule_attach or "none", ()):
+        name = rbx.filename(saved.name, kind, out.report.asOf)
+        if kind == "csv":
+            files.append(email.Attachment(name, "text/csv", rbx.to_csv(out)))
+        else:
+            files.append(email.Attachment(name, "application/pdf", rbx.to_pdf(out, company)))
+    if not files:
+        return [], []
+    if not email.attachments_fit(files):
+        cap = email.MAX_ATTACHMENT_BYTES // (1024 * 1024)
+        return [], [
+            f"The report is too large to attach (over {cap} MB). Download it from the link below."
+        ]
+    return files, ["Attached: " + ", ".join(f.filename for f in files) + "."]
 
 
 async def deliver(db: AsyncSession, saved: BuilderReport, recipients: list[dict[str, Any]]) -> None:
@@ -121,16 +134,23 @@ async def deliver(db: AsyncSession, saved: BuilderReport, recipients: list[dict[
     for person in recipients:
         try:
             async with db.begin_nested():
-                report = await report_for(db, saved, int(person["id"]))
+                out = await report_for(db, saved, int(person["id"]))
         except (ApiError, ValidationError):
             problems.append(f"{person['name']}: the report could not be worked out for them")
             continue
-        if report is None:
+        if out is None:
             problems.append(f"{person['name']}: their role does not include the CRM")
             continue
-        subject, body = message(str(person["name"]), company, saved, report)
+        files, lines = attachments_for(out, saved, company)
+        if lines and not files:
+            problems.append(f"{person['name']}: the file was too large to attach")
+        subject, body = message(str(person["name"]), company, saved, out.report, lines)
+        sender = email.get_sender()
         try:
-            await email.get_sender().send(person["email"], subject, body)
+            if files:
+                await sender.send(person["email"], subject, body, files)
+            else:
+                await sender.send(person["email"], subject, body)
         except ApiError:
             problems.append(f"{person['name']}: the email could not be sent")
             continue

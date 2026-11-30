@@ -457,6 +457,11 @@ class RunOut(BaseModel):
     report: Report
     matched: int  # records that met the filters, before grouping
     truncated: bool
+    # For downloads and emailed copies: the filters in words, the columns left out because this
+    # person's role cannot see them, and the company's time zone (for "generated at").
+    filters: list[str] = Field(default_factory=list)
+    hidden: list[str] = Field(default_factory=list)
+    timezone: str = "Asia/Kolkata"
 
 
 # ── Where each source's rows come from, and what the viewer may see of them ──
@@ -963,7 +968,59 @@ async def run(
         asOf=rp.now(),
         note=" ".join(notes) or None,
     )
-    return RunOut(report=report, matched=matched, truncated=truncated)
+    return RunOut(
+        report=report,
+        matched=matched,
+        truncated=truncated,
+        filters=filters_in_words(p, lk),
+        hidden=list(p.dropped),
+        timezone=lk.timezone,
+    )
+
+
+def _value_words(f: FieldDef, raw: Any, lk: Lookups) -> str:
+    """One filter value as a person would say it."""
+    if f.type == "person":
+        return "me" if raw == "me" else lk.names.get(int(raw), "a former member")
+    if f.type == "enum":
+        return (lk.options(f) or {}).get(str(raw), str(raw).replace("_", " ").capitalize())
+    if f.type in ("date", "datetime"):
+        try:
+            return rp.day_label(date.fromisoformat(str(raw)[:10]))
+        except ValueError:
+            return str(raw)
+    if f.type == "money":
+        return f"Rs {raw}"
+    return str(raw)
+
+
+def filters_in_words(p: Plan, lk: Lookups) -> list[str]:
+    """Each filter as a plain sentence: "Stage is Won or Lost", "Amount at least Rs 50000"."""
+    out: list[str] = []
+    for flt in p.spec.filters:
+        f = FIELDS[p.spec.source][flt.field]
+        op, v = OP_LABELS[flt.op], flt.value
+        if flt.op in ("empty", "not_empty"):
+            out.append(f"{f.label} {op}")
+        elif f.type == "bool":
+            yes = v in (True, "true", "yes", 1)
+            out.append(f"{f.label} is {'yes' if yes else 'no'}")
+        elif flt.op == "in_period":
+            raw = v if isinstance(v, dict) else {"preset": v}
+            label = PRESET_LABELS.get(str(raw.get("preset") or ""), "a period").lower()
+            if raw.get("preset") == "custom":
+                label = f"{_value_words(f, raw.get('start'), lk)} to"
+                label += f" {_value_words(f, raw.get('end'), lk)}"
+            out.append(f"{f.label} in {label}")
+        elif flt.op == "between" and isinstance(v, list) and len(v) == 2:
+            a, b = (_value_words(f, x, lk) for x in v)
+            out.append(f"{f.label} between {a} and {b}")
+        elif f.type in ("enum", "person"):
+            values = v if isinstance(v, list) else [v]
+            out.append(f"{f.label} {op} " + " or ".join(_value_words(f, x, lk) for x in values))
+        else:
+            out.append(f"{f.label} {op} {_value_words(f, v, lk)}")
+    return out
 
 
 async def _listed(db: AsyncSession, p: Plan, lk: Lookups) -> tuple[Any, ...]:

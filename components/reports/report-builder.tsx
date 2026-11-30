@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CalendarClock, Copy, Folder, Lock, Pin, PinOff, Plus, Printer, Save, Search, Share2, Trash2, Users, X } from "lucide-react";
+import { CalendarClock, Copy, Download, FileSpreadsheet, FileText, Folder, Lock, Pin, PinOff, Plus, Printer, Save, Search, Share2, Trash2, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
@@ -16,14 +16,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  blankSpec, chartProblem, CHART_LABELS, FREQUENCY_LABELS, SUMMARY_LABELS, VISIBILITY_LABELS,
-  type BuilderChart, type Catalog, type FieldInfo, type FilterOp, type Frequency, type Preset, type ReportFilter,
+  ATTACH_LABELS, blankSpec, chartProblem, CHART_LABELS, FREQUENCY_LABELS, SUMMARY_LABELS, VISIBILITY_LABELS,
+  type Attach, type BuilderChart, type Catalog, type FieldInfo, type FilterOp, type Frequency, type Preset, type ReportFilter,
   type ReportSource, type ReportSpec, type ReportSummary, type RunOut, type SavedReport, type SummaryFn, type Visibility,
 } from "@/lib/api/report-builder-types";
 
@@ -142,6 +143,32 @@ export function ReportBuilder() {
     } catch (err) { toast.error(message(err)); }
   }
 
+  // The file is made on the server from the report as this person's role sees it (their records,
+  // without fields their role hides), with the period, filters in words and totals.
+  const [downloading, setDownloading] = React.useState<"csv" | "pdf" | null>(null);
+  async function download(format: "csv" | "pdf") {
+    setDownloading(format);
+    try {
+      const response = await fetch(`/api/backend${BASE}/export?format=${format}`, { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body });
+      if (!response.ok) {
+        const failed = await response.json().catch(() => null);
+        throw new Error(failed?.error?.message || "The file could not be made. Please try again.");
+      }
+      const blob = await response.blob();
+      const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") || "")?.[1] || `report.${format}`;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "The file could not be made. Please try again.");
+    } finally {
+      setDownloading(null);
+    }
+  }
+
   async function pin(report: SavedReport) {
     try {
       await api(`${BASE}/reports/${report.id}/pin`, { method: "PUT", body: JSON.stringify({ pinned: !report.pinned }) });
@@ -163,7 +190,7 @@ export function ReportBuilder() {
       <style>{PRINT_STYLE}</style>
       <PageHeader
         title="Reports"
-        description="Build your own report from leads, deals, customers, activities, quotes or calls: pick columns, filters, a period and how to group it, and see it as you go. Save it, share it, have it emailed, download it as CSV or print it. Everyone sees only the records their role lets them see."
+        description="Build your own report from leads, deals, customers, activities, quotes or calls: pick columns, filters, a period and how to group it, and see it as you go. Save it, share it, have it emailed, download it as CSV or PDF, or print it. Everyone sees only the records their role lets them see."
         actions={<Button onClick={startNew}><Plus className="size-4" />New report</Button>}
       />
       <div className="grid gap-4 px-4 pb-10 sm:px-6 lg:grid-cols-[260px_minmax(0,1fr)]">
@@ -215,7 +242,18 @@ export function ReportBuilder() {
               {current && <Button size="sm" variant="outline" onClick={() => void duplicate(current)}><Copy className="size-3.5" />Duplicate</Button>}
               {current?.canEdit && <Button size="sm" variant="outline" onClick={() => setDialog("schedule")}><CalendarClock className="size-3.5" />{current.schedule ? "Email schedule" : "Email it"}</Button>}
               {current && <Button size="sm" variant="outline" onClick={() => void pin(current)}>{current.pinned ? <><PinOff className="size-3.5" />Unpin</> : <><Pin className="size-3.5" />Pin to CRM Overview</>}</Button>}
-              <Button size="sm" variant="outline" onClick={() => window.print()} disabled={!preview.out}><Printer className="size-3.5" />Print or PDF</Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="outline" disabled={!preview.out || Boolean(problem) || downloading !== null}><Download className="size-3.5" />{downloading ? "Preparing…" : "Download"}</Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <p className="max-w-60 px-2 py-1.5 text-[11px] text-muted-foreground">The whole report as your role sees it, with its period, filters and totals.</p>
+                  <DropdownMenuItem onSelect={() => void download("csv")}><FileSpreadsheet className="size-3.5" />CSV, for a spreadsheet</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void download("pdf")}><FileText className="size-3.5" />PDF</DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => window.print()}><Printer className="size-3.5" />Print this page</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               {current?.canEdit && <Button size="sm" variant="ghost" onClick={() => void remove(current)} aria-label="Delete report"><Trash2 className="size-3.5 text-danger" /></Button>}
             </div>
 
@@ -223,8 +261,8 @@ export function ReportBuilder() {
               {problem && <p className="border border-border bg-surface px-3 py-3 text-[13px] text-muted-foreground">{problem}</p>}
               {!problem && preview.error && <p role="alert" className="border border-danger/40 bg-danger/5 px-3 py-3 text-[13px] text-danger">{preview.error}</p>}
               {!problem && !preview.error && preview.out && <>
-                <p className="mb-1 text-[11px] text-muted-foreground print:hidden">{preview.loading ? "Updating…" : `${preview.out.matched.toLocaleString("en-IN")} ${cat.sources[spec.source].toLowerCase()} match. Use Download CSV under the report for a spreadsheet.`}</p>
-                <ReportView key={`${spec.chart}-${preview.out.report.kind}`} report={preview.out.report} initialView={spec.chart === "table" ? "table" : "chart"} tall />
+                <p className="mb-1 text-[11px] text-muted-foreground print:hidden">{preview.loading ? "Updating…" : `${preview.out.matched.toLocaleString("en-IN")} ${cat.sources[spec.source].toLowerCase()} match. Use Download above for a CSV or PDF of the whole report.`}</p>
+                <ReportView key={`${spec.chart}-${preview.out.report.kind}`} report={preview.out.report} initialView={spec.chart === "table" ? "table" : "chart"} tall browserCsv={false} />
               </>}
               {!problem && !preview.error && !preview.out && <p role="status" className="text-[13px] text-muted-foreground">Working out the report…</p>}
             </div>
@@ -502,11 +540,12 @@ function SaveDialog({ meta, current, folders, onClose, onSave }: { meta: Meta; c
 function ScheduleDialog({ report, cat, me, onClose, onDone }: { report: SavedReport; cat: Catalog; me: string; onClose: () => void; onDone: () => void }) {
   const [frequency, setFrequency] = React.useState<Frequency>(report.schedule?.frequency ?? "weekly");
   const [recipients, setRecipients] = React.useState<string[]>(report.schedule?.recipients ?? [me]);
+  const [attach, setAttach] = React.useState<Attach>(report.schedule?.attach ?? "none");
   const [busy, setBusy] = React.useState(false);
   async function send(off: boolean) {
     setBusy(true);
     try {
-      await api(`${BASE}/reports/${report.id}/schedule`, { method: "PUT", body: JSON.stringify(off ? { frequency: null } : { frequency, recipients }) });
+      await api(`${BASE}/reports/${report.id}/schedule`, { method: "PUT", body: JSON.stringify(off ? { frequency: null } : { frequency, recipients, attach }) });
       toast.success(off ? "Emails stopped" : "Email schedule saved");
       onDone();
     } catch (err) { toast.error(message(err)); } finally { setBusy(false); }
@@ -515,7 +554,7 @@ function ScheduleDialog({ report, cat, me, onClose, onDone }: { report: SavedRep
     <DialogContent>
       <DialogHeader>
         <DialogTitle>Email “{report.name}”</DialogTitle>
-        <DialogDescription>Each person gets the report as their own role sees it on the day: a sales rep sees only their own records. The email has the first rows and a link to open, download or print the whole report.</DialogDescription>
+        <DialogDescription>Each person gets the report as their own role sees it on the day: a sales rep sees only their own records. The email has the first 25 rows and a link to the whole report, and can carry it as a CSV or PDF.</DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
@@ -524,6 +563,14 @@ function ScheduleDialog({ report, cat, me, onClose, onDone }: { report: SavedRep
             <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
             <SelectContent>{(Object.keys(FREQUENCY_LABELS) as Frequency[]).map((f) => <SelectItem key={f} value={f}>{FREQUENCY_LABELS[f]}</SelectItem>)}</SelectContent>
           </Select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label>Attach the report</Label>
+          <Select value={attach} onValueChange={(v) => setAttach(v as Attach)}>
+            <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
+            <SelectContent>{(Object.keys(ATTACH_LABELS) as Attach[]).map((a) => <SelectItem key={a} value={a}>{ATTACH_LABELS[a]}</SelectItem>)}</SelectContent>
+          </Select>
+          {attach !== "none" && <p className="text-[11px] text-muted-foreground">Each person&apos;s file is made for their own role: only their records, without fields their role hides. Files over 10 MB are not attached; the email says so and links to the report.</p>}
         </div>
         <fieldset className="flex flex-col gap-1">
           <legend className="text-sm font-medium">Send to</legend>

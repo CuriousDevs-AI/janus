@@ -56,7 +56,8 @@ function builderHref(report: Report): string | null {
  * offers the same report in CRM & Sales → Reports, to change and save; `initialView` and
  * `tall` are for the report builder, which draws its own reports here too.
  */
-export function ReportView({ report, action, openInBuilder = false, initialView, tall = false }: { report: Report; action?: ReportAction | null; openInBuilder?: boolean; initialView?: "table" | "chart"; tall?: boolean }) {
+/** `browserCsv={false}`: the page offers its own server-made downloads (the report builder). */
+export function ReportView({ report, action, openInBuilder = false, initialView, tall = false, browserCsv = true }: { report: Report; action?: ReportAction | null; openInBuilder?: boolean; initialView?: "table" | "chart"; tall?: boolean; browserCsv?: boolean }) {
   const comparable = Boolean(report.compare);
   const [compare, setCompare] = React.useState(Boolean(report.compareOn && comparable));
   const [view, setView] = React.useState<"table" | "chart">(initialView ?? (action === "chart" && report.chart ? "chart" : "table"));
@@ -101,7 +102,7 @@ export function ReportView({ report, action, openInBuilder = false, initialView,
 
     {report.note && <p className="border-t border-border px-3 py-1.5 text-[11px] leading-snug text-muted-foreground">{report.note}</p>}
     <div className="flex flex-wrap items-center gap-1 border-t border-border px-2 py-1.5">
-      <ActionButton onClick={() => downloadReportCsv(report, compare)}><Download className="size-3" aria-hidden />Download CSV</ActionButton>
+      {browserCsv && <ActionButton onClick={() => downloadReportCsv(report, compare)}><Download className="size-3" aria-hidden />Download CSV</ActionButton>}
       <ActionButton onClick={() => void copy()}>{copied ? <><Check className="size-3" aria-hidden />Copied</> : <><Copy className="size-3" aria-hidden />Copy table</>}</ActionButton>
       {builder && <Link href={builder} className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"><SlidersHorizontal className="size-3" aria-hidden />Open in Reports to change and save</Link>}
       {comparable && <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground">

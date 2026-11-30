@@ -110,7 +110,7 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       return new Response(upstream.body, { status: upstream.status, headers: passed });
     }
     // A CRM list export (CSV or Excel) streams through as the file the API built.
-    if (upstream.ok && request.method === "GET" && [...crmDownloads, ...customObjectDownloads].some((pattern) => pattern.test(route))) {
+    if (upstream.ok && (request.method === "GET" || request.method === "POST") && [...crmDownloads, ...customObjectDownloads].some((pattern) => pattern.test(route))) {
       return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
     }
     if (streaming && upstream.ok) {
