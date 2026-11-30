@@ -62,6 +62,8 @@ from janus_api.plugins.meta_router import router as plugins_meta_router
 from janus_api.plugins.providers.router import router as forms_family_router
 from janus_api.plugins.router import router as plugins_router
 from janus_api.portfolio.router import router as portfolio_router
+from janus_api.privacy.router import public_router as privacy_public_router
+from janus_api.privacy.router import router as privacy_router
 from janus_api.projects.effort import router as effort_router
 from janus_api.projects.planning import router as planning_router
 from janus_api.projects.router import router as project_records_router
@@ -138,6 +140,8 @@ app.include_router(email_tracking_public_router)
 app.include_router(calendar_router)
 app.include_router(booking_pages_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(booking_public_router)
+app.include_router(privacy_router)
+app.include_router(privacy_public_router)
 app.include_router(crm_analytics_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_actions_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_record_router, dependencies=[workspace_on("crm_sales")])
