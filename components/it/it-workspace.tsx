@@ -1,9 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { message } from "@/lib/api/client";
+import { api, message } from "@/lib/api/client";
+import { useApi } from "@/lib/api/use-api";
+import type { KnowledgeSources } from "@/lib/api/knowledge-types";
 import { PageHeader } from "@/components/shared/page-header";
 import { FilterChips, StatTile as Kpi, workspaceHref } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +16,8 @@ import { useSession } from "@/components/auth/session-provider";
 import { usePeople } from "@/lib/people-directory";
 import { completeITChange, decideITChange, requestITChange, syncITChanges } from "@/lib/it-records";
 import { addDays } from "@/lib/stores/projects-store";
-import { ACCESS_LEVELS, ASSET_KINDS, ASSET_LOCATIONS, CUSTOM_FIELD_TYPES, HELPDESK_CATEGORIES, HELPDESK_PRIORITIES, KB_CATEGORIES, ONBOARDING_ITEMS, TODAY, renewalSoon, useITStore, type CustomField, type ITChange, type Incident, type KbArticle, type SoftwareRequest, type ITVendorContract, type NetworkItem, type OnboardingChecklist, type ITPolicy, type Problem } from "@/lib/stores/it-store";
+import { ACCESS_LEVELS, ASSET_KINDS, ASSET_LOCATIONS, CUSTOM_FIELD_TYPES, HELPDESK_CATEGORIES, HELPDESK_PRIORITIES, ONBOARDING_ITEMS, TODAY, renewalSoon, useITStore, type CustomField, type ITChange, type Incident, type KbArticle, type SoftwareRequest, type ITVendorContract, type NetworkItem, type OnboardingChecklist, type ITPolicy, type Problem } from "@/lib/stores/it-store";
+import { formatMoney } from "@/lib/format";
 
 /** People from the directory, with IT-offboarded people removed. */
 function useITPeople() {
@@ -27,7 +30,8 @@ function useITPeople() {
 }
 
 const selectClass = "h-8 rounded-md border border-input bg-surface px-2 text-xs";
-const formatINR = (value: number) => `₹${value.toLocaleString("en-IN")}`;
+const IT_AREA = "it-infrastructure";
+const formatINR = (value: number) => formatMoney(value);
 const comingSoon: Record<string, string> = {
 };
 
@@ -431,7 +435,8 @@ function ITReportsView() {
   const changes = useITStore((state) => state.changes);
   const licences = useITStore((state) => state.licences);
   const vendorContracts = useITStore((state) => state.vendorContracts);
-  const kbArticles = useITStore((state) => state.kbArticles);
+  const itKnowledge = useApi<KnowledgeSources>(`/knowledge/sources?area=${IT_AREA}`);
+  const itArticles = (itKnowledge.data?.sources ?? []).filter((source) => source.area === IT_AREA).length;
   const softwareRequests = useITStore((state) => state.softwareRequests);
   const networkItems = useITStore((state) => state.networkItems);
   const itPolicies = useITStore((state) => state.itPolicies);
@@ -485,7 +490,7 @@ function ITReportsView() {
       ["Total annual IT cost", formatINR(totalLicenceCost + totalVendorCost)],
     ] },
     { title: "Other", rows: [
-      ["Knowledge base articles", String(kbArticles.length)],
+      ["IT knowledge articles", itKnowledge.data ? String(itArticles) : "…"],
       ["Network items tracked", String(networkItems.length)],
       ["Onboarding checklists open", String(onboardingChecklists.filter((c) => c.items.some((i) => !i.done)).length)],
       ["IT policies published", String(itPolicies.length)],
@@ -823,58 +828,54 @@ function LicensesView() {
   );
 }
 
+/**
+ * IT articles live in IT knowledge (Knowledge, used by IT's AI and searchable by everyone who can
+ * open IT). Articles written here before that were kept only in this browser: add them once,
+ * then this page opens IT knowledge.
+ */
 function KnowledgeBaseView() {
-  const session = useSession();
-  const me = session.user.name ?? session.user.email ?? "You";
+  const router = useRouter();
   const articles = useITStore((state) => state.kbArticles);
-  const addKbArticle = useITStore((state) => state.addKbArticle);
-  const [draft, setDraft] = React.useState({ title: "", category: "Getting Started" as (typeof KB_CATEGORIES)[number], body: "" });
-  const [find, setFind] = React.useState("");
-  const [filterCat, setFilterCat] = React.useState<string>("all");
-  const term = find.trim().toLowerCase();
-  const shown = articles.filter((a) => (filterCat === "all" || a.category === filterCat) && (!term || `${a.title} ${a.body}`.toLowerCase().includes(term)));
+  const knowledge = useApi<KnowledgeSources>(`/knowledge/sources?area=${IT_AREA}`);
+  const [busy, setBusy] = React.useState(false);
+  const known = new Set((knowledge.data?.sources ?? []).map((source) => source.name.trim().toLowerCase()));
+  const missing = knowledge.data ? articles.filter((a) => !known.has(a.title.trim().toLowerCase())) : [];
+  const canAdd = (knowledge.data?.areas ?? []).some((area) => area.id === IT_AREA && area.canManage);
+  const target = `/knowledge?workspace=${IT_AREA}`;
+  React.useEffect(() => {
+    if (knowledge.data && missing.length === 0) router.replace(target);
+  }, [knowledge.data, missing.length, router, target]);
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    const problem = addKbArticle({ title: draft.title, category: draft.category, body: draft.body, createdBy: me }, me);
-    if (run(problem, "Article published")) setDraft({ title: "", category: "Getting Started", body: "" });
+  async function add() {
+    setBusy(true);
+    let added = 0;
+    for (const a of missing) {
+      try {
+        await api("/knowledge/sources/text", { method: "POST", body: JSON.stringify({ name: a.title, body: `Category: ${a.category}\n\n${a.body}`, area: IT_AREA }) });
+        added += 1;
+      } catch (error) {
+        toast.error(`“${a.title}” was not added: ${message(error)}`);
+      }
+    }
+    setBusy(false);
+    if (added) toast.success(`Added ${added} ${added === 1 ? "article" : "articles"} to IT knowledge.`);
+    knowledge.reload();
   }
 
+  if (knowledge.error) return <Card><CardContent className="py-6 text-sm text-danger">IT knowledge could not be read: {knowledge.error}</CardContent></Card>;
+  if (!knowledge.data || missing.length === 0) return <p className="text-sm text-muted-foreground" role="status">Opening IT knowledge…</p>;
   return (
-    <>
-      <Card>
-        <CardHeader><CardTitle className="text-base">Write an article</CardTitle></CardHeader>
-        <CardContent>
-          <form onSubmit={submit} className="grid gap-3">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Input aria-label="Article title" placeholder="Title" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
-              <select aria-label="Category" className={selectClass} value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value as (typeof KB_CATEGORIES)[number] })}>{KB_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}</select>
-            </div>
-            <textarea aria-label="Article body" className="min-h-[100px] rounded-md border border-input bg-surface px-3 py-2 text-sm" placeholder="Write the article…" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
-            <Button type="submit" className="w-fit" disabled={draft.title.trim().length < 5 || draft.body.trim().length < 10}>Publish article</Button>
-          </form>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
-          <CardTitle className="text-base">Articles</CardTitle>
-          <div className="flex flex-wrap items-center gap-2">
-            <select aria-label="Filter category" className={selectClass} value={filterCat} onChange={(e) => setFilterCat(e.target.value)}><option value="all">All categories</option>{KB_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}</select>
-            <Input aria-label="Search articles" className="h-8 w-56" placeholder="Search…" value={find} onChange={(e) => setFind(e.target.value)} />
-          </div>
-        </CardHeader>
-        <CardContent className="grid gap-3 text-sm">
-          {shown.length === 0 ? <p className="text-muted-foreground">No articles match.</p> : null}
-          {shown.map((a) => (
-            <div key={a.id} className="border-b border-border pb-3 last:border-0">
-              <p className="font-medium">{a.title}</p>
-              <p className="text-xs text-muted-foreground">{a.category} · by {a.createdBy} on {a.createdAt} · {a.views} views</p>
-              <p className="mt-1 whitespace-pre-wrap text-xs text-muted-foreground">{a.body}</p>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
-    </>
+    <Card>
+      <CardHeader><CardTitle className="text-base">IT articles now live in IT knowledge</CardTitle></CardHeader>
+      <CardContent className="grid gap-3 text-sm">
+        <p className="text-muted-foreground">One place for how-tos and runbooks: everyone who can open IT finds them with the same search (Hindi and typos included), and IT&apos;s AI answers from them with the source shown. These {missing.length} {missing.length === 1 ? "article was" : "articles were"} written here before and kept only in this browser.</p>
+        <ul className="divide-y divide-border border border-border">{missing.map((a) => <li key={a.id} className="flex items-center justify-between gap-3 px-3 py-2"><span>{a.title}</span><span className="text-xs text-muted-foreground">{a.category}</span></li>)}</ul>
+        <div className="flex flex-wrap gap-2">
+          {canAdd ? <Button disabled={busy} onClick={() => void add()}>{busy ? "Adding…" : `Add ${missing.length} to IT knowledge`}</Button> : <p className="text-xs text-muted-foreground">Someone who manages IT can add them.</p>}
+          <Button variant="outline" onClick={() => router.push(target)}>Open IT knowledge</Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

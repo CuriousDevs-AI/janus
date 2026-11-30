@@ -1,4 +1,5 @@
 import type { HrEmployee } from "@/lib/types";
+import { companyDay } from "@/lib/format";
 
 export type ImportFieldKey = "name" | "email" | "phone" | "title" | "department" | "branch" | "manager" | "employmentType" | "joiningDate" | "location" | "salaryMonthly";
 export interface ImportField { key: ImportFieldKey; label: string; required: boolean; aliases: string[]; hint: string }
@@ -94,7 +95,7 @@ export type RowState = "ready" | "warning" | "error" | "duplicate";
 export interface ImportRow { line: number; cells: string[]; employee?: ImportedEmployee; errors: string[]; warnings: string[]; duplicateOf?: HrEmployee; changes: string[]; state: RowState }
 export type Mapping = Record<ImportFieldKey, number | null>;
 
-export const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+export const todayIst = () => companyDay();
 
 export function validateRows(rows: string[][], mapping: Mapping, existing: HrEmployee[]): ImportRow[] {
   const get = (cells: string[], key: ImportFieldKey) => { const index = mapping[key]; return index === null ? "" : (cells[index] ?? "").trim(); };

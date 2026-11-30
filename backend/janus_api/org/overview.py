@@ -142,3 +142,28 @@ async def open_invitations(
         )
     ).all()
     return [(email, name) for email, name in rows]
+
+
+@dataclass(frozen=True)
+class CompanyCalendar:
+    """The clock and year a company counts in: every "today", week, month and FY uses these."""
+
+    timezone: str
+    fiscal_year_start: str  # "MM-DD", e.g. "04-01" for India's April–March year
+
+
+DEFAULT_CALENDAR = CompanyCalendar(timezone="Asia/Kolkata", fiscal_year_start="04-01")
+
+
+async def company_calendar(db: AsyncSession, tenant_id: int) -> CompanyCalendar:
+    row = (
+        await db.execute(
+            select(Tenant.timezone, Tenant.fiscal_year_start).where(Tenant.id == tenant_id)
+        )
+    ).first()
+    if row is None:
+        return DEFAULT_CALENDAR
+    return CompanyCalendar(
+        timezone=row.timezone or DEFAULT_CALENDAR.timezone,
+        fiscal_year_start=row.fiscal_year_start or DEFAULT_CALENDAR.fiscal_year_start,
+    )

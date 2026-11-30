@@ -1,0 +1,303 @@
+"""Field-level security on CRM records: a role's fields set to Read only or Hidden, enforced on the
+server for lists, details, exports, AI tools, chat answers and changes; the Owner and other roles
+unaffected; one company's choice never reaches another."""
+
+from typing import Any
+
+import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from tests.conftest import Mailbox
+from tests.helpers import accept_new, invite, signup
+
+H = dict[str, str]
+
+
+async def _lead(client: httpx.AsyncClient, who: H, name: str, phone: str) -> dict[str, Any]:
+    made = await client.post(
+        "/v1/leads",
+        headers={**who, "Idempotency-Key": f"{name}-{phone}"},
+        json={"name": name, "phone": phone, "email": f"{name.lower()}@shop.in"},
+    )
+    assert made.status_code == 201, made.text
+    return dict(made.json())
+
+
+async def _deal(client: httpx.AsyncClient, who: H, lead: str, amount: str) -> dict[str, Any]:
+    made = await client.post(
+        f"/v1/leads/{lead}/deal",
+        headers=who,
+        json={"name": "Loom order", "amount": amount, "stage": "new"},
+    )
+    assert made.status_code == 200, made.text
+    return dict(made.json())
+
+
+async def _role_id(client: httpx.AsyncClient, who: H, name: str) -> str:
+    listed = await client.get("/v1/field-access", headers=who)
+    assert listed.status_code == 200, listed.text
+    return next(r["id"] for r in listed.json()["roles"] if r["name"] == name)
+
+
+async def test_hidden_and_read_only_fields_are_enforced_on_the_server(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "manager@example.com", "manager")
+    )
+    lead = await _lead(client, rep, "Asha", "9876543210")
+    deal = await _deal(client, rep, lead["id"], "45000.00")
+    mine = await _lead(client, manager, "Bhavna", "9876501234")
+    managers_deal = await _deal(client, manager, mine["id"], "72000.00")
+
+    # Until an admin chooses, everyone sees and edits everything.
+    assert (await client.get(f"/v1/deals/{deal['id']}", headers=rep)).json()["amount"] == (
+        "45000.00"
+    )
+    me = (await client.get("/v1/field-access/me", headers=rep)).json()["fields"]
+    assert set(me.values()) == {"edit"} and "amount" in me
+
+    # Only someone with the Roles permission sets field access, and never the Owner's.
+    agent_role = await _role_id(client, owner.headers, "agent")
+    owner_role = await _role_id(client, owner.headers, "owner")
+    assert (await client.get("/v1/field-access", headers=rep)).status_code == 403
+    assert (
+        await client.put(f"/v1/field-access/{agent_role}", headers=rep, json={"fields": {}})
+    ).status_code == 403
+    assert (
+        await client.put(
+            f"/v1/field-access/{owner_role}",
+            headers=owner.headers,
+            json={"fields": {"amount": "hidden"}},
+        )
+    ).status_code == 422
+    assert (
+        await client.put(
+            f"/v1/field-access/{agent_role}",
+            headers=owner.headers,
+            json={"fields": {"salary": "hidden"}},
+        )
+    ).status_code == 422
+    saved = await client.put(
+        f"/v1/field-access/{agent_role}",
+        headers=owner.headers,
+        json={"fields": {"amount": "hidden", "phone": "read", "owner": "read"}},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["fields"]["amount"] == "hidden"
+    assert saved.json()["fields"]["phone"] == "read"
+    async with admin_engine.begin() as db:
+        logged = await db.scalar(
+            text(
+                "SELECT details->>'fields' FROM audit_log"
+                " WHERE action = 'role.field_access_changed'"
+            )
+        )
+    assert logged is not None and "Deal value: hidden" in logged
+    me = (await client.get("/v1/field-access/me", headers=rep)).json()["fields"]
+    assert me["amount"] == "hidden" and me["phone"] == "read" and me["email"] == "edit"
+
+    # List, detail, 360 view, board and line items: the value is gone, the rest is there.
+    listed = (await client.get("/v1/deals", headers=rep)).json()
+    assert listed and all("amount" not in d for d in listed) and listed[0]["name"] == "Loom order"
+    detail = (await client.get(f"/v1/deals/{deal['id']}", headers=rep)).json()
+    assert "amount" not in detail and detail["phone"]
+    view = (await client.get(f"/v1/leads/{lead['id']}/detail", headers=rep)).json()
+    assert "amount" not in view["deal"] and view["lead"]["phone"]
+    board = (await client.get("/v1/deals/board", headers=rep)).json()
+    assert all("amount" not in row for row in board)
+    customers = (await client.get("/v1/customers", headers=rep)).json()
+    assert customers and all("dealValue" not in row for row in customers)
+    assert "45000" not in (await client.get("/v1/deals", headers=rep)).text
+
+    # The export leaves the column out.
+    exported = await client.get("/v1/crm/exports/deals?format=csv", headers=rep)
+    assert exported.status_code == 200, exported.text
+    assert "Value" not in exported.text.splitlines()[0] and "45000" not in exported.text
+    assert "Loom order" in exported.text
+
+    # A hidden or read-only field cannot be changed; the rest of the record can.
+    changed = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=rep,
+        json={"name": "Loom order", "amount": "99.00", "stage": "new", "version": 1},
+    )
+    assert changed.status_code == 403, changed.text
+    assert changed.json()["error"]["code"] == "field_read_only"
+    renamed = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=rep,
+        json={"name": "Loom order (2 units)", "stage": "new", "version": 1},
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert "amount" not in renamed.json()
+    seen_by_owner = (await client.get(f"/v1/deals/{deal['id']}", headers=owner.headers)).json()
+    assert seen_by_owner["amount"] == "45000.00"
+    assert seen_by_owner["name"] == "Loom order (2 units)"
+    open_lead = await _lead(client, rep, "Kiran", "9811100011")
+    refused = await client.patch(
+        f"/v1/leads/{open_lead['id']}", headers=rep, json={"phone": "9123456780"}
+    )
+    assert refused.status_code == 403 and "phone number" in refused.json()["error"]["message"]
+    same = await client.patch(
+        f"/v1/leads/{open_lead['id']}",
+        headers=rep,
+        json={"phone": open_lead["phone"], "requirement": "Two looms"},
+    )
+    assert same.status_code == 200, same.text
+    assert same.json()["phone"] and same.json()["requirement"] == "Two looms"
+    email = await client.patch(
+        f"/v1/leads/{open_lead['id']}", headers=rep, json={"email": "kiran@weave.in"}
+    )
+    assert email.status_code == 200, email.text
+
+    # The AI tools read the same: no value for the model.
+    from janus_api.auth.service import authenticate
+    from janus_api.core.db import session_factory
+    from janus_api.crm import ai_actions as acts
+    from janus_api.crm import ai_agent
+    from janus_api.crm import field_security as fs
+
+    token = rep["Authorization"].removeprefix("Bearer ")
+    async with session_factory()() as db, db.begin():
+        actor = await authenticate(db, token)
+        policy = await fs.policy_for(db, actor)
+        asker = await acts.asker_for(db, actor)
+        with fs.use(policy):
+            tool = await ai_agent._call(
+                db,
+                None,
+                asker,
+                "list_records",
+                {"kind": "deal"},
+                [],
+                {},  # type: ignore[arg-type]
+            )
+            one = await ai_agent._call(
+                db,
+                None,
+                asker,
+                "get_record",
+                {"kind": "deal", "id": int(deal["id"])},
+                [],
+                {},  # type: ignore[arg-type]
+            )
+        assert tool["records"] and all("amount" not in r for r in tool["records"])
+        assert "amount" not in one and one["label"]
+        # Outside any rule (the Owner) the same tool shows it.
+        with fs.use(fs.OPEN):
+            full = await ai_agent._call(
+                db,
+                None,
+                asker,
+                "list_records",
+                {"kind": "deal"},
+                [],
+                {},  # type: ignore[arg-type]
+            )
+        assert full["records"][0]["amount"] == "45000.00"
+
+    # A chat answer never states the hidden figure, nor shows it in its report.
+    answer = await client.post(
+        "/v1/crm/analytics/assistant",
+        headers=rep,
+        json={"question": "pipeline by stage with values"},
+    )
+    assert answer.status_code == 200, answer.text
+    assert "45,000" not in answer.text and "45000" not in answer.text
+    report = answer.json().get("report")
+    if report:
+        assert all(c["type"] != "money" for c in report["columns"])
+
+    # The manager's role has no rules: unaffected. The Owner sees everything.
+    assert (await client.get(f"/v1/deals/{managers_deal['id']}", headers=manager)).json()[
+        "amount"
+    ] == "72000.00"
+    assert (await client.get("/v1/field-access/me", headers=manager)).json()["fields"][
+        "amount"
+    ] == "edit"
+    moved = await client.put(
+        f"/v1/deals/{managers_deal['id']}",
+        headers=manager,
+        json={"name": "Loom order", "amount": "75000.00", "stage": "new", "version": 1},
+    )
+    assert moved.status_code == 200 and moved.json()["amount"] == "75000.00"
+    owners = (await client.get("/v1/deals", headers=owner.headers)).json()
+    assert {d["amount"] for d in owners} == {"45000.00", "75000.00"}
+
+    # Back to Edit: the value returns.
+    await client.put(
+        f"/v1/field-access/{agent_role}",
+        headers=owner.headers,
+        json={"fields": {"amount": "edit", "phone": "edit", "owner": "edit"}},
+    )
+    assert (await client.get(f"/v1/deals/{deal['id']}", headers=rep)).json()["amount"] == (
+        "45000.00"
+    )
+
+
+async def test_one_companys_field_access_never_reaches_another(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    first = await signup(client, mailbox)
+    second = await signup(client, mailbox, "other@example.com")
+    rep_a = await accept_new(client, await invite(client, mailbox, first, "a@example.com"))
+    rep_b = await accept_new(client, await invite(client, mailbox, second, "b@example.com"))
+    agent = await _role_id(client, first.headers, "agent")
+    made = await client.post(
+        "/v1/roles",
+        headers=first.headers,
+        json={"name": "Field sales", "permissions": ["leads:read_own", "leads:write"]},
+    )
+    assert made.status_code == 201, made.text
+    custom = made.json()["id"]
+    assert (
+        await client.put(
+            f"/v1/field-access/{agent}",
+            headers=first.headers,
+            json={"fields": {"amount": "hidden", "email": "hidden"}},
+        )
+    ).status_code == 200
+
+    # The built-in Agent role in the other company keeps everything.
+    lead_b = await _lead(client, rep_b, "Chetan", "9811122233")
+    deal_b = await _deal(client, rep_b, lead_b["id"], "12000.00")
+    assert (await client.get(f"/v1/deals/{deal_b['id']}", headers=rep_b)).json()["amount"] == (
+        "12000.00"
+    )
+    assert (await client.get(f"/v1/leads/{lead_b['id']}", headers=rep_b)).json()["email"]
+    theirs = await _role_id(client, second.headers, "agent")
+    assert theirs == agent  # the same built-in role, set apart by company
+    listed = (await client.get("/v1/field-access", headers=second.headers)).json()
+    theirs_row = next(r for r in listed["roles"] if r["id"] == agent)
+    assert all(v == "edit" for v in theirs_row["fields"].values())
+    # Another company's own role is not found from here.
+    assert all(r["id"] != custom for r in listed["roles"])
+    assert (
+        await client.put(
+            f"/v1/field-access/{custom}",
+            headers=second.headers,
+            json={"fields": {"amount": "hidden"}},
+        )
+    ).status_code == 404
+
+    lead_a = await _lead(client, rep_a, "Deepa", "9822233344")
+    deal_a = await _deal(client, rep_a, lead_a["id"], "8000.00")
+    assert "amount" not in (await client.get(f"/v1/deals/{deal_a['id']}", headers=rep_a)).json()
+    assert "email" not in (await client.get(f"/v1/leads/{lead_a['id']}", headers=rep_a)).json()
+    # Searching by a hidden email finds nothing.
+    assert (await client.get("/v1/leads?q=deepa@shop", headers=rep_a)).json() == []
+
+    # Row-level security: the rules are invisible from the other company's context.
+    async with admin_engine.begin() as db:
+        rows = await db.scalar(text("SELECT count(*) FROM crm_field_rules"))
+    assert rows == 2
+    from janus_api.core.db import session_factory
+    from janus_api.core.tenancy import set_context
+
+    async with session_factory()() as db, db.begin():
+        await set_context(db, tenant_id=second.tenant_id, user_id=second.user_id)
+        assert await db.scalar(text("SELECT count(*) FROM crm_field_rules")) == 0

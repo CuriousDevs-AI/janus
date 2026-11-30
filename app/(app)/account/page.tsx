@@ -3,13 +3,15 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Bell, Eye, Globe, Loader2, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Sparkles, Sun, Type, UserRound } from "lucide-react";
+import { Bell, CalendarDays, Eye, Loader2, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Sparkles, Sun, Type, UserRound } from "lucide-react";
 import { PrismColorPicker } from "@/components/shared/prism-color-picker";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/shared/page-header";
 import { ProfileCard } from "@/components/settings/profile-card";
+import { InstallJanusCard } from "@/components/pwa/install-janus";
 import { SecuritySection } from "@/components/settings/security-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
+import { CalendarSection } from "@/components/settings/calendar-section";
 import { SettingRow } from "@/components/settings/section-ui";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
@@ -23,6 +25,7 @@ const tabDefs = [
   { value: "profile", label: "Profile", icon: UserRound },
   { value: "appearance", label: "Appearance", icon: Palette },
   { value: "notifications", label: "Notifications", icon: Bell },
+  { value: "calendar", label: "Calendar", icon: CalendarDays },
   { value: "security", label: "Security & sessions", icon: LockKeyhole },
 ] as const;
 type Tab = (typeof tabDefs)[number]["value"];
@@ -43,10 +46,11 @@ function Account() {
         className={`flex items-center gap-1.5 shrink-0 rounded-sm px-3 py-2 text-xs transition-all ${item.value === tab ? "bg-surface font-medium text-foreground shadow-sm" : "text-muted-foreground hover:bg-surface/70 hover:text-foreground"}`}><Icon className="size-3.5" />{item.label}</Link>; })}
     </nav>
     <div className="mt-5 px-6">
-      {tab === "profile" && <div className="flex flex-col gap-5"><ProfileCard /></div>}
+      {tab === "profile" && <div className="flex flex-col gap-5"><ProfileCard /><InstallJanusCard /></div>}
       {tab === "appearance" && <AccountAppearanceTab />}
       {tab === "security" && <SecuritySection />}
       {tab === "notifications" && <NotificationsSection />}
+      {tab === "calendar" && <CalendarSection />}
     </div>
   </div>;
 }
@@ -62,12 +66,6 @@ type AccountPrefs = {
   reduceMotion?: boolean;
   highContrast?: boolean;
   focusIndicators?: string;
-  dateFormat?: string;
-  timeFormat?: string;
-  numberFormat?: string;
-  firstDayOfWeek?: string;
-  currencyDisplay?: string;
-  language?: string;
 };
 
 function readAccountPrefs(): AccountPrefs { try { return JSON.parse(window.localStorage.getItem(scoped("janus.account.appearance")) ?? "{}"); } catch { return {}; } }
@@ -184,16 +182,6 @@ function AccountAppearanceTab() {
     <div className="rounded-lg border border-border bg-surface p-4 shadow-sm">
       <div className="mb-3 flex items-center gap-2"><PanelLeft className="size-3.5 text-accent" /><p className="text-xs font-medium text-foreground">Layout & density</p></div>
       <div className="flex flex-col gap-1">
-        <SettingRow label="Content density" description="How tight the UI feels — more content or more breathing room.">
-          <Select value={prefs.contentDensity ?? "comfortable"} onValueChange={(v) => update({ contentDensity: v })}>
-            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="compact">Compact</SelectItem>
-              <SelectItem value="comfortable">Comfortable</SelectItem>
-              <SelectItem value="spacious">Spacious</SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingRow>
         <SettingRow label="Corner roundness" description="Border radius on cards, buttons and inputs.">
           <Select value={prefs.borderRadius ?? "0px"} onValueChange={(v) => update({ borderRadius: v })}>
             <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
@@ -218,79 +206,6 @@ function AccountAppearanceTab() {
         </SettingRow>
         <SettingRow label="High contrast" description="Increase contrast between text and backgrounds.">
           <Switch checked={prefs.highContrast ?? false} onCheckedChange={(checked) => update({ highContrast: checked })} />
-        </SettingRow>
-        <SettingRow label="Focus indicators" description="How visible keyboard focus outlines are.">
-          <Select value={prefs.focusIndicators ?? "default"} onValueChange={(v) => update({ focusIndicators: v })}>
-            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="default">Default</SelectItem>
-              <SelectItem value="enhanced">Enhanced</SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingRow>
-      </div>
-    </div>
-
-    {/* Regional display */}
-    <div className="rounded-lg border border-border bg-surface p-4 shadow-sm">
-      <div className="mb-3 flex items-center gap-2"><Globe className="size-3.5 text-accent" /><p className="text-xs font-medium text-foreground">Regional display</p></div>
-      <div className="flex flex-col gap-1">
-        <SettingRow label="Language" description="Display language across Janus.">
-          <Select value="en" onValueChange={() => {}}>
-            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="en">English</SelectItem>
-              <SelectItem value="hi" disabled>Hindi (coming soon)</SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingRow>
-        <SettingRow label="Date format" description="How dates appear in tables, forms and reports.">
-          <Select value={prefs.dateFormat ?? "DD/MM/YYYY"} onValueChange={(v) => update({ dateFormat: v })}>
-            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem>
-              <SelectItem value="MM/DD/YYYY">MM/DD/YYYY</SelectItem>
-              <SelectItem value="YYYY-MM-DD">YYYY-MM-DD</SelectItem>
-              <SelectItem value="DD-MMM-YYYY">DD-MMM-YYYY</SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingRow>
-        <SettingRow label="Time format" description="12-hour with AM/PM or 24-hour clock.">
-          <Select value={prefs.timeFormat ?? "12h"} onValueChange={(v) => update({ timeFormat: v })}>
-            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="12h">12-hour (2:30 PM)</SelectItem>
-              <SelectItem value="24h">24-hour (14:30)</SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingRow>
-        <SettingRow label="Number format" description="How large numbers are grouped.">
-          <Select value={prefs.numberFormat ?? "indian"} onValueChange={(v) => update({ numberFormat: v })}>
-            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="indian">Indian (1,00,000)</SelectItem>
-              <SelectItem value="international">Intl (100,000)</SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingRow>
-        <SettingRow label="Currency display" description="Show the symbol or the ISO code.">
-          <Select value={prefs.currencyDisplay ?? "symbol"} onValueChange={(v) => update({ currencyDisplay: v })}>
-            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="symbol">Symbol (&#x20b9;)</SelectItem>
-              <SelectItem value="code">Code (INR)</SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingRow>
-        <SettingRow label="First day of week" description="Which day calendars and week views start on.">
-          <Select value={prefs.firstDayOfWeek ?? "monday"} onValueChange={(v) => update({ firstDayOfWeek: v })}>
-            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="monday">Monday</SelectItem>
-              <SelectItem value="sunday">Sunday</SelectItem>
-              <SelectItem value="saturday">Saturday</SelectItem>
-            </SelectContent>
-          </Select>
         </SettingRow>
       </div>
     </div>

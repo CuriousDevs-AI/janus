@@ -2625,11 +2625,31 @@ async def cancel_scheduled(db: Db, actor: Actor, scheduled_id: int) -> None:
 
 
 async def flush_scheduled(db: Db) -> int:
-    """Send all scheduled messages whose time has come. Returns count sent."""
+    """Send all scheduled messages whose time has come. Returns count sent.
+
+    Runs outside any request, so it asks the database which companies have messages due and
+    then works inside each company's context, as row-level security requires.
+    """
+    from sqlalchemy import text
+
+    from janus_api.core.tenancy import set_context
+
     now = _now()
+    tenants = (
+        await db.scalars(text("SELECT public.tenants_with_due_scheduled_messages()"))
+    ).all()
+    count = 0
+    for tenant_id in tenants:
+        await set_context(db, tenant_id=tenant_id)
+        count += await _flush_tenant(db, tenant_id, now)
+    return count
+
+
+async def _flush_tenant(db: Db, tenant_id: int, now: datetime) -> int:
     rows = (
         await db.scalars(
             select(TeamScheduledMessage).where(
+                TeamScheduledMessage.tenant_id == tenant_id,
                 TeamScheduledMessage.sent.is_(False),
                 TeamScheduledMessage.send_at <= now,
             )

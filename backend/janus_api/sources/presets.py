@@ -16,6 +16,8 @@ class Preset:
     event_id_field: str | None
     instructions: str
     documentation_url: str | None = None
+    # The lead's source when it is not "webhook"/"phone_call" (marketplaces).
+    source: str | None = None
 
 
 PRESETS = {
@@ -66,6 +68,16 @@ PRESETS = {
         "direction=$direction. Set X-Janus-Token to the signing secret.",
         "https://docs.smartflo.tatatelebusiness.com/docs/webhook",
     ),
+    "ozonetel": Preset(
+        "Ozonetel",
+        "Calls",
+        (("call.customer", "phone"), ("call.recording_url", "recording_url")),
+        None,
+        "In CloudAgent, set the campaign's URL to Push (or Admin Settings → System Settings → "
+        "Callback URL) to the secret callback URL. Ozonetel posts a form field named data with "
+        "the call as JSON.",
+        "https://docs.ozonetel.com/docs/callback-url-config",
+    ),
     "google_ads_lead_form": Preset(
         "Google Ads Lead Form",
         "Forms/ads",
@@ -74,6 +86,23 @@ PRESETS = {
         "Set the form webhook URL and use the signing secret as Google Key. Test leads are "
         "acknowledged without creating contacts.",
         "https://developers.google.com/google-ads/webhook/docs/implementation",
+    ),
+    # Meta Lead Ads: Janus's own Meta app receives the leadgen webhook and reads each lead
+    # (plugins/providers/meta_leads.py); there is no URL to paste.
+    "meta_lead_ads": Preset(
+        "Meta Lead Ads",
+        "Forms/ads",
+        (
+            ("name", "name"),
+            ("email", "email"),
+            ("phone", "phone"),
+            ("company", "company"),
+            ("requirement", "requirement"),
+            ("campaign", "campaign"),
+        ),
+        "leadgen_id",
+        "Connect with Facebook in Plugins and pick Pages and forms.",
+        "https://developers.facebook.com/docs/marketing-api/guides/lead-ads/retrieving/",
     ),
     "zapier": Preset(
         "Zapier",
@@ -91,7 +120,44 @@ PRESETS = {
         "POST JSON with stable event_id and mapped contact fields; set X-Janus-Token to the "
         "signing secret.",
     ),
+    "pabbly": Preset(
+        "Pabbly Connect",
+        "Automation",
+        CANONICAL,
+        "event_id",
+        "POST JSON with stable event_id and mapped contact fields; set X-Janus-Token to the "
+        "signing secret.",
+    ),
 }
+
+# Marketplaces (plugins/marketplaces/): their own receivers and pollers shape every lead into the
+# canonical fields first, so the default mapping is the canonical one.
+for _key, _label, _source in (
+    ("indiamart", "IndiaMART", "indiamart"),
+    ("justdial", "JustDial", "webhook"),
+    ("tradeindia", "TradeIndia", "webhook"),
+    ("exportersindia", "ExportersIndia", "email"),
+    ("sulekha", "Sulekha", "webhook"),
+    ("99acres", "99acres", "webhook"),
+    ("magicbricks", "MagicBricks", "webhook"),
+    ("housing", "Housing.com", "webhook"),
+    ("shiksha", "Shiksha", "webhook"),
+    ("collegedekho", "CollegeDekho", "webhook"),
+    ("email_portal", "Portal email", "email"),
+):
+    PRESETS[_key] = Preset(
+        _label,
+        "Marketplaces",
+        CANONICAL,
+        None,
+        "Connect it in Business Management → Plugins.",
+        source=_source,
+    )
+MARKETPLACE_PRESETS = frozenset(k for k, p in PRESETS.items() if p.group == "Marketplaces")
+
+# Providers that cannot send a header: their token rides in the callback URL (and is redacted
+# from logs). Everyone else sends X-Janus-Token.
+TOKEN_IN_URL = frozenset({"exotel", "knowlarity", "ozonetel"})
 
 
 def source_value(kind: str, preset: str) -> str:
@@ -103,7 +169,15 @@ def source_value(kind: str, preset: str) -> str:
         return "website"
     if kind == "api_key":
         return "api"
-    return "phone_call" if PRESETS[preset].group == "Calls" else "webhook"
+    if preset == "meta_lead_ads":
+        return "meta_lead_ads"
+    # Plugins with their own receiver or poller (Google Sheets, Typeform) are not presets here.
+    spec = PRESETS.get(preset)
+    if spec is None:
+        return "webhook"
+    if spec.source:
+        return spec.source
+    return "phone_call" if spec.group == "Calls" else "webhook"
 
 
 def value_at(payload: dict[str, object], path: str) -> object:
@@ -114,6 +188,10 @@ def value_at(payload: dict[str, object], path: str) -> object:
 
 
 def contact_payload(preset: str, payload: dict[str, object]) -> dict[str, object]:
+    if preset == "meta_lead_ads":
+        from janus_api.plugins.providers.meta_leads import shape
+
+        return shape(payload)
     if preset != "google_ads_lead_form":
         return payload
     columns = payload.get("user_column_data")
@@ -137,4 +215,35 @@ def contact_payload(preset: str, payload: dict[str, object]) -> dict[str, object
     campaign = payload.get("campaign_id")
     if isinstance(campaign, (str, int)) and not isinstance(campaign, bool):
         result["campaign"] = str(campaign)
+    # Everything else the person typed (city, job title, the form's own questions) goes into the
+    # requirement, labelled as Google's column_name has it, so nothing they answered is lost.
+    labels = {c.get("column_id"): c.get("column_name") for c in columns}
+    extra = [
+        f"{labels.get(key) or key.replace('_', ' ').capitalize()}: {value.strip()}"
+        for key, value in values.items()
+        if key not in GOOGLE_CONTACT_COLUMNS and value.strip()
+    ]
+    if extra:
+        result["requirement"] = " · ".join(extra)[:4000]
+    if values.get("CITY"):
+        result["city"] = values["CITY"]
+    form = payload.get("form_id")
+    if isinstance(form, (str, int)) and not isinstance(form, bool):
+        result["form_id"] = str(form)
     return result
+
+
+# Lead form columns that are lead fields of their own; the rest go into the requirement.
+# https://developers.google.com/google-ads/webhook/docs/implementation
+GOOGLE_CONTACT_COLUMNS = frozenset(
+    {
+        "FULL_NAME",
+        "FIRST_NAME",
+        "LAST_NAME",
+        "PHONE_NUMBER",
+        "WORK_PHONE",
+        "EMAIL",
+        "WORK_EMAIL",
+        "COMPANY_NAME",
+    }
+)

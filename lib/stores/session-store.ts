@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { userScoped } from "@/lib/stores/user-scoped";
+import { formatDate } from "@/lib/format";
 
 export interface SessionRecord {
   id: string;
@@ -156,12 +157,7 @@ export function timeAgo(iso: string): string {
   if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
   const days = Math.round(hours / 24);
   if (days < 7) return `${days} ${days === 1 ? "day" : "days"} ago`;
-  return new Date(iso).toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "Asia/Kolkata",
-  });
+  return formatDate(iso);
 }
 
 export function isPhone(agent: string): boolean {

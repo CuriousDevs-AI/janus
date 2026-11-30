@@ -1,0 +1,200 @@
+"""Duplicate customers are found the way they really happen, and merging keeps everything.
+
+The worker finds them (crm/background.py); opening the page only reads what it found."""
+
+import os
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from janus_api.crm.background import run_once
+from tests.conftest import Mailbox
+from tests.helpers import Account, accept_new, invite, signup
+
+
+@pytest.fixture
+async def worker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(os.environ["JANUS_TEST_WORKER_URL"])
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+async def _drain(worker: async_sessionmaker[AsyncSession]) -> None:
+    for _ in range(50):
+        if not await run_once(worker):
+            return
+    raise AssertionError("The worker never ran out of CRM jobs")
+
+
+async def _scan(
+    client: httpx.AsyncClient, owner: Account, worker: async_sessionmaker[AsyncSession]
+) -> list[dict]:
+    asked = await client.post("/v1/duplicates/scan", headers=owner.headers)
+    assert asked.status_code == 202, asked.text
+    assert asked.json()["scanning"] is True
+    await _drain(worker)
+    status = (await client.get("/v1/duplicates/scan", headers=owner.headers)).json()
+    assert status["scanning"] is False and status["scannedAt"]
+    return list((await client.get("/v1/duplicates/contact", headers=owner.headers)).json())
+
+
+async def _lead(client: httpx.AsyncClient, headers: dict[str, str], key: str, **body: str) -> dict:
+    made = await client.post("/v1/leads", headers={**headers, "Idempotency-Key": key}, json=body)
+    assert made.status_code in (200, 201), made.text
+    return dict(made.json())
+
+
+async def test_same_person_twice_is_found_and_merged_into_one(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    # One buyer, entered twice: once from a call (phone), once from the website (email).
+    first = await _lead(
+        client, owner.headers, "d1", name="Ravi Shah", phone="9000001001", company="Shah Traders"
+    )
+    second = await _lead(
+        client, owner.headers, "d2", name="ravi  shah", email="ravi@shah.in", company="SHAH TRADERS"
+    )
+    await _lead(client, owner.headers, "d3", name="Someone Else", phone="9000001002")
+    async with admin_engine.begin() as db:
+        for lead in (first, second):
+            lead["contactId"] = str(
+                await db.scalar(
+                    text("SELECT contact_id FROM leads WHERE id = :id"), {"id": int(lead["id"])}
+                )
+            )
+
+    # Opening the page finds nothing new and writes nothing: the worker looks.
+    assert (await client.get("/v1/duplicates/contact", headers=owner.headers)).json() == []
+    async with admin_engine.begin() as db:
+        assert await db.scalar(text("SELECT count(*) FROM crm_duplicate_groups")) == 0
+    groups = await _scan(client, owner, worker)
+    assert len(groups) == 1 and groups[0]["matchField"] == "name_company"
+    ids = {e["id"] for e in groups[0]["entities"]}
+    assert ids == {first["contactId"], second["contactId"]}
+
+    merged = await client.post(
+        f"/v1/duplicates/{groups[0]['id']}/merge",
+        headers=owner.headers,
+        json={"winnerId": first["contactId"]},
+    )
+    assert merged.status_code == 200, merged.text
+    async with admin_engine.begin() as db:
+        kept = (
+            await db.execute(
+                text("SELECT phone_e164, email FROM contacts WHERE id = :id"),
+                {"id": int(first["contactId"])},
+            )
+        ).one()
+        leads = await db.scalar(
+            text("SELECT count(*) FROM leads WHERE contact_id = :id"),
+            {"id": int(first["contactId"])},
+        )
+        gone = await db.scalar(
+            text("SELECT archived_at IS NOT NULL FROM contacts WHERE id = :id"),
+            {"id": int(second["contactId"])},
+        )
+    # The kept customer now has both the phone and the email, and both leads.
+    assert kept == ("+919000001001", "ravi@shah.in") and leads == 2 and gone
+    assert (await client.get("/v1/duplicates/contact", headers=owner.headers)).json() == []
+    # Scanning again after the merge raises nothing.
+    assert await _scan(client, owner, worker) == []
+
+
+async def _contact(db: AsyncSession, tenant_id: int, **fields: str) -> int:
+    fields = {"company": "", **fields}
+    columns = ", ".join(["tenant_id", *fields])
+    values = ", ".join([":tenant_id", *(f":{k}" for k in fields)])
+    return int(
+        await db.scalar(
+            text(f"INSERT INTO contacts ({columns}) VALUES ({values}) RETURNING id"),
+            {"tenant_id": tenant_id, **fields},
+        )
+    )
+
+
+async def test_phone_written_another_way_and_similar_names_are_found(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    t = owner.tenant_id
+    async with admin_engine.begin() as db:
+        # One number, imported once with +91 and once with a leading 0.
+        p1 = await _contact(db, t, name="Meena Iyer", phone_e164="+919812345678")
+        p2 = await _contact(db, t, name="M. Iyer", phone_e164="09812345678")
+        # A spelling slip at the same company.
+        s1 = await _contact(db, t, name="Rajesh Kumar", company="Kumar Steel", email="r@ks.in")
+        s2 = await _contact(db, t, name="Rajesh Kumaar", company="kumar steel", email="rk@ks.in")
+        # The same work email domain, no company typed.
+        d1 = await _contact(db, t, name="Sanjay Gupta", email="sanjay@guptafoods.in")
+        d2 = await _contact(db, t, name="Sanjay Gupt", email="accounts@guptafoods.in")
+        # Two people, not one: different names at one company, similar names on Gmail.
+        await _contact(
+            db, t, name="Rakesh Sharma", company="Sharma Paints", phone_e164="+919800000001"
+        )
+        await _contact(
+            db, t, name="Mukesh Sharma", company="Sharma Paints", phone_e164="+919800000002"
+        )
+        await _contact(db, t, name="Amit Verma", email="amit.v@gmail.com")
+        await _contact(db, t, name="Amit Varma", email="amitvarma@gmail.com")
+        # Different last ten digits.
+        await _contact(db, t, name="Other", phone_e164="+919812345679")
+
+    groups = await _scan(client, owner, worker)
+    found = {(g["matchField"], frozenset(int(i) for i in g["entityIds"])) for g in groups}
+    assert found == {
+        ("phone", frozenset({p1, p2})),
+        ("similar_name", frozenset({s1, s2})),
+        ("similar_name", frozenset({d1, d2})),
+    }
+
+    # Dismissed stays dismissed; a group that stops matching goes away on the next check.
+    dismissed = next(g for g in groups if g["matchField"] == "phone")
+    gone = await client.post(f"/v1/duplicates/{dismissed['id']}/dismiss", headers=owner.headers)
+    assert gone.status_code == 204
+    async with admin_engine.begin() as db:
+        await db.execute(text("UPDATE contacts SET name = 'Ritu Das' WHERE id = :id"), {"id": s2})
+    left = await _scan(client, owner, worker)
+    assert [frozenset(int(i) for i in g["entityIds"]) for g in left] == [frozenset({d1, d2})]
+
+
+async def test_new_customers_are_checked_without_anyone_asking(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    await _lead(
+        client, owner.headers, "n1", name="Kavita Rao", phone="9000002001", company="Rao & Co"
+    )
+    await _lead(
+        client, owner.headers, "n2", name="Kavita Rao", email="k@raoco.in", company="Rao & Co"
+    )
+    async with worker() as db, db.begin():
+        await db.execute(text("SELECT public.enqueue_crm_sweeps()"))
+    await _drain(worker)
+    groups = (await client.get("/v1/duplicates/contact", headers=owner.headers)).json()
+    assert [g["matchField"] for g in groups] == ["name_company"]
+
+
+async def test_only_company_wide_people_can_ask_for_a_check(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    assert (await client.post("/v1/duplicates/scan", headers=rep)).status_code == 403
+    assert (await client.get("/v1/duplicates/scan", headers=rep)).status_code == 403

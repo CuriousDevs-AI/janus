@@ -7,11 +7,12 @@ import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { canManageHr } from "@/lib/hr-people-access";
 import { HrEmpty, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrMoney, hrDate, hrToday, downloadHrCsv } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
+import { formatDate } from "@/lib/format";
 
 const tabs = ["pf", "esi", "pt", "tds"] as const;
 type Tab = (typeof tabs)[number];
 const tabLabels: Record<Tab, string> = { pf: "Provident Fund", esi: "ESI", pt: "Professional Tax", tds: "TDS" };
-const monthLabel = (key: string) => new Date(`${key}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+const monthLabel = (key: string) => formatDate(`${key}-01`, { month: "long", year: "numeric" });
 const round = (v: number) => Math.round(v);
 
 const PF_EMPLOYEE = 0.12;

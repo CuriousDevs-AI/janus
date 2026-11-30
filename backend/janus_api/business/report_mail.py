@@ -12,7 +12,15 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.business.models import ReportSchedule
-from janus_api.business.report_figures import AGENT_NAMES, ALL_NAMES, Figures, figures
+from janus_api.business.report_figures import (
+    AGENT_NAMES,
+    ALL_NAMES,
+    SALES_REPORTS,
+    Figures,
+    figures,
+    sales_for,
+    with_books,
+)
 from janus_api.core import email
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
@@ -70,6 +78,39 @@ async def current(
     return (company, view.period) if company else None
 
 
+async def _sales(db: AsyncSession, user_id: int, row: ReportSchedule) -> Figures | None:
+    from janus_api.org.service import membership, permissions_of
+
+    await set_context(db, user_id=user_id, tenant_id=row.tenant_id)
+    try:
+        member, role = await membership(db, user_id, row.tenant_id)
+    except ApiError:
+        return None
+    return await sales_for(
+        db, row.report, row.tenant_id, user_id, permissions_of(member, role), row.period
+    )
+
+
+async def _agent(db: AsyncSession, user_id: int, row: ReportSchedule) -> Figures | None:
+    from janus_api.crm import sales_agent
+    from janus_api.org.service import membership, permissions_of
+
+    await set_context(db, user_id=user_id, tenant_id=row.tenant_id)
+    try:
+        member, role = await membership(db, user_id, row.tenant_id)
+    except ApiError:
+        return None
+    return await sales_agent.brief(db, row.tenant_id, user_id, permissions_of(member, role))
+
+
+async def _company_name(db: AsyncSession, tenant_id: int) -> str:
+    from sqlalchemy import select
+
+    from janus_api.org.models import Tenant
+
+    return str(await db.scalar(select(Tenant.name).where(Tenant.id == tenant_id)) or "")
+
+
 def message(
     name: str, company: str, report: str, period: str, found: Figures | None, label: str = ""
 ) -> tuple[str, str]:
@@ -78,9 +119,18 @@ def message(
     frontend = get_settings().frontend_url.rstrip("/")
     agent = report in AGENT_NAMES
     link = (
-        f"{frontend}/settings?tab=workspace&view=overview&workspace=business"
+        f"{frontend}/dashboard?workspace=crm-sales"
+        if report == "sales-agent"
+        else f"{frontend}/settings?tab=workspace&view=overview&workspace=business"
         if agent
         else f"{frontend}/analytics?workspace=business&tab=library&report={report}&period={period}"
+    )
+    opener = (
+        "Open CRM & Sales"
+        if report == "sales-agent"
+        else "Open the Business Overview"
+        if agent
+        else "Open the report"
     )
     lines = [f"Hello {name},", ""]
     assert found is not None
@@ -88,6 +138,11 @@ def message(
         lines.append(f"{title} for {company}, {label}, against the month before:")
     elif report == "health-brief":
         lines.append(f"{title} for {company}, this morning:")
+    elif report == "sales-agent":
+        lines.append(f"{title} at {company}, from your own leads and deals:")
+        if found.note:
+            # The brief written by the company's AI comes first; the records behind it follow.
+            lines += ["", found.note]
     elif found.covers == "period":
         lines.append(
             f"{title} for {company}, {PERIOD_WORDS[period]}, against the same days before:"
@@ -102,11 +157,11 @@ def message(
         moved = f" · {row.change}" if row.change else ""
         flag = "  ← needs a look" if row.warn else ""
         lines.append(f"  {row.label}: {row.value}{detail}{moved}{flag}")
-    if found.note:
+    if found.note and report != "sales-agent":
         lines += ["", found.note]
     lines += [
         "",
-        f"{'Open the Business Overview' if agent else 'Open the report'}: {link}",
+        f"{opener}: {link}",
         "You get this because someone in your business set it up for you. Ask them, or an"
         f" admin, to take you off it in {'AI Agents' if agent else 'Business Reports, Scheduled'}.",
     ]
@@ -118,14 +173,37 @@ async def deliver(db: AsyncSession, row: ReportSchedule, recipients: list[dict[s
     problems: list[str] = []
     sent = 0
     for person in recipients:
+        if row.report == "sales-agent":
+            # Each salesperson's own list, from what their CRM role lets them see.
+            found = await _agent(db, int(person["id"]), row)
+            if found is None:
+                problems.append(f"{person['name']}: their role does not include the CRM")
+                continue
+            name = await _company_name(db, row.tenant_id)
+            subject, body = message(person["name"], name, row.report, row.period, found)
+            try:
+                await email.get_sender().send(person["email"], subject, body)
+            except ApiError:
+                problems.append(f"{person['name']}: the email could not be sent")
+                continue
+            sent += 1
+            continue
         seen = await current(db, int(person["id"]), row.tenant_id, row.period, row.report)
         company = seen[0] if seen else None
         found = figures(row.report, company) if company else None
-        if company is None or found is None:
+        name = company.name if company else ""
+        if row.report in SALES_REPORTS:
+            # Sales figures as this recipient's CRM role sees them: a sales manager gets their team.
+            sales = await _sales(db, int(person["id"]), row)
+            if sales is not None:
+                summary = row.report == "sales-summary"
+                found = with_books(sales, found) if summary else sales
+            name = name or await _company_name(db, row.tenant_id)
+        if found is None:
             problems.append(f"{person['name']}: their role does not include these figures")
             continue
         label = seen[1].label if seen else ""
-        subject, body = message(person["name"], company.name, row.report, row.period, found, label)
+        subject, body = message(person["name"], name, row.report, row.period, found, label)
         try:
             await email.get_sender().send(person["email"], subject, body)
         except ApiError:

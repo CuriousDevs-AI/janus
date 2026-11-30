@@ -15,6 +15,7 @@ import { parseStatement } from "@/features/portfolio/lib/bank-csv";
 import { parseOpening, type OpeningRow } from "@/features/portfolio/lib/history-csv";
 import { change, day, inr, todayIst } from "@/features/portfolio/lib/format";
 import type { PortfolioBooksAmount, PortfolioIntercompanyLink, PortfolioPeriod } from "@/features/portfolio/types";
+import { formatMoney } from "@/lib/format";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
 const sumBooks = (list: WithMoney[], side: "current" | "previous", key: PortfolioBooksAmount) => list.reduce((total, item) => total + n(item.books?.[side][key]), 0);
@@ -164,7 +165,7 @@ function IntercompanyCard({ onRecorded }: { onRecorded?: () => void }) {
 type PayrollRun = { month: string; label: string; kept: boolean; headcount: number; gross: string; pf: string; esi: string; pt: string; tds: string; net: string; notes: string[]; people: { name: string; paidDays: number; totalDays: number; gross: string; pf: string; esi: string; pt: string; tds: string | null; net: string; note: string | null }[] | null };
 
 /** Exact rupees for payslips: ₹1,50,000, not ₹1.5L. */
-const exact = (value: string) => `₹${Math.round(Number(value)).toLocaleString("en-IN")}`;
+const exact = (value: string) => formatMoney(Math.round(Number(value)));
 
 /** The month's payroll for one company: totals, notes, and each person's pay where the viewer manages HR. */
 function PayrollDetail({ companyId, month }: { companyId: string; month: string }) {

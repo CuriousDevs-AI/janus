@@ -5,7 +5,7 @@ import { scoped } from "@/lib/company";
 import { useRouter } from "next/navigation";
 import { CompanyWizard } from "@/components/setup/company-wizard";
 import { InviteTeam } from "@/components/setup/invite-team";
-import { ArrowRight, Building2, Check, CircleHelp, MessageSquare, SkipForward, Waypoints } from "lucide-react";
+import { ArrowRight, Building2, Check, CheckCircle2, CircleHelp, MessageSquare, SkipForward, Sparkles, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { workspaceDefinitions } from "@/lib/workspace-config";
@@ -14,10 +14,12 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { SectionCard } from "@/components/settings/section-ui";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { GuidedAiSetup, useAiStatus } from "@/components/ai/ai-setup";
+import { providerName } from "@/features/portfolio/lib/ai";
 
 type Setup = { businessName: string; industry: string; companySize: string; timezone: string; setupCompleted: boolean; completedSteps: string[]; nextStep: string | null };
 type Workspace = { id: string; type: string; name: string; description: string; status: string };
-type WizardStep = "profile" | "workspace" | "members" | "team_chat" | "connections";
+type WizardStep = "profile" | "workspace" | "members" | "team_chat" | "ai" | "connections";
 
 const defaultSetup: Setup = { businessName: "", industry: "", companySize: "", timezone: "Asia/Kolkata", setupCompleted: false, completedSteps: [], nextStep: "business_details" };
 const steps: Array<{ id: WizardStep; apiId: string; label: string; description: string }> = [
@@ -25,10 +27,10 @@ const steps: Array<{ id: WizardStep; apiId: string; label: string; description: 
   { id: "workspace", apiId: "workspaces", label: "Activate a workspace", description: "Choose where your team will work. You can continue with Business Management only." },
   { id: "members", apiId: "members", label: "Invite your team", description: "Add teammates now or skip and invite them later from People & Access." },
   { id: "team_chat", apiId: "team_chat", label: "Team Chat", description: "Set up channels and messaging so your team can communicate." },
+  { id: "ai", apiId: "ai_setup", label: "Turn on AI", description: "Free with a Groq or Gemini key. Optional; Janus works without it." },
   { id: "connections", apiId: "data_connections", label: "Connect data", description: "Connect a source when you are ready. This step is optional for the first session." },
 ];
 const profileStorageKey = scoped("janus.setup.profile");
-const activationStorageKey = scoped("janus.setup.active-workspace");
 
 export function CompanySetup() {
   const router = useRouter();
@@ -64,8 +66,8 @@ export function CompanySetup() {
         setCompanySize(profile.companySize || nextSetup.companySize);
         setTimezone(profile.timezone || nextSetup.timezone || "Asia/Kolkata");
         setWorkspaces(items);
-        const storedActivation = window.localStorage.getItem(activationStorageKey);
-        setActiveWorkspace(storedActivation === "none" ? null : storedActivation || (nextSetup.completedSteps.includes("workspaces") ? items.find((item) => item.status === "active")?.type ?? null : null));
+        // Which workspace the setup switched on comes from the server, not from this browser.
+        setActiveWorkspace(nextSetup.completedSteps.includes("workspaces") ? items.find((item) => item.status === "active" && item.type !== "crm_sales")?.type ?? items.find((item) => item.status === "active")?.type ?? null : null);
         const first = steps.find((item) => !nextSetup.completedSteps.includes(item.apiId));
         setStep(first?.id ?? "profile");
         setLoading(false);
@@ -126,7 +128,7 @@ export function CompanySetup() {
         const created = await api<Workspace>("/workspaces", { method: "POST", body: JSON.stringify({ type, name: definition?.name }) });
         setWorkspaces((items) => [...items, created]);
       }
-      setActiveWorkspace(type); window.localStorage.setItem(activationStorageKey, type); window.dispatchEvent(new Event("janus:workspace-activation"));
+      setActiveWorkspace(type);
       await updateStep("workspaces");
       toast.success(`${workspaceDefinitions.find((item) => item.id.replaceAll("-", "_") === type)?.name ?? "Workspace"} activated`);
       setStep("members");
@@ -134,7 +136,7 @@ export function CompanySetup() {
   }
 
   async function skipWorkspace() {
-    setActiveWorkspace(null); window.localStorage.setItem(activationStorageKey, "none"); window.dispatchEvent(new Event("janus:workspace-activation"));
+    setActiveWorkspace(null);
     await updateStep("workspaces"); setStep("members"); toast.success("You can activate a workspace later from Business → Workspaces");
   }
 
@@ -150,7 +152,12 @@ export function CompanySetup() {
 
   async function finishTeamChat() {
     setSaving(true);
-    try { if (await updateStep("team_chat")) setStep("connections"); } finally { setSaving(false); }
+    try { if (await updateStep("team_chat")) setStep("ai"); } finally { setSaving(false); }
+  }
+
+  async function finishAi() {
+    setSaving(true);
+    try { if (await updateStep("ai_setup")) setStep("connections"); } finally { setSaving(false); }
   }
 
   async function finish() {
@@ -158,6 +165,7 @@ export function CompanySetup() {
     try {
       if (!completed.includes("members")) await updateStep("members");
       if (!completed.includes("team_chat")) await updateStep("team_chat");
+      if (!completed.includes("ai_setup")) await updateStep("ai_setup");
       if (!completed.includes("data_connections")) await updateStep("data_connections");
       window.dispatchEvent(new Event("janus:setup-changed"));
       toast.success("Setup complete — your workspaces are unlocked.");
@@ -174,7 +182,7 @@ export function CompanySetup() {
     <header className="flex flex-wrap items-start justify-between gap-5"><div><Badge variant="neutral">Owner setup</Badge><h1 className="mt-2 text-2xl font-semibold tracking-tight">Set up your business in Janus</h1><p className="mt-1 max-w-2xl text-sm text-muted-foreground">Finish the essentials once. You can invite people and activate more workspaces whenever you are ready.</p></div><div className="min-w-[190px] rounded-lg border border-border bg-surface p-3"><div className="flex items-center justify-between text-xs"><span className="font-medium">Setup progress</span><span className="tabular-nums text-muted-foreground">{progressPercent}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-3"><div className="h-full rounded-full bg-accent transition-all" style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-[11px] text-muted-foreground">{completeCount} of {steps.length} steps completed</p></div></header>
     <div className="grid gap-6 lg:grid-cols-[230px_minmax(0,1fr)]">
       <nav aria-label="Setup steps" className="flex gap-1 overflow-x-auto lg:grid lg:content-start lg:gap-2">{steps.map((item, index) => { const done = completed.includes(item.apiId); const selected = item.id === current.id; return <button key={item.id} type="button" onClick={() => (done || index <= currentIndex) && setStep(item.id)} className={`flex min-w-[180px] items-center gap-3 rounded-lg border p-3 text-left transition-colors lg:min-w-0 ${selected ? "border-accent-border bg-accent-muted" : "border-border bg-surface hover:bg-surface-2"}`}><span className={`flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${done ? "bg-success text-white" : selected ? "bg-accent text-white" : "bg-surface-3 text-muted-foreground"}`}>{done ? <Check className="size-3.5" /> : index + 1}</span><span className="min-w-0"><span className="block truncate text-xs font-medium">{item.label}</span><span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{done ? "Complete" : item.description}</span></span></button>; })}</nav>
-      <main className="min-w-0"><SectionCard title={`${currentIndex + 1}. ${current.label}`} description={current.description}>{current.id === "profile" && <ProfileStep name={name} industry={industry} companySize={companySize} timezone={timezone} setName={setName} setIndustry={setIndustry} setCompanySize={setCompanySize} setTimezone={setTimezone} profilePercent={profilePercent} />}{current.id === "workspace" && <WorkspaceStep activeWorkspace={activeWorkspace} onActivate={activateWorkspace} onSkip={skipWorkspace} saving={saving} />}{current.id === "members" && <InviteTeam onSkip={() => void skipStep("members", "team_chat")} onContinue={() => void finishMembers()} saving={saving} />}{current.id === "team_chat" && <TeamChatStep onDone={() => void finishTeamChat()} onSkip={() => void skipStep("team_chat", "connections")} saving={saving} />}{current.id === "connections" && <ConnectionsStep onConnect={() => router.push("/lead-sources")} onSkip={() => void skipStep("data_connections", "connections")} />}</SectionCard><div className="mt-4 flex flex-wrap items-center justify-between gap-3"><Button variant="ghost" onClick={() => router.replace("/portfolio?view=overview")}>Save and exit</Button><div className="flex gap-2">{current.id === "profile" ? <Button onClick={() => void saveProfile()} disabled={saving || !canContinue}>{saving ? "Saving…" : "Save and continue"}<ArrowRight className="size-3.5" /></Button> : current.id === "workspace" ? null : current.id === "members" ? <Button onClick={() => void skipStep("members", "team_chat")} disabled={saving}>Continue to Team Chat <ArrowRight className="size-3.5" /></Button> : current.id === "team_chat" ? <Button onClick={() => void skipStep("team_chat", "connections")} disabled={saving}>Continue to data <ArrowRight className="size-3.5" /></Button> : <Button onClick={() => void finish()} disabled={saving}>{saving ? "Finishing…" : "Finish Setup"}<ArrowRight className="size-3.5" /></Button>}</div></div></main>
+      <main className="min-w-0"><SectionCard title={`${currentIndex + 1}. ${current.label}`} description={current.description}>{current.id === "profile" && <ProfileStep name={name} industry={industry} companySize={companySize} timezone={timezone} setName={setName} setIndustry={setIndustry} setCompanySize={setCompanySize} setTimezone={setTimezone} profilePercent={profilePercent} />}{current.id === "workspace" && <WorkspaceStep activeWorkspace={activeWorkspace} onActivate={activateWorkspace} onSkip={skipWorkspace} saving={saving} />}{current.id === "members" && <InviteTeam onSkip={() => void skipStep("members", "team_chat")} onContinue={() => void finishMembers()} saving={saving} />}{current.id === "team_chat" && <TeamChatStep onDone={() => void finishTeamChat()} onSkip={() => void skipStep("team_chat", "ai")} saving={saving} />}{current.id === "ai" && <AiStep onDone={() => void finishAi()} onSkip={() => void skipStep("ai_setup", "connections")} saving={saving} />}{current.id === "connections" && <ConnectionsStep onConnect={() => router.push("/lead-sources")} onSkip={() => void skipStep("data_connections", "connections")} />}</SectionCard><div className="mt-4 flex flex-wrap items-center justify-between gap-3"><Button variant="ghost" onClick={() => router.replace("/portfolio?view=overview")}>Save and exit</Button><div className="flex gap-2">{current.id === "profile" ? <Button onClick={() => void saveProfile()} disabled={saving || !canContinue}>{saving ? "Saving…" : "Save and continue"}<ArrowRight className="size-3.5" /></Button> : current.id === "workspace" ? null : current.id === "members" ? <Button onClick={() => void skipStep("members", "team_chat")} disabled={saving}>Continue to Team Chat <ArrowRight className="size-3.5" /></Button> : current.id === "team_chat" ? <Button onClick={() => void skipStep("team_chat", "ai")} disabled={saving}>Continue to AI <ArrowRight className="size-3.5" /></Button> : current.id === "ai" ? <Button onClick={() => void skipStep("ai_setup", "connections")} disabled={saving}>Continue to data <ArrowRight className="size-3.5" /></Button> : <Button onClick={() => void finish()} disabled={saving}>{saving ? "Finishing…" : "Finish Setup"}<ArrowRight className="size-3.5" /></Button>}</div></div></main>
     </div>
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-xs text-muted-foreground"><span className="flex items-center gap-1.5"><CircleHelp className="size-3.5" />You can change these choices later from Business Settings.</span>{activeWorkspace ? <span className="flex items-center gap-1.5"><Waypoints className="size-3.5 text-success" />Active workspace: {workspaceDefinitions.find((item) => item.id.replaceAll("-", "_") === activeWorkspace)?.name ?? activeWorkspace}</span> : <span className="flex items-center gap-1.5"><Waypoints className="size-3.5" />No workspace active · Business Management only</span>}</div>
   </div>;
@@ -199,6 +207,24 @@ function TeamChatStep({ onDone, onSkip, saving }: { onDone: () => void; onSkip: 
     </div>
     <p className="text-xs text-muted-foreground">You can create more channels, set up direct messages and configure notifications from Team Chat after setup.</p>
     <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={onDone} disabled={saving}>Enable Team Chat <ArrowRight className="size-3.5" /></Button><Button variant="ghost" onClick={onSkip} disabled={saving}><SkipForward className="size-3.5" />Skip for now</Button></div>
+  </div>;
+}
+
+/** Turns on AI with a free key, guided: Janus picks a model that works with it. Optional. */
+function AiStep({ onDone, onSkip, saving }: { onDone: () => void; onSkip: () => void; saving: boolean }) {
+  const status = useAiStatus();
+  const [open, setOpen] = React.useState(false);
+  const data = status.data;
+  return <div className="grid gap-4">
+    {data?.on ? <div className="flex items-start gap-3 border border-success/40 bg-success/5 p-4"><CheckCircle2 className="mt-0.5 size-4 text-success" /><div><p className="text-sm font-medium">AI is on</p><p className="mt-1 text-xs text-muted-foreground">{data.provider ? providerName[data.provider] : "Your provider"}, model {data.model}. Change it any time in Settings → AI.</p></div></div>
+      : <div className="flex items-start gap-3 border border-accent-border bg-accent-muted/50 p-4"><Sparkles className="mt-0.5 size-4 text-accent" /><div><p className="text-sm font-medium">AI answers, drafts and summaries, free</p><p className="mt-1 text-xs text-muted-foreground">Pick Groq, Google Gemini, OpenRouter or Cerebras, get a free key from them and paste it. Janus tests it, picks a model that works with your key and shows the free limits. Without a key, Janus still answers from your records.</p></div></div>}
+    {data && !data.canManage && !data.on && <p className="text-xs text-muted-foreground">Only an owner or admin can turn on AI.</p>}
+    <div className="flex flex-wrap gap-2">
+      {data?.on ? <Button variant="secondary" onClick={onDone} disabled={saving}>Continue <ArrowRight className="size-3.5" /></Button>
+        : data?.canManage && <Button variant="secondary" onClick={() => setOpen(true)} disabled={saving}><Sparkles className="size-3.5" />Turn on AI, free</Button>}
+      {!data?.on && <Button variant="ghost" onClick={onSkip} disabled={saving}><SkipForward className="size-3.5" />Skip for now</Button>}
+    </div>
+    {open && <GuidedAiSetup onClose={() => setOpen(false)} onDone={() => { setOpen(false); status.reload(); onDone(); }} />}
   </div>;
 }
 

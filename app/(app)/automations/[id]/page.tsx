@@ -1,436 +1,400 @@
 "use client";
 
-import { useWorkspace } from "@/components/layout/workspace-context";
 import * as React from "react";
 import { use } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Copy, Download, FlaskConical, Lock, MoreHorizontal, Pencil, Play, Plus, Redo2, Save, Settings2, Trash2, Undo2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Copy, Download, FlaskConical, Loader2, Maximize2, Minimize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Redo2, Rocket, Trash2, Undo2, X } from "lucide-react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { EmptyState } from "@/components/shared/empty-state";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { useWorkspace } from "@/components/layout/workspace-context";
+import { useSession } from "@/components/auth/session-provider";
+import { StepConfigForm } from "@/components/business/step-config-form";
+import { TriggerForm } from "@/components/business/workflow-trigger-form";
+import { StepPicker, WorkflowCanvas } from "@/components/business/workflow-canvas";
+import { WorkflowRuns, runStatus } from "@/components/business/workflow-runs";
+import { WorkflowVersions } from "@/components/business/workflow-versions";
+import { WorkflowTest } from "@/components/business/workflow-test";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { BusinessAutomationCatalog, BusinessWorkflowRun, BusinessWorkflowStep } from "@/lib/types";
-import { toast } from "sonner";
-import { WorkspaceCopyDialog, workspaceCopyOptions } from "@/components/workspace-copy-dialog";
-import { StepConfigForm } from "@/components/business/step-config-form";
+import { workflowModule } from "@/components/automations/automation-meta";
+import { insertStep, messagesCustomers, moveStep, normalizeSteps, pathKey, pathLabel, removeStep, stepAt, updateStep, walkSteps, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type TestResult, type Workflow, type WorkflowNotice, type WorkflowRun, type WorkflowStep } from "@/lib/api/automations-types";
 
-type WorkflowRecord = {
-  id: string;
-  name: string;
-  description: string;
-  status: string;
-  scope: "business";
-  folderId?: string | null;
-  ownerId?: string | null;
-  liveVersion?: number | null;
-  draftVersion?: number | null;
-  trigger: Record<string, unknown>;
-  steps: BusinessWorkflowStep[];
-  actions: unknown[];
-  goal?: Record<string, unknown>;
-  settings: Record<string, unknown>;
-  modulesUsed: string[];
-  requiresApproval?: boolean;
-  updatedAt?: string | null;
-};
+type Tab = "editor" | "runs" | "versions" | "settings";
+const TABS: [Tab, string][] = [["editor", "Editor"], ["runs", "Runs"], ["versions", "Versions"], ["settings", "Settings"]];
+type Draft = { name: string; description: string; trigger: Record<string, unknown>; actions: WorkflowStep[]; requiresApproval: boolean; ownerId: string | null };
+type Folder = { id: string; name: string };
+type Member = { user_id: string; name: string };
 
-type PageTab = "editor" | "runs" | "versions" | "settings";
-const pageTabs: Array<[PageTab, string]> = [["editor", "Editor"], ["runs", "Runs"], ["settings", "Settings"]];
+const draftOf = (item: Workflow): Draft => ({ name: item.name, description: item.description, trigger: item.trigger ?? { type: "manual" }, actions: normalizeSteps(item.actions), requiresApproval: item.requiresApproval, ownerId: item.ownerId });
+const parsePath = (key: string): StepPath => key.split(".").map((part) => (part === "yes" || part === "no" ? part : Number(part)));
 
-const emptyWorkflow: WorkflowRecord = {
-  id: "new",
-  name: "Untitled workflow",
-  description: "",
-  status: "draft",
-  scope: "business",
-  trigger: { type: "manual", reEnrollment: false, enrollExisting: false },
-  steps: [],
-  actions: [],
-  settings: { runWindow: "any_time", timezone: "Asia/Kolkata", throttling: {}, errorHandling: {}, notifications: {} },
-  modulesUsed: [],
-};
-
-export default function AutomationDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default function WorkflowEditorPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
-  const { workspaceId } = useWorkspace();
   const search = useSearchParams();
-  const isNew = id === "new";
-  const rawTab = search.get("tab") as PageTab | null;
-  const tab: PageTab = pageTabs.some(([key]) => key === rawTab) ? (rawTab as PageTab) : "editor";
-  const workflowApi = useApi<WorkflowRecord>(isNew ? null : "/business/automations/" + id);
-  const workflowListApi = useApi<WorkflowRecord[]>(isNew ? null : "/business/automations");
-  const runsApi = useApi<BusinessWorkflowRun[]>(isNew ? null : "/business/automations/" + id + "/runs");
-  const catalogApi = useApi<BusinessAutomationCatalog>("/business/automation-catalog");
-  const [draft, setDraft] = React.useState<WorkflowRecord>(() => emptyWorkflow);
-  const [hydrated, setHydrated] = React.useState(isNew);
-  const [editing, setEditing] = React.useState(isNew || search.get("mode") === "edit");
-  const [selectedStepId, setSelectedStepId] = React.useState("trigger");
-  const [panelTab, setPanelTab] = React.useState<"setup" | "configure" | "test">("setup");
-  const [moreOpen, setMoreOpen] = React.useState(false);
-  const [copyOpen, setCopyOpen] = React.useState(false);
-  const [saveState, setSaveState] = React.useState("Saved");
-  const [testOutput, setTestOutput] = React.useState<Record<string, unknown> | null>(null);
-  const [reviewOpen, setReviewOpen] = React.useState(false);
-  const [changeNote, setChangeNote] = React.useState("");
-  const [confirmAction, setConfirmAction] = React.useState<{ title: string; description: string; onConfirm: () => void } | null>(null);
-  const [draftHistory, setDraftHistory] = React.useState<WorkflowRecord[]>([]);
-  const [draftFuture, setDraftFuture] = React.useState<WorkflowRecord[]>([]);
-  const draftEndpointRef = React.useRef(true);
-  const lastSavedRef = React.useRef<string>("");
-
-  React.useEffect(() => {
-    const record = workflowApi.data ?? workflowListApi.data?.find((item) => String(item.id) === id);
-    if (!record || hydrated) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDraft(normalizeWorkflow(record));
-    setHydrated(true);
-  }, [id, workflowApi.data, workflowListApi.data, hydrated]);
-
-  const selectedStep = draft.steps.find((step) => step.id === selectedStepId);
+  const { workspaceId } = useWorkspace();
+  const session = useSession();
+  const tab: Tab = TABS.some(([key]) => key === search.get("tab")) ? (search.get("tab") as Tab) : "editor";
+  const workflowApi = useApi<Workflow>(`/business/automations/${id}`);
+  // Only this workspace's triggers (and starting by hand); Business offers them all.
+  const triggerModule = workflowModule(workspaceId);
+  const catalogApi = useApi<AutomationCatalog>(`/business/automation-catalog${triggerModule ? `?module=${triggerModule}` : ""}`);
+  const foldersApi = useApi<Folder[]>("/business/automation-folders");
+  const noticesApi = useApi<WorkflowNotice[]>("/business/automation-notices");
   const catalog = catalogApi.data;
-  const live = normalizeStatus(draft.status) === "on";
-  const updateDraft = (next: WorkflowRecord) => { setDraftHistory((current) => [...current.slice(-19), draft]); setDraftFuture([]); setDraft(next); setSaveState("Unsaved changes"); };
-  function undoDraft() {
-    const previous = draftHistory[draftHistory.length - 1];
-    if (!previous) return;
-    setDraftFuture((current) => [draft, ...current]);
-    setDraft(previous);
-    setDraftHistory((current) => current.slice(0, -1));
-    setSaveState("Unsaved changes");
-  }
-  function redoDraft() {
-    const next = draftFuture[0];
-    if (!next) return;
-    setDraftHistory((current) => [...current, draft]);
-    setDraft(next);
-    setDraftFuture((current) => current.slice(1));
-    setSaveState("Unsaved changes");
-  }
-
-  async function saveDraft(next = draft, silent = false) {
-    if (isNew || !next.name.trim()) return false;
-    setSaveState("Saving…");
-    const payload = { name: next.name, description: next.description, scope: "business", trigger: next.trigger, steps: next.steps, actions: next.steps.map((step) => ({ id: step.id, type: step.type, module: step.module, action: step.action, title: step.title, config: step.config, disabled: step.disabled })), goal: next.goal, settings: next.settings, folderId: next.folderId, requiresApproval: hasApproval(next) };
-    try {
-      if (draftEndpointRef.current) {
-        await api("/business/automations/" + id + "/draft", { method: "PATCH", body: JSON.stringify(payload) });
-      } else throw new Error("draft endpoint unavailable");
-      setSaveState("Saved");
-      lastSavedRef.current = JSON.stringify(next);
-      if (!silent) toast.success("Draft saved");
-      return true;
-    } catch {
-      draftEndpointRef.current = false;
-      try {
-        await api("/business/automations/" + id, { method: "PATCH", body: JSON.stringify({ name: next.name, description: next.description, trigger: next.trigger, actions: payload.actions, requiresApproval: hasApproval(next) }) });
-        setSaveState("Saved · legacy workflow endpoint");
-        if (!silent) toast.success("Draft saved");
-        return true;
-      } catch (error) {
-        setSaveState("Draft endpoint unavailable");
-        if (!silent) toast.error(message(error));
-        return false;
-      }
-    }
-  }
+  const [workflow, setWorkflow] = React.useState<Workflow | null>(null);
+  const [draft, setDraft] = React.useState<Draft | null>(null);
+  const [past, setPast] = React.useState<Draft[]>([]);
+  const [future, setFuture] = React.useState<Draft[]>([]);
+  const [saveState, setSaveState] = React.useState<"saved" | "unsaved" | "saving" | "error">("saved");
+  const [saveError, setSaveError] = React.useState<string | null>(null);
+  const [selected, setSelected] = React.useState("trigger");
+  const [panelTab, setPanelTab] = React.useState<"setup" | "test">("setup");
+  const [sheetOpen, setSheetOpen] = React.useState(false);
+  const [picker, setPicker] = React.useState<{ listPath: StepPath; at: number } | null>(null);
+  const [publishOpen, setPublishOpen] = React.useState(false);
+  const [changeNote, setChangeNote] = React.useState("");
+  const [busy, setBusy] = React.useState<string | null>(null);
+  const [confirm, setConfirm] = React.useState<{ title: string; text: string; action: string; run: () => void } | null>(null);
+  const [testResult, setTestResult] = React.useState<TestResult | null>(null);
+  // What the canvas shows on each step: the last test, or a past run opened from Runs.
+  const [shownRun, setShownRun] = React.useState<WorkflowRun | null>(null);
+  const [focusPanel, setFocusPanel] = React.useState(0);
+  const panelRef = React.useRef<HTMLElement>(null);
+  const sheetRef = React.useRef<HTMLDivElement>(null);
+  const [moreOpen, setMoreOpen] = React.useState(false);
+  const saved = React.useRef("");
+  const draftRef = React.useRef<Draft | null>(null);
+  React.useEffect(() => { draftRef.current = draft; }, [draft]);
 
   React.useEffect(() => {
-    if (!editing || !hydrated || isNew || !draft.steps.length && !draft.description && draft.name === "Untitled workflow") return;
-    const serialized = JSON.stringify(draft);
-    if (serialized === lastSavedRef.current) return;
-    const timer = window.setTimeout(() => { void saveDraft(draft, true); }, 900);
+    if (!workflowApi.data || workflow) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the first load fills the editor once
+    setWorkflow(workflowApi.data);
+    const first = draftOf(workflowApi.data);
+    setDraft(first);
+    saved.current = JSON.stringify(first);
+  }, [workflowApi.data, workflow]);
+
+  const save = React.useCallback(async (next: Draft): Promise<boolean> => {
+    const body = JSON.stringify(next);
+    if (body === saved.current) return true;
+    setSaveState("saving");
+    try {
+      const out = await api<Workflow>(`/business/automations/${id}/draft`, { method: "PATCH", body: JSON.stringify({ name: next.name.trim() || "Untitled workflow", description: next.description, trigger: next.trigger, actions: next.actions, requiresApproval: next.requiresApproval, ownerId: next.ownerId ? Number(next.ownerId) : undefined }) });
+      saved.current = body;
+      setWorkflow(out);
+      setSaveState(JSON.stringify(draftRef.current) === body ? "saved" : "unsaved");
+      setSaveError(null);
+      return true;
+    } catch (error) {
+      setSaveState("error");
+      setSaveError(message(error));
+      return false;
+    }
+  }, [id]);
+
+  // Autosave the draft. It never changes the live version, so saving while editing is safe.
+  React.useEffect(() => {
+    if (!draft || JSON.stringify(draft) === saved.current) return;
+    const timer = window.setTimeout(() => { void save(draft); }, 900);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, editing, hydrated]);
+  }, [draft, save]);
 
-  async function publish() {
-    if (isNew) { toast.info("Save the workflow draft before publishing."); return; }
-    if (!draft.steps.length && !draft.trigger.type) { toast.error("Add a trigger before publishing."); return; }
-    try {
-      await saveDraft(draft, true);
-      await api("/business/automations/" + id + "/publish", { method: "POST", body: JSON.stringify({ changeNote: changeNote.trim() || "Published from Janus workflow editor" }) });
-      toast.success("Workflow published");
-      setReviewOpen(false);
-      setEditing(false);
-      workflowApi.reload();
-    } catch (error) { toast.error(message(error)); }
-  }
-
-  async function testWorkflow(stepId?: string) {
-    if (isNew) { toast.info("Save the workflow before testing it."); return; }
-    try {
-      const result = await api<Record<string, unknown>>("/business/automations/" + id + "/test", { method: "POST", body: JSON.stringify({ stepId, dryRun: true }) });
-      setTestOutput(result);
-      toast.success("Dry run completed");
-    } catch (error) { toast.error("Dry-run endpoint unavailable: " + message(error)); }
-  }
-
-  function toggle() {
-    if (isNew) return;
-    const next = live ? "off" : "on";
-    const doToggle = async () => {
-      try {
-        await api("/business/automations/" + id + "/" + next, { method: "POST" });
-        workflowApi.reload();
-        toast.success(next === "on" ? "Workflow turned on" : "Workflow turned off");
-      } catch {
-        try { await api("/business/automations/" + id, { method: "PATCH", body: JSON.stringify({ status: next === "on" ? "active" : "paused" }) }); workflowApi.reload(); toast.success("Workflow status updated"); }
-        catch (error) { toast.error(message(error)); }
-      }
-    };
-    if (next === "on" && hasOutboundMessage(draft)) {
-      setConfirmAction({ title: "Turn on workflow", description: "This workflow can send customer messages. Turn it on?", onConfirm: doToggle });
-      return;
-    }
-    void doToggle();
-  }
-
-  function archive() {
-    if (isNew) return;
-    setConfirmAction({
-      title: "Archive workflow",
-      description: "Archive this workflow? Run history will be kept for audit.",
-      onConfirm: async () => {
-        try { await api("/business/automations/" + id, { method: "DELETE" }); toast.success("Workflow archived"); router.push("/automations?workspace=" + workspaceId); }
-        catch (error) { toast.error(message(error)); }
-      },
-    });
-  }
-
-  async function duplicate() {
-    try {
-      const created = await api<WorkflowRecord>("/business/automations", { method: "POST", body: JSON.stringify({ name: draft.name + " copy", description: draft.description, scope: "business", trigger: draft.trigger, steps: draft.steps, actions: draft.steps, requiresApproval: hasApproval(draft) }) });
-      toast.success("Workflow duplicated");
-      router.push("/automations/" + created.id + "?workspace=" + workspaceId + "&mode=edit");
-    } catch (error) { toast.error(message(error)); }
-  }
-
-  function selectTab(value: PageTab) { router.replace("/automations/" + id + "?workspace=" + workspaceId + "&tab=" + value + (editing ? "&mode=edit" : "")); }
-  function enterEdit() { setEditing(true); router.replace("/automations/" + id + "?workspace=" + workspaceId + "&tab=editor&mode=edit"); }
-  function updateStep(stepId: string, patch: Partial<BusinessWorkflowStep>) { updateDraft({ ...draft, steps: draft.steps.map((step) => step.id === stepId ? { ...step, ...patch } : step) }); }
-  function addStep(kind: string, module?: string, action?: string) {
-    const step: BusinessWorkflowStep = { id: "step-" + Date.now(), type: kind, module, action: action ?? kind, title: action === "workspace_data" ? moduleLabel(module ?? "workspace") + " data" : action ? action.replaceAll("_", " ") : kind, config: { ...(action === "workspace_data" ? { workspace: module, operation: "read_records" } : {}) }, disabled: false };
-    const next = { ...draft, steps: [...draft.steps, step] };
-    updateDraft(next); setSelectedStepId(step.id); setPanelTab("setup");
-  }
-  function removeStep(stepId: string) {
-    setConfirmAction({
-      title: "Delete step",
-      description: "Delete this step? Later steps that use its data may need to be reconfigured.",
-      onConfirm: () => {
-        updateDraft({ ...draft, steps: draft.steps.filter((step) => step.id !== stepId) });
-        setSelectedStepId("trigger");
-      },
-    });
-  }
-  function moveStep(index: number, direction: -1 | 1) {
-    const target = index + direction;
-    if (target < 0 || target >= draft.steps.length) return;
-    const steps = [...draft.steps]; [steps[index], steps[target]] = [steps[target], steps[index]];
-    updateDraft({ ...draft, steps });
-  }
-
-  if ((workflowApi.loading || workflowListApi.loading) && !hydrated) return <div className="px-6 py-8 text-sm text-muted-foreground">Loading workflow…</div>;
-  if (workflowApi.error && !isNew && !workflowApi.data && !workflowListApi.data?.some((item) => String(item.id) === id)) return <Unavailable title="Workflow details unavailable" text={workflowApi.error} action="GET /business/automations/:id or GET /business/automations" />;
-  if (!hydrated) return null;
-
-  return <div className="mx-auto flex max-w-[1500px] flex-col">
-    <header className="sticky top-0 z-30 border-b border-border bg-background/95 px-5 py-4 backdrop-blur sm:px-6">
-      <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><Link href={`/automations?workspace=${workspaceId}`} className="mb-2 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="size-3.5" />Business Management / Workflows{draft.folderId ? " / " + draft.folderId : ""}</Link>{editing ? <div className="flex items-center gap-2"><Input value={draft.name} onChange={(e) => updateDraft({ ...draft, name: e.target.value })} className="h-9 max-w-[420px] text-lg font-semibold" aria-label="Workflow name" /><Badge variant="outline">Draft</Badge></div> : <div className="flex flex-wrap items-center gap-2"><h1 className="text-xl font-semibold">{draft.name}</h1><StatusBadge status={draft.status} /></div>}<p className="mt-1 text-xs text-muted-foreground">{draft.liveVersion ? "v" + draft.liveVersion : "Unpublished draft"}{draft.updatedAt ? " · Updated " + formatDate(draft.updatedAt) : ""}</p></div><div className="flex flex-wrap items-center gap-2">{editing && <><Button size="icon" variant="ghost" aria-label="Undo draft change" title="Undo draft change" disabled={!draftHistory.length} onClick={undoDraft}><Undo2 className="size-4" /></Button><Button size="icon" variant="ghost" aria-label="Redo draft change" title="Redo draft change" disabled={!draftFuture.length} onClick={redoDraft}><Redo2 className="size-4" /></Button></>}{!isNew && <Button size="sm" variant="secondary" onClick={() => void testWorkflow()}><FlaskConical className="size-3.5" />Test workflow</Button>}{!editing && <Button size="sm" variant="secondary" onClick={() => setCopyOpen(true)}><Copy className="size-3.5" />Copy to workspace</Button>}{!editing && <Button size="sm" variant="secondary" onClick={enterEdit}><Pencil className="size-3.5" />Edit</Button>}{editing && <Button size="sm" variant="secondary" onClick={() => void saveDraft()} disabled={saveState === "Saving…"}><Save className="size-3.5" />Save draft</Button>}{editing ? <Button size="sm" onClick={() => setReviewOpen(true)} disabled={isNew}><Check className="size-3.5" />Review & publish</Button> : <Button size="sm" variant={live ? "secondary" : "default"} onClick={() => void toggle()} disabled={isNew}>{live ? "Turn off" : "Turn on"}</Button>}<Button size="icon" variant="ghost" aria-label="Workflow actions" onClick={() => setMoreOpen((value) => !value)}><MoreHorizontal className="size-4" /></Button></div></div>
-      {moreOpen && <div className="mt-3 flex flex-wrap gap-2 border-t border-border pt-3"><Button size="sm" variant="ghost" onClick={duplicate}><Copy className="size-3.5" />Duplicate</Button><Button size="sm" variant="ghost" onClick={() => navigator.clipboard?.writeText(JSON.stringify(draft, null, 2)).then(() => toast.success("Workflow JSON copied"))}><Download className="size-3.5" />Export JSON</Button><Button size="sm" variant="ghost" onClick={archive}><Trash2 className="size-3.5" />Archive</Button><Button size="sm" variant="ghost" disabled><X className="size-3.5" />Delete after archive</Button></div>}
-    </header>
-    {editing && !isNew && <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 border border-amber-300/70 bg-amber-50 px-4 py-3 text-sm text-amber-950 sm:mx-6"><span><strong>Editing.</strong> {live ? "This workflow is on: saved changes apply from its next run. If a change leaves it unable to run, saving switches it off and says why." : "This workflow is off. Save your changes, then publish to switch it on."}</span><Button size="sm" variant="secondary" onClick={() => { workflowApi.reload(); setEditing(false); }}>Undo unsaved changes</Button></div>}
-    {!editing && live && <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 border border-sky-300/70 bg-sky-50 px-4 py-3 text-sm text-sky-900 sm:mx-6"><span>This workflow is on. Changes you save apply from its next run.</span><Button size="sm" variant="secondary" onClick={enterEdit}>Edit workflow</Button></div>}
-    <div role="tablist" aria-label="Workflow sections" className="janus-tab-strip sticky top-0 z-20 mx-5 mt-4 flex gap-1 overflow-x-auto bg-[#f5f3ee] p-1 sm:mx-6">{pageTabs.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => selectTab(key)} className={"shrink-0 px-3 py-2 text-xs " + (tab === key ? "bg-white font-medium shadow-sm" : "text-muted-foreground hover:bg-white/70")}>{label}</button>)}</div>
-    <div className="px-5 py-5 sm:px-6">{tab === "editor" && <EditorSurface editing={editing} workflow={draft} selectedStepId={selectedStepId} selectedStep={selectedStep} panelTab={panelTab} setPanelTab={setPanelTab} catalog={catalog} catalogError={catalogApi.error} onSelect={setSelectedStepId} onAdd={addStep} onRemove={removeStep} onMove={moveStep} onUpdate={updateStep} onTrigger={(trigger) => updateDraft({ ...draft, trigger })} onTest={testWorkflow} testOutput={testOutput} saveState={saveState} />}{tab === "runs" && <RunsTab api={runsApi} />}{tab === "settings" && <SettingsTab workflow={draft} onArchive={() => void archive()} onChange={updateDraft} onSave={() => void saveDraft()} />}</div>
-    <Dialog open={!!confirmAction} onOpenChange={(open) => { if (!open) setConfirmAction(null); }}><DialogContent><DialogHeader><DialogTitle>{confirmAction?.title}</DialogTitle></DialogHeader><p className="text-sm text-muted-foreground">{confirmAction?.description}</p><DialogFooter><Button variant="secondary" onClick={() => setConfirmAction(null)}>Cancel</Button><Button onClick={() => { confirmAction?.onConfirm(); setConfirmAction(null); }}>Confirm</Button></DialogFooter></DialogContent></Dialog>
-    <Dialog open={reviewOpen} onOpenChange={setReviewOpen}><DialogContent className="max-w-xl"><DialogHeader><DialogTitle>Review and publish</DialogTitle><DialogDescription>Review the draft before it becomes the live version. Existing enrollments keep running the current version until you publish.</DialogDescription></DialogHeader><div className="grid gap-3 text-sm"><div className="flex items-start gap-2 border border-border bg-surface-2 p-3"><Check className="mt-0.5 size-4 text-success" /><span>{draft.steps.length} workflow step{draft.steps.length === 1 ? "" : "s"} configured</span></div>{!draft.trigger.type && <div className="flex items-start gap-2 border border-danger/30 bg-danger/5 p-3 text-danger"><AlertTriangle className="mt-0.5 size-4" /><span>Add a trigger before publishing.</span></div>}{!draft.goal && <div className="flex items-start gap-2 border border-amber-300/70 bg-amber-50 p-3 text-amber-900"><AlertTriangle className="mt-0.5 size-4" /><span>No goal or exit condition is configured. Long-running workflows may need a stop rule.</span></div>}<Field label="Change note" id="workflow-change-note"><Input id="workflow-change-note" value={changeNote} onChange={(event) => setChangeNote(event.target.value)} placeholder="What changed in this version?" /></Field><p className="text-xs text-muted-foreground">Enrollment preview is unavailable until the preview endpoint is connected.</p></div><DialogFooter><Button variant="secondary" onClick={() => setReviewOpen(false)}>Keep editing</Button><Button onClick={publish} disabled={!draft.trigger.type || !draft.steps.length}>Publish version</Button></DialogFooter></DialogContent></Dialog><WorkspaceCopyDialog open={copyOpen} onOpenChange={setCopyOpen} itemName={draft.name} itemKind="workflow" onCopied={(target) => { const label = workspaceCopyOptions.find(([key]) => key === target)?.[1] ?? target; toast.success(`${draft.name} copied to ${label} as a draft`); }} />
-  </div>;
-}
-
-function EditorSurface({ editing, workflow, selectedStepId, selectedStep, panelTab, setPanelTab, catalog, catalogError, onSelect, onAdd, onRemove, onMove, onUpdate, onTrigger, onTest, testOutput, saveState }: { editing: boolean; workflow: WorkflowRecord; selectedStepId: string; selectedStep?: BusinessWorkflowStep; panelTab: "setup" | "configure" | "test"; setPanelTab: (value: "setup" | "configure" | "test") => void; catalog?: BusinessAutomationCatalog; catalogError?: string; onSelect: (id: string) => void; onAdd: (kind: string, module?: string, action?: string) => void; onRemove: (id: string) => void; onMove: (index: number, direction: -1 | 1) => void; onUpdate: (id: string, patch: Partial<BusinessWorkflowStep>) => void; onTrigger: (trigger: Record<string, unknown>) => void; onTest: (stepId?: string) => void; testOutput: Record<string, unknown> | null; saveState: string }) {
-  const [zoom, setZoom] = React.useState(100);
-  const [dragging, setDragging] = React.useState(false);
-  const addDroppedNode = (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setDragging(false);
-    try {
-      const node = JSON.parse(event.dataTransfer.getData("application/x-janus-node")) as { kind: string; module?: string; action?: string };
-      onAdd(node.kind, node.module, node.action);
-    } catch {
-      // Ignore drops that did not originate from the node palette.
-    }
+  const change = (next: Draft) => {
+    if (!draft) return;
+    setPast((items) => [...items.slice(-29), draft]);
+    setFuture([]);
+    setDraft(next);
+    setSaveState("unsaved");
+    setTestResult(null);
+    setShownRun(null);
   };
-  return <div className="grid gap-4 xl:grid-cols-[220px_minmax(0,1fr)_390px]">
-    <NodePalette editing={editing} onAdd={onAdd} />
-    <div className="min-w-0 border border-border bg-surface-2 p-3">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div><p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Flow canvas</p><p className="mt-1 text-xs text-muted-foreground">{editing ? "Drag nodes from the left or use the plus buttons." : "Read-only live flow. Select a node to inspect it."}</p></div>
-        <div className="flex items-center gap-3"><span className="flex items-center gap-1 text-xs text-muted-foreground"><span className={"size-2 rounded-full " + (saveState === "Saved" ? "bg-success" : "bg-warning")} />{saveState}</span><div className="flex items-center border border-border bg-surface"><button type="button" className="px-2 py-1 text-xs hover:bg-surface-2" onClick={() => setZoom((value) => Math.max(70, value - 10))} aria-label="Zoom out">−</button><span className="min-w-12 px-2 text-center text-[11px] tabular-nums">{zoom}%</span><button type="button" className="px-2 py-1 text-xs hover:bg-surface-2" onClick={() => setZoom((value) => Math.min(130, value + 10))} aria-label="Zoom in">+</button><button type="button" className="border-l border-border px-2 py-1 text-[11px] hover:bg-surface-2" onClick={() => setZoom(100)}>Fit</button></div></div>
-      </div>
-      <div onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={addDroppedNode} className={("min-h-[620px] overflow-auto border p-4 transition-colors bg-[radial-gradient(circle_at_1px_1px,rgba(10,20,36,0.14)_1px,transparent_0)] [background-size:18px_18px] " + (dragging ? "border-accent bg-accent-muted/40" : "border-border/70"))}>
-        <div className="mx-auto min-w-0" style={{ transform: "scale(" + zoom / 100 + ")", transformOrigin: "top left" }}>
-          {workflow.steps.length === 0 ? <div className="mx-auto flex max-w-[260px] flex-col items-center"><StepCard compact step={{ id: "trigger", type: "trigger", title: "Trigger", config: {}, disabled: false }} selected={selectedStepId === "trigger"} editing={editing} index={-1} summary={triggerText(workflow.trigger)} onSelect={() => onSelect("trigger")} onSettings={() => { onSelect("trigger"); setPanelTab("setup"); }} onRemove={() => undefined} onMove={() => undefined} /><div className="my-4 h-6 w-px bg-border-strong" /><div className="w-full border border-dashed border-accent/40 bg-accent-muted p-4 text-center"><p className="text-sm font-semibold">Drop a node here</p><p className="mt-1 text-xs text-muted-foreground">Choose a workspace node or logic node from the left.</p></div></div> : <div className="flex min-w-max items-center gap-2 overflow-x-auto pb-4"><StepCard compact step={{ id: "trigger", type: "trigger", title: "Trigger", config: {}, disabled: false }} selected={selectedStepId === "trigger"} editing={editing} index={-1} summary={triggerText(workflow.trigger)} onSelect={() => onSelect("trigger")} onSettings={() => { onSelect("trigger"); setPanelTab("setup"); }} onRemove={() => undefined} onMove={() => undefined} />{workflow.steps.map((step, index) => <React.Fragment key={step.id}><div className="flex shrink-0 items-center gap-1.5"><div className="h-px w-5 bg-border-strong" /><button type="button" className="flex size-6 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40" disabled={!editing} onClick={() => onAdd("action")} aria-label="Add node between steps"><Plus className="size-3" /></button><div className="h-px w-5 bg-border-strong" /></div><StepCard compact step={step} selected={selectedStepId === step.id} editing={editing} index={index} summary={stepSummary(step)} onSelect={() => onSelect(step.id)} onSettings={() => { onSelect(step.id); setPanelTab("setup"); }} onRemove={() => onRemove(step.id)} onMove={(direction) => onMove(index, direction)} /></React.Fragment>)}<div className="h-px w-5 shrink-0 bg-border-strong" /><span className="shrink-0 rounded-full border border-border bg-surface px-3 py-1 text-[10px] text-muted-foreground">End</span></div>}
-          <div className="mt-5 flex justify-center">{editing ? <ActionPicker catalog={catalog} catalogError={catalogError} onAdd={onAdd} /> : <span className="text-xs text-muted-foreground">No more steps</span>}</div>{workflow.goal ? <div className="mt-4 border border-dashed border-accent/50 bg-accent-muted p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-accent">Goal & exit condition</p><p className="mt-1 text-xs text-muted-foreground">{JSON.stringify(workflow.goal)}</p></div> : null}
+  const undo = () => { const previous = past[past.length - 1]; if (!previous || !draft) return; setFuture((items) => [draft, ...items]); setPast((items) => items.slice(0, -1)); setDraft(previous); setSaveState("unsaved"); };
+  const redo = () => { const next = future[0]; if (!next || !draft) return; setPast((items) => [...items, draft]); setFuture((items) => items.slice(1)); setDraft(next); setSaveState("unsaved"); };
+  const flush = async () => (draftRef.current ? save(draftRef.current) : true);
+  const undoRef = React.useRef(undo);
+  React.useEffect(() => { undoRef.current = undo; });
+
+  const results = React.useMemo(() => new Map<string, RunStep>((testResult?.steps ?? []).map((step) => [step.path, step])), [testResult]);
+  const overlaySteps = shownRun?.steps ?? testResult?.steps;
+  const overlayResults = React.useMemo(() => (overlaySteps ? new Map<string, RunStep>(overlaySteps.map((step) => [step.path, step])) : undefined), [overlaySteps]);
+  const selectedPath = selected === "trigger" ? null : parsePath(selected);
+  const selectedStep = selectedPath && draft ? stepAt(draft.actions, selectedPath) : undefined;
+  const gives = catalog?.triggers.find((item) => item.type === draft?.trigger.type)?.gives ?? [];
+  const live = workflow?.status === "active";
+  const outbound = draft ? messagesCustomers(draft.actions, catalog) || Boolean(workflow?.messagesCustomers) : false;
+  const problems = workflow?.problems ?? [];
+  // The checks come from the saved draft: while a change is still being saved they may be a step
+  // behind, so the editor says so instead of showing them as if they were current.
+  const checking = saveState === "unsaved" || saveState === "saving";
+  // A manager's workflow acts only on records they could open: their team's and unassigned ones.
+  const teamOnly = Boolean(catalog?.you && !catalog.you.wholeCompany && gives.some((record) => ["lead", "deal", "quote"].includes(record)));
+  const folderName = foldersApi.data?.find((item) => item.id === workflow?.folderId)?.name;
+  const myNotices = (noticesApi.data ?? []).filter((item) => item.workflowId === id);
+  const inCrm = workspaceId === "crm-sales";
+  const listHref = `/automations?workspace=${workspaceId}`;
+
+  // "Bigger canvas": the editor fills the screen (remembered in this browser); Esc goes back.
+  // Read on first render: the page shows "Loading" on the server, so this cannot mismatch.
+  const [big, setBig] = React.useState(() => { try { return typeof window !== "undefined" && window.localStorage.getItem("janus.workflow-big") === "1"; } catch { return false; } });
+  const [panelHidden, setPanelHidden] = React.useState(false);
+  const setBigView = React.useCallback((on: boolean) => { setBig(on); try { window.localStorage.setItem("janus.workflow-big", on ? "1" : "0"); } catch { /* storage off */ } }, []);
+  React.useEffect(() => {
+    if (!big) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+      if (event.key === "Escape" && !typing && !document.querySelector("[role=dialog]")) setBigView(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [big, setBigView]);
+  const go = (next: Tab) => router.replace(`/automations/${id}?workspace=${workspaceId}${next === "editor" ? "" : `&tab=${next}`}`);
+  const openTest = () => { setSelected("trigger"); setPanelTab("test"); setSheetOpen(true); if (tab !== "editor") go("editor"); };
+  const openPublish = () => void flush().then(() => setPublishOpen(true));
+  const publishOff = busy !== null || (Boolean(workflow) && workflow!.liveVersion !== null && !workflow!.draftChanged && saveState === "saved");
+  const select = (key: string, focus?: boolean) => { setSelected(key); setPanelTab("setup"); setSheetOpen(true); if (focus) { setPanelHidden(false); setFocusPanel((n) => n + 1); } };
+  // A double-click on a node opens its setup with the first field ready to type in.
+  React.useEffect(() => {
+    if (!focusPanel) return;
+    const timer = window.setTimeout(() => {
+      const root = isDesktop() ? panelRef.current : sheetRef.current;
+      root?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=checkbox]), textarea, select, [role=combobox]")?.focus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [focusPanel, selected]);
+
+  const addStep = (item: CatalogStep) => {
+    if (!draft || !picker) return;
+    const step: WorkflowStep = { id: `${item.type}-${Date.now().toString(36)}`, action: item.type, module: item.module, title: item.label, config: item.type === "wait" ? { mode: "for", amount: 1, unit: "days" } : item.type === "condition" ? { match: "all", rules: [] } : {}, ...(item.type === "condition" ? { yes: [], no: [] } : {}) };
+    change({ ...draft, actions: insertStep(draft.actions, picker.listPath, picker.at, step) });
+    select(pathKey([...picker.listPath, picker.at]));
+    setPicker(null);
+  };
+  const remove = (path: StepPath) => {
+    if (!draft) return;
+    const step = stepAt(draft.actions, path);
+    if (!step) return;
+    const inner = step.action === "condition" ? walkSteps([...(step.yes ?? []), ...(step.no ?? [])]).length : 0;
+    const run = () => { change({ ...draft, actions: removeStep(draft.actions, path) }); setSelected(""); setSheetOpen(false); };
+    // One step goes at once, with Undo; an If/else with steps in its branches asks first.
+    if (inner) { setConfirm({ title: `Delete ${pathLabel(path).toLowerCase()}?`, text: `It is an If/else: the ${inner} step${inner === 1 ? "" : "s"} in its branches go too. You can undo this.`, action: "Delete", run }); return; }
+    run();
+    toast(`Deleted ${pathLabel(path).toLowerCase()}`, { action: { label: "Undo", onClick: () => undoRef.current() } });
+  };
+  const toggleStep = (path: StepPath) => {
+    if (!draft) return;
+    const step = stepAt(draft.actions, path);
+    if (step) change({ ...draft, actions: updateStep(draft.actions, path, { disabled: !step.disabled }) });
+  };
+
+  const publish = async () => {
+    setBusy("publish");
+    try {
+      if (!(await flush())) throw new Error(saveError ?? "The draft could not be saved.");
+      const out = await api<Workflow>(`/business/automations/${id}/publish`, { method: "POST", body: JSON.stringify({ changeNote: changeNote.trim() }) });
+      setWorkflow(out); setPublishOpen(false); setChangeNote("");
+      toast.success(`Published v${out.liveVersion}. It is on and runs as you.`);
+    } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
+  };
+  const toggle = () => {
+    if (!workflow) return;
+    if (!live && workflow.liveVersion === null) { setPublishOpen(true); return; }
+    const next = live ? "off" : "on";
+    const run = async () => {
+      setBusy("toggle");
+      try {
+        const out = await api<Workflow>(`/business/automations/${id}/${next}`, { method: "POST" });
+        setWorkflow(out);
+        toast.success(next === "on" ? `On: v${out.liveVersion} runs for each new event, acting as ${out.runAs?.name ?? "you"}.` : "Off: no new runs start. Runs already started carry on.");
+      } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
+    };
+    if (next === "on" && workflow.runAs && workflow.runAs.id !== session.user.id) { setConfirm({ title: "Turn it on as you?", text: `${workflow.runAs.name} published it. Turning it on publishes the same steps as a new version whose runs act as you, ${session.user.name}, with your permissions and your team's reach.${workflow.messagesCustomers ? " It can send WhatsApp or email messages to customers." : ""}`, action: "Turn on as me", run: () => void run() }); return; }
+    if (next === "on" && workflow.messagesCustomers) { setConfirm({ title: "Turn on a workflow that messages customers?", text: `v${workflow.liveVersion} can send WhatsApp or email messages to customers when it runs.`, action: "Turn on", run: () => void run() }); return; }
+    void run();
+  };
+  const runNow = async () => {
+    setBusy("run");
+    try {
+      await api(`/business/automations/${id}/run`, { method: "POST" });
+      toast.success(`Started a run of v${workflow?.liveVersion}.`);
+      go("runs");
+    } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
+  };
+  const duplicate = async () => {
+    if (!draft) return;
+    try {
+      const out = await api<Workflow>("/business/automations", { method: "POST", body: JSON.stringify({ name: `${draft.name} (copy)`.slice(0, 160), description: draft.description, trigger: draft.trigger, actions: draft.actions, requiresApproval: draft.requiresApproval, folderId: workflow?.folderId ? Number(workflow.folderId) : null }) });
+      toast.success("Copied as a draft, switched off.");
+      router.push(`/automations/${out.id}?workspace=${workspaceId}`);
+    } catch (error) { toast.error(message(error)); }
+  };
+  const exportJson = () => {
+    if (!draft) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ name: draft.name, description: draft.description, trigger: draft.trigger, actions: draft.actions, requiresApproval: draft.requiresApproval }, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a"); link.href = url; link.download = `${draft.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "workflow"}.json`; link.click(); URL.revokeObjectURL(url);
+  };
+  const archive = () => setConfirm({ title: "Archive this workflow?", text: "It stops, runs that have not finished are cancelled, and its run history is kept.", action: "Archive", run: async () => {
+    try { await api(`/business/automations/${id}`, { method: "DELETE" }); toast.success("Workflow archived"); router.push(listHref); } catch (error) { toast.error(message(error)); }
+  } });
+  const readNotices = async () => { try { await api(`/business/automation-notices/read?workflowId=${id}`, { method: "POST" }); noticesApi.reload(); } catch (error) { toast.error(message(error)); } };
+
+  if (workflowApi.error && !workflow) return <div className="mx-auto max-w-xl px-6 py-16 text-center"><h1 className="text-lg font-semibold">This workflow could not be opened</h1><p className="mt-2 text-sm text-muted-foreground">{workflowApi.error}</p><Button className="mt-4" variant="secondary" asChild><Link href={listHref}>Back to workflows</Link></Button></div>;
+  if (!workflow || !draft) return <div className="px-6 py-10 text-sm text-muted-foreground"><Loader2 className="mr-2 inline size-4 animate-spin" />Loading workflow…</div>;
+
+  const status = workflow.status === "active" ? { label: `On · v${workflow.liveVersion} live`, tone: "success" as const } : workflow.status === "paused" && workflow.liveVersion ? { label: `Off · v${workflow.liveVersion}`, tone: "neutral" as const } : { label: "Draft · never published", tone: "warning" as const };
+  const panel = selected === "trigger" ? <div className="grid gap-4">
+    <PanelTabs value={panelTab} onChange={setPanelTab} />
+    {panelTab === "setup" ? <TriggerForm trigger={draft.trigger} catalog={catalog} onChange={(trigger) => change({ ...draft, trigger })} /> : <WorkflowTest key={String(draft.trigger.type)} workflowId={id} trigger={draft.trigger} catalog={catalog} hasAi={walkSteps(draft.actions).some(([, step]) => step.action.startsWith("ai_") && !step.disabled)} beforeTest={flush} onResult={setTestResult} />}
+  </div> : selectedStep && selectedPath ? <div className="grid gap-4">
+    <PanelTabs value={panelTab} onChange={setPanelTab} />
+    {panelTab === "setup" ? <>
+      <div className="grid gap-1.5"><Label htmlFor="step-name">Name on the card</Label><Input id="step-name" value={selectedStep.title ?? ""} maxLength={120} onChange={(event) => change({ ...draft, actions: updateStep(draft.actions, selectedPath, { title: event.target.value }) })} /></div>
+      <StepConfigForm action={selectedStep.action} config={selectedStep.config} trigger={String(draft.trigger.type ?? "")} catalog={catalog} workflowId={id} steps={draft.actions} onChange={(config) => change({ ...draft, actions: updateStep(draft.actions, selectedPath, { config }) })} />
+      <label className="flex items-center gap-2 border-t border-border pt-3 text-xs"><input type="checkbox" checked={Boolean(selectedStep.disabled)} onChange={(event) => change({ ...draft, actions: updateStep(draft.actions, selectedPath, { disabled: event.target.checked }) })} />Switch this step off (it is passed over{selectedStep.action === "condition" ? ", with its branches" : ""})</label>
+    </> : <>
+      {results.get(pathKey(selectedPath)) ? <StepResult step={results.get(pathKey(selectedPath))!} /> : <p className="text-xs text-muted-foreground">{testResult ? "The test did not reach this step (an earlier one stopped it, or it is in the branch not taken)." : "Test the workflow on a record to see what this step would do."}</p>}
+      <WorkflowTest key={String(draft.trigger.type)} workflowId={id} trigger={draft.trigger} catalog={catalog} hasAi={walkSteps(draft.actions).some(([, step]) => step.action.startsWith("ai_") && !step.disabled)} beforeTest={flush} onResult={setTestResult} />
+    </>}
+  </div> : <p className="text-sm text-muted-foreground">Choose the trigger or a step to set it up.</p>;
+  const panelTitle = selected === "trigger" ? "How it starts" : selectedPath ? `${pathLabel(selectedPath)}: ${selectedStep?.title || catalog?.actions.find((item) => item.type === selectedStep?.action)?.label || ""}` : "";
+
+  return <div className="mx-auto flex w-full max-w-[1500px] flex-col">
+    <header className="z-30 border-b sm:sticky sm:top-0 border-border bg-background/95 px-4 py-3 backdrop-blur sm:px-6">
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+        <Link href={listHref} className="inline-flex items-center gap-1 hover:text-foreground"><ArrowLeft className="size-3.5" />{inCrm ? "CRM & Sales · Workflows" : "Workflows"}</Link>
+        {folderName && <span>/ {folderName}</span>}
+      </nav>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Input aria-label="Workflow name" value={draft.name} maxLength={160} onChange={(event) => change({ ...draft, name: event.target.value })} className="h-9 min-w-[12rem] flex-1 sm:max-w-[24rem] border-transparent bg-transparent px-1 text-lg font-semibold hover:border-input focus:border-input" />
+        <Badge variant={status.tone}>{status.label}</Badge>
+        <span className="text-xs text-muted-foreground" aria-live="polite">{saveState === "saving" ? "Saving draft…" : saveState === "unsaved" ? "Unsaved changes" : saveState === "error" ? <span className="text-danger">Not saved: {saveError}</span> : workflow.draftChanged ? "Draft saved · not live yet" : "Draft saved"}</span>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button size="icon" variant="ghost" aria-label="Undo" disabled={!past.length} onClick={undo}><Undo2 className="size-4" /></Button>
+          <Button size="icon" variant="ghost" aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2 className="size-4" /></Button>
+          <label className="flex items-center gap-2 text-xs"><Switch checked={live} disabled={busy !== null} onCheckedChange={toggle} aria-label={live ? "Turn off" : "Turn on"} />{live ? "On" : "Off"}</label>
+          <Button size="sm" variant="secondary" onClick={openTest}><FlaskConical className="size-3.5" />Test</Button>
+          {live && draft.trigger.type === "manual" && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void runNow()}><Play className="size-3.5" />Run now</Button>}
+          <Button size="sm" onClick={openPublish} disabled={publishOff}><Rocket className="size-3.5" />Publish</Button>
+          <div className="relative">
+            <Button size="icon" variant="ghost" aria-label="More" aria-expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)}><MoreHorizontal className="size-4" /></Button>
+            {moreOpen && <div className="absolute right-0 top-10 z-40 min-w-[200px] border border-border bg-surface p-1 shadow-lg" onMouseLeave={() => setMoreOpen(false)}>
+              <MenuItem onClick={() => { setMoreOpen(false); void duplicate(); }}><Copy className="size-3.5" />Duplicate as a draft</MenuItem>
+              <MenuItem onClick={() => { setMoreOpen(false); exportJson(); }}><Download className="size-3.5" />Download as JSON</MenuItem>
+              <MenuItem danger onClick={() => { setMoreOpen(false); archive(); }}><Trash2 className="size-3.5" />Archive</MenuItem>
+            </div>}
+          </div>
         </div>
       </div>
+      <div role="tablist" aria-label="Workflow" className="-mb-3 mt-2 flex gap-1 overflow-x-auto">{TABS.map(([key, label]) => <button key={key} role="tab" aria-selected={tab === key} type="button" onClick={() => go(key)} className={`border-b-2 px-3 py-2 text-sm ${tab === key ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
+    </header>
+
+    <div className="grid gap-3 px-4 pt-4 sm:px-6">
+      {workflow.pausedReason && <Banner tone="danger"><strong>Switched off.</strong> {workflow.pausedReason} Fix the step, publish or switch it back on, then retry the failed runs.</Banner>}
+      {myNotices.length > 0 && <Banner tone="danger"><span className="flex-1">{myNotices[0].message}{myNotices.length > 1 ? ` (and ${myNotices.length - 1} more)` : ""} <button type="button" className="underline" onClick={() => go("runs")}>See runs</button></span><button type="button" aria-label="Dismiss" onClick={() => void readNotices()}><X className="size-4" /></button></Banner>}
+      {workflow.liveVersion !== null && workflow.draftChanged && tab === "editor" && <Banner tone="info">Changes are saved as a draft. v{workflow.liveVersion} keeps running{live ? "" : " when switched on"} until you publish.</Banner>}
     </div>
-    <StepPanel editing={editing} workflow={workflow} selectedStepId={selectedStepId} selectedStep={selectedStep} panelTab={panelTab} setPanelTab={setPanelTab} catalog={catalog} catalogError={catalogError} onUpdate={onUpdate} onTrigger={onTrigger} onTest={onTest} testOutput={testOutput} />
-  </div>;
-}
 
-/** Only the steps Janus carries out (engine.SUPPORTED): a workflow with any other step is refused. */
-const paletteNodes = [
-  { group: "Steps Janus carries out", nodes: [{ label: "Post in Team Chat", kind: "action", module: "communication", action: "send_notification" }, { label: "Add a project task", kind: "action", module: "projects_delivery", action: "create_task" }, { label: "Wait for approval", kind: "action", module: "business", action: "approval" }] },
-];
-
-function NodePalette({ editing, onAdd }: { editing: boolean; onAdd: (kind: string, module?: string, action?: string) => void }) {
-  const add = (node: { kind: string; module?: string; action?: string }) => onAdd(node.kind, node.module, node.action);
-  return <aside className="min-w-0 h-fit border border-border bg-surface p-3 xl:sticky xl:top-24"><div className="mb-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Nodes</p><p className="mt-1 text-xs text-muted-foreground">Drag into the flow or click to add.</p></div><div className="grid gap-4">{paletteNodes.map((group) => <div key={group.group}><p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{group.group}</p><div className="grid gap-1">{group.nodes.map((node) => <button key={node.label} type="button" draggable={editing} disabled={!editing} onClick={() => add(node)} onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-janus-node", JSON.stringify(node)); }} className="flex min-w-0 cursor-grab items-center gap-2 border border-border bg-surface-2 px-2.5 py-2 text-left text-xs hover:border-accent disabled:cursor-not-allowed disabled:opacity-50"><span className="size-2 shrink-0 rounded-full bg-accent" /><span className="truncate">{node.label}</span></button>)}</div></div>)}</div></aside>;
-}
-
-function StepCard({ step, selected, editing, index, summary, onSelect, onSettings, onRemove, onMove, compact = false }: { step: BusinessWorkflowStep; selected: boolean; editing: boolean; index: number; summary: string; onSelect: () => void; onSettings?: () => void; onRemove: () => void; onMove: (direction: -1 | 1) => void; compact?: boolean }) {
-  const isTrigger = step.type === "trigger";
-  return <div role="button" tabIndex={0} onClick={onSelect} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") onSelect(); }} className={(compact ? "relative w-[220px] shrink-0 p-2.5 " : "relative w-full p-3 ") + "border bg-surface text-left " + (selected ? "border-accent ring-2 ring-accent/20" : "border-border hover:border-border-strong")}>
-    <div className="flex min-w-0 items-start gap-2 pr-20">
-      <div className={"flex size-7 shrink-0 items-center justify-center " + (isTrigger ? "bg-accent-muted text-accent" : "bg-surface-2 text-muted-foreground")}>{isTrigger ? <Play className="size-3.5" /> : <ChevronDown className="size-3.5" />}</div>
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-1"><span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">{isTrigger ? "Trigger" : "Step " + (index + 1)}</span>{step.module && <Badge variant="outline" className="max-w-[112px] truncate px-1.5 py-0 text-[9px]">{moduleLabel(step.module)}</Badge>}{step.disabled && <Badge variant="neutral" className="px-1.5 py-0 text-[9px]">Disabled</Badge>}</div>
-        <p className="mt-0.5 truncate text-xs font-semibold">{step.title}</p><p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{summary}</p>{typeof step.config.error === "string" && <p className="mt-1.5 flex items-center gap-1 text-[11px] text-danger"><AlertCircle className="size-3" />{step.config.error}</p>}
-      </div>
+    {tab === "editor" && <div className={big ? "fixed inset-0 z-40 flex flex-col bg-background" : "contents"}>
+      {big && <div className="flex items-center gap-2 border-b border-border bg-surface px-4 py-2">
+        <Button size="sm" variant="ghost" onClick={() => setBigView(false)} title="Back to the normal view (Esc)"><Minimize2 className="size-3.5" />Normal view</Button>
+        <p className="min-w-0 flex-1 truncate text-sm font-semibold">{draft.name || workflow.name}</p>
+        <span className="hidden text-xs text-muted-foreground sm:inline">{saveState === "saved" ? "Draft saved" : saveState === "error" ? "Not saved" : "Saving…"}</span>
+        <Button size="sm" variant="ghost" onClick={undo} title="Undo (Ctrl/⌘+Z)" aria-label="Undo"><Undo2 className="size-3.5" /></Button>
+        <Button size="sm" variant="ghost" onClick={redo} title="Redo (Ctrl/⌘+Shift+Z)" aria-label="Redo"><Redo2 className="size-3.5" /></Button>
+        <Button size="sm" variant="ghost" className="hidden lg:inline-flex" onClick={() => setPanelHidden((now) => !now)} aria-pressed={panelHidden}>{panelHidden ? <PanelRightOpen className="size-3.5" /> : <PanelRightClose className="size-3.5" />}{panelHidden ? "Show panel" : "Hide panel"}</Button>
+        <Button size="sm" variant="secondary" onClick={openTest}><FlaskConical className="size-3.5" />Test</Button>
+        <Button size="sm" onClick={openPublish} disabled={publishOff}><Rocket className="size-3.5" />Publish</Button>
+      </div>}
+    <div className={`grid gap-4 px-4 py-4 sm:px-6 ${big && panelHidden ? "" : "lg:grid-cols-[minmax(0,1fr)_380px]"} ${big ? "min-h-0 flex-1" : ""}`}>
+      <div className={`min-w-0 ${big ? "flex min-h-0 flex-col" : ""}`}>
+        {!big && <div className="mb-2 flex justify-end"><Button size="sm" variant="ghost" onClick={() => setBigView(true)} title="Fill the screen with the canvas"><Maximize2 className="size-3.5" />Bigger canvas</Button></div>}
+        {/* Folded to one line so the canvas keeps its room; each step also shows "Needs setup". */}
+        {problems.length > 0 && <details className={`group mb-3 border border-warning/40 bg-warning-muted px-3 py-2 text-xs ${checking ? "opacity-60" : ""}`} aria-busy={checking}><summary className="cursor-pointer font-medium"><AlertTriangle className="mr-1.5 inline size-3.5 align-[-2px]" aria-hidden />Before it can be published: {problems.length} thing{problems.length === 1 ? "" : "s"} to finish<span className="ml-1 font-normal text-muted-foreground group-open:hidden">(show)</span>{checking && <span className="ml-1 font-normal text-muted-foreground">checking your latest change…</span>}</summary><ul className="mt-1 list-disc pl-4">{problems.slice(0, 6).map((text) => <li key={text}>{text}</li>)}</ul>{problems.length > 6 && <p className="mt-1">And {problems.length - 6} more.</p>}</details>}
+        <div className={big ? "min-h-0 flex-1" : ""}><WorkflowCanvas tall={big} layoutKey={`janus.workflow-layout.${id}`} trigger={draft.trigger} steps={draft.actions} catalog={catalog} selected={selected} onSelect={select} onDeselect={() => { setSelected(""); setSheetOpen(false); }} onAdd={(listPath, at) => setPicker({ listPath, at })} onMove={(path, by) => change({ ...draft, actions: moveStep(draft.actions, path, by) })} onRemove={remove} onToggle={toggleStep} onUndo={undo} onRedo={redo} results={overlayResults} problems={checking ? [] : problems}
+          overlay={shownRun ? { title: `Run of ${shownRun.subject ?? "a record"}`, note: `${runStatus(shownRun.status).label}${shownRun.version ? ` · ran v${shownRun.version}` : ""}, shown on the draft`, onClear: () => setShownRun(null) } : testResult ? { title: `Test on ${testResult.subject || "a run"}`, note: testResult.status === "ok" ? "every step would work" : testResult.status === "refused" ? "has steps Janus does not carry out" : "a step would fail", onClear: () => setTestResult(null) } : null} />
+      </div></div>
+      <aside ref={panelRef} className={`${big && panelHidden ? "lg:!hidden" : ""} hidden min-w-0 self-start border border-border bg-surface p-4 lg:block lg:overflow-y-auto ${big ? "lg:max-h-full" : "lg:sticky lg:top-36 lg:max-h-[calc(100vh-10rem)]"}`}>
+        <h2 className="mb-3 text-sm font-semibold">{panelTitle}</h2>
+        {panel}
+      </aside>
+      <Sheet open={sheetOpen && !isDesktop()} onOpenChange={setSheetOpen}>
+        <SheetContent side="right" className="w-full overflow-y-auto p-4 sm:max-w-md lg:hidden">
+          <SheetHeader><SheetTitle className="text-left text-sm">{panelTitle}</SheetTitle></SheetHeader>
+          <div ref={sheetRef} className="mt-3">{panel}</div>
+        </SheetContent>
+      </Sheet>
     </div>
-    {editing && <div className="absolute right-2 top-2 flex items-center gap-0.5" onClick={(event) => event.stopPropagation()}><Button size="icon" variant="ghost" className="size-6" aria-label="Open node settings" title="Open node settings" onClick={onSettings ?? onSelect}><Settings2 className="size-3" /></Button>{!isTrigger && <><Button size="icon" variant="ghost" className="size-6" aria-label="Move step up" onClick={() => onMove(-1)}><ArrowUp className="size-3" /></Button><Button size="icon" variant="ghost" className="size-6" aria-label="Move step down" onClick={() => onMove(1)}><ArrowDown className="size-3" /></Button><Button size="icon" variant="ghost" className="size-6" aria-label="Delete step" onClick={onRemove}><Trash2 className="size-3" /></Button></>}</div>}
-    {step.type === "if" && <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px]"><div className="border border-success/30 bg-success/5 p-1.5">Yes branch</div><div className="border border-border bg-surface-2 p-1.5">None matched</div></div>}
+    </div>}
+
+    {tab === "runs" && <div className="px-4 py-4 sm:px-6"><WorkflowRuns workflowId={id} onChanged={() => noticesApi.reload()} onShowOnCanvas={(run) => { setShownRun(run); go("editor"); }} /></div>}
+    {tab === "versions" && <div className="px-4 py-4 sm:px-6"><WorkflowVersions workflow={workflow} catalog={catalog} onRestored={(out) => { setWorkflow(out); const next = draftOf(out); setDraft(next); saved.current = JSON.stringify(next); go("editor"); }} /></div>}
+    {tab === "settings" && <div className="px-4 py-4 sm:px-6"><SettingsTab workflow={workflow} draft={draft} folders={foldersApi.data ?? []} onChange={change} onFolder={async (folderId) => { try { setWorkflow(await api<Workflow>(`/business/automations/${id}/folder`, { method: "POST", body: JSON.stringify({ folderId: folderId ? Number(folderId) : null }) })); toast.success("Folder changed"); } catch (error) { toast.error(message(error)); } }} onArchive={archive} /></div>}
+
+    <StepPicker open={Boolean(picker)} onOpenChange={(open) => { if (!open) setPicker(null); }} catalog={catalog} gives={gives} depth={picker ? picker.listPath.filter((part) => typeof part === "string").length : 0} onPick={addStep} />
+    <Dialog open={publishOpen} onOpenChange={setPublishOpen}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Publish v{(workflow.liveVersion ?? 0) + 1}</DialogTitle><DialogDescription>{workflow.liveVersion ? `New runs use v${(workflow.liveVersion ?? 0) + 1}; runs already started finish on the version they started with.` : "Publishing switches it on: it runs for each new event from now on."}</DialogDescription></DialogHeader>
+        {problems.length ? <div className="border border-warning/40 bg-warning-muted px-3 py-2 text-xs"><p className="font-medium">Finish these first:</p><ul className="mt-1 list-disc pl-4">{problems.map((text) => <li key={text}>{text}</li>)}</ul></div> : <div className="grid gap-3 text-sm">
+          <p>Runs will act as you, <strong>{session.user.name}</strong>, with your permissions{workflow.runAs && workflow.runAs.id !== session.user.id ? ` (now ${workflow.runAs.name})` : ""}.</p>
+          {teamOnly && <p className="flex items-start gap-2 border border-warning/40 bg-warning-muted px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden /><span><strong>This workflow only acts on your team&apos;s leads.</strong> Runs on leads and deals owned by anyone outside your team (for example a web-form lead that lands on an admin) are skipped, and each shows in Runs with the reason. To act on every lead, ask an admin to publish it.</span></p>}
+          {outbound && <p className="flex items-start gap-2 border border-warning/40 bg-warning-muted px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />This workflow messages customers on WhatsApp or email. Test it on a real chat first.</p>}
+          {draft.requiresApproval && <p className="text-xs text-muted-foreground">Every run waits for approval before its first step.</p>}
+          <div className="grid gap-1.5"><Label htmlFor="change-note">What changed (optional)</Label><Textarea id="change-note" value={changeNote} maxLength={500} onChange={(event) => setChangeNote(event.target.value)} placeholder="Give IndiaMART leads to the Pune team" /></div>
+        </div>}
+        <DialogFooter><Button variant="secondary" onClick={() => setPublishOpen(false)}>Cancel</Button><Button disabled={problems.length > 0 || busy !== null || saveState === "error"} onClick={() => void publish()}>{busy === "publish" && <Loader2 className="size-3.5 animate-spin" />}Publish and switch on</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog open={Boolean(confirm)} onOpenChange={(open) => { if (!open) setConfirm(null); }}>
+      <DialogContent><DialogHeader><DialogTitle>{confirm?.title}</DialogTitle><DialogDescription>{confirm?.text}</DialogDescription></DialogHeader><DialogFooter><Button variant="secondary" onClick={() => setConfirm(null)}>Cancel</Button><Button onClick={() => { confirm?.run(); setConfirm(null); }}>{confirm?.action}</Button></DialogFooter></DialogContent>
+    </Dialog>
   </div>;
 }
 
-const coreNodeActions = [
-  { type: "condition", label: "Condition", module: "logic" },
-  { type: "approval", label: "Request approval", module: "business" },
-  { type: "create_task", label: "Create task", module: "crm_sales" },
-  { type: "update_record", label: "Update record", module: "crm_sales" },
-  { type: "send_notification", label: "Send notification", module: "communication" },
-];
+function isDesktop() { return typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches; }
 
-const fallbackConnectedModules = [
-  { id: "crm_sales", label: "CRM & Sales", connected: true },
-  { id: "hr_people", label: "HR & People", connected: true },
-  { id: "finance_accounting", label: "Finance & Accounting", connected: true },
-  { id: "projects_delivery", label: "Projects & Delivery", connected: true },
-  { id: "customer_support", label: "Customer Support & Success", connected: true },
-  { id: "operations_inventory", label: "Operations & Inventory", connected: true },
-  { id: "it_infrastructure", label: "IT & Infrastructure", connected: true },
-];
-
-const fallbackStepActions = [
-  { type: "workspace_data", label: "Use workspace data" },
-  { type: "condition", label: "Condition" },
-  { type: "approval", label: "Request approval" },
-  { type: "create_task", label: "Create task" },
-  { type: "update_record", label: "Update record" },
-  { type: "send_notification", label: "Send notification" },
-];
-
-function ActionPicker({ catalog, catalogError, onAdd }: { catalog?: BusinessAutomationCatalog; catalogError?: string; onAdd: (kind: string, module?: string, action?: string) => void }) {
-  const [open, setOpen] = React.useState(false);
-  // Only steps Janus carries out: a workflow with any other step is refused when it runs.
-  const actions = (catalog?.actions?.length ? catalog.actions : coreNodeActions).filter((item) => (item as { supported?: boolean }).supported !== false);
-  return <div className="relative">{open && <div className="absolute bottom-11 left-1/2 z-20 w-[340px] -translate-x-1/2 border border-border bg-surface p-3 shadow-lg"><p className="text-xs font-semibold">Add a node</p>{catalogError && <p className="mt-2 border border-amber-300/70 bg-amber-50 p-2 text-[11px] text-amber-800">Live action catalog unavailable. Core node types are available while the catalog reconnects.</p>}<div className="mt-2 grid gap-1">{actions.map((action, index) => { const raw = action as Record<string, unknown>; const actionType = String(raw.type ?? raw.action ?? "action-" + index); const moduleName = typeof raw.module === "string" ? raw.module : undefined; const catalogModule = catalog?.modules?.find((item) => item.id === moduleName); const connected = !catalog || !catalogModule || (raw.connected !== false && catalogModule.connected !== false); return <button key={actionType + index} type="button" disabled={!connected} onClick={() => { onAdd(actionType === "condition" ? "if" : "action", moduleName, actionType); setOpen(false); }} className="flex items-start justify-between border border-border p-2 text-left text-xs hover:border-accent disabled:cursor-not-allowed disabled:opacity-45"><span><span className="block font-medium">{String(raw.label ?? actionType).replaceAll("_", " ")}</span><span className="text-[10px] text-muted-foreground">{connected ? moduleLabel(moduleName ?? "business") : "Connect " + moduleLabel(moduleName ?? "module") + " first"}{raw.supported === false ? " · Janus does not run this step yet" : ""}</span></span>{connected ? <Plus className="size-3.5" /> : <Lock className="size-3.5" />}</button>; })}</div></div>}<Button variant="secondary" size="sm" onClick={() => setOpen((value) => !value)}><Plus className="size-3.5" />Add node</Button></div>;
+function PanelTabs({ value, onChange }: { value: "setup" | "test"; onChange: (value: "setup" | "test") => void }) {
+  return <div role="tablist" className="grid grid-cols-2 border border-border text-xs">{(["setup", "test"] as const).map((key) => <button key={key} role="tab" type="button" aria-selected={value === key} onClick={() => onChange(key)} className={`py-1.5 ${value === key ? "bg-accent-muted font-medium text-accent" : "text-muted-foreground hover:bg-surface-2"}`}>{key === "setup" ? "Set up" : "Test"}</button>)}</div>;
 }
 
-function StepPanel({ editing, workflow, selectedStepId, selectedStep, panelTab, setPanelTab, catalog, catalogError, onUpdate, onTrigger, onTest, testOutput }: { editing: boolean; workflow: WorkflowRecord; selectedStepId: string; selectedStep?: BusinessWorkflowStep; panelTab: "setup" | "configure" | "test"; setPanelTab: (value: "setup" | "configure" | "test") => void; catalog?: BusinessAutomationCatalog; catalogError?: string; onUpdate: (id: string, patch: Partial<BusinessWorkflowStep>) => void; onTrigger: (trigger: Record<string, unknown>) => void; onTest: (stepId?: string) => void; testOutput: Record<string, unknown> | null }) {
-  const isTrigger = selectedStepId === "trigger";
-  return <aside className="min-w-0 h-fit border border-border bg-surface xl:sticky xl:top-24"><div className="border-b border-border p-4"><p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Selected step</p><h2 className="mt-1 truncate text-sm font-semibold">{isTrigger ? "Workflow trigger" : selectedStep?.title ?? "Select a step"}</h2></div><div className="flex border-b border-border">{(["setup", "configure", "test"] as const).map((key) => <button key={key} type="button" onClick={() => setPanelTab(key)} className={"min-w-0 flex-1 px-3 py-2 text-xs " + (panelTab === key ? "border-b-2 border-accent font-medium" : "text-muted-foreground")}>{key[0].toUpperCase() + key.slice(1)}</button>)}</div><div className="min-w-0 p-4">{panelTab === "setup" && <SetupPanel editing={editing} isTrigger={isTrigger} step={selectedStep} trigger={workflow.trigger} catalog={catalog} catalogError={catalogError} onUpdate={onUpdate} onTrigger={onTrigger} />}{panelTab === "configure" && <ConfigurePanel editing={editing} step={selectedStep} onUpdate={onUpdate} workflow={workflow} />}{panelTab === "test" && <TestPanel step={selectedStep} onTest={onTest} output={testOutput} />}</div></aside>;
+function StepResult({ step }: { step: RunStep }) {
+  const bad = step.status === "would_fail" || step.status === "refused";
+  return <div className={`border px-3 py-2 text-xs ${bad ? "border-danger/30 bg-danger/5 text-danger" : "border-success/40 bg-success-muted"}`}><p className="font-medium">{bad ? "Would fail" : step.status === "would_wait" ? "Would wait" : "Would work"}</p><p className="mt-0.5">{step.error?.message ?? step.detail}</p></div>;
 }
 
-function SetupPanel({ editing, isTrigger, step, trigger, catalog, catalogError, onUpdate, onTrigger }: { editing: boolean; isTrigger: boolean; step?: BusinessWorkflowStep; trigger: Record<string, unknown>; catalog?: BusinessAutomationCatalog; catalogError?: string; onUpdate: (id: string, patch: Partial<BusinessWorkflowStep>) => void; onTrigger: (trigger: Record<string, unknown>) => void }) {
-  if (isTrigger) return <div className="grid gap-4"><Field label="Trigger type" id="trigger-type"><select disabled={!editing} id="trigger-type" value={String(trigger.type ?? "manual")} onChange={(e) => onTrigger({ ...trigger, type: e.target.value })} className="h-9 w-full border border-input bg-surface px-3 text-sm">{(catalog?.triggers?.length ? catalog.triggers : [{ type: "manual", label: "Run by hand" }]).map((item) => <option key={String(item.type)} value={String(item.type)}>{String(item.label ?? item.type)}</option>)}</select></Field><p className="text-xs leading-5 text-muted-foreground">{triggerHelp[String(trigger.type ?? "manual")] ?? "Runs when this happens."}</p>{catalogError && <p className="text-xs text-amber-700">Connected trigger catalog unavailable: {catalogError}</p>}</div>;
-  if (!step) return <p className="text-xs text-muted-foreground">Select the trigger or a step on the canvas.</p>;
-  const modules = catalog?.modules?.length ? catalog.modules : fallbackConnectedModules;
-  const options = catalog?.actions?.length ? catalog.actions.filter((item) => !item.module || item.module === step.module) : fallbackStepActions;
-  const isWorkspaceData = step.action === "workspace_data" || step.type === "workspace_data";
-  const isApproval = ["approval", "request_approval", "require_approval"].includes(step.action ?? "");
-  return <div className="grid gap-4"><Field label="Module" id="step-module"><select disabled={!editing} id="step-module" value={step.module ?? ""} onChange={(e) => onUpdate(step.id, { module: e.target.value })} className="h-9 w-full border border-input bg-surface px-3 text-sm"><option value="">Select connected module</option>{modules.map((item) => <option key={item.id} value={item.id} disabled={!item.connected}>{item.connected ? item.label : "Connect " + item.label + " first"}</option>)}</select></Field><Field label="Action type" id="step-action"><select disabled={!editing} id="step-action" value={step.action ?? ""} onChange={(e) => onUpdate(step.id, { action: e.target.value, title: e.target.value.replaceAll("_", " ") })} className="h-9 w-full border border-input bg-surface px-3 text-sm"><option value="">Select action from catalog</option>{options.map((item, index) => { const raw = item as { type?: unknown; action?: unknown; label?: unknown }; const value = String(raw.type ?? raw.action ?? ""); return <option key={value || String(index)} value={value}>{String(raw.label ?? raw.type ?? raw.action)}</option>; })}</select></Field>{catalogError && <p className="-mt-2 text-[11px] text-amber-700">Showing core options while the connected catalog reconnects.</p>}<Field label="Step title" id="step-title"><Input disabled={!editing} id="step-title" value={step.title} onChange={(e) => onUpdate(step.id, { title: e.target.value })} /></Field>{isWorkspaceData && <div className="grid gap-3 border border-accent/30 bg-accent-muted p-3 text-xs"><p className="font-semibold">Workspace data</p><Field label="Workspace" id="workspace-data-module"><select disabled={!editing} id="workspace-data-module" value={step.module ?? "crm_sales"} onChange={(e) => onUpdate(step.id, { module: e.target.value, config: { ...step.config, workspace: e.target.value } })} className="h-8 w-full border border-input bg-surface px-2 text-xs"><option value="crm_sales">CRM & Sales</option><option value="hr_people">HR & People</option><option value="finance_accounting">Finance & Accounting</option><option value="projects_delivery">Projects & Delivery</option><option value="customer_support">Customer Support & Success</option><option value="operations_inventory">Operations & Inventory</option><option value="it_infrastructure">IT & Infrastructure</option></select></Field><Field label="What to do" id="workspace-data-operation"><select disabled={!editing} id="workspace-data-operation" value={String(step.config.operation ?? "read_records")} onChange={(e) => onUpdate(step.id, { config: { ...step.config, operation: e.target.value } })} className="h-8 w-full border border-input bg-surface px-2 text-xs"><option value="read_records">Read matching records</option><option value="find_risk">Find risks or overdue work</option><option value="create_task">Create a follow-up task</option></select></Field><p className="text-[10px] text-muted-foreground">Workspace access is checked when the workflow runs.</p></div>}{isApproval && <div className="grid gap-3 border border-amber-300/70 bg-amber-50 p-3 text-xs text-amber-950"><div className="flex items-start gap-2"><Lock className="mt-0.5 size-3.5 shrink-0" /><span><strong>Sensitive action approval</strong><br />This step pauses execution until an authorized approver responds.</span></div><div><p className="font-medium">Approver</p><Badge className="mt-1" variant="outline">Business owner</Badge><p className="mt-1 text-[10px] text-amber-800">Role and workspace permissions are resolved by the connected approvals service.</p></div><Field label="Reminder after" id="approval-reminder"><select disabled={!editing} id="approval-reminder" value={String(step.config.reminderAfter ?? "24h")} onChange={(e) => onUpdate(step.id, { config: { ...step.config, reminderAfter: e.target.value } })} className="h-8 w-full border border-input bg-surface px-2 text-xs"><option value="4h">4 hours</option><option value="24h">24 hours</option><option value="48h">48 hours</option></select></Field></div>}<label className="flex items-center gap-2 text-xs"><Checkbox disabled={!editing} checked={step.disabled === true} onCheckedChange={(value) => onUpdate(step.id, { disabled: value === true })} />Disable this step</label></div>;
+function Banner({ tone, children }: { tone: "danger" | "info"; children: React.ReactNode }) {
+  return <div role={tone === "danger" ? "alert" : "status"} className={`flex items-start gap-2 border px-3 py-2 text-sm ${tone === "danger" ? "border-danger/30 bg-danger/5 text-danger" : "border-info/30 bg-info-muted text-foreground"}`}>{children}</div>;
 }
 
-function ConfigurePanel({ editing, step, onUpdate, workflow }: { editing: boolean; step?: BusinessWorkflowStep; onUpdate: (id: string, patch: Partial<BusinessWorkflowStep>) => void; workflow: WorkflowRecord }) {
-  if (!step) return <p className="text-xs text-muted-foreground">Select a step to configure it.</p>;
-  const configText = JSON.stringify(step.config ?? {}, null, 2);
-  const trigger = String(workflow.trigger?.type ?? "manual");
-  return <div className="grid gap-4">
-    <StepConfigForm action={step.action ?? step.type} config={(step.config ?? {}) as Record<string, unknown>} trigger={trigger} editing={editing} onChange={(config) => onUpdate(step.id, { config })} />
-    <details className="rounded-md border border-border px-3 py-2"><summary className="cursor-pointer text-xs text-muted-foreground">Advanced: the step&apos;s settings as JSON</summary>
-      <Textarea disabled={!editing} aria-label="Step settings as JSON" value={configText} onChange={(e) => { try { onUpdate(step.id, { config: JSON.parse(e.target.value) }); } catch { /* Kept as typed until it is valid JSON. */ } }} className="mt-2 min-h-32 font-mono text-xs" />
-    </details>
+function MenuItem({ children, onClick, danger }: { children: React.ReactNode; onClick: () => void; danger?: boolean }) {
+  return <button type="button" onClick={onClick} className={`flex w-full items-center gap-2 px-2 py-2 text-left text-xs hover:bg-surface-2 ${danger ? "text-danger" : ""}`}>{children}</button>;
+}
+
+function SettingsTab({ workflow, draft, folders, onChange, onFolder, onArchive }: { workflow: Workflow; draft: Draft; folders: Folder[]; onChange: (draft: Draft) => void; onFolder: (folderId: string | null) => void; onArchive: () => void }) {
+  const members = useApi<Member[]>("/members/directory");
+  const select = "h-9 w-full border border-input bg-surface px-3 text-sm";
+  return <div className="grid max-w-2xl gap-5">
+    <div className="grid gap-1.5"><Label htmlFor="wf-description">What it is for</Label><Textarea id="wf-description" value={draft.description} maxLength={1000} onChange={(event) => onChange({ ...draft, description: event.target.value })} placeholder="Give every IndiaMART lead an owner within a minute" /></div>
+    <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-1.5"><Label htmlFor="wf-folder">Folder</Label><select id="wf-folder" className={select} value={workflow.folderId ?? ""} onChange={(event) => onFolder(event.target.value || null)}><option value="">No folder</option>{folders.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
+      <div className="grid gap-1.5"><Label htmlFor="wf-owner">Owner (told when it fails)</Label><select id="wf-owner" className={select} value={draft.ownerId ?? ""} onChange={(event) => onChange({ ...draft, ownerId: event.target.value || null })}>{!members.data && draft.ownerId && <option value={draft.ownerId}>{workflow.ownerName ?? "Current owner"}</option>}{(members.data ?? []).map((item) => <option key={item.user_id} value={item.user_id}>{item.name}</option>)}</select></div>
+    </div>
+    <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={draft.requiresApproval} onChange={(event) => onChange({ ...draft, requiresApproval: event.target.checked })} /><span>Ask for approval before every run<span className="block text-xs text-muted-foreground">Someone who approves workflows approves or turns down each run on the Workflows page. To wait at one point only, add a “Wait for approval” step instead.</span></span></label>
+    <div className="border border-border bg-surface p-3 text-sm">
+      <p className="font-medium">Who runs act as</p>
+      <p className="mt-1 text-muted-foreground">{workflow.runAs ? `${workflow.runAs.name}, who published the live version. Each step can do only what they can do on the screen.` : "The person who publishes it. Each step can do only what they can do on the screen."} Approving a run does not change who it acts as. Switching it on when someone else published it makes you the person runs act as.</p>
+      <p className="mt-2 font-medium">When runs fail</p>
+      <p className="mt-1 text-muted-foreground">The owner is told (at most once an hour). After 5 failed runs in a row it switches itself off and says why{workflow.failureStreak ? `; ${workflow.failureStreak} in a row now` : ""}.</p>
+    </div>
+    <div><Button variant="secondary" className="text-danger" onClick={onArchive}><Trash2 className="size-3.5" />Archive workflow</Button><p className="mt-1 text-xs text-muted-foreground">Its run history is kept.</p></div>
   </div>;
 }
-
-function TestPanel({ step, onTest, output }: { step?: BusinessWorkflowStep; onTest: (stepId?: string) => void; output: Record<string, unknown> | null }) {
-  return <div className="grid gap-4"><p className="text-xs text-muted-foreground">Run this step with test data. Dry runs never send messages or change records.</p><Button size="sm" variant="secondary" onClick={() => onTest(step?.id)} disabled={!step}><FlaskConical className="size-3.5" />Test this step</Button>{output ? <pre className="max-h-72 overflow-auto border border-border bg-surface-2 p-3 text-[10px]">{JSON.stringify(output, null, 2)}</pre> : <p className="text-xs text-muted-foreground">No test result returned.</p>}</div>;
-}
-
-function runSubject(ref?: Record<string, unknown> | null) { if (ref?.lead_id !== undefined) return "Lead " + String(ref.lead_id); if (ref?.ticket_id !== undefined) return "Ticket " + String(ref.ticket_id); if (ref?.fund_request_id !== undefined) return "Spend request"; if (ref?.credit_note_id !== undefined) return "Credit note"; return "Started by hand"; }
-
-function RunStep({ step }: { step: Record<string, unknown> }) {
-  const error = step.error as { message?: unknown } | undefined;
-  const status = String(step.status ?? "");
-  const tone = status === "done" || status === "approved" ? "text-success" : status === "failed" || status === "refused" ? "text-danger" : "text-muted-foreground";
-  return <div className="border border-border bg-surface-2 p-2"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium">Step {Number(step.index ?? 0) + 1} · {String(step.title ?? step.action ?? "step").replaceAll("_", " ")}</span><span className={tone}>{status}</span></div>{typeof step.detail === "string" && <p className="mt-1 text-muted-foreground">{step.detail}</p>}{typeof error?.message === "string" && <p className="mt-1 text-danger">{error.message}</p>}</div>;
-}
-
-function RunsTab({ api }: { api: ReturnType<typeof useApi<BusinessWorkflowRun[]>> }) {
-  if (api.loading) return <p className="text-sm text-muted-foreground">Loading workflow runs…</p>;
-  if (api.error) return <Unavailable title="Runs endpoint unavailable" text={api.error} action="GET /business/automations/:id/runs" />;
-  const runs = api.data ?? [];
-  return <section className="border border-border bg-surface"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4"><div><h2 className="text-sm font-semibold">Run history</h2><p className="mt-1 text-xs text-muted-foreground">Janus carries out a run&apos;s steps once it is approved, or straight away when the workflow needs no approval. Steps act as the person who approved or started the run. Today Janus posts Team Chat messages and adds project tasks; a workflow with any other step is refused and nothing in it runs.</p></div><Button size="sm" variant="secondary" disabled={!runs.length} onClick={() => exportRuns(runs)}>Export CSV</Button></div>{!runs.length ? <EmptyState icon={Play} title="No runs yet" description="Runs appear here when someone runs or tests this workflow." /> : <div className="divide-y divide-border">{runs.map((run) => <details key={run.id} className="p-4"><summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 text-sm"><span className="font-medium">{runSubject(run.recordRef)} · {run.status.replaceAll("_", " ")}</span><span className="text-xs text-muted-foreground">{formatDate(run.startedAt)} · v{run.version ?? "—"}</span></summary><div className="mt-3 grid gap-2 text-xs">{run.steps?.length ? run.steps.map((step, index) => <RunStep key={index} step={step} />) : <p className="text-muted-foreground">{run.status === "pending_approval" ? "Waiting for approval before any step runs." : run.status === "queued" || run.status === "approved" ? "Waiting for Janus to carry out the steps." : "No steps recorded."}</p>}{typeof run.result?.error?.message === "string" && <p className="text-danger">{run.result.error.message}</p>}<div className="flex gap-2"><Button size="sm" variant="secondary" disabled title="Run retry endpoint is not connected">Retry failed step</Button><Button size="sm" variant="ghost" disabled title="Run cancel endpoint is not connected">Cancel run</Button></div></div></details>)}</div>}</section>;
-}
-
-
-function SettingsTab({ workflow, onChange, onSave, onArchive }: { workflow: WorkflowRecord; onChange: (next: WorkflowRecord) => void; onSave: () => void; onArchive: () => void }) {
-  return <div className="grid gap-4 lg:grid-cols-2">
-    <section className="border border-border bg-surface p-5"><h2 className="text-sm font-semibold">Workflow settings</h2><div className="mt-4 grid gap-4">
-      <Field label="Name" id="settings-name"><Input id="settings-name" value={workflow.name} maxLength={160} onChange={(e) => onChange({ ...workflow, name: e.target.value })} /></Field>
-      <Field label="What it is for" id="settings-description"><Textarea id="settings-description" value={workflow.description} maxLength={1000} onChange={(e) => onChange({ ...workflow, description: e.target.value })} /></Field>
-      <label className="flex items-start gap-2 text-sm"><Checkbox checked={workflow.requiresApproval === true} onCheckedChange={(value) => onChange({ ...workflow, requiresApproval: value === true })} /><span>Ask for approval before each run<span className="block text-xs text-muted-foreground">Each run waits on the Workflows page until someone approves it. Leave it off for alerts that should go out at once.</span></span></label>
-      <Button size="sm" className="w-fit" onClick={onSave}><Save className="size-3.5" />Save settings</Button>
-    </div></section>
-    <section className="border border-border bg-surface p-5"><h2 className="text-sm font-semibold">Archive</h2><p className="mt-2 text-xs text-muted-foreground">An archived workflow stops running and leaves the list. Its run history is kept.</p><Button size="sm" variant="secondary" className="mt-3" onClick={onArchive}>Archive workflow</Button></section>
-  </div>;
-}
-
-function Field({ label, id, children }: { label: string; id: string; children: React.ReactNode }) { return <div><Label htmlFor={id}>{label}</Label><div className="mt-1">{children}</div></div>; }
-function StatusBadge({ status }: { status: string }) { const normalized = normalizeStatus(status); return <Badge variant={normalized === "on" ? "success" : normalized === "error" ? "danger" : normalized === "draft" ? "warning" : "neutral"}>{normalized === "on" ? "On" : normalized === "off" ? "Off" : normalized === "error" ? "Error" : "Draft"}</Badge>; }
-function normalizeStatus(status: string) { return status === "active" || status === "on" ? "on" : status === "paused" || status === "off" ? "off" : status === "needs_attention" ? "error" : status; }
-function normalizeWorkflow(value: WorkflowRecord): WorkflowRecord { const actions = Array.isArray(value.actions) ? value.actions : []; const steps = Array.isArray(value.steps) && value.steps.length ? value.steps : actions.map((action, index) => { const raw = typeof action === "object" && action !== null ? action as Record<string, unknown> : {}; const actionName = typeof raw.action === "string" ? raw.action : typeof raw.type === "string" ? raw.type : String(action); return { id: String(raw.id ?? "step-" + index), type: String(raw.type ?? "action"), module: typeof raw.module === "string" ? raw.module : undefined, action: actionName, title: typeof raw.title === "string" ? raw.title : actionName.replaceAll("_", " "), config: raw.config && typeof raw.config === "object" ? raw.config as Record<string, unknown> : {}, disabled: raw.disabled === true }; }); return { ...emptyWorkflow, ...value, scope: "business", steps, actions }; }
-/** When each trigger starts a run, in words: once for each new record, never for earlier ones. */
-const triggerHelp: Record<string, string> = {
-  manual: "Runs only when someone presses Run on the Workflows page.",
-  lead_created: "Runs once for each lead captured from now on, from any source. Leads already in the CRM are not included.",
-  ticket_created: "Runs once for each support ticket opened from now on.",
-  spend_requested: "Runs once for each spend request raised in Finance from now on.",
-  credit_note_raised: "Runs once for each credit note or write-off raised in Finance from now on.",
-};
-const triggerWords: Record<string, string> = { manual: "Run by hand", lead_created: "When a lead is captured", ticket_created: "When a support ticket is opened", spend_requested: "When a spend request is raised", credit_note_raised: "When a credit note or write-off is raised" };
-function triggerText(trigger: Record<string, unknown>) { const value = typeof trigger.type === "string" ? trigger.type : typeof trigger.event === "string" ? trigger.event : ""; return triggerWords[value] ?? (value ? value.replaceAll("_", " ") : "Choose how it starts"); }
-function stepSummary(step: BusinessWorkflowStep) {
-  if (step.disabled) return "Switched off";
-  const config = (step.config ?? {}) as Record<string, unknown>;
-  if (step.action === "send_notification") return config.channel ? `Posts in #${String(config.channel)}` : "Choose a channel";
-  if (step.action === "create_task") return config.project ? `Adds a task, due ${Number(config.dueInDays ?? 1) === 0 ? "the same day" : `in ${Number(config.dueInDays ?? 1)} day${Number(config.dueInDays ?? 1) === 1 ? "" : "s"}`}` : "Choose a project";
-  if (["approval", "request_approval", "require_approval"].includes(step.action ?? "")) return "Waits for someone to approve";
-  return "Janus does not carry this out";
-}
-function moduleLabel(value: string) { return value.replaceAll("_", " ").replace(/\b\w/g, (char) => char.toUpperCase()); }
-function hasOutboundMessage(workflow: WorkflowRecord) { return workflow.steps.some((step) => ["send_whatsapp", "send_email", "bulk_message"].includes(step.action ?? "")); }
-function hasApproval(workflow: WorkflowRecord) { return workflow.requiresApproval === true || workflow.steps.some((step) => ["send_whatsapp", "send_email", "bulk_message", "refund", "delete_record"].includes(step.action ?? "")); }
-function formatDate(value?: string | null) { if (!value) return "—"; const date = new Date(value); return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(); }
-function exportRuns(runs: BusinessWorkflowRun[]) { const lines = ["id,status,startedAt,endedAt,version", ...runs.map((run) => [run.id, run.status, run.startedAt ?? "", run.endedAt ?? "", String(run.version ?? "")].map((value) => '"' + value.replaceAll('"', '""') + '"').join(","))]; const blob = new Blob([lines.join("\n")], { type: "text/csv" }); const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = "janus-workflow-runs.csv"; link.click(); URL.revokeObjectURL(link.href); }
-function Unavailable({ title, text, action }: { title: string; text: string; action?: string }) { return <div className="border border-dashed border-border bg-surface p-6"><h1 className="text-base font-semibold">{title}</h1><p className="mt-2 text-sm text-muted-foreground">{text}</p>{action && <Badge className="mt-4" variant="outline">{action}</Badge>}</div>; }

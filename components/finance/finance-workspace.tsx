@@ -44,9 +44,10 @@ import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { canDecideExpense, nextExpenseStatus, expenseLabels } from "@/components/hr-people/expenses";
 import { canManageHr } from "@/lib/hr-people-access";
 import type { HrDemoRole } from "@/lib/types";
+import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 
-// Rupees in Indian grouping; paise shown as two digits when there are any (₹1,234.50, not ₹1,234.5).
-const money = (value: number) => `₹${value.toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(Math.round(value * 100) / 100) ? 0 : 2, maximumFractionDigits: 2 })}`;
+// Rupees in the company's grouping; paise shown as two digits when there are any (₹1,234.50, not ₹1,234.5).
+const money = (value: number) => formatMoney(value, { decimals: Number.isInteger(Math.round(value * 100) / 100) ? 0 : 2 });
 const selectClass = "h-9 w-full rounded-md border border-input bg-surface px-3 text-sm";
 
 /** Months that have at least one record, plus the current calendar month, sorted ascending. */
@@ -986,7 +987,7 @@ function PayrollHrCostsView() {
   const pendingAmount = approved.reduce((sum, c) => sum + c.amount, 0);
   const paidAmount = paid.reduce((sum, c) => sum + c.amount, 0);
 
-  const monthLabel = (key: string) => { try { return new Date(`${key}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" }); } catch { return key; } };
+  const monthLabel = (key: string) => { try { return formatDate(`${key}-01`, { month: "long", year: "numeric" }); } catch { return key; } };
   const to = (view: string) => workspaceHref("finance-accounting", view);
 
   return (
@@ -1079,7 +1080,7 @@ function IncomeView() {
     byCustomer.set(name, { count: prev.count + 1, taxable: prev.taxable + totals.taxable, total: prev.total + totals.total });
   }
   const sorted = [...byCustomer.entries()].sort((a, b) => b[1].taxable - a[1].taxable);
-  const monthLabel = (m: string) => { try { return new Date(`${m}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" }); } catch { return m; } };
+  const monthLabel = (m: string) => { try { return formatDate(`${m}-01`, { month: "long", year: "numeric" }); } catch { return m; } };
   const to = (view: string) => workspaceHref("finance-accounting", view);
 
   return (
@@ -1181,7 +1182,7 @@ function TdsComplianceView() {
     toast.success("Challan marked as deposited");
   }
 
-  const monthLabel = (m: string) => { try { return new Date(`${m}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" }); } catch { return m; } };
+  const monthLabel = (m: string) => { try { return formatDate(`${m}-01`, { month: "long", year: "numeric" }); } catch { return m; } };
 
   const qtr = (m: string) => { const mo = parseInt(m.slice(5)); if (mo <= 3) return "Q4 (Jan–Mar)"; if (mo <= 6) return "Q1 (Apr–Jun)"; if (mo <= 9) return "Q2 (Jul–Sep)"; return "Q3 (Oct–Dec)"; };
 
@@ -3055,7 +3056,7 @@ function MultiCurrencyView({ me }: { me: string }) {
               <td className="px-4 py-3 font-mono">{r.code}</td>
               <td className="px-4 py-3 text-lg">{r.symbol}</td>
               <td className="px-4 py-3 text-right tabular-nums font-medium">{money(r.rateToInr)}</td>
-              <td className="px-4 py-3 text-right tabular-nums">{r.symbol}{(100000 / r.rateToInr).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</td>
+              <td className="px-4 py-3 text-right tabular-nums">{r.symbol}{formatNumber(100000 / r.rateToInr, { maximumFractionDigits: 2 })}</td>
               <td className="px-4 py-3 text-xs">{r.asOf}</td>
               <td className="px-4 py-3"><Button size="sm" variant="outline" onClick={() => { setEditCode(r.code); setEditRate(String(r.rateToInr)); }}>Edit</Button></td>
             </tr>
@@ -3068,7 +3069,7 @@ function MultiCurrencyView({ me }: { me: string }) {
           <div className="flex flex-wrap items-end gap-3">
             <div><Label>INR Amount</Label><Input type="number" value={convertAmt} onChange={(e) => setConvertAmt(e.target.value)} className="w-40 tabular-nums" /></div>
             <div><Label>Convert to</Label><select className={selectClass} value={fromCur} onChange={(e) => setFromCur(e.target.value)}>{rates.map((r) => <option key={r.code} value={r.code}>{r.code} — {r.name}</option>)}</select></div>
-            <div className="pb-1 text-lg font-semibold tabular-nums">{selectedRate ? `${selectedRate.symbol}${converted.toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "—"}</div>
+            <div className="pb-1 text-lg font-semibold tabular-nums">{selectedRate ? `${selectedRate.symbol}${formatNumber(converted, { maximumFractionDigits: 2 })}` : "—"}</div>
           </div>
         </CardContent>
       </Card>
@@ -3131,7 +3132,13 @@ function PurchaseOrdersView() {
   );
 }
 
+/**
+ * The books' own trail, entry by entry (each invoice, payment, credit note and bank match, in
+ * words), which the company audit log does not hold: it records sign-ins, settings and server
+ * actions. Kept as Finance's export; for the rest, a link to Audit Logs held to Money.
+ */
 function AuditExportView() {
+  const session = useSession();
   const trail = useFinanceStore((s) => s.trail);
   const [dateFrom, setDateFrom] = React.useState("");
   const [dateTo, setDateTo] = React.useState("");
@@ -3173,7 +3180,15 @@ function AuditExportView() {
           ))}{filtered.length > 50 && <tr><td className="px-4 py-2 text-xs text-muted-foreground" colSpan={3}>Showing first 50 of {filtered.length} entries. Export CSV for the full log.</td></tr>}</tbody></table>
         </CardContent>
       </Card>
-      <Card><CardContent className="p-4 text-sm text-muted-foreground">The audit trail is an immutable log of every financial action — who did what, when. Export it as a CSV for external auditors, compliance reviews or internal controls. Date filters let you narrow the export to a specific period.</CardContent></Card>
+      <Card><CardContent className="flex flex-col gap-2 p-4 text-sm text-muted-foreground">
+        <p>This is the books&apos; own trail: each invoice, payment, credit note, expense and bank match, who made it and when. Export it as a CSV for your auditors; the dates narrow it to a period.</p>
+        <p>
+          Sign-ins, changes to people and settings, and approvals made on the server are in the company audit log.
+          {can(session, "settings:manage")
+            ? <> <Link href="/audit?workspace=business&area=money" className="font-medium text-accent hover:underline">Open Audit Logs → Money</Link></>
+            : " Someone who manages business settings can open it in Business Management → Audit Logs."}
+        </p>
+      </CardContent></Card>
     </>
   );
 }

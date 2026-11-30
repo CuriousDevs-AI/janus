@@ -13,8 +13,9 @@ import { PayslipDialog, type Line } from "@/components/hr-people/payroll";
 import { canManageHr } from "@/lib/hr-people-access";
 import { HrEmpty, HrField, HrPanel, HrStats, HrStatus, HrTable, downloadHrCsv, hrCell, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee } from "@/lib/types";
+import { formatDate } from "@/lib/format";
 
-const monthLabel = (key: string) => new Date(`${key}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+const monthLabel = (key: string) => formatDate(`${key}-01`, { month: "long", year: "numeric" });
 const keyOf = (year: number, month: number) => `${year}-${String(month).padStart(2, "0")}`;
 /** Indian financial year: April to March. */
 const fyOf = (date: string) => { const year = Number(date.slice(0, 4)); return Number(date.slice(5, 7)) >= 4 ? year : year - 1; };

@@ -6,6 +6,7 @@ import { trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type Bill, type Payment, useFinanceStore } from "@/lib/stores/finance-store";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { todayIso } from "@/lib/today";
+import { formatMoney } from "@/lib/format";
 
 /**
  * Vendor bills are recorded on the server, in paise. The server checks each bill against the goods
@@ -99,7 +100,7 @@ export async function addBill(
     });
     keep(row);
     useFinanceStore.setState((state) => ({
-      trail: withTrail(state.trail, trailEntry("finance", TODAY, by, `Recorded bill ${row.number} from ${row.vendor} · ₹${input.amount.toLocaleString("en-IN")}`)),
+      trail: withTrail(state.trail, trailEntry("finance", TODAY, by, `Recorded bill ${row.number} from ${row.vendor} · ${formatMoney(input.amount)}`)),
     }));
     return null;
   } catch (error: unknown) {
@@ -133,7 +134,7 @@ export async function recordBillPayment(billId: string, payment: Omit<Payment, "
     });
     keep(row);
     useFinanceStore.setState((state) => ({
-      trail: withTrail(state.trail, trailEntry("finance", payment.date, by, `Paid ₹${payment.amount.toLocaleString("en-IN")} on ${row.number} to ${row.vendor} (${payment.method})`)),
+      trail: withTrail(state.trail, trailEntry("finance", payment.date, by, `Paid ${formatMoney(payment.amount)} on ${row.number} to ${row.vendor} (${payment.method})`)),
     }));
     return null;
   } catch (error: unknown) {

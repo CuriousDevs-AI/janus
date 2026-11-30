@@ -6,6 +6,7 @@ import {
   Eye,
   CalendarClock,
   Clock,
+  FileText,
   Mail,
   MoreVertical,
   Phone,
@@ -18,8 +19,9 @@ import { leadStageMeta } from "@/lib/status-meta";
 import type { LeadStage } from "@/lib/types";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
+import { Badge } from "@/components/ui/badge";
 import { cn, formatRelativeTime } from "@/lib/utils";
-import { followUpWords, isDue } from "@/components/crm/follow-up";
+import { followUpWords, isDue, isOverdue } from "@/components/crm/follow-up";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SourceBadge } from "@/components/shared/source-badge";
+import { formatNumber } from "@/lib/format";
 
 const BOARD_STAGES: LeadStage[] = ["new", "contacted", "qualified", "converted", "lost"];
 
@@ -52,10 +55,13 @@ const avatarColor = (name: string) => AVATAR_COLORS[Math.abs([...name].reduce((h
 
 export function LeadsBoard({
   leads,
+  stageCounts,
   onStageChanged,
   onLeadClick,
 }: {
   leads: Lead[];
+  /** Every lead in each stage (not just this page), when the board is not filtered. */
+  stageCounts?: Record<string, number>;
   onStageChanged: () => void;
   onLeadClick?: (lead: Lead) => void;
 }) {
@@ -66,19 +72,20 @@ export function LeadsBoard({
 
   async function move(lead: Lead, stage: LeadStage) {
     if (!canWrite || busy || lead.stage === stage) return;
+    if (lead.stage === "converted") {
+      toast.info("This lead is now a deal. Track it on the deal.");
+      return;
+    }
+    // Converting needs a deal, and losing needs a reason: open the lead to finish either.
+    if (stage === "converted" || stage === "lost") {
+      toast.info(stage === "converted" ? "Create the deal to convert this lead." : "Say why it was lost.");
+      onLeadClick?.(lead);
+      return;
+    }
     setBusy(true);
     try {
-      await api(`/leads/${lead.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          name: lead.contactName,
-          phone: lead.phone,
-          email: lead.email,
-          company: lead.company,
-          requirement: lead.requirement,
-          stage,
-        }),
-      });
+      // Only the stage: every other field stays as it is on the server.
+      await api(`/leads/${lead.id}`, { method: "PATCH", body: JSON.stringify({ stage }) });
       toast.success(`Moved to ${leadStageMeta[stage]?.label ?? stage}`);
       onStageChanged();
     } catch (e) {
@@ -114,23 +121,24 @@ export function LeadsBoard({
                 if (lead) void move(lead, stage);
               }}
               className={cn(
-                "flex min-w-[260px] flex-1 flex-col border transition-colors",
-                style.border,
+                "flex min-w-[260px] flex-1 flex-col border border-border bg-surface-2/40 transition-colors",
                 dragOverStage === stage ? "ring-2 ring-accent/40" : "",
               )}
             >
-              <div className={cn("flex items-center gap-2 px-3 py-2.5 shrink-0", style.headerBg)}>
+              <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 py-2.5">
                 <span className={cn("size-2.5 shrink-0 rounded-full", style.dot)} />
-                <h2 className="flex-1 text-xs font-bold uppercase tracking-wider">{meta.label}</h2>
-                <span className={cn("inline-flex size-5 items-center justify-center text-[10px] font-bold tabular-nums", style.countBg, style.countText)}>{items.length}</span>
+                <h2 className="flex-1 text-xs font-semibold">{meta.label}</h2>
+                <Badge variant="neutral" className="text-[10px] tabular-nums" title={stageCounts && (stageCounts[stage] ?? 0) > items.length ? `${items.length} on this page of ${stageCounts[stage]} in this stage` : undefined}>
+                  {stageCounts && (stageCounts[stage] ?? 0) > items.length ? `${items.length} of ${formatNumber(stageCounts[stage] ?? 0)}` : items.length}
+                </Badge>
               </div>
 
-              <div className={cn("flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2", style.bg)}>
+              <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
                 {items.map((lead) => (
                   <LeadCard
                     key={lead.id}
                     lead={lead}
-                    canDrag={canWrite && !busy}
+                    canDrag={canWrite && !busy && lead.stage !== "converted"}
                     canWrite={canWrite}
                     stages={BOARD_STAGES}
                     onMove={(s) => move(lead, s)}
@@ -175,6 +183,7 @@ function LeadCard({
 }) {
   const name = lead.contactName?.trim() || lead.phone || lead.email || `Lead #${lead.id}`;
   const due = isDue(lead.nextFollowUpOn);
+  const late = isOverdue(lead.nextFollowUpOn);
   const ownerName = lead.ownerId === sessionUserId ? sessionUserName : lead.ownerName || "Unassigned";
 
   return (
@@ -221,39 +230,45 @@ function LeadCard({
       </div>
 
       {/* Source badge */}
-      <SourceBadge source={lead.source} />
+      <SourceBadge source={lead.source} plain />
 
       {/* Contact: phone + email */}
       {lead.phone && (
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Phone className="size-3 shrink-0" />
+        <div className="flex items-center gap-1.5 text-xs text-foreground/80">
+          <Phone className="size-3 shrink-0 text-success" />
           <span className="tabular-nums">{lead.phone}</span>
         </div>
       )}
       {lead.email && (
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Mail className="size-3 shrink-0" />
+        <div className="flex items-center gap-1.5 text-xs text-foreground/80">
+          <Mail className="size-3 shrink-0 text-info" />
           <span className="truncate">{lead.email}</span>
         </div>
       )}
 
       {/* Requirement preview */}
       {lead.requirement && (
-        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{lead.requirement}</p>
+        <p className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
+          <FileText className="mt-0.5 size-3 shrink-0 text-warning" />
+          <span className="line-clamp-2">{lead.requirement}</span>
+        </p>
       )}
 
-      {/* Follow-up date — prominent */}
+      {/* Follow-up: coloured text and icon, no fill. Red when missed, amber today or tomorrow. */}
       {lead.nextFollowUpOn && (
-        <div className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium", due ? "bg-warning/10 text-warning" : "bg-accent/10 text-accent")}>
-          <CalendarClock className="size-3 shrink-0" />
+        <div className={cn(
+          "flex items-center gap-1.5 text-[11px]",
+          late ? "font-semibold text-danger" : due ? "font-medium text-warning" : "text-foreground/80",
+        )}>
+          <CalendarClock className={cn("size-3 shrink-0", !late && !due && "text-info")} />
           {followUpWords(lead.nextFollowUpOn)}
         </div>
       )}
 
       {/* Footer: owner + time */}
       <div className="flex items-center justify-between gap-2 border-t border-border/40 pt-2">
-        <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-muted-foreground">
-          <User className="size-3.5 shrink-0" />
+        <div className={cn("flex items-center gap-1.5 min-w-0 text-[11px]", lead.ownerId ? "text-foreground/80" : "font-medium text-warning")}>
+          <User className={cn("size-3.5 shrink-0", lead.ownerId && "text-violet-500 dark:text-violet-400")} />
           <span className="truncate">{ownerName}</span>
         </div>
         <span className="flex items-center gap-0.5 text-[10px] text-muted-foreground shrink-0">

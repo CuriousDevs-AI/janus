@@ -6,6 +6,7 @@ import { cn, formatCurrencyINR, formatRelativeTime } from "@/lib/utils";
 import type { Deal } from "@/lib/api/types";
 import type { PipelineStage } from "@/lib/hooks/use-pipeline-config";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { formatDate } from "@/lib/format";
 
 export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUserName, stageColor, stages, onEdit, onMove, onDragStart, onDragEnd }: {
   deal: Deal; writable: boolean; busy: boolean; today: string;
@@ -55,25 +56,34 @@ export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUs
       </div>
 
       {deal.phone && (
-        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <Phone className="size-3 shrink-0" />
+        <div className="flex items-center gap-1.5 text-[11px] text-foreground/80">
+          <Phone className="size-3 shrink-0 text-success" />
           <span className="tabular-nums">{deal.phone}</span>
         </div>
       )}
 
-      <p className="text-sm font-bold tabular-nums">{formatCurrencyINR(Number(deal.amount), false)}</p>
+      {deal.amount != null && <p className="text-sm font-bold tabular-nums">{formatCurrencyINR(Number(deal.amount), false)}</p>}
 
-      {/* Expected close — prominent color */}
+      {deal.nextStep && (
+        <p className="line-clamp-2 text-[11px] text-foreground/80" title={deal.nextStep}>
+          <span className="font-medium text-accent">Next: </span>{deal.nextStep}
+        </p>
+      )}
+
+      {/* Expected close: plain text like the rest of the card; "overdue" says it in words. */}
       {deal.expectedCloseAt && (
-        <div className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium", overdue ? "bg-warning/10 text-warning" : "bg-accent/10 text-accent")}>
-          <CalendarClock className="size-3 shrink-0" />
-          {deal.expectedCloseAt.slice(5)}{overdue ? " · overdue" : ""}
+        <div className={cn("flex items-center gap-1.5 text-[11px]", overdue ? "font-semibold text-danger" : "text-foreground/80")}>
+          <CalendarClock className={cn("size-3 shrink-0", !overdue && "text-info")} />
+          <span>
+            Close {formatDate(deal.expectedCloseAt, { day: "numeric", month: "short" })}
+            {overdue && " · overdue"}
+          </span>
         </div>
       )}
 
       <div className="flex items-center justify-between gap-2 border-t border-border/40 pt-1.5">
-        <div className="flex items-center gap-1.5 min-w-0 text-[10px] text-muted-foreground">
-          <User className="size-3.5 shrink-0 text-muted-foreground" />
+        <div className={cn("flex items-center gap-1.5 min-w-0 text-[10px]", deal.ownerId ? "text-foreground/80" : "font-medium text-warning")}>
+          <User className={cn("size-3.5 shrink-0", deal.ownerId && "text-violet-500 dark:text-violet-400")} />
           <span className="truncate">{ownerDisplay}</span>
         </div>
         <span className="flex items-center gap-0.5 text-[10px] text-muted-foreground shrink-0">

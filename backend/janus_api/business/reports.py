@@ -19,9 +19,18 @@ from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.business.advisor import AdvisorOut, advise
 from janus_api.business.models import ReportPins, ReportSchedule, SavedReport
-from janus_api.business.report_figures import AGENT_NAMES, ALL_NAMES, Figures, all_figures, figures
+from janus_api.business.report_figures import (
+    AGENT_NAMES,
+    ALL_NAMES,
+    SALES_REPORTS,
+    Figures,
+    all_figures,
+    figures,
+    sales_for,
+    with_books,
+)
 from janus_api.business.report_mail import current, deliver, next_due
-from janus_api.core.deps import Db, request_ip, require
+from janus_api.core.deps import Db, request_ip, require, require_any
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
@@ -30,6 +39,10 @@ from janus_api.portfolio import schemas as portfolio
 
 router = APIRouter(prefix="/v1", tags=["Business reports"])
 Reports = Annotated[Actor, Depends(require("reports:read"))]
+# An agent's preview: Business reports, or a salesperson's own Sales Morning Agent list.
+Previewer = Annotated[
+    Actor, Depends(require_any("reports:read", "leads:read_own", "leads:read_all"))
+]
 IST = ZoneInfo("Asia/Kolkata")
 SEND_TIME = time(9, 0)
 
@@ -53,8 +66,9 @@ ReportId = Literal[
     # The AI Agents' scheduled briefs.
     "health-brief",
     "monthly-review",
+    "sales-agent",
 ]
-AgentId = Literal["health-brief", "monthly-review"]
+AgentId = Literal["health-brief", "monthly-review", "sales-agent"]
 PeriodKey = Literal["month", "quarter", "fy"]
 Frequency = Literal["daily", "weekly", "monthly"]
 PERIOD_WORDS = {"month": "this month", "quarter": "this quarter", "fy": "this financial year"}
@@ -143,7 +157,17 @@ async def read_figures(actor: Reports, db: Db, period: PeriodKey = "month") -> F
     seen = await current(db, actor.user.id, tenant_id, period)
     if seen is None:
         return FiguresOut(readable=False)
-    return FiguresOut(readable=True, period=seen[1], figures=all_figures(seen[0]))
+    shown = all_figures(seen[0])
+    # Sales reports come from CRM's analytics engine under this person's CRM scope, so they say
+    # exactly what Sales Analytics says.
+    for report in SALES_REPORTS:
+        found = await sales_for(db, report, tenant_id, actor.user.id, actor.permissions, period)
+        # Without CRM team access (a Portfolio analyst) the company figures stay as they were.
+        if found is not None:
+            shown[report] = (
+                with_books(found, shown.get(report)) if report == "sales-summary" else found
+            )
+    return FiguresOut(readable=True, period=seen[1], figures=shown)
 
 
 @router.get("/business/advisor", response_model=AdvisorOut)
@@ -161,8 +185,21 @@ class PreviewOut(BaseModel):
 
 
 @router.get("/business/agents/{report}/preview", response_model=PreviewOut)
-async def preview_agent(report: AgentId, actor: Reports, db: Db) -> PreviewOut:
-    """What an agent's next email would say, from today's figures, without sending anything."""
+async def preview_agent(report: AgentId, actor: Previewer, db: Db) -> PreviewOut:
+    """What an agent's next email would say, from today's figures, without sending anything.
+    The Sales Morning Agent's preview is the asker's own morning list (their CRM scope), so a
+    sales manager or rep sees what their own 9 am email will say; the other agents need Reports."""
+    if report == "sales-agent":
+        from janus_api.crm import sales_agent
+
+        found = await sales_agent.brief(
+            db, actor.session.tenant_id, actor.user.id, actor.permissions
+        )
+        if found is None:
+            raise ApiError("forbidden", "Your role does not include the CRM.", 403)
+        return PreviewOut(name=AGENT_NAMES[report], figures=found)
+    if "reports:read" not in actor.permissions:
+        raise ApiError("forbidden", "Your role does not include Business reports.", 403)
     seen = await current(db, actor.user.id, actor.session.tenant_id, "month", report)
     if seen is None:
         raise ApiError("forbidden", "Your role does not include this company's figures.", 403)

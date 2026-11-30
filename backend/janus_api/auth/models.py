@@ -1,6 +1,7 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, UniqueConstraint, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from janus_api.core.db import Base
@@ -26,6 +27,15 @@ class User(Base):
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Two-step sign-in (migration 0171): the authenticator secret, encrypted; set while setting up
+    # and kept once confirmed (totp_enabled_at). The last 30-second step used stops a code being
+    # used twice; recovery codes are kept as SHA-256 hashes and each works once.
+    totp_secret: Mapped[str | None] = mapped_column(Text)
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    recovery_codes: Mapped[list[str]] = mapped_column(
+        ARRAY(String(64)), server_default="{}", default=list
+    )
 
 
 class Session(Base):
@@ -41,6 +51,9 @@ class Session(Base):
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # How it was signed in (migration 0360): "password", "sso" (this company's single sign-on)
+    # or "invitation". A company that requires single sign-on keeps only its own SSO sessions.
+    via: Mapped[str] = mapped_column(String(12), server_default="password", default="password")
 
 
 class LoginAttempt(Base):

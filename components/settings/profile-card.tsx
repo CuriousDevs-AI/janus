@@ -13,7 +13,7 @@ import { sessionChanged, useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { roleLabel } from "@/lib/access";
 import { cn } from "@/lib/utils";
-import { useProfileStore, type UserStatus, avatarColorFor, generateAvatarSvg } from "@/lib/stores/profile-store";
+import { useProfileStore, type UserStatus, generateAvatarSvg } from "@/lib/stores/profile-store";
 import { CARTOON_AVATARS } from "@/lib/cartoon-avatars";
 
 const STATUS_OPTIONS: { value: UserStatus; label: string; dot: string }[] = [
@@ -30,32 +30,35 @@ const STATUS_EMOJI_PICKER = [
 
 const MAX_AVATAR_SIZE = 2 * 1024 * 1024;
 
-function resizeImage(file: File): Promise<string> {
+/** Draws an image (a photo, or one of the built-in avatars) as a square JPEG for /me/avatar. */
+function toJpeg(src: string): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      const size = 256;
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) { reject(new Error("This browser cannot prepare the image.")); return; }
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, size, size);
+      const scale = Math.max(size / img.width, size / img.height);
+      const w = img.width * scale;
+      const h = img.height * scale;
+      ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The image could not be prepared."))), "image/jpeg", 0.9);
+    };
+    img.onerror = () => reject(new Error("That file is not an image this browser can read."));
+    img.src = src;
+  });
+}
+
+function readFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        const max = 128;
-        let w = img.width;
-        let h = img.height;
-        if (w > max || h > max) {
-          const ratio = Math.min(max / w, max / h);
-          w = Math.round(w * ratio);
-          h = Math.round(h * ratio);
-        }
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) { reject(new Error("Canvas not supported")); return; }
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL("image/jpeg", 0.85));
-      };
-      img.onerror = () => reject(new Error("Invalid image"));
-      img.src = reader.result as string;
-    };
-    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error("The file could not be read."));
     reader.readAsDataURL(file);
   });
 }
@@ -66,37 +69,27 @@ export function ProfileCard() {
   const [phone, setPhone] = React.useState(session.user.phone ?? "");
   const [saving, setSaving] = React.useState(false);
   const [changingEmail, setChangingEmail] = React.useState(false);
+  const [photoBusy, setPhotoBusy] = React.useState(false);
 
-  const avatarUrl = useProfileStore((s) => s.avatarUrl);
-  const bio = useProfileStore((s) => s.bio);
-  const profileTitle = useProfileStore((s) => s.title);
-  const displayName = useProfileStore((s) => s.displayName);
   const status = useProfileStore((s) => s.status);
   const customStatus = useProfileStore((s) => s.customStatus);
   const statusEmoji = useProfileStore((s) => s.statusEmoji);
-  const setAvatar = useProfileStore((s) => s.setAvatar);
-  const setBio = useProfileStore((s) => s.setBio);
-  const setProfileTitle = useProfileStore((s) => s.setTitle);
-  const setDisplayName = useProfileStore((s) => s.setDisplayName);
   const setStatus = useProfileStore((s) => s.setStatus);
   const setCustomStatus = useProfileStore((s) => s.setCustomStatus);
   const setStatusEmoji = useProfileStore((s) => s.setStatusEmoji);
 
-  const [localBio, setLocalBio] = React.useState(bio);
-  const [localTitle, setLocalTitle] = React.useState(profileTitle);
-  const [localDisplayName, setLocalDisplayName] = React.useState(displayName || session.user.name);
+  // Your photo, title and bio are kept in your account (/me), so every browser and colleague sees them.
+  const avatarUrl = session.user.avatar_url;
+  const [localBio, setLocalBio] = React.useState(session.user.bio ?? "");
+  const [localTitle, setLocalTitle] = React.useState(session.user.title ?? "");
+  const [aboutSaving, setAboutSaving] = React.useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = React.useState(false);
   const fileRef = React.useRef<HTMLInputElement>(null);
 
   const dirty = name.trim() !== session.user.name || (phone.trim() || null) !== (session.user.phone ?? null);
   const phoneProblem = phone.trim() && !/^\+?[0-9 ()-]{7,32}$/.test(phone.trim()) ? "Use digits, like +91 98765 43210." : "";
-  const ini = (displayName || name).trim().split(/\s+/).map((p) => p[0]).join("").slice(0, 2).toUpperCase() || "U";
-  const color = avatarColorFor(displayName || name);
 
-  const profileDirty =
-    localBio !== bio ||
-    localTitle !== profileTitle ||
-    localDisplayName !== (displayName || session.user.name);
+  const profileDirty = localBio.trim() !== (session.user.bio ?? "") || localTitle.trim() !== (session.user.title ?? "");
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -109,49 +102,73 @@ export function ProfileCard() {
     } catch (error) { toast.error(message(error)); } finally { setSaving(false); }
   }
 
-  function saveProfile() {
-    setDisplayName(localDisplayName.trim());
-    setProfileTitle(localTitle.trim());
-    setBio(localBio.trim());
-    toast.success("Profile updated.");
+  async function saveProfile() {
+    setAboutSaving(true);
+    try {
+      await api("/me", { method: "PATCH", body: JSON.stringify({ title: localTitle.trim() || null, bio: localBio.trim() || null }) });
+      toast.success("Saved to your account.");
+      window.dispatchEvent(new Event(sessionChanged));
+    } catch (error) { toast.error(message(error)); } finally { setAboutSaving(false); }
+  }
+
+  async function uploadPhoto(src: string, done: string) {
+    setPhotoBusy(true);
+    try {
+      const form = new FormData();
+      form.append("file", await toJpeg(src), "avatar.jpg");
+      const response = await fetch("/api/backend/me/avatar", { method: "POST", body: form, credentials: "same-origin" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+        throw new Error(body?.error?.code === "storage_unavailable" ? "Photo storage is not set up on this Janus yet, so photos cannot be saved." : body?.error?.message ?? "The photo could not be saved.");
+      }
+      toast.success(done);
+      window.dispatchEvent(new Event(sessionChanged));
+    } catch (error) { toast.error(error instanceof Error ? error.message : "The photo could not be saved."); } finally { setPhotoBusy(false); }
+  }
+
+  async function removePhoto() {
+    setPhotoBusy(true);
+    try {
+      await api("/me", { method: "PATCH", body: JSON.stringify({ avatar_url: null }) });
+      toast.success("Photo removed.");
+      window.dispatchEvent(new Event(sessionChanged));
+    } catch (error) { toast.error(message(error)); } finally { setPhotoBusy(false); }
   }
 
   async function handleAvatarUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    if (fileRef.current) fileRef.current.value = "";
     if (!file) return;
     if (file.size > MAX_AVATAR_SIZE) { toast.error("Image must be under 2 MB."); return; }
     if (!file.type.startsWith("image/")) { toast.error("Please select an image file."); return; }
-    try {
-      const dataUrl = await resizeImage(file);
-      setAvatar(dataUrl);
-      toast.success("Photo updated.");
-    } catch { toast.error("Could not process image."); }
-    if (fileRef.current) fileRef.current.value = "";
+    try { await uploadPhoto(await readFile(file), "Photo saved to your account."); } catch (error) { toast.error(message(error)); }
   }
 
   const statusDot = STATUS_OPTIONS.find((o) => o.value === status)?.dot ?? "bg-gray-400";
 
   return <div className="flex flex-col gap-4">
     {/* Avatar + identity */}
-    <SectionCard title="Profile photo" description="Your photo shows in team chat, mentions, and the header.">
+    <SectionCard title="Profile photo" description="Your photo shows in team chat, mentions and the header, for everyone in your companies.">
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-5">
           <div className="group relative">
-            <img src={avatarUrl || generateAvatarSvg(displayName || name)} alt="Your avatar" className="size-20 rounded-full object-cover ring-2 ring-border" />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={avatarUrl || generateAvatarSvg(name)} alt="Your avatar" className="size-20 rounded-full object-cover ring-2 ring-border" />
             <button
               type="button"
+              disabled={photoBusy}
               onClick={() => fileRef.current?.click()}
               className="absolute inset-0 flex items-center justify-center rounded-full bg-black/40 opacity-0 transition-opacity group-hover:opacity-100"
               aria-label="Upload photo"
             >
-              <Camera className="size-5 text-white" />
+              {photoBusy ? <Loader2 className="size-5 animate-spin text-white" /> : <Camera className="size-5 text-white" />}
             </button>
             <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleAvatarUpload} />
           </div>
           <div className="flex flex-col gap-2">
-            <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>Upload photo</Button>
+            <Button size="sm" variant="secondary" disabled={photoBusy} onClick={() => fileRef.current?.click()}>Upload photo</Button>
             {avatarUrl && (
-              <Button size="sm" variant="ghost" className="text-danger hover:text-danger" onClick={() => { setAvatar(null); toast.success("Photo removed."); }}>
+              <Button size="sm" variant="ghost" disabled={photoBusy} className="text-danger hover:text-danger" onClick={() => void removePhoto()}>
                 <Trash2 className="size-3" />
                 Remove
               </Button>
@@ -167,12 +184,11 @@ export function ProfileCard() {
                 key={a.label}
                 type="button"
                 title={a.label}
-                onClick={() => { setAvatar(a.url); toast.success(`Avatar set: ${a.label}`); }}
-                className={cn(
-                  "size-12 rounded-full ring-2 ring-transparent transition-all hover:scale-110 hover:ring-accent",
-                  avatarUrl === a.url && "ring-accent ring-offset-2 ring-offset-background",
-                )}
+                disabled={photoBusy}
+                onClick={() => void uploadPhoto(a.url, `Avatar set: ${a.label}`)}
+                className="size-12 rounded-full ring-2 ring-transparent transition-all hover:scale-110 hover:ring-accent"
               >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={a.url} alt={a.label} className="size-full rounded-full" />
               </button>
             ))}
@@ -181,33 +197,28 @@ export function ProfileCard() {
       </div>
     </SectionCard>
 
-    {/* Display name, title, bio */}
-    <SectionCard title="About you" description="How you appear across Janus: in chat, mentions, and the sidebar.">
+    {/* Title and bio */}
+    <SectionCard title="About you" description="Shown with your name across Janus: in chat, mentions and the people directory.">
       <div className="flex flex-col gap-4">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <FieldRow label="Display name">
-            <Input value={localDisplayName} maxLength={80} onChange={(e) => setLocalDisplayName(e.target.value)} placeholder="How others see you" />
-          </FieldRow>
-          <FieldRow label="Title / Role">
-            <Input value={localTitle} maxLength={80} onChange={(e) => setLocalTitle(e.target.value)} placeholder="e.g. Sales Manager" />
-          </FieldRow>
-        </div>
+        <FieldRow label="Title / Role">
+          <Input value={localTitle} maxLength={120} onChange={(e) => setLocalTitle(e.target.value)} placeholder="e.g. Sales Manager" />
+        </FieldRow>
         <FieldRow label="Bio">
           <Textarea
             value={localBio}
-            maxLength={200}
+            maxLength={500}
             onChange={(e) => setLocalBio(e.target.value)}
             placeholder="A few words about you..."
             className="min-h-[72px]"
           />
-          <span className="text-[10px] text-muted-foreground">{localBio.length}/200</span>
+          <span className="text-[10px] text-muted-foreground">{localBio.length}/500</span>
         </FieldRow>
         <FieldRow label="Timezone">
           <span className="text-sm text-muted-foreground">{session.user.timezone}</span>
         </FieldRow>
         {profileDirty && (
           <div className="flex justify-end">
-            <Button size="sm" onClick={saveProfile}>Save profile info</Button>
+            <Button size="sm" disabled={aboutSaving} onClick={() => void saveProfile()}>{aboutSaving && <Loader2 className="size-3.5 animate-spin" />}Save</Button>
           </div>
         )}
       </div>

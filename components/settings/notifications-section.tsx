@@ -12,10 +12,13 @@ import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { PORTFOLIO_ROLES } from "@/lib/access";
 import { enablePush } from "@/lib/push";
+import { can } from "@/lib/permissions";
+import { NotificationPrefsCard } from "@/components/settings/notification-prefs-card";
+import { formatDateTime } from "@/lib/format";
 
 type Digest = { enabled: boolean; eligible: boolean; nextDueAt: string | null; lastSentAt: string | null };
 type Alerts = { enabled: boolean };
-const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+const when = (iso: string) => formatDateTime(iso, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 function Row({ icon: Icon, title, text, children }: { icon: React.ComponentType<{ className?: string }>; title: string; text: React.ReactNode; children?: React.ReactNode }) {
   return <div className="flex flex-wrap items-start gap-3 py-4 first:pt-0 last:pb-0">
@@ -27,6 +30,7 @@ function Row({ icon: Icon, title, text, children }: { icon: React.ComponentType<
 
 export function NotificationsSection() {
   const session = useSession();
+  const inCrm = can(session, "leads:read_own");
   const hasPortfolio = session.tenants.some((item) => PORTFOLIO_ROLES.includes(item.role) && item.status === "active");
   const digest = useApi<Digest>(hasPortfolio ? "/portfolio/digest" : null);
   const alerts = useApi<Alerts>(hasPortfolio ? "/portfolio/alerts" : null);
@@ -46,6 +50,7 @@ export function NotificationsSection() {
   const alertsOn = Boolean(alerts.data?.enabled);
 
   return <div className="flex flex-col gap-4">
+    {inCrm && <NotificationPrefsCard />}
     <SectionCard title="Emails and alerts" description="What Janus sends you. Each switch is yours alone and works on every device.">
       {(digest.loading || alerts.loading) ? <p className="text-sm text-muted-foreground">Loading your settings…</p> : <div className="divide-y divide-border">
         <Row icon={Mail} title="Monday summary" text={eligible ? <>An email at 9 every Monday morning with last week&apos;s leads, deals won, sales and collections, what customers owe, cash in the bank and filings due.{digestOn && digest.data?.nextDueAt ? ` Next: ${when(digest.data.nextDueAt)}.` : ""}{digest.data?.lastSentAt ? ` Last sent ${when(digest.data.lastSentAt)}.` : ""}</> : "Your role does not include the company's figures, so there is nothing to summarise for you."}>
@@ -87,7 +92,7 @@ function BrowserCard() {
       else toast.error("This server cannot send browser notifications yet. Emails still arrive.");
     } catch (error) { toast.error(message(error)); } finally { setBusy(false); }
   }
-  return <SectionCard title="This browser" description="Red alerts and team announcements can also appear as notifications on this computer or phone.">
+  return <SectionCard title="This browser" description="Leads, quote replies, waiting customers, red alerts and team announcements can also appear as notifications on this computer or phone.">
     <Row icon={BellRing} title={permission === "granted" ? "Notifications are on in this browser" : permission === "denied" ? "This browser blocks Janus notifications" : permission === "unsupported" ? "This browser cannot show notifications" : "Notifications are off in this browser"}
       text={permission === "denied" ? "Allow notifications for this site in the browser's settings (the lock icon beside the address), then reload." : permission === "unsupported" ? "Use Chrome, Edge, Firefox or Safari, or add Janus to the home screen on a phone." : permission === "granted" ? "To stop them, turn notifications off for this site in the browser's settings." : "Each browser and phone is asked separately."}>
       {permission === "default" && <Button size="sm" disabled={busy} onClick={() => void turnOn()}>{busy && <Loader2 className="size-3.5 animate-spin" />}Turn on here</Button>}

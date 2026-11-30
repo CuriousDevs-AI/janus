@@ -20,13 +20,20 @@ const select = "h-9 w-full rounded-md border border-input bg-surface-2 px-2 text
  * companies that should use it too. Saving tests it against the provider at once and says plainly
  * what went wrong. `start` opens it on a key already saved, to change its model or key.
  */
-export function SetupModelDialog({ models, start, onClose, onSaved }: { models: PortfolioModels; start?: { provider: AiProvider }; onClose: () => void; onSaved: (optionId: string) => void }) {
+/** Where the key is kept: the Portfolio's own (the default) or one company's, from Settings → AI. */
+export type KeyTarget = { path: string; keys: Pick<PortfolioKey, "provider" | "model" | "keyLastFour">[]; note: string; description: string; ready: (name: string) => string; optionId: (provider: AiProvider) => string };
+
+export function SetupModelDialog({ models, start, target, onClose, onSaved }: { models: PortfolioModels; start?: { provider: AiProvider }; target?: KeyTarget; onClose: () => void; onSaved: (optionId: string) => void }) {
   const free = freeChoices(models.free);
-  const all = [...free, ...paidProviders];
+  // A provider with a free tier is offered once, as free.
+  const paid = paidProviders.filter((item) => !free.some((f) => f.provider === item.provider));
+  const all = [...free, ...paid];
+  const path = target?.path ?? "/portfolio/ai-keys";
+  const keys = target?.keys ?? models.portfolioKeys;
   const startChoice = start ? all.find((item) => item.provider === start.provider) ?? null : null;
   const [kind, setKind] = React.useState<"free" | "paid">(startChoice && !startChoice.free ? "paid" : "free");
   const [choice, setChoice] = React.useState<AiChoice | null>(startChoice);
-  const saved = (provider: AiProvider): PortfolioKey | undefined => models.portfolioKeys.find((item) => item.provider === provider);
+  const saved = (provider: AiProvider) => keys.find((item) => item.provider === provider);
   const [model, setModel] = React.useState(start ? saved(start.provider)?.model ?? "" : "");
   const [custom, setCustom] = React.useState(false);
   const [key, setKey] = React.useState("");
@@ -46,29 +53,30 @@ export function SetupModelDialog({ models, start, onClose, onSaved }: { models: 
     setBusy(true);
     setResult(null);
     try {
-      await api(`/portfolio/ai-keys/${choice.provider}`, { method: "PUT", body: JSON.stringify({ model: chosenModel.trim(), apiKey: key.trim() || undefined }) });
+      await api(`${path}/${choice.provider}`, { method: "PUT", body: JSON.stringify({ model: chosenModel.trim(), apiKey: key.trim() || undefined }) });
     } catch (error) { setResult({ ok: false, text: message(error) }); setBusy(false); return; }
     try {
-      const answer = await api<PortfolioAsked>(`/portfolio/ai-keys/${choice.provider}/test`, { method: "POST" });
-      setResult({ ok: true, text: `${answer.model} answered: "${answer.answer.slice(0, 120)}"` });
-      toast.success(`${choice.name} is ready. Ask with it in the AI Assistant, or use it in companies from AI models & keys.`);
-      onSaved(`portfolio:${choice.provider}`);
+      // The Portfolio's test answers like a question; a company key's test returns the model's text.
+      const answer = await api<Partial<PortfolioAsked> & { text?: string }>(`${path}/${choice.provider}/test`, { method: "POST" });
+      setResult({ ok: true, text: `${answer.model ?? chosenModel} answered: "${(answer.answer ?? answer.text ?? "").slice(0, 120)}"` });
+      toast.success(target ? target.ready(choice.name) : `${choice.name} is ready. Ask with it in the AI Assistant, or use it in companies from AI models & keys.`);
+      onSaved(target ? target.optionId(choice.provider) : `portfolio:${choice.provider}`);
     } catch (error) {
       setResult({ ok: false, text: `Saved, but the test did not go through. ${message(error)}` });
     }
     setBusy(false);
   }
 
-  const list = kind === "free" ? free : paidProviders;
+  const list = kind === "free" ? free : paid;
   return <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
     <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2"><KeyRound className="size-4 text-accent" aria-hidden />{start ? "Change model or key" : "Set up a model"}</DialogTitle>
-        <DialogDescription>Janus sends only the Portfolio&apos;s own figures to the provider you choose, and answers only from them.</DialogDescription>
+        <DialogDescription>{target ? target.description : <>Janus sends only the Portfolio&apos;s own figures to the provider you choose, and answers only from them.</>}</DialogDescription>
       </DialogHeader>
 
       <div className="grid gap-4">
-        <p className="rounded-md bg-surface-2 px-3 py-2 text-xs text-muted-foreground">The key is kept by the Portfolio, for your account. From AI models &amp; keys you can then copy it into one or more companies, so they use it too.</p>
+        <p className="rounded-md bg-surface-2 px-3 py-2 text-xs text-muted-foreground">{target ? target.note : <>The key is kept by the Portfolio, for your account. From AI models &amp; keys you can then copy it into one or more companies, so they use it too.</>}</p>
 
         {!start && <div role="tablist" aria-label="Free or paid" className="inline-flex w-fit rounded-lg border border-border bg-surface-2 p-0.5">
           {(["free", "paid"] as const).map((item) => <button key={item} type="button" role="tab" aria-selected={kind === item} onClick={() => { setKind(item); setChoice(null); setResult(null); }} className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${kind === item ? "bg-surface text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{item === "free" ? "Free models" : "Paid models"}</button>)}

@@ -9,16 +9,39 @@ from starlette.exceptions import HTTPException
 
 
 class ApiError(Exception):
-    def __init__(self, code: str, message: str, status: int = 400, *, commit: bool = False):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status: int = 400,
+        *,
+        commit: bool = False,
+        detail: dict[str, str] | None = None,
+    ):
         self.code, self.message, self.status, self.commit = code, message, status, commit
+        # What the screen needs to act on the error (e.g. the existing record to open instead).
+        self.detail = detail
 
 
 def install_errors(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def api_error(request: Request, error: ApiError) -> JSONResponse:
-        return JSONResponse(
-            {"error": {"code": error.code, "message": error.message}}, status_code=error.status
-        )
+        if request.url.path.startswith("/scim/"):
+            # SCIM clients (Okta, Entra…) read errors in SCIM's own shape (RFC 7644 3.12).
+            scim: dict[str, object] = {
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                "status": str(error.status),
+                "detail": error.message,
+            }
+            if scim_type := getattr(error, "scim_type", None):
+                scim["scimType"] = scim_type
+            return JSONResponse(
+                scim, status_code=error.status, media_type="application/scim+json"
+            )
+        body: dict[str, object] = {"code": error.code, "message": error.message}
+        if error.detail:
+            body["detail"] = error.detail
+        return JSONResponse({"error": body}, status_code=error.status)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:

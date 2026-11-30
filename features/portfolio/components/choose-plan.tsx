@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Check } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -10,8 +10,10 @@ import { api, message } from "@/lib/api/client";
 import { ChangePlan } from "@/features/portfolio/components/plan";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import type { Billing, BillingPlan } from "@/features/portfolio/types";
+import { formatMoney } from "@/lib/format";
 
-const rupees = (value: string) => Number(value).toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+// Janus's own plan prices are charged in rupees (Razorpay), whatever the company keeps its books in.
+const rupees = (value: string) => formatMoney(value, { currency: "INR", decimals: 0 });
 
 /**
  * The first thing a new Owner sees: the plans, to choose one before going on. Free starts at once;
@@ -26,12 +28,17 @@ export function ChoosePlan() {
   const [moving, setMoving] = React.useState<BillingPlan | null>(null);
   const [busy, setBusy] = React.useState(false);
   const go = () => window.location.assign(target);
+  const router = useRouter();
+  // An Owner already on a paid plan has chosen: changing it is Plan & billing's job.
+  const paid = Boolean(billing.data?.owner && billing.data.chosen && billing.data.plan !== "free");
+  React.useEffect(() => { if (paid) router.replace("/business/billing?workspace=business"); }, [paid, router]);
   async function free() {
     setBusy(true);
     try { await api("/billing/plan", { method: "PUT", body: JSON.stringify({ plan: "free", keep: [] }) }); go(); }
     catch (error) { toast.error(message(error)); setBusy(false); }
   }
   const data = billing.data;
+  if (paid) return <div role="status" className="min-h-dvh bg-background px-4 py-10 text-center text-sm text-muted-foreground">You are on a paid plan. Opening Plan &amp; billing…</div>;
   return <div className="min-h-dvh bg-background px-4 py-10 sm:px-8">
     <div className="mx-auto flex max-w-6xl flex-col gap-8">
       <div className="text-center">

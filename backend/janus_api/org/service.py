@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 
-from sqlalchemy import Select, delete, func, select, text
+from sqlalchemy import Select, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -13,7 +13,7 @@ from janus_api.core.security import digest, now, random_token
 from janus_api.core.tenancy import set_context
 from janus_api.org import schemas
 from janus_api.org.models import Invitation, Membership, Role, Team, TeamMember, Tenant
-from janus_api.org.schemas import TenantOut
+from janus_api.org.schemas import TenantOut, date_format, number_locale
 
 PERMISSIONS = {
     "leads:read_own",
@@ -40,22 +40,37 @@ PERMISSIONS = {
     "hr:approve",
     "hr:manage",
     "announcements:post",
+    "goals:manage",
+    "forecast:submit",
+    "forecast:adjust",
+    "forecast:read_all",
     "portfolio:read",
     "portfolio:finance",
     "portfolio:share",
+    "templates:manage",
+    "channels:manage",
+    "messages:send_marketing",
+    # CRM finish (migration 0137): build sequences, approve quote discounts, manage knowledge.
+    "sequences:manage",
+    "quotes:approve",
+    "knowledge:manage",
+    # IT & Infrastructure (migration 0173): its own permission, so IT access no longer means
+    # changing every business setting.
+    "it:manage",
 }
 
 # What every member holds whatever their role: their own HR (profile, leave, attendance, pay).
 # It comes with the membership, so nobody has to grant it person by person.
 MEMBER_PERMISSIONS = frozenset({"hr:self"})
 # What can be given to one member on top of their role, so a department works in its own workspace
-# without a broader role: Finance, stock, projects, settings (IT), approvals and reports.
+# without a broader role: Finance, stock, projects, IT, approvals and reports. Business settings are
+# not among them: they come with a role (Admin, or a custom role) only.
 GRANTABLE = frozenset(
     {
         "billing:manage",
         "stock:adjust",
         "projects:manage",
-        "settings:manage",
+        "it:manage",
         "approvals:manage",
         "reports:read",
     }
@@ -73,6 +88,10 @@ SYSTEM_ROLES = {
     # Reads this company's figures (migration 0083); sharing it stays the Owner's.
     "admin": sorted(PERMISSIONS - {"billing:manage", "portfolio:share"}),
     "manager": [
+        "forecast:adjust",
+        "forecast:read_all",
+        "forecast:submit",
+        "goals:manage",
         "leads:read_own",
         "leads:read_team",
         "leads:write",
@@ -81,8 +100,14 @@ SYSTEM_ROLES = {
         "projects:manage",
         "hr:team",
         "hr:approve",
+        "automations:manage",
+        "sequences:manage",
+        "quotes:approve",
+        # Since migration 0124: sales managers write message templates and send marketing.
+        "templates:manage",
+        "messages:send_marketing",
     ],
-    "agent": ["leads:read_own", "leads:write"],
+    "agent": ["forecast:submit", "leads:read_own", "leads:write"],
     # Portfolio access an Owner shares across their companies (migration 0048).
     "group_finance": ["portfolio:finance", "portfolio:read", "reports:read"],
     "group_analyst": ["portfolio:read", "reports:read"],
@@ -148,6 +173,8 @@ async def membership(db: AsyncSession, user_id: int, tenant_id: int) -> tuple[Me
 async def list_workspaces(
     db: AsyncSession, user_id: int, current_tenant: int | None
 ) -> list[TenantOut]:
+    from janus_api.backup.sandbox import is_sandbox
+
     memberships = list(
         (
             await db.scalars(
@@ -170,6 +197,10 @@ async def list_workspaces(
                     timezone=tenant.timezone,
                     role=role.name,
                     status=member.status,
+                    dateFormat=date_format(tenant.date_format),
+                    locale=number_locale(tenant.default_language),
+                    currency=tenant.currency or "INR",
+                    sandbox=await is_sandbox(db, tenant.id),
                 )
             )
     await set_context(db, user_id=user_id, tenant_id=current_tenant)
@@ -225,7 +256,7 @@ async def make_invitation(
     """Creates the invitation and returns it with its token, sending nothing: a Portfolio share
     sends one email for every company at once."""
     await lock_workspace(db, tenant_id, user_id, "members:manage")
-    role = await system_role(db, role_name)
+    role = await resolve_role(db, tenant_id, role_name)
     _, caller_role = await membership(db, user_id, tenant_id)
     if role_name == "owner" and caller_role.name != "owner":
         raise ApiError("forbidden", "Only an Owner can invite another Owner.", 403)
@@ -405,9 +436,16 @@ async def update_membership(
     _, actor_role = await membership(db, actor_id, tenant_id)
     role = await db.get(Role, member.role_id)
     assert role is not None
-    next_role = await system_role(db, data.role) if data.role is not None else role
+    next_role = await resolve_role(db, tenant_id, data.role) if data.role is not None else role
     if data.role is not None and "roles:manage" not in actor_role.permissions:
         raise ApiError("forbidden", "You do not have permission to change roles.", 403)
+    # Nobody hands out more than they hold (as for invitations); an Owner gives any role.
+    if (
+        next_role.id != role.id
+        and actor_role.name != "owner"
+        and not set(next_role.permissions) <= set(actor_role.permissions)
+    ):
+        raise ApiError("forbidden", "That role can do more than yours. Ask an Owner.", 403)
     if "owner" in (role.name, next_role.name) and actor_role.name != "owner":
         raise ApiError("forbidden", "Only an Owner can change ownership or another Owner.", 403)
     next_status = data.status or member.status
@@ -422,14 +460,27 @@ async def update_membership(
 
         if not await account_is_active(db, member.user_id):
             raise ApiError("account_deleted", "A deleted account cannot be reactivated.", 409)
+    if next_status == "disabled" and member.status == "active":
+        member.suspended_at = now()
+        member.suspended_by = actor_id
+    elif next_status == "active" and member.status == "disabled":
+        member.suspended_at = None
+        member.suspended_by = None
     member.role_id, member.status = next_role.id, next_status
+    if "manager_id" in data.model_fields_set:
+        member.manager_id = data.manager_id
     record(
         db,
         "membership.updated",
         tenant_id=tenant_id,
         user_id=actor_id,
         ip=ip,
-        details={"membership_id": member.id, "status": next_status, "role": next_role.name},
+        details={
+            "membership_id": member.id,
+            "status": next_status,
+            "role": next_role.name,
+            **({"manager_id": data.manager_id} if "manager_id" in data.model_fields_set else {}),
+        },
     )
     return (await member_outputs(db, [(member, next_role)]))[0]
 
@@ -480,7 +531,7 @@ def workspace_out(tenant: Tenant) -> schemas.WorkspaceOut:
         industry=tenant.industry,
         companySize=tenant.company_size,
         timezone=tenant.timezone,
-        businessHours=schemas.BusinessHours(**tenant.business_hours),
+        businessHours=schemas.business_hours_of(tenant.business_hours),
         defaultChannel=tenant.default_channel,
     )
 
@@ -500,6 +551,10 @@ async def update_workspace(
     ip: str,
 ) -> schemas.WorkspaceOut:
     tenant = await lock_workspace(db, tenant_id, actor_id, "settings:manage")
+    from janus_api.org.company import guard_identity
+
+    # One rule wherever the company is renamed: only its Owner changes who it is.
+    await guard_identity(db, tenant, actor_id, data.model_dump(exclude_unset=True))
     fields = {
         "companySize": "company_size",
         "businessHours": "business_hours",
@@ -537,7 +592,10 @@ async def member_outputs(
             role=role.name,
             status=member.status,
             extra_permissions=sorted(member.extra_permissions or []),
+            manager_id=str(member.manager_id) if member.manager_id else None,
             last_active_at=active.get(member.user_id),
+            suspended_at=member.suspended_at,
+            suspended_by=str(member.suspended_by) if member.suspended_by else None,
         )
         for member, role in rows
     ]
@@ -584,16 +642,225 @@ async def list_members(
     return await member_outputs(db, [(member, role) for member, role in rows])
 
 
-async def list_roles(db: AsyncSession) -> list[schemas.RoleOut]:
-    roles = (await db.scalars(select(Role).where(Role.tenant_id.is_(None)).order_by(Role.id))).all()
-    return [
-        schemas.RoleOut(
-            id=str(role.id),
-            name=role.name,
-            permissions=sorted(set(role.permissions) | MEMBER_PERMISSIONS),
+# Only an Owner shares the company on the Portfolio, so a custom role never carries it: the Owner
+# role stays the one way to every power, and the last Owner can never be removed (see
+# ensure_other_owner).
+OWNER_ONLY = frozenset({"portfolio:share"})
+# What a custom role may hold: every permission Janus knows, less the Owner's own and what every
+# member holds anyway.
+ROLE_PERMISSIONS = frozenset(PERMISSIONS - OWNER_ONLY - MEMBER_PERMISSIONS)
+# Names a custom role may not take, so it is never mistaken for a built-in one (the code checks
+# "owner" by name).
+RESERVED_ROLE_NAMES = frozenset(
+    {*SYSTEM_ROLES, "read-only", "read only"} | {name.replace("_", " ") for name in SYSTEM_ROLES}
+)
+
+
+async def resolve_role(db: AsyncSession, tenant_id: int, name: str) -> Role:
+    """A built-in role by its name, or one of this company's own roles by its name."""
+    role = await db.scalar(select(Role).where(Role.name == name, Role.tenant_id.is_(None)))
+    if role is None:
+        role = await db.scalar(select(Role).where(Role.name == name, Role.tenant_id == tenant_id))
+    if role is None:
+        raise ApiError("invalid_role", "That role does not exist in this company.", 422)
+    return role
+
+
+async def _role_counts(db: AsyncSession, tenant_id: int) -> dict[int, int]:
+    rows = await db.execute(
+        select(Membership.role_id, func.count())
+        .where(Membership.tenant_id == tenant_id, Membership.status == "active")
+        .group_by(Membership.role_id)
+    )
+    return {role_id: int(total) for role_id, total in rows}
+
+
+def role_out(role: Role, members: int) -> schemas.RoleOut:
+    return schemas.RoleOut(
+        id=str(role.id),
+        name=role.name,
+        permissions=sorted(set(role.permissions) | MEMBER_PERMISSIONS),
+        builtIn=role.tenant_id is None,
+        members=members,
+    )
+
+
+async def list_roles(db: AsyncSession, tenant_id: int) -> list[schemas.RoleOut]:
+    """The built-in roles, then this company's own, each with how many active people hold it."""
+    roles = (
+        await db.scalars(
+            select(Role)
+            .where((Role.tenant_id.is_(None)) | (Role.tenant_id == tenant_id))
+            .order_by(Role.tenant_id.is_not(None), Role.id)
         )
-        for role in roles
-    ]
+    ).all()
+    counts = await _role_counts(db, tenant_id)
+    return [role_out(role, counts.get(role.id, 0)) for role in roles]
+
+
+async def _check_role_permissions(
+    db: AsyncSession, tenant_id: int, actor_id: int, wanted: Iterable[str]
+) -> list[str]:
+    chosen = set(wanted) - MEMBER_PERMISSIONS
+    unknown = chosen - PERMISSIONS
+    if unknown:
+        raise ApiError(
+            "invalid_permissions", f"Unknown permissions: {', '.join(sorted(unknown))}.", 422
+        )
+    if chosen & OWNER_ONLY:
+        raise ApiError(
+            "invalid_permissions",
+            "Sharing the company on the Portfolio stays with the Owner; a custom role cannot "
+            "include it.",
+            422,
+        )
+    caller, caller_role = await membership(db, actor_id, tenant_id)
+    if caller_role.name != "owner" and not chosen <= set(permissions_of(caller, caller_role)):
+        raise ApiError(
+            "forbidden", "A role cannot do more than you can. Ask an Owner to set it up.", 403
+        )
+    return sorted(chosen)
+
+
+async def _check_role_name(db: AsyncSession, tenant_id: int, name: str, exclude_id: int = 0) -> str:
+    name = " ".join(name.split())
+    if name.casefold() in RESERVED_ROLE_NAMES:
+        raise ApiError("role_name_taken", "A built-in role has that name. Choose another.", 409)
+    taken = await db.scalar(
+        select(Role.id).where(
+            Role.tenant_id == tenant_id,
+            func.lower(Role.name) == name.casefold(),
+            Role.id != exclude_id,
+        )
+    )
+    if taken:
+        raise ApiError("role_name_taken", "This company already has a role with that name.", 409)
+    return name
+
+
+async def _own_role(db: AsyncSession, tenant_id: int, role_id: int) -> Role:
+    role = await db.scalar(
+        select(Role).where(
+            Role.id == role_id, (Role.tenant_id.is_(None)) | (Role.tenant_id == tenant_id)
+        )
+    )
+    if role is None:
+        raise ApiError("not_found", "Role not found.", 404)
+    if role.tenant_id is None:
+        raise ApiError(
+            "built_in_role", "Built-in roles cannot be changed. Copy it to a new role.", 403
+        )
+    return role
+
+
+async def create_role(
+    db: AsyncSession, tenant_id: int, actor_id: int, data: schemas.RoleCreate, ip: str
+) -> schemas.RoleOut:
+    await lock_workspace(db, tenant_id, actor_id, "roles:manage")
+    name = await _check_role_name(db, tenant_id, data.name)
+    permissions = await _check_role_permissions(db, tenant_id, actor_id, data.permissions)
+    role = Role(tenant_id=tenant_id, name=name, permissions=permissions)
+    db.add(role)
+    await db.flush()
+    record(
+        db,
+        "role.created",
+        tenant_id=tenant_id,
+        user_id=actor_id,
+        ip=ip,
+        details={"role_id": role.id, "name": name, "permissions": ",".join(permissions)},
+    )
+    return role_out(role, 0)
+
+
+async def update_role(
+    db: AsyncSession,
+    tenant_id: int,
+    actor_id: int,
+    role_id: int,
+    data: schemas.RoleUpdate,
+    ip: str,
+) -> schemas.RoleOut:
+    await lock_workspace(db, tenant_id, actor_id, "roles:manage")
+    role = await _own_role(db, tenant_id, role_id)
+    # Nobody changes a role that already does more than they can.
+    await _check_role_permissions(db, tenant_id, actor_id, role.permissions)
+    if data.name is not None:
+        role.name = await _check_role_name(db, tenant_id, data.name, exclude_id=role.id)
+    if data.permissions is not None:
+        role.permissions = await _check_role_permissions(
+            db, tenant_id, actor_id, data.permissions
+        )
+    await db.flush()
+    record(
+        db,
+        "role.updated",
+        tenant_id=tenant_id,
+        user_id=actor_id,
+        ip=ip,
+        details={
+            "role_id": role.id,
+            "name": role.name,
+            "permissions": ",".join(sorted(role.permissions)),
+        },
+    )
+    return role_out(role, (await _role_counts(db, tenant_id)).get(role.id, 0))
+
+
+async def delete_role(
+    db: AsyncSession, tenant_id: int, actor_id: int, role_id: int, ip: str
+) -> None:
+    await lock_workspace(db, tenant_id, actor_id, "roles:manage")
+    role = await _own_role(db, tenant_id, role_id)
+    holders = int(
+        await db.scalar(
+            select(func.count()).select_from(Membership).where(Membership.role_id == role.id)
+        )
+        or 0
+    )
+    if holders:
+        raise ApiError(
+            "role_in_use",
+            f"{holders} {'person holds' if holders == 1 else 'people hold'} this role, counting "
+            "anyone switched off. Give them another role first.",
+            409,
+        )
+    pending = int(
+        await db.scalar(
+            select(func.count())
+            .select_from(Invitation)
+            .where(
+                Invitation.role_id == role.id,
+                Invitation.used_at.is_(None),
+                Invitation.revoked_at.is_(None),
+                Invitation.expires_at > now(),
+            )
+        )
+        or 0
+    )
+    if pending:
+        raise ApiError(
+            "role_in_use",
+            "An open invitation offers this role. Cancel it in Invitations first.",
+            409,
+        )
+    # Used, cancelled or expired invitations still point at the role. They are history: keep them,
+    # moved to the narrowest built-in role.
+    narrowest = await system_role(db, "agent")
+    await db.execute(
+        update(Invitation).where(Invitation.role_id == role.id).values(role_id=narrowest.id)
+    )
+    name = role.name
+    await db.delete(role)
+    await db.flush()
+    record(
+        db,
+        "role.deleted",
+        tenant_id=tenant_id,
+        user_id=actor_id,
+        ip=ip,
+        details={"role_id": role_id, "name": name},
+    )
 
 
 async def list_invitations(
@@ -690,7 +957,12 @@ async def get_team(db: AsyncSession, tenant_id: int, team_id: int) -> Team:
 
 def team_output(team: Team, member_count: int) -> schemas.TeamOut:
     return schemas.TeamOut(
-        id=str(team.id), name=team.name, description=team.description, member_count=member_count
+        id=str(team.id),
+        name=team.name,
+        description=team.description,
+        parent_id=str(team.parent_id) if team.parent_id else None,
+        lead_id=str(team.lead_id) if team.lead_id else None,
+        member_count=member_count,
     )
 
 
@@ -1176,3 +1448,94 @@ async def withdraw_invitations(db: AsyncSession, tenant_id: int, ids: Iterable[i
         )
     ).all():
         invite.revoked_at = now()
+
+
+# ---------------------------------------------------------------------------
+# Reporting lines
+# ---------------------------------------------------------------------------
+
+
+async def reports_under(
+    db: AsyncSession, tenant_id: int, membership_id: int, *, direct_only: bool = False
+) -> list[int]:
+    """User IDs of everyone who reports under a membership, via manager_id chain.
+
+    With direct_only=True, only immediate reports. Otherwise walks the full tree.
+    """
+    if direct_only:
+        return list(
+            (await db.scalars(
+                select(Membership.user_id).where(
+                    Membership.tenant_id == tenant_id,
+                    Membership.manager_id == membership_id,
+                    Membership.status == "active",
+                )
+            )).all()
+        )
+
+    # BFS to walk the full reporting tree
+    result: list[int] = []
+    queue = [membership_id]
+    seen: set[int] = {membership_id}
+    while queue:
+        children = (await db.execute(
+            select(Membership.id, Membership.user_id).where(
+                Membership.tenant_id == tenant_id,
+                Membership.manager_id.in_(queue),
+                Membership.status == "active",
+            )
+        )).all()
+        queue = []
+        for mid, uid in children:
+            result.append(uid)
+            if mid not in seen:
+                seen.add(mid)
+                queue.append(mid)
+    return result
+
+
+async def manager_chain(
+    db: AsyncSession, tenant_id: int, membership_id: int
+) -> list[int]:
+    """Membership IDs from the given member's manager up to the top of the chain."""
+    chain: list[int] = []
+    current = membership_id
+    seen: set[int] = set()
+    while current and current not in seen:
+        seen.add(current)
+        mgr = await db.scalar(
+            select(Membership.manager_id).where(
+                Membership.tenant_id == tenant_id,
+                Membership.id == current,
+            )
+        )
+        if mgr is None:
+            break
+        chain.append(mgr)
+        current = mgr
+    return chain
+
+
+async def team_tree(db: AsyncSession, tenant_id: int) -> dict[int, list[int]]:
+    """Map of team_id -> child team_ids, using Team.parent_id."""
+    rows = (await db.execute(
+        select(Team.id, Team.parent_id).where(Team.tenant_id == tenant_id)
+    )).all()
+    tree: dict[int, list[int]] = {}
+    for tid, pid in rows:
+        if pid is not None:
+            tree.setdefault(pid, []).append(tid)
+    return tree
+
+
+async def membership_for_user(
+    db: AsyncSession, tenant_id: int, user_id: int
+) -> int | None:
+    """The membership ID for a user in a tenant, or None."""
+    return await db.scalar(
+        select(Membership.id).where(
+            Membership.tenant_id == tenant_id,
+            Membership.user_id == user_id,
+            Membership.status == "active",
+        )
+    )

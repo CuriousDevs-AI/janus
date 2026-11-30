@@ -6,8 +6,11 @@ import {
   Clock, CalendarClock, MessageCircle, CheckCircle2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { istToIso } from "@/lib/today";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 import type { Activity, ActivityKind } from "@/lib/api/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -15,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { companyDay, companyTimeValue } from "@/lib/format";
 
 interface KindConfig {
   key: ActivityKind;
@@ -122,6 +126,31 @@ interface ContactOption {
 
 const DURATION_PRESETS = [5, 10, 15, 30, 45, 60, 90];
 
+/** Reminder choices, in minutes before it is due. */
+const REMINDERS: { value: string; label: string }[] = [
+  { value: "", label: "No reminder" },
+  { value: "0", label: "At the time" },
+  { value: "15", label: "15 min before" },
+  { value: "60", label: "1 hour before" },
+  { value: "1440", label: "1 day before" },
+];
+
+/** The company's date and time ("2026-12-01", "16:30") of an instant: the values the inputs hold. */
+function istParts(iso: string): [string, string] {
+  const d = new Date(iso);
+  return [companyDay(d), companyTimeValue(d)];
+}
+
+function reminderChoice(dueAt: string | null, remindAt: string | null): string {
+  if (!dueAt || !remindAt) return "";
+  const minutes = Math.round((new Date(dueAt).getTime() - new Date(remindAt).getTime()) / 60000);
+  return REMINDERS.some((r) => r.value === String(minutes)) ? String(minutes) : "";
+}
+
+/**
+ * Log something that happened (a call made, a meeting held, a note) or plan something to do, with
+ * a reminder and, for managers, someone to do it. Given `activity`, it edits that one instead.
+ */
 export function ActivityForm({
   open,
   onOpenChange,
@@ -129,6 +158,7 @@ export function ActivityForm({
   dealId,
   contactId: fixedContactId,
   onSaved,
+  activity,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -136,16 +166,32 @@ export function ActivityForm({
   dealId?: string | null;
   contactId: string;
   onSaved?: () => void;
+  activity?: Activity | null;
 }) {
-  const needsContactPicker = !fixedContactId;
+  const editing = !!activity;
+  const needsContactPicker = !fixedContactId && !editing;
+  const session = useSession();
+  const canGive = can(session, "leads:read_team") || can(session, "leads:read_all");
+  const [initialDate, initialTime] = activity?.dueAt ? istParts(activity.dueAt) : ["", ""];
 
-  const [kind, setKind] = useState<ActivityKind>("call");
-  const [subject, setSubject] = useState("");
-  const [description, setDescription] = useState("");
-  const [outcome, setOutcome] = useState("");
-  const [duration, setDuration] = useState("");
-  const [dueAt, setDueAt] = useState("");
+  const [kind, setKind] = useState<ActivityKind>(activity?.kind ?? "call");
+  const [mode, setMode] = useState<"log" | "plan">(
+    activity ? (activity.completedAt ? "log" : "plan") : "plan",
+  );
+  const [subject, setSubject] = useState(activity?.subject ?? "");
+  const [description, setDescription] = useState(activity?.description ?? "");
+  const [outcome, setOutcome] = useState(activity?.outcome ?? "");
+  const [duration, setDuration] = useState(activity?.durationSeconds ? String(Math.round(activity.durationSeconds / 60)) : "");
+  const [dueDate, setDueDate] = useState(initialDate);
+  const [dueTime, setDueTime] = useState(activity?.allDay ? "" : initialTime);
+  const [allDay, setAllDay] = useState(activity?.allDay ?? false);
+  const [priority, setPriority] = useState<"low" | "normal" | "high">((activity?.priority as "low" | "normal" | "high") ?? "normal");
+  const [remind, setRemind] = useState(reminderChoice(activity?.dueAt ?? null, activity?.remindAt ?? null));
+  const [location, setLocation] = useState(activity?.location ?? "");
+  const [assignee, setAssignee] = useState(activity?.assignedTo ?? "");
   const [busy, setBusy] = useState(false);
+  const people = useApi<{ user_id: string; name: string }[]>(open && canGive && mode === "plan" ? "/members/directory" : null);
+  const logging = kind === "note" || mode === "log";
   const [contactSearch, setContactSearch] = useState("");
   const [pickedContactId, setPickedContactId] = useState("");
 
@@ -157,12 +203,12 @@ export function ActivityForm({
   const resolvedContactId = fixedContactId || pickedContactId;
 
   const cfg = KINDS.find((k) => k.key === kind)!;
+  const verb = editing ? "Save" : logging ? "Log" : "Plan";
 
   function switchKind(k: ActivityKind) {
     setKind(k);
     setOutcome("");
     setDuration("");
-    setDueAt("");
   }
 
   async function save() {
@@ -174,34 +220,64 @@ export function ActivityForm({
       toast.error("Write something");
       return;
     }
-    if (!resolvedContactId) {
+    if (!resolvedContactId && kind !== "task") {
       toast.error("Select a customer");
+      return;
+    }
+    if (!logging && remind && !dueDate) {
+      toast.error("Pick when it is due to set a reminder");
       return;
     }
     setBusy(true);
     try {
-      await api<Activity>("/activities", {
-        method: "POST",
-        body: JSON.stringify({
-          kind,
-          subject: subject.trim() || (kind === "note" ? "Note" : ""),
-          description: description.trim(),
-          leadId: leadId || null,
-          dealId: dealId || null,
-          contactId: resolvedContactId,
-          outcome: (cfg.hasOutcome && outcome) ? outcome : null,
-          durationSeconds: (cfg.hasDuration && duration) ? parseInt(duration, 10) * 60 : null,
-          dueAt: (cfg.hasDueDate && dueAt) ? dueAt : null,
-        }),
-      });
-      toast.success("Activity logged");
+      let dueAtISO: string | null = null;
+      if (dueDate) {
+        // The picked date and time are India time; all-day items sit at 10 AM India time.
+        dueAtISO = istToIso(dueDate, allDay || !dueTime ? "10:00" : dueTime);
+      }
+      const remindAtISO =
+        !logging && dueAtISO && remind ? new Date(new Date(dueAtISO).getTime() - Number(remind) * 60000).toISOString() : null;
+      const fields = {
+        subject: subject.trim() || (kind === "note" ? "Note" : ""),
+        description: description.trim(),
+        outcome: (logging && cfg.hasOutcome && outcome) ? outcome : null,
+        durationSeconds: (logging && cfg.hasDuration && duration) ? parseInt(duration, 10) * 60 : null,
+        dueAt: dueAtISO,
+        allDay,
+        priority,
+        location: location.trim(),
+        ...(logging ? {} : { remindAt: remindAtISO }),
+        ...(!logging && canGive && assignee ? { assignedTo: assignee } : {}),
+      };
+      if (editing && activity) {
+        await api<Activity>(`/activities/${activity.id}`, { method: "PATCH", body: JSON.stringify(fields) });
+      } else {
+        await api<Activity>("/activities", {
+          method: "POST",
+          body: JSON.stringify({
+            ...fields,
+            kind,
+            leadId: leadId || null,
+            dealId: dealId || null,
+            contactId: resolvedContactId || null,
+            done: logging,
+          }),
+        });
+      }
+      toast.success(editing ? "Saved" : logging ? `${cfg.label} logged` : `${cfg.label} planned`);
       setSubject("");
       setDescription("");
       setOutcome("");
       setDuration("");
-      setDueAt("");
+      setDueDate("");
+      setDueTime("");
+      setAllDay(false);
+      setPriority("normal");
       setPickedContactId("");
       setContactSearch("");
+      setRemind("");
+      setLocation("");
+      setAssignee("");
       onOpenChange(false);
       onSaved?.();
     } catch (e) {
@@ -217,11 +293,30 @@ export function ActivityForm({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <cfg.icon className={cn("size-5", cfg.color)} />
-            Log {cfg.label}
+            {editing ? `Edit ${cfg.label.toLowerCase()}` : `${verb} ${cfg.label.toLowerCase()}`}
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-4">
+          {/* Did it happen, or is it to do? Notes are always a record. */}
+          {!editing && kind !== "note" && (
+            <div role="radiogroup" aria-label="Done or to do" className="grid grid-cols-2 border border-border text-xs font-medium">
+              {([["plan", "To do"], ["log", "Done already"]] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === value}
+                  onClick={() => setMode(value)}
+                  className={cn("px-3 py-1.5", mode === value ? "bg-surface-3 text-foreground" : "text-muted-foreground hover:bg-surface-2")}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Kind selector — colored pills */}
+          {!editing && (
           <div className="flex flex-wrap gap-1.5">
             {KINDS.map((k) => (
               <button
@@ -239,6 +334,7 @@ export function ActivityForm({
               </button>
             ))}
           </div>
+          )}
 
           {/* Customer picker */}
           {needsContactPicker && (
@@ -312,12 +408,12 @@ export function ActivityForm({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={kind === "note" ? 4 : 2}
-              placeholder={cfg.descPlaceholder}
+              placeholder={logging || kind === "task" ? cfg.descPlaceholder : "What to cover…"}
             />
           </div>
 
           {/* Outcome — only for call & meeting — tap to select chips */}
-          {cfg.hasOutcome && cfg.outcomes && (
+          {logging && cfg.hasOutcome && cfg.outcomes && (
             <div>
               <Label className="text-xs">Outcome</Label>
               <div className="mt-1 flex flex-wrap gap-1.5">
@@ -341,7 +437,7 @@ export function ActivityForm({
           )}
 
           {/* Duration — only for call & meeting — quick-pick pills */}
-          {cfg.hasDuration && (
+          {logging && cfg.hasDuration && (
             <div>
               <Label className="text-xs inline-flex items-center gap-1">
                 <Clock className="size-3" /> Duration (min)
@@ -373,14 +469,85 @@ export function ActivityForm({
             </div>
           )}
 
-          {/* Due date — only for tasks */}
-          {cfg.hasDueDate && (
-            <div>
-              <Label className="text-xs inline-flex items-center gap-1">
-                <CalendarClock className="size-3" /> Due date
-              </Label>
-              <Input type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} className="mt-1" />
+          {/* Due date & time — all types */}
+          <div>
+            <Label className="text-xs inline-flex items-center gap-1">
+              <CalendarClock className="size-3" /> {logging ? "When it happened (optional)" : "Due"}
+            </Label>
+            <div className="mt-1 flex items-center gap-2">
+              <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="flex-1" />
+              {!allDay && (
+                <Input type="time" value={dueTime} onChange={(e) => setDueTime(e.target.value)} className="w-28" />
+              )}
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap cursor-pointer">
+                <input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} className="rounded" />
+                All day
+              </label>
             </div>
+          </div>
+
+          {kind === "meeting" && (
+            <div>
+              <Label htmlFor="activity-location" className="text-xs">Location</Label>
+              <Input id="activity-location" value={location} maxLength={500} onChange={(e) => setLocation(e.target.value)} placeholder="Office, site address or meeting link" />
+            </div>
+          )}
+
+          {!logging && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <Label htmlFor="activity-remind" className="text-xs">Reminder</Label>
+                <select
+                  id="activity-remind"
+                  value={remind}
+                  onChange={(e) => setRemind(e.target.value)}
+                  className="mt-1 h-8 w-full border border-input bg-surface-2 px-2 text-sm"
+                >
+                  {REMINDERS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                </select>
+                {remind && !dueDate && <p className="mt-1 text-[11px] text-warning">Pick when it is due.</p>}
+              </div>
+              {canGive && (
+                <div>
+                  <Label htmlFor="activity-assignee" className="text-xs">For</Label>
+                  <select
+                    id="activity-assignee"
+                    value={assignee}
+                    onChange={(e) => setAssignee(e.target.value)}
+                    className="mt-1 h-8 w-full border border-input bg-surface-2 px-2 text-sm"
+                  >
+                    <option value="">Me</option>
+                    {(people.data ?? []).map((p) => <option key={p.user_id} value={p.user_id}>{p.name}</option>)}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Priority */}
+          {!logging && (
+          <div>
+            <Label className="text-xs">Priority</Label>
+            <div className="mt-1 flex gap-1.5">
+              {(["low", "normal", "high"] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPriority(p)}
+                  className={cn(
+                    "rounded-md border px-3 py-1 text-xs font-medium capitalize transition-all",
+                    priority === p
+                      ? p === "high" ? "border-danger bg-danger/10 text-danger"
+                        : p === "low" ? "border-border bg-surface-2 text-muted-foreground"
+                        : "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-surface text-muted-foreground hover:bg-surface-2",
+                  )}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          </div>
           )}
         </div>
 
@@ -388,7 +555,7 @@ export function ActivityForm({
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={save} disabled={busy} className="gap-1.5">
             <cfg.icon className="size-3.5" />
-            {busy ? "Saving…" : `Log ${cfg.label}`}
+            {busy ? "Saving…" : `${verb} ${cfg.label.toLowerCase()}`}
           </Button>
         </DialogFooter>
       </DialogContent>

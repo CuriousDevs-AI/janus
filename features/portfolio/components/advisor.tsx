@@ -14,13 +14,14 @@ import { useRoles } from "@/features/portfolio/lib/companies";
 import { day, todayIst } from "@/features/portfolio/lib/format";
 import { areaNames, measured, planTitle, readPlan, type AdvisorOut, type Finding } from "@/features/portfolio/lib/advisor";
 import type { PortfolioCompany, PortfolioKnowledgeItem } from "@/features/portfolio/types";
+import {  } from "@/lib/format";
 
 type Run = { id: string; workflowId: string; status: string; createdAt: string; result: Record<string, unknown> };
 const dot = { red: "bg-danger", amber: "bg-warning", green: "bg-success" } as const;
 const tone = { high: "text-danger", medium: "text-warning", low: "text-muted-foreground" } as const;
 const word = { high: "Needs you now", medium: "Needs you soon", low: "Worth a look" } as const;
-const addDays = (iso: string, days: number) => { const date = new Date(`${iso}T12:00:00+05:30`); date.setDate(date.getDate() + days); return date.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); };
-const daysUntil = (iso: string) => Math.round((new Date(`${iso}T12:00:00+05:30`).getTime() - new Date(`${todayIst()}T12:00:00+05:30`).getTime()) / 86_400_000);
+const addDays = (iso: string, days: number) => { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10); };
+const daysUntil = (iso: string) => Math.round((Date.parse(`${iso}T12:00:00Z`) - Date.parse(`${todayIst()}T12:00:00Z`)) / 86_400_000);
 
 /**
  * Janus as the owner's business advisor: how each area stands, what it sees and why it matters,
@@ -43,7 +44,7 @@ export function Advisor({ company }: { company: PortfolioCompany }) {
   const failed = (runs.data ?? []).filter((run) => run.status === "failed" && run.createdAt.slice(0, 10) >= weekAgo);
   const incidents = [
     ...company.compliance.filter((item) => item.status === "overdue").map((item) => ({ key: item.key, text: `${item.label} for ${item.period} was due ${day(item.dueOn)} and is not recorded as filed.`, href: `/portfolio?view=compliance&company=${company.id}` })),
-    ...(company.support?.urgent ? [{ key: "urgent", text: `${company.support.urgent} urgent support ticket${company.support.urgent === 1 ? " is" : "s are"} open.`, href: "/tickets?workspace=customer-support" }] : []),
+    ...(company.support?.urgent ? [{ key: "urgent", text: `${company.support.urgent} urgent support ticket${company.support.urgent === 1 ? " is" : "s are"} open.`, href: "/workspace/customer-support?view=tickets" }] : []),
     ...failed.map((run) => ({ key: run.id, text: `A workflow run failed on ${day(run.createdAt.slice(0, 10))}${typeof run.result.error === "string" ? `: ${run.result.error}` : "."}`, href: `/automations/${run.workflowId}?workspace=business&tab=runs` })),
   ];
 

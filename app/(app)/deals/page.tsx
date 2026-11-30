@@ -1,37 +1,66 @@
 "use client";
 
-import { useMemo, useState, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  RefreshCw, Building2, Loader2, Search, CalendarClock, Zap,
-  LayoutGrid, List, Settings2, ArrowUpDown, ArrowUp, ArrowDown,
-  Eye, MoreHorizontal, Pencil, X, SlidersHorizontal, Clock,
-  ChevronLeft, ChevronRight,
+  RefreshCw, Loader2, Search, CalendarClock, LayoutGrid, List, Settings2, ArrowUpDown,
+  Eye, MoreHorizontal, Pencil, X, SlidersHorizontal, Clock, Plus, UserPlus, CalendarDays,
 } from "lucide-react";
 import { toast } from "sonner";
 import { can } from "@/lib/permissions";
 import { useApi } from "@/lib/api/use-api";
-import { useAllRows } from "@/lib/api/use-all-rows";
-import { api, message } from "@/lib/api/client";
-import type { Deal } from "@/lib/api/types";
+import { api, apiPage, message } from "@/lib/api/client";
+import type { Deal, Lead } from "@/lib/api/types";
 import { useSession } from "@/components/auth/session-provider";
 import { PageHeader } from "@/components/shared/page-header";
 import { formatCurrencyINR, formatRelativeTime, cn } from "@/lib/utils";
+import { useFieldAccess } from "@/lib/field-access";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { usePipelineConfig, barColor } from "@/lib/hooks/use-pipeline-config";
 import { useCrmContext } from "@/lib/hooks/use-crm-context";
-import { columnBg, columnBorder } from "@/components/crm/deals/constants";
+import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
+import { Badge } from "@/components/ui/badge";
 import { DealCard } from "@/components/crm/deals/deal-card";
-import { StageSettingsDialog } from "@/components/crm/deals/stage-settings-dialog";
+import { PipelineStagesDialog } from "@/components/crm/pipeline-stages-dialog";
 import { DealDetailSheet } from "@/components/crm/deals/deal-detail-sheet";
+import { DealForm } from "@/components/deals/deal-form";
+import { LostReasonFields } from "@/components/crm/lost-reason-fields";
+import type { LostCategory } from "@/lib/lost-reasons";
+import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
+import { useCrmLabel } from "@/components/crm/crm-picker";
+import { SavedViews } from "@/components/crm/saved-views";
+import { companyDay, formatDate, formatNumber } from "@/lib/format";
 
-const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const todayIst = () => companyDay();
+const COLUMN_PAGE = 20;
 
 type ViewMode = "board" | "table";
-type SortKey = "name" | "amount" | "stage" | "expectedCloseAt" | "updatedAt" | "customerName";
-type SortDir = "asc" | "desc";
+type StageTotal = { stage: string; count: number; amount: string };
+
+// Every filter is in the page link: shareable, and Back returns to the filters before.
+const DEAL_FILTERS = {
+  q: "",
+  stage: "all",
+  owner: "all",
+  status: "all",
+  closing: "all",
+  stale: "",
+  sort: "updated",
+};
+
+const SORTS = [
+  ["updated", "Recently changed"],
+  ["newest", "Newest first"],
+  ["oldest", "Oldest first"],
+  ["close", "Close date"],
+  ["amount", "Deal value"],
+] as const;
 
 function useLocalPref<T extends string>(key: string, fallback: T): [T, (v: T) => void] {
   const [val, setVal] = useState<T>(() => {
@@ -43,484 +72,271 @@ function useLocalPref<T extends string>(key: string, fallback: T): [T, (v: T) =>
 
 export default function DealsPage() {
   const session = useSession();
-  const { crms, multiCrm } = useCrmContext();
-  const [crmFilter, setCrmFilter] = useState<string>("all");
-  const crmParam = multiCrm && crmFilter !== "all" ? `&crm_id=${crmFilter}` : "";
+  // A role that hides the deal value sees counts, never money (the server sends none).
+  const valueHidden = useFieldAccess().hidden("amount");
+  const { crms, multiCrm, selectedId: crmId } = useCrmContext();
+  const crmLabel = useCrmLabel();
   const canWrite = can(session, "leads:write");
+  const canAssign = can(session, "leads:assign");
   const canAdmin = can(session, "settings:manage");
-  const canReadTeam = can(session, "leads:read_team");
-  const writable = canWrite;
 
-  const pipeline = usePipelineConfig(canAdmin || canReadTeam);
+  const pipeline = usePipelineConfig(true, crmId);
   const { stages, stageMap } = pipeline;
-  const stageOrder = stages.map((s) => s.key);
+
+  const { filters, setFilters, clear, active: filtersActive } = useUrlFilters(DEAL_FILTERS);
+  const [query, setQuery] = useState(filters.q);
+  const [linkQuery, setLinkQuery] = useState(filters.q);
+  if (linkQuery !== filters.q) { setLinkQuery(filters.q); setQuery(filters.q); }
+  useEffect(() => {
+    if (query.trim() === filters.q.trim()) return;
+    const timer = setTimeout(() => setFilters({ q: query.trim() }, { replace: true }), 300);
+    return () => clearTimeout(timer);
+  }, [query, filters.q, setFilters]);
 
   const [view, setView] = useLocalPref<ViewMode>("janus:deals:view", "board");
-  const [perPage, setPerPage] = useLocalPref("janus:deals:perPage", "50");
+  const [perPage, setPerPage] = useLocalPref<string>("janus:deals:perPage", "50");
   const pageSize = Number(perPage) || 50;
-
-  const [cursors, setCursors] = useState(["0"]);
-  const result = useApi<Deal[]>(`/deals?after_id=${cursors.at(-1)}&limit=${pageSize}${crmParam}`);
-  const deals = result.data ?? [];
-  const everyDeal = useAllRows<Deal>(`/deals?_=1${crmParam}`);
-  const allDeals = everyDeal.data ?? deals;
-  const [query, setQuery] = useState("");
-  const [dragOverStage, setDragOverStage] = useState<string | null>(null);
-  const [editing, setEditing] = useState<Deal | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [closeFilter, setCloseFilter] = useState<"all" | "closing" | "slipped" | "undated" | "mine" | "stale">("all");
-  const [sortKey, setSortKey] = useState<SortKey>("updatedAt");
-  const [sortDir, setSortDir] = useState<SortDir>("desc");
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [stageSettingsOpen, setStageSettingsOpen] = useState(false);
-  const [stageFilter, setStageFilter] = useState<string>("all");
+  const [version, setVersion] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-
+  const [editing, setEditing] = useState<Deal | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [stageSettingsOpen, setStageSettingsOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const today = todayIst();
-  const monthEnd = `${today.slice(0, 7)}-31`;
 
-  const open = allDeals.filter((d) => !["won", "lost"].includes(d.stage));
-  const closing = open.filter((d) => d.expectedCloseAt && d.expectedCloseAt >= today && d.expectedCloseAt <= monthEnd);
-  const slipped = open.filter((d) => d.expectedCloseAt && d.expectedCloseAt < today);
-  const undated = open.filter((d) => !d.expectedCloseAt);
-  const staleDays = 7;
-  const staleCutoff = new Date(Date.now() - staleDays * 86400000).toISOString();
-  const stale = open.filter((d) => d.updatedAt < staleCutoff);
-  const sumOf = (list: Deal[]) => list.reduce((s, d) => s + Number(d.amount), 0);
+  // The filters every view shares (the stage filter narrows the table; the board shows every stage).
+  const base = {
+    q: filters.q.trim(),
+    owner: filters.owner !== "all" ? filters.owner : null,
+    status: filters.status !== "all" ? filters.status : null,
+    closing: filters.closing !== "all" ? filters.closing : null,
+    stale: filters.stale === "1",
+    crm_id: multiCrm && crmId ? crmId : null,
+  };
+  const boardQuery = apiQuery(base);
+  const tableQuery = apiQuery({ ...base, stage: filters.stage !== "all" ? filters.stage : null });
+  const sortParam = filters.sort !== "updated" ? `sort=${filters.sort}` : "";
 
-  const inView = closeFilter === "closing" ? closing : closeFilter === "slipped" ? slipped : closeFilter === "undated" ? undated : closeFilter === "mine" ? allDeals.filter((d) => d.ownerId === session.user.id) : closeFilter === "stale" ? stale : deals;
-  const searched = inView.filter((d) => `${d.name} ${d.customerName} ${d.company}`.toLowerCase().includes(query.toLowerCase()));
-  const filtered = stageFilter === "all" ? searched : searched.filter((d) => d.stage === stageFilter);
-
-  const sorted = useMemo(() => {
-    const list = [...filtered];
-    const dir = sortDir === "asc" ? 1 : -1;
-    list.sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === "amount") cmp = Number(a.amount) - Number(b.amount);
-      else if (sortKey === "name") cmp = a.name.localeCompare(b.name);
-      else if (sortKey === "customerName") cmp = (a.customerName ?? "").localeCompare(b.customerName ?? "");
-      else if (sortKey === "stage") cmp = stageOrder.indexOf(a.stage) - stageOrder.indexOf(b.stage);
-      else if (sortKey === "expectedCloseAt") cmp = (a.expectedCloseAt ?? "9999").localeCompare(b.expectedCloseAt ?? "9999");
-      else cmp = (a.updatedAt ?? "").localeCompare(b.updatedAt ?? "");
-      return cmp * dir;
-    });
-    return list;
-  }, [filtered, sortKey, sortDir, stageOrder]);
-
-  const openValue = filtered.filter((d) => !["won", "lost"].includes(d.stage)).reduce((s, d) => s + Number(d.amount), 0);
-  const weightedValue = filtered.filter((d) => !["won", "lost"].includes(d.stage)).reduce((s, d) => {
-    const prob = stageMap.get(d.stage)?.probability ?? 0;
-    return s + Number(d.amount) * prob / 100;
-  }, 0);
-
+  // Per-stage counts and values over every matching deal, from the server.
+  const board = useApi<StageTotal[]>(`/deals/board?${boardQuery}&v=${version}`);
+  const totals = useMemo(() => new Map((board.data ?? []).map((t) => [t.stage, t])), [board.data]);
+  const sum = (keys: string[]) => keys.reduce((s, k) => s + Number(totals.get(k)?.amount ?? 0), 0);
+  const count = (keys: string[]) => keys.reduce((s, k) => s + (totals.get(k)?.count ?? 0), 0);
+  const openKeys = [...totals.keys()].filter((k) => k !== "won" && k !== "lost");
+  const openCount = count(openKeys);
+  const openValue = sum(openKeys);
+  const weighted = openKeys.reduce((s, k) => s + Number(totals.get(k)?.amount ?? 0) * (stageMap.get(k)?.probability ?? 0) / 100, 0);
+  const won = count(["won"]);
+  const lost = count(["lost"]);
+  const winRate = won + lost ? Math.round((won / (won + lost)) * 100) : null;
   const pipelineStages = stages.filter((s) => s.key !== "won" && s.key !== "lost");
-  const pipelineTotal = Math.max(1, pipelineStages.reduce((s, stage) => s + filtered.filter((d) => d.stage === stage.key).reduce((a, d) => a + Number(d.amount), 0), 0));
+  const pipelineTotal = Math.max(1, sum(pipelineStages.map((s) => s.key)));
 
   const reload = useCallback(() => {
     setRefreshing(true);
-    result.reload();
-    everyDeal.reload();
+    setVersion((v) => v + 1);
     setTimeout(() => setRefreshing(false), 600);
-  }, [result, everyDeal]);
+  }, []);
 
   async function move(deal: Deal, stage: string) {
-    if (!writable || busy || deal.stage === stage) return;
+    if (!canWrite || busy || deal.stage === stage) return;
     if (stage === "lost") { setEditing({ ...deal, stage: stage as Deal["stage"] }); return; }
     setBusy(true);
     try {
       await api<Deal>(`/deals/${deal.id}`, { method: "PUT", body: JSON.stringify({ name: deal.name, amount: deal.amount, stage, expectedCloseAt: deal.expectedCloseAt, lostReason: "", version: deal.version }) });
-      const meta = stageMap.get(stage);
-      toast.success(`Moved to ${meta?.label ?? stage}`);
-      reload();
-    } catch (e) { toast.error(message(e)); reload(); }
-    finally { setBusy(false); }
+      toast.success(`Moved to ${stageMap.get(stage)?.label ?? stage}`);
+    } catch (e) { toast.error(message(e)); }
+    finally { setBusy(false); reload(); }
   }
 
-  function toggleSort(key: SortKey) {
-    if (sortKey === key) setSortDir((d) => d === "asc" ? "desc" : "asc");
-    else { setSortKey(key); setSortDir(key === "amount" ? "desc" : "asc"); }
-  }
-
-  const sortIcon = (col: SortKey) => {
-    if (sortKey !== col) return <ArrowUpDown className="size-3 text-muted-foreground/50" />;
-    return sortDir === "asc" ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />;
-  };
-
-  const toggleSelect = (id: string) => setSelectedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const allSelected = sorted.length > 0 && sorted.every((d) => selectedIds.has(d.id));
-
-  const stageMeta = (key: string) => stageMap.get(key) ?? { key, label: key, color: "bg-slate-500", probability: 0 };
-
-  const myDeals = allDeals.filter((d) => d.ownerId === session.user.id);
-  const wonCount = allDeals.filter((d) => d.stage === "won").length;
-  const lostCount = allDeals.filter((d) => d.stage === "lost").length;
-  const closedCount = wonCount + lostCount;
-  const winRate = closedCount ? Math.round((wonCount / closedCount) * 100) : 0;
-  const avgDealSize = open.length ? Math.round(sumOf(open) / open.length) : 0;
-  const filtersActive = query !== "" || stageFilter !== "all" || closeFilter !== "all" || crmFilter !== "all";
-  const clearFilters = () => { setQuery(""); setStageFilter("all"); setCloseFilter("all"); setCrmFilter("all"); };
+  const resetFilters = () => { setQuery(""); clear(); };
+  const ownerLabel = filters.owner === "me" ? "My pipeline" : filters.owner === "none" ? "Nobody's" : "Owner";
+  const closeLabel = filters.closing === "this_month" ? "Closing this month" : filters.closing === "overdue" ? "Past close date" : filters.closing === "next_30" ? "Next 30 days" : "Expected close";
+  const exportQuery = [view === "table" ? tableQuery : boardQuery, sortParam].filter(Boolean).join("&");
 
   return (
-    <div className="flex h-full flex-col">
+    <div className={cn("flex h-full flex-col", view === "board" && "board-shell")}>
       <PageHeader
-        title="Deal Pipeline"
-        description="Track, manage and close your deals."
+        title="Deals"
+        description={crmLabel ? `Track, manage and close the deals in ${crmLabel}.` : "Track, manage and close your deals."}
         actions={<>
           <Button size="sm" variant="secondary" onClick={reload} disabled={refreshing} aria-label="Refresh">
             {refreshing ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
           </Button>
+          <ExportMenu kind="deals" query={exportQuery} total={view === "board" ? count([...totals.keys()]) : undefined} />
           {canAdmin && <Button size="sm" variant="outline" onClick={() => setStageSettingsOpen(true)}><Settings2 className="size-3.5" /> Stages</Button>}
+          {canWrite && <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-3.5" /> New deal</Button>}
         </>}
       />
 
-      {result.error && <p role="alert" className="mx-6 rounded-lg border border-danger/30 bg-danger/10 px-4 py-2.5 text-sm text-danger">{result.error}</p>}
+      {board.error && <p role="alert" className="mx-4 border border-danger/30 bg-danger/10 px-4 py-2.5 text-sm text-danger sm:mx-6">Your deals could not be read: {board.error}</p>}
 
       {/* ── Toolbar ── */}
-      <div className="flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border px-6 pb-2.5">
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border px-4 pb-2.5 sm:px-6">
         <div className="relative mr-2 w-full sm:w-52">
           <Search className="pointer-events-none absolute left-0 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search deals..." className="h-7 w-full border-0 bg-transparent pl-5 pr-6 text-[13px] text-foreground placeholder:text-muted-foreground/60 outline-none" />
-          {query && <button type="button" onClick={() => setQuery("")} className="absolute right-0 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"><X className="size-3" /></button>}
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search deals, customers…" className="h-7 w-full border-0 bg-transparent pl-5 pr-6 text-[13px] text-foreground outline-none placeholder:text-muted-foreground/60" />
+          {query && <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="absolute right-0 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"><X className="size-3" /></button>}
         </div>
 
-        {/* Stage */}
+        {(
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.stage !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
+                <SlidersHorizontal className="size-3" />{filters.stage === "all" ? "Stage" : stageMap.get(filters.stage)?.label ?? filters.stage}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={() => setFilters({ stage: null })} className={filters.stage === "all" ? "font-semibold" : ""}>All stages</DropdownMenuItem>
+              {stages.map((s) => (
+                <DropdownMenuItem key={s.key} onSelect={() => setFilters({ stage: s.key })} className={filters.stage === s.key ? "font-semibold" : ""}>
+                  <span className={cn("size-2 rounded-full", s.color)} /> {s.label} <span className="ml-auto text-[10px] tabular-nums text-muted-foreground">{totals.get(s.key)?.count ?? 0}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", stageFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-              <SlidersHorizontal className="size-3" />{stageFilter === "all" ? "Stage" : stages.find((s) => s.key === stageFilter)?.label ?? "Stage"}
+            <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.owner !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>{ownerLabel}</button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuItem onSelect={() => setFilters({ owner: null })} className={filters.owner === "all" ? "font-semibold" : ""}>Everyone&apos;s</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFilters({ owner: "me" })} className={filters.owner === "me" ? "font-semibold" : ""}>My pipeline</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFilters({ owner: "none" })} className={filters.owner === "none" ? "font-semibold" : ""}>Nobody&apos;s</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.closing !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
+              <CalendarClock className="size-3" />{closeLabel}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
-            <DropdownMenuItem onSelect={() => setStageFilter("all")} className={stageFilter === "all" ? "font-semibold" : ""}>All stages</DropdownMenuItem>
-            {stages.map((s) => (
-              <DropdownMenuItem key={s.key} onSelect={() => setStageFilter(s.key)} className={stageFilter === s.key ? "font-semibold" : ""}>
-                <span className={cn("size-2 rounded-full", s.color)} /> {s.label} <span className="ml-auto text-[10px] tabular-nums text-muted-foreground">{allDeals.filter((d) => d.stage === s.key).length}</span>
-              </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFilters({ closing: null })} className={filters.closing === "all" ? "font-semibold" : ""}>Any date</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFilters({ closing: "this_month" })} className={filters.closing === "this_month" ? "font-semibold" : ""}>Closing this month</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFilters({ closing: "next_30" })} className={filters.closing === "next_30" ? "font-semibold" : ""}>Closing in the next 30 days</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFilters({ closing: "overdue" })} className={cn(filters.closing === "overdue" && "font-semibold", "text-warning")}>Past their close date</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.status !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
+              {filters.status === "open" ? "Open" : filters.status === "won" ? "Won" : filters.status === "lost" ? "Lost" : "Open, won and lost"}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {([["all", "Open, won and lost"], ["open", "Open only"], ["won", "Won"], ["lost", "Lost"]] as const).map(([k, l]) => (
+              <DropdownMenuItem key={k} onSelect={() => setFilters({ status: k })} className={filters.status === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* Owner */}
-        <button type="button" aria-pressed={closeFilter === "mine"} onClick={() => setCloseFilter(closeFilter === "mine" ? "all" : "mine")} className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", closeFilter === "mine" ? "font-semibold text-accent" : "text-muted-foreground hover:text-foreground")}>
-          My pipeline{myDeals.length > 0 && <span className="ml-0.5 tabular-nums">({myDeals.length})</span>}
+        {/* Going quiet: open, and past the close date or nothing done for 14 days (the same rule as Notifications). */}
+        <button type="button" aria-pressed={filters.stale === "1"} onClick={() => setFilters({ stale: filters.stale === "1" ? null : "1" })} className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.stale === "1" ? "font-semibold text-warning" : "text-muted-foreground hover:text-foreground")} title="Open deals past their close date, or with no activity for 14 days">
+          <Clock className="size-3" />Going quiet
         </button>
 
-        {/* Expected close */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", closeFilter !== "all" && closeFilter !== "mine" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-              <CalendarClock className="size-3" />{closeFilter === "closing" ? "Closing soon" : closeFilter === "slipped" ? "Slipped" : closeFilter === "undated" ? "No date" : closeFilter === "stale" ? "Follow-up" : "Expected close"}
-              {closeFilter === "all" && slipped.length > 0 && <span className="ml-0.5 tabular-nums text-warning">({slipped.length})</span>}
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuItem onSelect={() => setCloseFilter("all")} className={closeFilter === "all" ? "font-semibold" : ""}>All</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setCloseFilter("closing")} className={closeFilter === "closing" ? "font-semibold" : ""}>Closing this month <span className="ml-auto text-[10px] tabular-nums text-muted-foreground">{closing.length}</span></DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setCloseFilter("slipped")} className={cn(closeFilter === "slipped" ? "font-semibold" : "", slipped.length > 0 && "text-warning")}>Slipped past due <span className="ml-auto text-[10px] tabular-nums">{slipped.length}</span></DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setCloseFilter("undated")} className={closeFilter === "undated" ? "font-semibold" : ""}>No close date <span className="ml-auto text-[10px] tabular-nums text-muted-foreground">{undated.length}</span></DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setCloseFilter("stale")} className={closeFilter === "stale" ? "font-semibold" : ""}>Needs follow-up <span className="ml-auto text-[10px] tabular-nums text-muted-foreground">{stale.length}</span></DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        {/* At risk — slipped deals */}
-        <button type="button" aria-pressed={closeFilter === "slipped"} onClick={() => setCloseFilter(closeFilter === "slipped" ? "all" : "slipped")} className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", closeFilter === "slipped" ? "font-semibold text-warning" : "text-muted-foreground hover:text-foreground")}>
-          <Zap className="size-3" />At risk{slipped.length > 0 && <span className="ml-0.5 tabular-nums text-warning">({slipped.length})</span>}
-        </button>
-
-        {/* Follow-up needed — stale deals (no activity 7+ days) */}
-        <button type="button" aria-pressed={closeFilter === "stale"} onClick={() => setCloseFilter(closeFilter === "stale" ? "all" : "stale")} className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", closeFilter === "stale" ? "font-semibold text-accent" : "text-muted-foreground hover:text-foreground")}>
-          <Clock className="size-3" />Follow-up{stale.length > 0 && <span className="ml-0.5 tabular-nums">({stale.length})</span>}
-        </button>
-
-        {multiCrm && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", crmFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-                <Building2 className="size-3" />{crmFilter === "all" ? "CRM" : crms.find((c) => c.id === crmFilter)?.name ?? "CRM"}
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem onSelect={() => setCrmFilter("all")} className={crmFilter === "all" ? "font-semibold" : ""}>All CRMs</DropdownMenuItem>
-              {crms.map((c) => (
-                <DropdownMenuItem key={c.id} onSelect={() => setCrmFilter(c.id)} className={crmFilter === c.id ? "font-semibold" : ""}>{c.name}</DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+        <SavedViews list="deals" />
         {filtersActive && (
-          <button type="button" onClick={clearFilters} className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
-            <X className="size-3 inline" /> Clear
+          <button type="button" onClick={resetFilters} className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
+            <X className="inline size-3" /> Clear
           </button>
         )}
 
         <div className="ml-auto flex items-center gap-1">
-          {result.data && <span className="hidden text-[11px] tabular-nums text-muted-foreground sm:inline">{filtered.length} deals</span>}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
-                <ArrowUpDown className="size-3" />{sortKey === "updatedAt" ? "Last activity" : sortKey === "amount" ? "Deal value" : sortKey === "name" ? "Deal name" : sortKey === "expectedCloseAt" ? "Close date" : "Pipeline stage"}
+                <ArrowUpDown className="size-3" />{SORTS.find(([k]) => k === filters.sort)?.[1] ?? "Recently changed"}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {([["updatedAt", "Last activity"], ["amount", "Deal value"], ["name", "Deal name"], ["expectedCloseAt", "Close date"], ["stage", "Pipeline stage"]] as const).map(([k, l]) => (
-                <DropdownMenuItem key={k} onSelect={() => toggleSort(k)} className={sortKey === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
+              {SORTS.filter(([k]) => !valueHidden || k !== "amount").map(([k, l]) => (
+                <DropdownMenuItem key={k} onSelect={() => setFilters({ sort: k })} className={filters.sort === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
           <div className="hidden h-4 w-px bg-border sm:block" />
-          {([["board", LayoutGrid], ["table", List]] as const).map(([v, Icon]) => (
-            <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v as ViewMode)} className={cn("p-1 transition-colors", view === v ? "text-foreground" : "text-muted-foreground/50 hover:text-muted-foreground")}><Icon className="size-3.5" /></button>
+          {([["board", LayoutGrid, "Board"], ["table", List, "Table"]] as const).map(([v, Icon, name]) => (
+            <button key={v} type="button" aria-label={`${name} view`} aria-pressed={view === v} onClick={() => setView(v)} className={cn("p-1 transition-colors", view === v ? "text-foreground" : "text-muted-foreground/50 hover:text-muted-foreground")}><Icon className="size-3.5" /></button>
           ))}
         </div>
       </div>
 
-      {/* ── Stats strip ── */}
-      {result.data && filtered.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-6 py-1.5 text-[11px] tabular-nums text-muted-foreground">
-          <span><span className="font-semibold text-foreground">{open.length}</span> open deals</span>
-          <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>
-          <span><span className="font-semibold text-foreground">{formatCurrencyINR(weightedValue)}</span> weighted forecast</span>
-          <span><span className="font-semibold text-foreground">{winRate}%</span> win rate</span>
-          {avgDealSize > 0 && <span>avg <span className="font-semibold text-foreground">{formatCurrencyINR(avgDealSize)}</span></span>}
-          {slipped.length > 0 && <span className="text-warning"><span className="font-semibold">{slipped.length}</span> at risk</span>}
-          {stale.length > 0 && <span className="text-accent"><span className="font-semibold">{stale.length}</span> need follow-up</span>}
-          {closing.length > 0 && <span className="text-success"><span className="font-semibold">{closing.length}</span> in forecast</span>}
+      {/* ── Totals over every matching deal ── */}
+      {board.data && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[11px] tabular-nums text-muted-foreground sm:px-6">
+          <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open deals</span>
+          {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>}
+          {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(weighted)}</span> weighted by stage</span>}
+          {winRate !== null && <span><span className="font-semibold text-foreground">{winRate}%</span> won of {formatNumber(won + lost)} closed</span>}
         </div>
       )}
 
-      {/* Pipeline bar */}
-      {result.data && view === "board" && (
-        <div className="px-6 pb-2">
-          <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-2">
+      {board.data && view === "board" && !valueHidden && (
+        <div className="px-4 pb-2 sm:px-6">
+          <div className="flex h-2 w-full overflow-hidden bg-surface-2">
             {pipelineStages.map((stage) => {
-              const stageVal = filtered.filter((d) => d.stage === stage.key).reduce((a, d) => a + Number(d.amount), 0);
-              const pct = (stageVal / pipelineTotal) * 100;
+              const value = Number(totals.get(stage.key)?.amount ?? 0);
+              const pct = (value / pipelineTotal) * 100;
               if (pct < 0.5) return null;
-              return (
-                <button
-                  key={stage.key}
-                  type="button"
-                  onClick={() => setStageFilter(stageFilter === stage.key ? "all" : stage.key)}
-                  className={cn("h-full transition-all hover:brightness-110", barColor(stage.color), stageFilter === stage.key && "ring-1 ring-foreground/20")}
-                  style={{ width: `${pct}%` }}
-                  title={`${stage.label}: ${formatCurrencyINR(stageVal)} (${filtered.filter((d) => d.stage === stage.key).length})`}
-                />
-              );
+              return <span key={stage.key} className={cn("h-full", barColor(stage.color))} style={{ width: `${pct}%` }} title={`${stage.label}: ${formatCurrencyINR(value)} (${totals.get(stage.key)?.count ?? 0})`} />;
             })}
           </div>
         </div>
       )}
 
-      {!result.data && !result.error && (
-        <div role="status" className="space-y-1 px-6 py-4">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="flex items-center gap-3 py-2">
-              <div className="h-4 w-4 animate-pulse rounded bg-surface-2" />
-              <div className="h-4 w-32 animate-pulse rounded bg-surface-2" />
-              <div className="h-4 w-24 animate-pulse rounded bg-surface-2" />
-              <div className="h-4 w-16 animate-pulse rounded bg-surface-2" />
-              <div className="h-4 flex-1 animate-pulse rounded bg-surface-2" />
-              <div className="h-4 w-20 animate-pulse rounded bg-surface-2" />
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Board View */}
-      {result.data && view === "board" && (
-        <>
-          {filtered.length === 0 && <p className="px-6 pt-4 text-sm text-muted-foreground">No deals match your filters.</p>}
-          <div className="flex min-h-0 flex-1 overflow-x-auto px-6 py-3">
-            <div className="flex min-h-0 flex-1 gap-3">
-              {stages.map((stage) => {
-                const items = filtered.filter((d) => d.stage === stage.key);
-                const stageVal = items.reduce((s, d) => s + Number(d.amount), 0);
-                const colBg = columnBg(stage.color);
-                const colBorder = columnBorder(stage.color);
-                return (
-                  <section
-                    key={stage.key}
-                    aria-label={`${stage.label} deals`}
-                    onDragOver={(e) => { if (writable && !busy) { e.preventDefault(); setDragOverStage(stage.key); } }}
-                    onDragLeave={() => setDragOverStage(null)}
-                    onDrop={(e) => { e.preventDefault(); setDragOverStage(null); const deal = deals.find((d) => d.id === e.dataTransfer.getData("text/plain")); if (deal) void move(deal, stage.key); }}
-                    className={cn(
-                      "flex min-w-[250px] flex-1 flex-col border transition-colors",
-                      colBorder,
-                      dragOverStage === stage.key && "ring-2 ring-accent/40",
-                    )}
-                  >
-                    {/* Column header */}
-                    <div className={cn("flex items-center gap-2 px-3 py-2.5 shrink-0", colBg)}>
-                      <span className={cn("size-2.5 shrink-0 rounded-full", stage.color)} />
-                      <h2 className="flex-1 text-xs font-bold uppercase tracking-wider">{stage.label}</h2>
-                      <span className={cn("inline-flex size-5 items-center justify-center text-[10px] font-bold tabular-nums text-white", stage.color)}>{items.length}</span>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <button type="button" className="rounded-md p-0.5 text-muted-foreground/50 hover:text-muted-foreground"><MoreHorizontal className="size-3.5" /></button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem onSelect={() => setStageFilter(stageFilter === stage.key ? "all" : stage.key)}>
-                            <Eye className="size-3.5 mr-2" />{stageFilter === stage.key ? "Show all" : "Filter to this stage"}
-                          </DropdownMenuItem>
-                          {canAdmin && <DropdownMenuItem onSelect={() => setStageSettingsOpen(true)}>
-                            <Settings2 className="size-3.5 mr-2" />Edit stages
-                          </DropdownMenuItem>}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-
-                    {/* Value sub-header */}
-                    <div className={cn("flex items-baseline justify-between px-3 py-1.5 border-b shrink-0", colBorder, colBg)}>
-                      <span className="text-sm font-bold tabular-nums">{formatCurrencyINR(stageVal)}</span>
-                      <span className="text-[10px] text-muted-foreground">{items.length} deal{items.length !== 1 ? "s" : ""}</span>
-                    </div>
-
-                    {/* Cards */}
-                    <div className={cn("flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2", colBg)}>
-                      {items.map((deal) => (
-                        <DealCard key={deal.id} deal={deal} writable={writable} busy={busy} today={today} sessionUserId={session.user.id} sessionUserName={session.user.name} stageColor={stage.color} stages={stages} onEdit={() => setEditing(deal)} onMove={(s) => move(deal, s)} onDragStart={(e) => { e.dataTransfer.setData("text/plain", deal.id); e.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => setDragOverStage(null)} />
-                      ))}
-                      {items.length === 0 && (
-                        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center">
-                          <p className="text-xs font-medium text-muted-foreground">No deals here</p>
-                          <p className="text-[11px] text-muted-foreground/70">Drag a deal or add a new one.</p>
-                        </div>
-                      )}
-                    </div>
-                  </section>
-                );
-              })}
-            </div>
-          </div>
-        </>
-      )}
-
-      {/* Table View */}
-      {result.data && view === "table" && (
-        <div className="flex-1 overflow-auto px-6 py-3">
-          {sorted.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 py-16 text-center">
-              <LayoutGrid className="size-8 text-muted-foreground/20" />
-              <p className="text-sm font-medium">No deals match your filters</p>
-              <p className="text-xs text-muted-foreground">Try adjusting your search or filters.</p>
-            </div>
-          ) : (
-            <>
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border/50 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                    <th className="w-8 pb-2 pr-2"><Checkbox checked={allSelected} onCheckedChange={(c) => setSelectedIds(c ? new Set(sorted.map((d) => d.id)) : new Set())} /></th>
-                    <th className="cursor-pointer select-none pb-2 pr-3" onClick={() => toggleSort("name")}><span className="inline-flex items-center gap-1">Deal name {sortIcon("name")}</span></th>
-                    {multiCrm && <th className="pb-2 pr-3">Workspace</th>}
-                    <th className="cursor-pointer select-none pb-2 pr-3" onClick={() => toggleSort("customerName")}><span className="inline-flex items-center gap-1">Account {sortIcon("customerName")}</span></th>
-                    <th className="cursor-pointer select-none pb-2 pr-3 text-right" onClick={() => toggleSort("amount")}><span className="inline-flex items-center gap-1 justify-end">Deal value {sortIcon("amount")}</span></th>
-                    <th className="cursor-pointer select-none pb-2 pr-3" onClick={() => toggleSort("stage")}><span className="inline-flex items-center gap-1">Pipeline stage {sortIcon("stage")}</span></th>
-                    <th className="cursor-pointer select-none pb-2 pr-3" onClick={() => toggleSort("expectedCloseAt")}><span className="inline-flex items-center gap-1">Expected close {sortIcon("expectedCloseAt")}</span></th>
-                    <th className="pb-2 pr-3">Assignment</th>
-                    <th className="cursor-pointer select-none pb-2 pr-3" onClick={() => toggleSort("updatedAt")}><span className="inline-flex items-center gap-1">Last activity {sortIcon("updatedAt")}</span></th>
-                    <th className="w-10 pb-2" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {sorted.map((deal) => {
-                    const overdue = deal.expectedCloseAt && deal.expectedCloseAt < today && !["won", "lost"].includes(deal.stage);
-                    const sm = stageMeta(deal.stage);
-                    return (
-                      <tr key={deal.id} className={cn("group border-b border-border/30 transition-colors hover:bg-surface-2/40", selectedIds.has(deal.id) && "bg-accent/5")}>
-                        <td className="py-2 pr-2"><Checkbox checked={selectedIds.has(deal.id)} onCheckedChange={() => toggleSelect(deal.id)} /></td>
-                        <td className="py-2 pr-3">
-                          <Link href={`/deals/${deal.id}`} className="text-xs font-medium hover:text-accent">{deal.name}</Link>
-                        </td>
-                        {multiCrm && <td className="py-2 pr-3 text-xs text-muted-foreground">{crms.find((c) => c.id === deal.crmId)?.name ?? "—"}</td>}
-                        <td className="max-w-[140px] truncate py-2 pr-3 text-xs text-muted-foreground">{deal.customerName || deal.company || "—"}</td>
-                        <td className="py-2 pr-3 text-right text-xs font-semibold tabular-nums">{formatCurrencyINR(Number(deal.amount), false)}</td>
-                        <td className="py-2 pr-3">
-                          {writable ? (
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <button type="button" className="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-xs transition-colors hover:bg-surface-2">
-                                  <span className={cn("size-2 rounded-full", sm.color)} /> {sm.label}
-                                </button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="start">
-                                {stages.map((s) => (
-                                  <DropdownMenuItem key={s.key} onSelect={() => move(deal, s.key)} className={deal.stage === s.key ? "font-semibold" : ""}>
-                                    <span className={cn("size-2 rounded-full", s.color)} /> {s.label}
-                                  </DropdownMenuItem>
-                                ))}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          ) : <span className="inline-flex items-center gap-1.5 text-xs"><span className={cn("size-2 rounded-full", sm.color)} />{sm.label}</span>}
-                        </td>
-                        <td className={cn("py-2 pr-3 text-xs", overdue ? "text-warning font-medium" : "text-muted-foreground")}>{deal.expectedCloseAt || "—"}</td>
-                        <td className="max-w-[100px] truncate py-2 pr-3 text-xs text-muted-foreground">{deal.ownerId === session.user.id ? session.user.name : deal.ownerName || "—"}</td>
-                        <td className="py-2 pr-3 text-xs text-muted-foreground">{formatRelativeTime(deal.updatedAt)}</td>
-                        <td className="py-2">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild><button type="button" className="rounded p-1 opacity-0 transition-opacity hover:bg-surface-2 group-hover:opacity-100"><MoreHorizontal className="size-3.5 text-muted-foreground" /></button></DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem asChild><Link href={`/deals/${deal.id}`}><Eye className="size-3.5 mr-2" /> View</Link></DropdownMenuItem>
-                              {writable && <DropdownMenuItem onClick={() => setEditing(deal)}><Pencil className="size-3.5 mr-2" /> Edit</DropdownMenuItem>}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {selectedIds.size > 0 && (
-                <div className="sticky bottom-0 mt-2 flex items-center gap-3 rounded-md bg-accent/10 px-4 py-2 text-xs">
-                  <span className="font-semibold text-accent">{selectedIds.size} selected</span>
-                  <span className="text-muted-foreground tabular-nums">{formatCurrencyINR([...selectedIds].reduce((s, id) => { const d = sorted.find((x) => x.id === id); return s + Number(d?.amount ?? 0); }, 0))}</span>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Pagination */}
-      {result.data && view === "table" && (
-        <div className="flex items-center justify-between border-t border-border/40 px-6 py-2.5">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span>Rows per page</span>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button type="button" className="inline-flex items-center gap-1 rounded-md bg-surface-2/60 px-2 py-1 text-xs font-medium text-foreground hover:bg-surface-2">{pageSize}</button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                {["25", "50", "100"].map((n) => (
-                  <DropdownMenuItem key={n} onSelect={() => { setPerPage(n as typeof perPage); setCursors(["0"]); }} className={perPage === n ? "font-semibold" : ""}>{n}</DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-          <div className="flex items-center gap-1 text-xs text-muted-foreground">
-            <span>Page {cursors.length}</span>
-            <button
-              type="button"
-              disabled={cursors.length === 1}
-              onClick={() => setCursors(cursors.slice(0, -1))}
-              className="rounded-md p-1 transition-colors hover:bg-surface-2 disabled:opacity-30"
-            >
-              <ChevronLeft className="size-4" />
-            </button>
-            <button
-              type="button"
-              disabled={deals.length < pageSize}
-              onClick={() => setCursors([...cursors, deals.at(-1)!.id])}
-              className="rounded-md p-1 transition-colors hover:bg-surface-2 disabled:opacity-30"
-            >
-              <ChevronRight className="size-4" />
-            </button>
+      {view === "board" ? (
+        // Phones stack the stages one under another (the page scrolls); wider screens lay them side
+        // by side, each column scrolling on its own.
+        <div className="flex min-h-0 flex-1 px-4 py-3 sm:px-6 md:overflow-x-auto">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 md:flex-row">
+            {stages.filter((s) => filters.stage === "all" || s.key === filters.stage).filter((s) => filters.status === "all" || (filters.status === "open" ? s.key !== "won" && s.key !== "lost" : s.key === filters.status)).map((stage) => (
+              <StageColumn
+                key={`${stage.key}|${boardQuery}|${sortParam}|${version}`}
+                stage={stage}
+                stages={stages}
+                query={`${boardQuery}${sortParam ? `&${sortParam}` : ""}`}
+                total={totals.get(stage.key)}
+                writable={canWrite}
+                busy={busy}
+                today={today}
+                canAdmin={canAdmin}
+                onEditStages={() => setStageSettingsOpen(true)}
+                onEdit={setEditing}
+                onMove={move}
+              />
+            ))}
           </div>
         </div>
+      ) : (
+        <DealsTable
+          query={tableQuery}
+          sortParam={sortParam}
+          pageSize={pageSize}
+          setPerPage={setPerPage}
+          version={version}
+          stages={stages}
+          stageMap={stageMap}
+          crms={multiCrm ? crms : null}
+          writable={canWrite}
+          canAssign={canAssign}
+          today={today}
+          sessionUserId={session.user.id}
+          sessionUserName={session.user.name}
+          onEdit={setEditing}
+          onMove={move}
+          onChanged={reload}
+        />
       )}
 
-      <StageSettingsDialog open={stageSettingsOpen} onOpenChange={setStageSettingsOpen} pipeline={pipeline} allDeals={allDeals} />
+      {pipeline.workspaceId && <PipelineStagesDialog crmId={pipeline.workspaceId} open={stageSettingsOpen} onOpenChange={setStageSettingsOpen} onSaved={() => { pipeline.reload(); reload(); }} />}
+
+      <NewDealDialog open={creating} onOpenChange={setCreating} crmParam={multiCrm && crmId ? `&crm_id=${crmId}` : ""} onSaved={() => { setCreating(false); reload(); }} />
 
       {editing && (
         <DealDetailSheet
@@ -528,13 +344,354 @@ export default function DealsPage() {
           open
           onOpenChange={(o) => { if (!o) setEditing(null); }}
           stages={stages}
-          writable={writable}
+          writable={canWrite}
           sessionUserId={session.user.id}
           sessionUserName={session.user.name}
-          onMove={(stage) => { move(editing, stage); setEditing(null); }}
+          onMove={(stage) => { void move(editing, stage); setEditing(null); }}
           onSaved={() => { setEditing(null); reload(); toast.success("Deal saved"); }}
         />
       )}
     </div>
+  );
+}
+
+type Stage = ReturnType<typeof usePipelineConfig>["stages"][number];
+
+/** One stage of the board: its count and value over every matching deal, and its cards a page at a time. */
+function StageColumn({
+  stage, stages, query, total, writable, busy, today, canAdmin, onEditStages, onEdit, onMove,
+}: {
+  stage: Stage;
+  stages: Stage[];
+  query: string;
+  total?: StageTotal;
+  writable: boolean;
+  busy: boolean;
+  today: string;
+  canAdmin: boolean;
+  onEditStages: () => void;
+  onEdit: (deal: Deal) => void;
+  onMove: (deal: Deal, stage: string) => void;
+}) {
+  const session = useSession();
+  const [items, setItems] = useState<Deal[] | null>(null);
+  const [error, setError] = useState("");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [over, setOver] = useState(false);
+  const load = useCallback(async (after: string, signal?: AbortSignal) => {
+    const { rows } = await apiPage<Deal>(`/deals?stage=${encodeURIComponent(stage.key)}&limit=${COLUMN_PAGE}&after_id=${after}${query ? `&${query}` : ""}`, { signal });
+    return rows;
+  }, [stage.key, query]);
+  useEffect(() => {
+    const controller = new AbortController();
+    load("0", controller.signal)
+      .then((rows) => { if (!controller.signal.aborted) setItems(rows); })
+      .catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
+    return () => controller.abort();
+  }, [load]);
+  const more = async () => {
+    if (!items?.length) return;
+    setLoadingMore(true);
+    try { const rows = await load(items[items.length - 1].id); setItems([...items, ...rows]); }
+    catch (e) { toast.error(message(e)); }
+    finally { setLoadingMore(false); }
+  };
+  const shown = items?.length ?? 0;
+  const all = total?.count ?? 0;
+  return (
+    <section
+      aria-label={`${stage.label} deals`}
+      onDragOver={(e) => { if (writable && !busy) { e.preventDefault(); setOver(true); } }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        // The card carries its own deal, so a deal from any column (or page) can be moved.
+        try { const deal = JSON.parse(e.dataTransfer.getData("application/json")) as Deal; if (deal?.id) onMove(deal, stage.key); } catch {}
+      }}
+      className={cn("flex min-w-0 flex-1 flex-col border border-border md:min-w-[250px] bg-surface-2/40 transition-colors", over && "ring-2 ring-accent/40")}
+    >
+      <div className="flex shrink-0 items-center gap-2 bg-surface px-3 py-2.5">
+        <span className={cn("size-2.5 shrink-0 rounded-full", stage.color)} />
+        <h2 className="flex-1 text-xs font-semibold">{stage.label}</h2>
+        <Badge variant="neutral" className="text-[10px] tabular-nums">{formatNumber(all)}</Badge>
+        {canAdmin && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" aria-label={`${stage.label} options`} className="p-0.5 text-muted-foreground/50 hover:text-muted-foreground"><MoreHorizontal className="size-3.5" /></button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={onEditStages}><Settings2 className="mr-2 size-3.5" />Edit stages</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+      <div className="flex shrink-0 items-baseline justify-between border-b border-border bg-surface px-3 pb-2">
+        <span className="text-sm font-bold tabular-nums">{total && total.amount == null ? "" : formatCurrencyINR(Number(total?.amount ?? 0))}</span>
+        <span className="text-[10px] text-muted-foreground">{formatNumber(all)} deal{all !== 1 ? "s" : ""}</span>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+        {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+        {items === null && !error && <div role="status" className="h-16 animate-pulse bg-surface-2" />}
+        {items?.map((deal) => (
+          <DealCard key={deal.id} deal={deal} writable={writable} busy={busy} today={today} sessionUserId={session.user.id} sessionUserName={session.user.name} stageColor={stage.color} stages={stages} onEdit={() => onEdit(deal)} onMove={(s) => onMove(deal, s)} onDragStart={(e) => { e.dataTransfer.setData("text/plain", deal.id); e.dataTransfer.setData("application/json", JSON.stringify(deal)); e.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => setOver(false)} />
+        ))}
+        {items && shown < all && (
+          <button type="button" disabled={loadingMore} onClick={() => void more()} className="py-2 text-xs font-medium text-accent hover:underline disabled:opacity-50">
+            {loadingMore ? "Loading…" : `Show more (${formatNumber(all - shown)} more)`}
+          </button>
+        )}
+        {items?.length === 0 && (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center">
+            <p className="text-xs font-medium text-muted-foreground">No deals here</p>
+            {writable && <p className="text-[11px] text-muted-foreground/70">Drag a deal here to move it.</p>}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+type Member = { user_id: string | number; name: string; status: string };
+
+/** The table: one server page at a time, with a true total, and changes to many deals at once. */
+function DealsTable({
+  query, sortParam, pageSize, setPerPage, version, stages, stageMap, crms, writable, canAssign, today,
+  sessionUserId, sessionUserName, onEdit, onMove, onChanged,
+}: {
+  query: string;
+  sortParam: string;
+  pageSize: number;
+  setPerPage: (v: string) => void;
+  version: number;
+  stages: Stage[];
+  stageMap: Map<string, Stage>;
+  crms: { id: string; name: string }[] | null;
+  writable: boolean;
+  canAssign: boolean;
+  today: string;
+  sessionUserId: string;
+  sessionUserName: string;
+  onEdit: (deal: Deal) => void;
+  onMove: (deal: Deal, stage: string) => void;
+  onChanged: () => void;
+}) {
+  const listKey = `${query}|${sortParam}|${pageSize}`;
+  const valueHidden = useFieldAccess().hidden("amount");
+  const pages = useCursorPages(listKey);
+  const [result, setResult] = useState<{ key: string; rows: Deal[]; total: number | null; error?: string } | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState<null | "owner" | "stage" | "close_date">(null);
+  const [bulkValue, setBulkValue] = useState("");
+  const [bulkLost, setBulkLost] = useState<{ category: LostCategory | ""; note: string }>({ category: "", note: "" });
+  const [saving, setSaving] = useState(false);
+  const people = useApi<Member[]>(canAssign ? "/members/directory" : null);
+  const pageKey = `${listKey}|${pages.after}|${version}`;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiPage<Deal>(`/deals?limit=${pageSize}&after_id=${pages.after}${query ? `&${query}` : ""}${sortParam ? `&${sortParam}` : ""}`, { signal: controller.signal })
+      .then(({ rows, total }) => { if (!controller.signal.aborted) setResult({ key: pageKey, rows, total }); })
+      .catch((e) => { if (!controller.signal.aborted) setResult({ key: pageKey, rows: [], total: null, error: message(e) }); });
+    return () => controller.abort();
+  }, [pageKey, pageSize, pages.after, query, sortParam]);
+
+  const loaded = result && result.key.startsWith(`${listKey}|${pages.after}|`) ? result : null;
+  const rows = loaded?.rows ?? [];
+  const allSelected = rows.length > 0 && rows.every((d) => selected.has(d.id));
+  const toggle = (id: string) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const stageMeta = (key: string) => stageMap.get(key) ?? { key, label: key, color: "bg-slate-500", probability: 0 };
+
+  async function applyBulk() {
+    if (!bulk) return;
+    setSaving(true);
+    try {
+      const body: Record<string, unknown> = { ids: [...selected], action: bulk };
+      if (bulk === "owner") body.ownerId = bulkValue === "none" ? null : bulkValue;
+      if (bulk === "stage") { body.stage = bulkValue; if (bulkValue === "lost") { body.lostCategory = bulkLost.category; body.lostReason = bulkLost.note.trim(); } }
+      if (bulk === "close_date") body.expectedCloseAt = bulkValue;
+      const done = await api<{ changed: number; failed: { id: string; reason: string }[] }>("/deals/bulk", { method: "POST", body: JSON.stringify(body) });
+      if (done.failed.length) toast.warning(`${done.changed} deal${done.changed === 1 ? "" : "s"} changed; ${done.failed.length} not changed`, { description: [...new Set(done.failed.map((f) => f.reason))].slice(0, 2).join(" ") });
+      else toast.success(`${done.changed} deal${done.changed === 1 ? "" : "s"} changed`);
+      setBulk(null);
+      setBulkValue("");
+      setSelected(new Set());
+      onChanged();
+    } catch (e) { toast.error(message(e)); }
+    finally { setSaving(false); }
+  }
+
+  const selectedValue = rows.filter((d) => selected.has(d.id)).reduce((s, d) => s + Number(d.amount), 0);
+  const bulkReady = bulk === "stage" ? Boolean(bulkValue) && (bulkValue !== "lost" || (Boolean(bulkLost.category) && (bulkLost.category !== "other" || Boolean(bulkLost.note.trim())))) : Boolean(bulkValue);
+
+  return (
+    <>
+      <div className="flex-1 overflow-auto px-4 py-3 sm:px-6">
+        {loaded?.error && <p role="alert" className="mb-2 text-sm text-danger">Your deals could not be read: {loaded.error}</p>}
+        {!loaded ? (
+          <div role="status" className="space-y-2 py-2">{Array.from({ length: 8 }).map((_, i) => <div key={i} className="h-6 animate-pulse bg-surface-2" />)}</div>
+        ) : rows.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 py-16 text-center">
+            <LayoutGrid className="size-8 text-muted-foreground/20" />
+            <p className="text-sm font-medium">No deals match your filters</p>
+            <p className="text-xs text-muted-foreground">Try other filters, or clear them.</p>
+          </div>
+        ) : (
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-border/50 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                {writable && <th className="w-8 pb-2 pr-2"><Checkbox aria-label="Select every deal on this page" checked={allSelected} onCheckedChange={(c) => setSelected(c ? new Set(rows.map((d) => d.id)) : new Set())} /></th>}
+                <th className="pb-2 pr-3">Deal</th>
+                {crms && <th className="hidden pb-2 pr-3 md:table-cell">CRM</th>}
+                <th className="hidden pb-2 pr-3 sm:table-cell">Customer</th>
+                {!valueHidden && <th className="pb-2 pr-3 text-right">Value</th>}
+                <th className="pb-2 pr-3">Stage</th>
+                <th className="hidden pb-2 pr-3 sm:table-cell">Expected close</th>
+                <th className="hidden pb-2 pr-3 md:table-cell">Owner</th>
+                <th className="hidden pb-2 pr-3 lg:table-cell">Changed</th>
+                <th className="w-10 pb-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((deal) => {
+                const overdue = deal.expectedCloseAt && deal.expectedCloseAt < today && !["won", "lost"].includes(deal.stage);
+                const sm = stageMeta(deal.stage);
+                return (
+                  <tr key={deal.id} className={cn("group border-b border-border/30 transition-colors hover:bg-surface-2/40", selected.has(deal.id) && "bg-accent/5")}>
+                    {writable && <td className="py-2 pr-2"><Checkbox aria-label={`Select ${deal.name}`} checked={selected.has(deal.id)} onCheckedChange={() => toggle(deal.id)} /></td>}
+                    <td className="py-2 pr-3">
+                      <Link href={`/deals/${deal.id}?workspace=crm-sales`} className="text-xs font-medium hover:text-accent">{deal.name}</Link>
+                      <p className="text-[11px] text-muted-foreground sm:hidden">{deal.customerName || deal.company}</p>
+                    </td>
+                    {crms && <td className="hidden py-2 pr-3 text-xs text-muted-foreground md:table-cell">{crms.find((c) => c.id === deal.crmId)?.name ?? "—"}</td>}
+                    <td className="hidden max-w-[160px] truncate py-2 pr-3 text-xs text-muted-foreground sm:table-cell">{deal.customerName || deal.company || "—"}</td>
+                    {!valueHidden && <td className="py-2 pr-3 text-right text-xs font-semibold tabular-nums">{deal.amount != null ? formatCurrencyINR(Number(deal.amount), false) : ""}</td>}
+                    <td className="py-2 pr-3">
+                      {writable ? (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button type="button" className="inline-flex items-center gap-1.5 px-1.5 py-0.5 text-xs transition-colors hover:bg-surface-2"><span className={cn("size-2 rounded-full", sm.color)} /> {sm.label}</button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="start">
+                            {stages.map((s) => <DropdownMenuItem key={s.key} onSelect={() => onMove(deal, s.key)} className={deal.stage === s.key ? "font-semibold" : ""}><span className={cn("size-2 rounded-full", s.color)} /> {s.label}</DropdownMenuItem>)}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      ) : <span className="inline-flex items-center gap-1.5 text-xs"><span className={cn("size-2 rounded-full", sm.color)} />{sm.label}</span>}
+                    </td>
+                    <td className={cn("hidden py-2 pr-3 text-xs sm:table-cell", overdue ? "font-medium text-warning" : "text-muted-foreground")}>{deal.expectedCloseAt ? formatDate(deal.expectedCloseAt) : "—"}</td>
+                    <td className="hidden max-w-[120px] truncate py-2 pr-3 text-xs text-muted-foreground md:table-cell">{deal.ownerId === sessionUserId ? sessionUserName : deal.ownerName || "Nobody"}</td>
+                    <td className="hidden py-2 pr-3 text-xs text-muted-foreground lg:table-cell">{formatRelativeTime(deal.updatedAt)}</td>
+                    <td className="py-2">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild><button type="button" aria-label={`More for ${deal.name}`} className="p-1 transition-opacity hover:bg-surface-2 sm:opacity-0 sm:group-hover:opacity-100"><MoreHorizontal className="size-3.5 text-muted-foreground" /></button></DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem asChild><Link href={`/deals/${deal.id}?workspace=crm-sales`}><Eye className="mr-2 size-3.5" /> Open</Link></DropdownMenuItem>
+                          {writable && <DropdownMenuItem onSelect={() => onEdit(deal)}><Pencil className="mr-2 size-3.5" /> Edit</DropdownMenuItem>}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <ListPager page={pages.page} perPage={pageSize} shown={rows.length} total={loaded?.total ?? null} noun={["deal", "deals"]} onPrev={pages.prev} onNext={() => { const last = rows.at(-1); if (last) pages.next(last.id); }} nextDisabled={!loaded}>
+        <span>Per page</span>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><button type="button" className="border border-border px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-surface-2">{pageSize}</button></DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {["25", "50", "100"].map((n) => <DropdownMenuItem key={n} onSelect={() => setPerPage(n)} className={String(pageSize) === n ? "font-semibold" : ""}>{n}</DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </ListPager>
+
+      {writable && selected.size > 0 && (
+        <div className="fixed inset-x-2 bottom-4 z-50 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-wrap items-center gap-1 border border-border bg-surface px-3 py-1.5 shadow-xl">
+          <span className="pr-2 text-xs"><span className="font-semibold text-accent">{selected.size}</span> selected{!valueHidden && <> · <span className="tabular-nums">{formatCurrencyINR(selectedValue)}</span></>}</span>
+          {canAssign && <button type="button" onClick={() => { setBulk("owner"); setBulkValue(""); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground"><UserPlus className="size-3" />Owner</button>}
+          <button type="button" onClick={() => { setBulk("stage"); setBulkValue(""); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground"><SlidersHorizontal className="size-3" />Stage</button>
+          <button type="button" onClick={() => { setBulk("close_date"); setBulkValue(today); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground"><CalendarDays className="size-3" />Close date</button>
+          <button type="button" aria-label="Clear selection" onClick={() => setSelected(new Set())} className="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-surface-2 hover:text-foreground"><X className="size-3.5" /></button>
+        </div>
+      )}
+
+      <Dialog open={bulk !== null} onOpenChange={(o) => { if (!o) setBulk(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{bulk === "owner" ? `Give ${selected.size} deal${selected.size === 1 ? "" : "s"} to` : bulk === "stage" ? `Move ${selected.size} deal${selected.size === 1 ? "" : "s"} to` : `New close date for ${selected.size} deal${selected.size === 1 ? "" : "s"}`}</DialogTitle>
+            <DialogDescription>{bulk === "owner" ? "Each deal's lead and open follow-ups go with it to the new owner." : "Each deal is checked as if changed on its own; any that cannot be changed are listed afterwards."}</DialogDescription>
+          </DialogHeader>
+          {bulk === "owner" && (
+            <Select value={bulkValue} onValueChange={setBulkValue}>
+              <SelectTrigger aria-label="New owner"><SelectValue placeholder="Choose a person" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Nobody yet</SelectItem>
+                {(people.data ?? []).filter((p) => p.status === "active").map((p) => <SelectItem key={p.user_id} value={String(p.user_id)}>{p.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          )}
+          {bulk === "stage" && (
+            <>
+              <Select value={bulkValue} onValueChange={setBulkValue}>
+                <SelectTrigger aria-label="New stage"><SelectValue placeholder="Choose a stage" /></SelectTrigger>
+                <SelectContent>{stages.map((s) => <SelectItem key={s.key} value={s.key}>{s.label}</SelectItem>)}</SelectContent>
+              </Select>
+              {bulkValue === "lost" && <LostReasonFields id="bulk-deal-lost" category={bulkLost.category} note={bulkLost.note} onChange={(category, note) => setBulkLost({ category, note })} />}
+            </>
+          )}
+          {bulk === "close_date" && (
+            <div className="flex flex-col gap-1.5"><Label htmlFor="bulk-close">Expected close</Label><Input id="bulk-close" type="date" value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} /></div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setBulk(null)}>Cancel</Button>
+            <Button type="button" disabled={saving || !bulkReady} onClick={() => void applyBulk()}>{saving ? "Saving…" : "Apply"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/** A deal starts from a lead: find the lead, then fill in the deal. */
+function NewDealDialog({ open, onOpenChange, crmParam, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; crmParam: string; onSaved: () => void }) {
+  const [search, setSearch] = useState("");
+  const [debounced, setDebounced] = useState("");
+  const [lead, setLead] = useState<Lead | null>(null);
+  useEffect(() => { const t = setTimeout(() => setDebounced(search.trim()), 250); return () => clearTimeout(t); }, [search]);
+  const found = useApi<Lead[]>(open && !lead ? `/leads?limit=8&sort=last_activity${debounced ? `&q=${encodeURIComponent(debounced)}` : ""}${crmParam}` : null);
+  const choices = (found.data ?? []).filter((l) => l.stage !== "converted" && l.stage !== "lost" && !l.dealId);
+  const close = (o: boolean) => { if (!o) { setLead(null); setSearch(""); } onOpenChange(o); };
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{lead ? `New deal for ${lead.contactName || lead.company || "this lead"}` : "New deal"}</DialogTitle>
+          <DialogDescription>{lead ? "The deal follows the lead's owner and customer." : "Every deal starts from a lead. Find the lead this deal is for."}</DialogDescription>
+        </DialogHeader>
+        {lead ? (
+          <>
+            <DealForm leadId={lead.id} customerName={lead.contactName || lead.company || ""} onSaved={() => { toast.success("Deal created"); close(false); onSaved(); }} />
+            <button type="button" onClick={() => setLead(null)} className="self-start text-xs text-muted-foreground hover:text-foreground">Choose another lead</button>
+          </>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <Input autoFocus value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Name, phone, email or company" aria-label="Find a lead" />
+            <div className="max-h-72 overflow-y-auto border border-border">
+              {found.loading && <p className="p-3 text-xs text-muted-foreground">Looking…</p>}
+              {!found.loading && choices.length === 0 && <p className="p-3 text-xs text-muted-foreground">No open lead without a deal matches. Add the lead on the Leads page first.</p>}
+              {choices.map((l) => (
+                <button key={l.id} type="button" onClick={() => setLead(l)} className="flex w-full items-center justify-between gap-2 border-b border-border/50 px-3 py-2 text-left text-sm last:border-0 hover:bg-surface-2">
+                  <span className="min-w-0"><span className="block truncate font-medium">{l.contactName || l.company || l.phone}</span><span className="block truncate text-[11px] text-muted-foreground">{[l.company, l.phone, l.ownerName].filter(Boolean).join(" · ")}</span></span>
+                  <Badge variant="neutral" className="shrink-0 text-[10px]">{l.stage}</Badge>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

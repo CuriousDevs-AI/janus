@@ -1,5 +1,6 @@
 import type { HrEmployee } from "@/lib/types";
 import type { EngageItem } from "@/lib/stores/hr-engage-store";
+import { formatDate } from "@/lib/format";
 
 export const kudosValues = ["Teamwork", "Customer first", "Ownership", "Going the extra mile", "Learning", "Kindness"] as const;
 export const reactionEmojis = ["👍", "👏", "🎉", "❤️"] as const;
@@ -17,7 +18,7 @@ export function derivedCelebrations(employees: HrEmployee[], today: string, wind
     if (employee.birthDate) {
       const date = `${year}-${employee.birthDate.slice(5)}`;
       const diff = dayDiff(today, date);
-      if (diff >= -1 && diff <= window) out.push({ id: `birthday:${employee.id}:${year}`, kind: "birthday", employee, date, text: diff === 0 ? `It's ${employee.name.split(" ")[0]}'s birthday today!` : diff < 0 ? `${employee.name.split(" ")[0]}'s birthday was yesterday.` : `${employee.name.split(" ")[0]}'s birthday is on ${new Date(`${date}T12:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}.` });
+      if (diff >= -1 && diff <= window) out.push({ id: `birthday:${employee.id}:${year}`, kind: "birthday", employee, date, text: diff === 0 ? `It's ${employee.name.split(" ")[0]}'s birthday today!` : diff < 0 ? `${employee.name.split(" ")[0]}'s birthday was yesterday.` : `${employee.name.split(" ")[0]}'s birthday is on ${formatDate(date, { day: "numeric", month: "short" })}.` });
     }
     const anniversary = `${year}-${employee.joiningDate.slice(5)}`;
     const years = year - Number(employee.joiningDate.slice(0, 4));
@@ -36,7 +37,7 @@ export function timeAgo(iso: string, now = Date.now()) {
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
   const days = Math.round(hours / 24);
-  return days < 30 ? `${days} ${days === 1 ? "day" : "days"} ago` : new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return days < 30 ? `${days} ${days === 1 ? "day" : "days"} ago` : formatDate(iso);
 }
 
 export const itemGroups = (items: EngageItem[], employees: HrEmployee[]) => ["all", ...new Set([...items.map((item) => item.group).filter((group) => group !== "all"), ...employees.map((item) => item.department)])];

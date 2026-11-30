@@ -91,6 +91,7 @@ export function VerifyWaiting({ email }: { email: string }) {
       await api("/auth/resend-verification", { method: "POST", body: JSON.stringify({ email }) });
       rememberVerificationSent(email);
       setWait(RESEND_GAP);
+      // Before sign-in there is no company yet: the time is the reader's own clock, in Indian style.
       const at = new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
       setNotice({ tone: "success", text: `A new link is on its way to ${email} (sent ${at}). It can take a minute.` });
       toast.success("Verification email sent.");

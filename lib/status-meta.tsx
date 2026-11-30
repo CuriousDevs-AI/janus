@@ -100,14 +100,18 @@ export const channelMeta: Record<ChannelType, { label: string; icon: ComponentTy
 export const leadSourceMeta: Record<LeadSource, { label: string; icon: ComponentType<{ className?: string }> }> = {
   website: { label: "Website", icon: Globe },
   whatsapp: { label: "WhatsApp", icon: MessageCircle },
+  email: { label: "Email", icon: Mail },
   phone_call: { label: "Phone Calls & Missed Calls", icon: Phone },
   webhook: { label: "Custom Webhook", icon: Webhook },
   api: { label: "REST API", icon: Code2 },
   csv_import: { label: "CSV Import", icon: FileSpreadsheet },
   meta_lead_ads: { label: "Meta Lead Ads", icon: Megaphone },
+  messenger: { label: "Messenger", icon: MessageCircle },
+  instagram_dm: { label: "Instagram Direct", icon: MessageCircle },
   indiamart: { label: "IndiaMART", icon: Store },
   manual: { label: "Manual", icon: PenLine },
   referral: { label: "Referral", icon: Users },
+  booking_link: { label: "Booking link", icon: CalendarClock },
 };
 
 export const automationTriggerMeta: Record<AutomationTriggerKind, string> = {

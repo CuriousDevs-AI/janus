@@ -9,6 +9,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from janus_api.core.config import get_settings
+from janus_api.portfolio import schemas
+from janus_api.portfolio.intelligence import SYSTEM, facts_for
 from tests.conftest import Mailbox
 from tests.helpers import signup
 from tests.test_ai import provider_transport
@@ -241,7 +243,7 @@ async def test_free_providers_each_keep_their_own_key_and_fixed_address(
     company = listed["companies"][0]["id"]
     for provider, model in (
         ("openrouter", "meta-llama/llama-3.3-70b-instruct:free"),
-        ("groq", "llama-3.3-70b-versatile"),
+        ("groq", "openai/gpt-oss-120b"),
     ):
         saved = await client.put(
             f"/v1/portfolio/companies/{company}/ai/{provider}",
@@ -306,3 +308,51 @@ async def test_quiet_leads_are_open_leads_nobody_has_touched_for_three_days(
     [quiet] = crm["quietList"]
     # Counted in whole days in India, so five days ago is 5 or, near midnight, 6.
     assert quiet["name"] == "Meera Traders" and quiet["days"] in (5, 6)
+
+
+async def test_the_model_is_told_follow_ups_due_and_won_deals_not_invoiced(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    summary = await client.get("/v1/portfolio/summary", headers=owner.headers)
+    assert summary.status_code == 200, summary.text
+    view = schemas.PortfolioSummary.model_validate(summary.json())
+    [company] = view.companies
+    name = company.name
+    lines = [source.text for source in facts_for(view)]
+    assert f"{name} lead follow-ups due today: 0; overdue (date passed): 0." in lines
+    assert f"{name} deals won this period with no invoice raised yet: 0, worth ₹0." in lines
+
+    busy = company.model_copy(
+        update={
+            "crm": company.crm.model_copy(
+                update={
+                    "followUpsToday": 8,
+                    "followUpsOverdue": 1,
+                    "followUpList": [
+                        schemas.DueFollowUp(id="46", name="Overflow Lead", on="2026-11-30")
+                    ],
+                }
+            ),
+            "wonNotInvoiced": 3,
+            "wonNotInvoicedValue": "1170000.00",
+        }
+    )
+    texts = {
+        source.text: source.id
+        for source in facts_for(view.model_copy(update={"companies": [busy]}))
+    }
+    assert (
+        f"{name} lead follow-ups due today: 8; overdue (date passed): 1."
+        " Earliest due: Overflow Lead (2026-11-30)." in texts
+    )
+    won = f"{name} deals won this period with no invoice raised yet: 3, worth ₹11.7L."
+    # Numbered like every other fact, so the model can cite it.
+    assert re.fullmatch(r"F\d+", texts[won])
+
+    # Without money, the won-not-invoiced line is left out rather than shown as 0.
+    hidden = view.model_copy(update={"companies": [busy.model_copy(update={"money": None})]})
+    assert not any("no invoice raised" in source.text for source in facts_for(hidden))
+
+    # Hinglish typed in Roman letters is answered in Roman letters.
+    assert "Roman-letter Hinglish answer, never Devanagari" in SYSTEM

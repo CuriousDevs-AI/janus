@@ -1,3 +1,5 @@
+import type { Report } from "@/lib/ai/report";
+
 /** What the /portfolio API returns. Money is a decimal string in rupees. */
 
 export type BusinessModel = "" | "trading" | "retail" | "import_export" | "manufacturing" | "services" | "warehousing" | "holding" | "not_started";
@@ -231,7 +233,7 @@ export type PortfolioKey = { provider: AiProvider; model: string; keyLastFour: s
 export type PortfolioModels = { options: PortfolioModel[]; companies: PortfolioAiCompany[]; free: PortfolioFreeProvider[]; portfolioKeys: PortfolioKey[]; canAddKeys: boolean };
 /** A figure (F), an approved fact (K) or a document passage (D) an answer cited. */
 export type PortfolioSource = { id: string; kind: "figure" | "knowledge" | "document"; company: string; text: string; title: string | null };
-export type PortfolioAsked = { id: string; question: string; answer: string; model: string; sources: PortfolioSource[]; grounded: boolean; costUsd: string | null; suggested: string[]; createdAt: string };
+export type PortfolioAsked = { id: string; question: string; answer: string; model: string; sources: PortfolioSource[]; grounded: boolean; costUsd: string | null; suggested: string[]; createdAt: string; report?: Report | null };
 export type PortfolioKnowledgeItem = { id: string; companyId: string; company: string; kind: "fact" | "document"; status: "approved" | "suggested"; title: string; body: string; document: string | null; passage: number; createdAt: string };
 
 export type PortfolioDocumentKind = "registration" | "licence" | "insurance" | "trademark" | "contract" | "other";

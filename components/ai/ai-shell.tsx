@@ -26,7 +26,7 @@ export function AiPageShell({ page, title, description, actions, children, class
   const { workspaceId, workspace } = useWorkspace();
   const { permissions } = useSession();
   const allowed = (permission?: string) => !permission || permissions.includes("*") || permissions.includes(permission);
-  const aiSection = getNavSectionsForWorkspace(workspaceId).find((s) => s.title === "AI");
+  const aiSection = getNavSectionsForWorkspace(workspaceId).find((s) => s.title === "AI" || s.title === "AI & Automation");
   const items: NavItem[] = (aiSection?.items ?? []).filter((item) => allowed(item.requiredPermission) || pageOf[item.label] === page);
   const current = items.find((item) => pageOf[item.label] === page);
   const Icon = current?.icon;

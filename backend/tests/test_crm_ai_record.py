@@ -1,0 +1,380 @@
+"""AI on every record (crm/ai_record): a brief, drafts and questions on a lead, deal or customer.
+
+Without a key everything comes from Janus rules and says so; with one, the model writes the brief
+(kept until the record changes) and the drafts, and answers questions with the record pinned.
+Nothing changes a record or sends a message: a task or a logged message is a proposal. A record the
+person may not see is a 404 on every route, and a provider failure is the rules answer with the
+reason, never a 500. The provider is mocked at HTTP level.
+"""
+
+import json
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from tests.conftest import Mailbox
+from tests.test_ai import provider_transport
+from tests.test_ai_actions import _approve, _rows, _said, _tool_call, _world
+
+IST = ZoneInfo("Asia/Kolkata")
+H = dict[str, str]
+BASE = "/v1/crm/ai/records"
+
+
+async def _key(client: httpx.AsyncClient, owner: Any) -> None:
+    saved = await client.put(
+        "/v1/ai/credentials/openai",
+        headers=owner.headers,
+        json={"model": "gpt-4o-mini", "apiKey": "provider-key-1234"},
+    )
+    assert saved.status_code == 200, saved.text
+
+
+async def _lead(client: httpx.AsyncClient, who: H, name: str, phone: str) -> dict[str, Any]:
+    made = await client.post(
+        "/v1/leads",
+        headers={**who, "Idempotency-Key": f"{name}-{phone}"},
+        json={"name": name, "phone": phone, "requirement": "Cotton poplin, 2000 metres"},
+    )
+    assert made.status_code == 201, made.text
+    return dict(made.json())
+
+
+async def _note(client: httpx.AsyncClient, who: H, lead_id: str, body: str) -> None:
+    made = await client.post(f"/v1/leads/{lead_id}/notes", headers=who, json={"body": body})
+    assert made.status_code == 201, made.text
+
+
+async def _activities(admin: AsyncEngine) -> int:
+    return len(await _rows(admin, "SELECT id FROM crm_activities WHERE kind <> 'note'"))
+
+
+def _tomorrow_11() -> str:
+    day = datetime.now(IST).date() + timedelta(days=1)
+    return f"{day.isoformat()}T11:00"
+
+
+async def test_rules_brief_without_a_key_and_its_next_step_is_only_a_proposal(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    _owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Ramesh Sharma", "9811122334")
+
+    got = await client.get(f"{BASE}/lead/{lead['id']}/brief", headers=rep)
+    assert got.status_code == 200, got.text
+    brief = got.json()
+    assert brief["mode"] == "rules" and brief["aiAvailable"] is False
+    assert "No AI was used" in brief["notice"]
+    assert brief["summary"][0]["text"].startswith("Ramesh Sharma")
+    assert any("Cotton poplin" in line["text"] for line in brief["summary"])
+    assert "no_next_step" in {r["code"] for r in brief["risks"]}
+    step = brief["nextStep"]
+    assert step["taskKind"] == "call" and "qualify" in step["text"]
+    assert brief["canPropose"] is True and brief["open"] is True
+    # Asking for the AI brief without a key writes nothing and still answers with rules.
+    wrote = await client.post(f"{BASE}/lead/{lead['id']}/brief", headers=rep)
+    assert wrote.status_code == 200 and wrote.json()["mode"] == "rules"
+
+    before = await _activities(admin_engine)
+    proposed = await client.post(
+        f"{BASE}/lead/{lead['id']}/task",
+        headers=rep,
+        json={"kind": step["taskKind"], "title": step["taskTitle"], "dueAt": step["dueAt"]},
+    )
+    assert proposed.status_code == 200, proposed.text
+    card = proposed.json()
+    assert card["kind"] == "create_task" and card["status"] == "proposed"
+    assert await _activities(admin_engine) == before
+    done = await _approve(client, rep, card["id"])
+    assert done["status"] == "done"
+    assert await _activities(admin_engine) == before + 1
+
+    # The task is now the next step: no "no next step" flag, and no second task offered.
+    again = (await client.get(f"{BASE}/lead/{lead['id']}/brief", headers=rep)).json()
+    assert "no_next_step" not in {r["code"] for r in again["risks"]}
+    assert again["nextStep"]["taskKind"] is None
+    assert any(s["kind"] == "task" for s in again["sources"])
+
+    # A sent message, logged only through a proposal.
+    logged = await client.post(
+        f"{BASE}/lead/{lead['id']}/log",
+        headers=rep,
+        json={"channel": "whatsapp", "text": "Sent the rate card"},
+    )
+    assert logged.status_code == 200 and logged.json()["kind"] == "log_activity"
+    assert logged.json()["status"] == "proposed"
+
+
+async def test_every_route_is_a_404_for_a_record_out_of_reach(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner, rep, _rep_id, priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Ramesh Sharma", "9811122334")
+    customer = lead["customerId"]
+    calls = [
+        ("GET", f"{BASE}/lead/{lead['id']}/brief", None),
+        ("POST", f"{BASE}/lead/{lead['id']}/brief", None),
+        ("POST", f"{BASE}/lead/{lead['id']}/draft", {"channel": "whatsapp"}),
+        ("POST", f"{BASE}/lead/{lead['id']}/ask", {"question": "what does he want?"}),
+        (
+            "POST",
+            f"{BASE}/lead/{lead['id']}/task",
+            {"title": "Call", "dueAt": "2030-01-01T11:00:00+05:30"},
+        ),
+        ("POST", f"{BASE}/lead/{lead['id']}/log", {"channel": "email", "text": "Sent"}),
+        ("GET", f"{BASE}/customer/{customer}/brief", None),
+        ("GET", f"{BASE}/lead/999999/brief", None),
+    ]
+    for method, url, body in calls:
+        res = await client.request(method, url, headers=priya, json=body)
+        assert res.status_code == 404, (url, res.status_code, res.text)
+    assert (await client.get(f"{BASE}/lead/{lead['id']}/brief", headers=owner.headers)).is_success
+    customer_brief = await client.get(f"{BASE}/customer/{customer}/brief", headers=rep)
+    assert customer_brief.status_code == 200, customer_brief.text
+    assert customer_brief.json()["summary"][0]["text"].startswith("Ramesh Sharma: 1 lead")
+    assert (await client.get(f"{BASE}/contact/{customer}/brief", headers=rep)).status_code == 422
+    assert await _rows(admin_engine, "SELECT id FROM ai_actions") == []
+
+
+async def test_ai_brief_is_cited_kept_until_the_record_changes_and_counted(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Ramesh Sharma", "9811122334")
+    await _note(client, rep, lead["id"], "Wants samples before ordering")
+    note_id = (await _rows(admin_engine, "SELECT id FROM crm_activities WHERE kind = 'note'"))[0][0]
+    sent: list[dict[str, Any]] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return replies.pop(0)
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+
+    url = f"{BASE}/lead/{lead['id']}/brief"
+    first = (await client.get(url, headers=rep)).json()
+    assert first["mode"] == "rules" and first["aiAvailable"] is True and sent == []
+
+    reply = {
+        "summary": [
+            "Ramesh Sharma wants 2000 metres of cotton poplin.",
+            f"He asked for samples before ordering [N{note_id}][A999999].",
+        ],
+        "next_step": {
+            "text": f"Send samples and call to confirm [N{note_id}].",
+            "task_kind": "call",
+            "task_title": "Call Ramesh about samples",
+            "due": _tomorrow_11(),
+        },
+    }
+    replies.append(_said("```json\n" + json.dumps(reply) + "\n```"))
+    wrote = (await client.post(url, headers=rep)).json()
+    assert wrote["mode"] == "ai" and wrote["cached"] is False and wrote["notice"] is None
+    assert len(sent) == 1
+    system = sent[0]["messages"][0]["content"]
+    assert "Cotton poplin" in system and "Wants samples before ordering" in system
+    assert "quoted data" in system
+    assert wrote["summary"][1] == {
+        "text": "He asked for samples before ordering.",
+        "refs": [f"N{note_id}"],  # an unknown ref is dropped
+    }
+    step = wrote["nextStep"]
+    assert step["taskTitle"] == "Call Ramesh about samples" and step["refs"] == [f"N{note_id}"]
+    assert datetime.fromisoformat(step["dueAt"]).astimezone(IST).hour == 11
+    # Risks stay rules: facts, never the model's opinion.
+    assert "no_next_step" in {r["code"] for r in wrote["risks"]}
+
+    # Kept: the next visit (anyone with the same facts) reads it without a model call.
+    kept = (await client.get(url, headers=owner.headers)).json()
+    assert kept["mode"] == "ai" and kept["cached"] is True and len(sent) == 1
+    again = (await client.post(url, headers=rep)).json()
+    assert again["cached"] is True and len(sent) == 1
+
+    # The record changes: the kept brief no longer fits, and the rules brief shows until asked.
+    await _note(client, rep, lead["id"], "Samples sent by courier")
+    changed = (await client.get(url, headers=rep)).json()
+    assert changed["mode"] == "rules" and len(sent) == 1
+    replies.append(_said(json.dumps({"summary": ["Samples were sent."], "next_step": None})))
+    fresh = (await client.post(url, headers=rep)).json()
+    assert fresh["mode"] == "ai" and fresh["cached"] is False and len(sent) == 2
+    # The model gave no next step: the rules one stays.
+    assert fresh["nextStep"]["taskKind"] == "call"
+    rows = await _rows(admin_engine, "SELECT count(*) FROM crm_record_briefs")
+    assert rows == [(1,)]
+    usage = await _rows(
+        admin_engine, "SELECT feature, status FROM ai_usage WHERE feature = 'crm_record_brief'"
+    )
+    assert usage == [("crm_record_brief", "succeeded")] * 2
+
+
+async def test_provider_errors_and_unreadable_answers_fall_back_to_rules(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Ramesh Sharma", "9811122334")
+    replies: list[httpx.Response] = []
+    provider_transport(monkeypatch, lambda request: replies.pop(0))
+    await _key(client, owner)
+    url = f"{BASE}/lead/{lead['id']}"
+
+    replies.append(httpx.Response(429, json={"error": {"message": "Rate limit reached"}}))
+    limited = await client.post(f"{url}/brief", headers=rep)
+    assert limited.status_code == 200, limited.text
+    assert limited.json()["mode"] == "rules" and limited.json()["fallback"] == "rate_limited"
+    assert "rate limit" in limited.json()["notice"]
+    assert limited.json()["summary"][0]["text"].startswith("Ramesh Sharma")
+
+    replies.append(httpx.Response(500, json={"error": {"message": "boom"}}))
+    failed = (await client.post(f"{url}/brief", headers=rep)).json()
+    assert failed["mode"] == "rules" and failed["fallback"] == "provider_error"
+
+    replies.append(_said("Ramesh is a good lead, call him."))
+    unread = (await client.post(f"{url}/brief", headers=rep)).json()
+    assert unread["mode"] == "rules" and unread["fallback"] == "unreadable"
+    assert await _rows(admin_engine, "SELECT id FROM crm_record_briefs") == []
+
+    replies.append(httpx.Response(429, json={"error": {"message": "Rate limit reached"}}))
+    drafted = await client.post(f"{url}/draft", headers=rep, json={"channel": "whatsapp"})
+    assert drafted.status_code == 200
+    assert drafted.json()["mode"] == "rules" and drafted.json()["fallback"] == "rate_limited"
+    assert drafted.json()["text"].startswith("Hi Ramesh")
+
+    replies.append(httpx.Response(429, json={"error": {"message": "Rate limit reached"}}))
+    asked = await client.post(
+        f"{url}/ask", headers=rep, json={"question": "Create a task to call him tomorrow at 11"}
+    )
+    assert asked.status_code == 200, asked.text
+    found = asked.json()
+    assert found["mode"] == "rules" and found["fallback"] == "rate_limited"
+    assert [(p["kind"], p["source"]) for p in found["proposals"]] == [("create_task", "rules")]
+
+
+async def test_drafts_follow_the_language_and_never_leak_internal_notes(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Ramesh Sharma", "9811122334")
+    url = f"{BASE}/lead/{lead['id']}/draft"
+
+    english = (await client.post(url, headers=rep, json={"channel": "whatsapp"})).json()
+    assert english["language"] == "en" and english["mode"] == "rules"
+    assert english["text"].startswith("Hi Ramesh") and "Cotton poplin" in english["text"]
+    assert english["subject"] is None
+    assert "No WhatsApp consent is recorded for this customer." in english["warnings"]
+    hinglish = (
+        await client.post(url, headers=rep, json={"channel": "whatsapp", "language": "hinglish"})
+    ).json()
+    assert hinglish["language"] == "hinglish" and hinglish["text"].startswith("Namaste Ramesh ji")
+    email = (await client.post(url, headers=rep, json={"channel": "email"})).json()
+    assert email["subject"].startswith("Following up") and email["text"].startswith("Dear Ramesh")
+
+    # The customer writes in Hinglish (the notes say so): auto picks it.
+    await _note(client, rep, lead["id"], "Customer bola rate kal bhejo, kitna discount milega")
+    auto = (await client.post(url, headers=rep, json={"channel": "whatsapp"})).json()
+    assert auto["language"] == "hinglish"
+
+    sent: list[dict[str, Any]] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return replies.pop(0)
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+    replies.append(
+        _said("Subject: Aapka poplin order\n\nNamaste Ramesh ji,\nRate card bhej raha hoon.")
+    )
+    drafted = (
+        await client.post(url, headers=rep, json={"channel": "email", "purpose": "send rate card"})
+    ).json()
+    assert drafted["mode"] == "ai" and drafted["language"] == "hinglish"
+    assert drafted["subject"] == "Aapka poplin order"
+    assert drafted["text"].startswith("Namaste Ramesh ji")
+    system = sent[0]["messages"][0]["content"]
+    assert "Roman Hinglish" in system and "never Devanagari" in system
+    # Internal notes are not given to a message meant for the customer.
+    assert "discount milega" not in system and "send rate card" in sent[0]["messages"][1]["content"]
+    usage = await _rows(admin_engine, "SELECT feature FROM ai_usage WHERE status = 'succeeded'")
+    assert ("crm_record_draft",) in usage
+    # A draft is never sent: no message was queued anywhere.
+    assert await _rows(admin_engine, "SELECT id FROM crm_activities WHERE kind <> 'note'") == []
+
+
+async def test_asking_about_a_record_pins_it_and_only_proposes(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Ramesh Sharma", "9811122334")
+    url = f"{BASE}/lead/{lead['id']}/ask"
+
+    # Without a key: a request for a change is about this record; a question gets the honest list.
+    rules = (
+        await client.post(url, headers=rep, json={"question": "Remind me to call him kal 11 baje"})
+    ).json()
+    assert rules["mode"] == "rules"
+    assert [p["kind"] for p in rules["proposals"]] == ["create_task"]
+    assert {"label": "For", "value": f"Ramesh Sharma (lead #{lead['id']})"} in rules["proposals"][
+        0
+    ]["fields"]
+    plain = (await client.post(url, headers=rep, json={"question": "what does he want?"})).json()
+    assert plain["mode"] == "rules" and "Without an AI key" in plain["answer"]
+
+    sent: list[dict[str, Any]] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return replies.pop(0)
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+    before = await _activities(admin_engine)
+    replies += [
+        _tool_call(
+            "propose_create_task",
+            {"lead_id": int(lead["id"]), "due_at": _tomorrow_11(), "kind": "call"},
+            1,
+        ),
+        _said("A call task for tomorrow at 11 is ready to approve."),
+    ]
+    asked = await client.post(
+        url, headers=rep, json={"question": "Create a task to call him tomorrow at 11"}
+    )
+    assert asked.status_code == 200, asked.text
+    found = asked.json()
+    assert found["mode"] == "ai" and "ready to approve" in found["answer"]
+    assert [(p["kind"], p["source"], p["status"]) for p in found["proposals"]] == [
+        ("create_task", "ai", "proposed")
+    ]
+    system = sent[0]["messages"][0]["content"]
+    assert f"The salesperson is looking at lead Ramesh Sharma (/leads/{lead['id']})" in system
+    assert '"lead_id": ' + lead["id"] in system
+    # Proposed, not made.
+    assert await _activities(admin_engine) == before
+
+    # A question about the record: answered from the pinned facts, no write tools offered.
+    sent.clear()
+    replies.append(_said("He wants 2000 metres of cotton poplin."))
+    what = (await client.post(url, headers=rep, json={"question": "what does he want?"})).json()
+    assert what["mode"] == "ai" and what["proposals"] == []
+    names = {t["function"]["name"] for t in sent[0]["tools"]}
+    assert not any(n.startswith("propose_") for n in names)

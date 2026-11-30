@@ -25,6 +25,7 @@ from janus_api.audit.service import record
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
+from janus_api.knowledge.areas import COMPANY, TOPIC_AREA
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
 from janus_api.portfolio import ai_keys, knowledge, schemas
@@ -48,6 +49,9 @@ Use ONLY the numbered facts and passages below. Each line starts with its id in 
 - If the facts do not answer the question, say "Janus does not have that in its records" and name
   what would answer it. Do not guess.
 - Write plainly for a business owner in India: short sentences, rupees as written in the facts.
+- Answer in the owner's own language and script. Hinglish typed in Roman letters ("is mahine ki
+  sales kitni hui?") gets a Roman-letter Hinglish answer, never Devanagari; English gets English;
+  use Devanagari only when the owner writes in Devanagari.
 - At most 150 words, unless a list of companies needs more.
 - If the owner states a lasting fact about one company that is not already in the facts (when a
   customer pays, who files GST), end with one line: REMEMBER <company name>: <the fact>.
@@ -310,6 +314,20 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
             f"{n} open deals: {c.crm.openDeals} worth {inr(c.crm.pipelineValue)}; won all time"
             f" {c.crm.wonDeals} worth {inr(c.crm.wonValue)}.",
         )
+        crm = c.crm
+        earliest = "; ".join(f"{item.name} ({item.on})" for item in crm.followUpList[:5])
+        add(
+            n,
+            f"{n} lead follow-ups due today: {crm.followUpsToday}; overdue (date passed):"
+            f" {crm.followUpsOverdue}" + (f". Earliest due: {earliest}" if earliest else "") + ".",
+        )
+        if c.money is not None:
+            # Worked out only for a role with money; without it the count is not known.
+            add(
+                n,
+                f"{n} deals won this period with no invoice raised yet: {c.wonNotInvoiced},"
+                f" worth {inr(c.wonNotInvoicedValue)}.",
+            )
         for customer in c.customers[:3]:
             add(
                 n,
@@ -407,7 +425,11 @@ async def ask(
             tenant_id = int(company.id)
             names[company.name.lower()] = tenant_id
             await set_context(db, user_id=user_id, tenant_id=tenant_id)
-            facts, found = await knowledge.relevant(db, tenant_id, data.question)
+            # A department's chat answers from that workspace's knowledge and the company-wide.
+            area = TOPIC_AREA.get(data.topic) if data.topic else None
+            facts, found = await knowledge.relevant(
+                db, tenant_id, data.question, areas=[area, COMPANY] if area else None
+            )
             for fact in facts:
                 sources.append(
                     schemas.Source(
@@ -427,6 +449,22 @@ async def ask(
                         text=f'{company.name}, from "{passage.title}": {passage.body}',
                     )
                 )
+
+        # A report question: the table is Janus's own, and the model is given its rows to quote.
+        from janus_api.portfolio import reports
+
+        _, report = await reports.report_for(
+            db, user_id, current_tenant, data.question, data.period, data.companyId
+        )
+        if report is not None:
+            sources.append(
+                schemas.Source(
+                    id=f"F{sum(s.kind == 'figure' for s in sources) + 1}",
+                    kind="figure",
+                    company=view.companies[0].name if len(view.companies) == 1 else "Portfolio",
+                    text=reports.as_fact(report),
+                )
+            )
 
         key_row = None
         if company_id == "portfolio":
@@ -530,6 +568,7 @@ async def ask(
             costUsd=str(result.usage.costUsd) if result.usage.costUsd is not None else None,
             suggested=suggestions,
             createdAt=datetime.now(UTC).isoformat(),
+            report=report.model_copy(update={"source": "ai"}) if report else None,
         )
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)

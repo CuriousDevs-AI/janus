@@ -9,6 +9,10 @@
 #   janus-web  → JANUS_API_URL = https://janus-api-XXXX.onrender.com
 #                 JANUS_PUBLIC_API_URL = https://janus-api-XXXX.onrender.com
 #                 JANUS_APP_ORIGIN = https://janus-web-XXXX.onrender.com
+#
+# Migrations run in docker/render-start.sh on every start. Only to trigger them by hand, set
+# janus-api → JANUS_MIGRATE_TOKEN (a long random value) and POST /health/migrate with the header
+# X-Janus-Deploy-Token; unset, that endpoint answers 404 (see backend/README.md).
 
 databases:
   - name: janus-db

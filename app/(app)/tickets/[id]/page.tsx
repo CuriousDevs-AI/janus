@@ -69,7 +69,7 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
       <div className="mx-auto flex max-w-[1200px] flex-col items-center gap-2 px-6 py-16 text-center">
         <p className="text-[14px] font-medium text-foreground">Ticket not found</p>
         <Button size="sm" variant="secondary" asChild>
-          <Link href="/tickets">Back to tickets</Link>
+          <Link href="/workspace/customer-support?view=tickets">Back to tickets</Link>
         </Button>
       </div>
     );

@@ -11,6 +11,7 @@ from typing import Literal
 from urllib.parse import urlencode
 
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.portfolio import schemas as portfolio
 from janus_api.portfolio.periods import inr
@@ -41,6 +42,7 @@ NAMES: dict[str, str] = {
 AGENT_NAMES: dict[str, str] = {
     "health-brief": "Business health brief",
     "monthly-review": "Monthly business review",
+    "sales-agent": "Your sales morning list",
 }
 ALL_NAMES = {**NAMES, **AGENT_NAMES}
 SEVERITY = {"high": "Needs you now", "medium": "Needs you soon", "low": "Worth a look"}
@@ -642,3 +644,149 @@ def all_figures(company: portfolio.CompanySummary) -> dict[str, Figures]:
         if found is not None:
             out[report] = found
     return out
+
+
+# The sales reports, read straight from CRM's analytics engine under the reader's own CRM scope, so
+# a sales manager's report (on the page or by email) covers their team and the owner's the company,
+# and both say exactly what Sales Analytics says.
+SALES_REPORTS = (
+    "sales-summary",
+    "sales-pipeline",
+    "conversion-funnel",
+    "rep-performance",
+    "lead-sources",
+)
+EARLIEST = "2000-01-01"
+
+
+async def sales_for(  # noqa: C901
+    db: AsyncSession,
+    report: str,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    period_key: str,
+) -> Figures | None:
+    """A sales report as this person may see it; None where their role does not run a team."""
+    from datetime import date
+
+    from janus_api.core import calendar as cal
+    from janus_api.crm import analytics as engine
+    from janus_api.crm.crm_access import crm_scope
+    from janus_api.org.overview import company_calendar
+    from janus_api.portfolio.periods import period_for, rupees
+
+    # Business reports are for whoever runs a team or the company; a rep reads their own figures on
+    # Sales Analytics instead.
+    if not {"leads:read_team", "leads:read_all"} & set(permissions):
+        return None
+    scope = await crm_scope(db, tenant_id, user_id, permissions)
+    clock = await company_calendar(db, tenant_id)
+    period = period_for(period_key, cal.today_in(clock.timezone), clock.fiscal_year_start)
+    assign = engine.may_assign(scope, permissions)
+
+    def at(start: str, end: str) -> engine.Ctx:
+        f = engine.Filters(start=date.fromisoformat(start), end=date.fromisoformat(end))
+        return engine.context(scope, clock, f, may_assign=assign)
+
+    now_c, before_c = at(period.start, period.end), at(period.previousStart, period.previousEnd)
+    now_s = await engine.period_summary(db, now_c)
+    before_s = await engine.period_summary(db, before_c)
+
+    def figures_of(s: engine.Summary) -> portfolio.PeriodFigures:
+        return portfolio.PeriodFigures(
+            leads=s.leads_in,
+            wonDeals=s.deals_won,
+            wonValue=rupees(s.won_value),
+            invoiced=None,
+            collected=None,
+        )
+
+    crm = portfolio.CrmSummary(
+        leads=0, openDeals=0, wonDeals=0, lostDeals=0, pipelineValue="0", wonValue="0"
+    )
+    if report == "sales-pipeline":
+        ever = at(EARLIEST, period.end)
+        total = await engine.period_summary(db, ever)
+        open_now = await engine.now_summary(db, now_c)
+        crm = portfolio.CrmSummary(
+            leads=total.leads_in,
+            openDeals=open_now.open_deals,
+            wonDeals=total.deals_won,
+            lostDeals=total.deals_lost,
+            pipelineValue=str(open_now.open_value),
+            wonValue=str(total.won_value),
+        )
+    funnel = None
+    if report == "conversion-funnel":
+        fn_now, fn_before = await engine.funnel(db, now_c), await engine.funnel(db, before_c)
+        if fn_now["leads"] or fn_before["leads"]:
+
+            def step(steps: dict[str, int]) -> portfolio.FunnelStep:
+                return portfolio.FunnelStep(
+                    leads=steps["leads"],
+                    qualified=steps["qualified"],
+                    proposal=steps["proposal"],
+                    won=steps["won"],
+                    lost=steps["lost"],
+                )
+
+            funnel = portfolio.FunnelCompare(current=step(fn_now), previous=step(fn_before))
+    reps: list[portfolio.RepLine] = []
+    if report == "rep-performance":
+        reps = [
+            portfolio.RepLine(
+                name=line.name if line.owner_id is not None else "Nobody yet",
+                assigned=line.owner_id is not None,
+                leads=line.leads,
+                won=line.won,
+                wonValue=rupees(line.won_value),
+                openLeads=line.open_leads,
+            )
+            for line in await engine.reps(db, now_c)
+        ]
+    sources: list[portfolio.SourceMove] = []
+    if report == "lead-sources":
+        counted: dict[str, list[int]] = {}
+        for index, c in enumerate((now_c, before_c)):
+            for line in await engine.sources(db, c):
+                counted.setdefault(line.source, [0, 0])[index] = line.leads
+        sources = [
+            portfolio.SourceMove(source=source, current=pair[0], previous=pair[1])
+            for source, pair in counted.items()
+            if pair[0] or pair[1]
+        ]
+    view = portfolio.CompanySummary.model_construct(
+        id=str(tenant_id),
+        name="",
+        industry="",
+        createdAt="",
+        current=True,
+        members=0,
+        openTickets=0,
+        period=portfolio.PeriodCompare(current=figures_of(now_s), previous=figures_of(before_s)),
+        books=None,
+        money=None,
+        crm=crm,
+        funnel=funnel,
+        reps=reps,
+        leadSources=sources,
+    )
+    found = figures(report, view)
+    if found is not None:
+        link = "/analytics?" + urlencode(
+            {"workspace": "crm-sales", "from": period.start, "to": period.end}
+        )
+        for row in found.rows:
+            if row.href and row.href.startswith(("/leads", "/deals")):
+                row.href = link
+    return found
+
+
+def with_books(sales: Figures, company: Figures | None) -> Figures:
+    """The sales summary from CRM, with Finance's "Sales before GST" row kept for those who may
+    read the books (it is in the company figures only for them)."""
+    if company is None:
+        return sales
+    extra = [row for row in company.rows if row.label not in {r.label for r in sales.rows}]
+    return sales.model_copy(update={"rows": [*sales.rows, *extra]})

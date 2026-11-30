@@ -7,7 +7,8 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
-import type { ForecastData, RepAttainment, SalesTarget } from "@/lib/api/types";
+import Link from "next/link";
+import type { ForecastBucket, ForecastData, RepAttainment, SalesTarget } from "@/lib/api/types";
 import { PageHeader } from "@/components/shared/page-header";
 import { MetricCard } from "@/components/shared/metric-card";
 import { formatCurrencyINR } from "@/lib/utils";
@@ -17,15 +18,30 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatDate } from "@/lib/format";
 
-const STAGE_WEIGHTS: Record<string, number> = {
-  new: 5, contacted: 10, qualified: 20, demo: 40,
-  proposal: 60, negotiation: 75, approval: 90,
-};
+/** Open deals that sit outside this month's forecast, largest first, each opening the deal. */
+function DealBucket({ title, hint, bucket }: { title: string; hint: string; bucket: ForecastBucket }) {
+  if (!bucket.count) return null;
+  return <section className="rounded-lg border border-border bg-surface">
+    <header className="border-b border-border px-4 py-3">
+      <h3 className="flex items-baseline justify-between gap-2 text-sm font-semibold">{title}<span className="text-xs font-normal tabular-nums text-muted-foreground">{bucket.count} {bucket.count === 1 ? "deal" : "deals"} · {formatCurrencyINR(Number(bucket.value))}</span></h3>
+      <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>
+    </header>
+    <ul className="divide-y divide-border">{bucket.deals.map((deal) => <li key={deal.id}>
+      <Link href={`/deals/${deal.id}`} className="grid gap-x-3 px-4 py-2 text-sm hover:bg-surface-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <span className="min-w-0 truncate font-medium">{deal.name}</span>
+        <span className="tabular-nums text-muted-foreground">{formatCurrencyINR(Number(deal.amount))}</span>
+        <span className="truncate text-xs text-muted-foreground sm:col-span-2">{[deal.stage, deal.owner, deal.expectedCloseAt ? `was due ${formatDate(deal.expectedCloseAt, { day: "numeric", month: "short" })}` : null].filter(Boolean).join(" · ")}</span>
+      </Link>
+    </li>)}</ul>
+    {bucket.count > bucket.deals.length && <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">And {bucket.count - bucket.deals.length} more on the Deals page.</p>}
+  </section>;
+}
 
 function periodLabel(p: string) {
   const [y, m] = p.split("-");
-  return new Date(Number(y), Number(m) - 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  return formatDate(`${y}-${m.padStart(2, "0")}-01`, { month: "long", year: "numeric" });
 }
 
 function currentPeriod() {
@@ -39,12 +55,25 @@ function shiftPeriod(p: string, delta: number) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
+// Where the month's target comes from, as the server found it.
+const TARGET_OF: Record<string, string | undefined> = {
+  person: "Personal goal",
+  workspace: "Workspace goal",
+  company: "Company goal",
+  people: "Sum of people's goals",
+};
+
 export default function ForecastPage() {
   const session = useSession();
-  const canManage = can(session, "reports:read");
+  // Setting a target is for people who manage goals; the server checks the same permission.
+  const canManage = can(session, "goals:manage");
   const [period, setPeriod] = useState(currentPeriod);
   const [setTargetOpen, setSetTargetOpen] = useState(false);
   const [targetAmount, setTargetAmount] = useState("");
+  // Whose target: the company's is for owners and admins (who see everyone); a manager sets his
+  // team's people one by one. The server checks the same.
+  const companyWide = can(session, "leads:read_all");
+  const [targetFor, setTargetFor] = useState<string>("");
   const [busy, setBusy] = useState(false);
 
   const forecast = useApi<ForecastData>(`/forecast?period=${period}`);
@@ -57,13 +86,17 @@ export default function ForecastPage() {
   const pipelineVal = Number(f?.weightedPipeline ?? 0);
   const attainPct = targetVal > 0 ? Math.round((wonVal / targetVal) * 100) : 0;
 
+  const people = reps.data ?? [];
+  const chosenFor = targetFor || (companyWide ? "company" : people[0]?.ownerId ?? "");
+
   async function saveTarget() {
+    if (!chosenFor) { toast.error("Choose whose target this is"); return; }
     if (!targetAmount.trim()) { toast.error("Enter a target amount"); return; }
     setBusy(true);
     try {
       await api("/targets", {
         method: "POST",
-        body: JSON.stringify({ period, targetAmount: targetAmount.trim(), ownerId: null }),
+        body: JSON.stringify({ period, targetAmount: targetAmount.trim(), ownerId: chosenFor === "company" ? null : chosenFor }),
       });
       toast.success("Target saved");
       setSetTargetOpen(false);
@@ -113,12 +146,20 @@ export default function ForecastPage() {
       )}
 
       <div className="flex-1 overflow-auto px-6 py-5 space-y-6">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <MetricCard label="Target" value={targetVal > 0 ? formatCurrencyINR(targetVal) : "Not set"} />
-          <MetricCard label="Won to date" value={formatCurrencyINR(wonVal)} />
-          <MetricCard label="Weighted pipeline" value={formatCurrencyINR(pipelineVal)} />
-          <MetricCard label="Attainment" value={targetVal > 0 ? `${attainPct}%` : "—"} />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+          <MetricCard label="Target" value={targetVal > 0 ? formatCurrencyINR(targetVal) : "Not set"} delta={targetVal > 0 ? TARGET_OF[f?.targetOf ?? ""] : undefined} />
+          <MetricCard label="Won to date" value={formatCurrencyINR(wonVal)} delta={targetVal > 0 ? `${attainPct}% of target` : undefined} />
+          <MetricCard label="Commit" value={formatCurrencyINR(Number(f?.commit ?? 0))} delta="Won + deals marked Commit" />
+          <MetricCard label="Best case" value={formatCurrencyINR(Number(f?.bestCase ?? 0))} delta="Commit + deals marked Best case" />
+          <MetricCard label="Weighted pipeline" value={formatCurrencyINR(pipelineVal)} delta="Closing this month × stage chance" />
+          <MetricCard label="Gap to target" value={targetVal <= 0 ? "—" : Number(f?.gap ?? 0) <= 0 ? "On track" : formatCurrencyINR(Number(f?.gap ?? 0))}
+            delta={targetVal > 0 && Number(f?.gap ?? 0) > 0 && pipelineVal > 0 ? `Pipeline covers ${Math.round((pipelineVal / Number(f?.gap)) * 100)}%` : undefined} />
         </div>
+
+        {f && (f.slipped.count > 0 || f.undated.count > 0) && <div className="grid gap-4 lg:grid-cols-2">
+          <DealBucket title="Slipped" hint="Open deals whose close date has passed. Give each a new date, or mark it lost." bucket={f.slipped} />
+          <DealBucket title="No close date" hint="Open deals in no month's forecast until they get a close date." bucket={f.undated} />
+        </div>}
 
         {targetVal > 0 && (
           <div className="rounded-lg border border-border bg-surface p-4">
@@ -143,31 +184,6 @@ export default function ForecastPage() {
           </div>
         )}
 
-        {f && (
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border border-border bg-surface p-4">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Won to Date</p>
-              <p className="mt-2 text-xl font-bold tabular-nums text-success">{formatCurrencyINR(wonVal)}</p>
-              {targetVal > 0 && <p className="mt-1 text-[11px] text-muted-foreground">{attainPct}% of target</p>}
-            </div>
-            <div className="rounded-lg border border-border bg-surface p-4">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Weighted Pipeline</p>
-              <p className="mt-2 text-xl font-bold tabular-nums text-accent">{formatCurrencyINR(pipelineVal)}</p>
-              <p className="mt-1 text-[11px] text-muted-foreground">Likely to close this period</p>
-            </div>
-            <div className="rounded-lg border border-border bg-surface p-4">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Gap to Target</p>
-              <p className={`mt-2 text-xl font-bold tabular-nums ${Number(f.gap ?? 0) <= 0 ? "text-success" : "text-warning"}`}>
-                {Number(f.gap ?? 0) <= 0 ? "On Track" : formatCurrencyINR(Number(f.gap))}
-              </p>
-              {Number(f.gap ?? 0) > 0 && pipelineVal > 0 && (
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  Pipeline covers {Math.round((pipelineVal / Number(f.gap)) * 100)}% of gap
-                </p>
-              )}
-            </div>
-          </div>
-        )}
 
         <p className="text-xs text-muted-foreground md:hidden">Swipe the table sideways to see more columns.</p>
         <section className="rounded-lg border border-border bg-surface">
@@ -188,9 +204,9 @@ export default function ForecastPage() {
             </TableHeader>
             <TableBody>
               {(() => {
-                const breakdown = f?.stageBreakdown ?? Object.entries(STAGE_WEIGHTS).map(([stage, weight]) => ({
-                  stage, count: 0, value: "0", weight, weightedValue: "0",
-                }));
+                // Only the stages the forecast returned; no invented rows or weights.
+                const breakdown = f?.stageBreakdown ?? [];
+                if (!breakdown.length) return <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">No open deals are expected to close in this month.</TableCell></TableRow>;
                 const maxVal = Math.max(...breakdown.map((s) => Number(s.value)), 1);
                 return breakdown.map((s) => (
                   <TableRow key={s.stage}>
@@ -234,21 +250,21 @@ export default function ForecastPage() {
                 {(reps.data ?? []).map((r) => (
                   <TableRow key={r.ownerId} className="hover:bg-surface-2">
                     <TableCell className="font-medium">{r.name}</TableCell>
-                    <TableCell className="text-right">{formatCurrencyINR(Number(r.target))}</TableCell>
-                    <TableCell className="text-right">{formatCurrencyINR(Number(r.won))}</TableCell>
-                    <TableCell className="text-right">{formatCurrencyINR(Number(r.pipeline))}</TableCell>
+                    <TableCell className="text-right">{formatCurrencyINR(Number(r.targetAmount))}</TableCell>
+                    <TableCell className="text-right">{formatCurrencyINR(Number(r.wonAmount))}</TableCell>
+                    <TableCell className="text-right">{formatCurrencyINR(Number(r.weightedPipeline))}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-2">
                         <div className="hidden w-20 sm:block">
                           <div className="h-2 overflow-hidden rounded-full bg-surface-3">
                             <div
-                              className={`h-full rounded-full ${Number(r.attainmentPercent) >= 100 ? "bg-success" : Number(r.attainmentPercent) >= 50 ? "bg-accent" : "bg-amber-500"}`}
-                              style={{ width: `${Math.min(100, Number(r.attainmentPercent))}%` }}
+                              className={`h-full rounded-full ${Number(r.attainmentPct) >= 100 ? "bg-success" : Number(r.attainmentPct) >= 50 ? "bg-accent" : "bg-amber-500"}`}
+                              style={{ width: `${Math.min(100, Number(r.attainmentPct))}%` }}
                             />
                           </div>
                         </div>
-                        <Badge variant={Number(r.attainmentPercent) >= 100 ? "success" : Number(r.attainmentPercent) >= 50 ? "accent" : "neutral"}>
-                          {r.attainmentPercent}%
+                        <Badge variant={Number(r.attainmentPct) >= 100 ? "success" : Number(r.attainmentPct) >= 50 ? "accent" : "neutral"}>
+                          {r.attainmentPct}%
                         </Badge>
                       </div>
                     </TableCell>
@@ -266,6 +282,14 @@ export default function ForecastPage() {
           <DialogHeader>
             <DialogTitle>Set Sales Target — {periodLabel(period)}</DialogTitle>
           </DialogHeader>
+          <div>
+            <Label htmlFor="target-for">For</Label>
+            <select id="target-for" className="mt-1 h-9 w-full border border-input bg-surface-2 px-2.5 text-sm" value={chosenFor} onChange={(e) => setTargetFor(e.target.value)}>
+              {companyWide && <option value="company">The whole company</option>}
+              {people.map((p) => <option key={p.ownerId} value={p.ownerId}>{p.name}</option>)}
+            </select>
+            {!companyWide && <p className="mt-1 text-xs text-muted-foreground">You set targets for the people in your team; the company target is set by an owner or admin.</p>}
+          </div>
           <div>
             <Label>Target Amount (INR)</Label>
             <Input

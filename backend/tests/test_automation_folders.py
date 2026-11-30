@@ -1,5 +1,6 @@
 import httpx
 
+from janus_api.business import engine
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
 
@@ -73,18 +74,14 @@ async def test_templates_start_by_hand_and_only_automation_managers_change_folde
     assert len(templates) >= 3
     # Every template runs as it is once its channel or project is chosen: no step Janus refuses.
     for item in templates:
-        assert item["trigger"]["type"] in {
-            "lead_created",
-            "ticket_created",
-            "spend_requested",
-            "credit_note_raised",
-        }
-        assert item["needs"]
-        assert all(
-            (step["action"], step["module"])
-            in {("send_notification", "communication"), ("create_task", "projects_delivery")}
-            for step in item["steps"]
-        )
+        assert item["trigger"]["type"] in engine.EVENT_TRIGGERS
+        assert not engine.refusals(item["steps"])
+        if not item["needs"]:
+            # Templates that need nothing chosen are ready as they are.
+            assert engine.problems(item["trigger"], item["steps"]) == []
+        else:
+            # Choosing what each one needs is all that is left.
+            assert set(item["needs"]) <= {"channel", "project", "owner"}
 
     refused = await client.post(
         "/v1/business/automation-folders", headers=agent, json={"name": "Mine"}
@@ -97,13 +94,29 @@ async def test_the_editor_catalog_offers_what_runs(
 ) -> None:
     owner = await signup(client, mailbox)
     catalog = (await client.get("/v1/business/automation-catalog", headers=owner.headers)).json()
-    assert [trigger["type"] for trigger in catalog["triggers"]] == [
-        "manual",
+    # The editor's triggers are the runner's own registry, so they cannot drift apart.
+    assert [trigger["type"] for trigger in catalog["triggers"]] == list(engine.TRIGGERS)
+    assert set(engine.EVENT_TRIGGERS) >= {
         "lead_created",
-        "ticket_created",
-        "spend_requested",
-        "credit_note_raised",
+        *engine.DEAL_TRIGGERS,
+        *engine.QUOTE_TRIGGERS,
+        *engine.CHAT_TRIGGERS,
+    }
+    deal = next(t for t in catalog["triggers"] if t["type"] == "deal_won")
+    assert deal["record"] == "deal" and deal["gives"] == ["deal", "lead"]
+    lead = next(t for t in catalog["triggers"] if t["type"] == "lead_created")
+    assert lead["filters"] == ["sources", "workspaceId", "owner"]
+    steps = {a["type"]: a for a in catalog["actions"]}
+    assert steps["assign_owner"]["needs"] == "lead"
+    assert steps["send_chat_message"]["needs"] == "chat" and steps["send_chat_message"]["outbound"]
+    assert {"condition", "wait"} <= set(steps)
+    assert [c["value"] for c in catalog["choices"]["leadStageTargets"]] == [
+        "new",
+        "contacted",
+        "qualified",
+        "lost",
     ]
+    assert {f["key"] for f in catalog["fields"]["deal"]} >= {"name", "amount", "stage", "owner"}
     assert {"crm_sales", "hr_people"} <= {module["id"] for module in catalog["modules"]}
     assert any(module["connected"] for module in catalog["modules"])
     types = {action["type"] for action in catalog["actions"]}

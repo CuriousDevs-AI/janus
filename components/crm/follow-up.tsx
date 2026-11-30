@@ -7,20 +7,26 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { api, message } from "@/lib/api/client";
+import { companyDay, formatDate } from "@/lib/format";
 
 export type LeadNote = { id: string; body: string; author: string | null; nextFollowUpOn: string | null; createdAt: string };
 
-const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-const inDays = (days: number) => { const date = new Date(`${todayIst()}T12:00:00+05:30`); date.setDate(date.getDate() + days); return date.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); };
+const todayIst = () => companyDay();
+const inDays = (days: number) => companyDay(new Date(), days);
+/** Whole days between two calendar days (YYYY-MM-DD). */
+const dayGap = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 const choices: [string, () => string | null][] = [["Tomorrow", () => inDays(1)], ["In 3 days", () => inDays(3)], ["Next week", () => inDays(7)], ["No date", () => null]];
 
-/** A follow-up date that is tomorrow, today, or has passed. */
+/** A follow-up date that is tomorrow, today, or has passed: a heads-up, not a missed call. */
 export const isDue = (day: string | null | undefined) => Boolean(day && day <= inDays(1));
+
+/** A follow-up date that has passed (before the company's today): missed, not merely coming up. */
+export const isOverdue = (day: string | null | undefined) => Boolean(day && day < todayIst());
 
 /** "26 Nov" for a follow-up date, with how far it is from today. */
 export function followUpWords(day: string) {
-  const days = Math.round((new Date(`${day}T12:00:00+05:30`).getTime() - new Date(`${todayIst()}T12:00:00+05:30`).getTime()) / 86_400_000);
-  const date = new Date(`${day}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  const days = dayGap(todayIst(), day);
+  const date = formatDate(day, { day: "numeric", month: "short" });
   return days < 0 ? `${date} · ${-days} day${days === -1 ? "" : "s"} overdue` : days === 0 ? `${date} · today` : days === 1 ? `${date} · tomorrow` : `${date} · in ${days} days`;
 }
 

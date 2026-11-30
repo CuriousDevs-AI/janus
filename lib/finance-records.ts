@@ -4,6 +4,7 @@ import { api, message } from "@/lib/api/client";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type BudgetLine, useFinanceStore } from "@/lib/stores/finance-store";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
+import { formatMoney } from "@/lib/format";
 
 /**
  * Budget money moves on the server. A draw or release is sent once with an Idempotency-Key; the balance
@@ -109,8 +110,8 @@ export async function moveBudget(
     const amount = result.amount_paise / 100;
     const entry: TrailEntry =
       kind === "draw"
-        ? trailEntry("finance", date, by, `Drew ₹${amount.toLocaleString("en-IN")} from ${line.name} for ${note}`)
-        : trailEntry("finance", date, by, `Released ₹${(-amount).toLocaleString("en-IN")} to ${line.name} from ${note}`);
+        ? trailEntry("finance", date, by, `Drew ${formatMoney(amount)} from ${line.name} for ${note}`)
+        : trailEntry("finance", date, by, `Released ${formatMoney((-amount))} to ${line.name} from ${note}`);
     useFinanceStore.setState((state) => ({
       draws: [{ id: `draw-${result.id}`, lineId, amount, note, by, date }, ...state.draws],
       trail: withTrail(state.trail, entry),

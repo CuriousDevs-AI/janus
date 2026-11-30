@@ -12,12 +12,14 @@ import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { deviceLabel, timeAgo, isPhone } from "@/lib/stores/session-store";
 import { useAuditLog } from "@/lib/stores/audit-log-store";
+import { TwoStepCard } from "@/components/settings/two-step-card";
+import { formatDateTime } from "@/lib/format";
 
 type Device = { id: string; device: string; ip: string; last_used_at: string; created_at: string; current: boolean };
 
 const fmtSignedIn = (iso: string) => {
   try {
-    return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) + ", " + new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+    return formatDateTime(iso, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }, iso);
   } catch { return iso; }
 };
 
@@ -40,11 +42,11 @@ export function SecuritySection() {
 
   return <div className="flex flex-col gap-4">
     <PasswordCard />
+    <TwoStepCard />
     <SectionCard title="Where you are signed in" description="Every browser and phone signed in as you, most recently used first. Sign out any you do not recognise, then change your password." action={others.length > 0 ? <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => { if (window.confirm(`Sign out of ${others.length} other ${others.length === 1 ? "device" : "devices"}? This one stays signed in.`)) void signOutSessions(others.map((item) => item.id)); }}>{busy === "others" ? <Loader2 className="size-3.5 animate-spin" /> : <LogOut className="size-3.5" />}Sign out all others</Button> : undefined}>
       {live.loading ? <p className="text-sm text-muted-foreground">Loading your devices…</p>
         : live.error ? <p className="text-sm text-danger">{live.error}</p>
         : <LiveSessionList devices={activeSessions} busy={busy} onSignOut={(id) => void signOutSessions([id])} />}
-      <p className="mt-3 text-[11px] text-muted-foreground">Two-step sign-in is not available in Janus yet. A strong password you use nowhere else is the best protection for now.</p>
     </SectionCard>
   </div>;
 }

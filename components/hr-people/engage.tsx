@@ -12,13 +12,14 @@ import { derivedCelebrations, itemGroups, kudosValues, reactionEmojis, timeAgo, 
 import { canManageHr } from "@/lib/hr-people-access";
 import { HrEmpty, HrField, HrModal, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee } from "@/lib/types";
+import { companyTimeToIso, formatDate, formatDateTime } from "@/lib/format";
 
 type Filter = "all" | "kudos" | "polls" | "posts" | "events";
 const filters: [Filter, string][] = [["all", "All activities"], ["kudos", "Kudos"], ["polls", "Polls"], ["posts", "Posts"], ["events", "Events"]];
 const initials = (name: string) => name.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase();
 const noMeta: EngageMeta = { reactions: {}, comments: [] };
 const celebrationEmoji = { birthday: "🎂", anniversary: "🏅", newcomer: "👋" } as const;
-const eventTime = (value: string) => new Date(value).toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const eventTime = (value: string) => formatDateTime(value, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 function Avatar({ name }: { name: string }) { return <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-muted text-xs font-semibold text-accent">{initials(name)}</span>; }
 
@@ -44,7 +45,7 @@ export function HrEngageView({ role, actorId }: { role: HrDemoRole; actorId: str
   const feed: ({ type: "stored"; item: EngageItem; at: string } | { type: "derived"; item: DerivedItem; at: string })[] = [
     ...stored.map((item) => ({ type: "stored" as const, item, at: item.createdAt })),
     // Upcoming celebrations sit at today's position in the feed, so they never outrank newer posts.
-    ...derived.map((item) => ({ type: "derived" as const, item, at: `${item.date <= today ? item.date : today}T08:00:00+05:30` })),
+    ...derived.map((item) => ({ type: "derived" as const, item, at: companyTimeToIso(item.date <= today ? item.date : today, "08:00") })),
   ].sort((a, b) => Number(b.type === "stored" && b.item.pinned) - Number(a.type === "stored" && a.item.pinned) || b.at.localeCompare(a.at));
 
   const { meta: engageMeta, react: engageReact } = useHrEngageStore();
@@ -146,7 +147,7 @@ function FeedCard({ item, actorId, canModerate, nameOf }: { item: EngageItem; ac
     {item.title && <h2 className="mb-1 text-base font-semibold">{item.title}</h2>}
     {item.kind === "kudos" && item.kudos && <p className="mb-2 flex flex-wrap items-center gap-2 text-sm"><Award aria-hidden className="size-4 text-accent" />Kudos to <strong>{nameOf(item.kudos.toId)}</strong><span className="border border-accent/40 bg-accent-muted px-2 py-0.5 text-xs text-accent">{item.kudos.value}</span></p>}
     <p className="whitespace-pre-line text-sm leading-6">{item.text}</p>
-    {poll && <div className="mt-3 space-y-2" role="group" aria-label="Poll options">{poll.options.map((option) => { const votes = Object.values(poll.votes).filter((value) => value === option.id).length; const percent = total ? Math.round((votes / total) * 100) : 0; return <button key={option.id} type="button" disabled={pollClosed} aria-pressed={myVote === option.id} onClick={() => { vote(item.id, actorId, option.id); toast.success(myVote ? "Vote changed" : "Vote recorded"); }} className={`relative block w-full overflow-hidden border px-3 py-2 text-left text-sm ${myVote === option.id ? "border-accent" : "border-border hover:border-accent"} disabled:cursor-default`}>{showResults && <span aria-hidden className="absolute inset-y-0 left-0 bg-accent-muted" style={{ width: `${percent}%` }} />}<span className="relative flex justify-between gap-3"><span>{option.text}{myVote === option.id ? " ✓" : ""}</span>{showResults && <span className="text-xs text-muted-foreground">{votes} · {percent}%</span>}</span></button>; })}<p className="text-xs text-muted-foreground">{total} {total === 1 ? "vote" : "votes"} · {pollClosed ? "Closed" : `Closes ${new Date(`${poll.closesAt}T12:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}{!myVote && !pollClosed ? " · Vote to see results" : ""}</p></div>}
+    {poll && <div className="mt-3 space-y-2" role="group" aria-label="Poll options">{poll.options.map((option) => { const votes = Object.values(poll.votes).filter((value) => value === option.id).length; const percent = total ? Math.round((votes / total) * 100) : 0; return <button key={option.id} type="button" disabled={pollClosed} aria-pressed={myVote === option.id} onClick={() => { vote(item.id, actorId, option.id); toast.success(myVote ? "Vote changed" : "Vote recorded"); }} className={`relative block w-full overflow-hidden border px-3 py-2 text-left text-sm ${myVote === option.id ? "border-accent" : "border-border hover:border-accent"} disabled:cursor-default`}>{showResults && <span aria-hidden className="absolute inset-y-0 left-0 bg-accent-muted" style={{ width: `${percent}%` }} />}<span className="relative flex justify-between gap-3"><span>{option.text}{myVote === option.id ? " ✓" : ""}</span>{showResults && <span className="text-xs text-muted-foreground">{votes} · {percent}%</span>}</span></button>; })}<p className="text-xs text-muted-foreground">{total} {total === 1 ? "vote" : "votes"} · {pollClosed ? "Closed" : `Closes ${formatDate(poll.closesAt, { day: "numeric", month: "short" })}`}{!myVote && !pollClosed ? " · Vote to see results" : ""}</p></div>}
     {event && <div className="mt-3 space-y-3 border border-border bg-surface-2 p-3 text-sm"><p className="flex items-center gap-2"><CalendarDays aria-hidden className="size-4 text-accent" /><span><strong>{eventTime(event.startsAt)}</strong> · {event.place}</span></p><div className="flex flex-wrap items-center gap-2" role="group" aria-label="RSVP">{(["going", "maybe", "no"] as const).map((status) => <Button key={status} size="sm" variant={mine === status ? "default" : "outline"} aria-pressed={mine === status} onClick={() => { rsvp(item.id, actorId, status); toast.success(`Marked as ${status === "no" ? "not going" : status}`); }}>{status === "going" ? "I'm going" : status === "maybe" ? "Maybe" : "Can't make it"}</Button>)}<span className="text-xs text-muted-foreground">{going} going{going > 0 ? `: ${Object.entries(event.rsvp).filter(([, value]) => value === "going").slice(0, 3).map(([id]) => nameOf(id).split(" ")[0]).join(", ")}${going > 3 ? ` +${going - 3}` : ""}` : ""}</span></div></div>}
     <div className="mt-3"><Reactions keyId={item.id} actorId={actorId} /></div>
   </article>;

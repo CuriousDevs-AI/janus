@@ -115,14 +115,18 @@ export interface Customer {
 export type LeadSource =
   | "website"
   | "whatsapp"
+  | "email"
   | "phone_call"
   | "webhook"
   | "api"
   | "csv_import"
   | "meta_lead_ads"
+  | "messenger"
+  | "instagram_dm"
   | "indiamart"
   | "manual"
-  | "referral";
+  | "referral"
+  | "booking_link";
 
 export type LeadStage =
   | "new"
@@ -546,36 +550,6 @@ export interface Ticket {
     takenOverBy?: ID;
     takenOverAt?: string;
   };
-}
-
-// ---------------------------------------------------------------------------
-// Knowledge / RAG
-// ---------------------------------------------------------------------------
-
-export type KnowledgeSourceType = "pdf" | "docx" | "faq" | "url" | "policy";
-
-export interface KnowledgeVersion {
-  version: number;
-  updatedAt: string;
-  updatedBy: string;
-  changeSummary: string;
-}
-
-export interface KnowledgeDocument {
-  id: ID;
-  title: string;
-  type: KnowledgeSourceType;
-  category: "product" | "pricing" | "policy" | "faq" | "support";
-  status: "published" | "draft" | "processing" | "archived";
-  version: number;
-  chunkCount: number;
-  usedByAgentIds: ID[];
-  updatedAt: string;
-  createdAt: string;
-  sizeLabel: string;
-  retrievalCount30d: number;
-  versions: KnowledgeVersion[];
-  excerpt: string;
 }
 
 // ---------------------------------------------------------------------------

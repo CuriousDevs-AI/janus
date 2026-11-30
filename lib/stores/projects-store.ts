@@ -11,6 +11,7 @@ import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { todayIso } from "@/lib/today";
+import { formatMoney } from "@/lib/format";
 
 /**
  * Projects & Delivery (phase 1): projects with a budget drawn from a fund allocation, milestones
@@ -116,7 +117,7 @@ export const useProjectsStore = create<ProjectsState>()(
         if (!(hourlyCost >= 0 && hourlyCost <= 100000)) return "Enter a cost per hour between 0 and 1,00,000.";
         set((state) => ({
           rates: [...state.rates.filter((r) => r.person !== person), { person, hourlyCost }],
-          trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Set ${person}'s cost at ₹${hourlyCost.toLocaleString("en-IN")} an hour`)),
+          trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Set ${person}'s cost at ${formatMoney(hourlyCost)} an hour`)),
         }));
         return null;
       },
@@ -170,7 +171,7 @@ export const useProjectsStore = create<ProjectsState>()(
           projects: [...state.projects, { ...input, id, name: input.name.trim(), status: initialStatus, createdBy: by }],
           // Version 1 is the plan as first set, so every later change can be compared with it.
           versions: [...state.versions, { id: `pv-${Date.now()}`, projectId: id, number: 1, budget: input.budget, end: input.end, note: "Plan as first set", by, date: TODAY }],
-          trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Created project ${input.name.trim()} · budget ₹${input.budget.toLocaleString("en-IN")} from ${line.name}`)),
+          trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Created project ${input.name.trim()} · budget ${formatMoney(input.budget)} from ${line.name}`)),
         }));
         return null;
       },
@@ -260,7 +261,7 @@ export const useProjectsStore = create<ProjectsState>()(
         const unused = Math.max(0, Math.round((project.budget - cost) * 100) / 100);
         const released = unused > 0 ? await moveBudget("release", project.budgetLineId, unused, `Project: ${project.name}`, by, TODAY) : null;
         if (released) return `Budget: ${released}`;
-        const money = (value: number) => `₹${value.toLocaleString("en-IN")}`;
+        const money = (value: number) => formatMoney(value);
         const milestones = get().milestones.filter((m) => m.projectId === id);
         const accepted = milestones.filter((m) => m.status === "accepted");
         const versions = get().versions.filter((v) => v.projectId === id).sort((a, b) => a.number - b.number);

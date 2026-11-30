@@ -16,3 +16,17 @@ export const automationRunStatusMeta: Record<AutomationRun["status"], { label: s
   running: { label: "Running", tone: "accent" },
   waiting: { label: "Waiting", tone: "warning" },
 };
+
+/** The workflows' module for a workspace in the menu ("crm-sales" → "crm_sales"); null in
+ * Business Management and the Portfolio, which see every workflow. */
+export function workflowModule(workspaceId: string): string | null {
+  if (workspaceId === "business" || workspaceId === "portfolio") return null;
+  return workspaceId === "team-chat" ? "communication" : workspaceId.replaceAll("-", "_");
+}
+
+/** How a new workflow in a workspace starts until its maker picks: the workspace's most common event. */
+export const firstTrigger: Record<string, string> = {
+  crm_sales: "lead_created",
+  customer_support: "ticket_created",
+  finance_accounting: "spend_requested",
+};

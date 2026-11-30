@@ -1,7 +1,9 @@
 import type { HrPolicySettings } from "@/lib/stores/hr-operations-store";
+import { companyTimeValue } from "@/lib/format";
 
 export const toMinutes = (time: string) => { const [hours, minutes] = time.split(":").map(Number); return hours * 60 + minutes; };
-export const nowIst = () => new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" });
+/** "HH:MM" on the company's clock (India time by default). */
+export const nowIst = () => companyTimeValue();
 export const shiftLabel = (settings: HrPolicySettings) => `${settings.shiftStart}–${settings.shiftEnd}`;
 
 /** Status, note and overtime for a day's punches under the current shift policy. */

@@ -80,7 +80,7 @@ export function ConversationPanel({ conversationId }: { conversationId: string |
     window.setTimeout(() => {
       if (conversation.aiActive && conversation.status !== "resolved") {
         const reply = generateAIReply(conversation);
-        simulateAIReply(conversation.id, reply.content, { confidence: reply.confidence, knowledgeUsed: reply.knowledgeUsed });
+        simulateAIReply(conversation.id, reply.content, { confidence: reply.confidence });
       }
       setSending(false);
     }, 1400);
@@ -254,9 +254,6 @@ function MessageBubble({
       {isAI && aiMeta?.confidence !== undefined && (
         <div className="flex items-center gap-2">
           <AIConfidence value={aiMeta.confidence} />
-          {aiMeta.knowledgeUsed && aiMeta.knowledgeUsed.length > 0 && (
-            <span className="text-[10.5px] text-muted-foreground">· used {aiMeta.knowledgeUsed.join(", ")}</span>
-          )}
         </div>
       )}
     </div>

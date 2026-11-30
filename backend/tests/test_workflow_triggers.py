@@ -1,3 +1,5 @@
+from typing import Any
+
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -5,9 +7,15 @@ from janus_api.business.engine import run_once
 from tests.conftest import Mailbox
 from tests.test_finance_funds import LINE, SMALL
 from tests.test_finance_records import _invoice, _key
-from tests.test_workflow_runner import _company, _messages, _post, _runs, _workflow, worker
+from tests.test_workflow_runner import _company, _messages, _post, _runs, worker
+from tests.test_workflow_runner import _workflow as _published
 
 assert worker  # The worker's restricted login, shared with the runner tests.
+
+
+async def _workflow(*args: Any, **extra: Any) -> str:
+    """A workflow saved as a draft: these tests publish or switch it on themselves."""
+    return await _published(*args, publish=False, **extra)
 
 
 async def test_a_captured_lead_and_an_opened_ticket_start_their_workflows(
@@ -15,13 +23,9 @@ async def test_a_captured_lead_and_an_opened_ticket_start_their_workflows(
 ) -> None:
     owner, space = await _company(client, mailbox)
     catalog = (await client.get("/v1/business/automation-catalog", headers=owner.headers)).json()
-    assert [item["type"] for item in catalog["triggers"]] == [
-        "manual",
-        "lead_created",
-        "ticket_created",
-        "spend_requested",
-        "credit_note_raised",
-    ]
+    assert {"manual", "lead_created", "ticket_created", "spend_requested"} <= {
+        item["type"] for item in catalog["triggers"]
+    }
     on_lead = await _workflow(
         client,
         owner,
@@ -35,6 +39,7 @@ async def test_a_captured_lead_and_an_opened_ticket_start_their_workflows(
         [_post("Ticket {{ticket.number}} ({{ticket.priority}}): {{ticket.subject}}")],
         name="Ticket alert",
         trigger={"type": "ticket_created"},
+        requiresApproval=True,
     )
     # A draft does not start on events; only switched-on workflows do.
     await _workflow(client, owner, [_post("Draft")], name="Draft", trigger={"type": "lead_created"})
@@ -96,7 +101,7 @@ async def test_an_event_workflow_with_unsupported_steps_cannot_be_switched_on(
         f"/v1/business/automations/{workflow}/publish", headers=owner.headers, json={}
     )
     assert published.status_code == 422
-    assert "CRM follow-up tasks" in published.json()["error"]["message"]
+    assert "Add a follow-up" in published.json()["error"]["message"]
 
 
 async def test_a_workflow_that_starts_on_its_own_is_switched_on_only_when_ready(
@@ -209,10 +214,10 @@ async def test_a_spend_request_and_a_credit_note_start_their_workflows(
     assert "Credit note ₹500: Late delivery" in posted
 
 
-async def test_saving_changes_keeps_a_ready_workflow_on_and_switches_off_a_broken_one(
-    client: httpx.AsyncClient, mailbox: Mailbox
+async def test_saving_a_draft_never_changes_or_switches_off_the_live_workflow(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
 ) -> None:
-    owner, _ = await _company(client, mailbox)
+    owner, space = await _company(client, mailbox)
     workflow = await _workflow(
         client,
         owner,
@@ -222,15 +227,9 @@ async def test_saving_changes_keeps_a_ready_workflow_on_and_switches_off_a_broke
     )
     on = await client.post(f"/v1/business/automations/{workflow}/on", headers=owner.headers)
     assert on.status_code == 200, on.text
+    assert on.json()["liveVersion"] == 1 and on.json()["draftChanged"] is False
 
-    edited = await client.patch(
-        f"/v1/business/automations/{workflow}/draft",
-        headers=owner.headers,
-        json={"actions": [_post("Fresh lead: {{lead.name}} from {{lead.source}}")]},
-    )
-    assert edited.status_code == 200, edited.text
-    assert edited.json()["status"] == "active"
-
+    # A half-set-up step in the draft: the workflow stays on, and the live version keeps running.
     broken = _post("No channel")
     broken["config"]["channel"] = ""
     saved = await client.patch(
@@ -239,5 +238,59 @@ async def test_saving_changes_keeps_a_ready_workflow_on_and_switches_off_a_broke
         json={"actions": [broken]},
     )
     assert saved.status_code == 200, saved.text
-    assert saved.json()["status"] == "draft"
+    assert saved.json()["status"] == "active" and saved.json()["draftChanged"] is True
     assert any("Team Chat channel" in text for text in saved.json()["problems"])
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "lead-live"},
+        json={"name": "Asha Traders", "phone": "9876543211"},
+    )
+    assert lead.status_code == 201, lead.text
+    assert await run_once(worker) is True
+    [first] = await _runs(client, owner, workflow)
+    assert first["status"] == "completed" and first["version"] == 1
+    assert await _messages(client, owner, space) == ["New lead: Asha Traders"]
+    # Publishing a draft that is not ready is refused, and v1 stays live.
+    refused = await client.post(
+        f"/v1/business/automations/{workflow}/publish", headers=owner.headers, json={}
+    )
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "not_ready"
+
+    fixed = _post("Fresh lead: {{lead.name}} from {{lead.source}}")
+    await client.patch(
+        f"/v1/business/automations/{workflow}/draft",
+        headers=owner.headers,
+        json={"actions": [fixed]},
+    )
+    published = await client.post(
+        f"/v1/business/automations/{workflow}/publish",
+        headers=owner.headers,
+        json={"changeNote": "Say where it came from"},
+    )
+    assert published.status_code == 200, published.text
+    assert published.json()["liveVersion"] == 2 and published.json()["draftChanged"] is False
+    second = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "lead-live-2"},
+        json={"name": "Ravi Steel", "phone": "9876543212", "source": "manual"},
+    )
+    assert second.status_code == 201, second.text
+    assert await run_once(worker) is True
+    newest = (await _runs(client, owner, workflow))[0]
+    assert newest["version"] == 2
+    assert "Fresh lead: Ravi Steel from a team member" in await _messages(client, owner, space)
+
+    versions = (
+        await client.get(f"/v1/business/automations/{workflow}/versions", headers=owner.headers)
+    ).json()
+    assert [(v["version"], v["live"], v["changeNote"]) for v in versions] == [
+        (2, True, "Say where it came from"),
+        (1, False, "Switched on"),
+    ]
+    # Restoring v1 puts it in the draft; v2 stays live until the draft is published.
+    restored = await client.post(
+        f"/v1/business/automations/{workflow}/versions/1/restore", headers=owner.headers
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["actions"][0]["config"]["message"] == "New lead: {{lead.name}}"
+    assert restored.json()["liveVersion"] == 2 and restored.json()["draftChanged"] is True

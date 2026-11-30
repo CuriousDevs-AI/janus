@@ -8,6 +8,8 @@ import { useSession, useSignOut } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { Button } from "@/components/ui/button";
 import { CallPill } from "@/components/team/voice-stage";
+import { NotificationBell } from "@/components/layout/notification-bell";
+import { CrmPicker } from "@/components/crm/crm-picker";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { roleLabel } from "@/lib/access";
 import { cn, initials } from "@/lib/utils";
@@ -20,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { formatDate } from "@/lib/format";
 
 export const statusConfig: Record<UserStatus, { label: string; dot: string }> = {
   online: { label: "Online", dot: "bg-emerald-500" },
@@ -43,10 +46,10 @@ export function Topbar() {
   const pathname = usePathname();
   const onTeam = pathname === "/team";
 
-  const storeAvatar = useProfileStore((s) => s.avatarUrl);
-  const displayName = useProfileStore((s) => s.displayName) || session.user.name;
-  const avatarUrl = storeAvatar || generateAvatarSvg(displayName);
-  const profileTitle = useProfileStore((s) => s.title);
+  // Your name, photo and title come from your account, the same in every browser.
+  const displayName = session.user.name;
+  const avatarUrl = session.user.avatar_url || generateAvatarSvg(displayName);
+  const profileTitle = session.user.title ?? "";
   const { status, customStatus, statusEmoji } = useMyStatus();
   const setStatus = useProfileStore((s) => s.setStatus);
 
@@ -66,6 +69,7 @@ export function Topbar() {
         </Button>
         <div className="flex min-w-0 items-center gap-2">
           <span className="max-w-[50vw] truncate text-sm font-medium sm:max-w-[280px]">{workspace.name}</span>
+          <CrmPicker />
         </div>
       </div>
       <div className="flex items-center gap-3">
@@ -74,6 +78,7 @@ export function Topbar() {
           <Search className="size-3.5" />
           <span className="hidden sm:inline">Go to… ⌘K</span>
         </Button>
+        <NotificationBell />
 
         {/* Profile dropdown — the only profile menu in the app */}
         <DropdownMenu>
@@ -201,7 +206,7 @@ function formatClearAt(iso: string): string | null {
   if (mins < 60) return `Clears in ${mins} min`;
   const hrs = Math.round(mins / 60);
   if (hrs < 24) return `Clears in ${hrs}h`;
-  return `Clears ${new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`;
+  return `Clears ${formatDate(iso, { day: "numeric", month: "short" })}`;
 }
 
 function StatusInput() {

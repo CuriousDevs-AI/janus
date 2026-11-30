@@ -24,6 +24,8 @@ Target = Literal[
     "campaign",
     "recording_url",
     "recording_reference",
+    # An existing member's email: that person owns the lead (imports, CRMs moving to Janus).
+    "owner_email",
 ]
 
 
@@ -45,9 +47,11 @@ class ConnectionCreate(BaseModel):
         "knowlarity",
         "myoperator",
         "tata_tele",
+        "ozonetel",
         "google_ads_lead_form",
         "zapier",
         "make",
+        "pabbly",
     ] = "custom"
     fieldMapping: list[FieldMapping] | None = Field(default=None, min_length=1, max_length=8)
     allowedOrigins: list[str] = Field(default_factory=list, max_length=20)
@@ -98,26 +102,22 @@ class ConnectionCreate(BaseModel):
 
 
 class ConnectionUpdate(ConnectionCreate):
-    status: Literal["connected", "available"]
+    status: Literal["connected", "available", "disconnected"]
 
 
 class ConnectionOut(BaseModel):
     id: str
-    source: Literal["webhook", "phone_call", "website", "api", "csv_import", "whatsapp"] = "webhook"
+    source: Literal[
+        "webhook", "phone_call", "website", "api", "csv_import", "whatsapp", "indiamart", "email"
+    ] = "webhook"
     name: str
     description: str
     connectionKind: Literal["webhook", "embed", "api_key", "csv", "oauth"] = "webhook"
-    preset: Literal[
-        "custom",
-        "exotel",
-        "knowlarity",
-        "myoperator",
-        "tata_tele",
-        "google_ads_lead_form",
-        "zapier",
-        "make",
-    ] = "custom"
-    status: Literal["connected", "available"]
+    # A key of sources.presets.PRESETS (ozonetel and the other call providers included), or a
+    # plugin endpoint made in Plugins: marketplace accounts, and those Janus feeds itself
+    # (google_sheets, typeform). Listed, never created here.
+    preset: str = "custom"
+    status: Literal["connected", "available", "disconnected"]
     fieldMapping: list[FieldMapping]
     webhookUrl: str | None = None
     ingestUrl: str
@@ -148,7 +148,8 @@ class EventOut(BaseModel):
     sourceId: str
     receivedAt: datetime
     status: Literal["pending", "processed", "failed"]
-    result: Literal["new_profile", "merged"] | None
+    # new_profile, merged, added_to_lead (a repeat enquiry joined the open lead), not_routed …
+    result: str | None
     customerId: str | None
     leadId: str | None
     reason: str | None
@@ -211,19 +212,6 @@ class CsvImportOut(BaseModel):
 
 class CsvImportReceipt(CsvImportOut):
     duplicate: bool
-
-
-class ChannelVoteOut(BaseModel):
-    channel: str
-    notify: bool
-    requested: bool
-
-
-class ChannelVoteInput(BaseModel):
-    channel: str = Field(max_length=120, pattern=r"^[a-z0-9-]+$")
-    notify: bool | None = None
-    requested: bool | None = None
-    requestMessage: str = Field(default="", max_length=1000)
 
 
 class SourceMetrics(BaseModel):

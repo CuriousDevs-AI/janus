@@ -476,7 +476,13 @@ async def test_the_digest_setting_and_what_it_says(
     # The digest reports the week ending yesterday, so the records move into it.
     async with admin_engine.begin() as connection:
         await connection.execute(text("UPDATE leads SET created_at = now() - interval '1 day'"))
-        await connection.execute(text("UPDATE deals SET updated_at = now() - interval '1 day'"))
+        # A deal counts as won on the day it was won (won_at), not on its last edit.
+        await connection.execute(
+            text(
+                "UPDATE deals SET updated_at = now() - interval '1 day',"
+                " won_at = now() - interval '1 day', closed_at = now() - interval '1 day'"
+            )
+        )
     preview = (await client.get("/v1/portfolio/digest/preview", headers=owner.headers)).json()
     assert preview["subject"] == "Your week across 1 company"
     assert "Mumbai Traders" in preview["body"]
@@ -3030,3 +3036,15 @@ async def test_company_filings_are_refused_for_an_llp(
     body = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
     labels = {due["label"] for due in body["companies"][0]["compliance"]}
     assert not any(label.startswith(("AOC-4", "MGT-7")) for label in labels)
+
+
+def test_salaries_for_a_whole_month_are_one_months_payroll() -> None:
+    from decimal import Decimal
+
+    from janus_api.portfolio.periods import months_in
+
+    # November is one month of payroll (not 30 / 30.44 of it); part of a month is its share.
+    assert months_in(date(2026, 11, 1), date(2026, 11, 30)) == 1
+    assert months_in(date(2026, 2, 1), date(2026, 2, 28)) == 1
+    assert months_in(date(2026, 10, 1), date(2026, 11, 30)) == 2
+    assert months_in(date(2026, 11, 1), date(2026, 11, 15)) == Decimal(15) / 30

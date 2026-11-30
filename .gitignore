@@ -47,3 +47,6 @@ next-env.d.ts
 
 # End-to-end suite run state and failure screenshots
 e2e/.state/
+
+# Autonomous run artifacts
+/runs/

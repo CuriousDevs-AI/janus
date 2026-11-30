@@ -1,24 +1,28 @@
-/** How the Portfolio writes money, days and changes. */
+/** How the Portfolio writes money, days and changes, in the company's style (lib/format). */
+import { companyDay, currencySymbol, formatDate, formatDateTime, formatMoney, formatNumber, formatSettings } from "@/lib/format";
 
 /** Rupees the way an Indian owner reads them: ₹12,500 below a lakh, then ₹4.2L and ₹1.3Cr. */
 export function inr(value: number): string {
+  // Lakh and crore are Indian units: other number styles get their own short form (₹4.2M).
+  if (formatSettings().locale !== "en-IN") return formatMoney(value, { compact: true, decimals: 0 });
+  const symbol = currencySymbol();
   // A loss reads −₹3L, never ₹-3L.
-  if (value < 0 && inr(-value) !== "₹0") return `−${inr(-value)}`;
+  if (value < 0 && inr(-value) !== `${symbol}0`) return `−${inr(-value)}`;
   // Rounded half up on whole tenths, like the weekly email: ₹1.65L reads ₹1.7L, not toFixed's ₹1.6L.
   const tenths = (unit: number) => String(Math.round(value / (unit / 10)) / 10);
-  if (Math.abs(value) >= 1e7) return `₹${tenths(1e7)}Cr`;
-  if (Math.abs(value) >= 1e5) { const l = tenths(1e5); return l === "0" ? `₹${Math.round(value).toLocaleString("en-IN")}` : `₹${l}L`; }
-  return `₹${Math.round(Math.abs(value) < 0.5 ? 0 : value).toLocaleString("en-IN")}`;
+  if (Math.abs(value) >= 1e7) return `${symbol}${tenths(1e7)}Cr`;
+  if (Math.abs(value) >= 1e5) { const l = tenths(1e5); return l === "0" ? `${symbol}${formatNumber(Math.round(value))}` : `${symbol}${l}L`; }
+  return `${symbol}${formatNumber(Math.round(Math.abs(value) < 0.5 ? 0 : value))}`;
 }
 
-/** 2026-10-26 as 26 Oct 2026, read as a day in India. */
-export const day = (iso: string) => new Date(`${iso}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+/** 2026-10-26 as 26 Oct 2026, read as that calendar day. */
+export const day = (iso: string) => formatDate(iso);
 
-/** A moment as Monday, 2 Nov, 9:00 am in India. */
-export const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { weekday: "long", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+/** A moment as Monday, 2 Nov, 9:00 am on the company's clock. */
+export const when = (iso: string) => formatDateTime(iso, { weekday: "long", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
-/** Today's date in India, as 2026-11-02. */
-export const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+/** Today's date on the company's clock, as 2026-11-02. */
+export const todayIst = () => companyDay();
 
 /** The change against the same days before, in words a reader can check against the two figures. */
 export function change(current: number, previous: number) {

@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { ConsentDialog } from "@/components/crm/consent-dialog";
+import { TrackedEmails } from "@/components/crm/email-tracking";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -26,8 +28,17 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ActivityForm } from "./activity-form";
 import { TagsManager } from "./tags-manager";
-import { RecordDocuments } from "@/components/shared/record-documents";
-import { todayIso } from "@/lib/today";
+import { CrmDocuments } from "@/components/crm/crm-documents";
+import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { FieldLock } from "@/components/crm/field-lock";
+import { useFieldAccess } from "@/lib/field-access";
+import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
+import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
+import { AIRecordPanel } from "@/components/crm/ai-record-panel";
+import { CallRecordings } from "@/components/calls/call-recordings";
+import { formatDate } from "@/lib/format";
 
 const ACTIVITY_ICON: Record<string, typeof Phone> = {
   call: Phone, meeting: Video, email: Mail, task: ClipboardList, note: StickyNote,
@@ -116,7 +127,7 @@ function TimeAgo({ at }: { at: string | null }) {
 }
 
 function formatFullDate(iso: string) {
-  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return formatDate(iso);
 }
 
 function daysBetween(a: string, b: string) {
@@ -347,11 +358,16 @@ function EntryTab({
 export function CustomerDetailPanel({
   contactId,
   onBack,
+  variant = "page",
 }: {
   contactId: string;
   onBack: () => void;
+  /** In the Customers list's side sheet, the AI brief waits for "Write with AI". */
+  variant?: "page" | "drawer";
 }) {
   const router = useRouter();
+  // A customer can be deleted only once its leads are gone, and deleting leads is an assigner's.
+  const canDelete = can(useSession(), "leads:assign");
   const detail = useApi<ContactDetail>(`/contacts/${contactId}/detail`);
   const account = useApi<CustomerAccount>(`/contacts/${contactId}/account`);
   const journey = useApi<JourneyEvent[]>(`/contacts/${contactId}/journey`);
@@ -367,17 +383,32 @@ export function CustomerDetailPanel({
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [editForm, setEditForm] = useState({ name: "", phone: "", email: "", company: "", paymentTerms: "", creditLimit: "", gstin: "", placeOfSupply: "" });
+  const fields = useFieldAccess();
+  const mayChange = (key: "phone" | "email") => !fields.hidden(key) && !fields.readOnly(key);
+  const [editForm, setEditForm] = useState({ name: "", phone: "", email: "", company: "" });
+  // The billing profile: the company's for a person in one (shared by everyone there), else the
+  // individual customer's own. Only what changed is sent.
+  const emptyBilling: BillingForm = { gstin: "", placeOfSupply: "", paymentTerms: "", creditLimit: "" };
+  const [billing, setBilling] = useState<BillingForm>(emptyBilling);
+  const [billingBefore, setBillingBefore] = useState<BillingForm>(emptyBilling);
   const [editSaving, setEditSaving] = useState(false);
 
   const c = detail.data?.contact;
+  const [consentOpen, setConsentOpen] = useState(false);
   if (!c) {
     return (
       <div className="flex h-full items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
-          <div className="size-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-          <span className="text-sm text-muted-foreground">Loading customer...</span>
-        </div>
+        {detail.error ? (
+          <div role="alert" className="flex flex-col items-center gap-3 text-center">
+            <span className="text-sm text-danger">{detail.error}</span>
+            <Button size="sm" variant="secondary" onClick={() => detail.reload()}>Retry</Button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3">
+            <div className="size-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <span className="text-sm text-muted-foreground">Loading customer...</span>
+          </div>
+        )}
       </div>
     );
   }
@@ -484,13 +515,16 @@ export function CustomerDetailPanel({
       phone: c.phone ?? "",
       email: c.email ?? "",
       company: c.company,
-      paymentTerms: c.paymentTerms ?? "",
-      creditLimit: c.creditLimit ? String(c.creditLimit) : "",
-      gstin: c.gstin ?? "",
-      placeOfSupply: c.placeOfSupply ?? "",
     });
+    const loaded = billingForm(c);
+    setBilling(loaded);
+    setBillingBefore(loaded);
     setEditOpen(true);
   }
+
+  const billingChanged = billingChanges(billingBefore, billing);
+  const billingProblems = billingErrors(billing, { gstinAllowed: !!editForm.company.trim() });
+  const billingBlocked = Object.keys(billingChanged).some((key) => billingProblems[key as keyof BillingForm]);
 
   async function saveContact() {
     setEditSaving(true);
@@ -499,13 +533,10 @@ export function CustomerDetailPanel({
         method: "PATCH",
         body: JSON.stringify({
           name: editForm.name.trim(),
-          phone: editForm.phone.trim() || null,
-          email: editForm.email.trim() || null,
+          ...(mayChange("phone") ? { phone: editForm.phone.trim() || null } : {}),
+          ...(mayChange("email") ? { email: editForm.email.trim() || null } : {}),
           company: editForm.company.trim(),
-          paymentTerms: editForm.paymentTerms.trim() || null,
-          creditLimit: editForm.creditLimit ? Number(editForm.creditLimit) : null,
-          gstin: editForm.gstin.trim() || null,
-          placeOfSupply: editForm.placeOfSupply.trim() || null,
+          ...billingChanged,
         }),
       });
       setEditOpen(false);
@@ -542,7 +573,12 @@ export function CustomerDetailPanel({
               </div>
               {c.company && (
                 <p className="mt-0.5 flex items-center gap-1 text-sm text-muted-foreground">
-                  <Building2 className="size-3.5" /> {c.company}
+                  <Building2 className="size-3.5" />
+                  {c.accountId ? (
+                    <Link href={`/customers/companies/${c.accountId}`} className="hover:text-foreground hover:underline">{c.company}</Link>
+                  ) : (
+                    c.company
+                  )}
                 </p>
               )}
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
@@ -556,8 +592,12 @@ export function CustomerDetailPanel({
                     <Mail className="size-3.5" /> {c.email}
                   </a>
                 )}
-                {c.doNotContact && <Badge variant="danger" className="text-[10px]"><ShieldOff className="size-3" /> DNC</Badge>}
-                {c.whatsappOptIn && <Badge variant="success" className="text-[10px]"><MessageCircle className="size-3" /> WhatsApp</Badge>}
+                <button type="button" onClick={() => setConsentOpen(true)} className="inline-flex items-center gap-1" title="Contact consent">
+                  {c.doNotContact && <Badge variant="danger" className="text-[10px]"><ShieldOff className="size-3" /> DNC</Badge>}
+                  {c.whatsappOptIn && <Badge variant="success" className="text-[10px]"><MessageCircle className="size-3" /> WhatsApp</Badge>}
+                  {c.emailOptIn && <Badge variant="success" className="text-[10px]"><Mail className="size-3" /> Email</Badge>}
+                  {!c.doNotContact && !c.whatsappOptIn && !c.emailOptIn && <Badge variant="neutral" className="text-[10px]"><ShieldCheck className="size-3" /> No consent</Badge>}
+                </button>
               </div>
               <div className="mt-2.5">
                 <TagsManager entityType="contacts" entityId={contactId} tags={detail.data?.tags ?? []} onChanged={() => detail.reload()} />
@@ -591,6 +631,9 @@ export function CustomerDetailPanel({
                   <DropdownMenuItem onClick={() => router.push("/inbox")}>
                     <Send className="mr-2 size-3.5" /> Chat
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setConsentOpen(true)}>
+                    <ShieldCheck className="mr-2 size-3.5" /> Consent
+                  </DropdownMenuItem>
                   {!isArchived && (
                     <DropdownMenuItem onClick={() => setArchiveOpen(true)}>
                       <Archive className="mr-2 size-3.5" /> Archive customer
@@ -601,6 +644,8 @@ export function CustomerDetailPanel({
                       <RotateCcw className="mr-2 size-3.5" /> Restore customer
                     </DropdownMenuItem>
                   )}
+                  {/* A customer with leads cannot be deleted (their history stays); archive them instead. */}
+                  {canDelete && leads.length === 0 && <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     className="text-danger focus:text-danger"
@@ -608,6 +653,7 @@ export function CustomerDetailPanel({
                   >
                     <Trash2 className="mr-2 size-3.5" /> Delete customer
                   </DropdownMenuItem>
+                  </>}
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -652,6 +698,7 @@ export function CustomerDetailPanel({
           {/* ── Overview: Lifecycle + Snapshot + Journey ── */}
           <TabsContent value="overview" className="mt-0 p-5">
             <div className="space-y-4">
+              <AIRecordPanel kind="customer" id={contactId} variant={variant} />
 
               {/* ── Lifecycle + Context Card ── */}
               {(() => {
@@ -675,7 +722,7 @@ export function CustomerDetailPanel({
                     {/* Context: Deal card OR Lead card */}
                     {showDeal && dealLead && (
                       <div className="mx-4 mb-3 rounded-lg border border-border bg-surface">
-                        <Link href={`/deals?dealId=${dealLead.dealId}`} className="group flex items-center gap-3 p-3.5 transition-colors hover:bg-surface-2/50">
+                        <Link href={`/deals/${dealLead.dealId}?workspace=crm-sales`} className="group flex items-center gap-3 p-3.5 transition-colors hover:bg-surface-2/50">
                           <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10">
                             <TrendingUp className="size-4 text-emerald-600 dark:text-emerald-400" />
                           </div>
@@ -738,7 +785,7 @@ export function CustomerDetailPanel({
                       )}>
                         <CalendarClock className={cn("size-3.5 shrink-0", fuStatus === "overdue" ? "text-danger" : fuStatus === "today" ? "text-warning" : "text-muted-foreground")} />
                         <span className={cn("text-xs font-semibold", fuStatus === "overdue" ? "text-danger" : fuStatus === "today" ? "text-warning" : "")}>
-                          {fuStatus === "today" ? "Follow-up today" : fuStatus === "overdue" ? `Follow-up overdue by ${-fuDiff}d` : `Follow-up ${new Date(fuDate! + "T12:00:00+05:30").toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}
+                          {fuStatus === "today" ? "Follow-up today" : fuStatus === "overdue" ? `Follow-up overdue by ${-fuDiff}d` : `Follow-up ${formatDate(fuDate!, { day: "numeric", month: "short" })}`}
                         </span>
                         {nextFollowUp.body && (
                           <span className="min-w-0 truncate text-xs text-muted-foreground">— {nextFollowUp.body}</span>
@@ -831,7 +878,7 @@ export function CustomerDetailPanel({
                               </div>
                             </div>
                             <span className="shrink-0 text-[10px] text-muted-foreground">
-                              {new Date(l.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+                              {formatDate(l.createdAt)}
                             </span>
                           </div>
                           {/* Progress bar */}
@@ -961,10 +1008,13 @@ export function CustomerDetailPanel({
                 )}
               </div>
             </div>
+            <div className="mt-5"><CustomFieldsCard entity="contact" id={contactId} /></div>
+            <div className="mt-5 flex flex-col gap-4 empty:hidden"><RelatedRecords kind="customer" id={contactId} label={name} className="border border-border bg-surface p-4" /></div>
           </TabsContent>
 
           {/* ── Activity (merged: activities + follow-ups + notes) ── */}
           <TabsContent value="activity" className="mt-0 p-6">
+            <CallRecordings contactId={contactId} className="mb-5" />
             {(() => {
               const timeline = [
                 ...activities.map((a) => ({ type: "activity" as const, item: a, at: a.createdAt })),
@@ -974,6 +1024,7 @@ export function CustomerDetailPanel({
 
               return (
                 <div className="space-y-5">
+                  <TrackedEmails kind="customer" id={contactId} />
                   {/* Add note input */}
                   <div className="relative">
                     <Textarea
@@ -1086,7 +1137,7 @@ export function CustomerDetailPanel({
                                     )}
                                     {ln.nextFollowUpOn && (
                                       <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-900 dark:text-violet-300">
-                                        <CalendarClock className="size-2.5" /> Next: {new Date(`${ln.nextFollowUpOn}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                                        <CalendarClock className="size-2.5" /> Next: {formatDate(ln.nextFollowUpOn, { day: "numeric", month: "short" })}
                                       </span>
                                     )}
                                   </div>
@@ -1176,7 +1227,7 @@ export function CustomerDetailPanel({
           </TabsContent>
 
           <TabsContent value="docs" className="mt-0 p-6">
-            <RecordDocuments recordKind="customer" recordId={contactId} addedBy={c.name || "CRM"} today={todayIso()} />
+            <CrmDocuments entity="contact" id={contactId} />
           </TabsContent>
 
           {/* ── Account ── */}
@@ -1223,6 +1274,13 @@ export function CustomerDetailPanel({
                 <div className="rounded-lg border border-border bg-surface">
                   <div className="border-b border-border px-4 py-2.5">
                     <h4 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Billing details</h4>
+                    {c.billingOn === "company" && c.accountId && (
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        From the company{" "}
+                        <Link href={`/customers/companies/${c.accountId}?workspace=crm-sales`} className="underline-offset-2 hover:underline">{c.company || "account"}</Link>
+                        , shared by everyone there.
+                      </p>
+                    )}
                   </div>
                   <div className="grid gap-px sm:grid-cols-2">
                     <div className="flex items-center gap-3 px-4 py-3 border-b border-border sm:border-r">
@@ -1246,20 +1304,20 @@ export function CustomerDetailPanel({
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-3 px-4 py-3 border-b border-border sm:border-b-0 sm:border-r">
+                    {!fields.hidden("gstin") && <div className="flex items-center gap-3 px-4 py-3 border-b border-border sm:border-b-0 sm:border-r">
                       <Building2 className="size-4 text-muted-foreground" />
                       <div>
-                        <p className="text-[10px] text-muted-foreground">GSTIN</p>
+                        <p className="flex items-center gap-1 text-[10px] text-muted-foreground">GSTIN{fields.readOnly("gstin") && <FieldLock label="GSTIN" />}</p>
                         <p className="text-sm font-medium font-mono">{c.gstin || "Not provided"}</p>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-3 px-4 py-3">
+                    </div>}
+                    {!fields.hidden("address") && <div className="flex items-center gap-3 px-4 py-3">
                       <Settings className="size-4 text-muted-foreground" />
                       <div>
-                        <p className="text-[10px] text-muted-foreground">Place of supply</p>
+                        <p className="flex items-center gap-1 text-[10px] text-muted-foreground">Place of supply{fields.readOnly("address") && <FieldLock label="Address" />}</p>
                         <p className="text-sm font-medium">{c.placeOfSupply || "Not set"}</p>
                       </div>
-                    </div>
+                    </div>}
                   </div>
                 </div>
 
@@ -1286,6 +1344,7 @@ export function CustomerDetailPanel({
         </div>
       </Tabs>
 
+      <ConsentDialog key={`${c.id}-${c.consentUpdatedAt ?? ""}`} contact={c} open={consentOpen} onOpenChange={setConsentOpen} onSaved={() => detail.reload()} />
       <ActivityForm
         open={activityOpen}
         onOpenChange={setActivityOpen}
@@ -1365,39 +1424,36 @@ export function CustomerDetailPanel({
               </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="edit-phone">Phone</Label>
-                <Input id="edit-phone" value={editForm.phone} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="edit-email">Email</Label>
-                <Input id="edit-email" type="email" value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} />
-              </div>
+              {!fields.hidden("phone") && <div className="space-y-1.5">
+                <Label htmlFor="edit-phone" className="flex items-center gap-1">Phone{fields.readOnly("phone") && <FieldLock label="Phone number" />}</Label>
+                <Input id="edit-phone" value={editForm.phone} disabled={fields.readOnly("phone")} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} />
+              </div>}
+              {!fields.hidden("email") && <div className="space-y-1.5">
+                <Label htmlFor="edit-email" className="flex items-center gap-1">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</Label>
+                <Input id="edit-email" type="email" value={editForm.email} disabled={fields.readOnly("email")} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} />
+              </div>}
             </div>
             <div className="border-t border-border pt-3">
-              <p className="mb-3 text-xs font-semibold uppercase tracking-widest text-muted-foreground">Billing</p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-terms">Payment terms</Label>
-                  <Input id="edit-terms" placeholder="e.g. Net 30" value={editForm.paymentTerms} onChange={(e) => setEditForm({ ...editForm, paymentTerms: e.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-limit">Credit limit</Label>
-                  <Input id="edit-limit" type="number" placeholder="0" value={editForm.creditLimit} onChange={(e) => setEditForm({ ...editForm, creditLimit: e.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-gstin">GSTIN</Label>
-                  <Input id="edit-gstin" placeholder="22AAAAA0000A1Z5" maxLength={15} className="font-mono" value={editForm.gstin} onChange={(e) => setEditForm({ ...editForm, gstin: e.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-pos">Place of supply</Label>
-                  <Input id="edit-pos" placeholder="e.g. Maharashtra" value={editForm.placeOfSupply} onChange={(e) => setEditForm({ ...editForm, placeOfSupply: e.target.value })} />
-                </div>
-              </div>
+              <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                {c.billingOn === "company" && c.company ? `Billing for ${c.company}` : "Billing"}
+              </p>
+              <p className="mb-3 text-xs text-muted-foreground">
+                {c.billingOn === "company" && c.company
+                  ? `These are ${c.company}'s details, shared by everyone there. Changes here change them for the whole company.`
+                  : "An individual customer's own details. A GSTIN needs a company or trade name above."}
+              </p>
+              <BillingFields
+                idPrefix="edit"
+                value={billing}
+                onChange={setBilling}
+                errors={billingProblems}
+                gstinHint={editForm.company.trim() ? undefined : "Add the company or trade name first to record a GSTIN."}
+                access={{ gstin: fields.access("gstin"), placeOfSupply: fields.access("address") }}
+              />
             </div>
             <DialogFooter>
               <Button type="button" variant="ghost" onClick={() => setEditOpen(false)}>Cancel</Button>
-              <Button type="submit" disabled={editSaving}>{editSaving ? "Saving…" : "Save changes"}</Button>
+              <Button type="submit" disabled={editSaving || billingBlocked}>{editSaving ? "Saving…" : "Save changes"}</Button>
             </DialogFooter>
           </form>
         </DialogContent>

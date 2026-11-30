@@ -1,6 +1,6 @@
-"""Duplicate detection and merging for contacts."""
+"""Duplicate customers: finding them and merging them into one."""
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -70,18 +70,150 @@ async def _enrich_groups(
         for eid in g.entity_ids or []:
             c = contacts.get(int(eid))
             if c:
-                entities.append(schemas.DuplicateEntity(
-                    id=str(c.id),
-                    name=c.name or c.phone_e164 or c.email or f"Contact #{c.id}",
-                    phone=c.phone_e164,
-                    email=c.email,
-                    company=c.company,
-                    leadCount=lead_counts.get(int(eid), 0),
-                ))
+                entities.append(
+                    schemas.DuplicateEntity(
+                        id=str(c.id),
+                        name=c.name or c.phone_e164 or c.email or f"Contact #{c.id}",
+                        phone=c.phone_e164,
+                        email=c.email,
+                        company=c.company,
+                        leadCount=lead_counts.get(int(eid), 0),
+                    )
+                )
             else:
                 entities.append(schemas.DuplicateEntity(id=str(eid), name=f"#{eid}"))
         result.append(_out(g, entities))
     return result
+
+
+# Big free mailboxes say nothing about who someone works for, so they never join two names.
+FREE_MAIL = (
+    "gmail.com",
+    "googlemail.com",
+    "yahoo.com",
+    "yahoo.co.in",
+    "yahoo.in",
+    "hotmail.com",
+    "outlook.com",
+    "live.com",
+    "msn.com",
+    "icloud.com",
+    "me.com",
+    "rediffmail.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "zoho.com",
+    "zohomail.in",
+    "ymail.com",
+)
+# pg_trgm similarity of two names at one company. 0.65 joins "Ravi Shah" and "Ravi Shaw" (0.67) or
+# "Rajesh Kumar" and "Rajesh Kumaar" (0.8), and keeps apart "Rakesh Sharma" and "Mukesh Sharma"
+# (0.56) or "Priya Singh" and "Priya Sinha" (0.6), who are often two people.
+NAME_SIMILARITY = 0.65
+
+_FOUND = text(
+    r"""
+    WITH live AS (
+      SELECT id, lower(trim(email)) AS email_key,
+             lower(regexp_replace(trim(name), '\s+', ' ', 'g')) AS name_key,
+             lower(regexp_replace(trim(company), '\s+', ' ', 'g')) AS company_key,
+             right(regexp_replace(coalesce(phone_e164, ''), '\D', '', 'g'), 10) AS phone_key,
+             lower(split_part(trim(email), '@', 2)) AS domain_key
+        FROM contacts
+       WHERE tenant_id = :t AND archived_at IS NULL
+    )
+    SELECT 'email', email_key, array_agg(id ORDER BY id) FROM live
+     WHERE coalesce(email_key, '') <> '' GROUP BY email_key HAVING count(*) > 1
+    UNION ALL
+    SELECT 'phone', phone_key, array_agg(id ORDER BY id) FROM live
+     WHERE length(phone_key) = 10 GROUP BY phone_key HAVING count(*) > 1
+    UNION ALL
+    SELECT 'name_company', name_key || ' · ' || company_key, array_agg(id ORDER BY id) FROM live
+     WHERE coalesce(name_key, '') <> '' AND coalesce(company_key, '') <> ''
+     GROUP BY name_key, company_key HAVING count(*) > 1
+    UNION ALL
+    SELECT 'similar_name', a.name_key || ' ~ ' || b.name_key || ' · '
+             || CASE WHEN a.company_key = b.company_key THEN a.company_key
+                     ELSE '@' || a.domain_key END,
+           ARRAY[a.id, b.id]
+      FROM live a JOIN live b ON a.id < b.id
+       AND ((a.company_key <> '' AND a.company_key = b.company_key)
+            OR (a.domain_key <> '' AND a.domain_key = b.domain_key
+                AND a.domain_key <> ALL(CAST(:free AS text[]))))
+     WHERE coalesce(a.name_key, '') <> '' AND coalesce(b.name_key, '') <> ''
+       AND a.name_key <> b.name_key
+       AND similarity(a.name_key, b.name_key) >= CAST(:sim AS real)
+    """
+)
+
+
+async def scan(db: AsyncSession, tenant_id: int) -> int:
+    """Looks for customers who are likely one person and keeps the list of groups up to date;
+    run by the worker (crm/background.py), never while someone opens the page. Matches: the same
+    email in another case; the same phone written another way (+91, 0 or spaces: the last ten
+    digits); the same name at the same company; or a very similar name at the same company or
+    the same work email domain. A group someone dismissed is not raised again, and a waiting group
+    that no longer matches is dropped. Returns how many new groups were found."""
+    last_id = int(
+        await db.scalar(
+            select(func.coalesce(func.max(Contact.id), 0)).where(Contact.tenant_id == tenant_id)
+        )
+        or 0
+    )
+    rows = (
+        await db.execute(_FOUND, {"t": tenant_id, "free": list(FREE_MAIL), "sim": NAME_SIMILARITY})
+    ).all()
+    found: dict[tuple[int, ...], tuple[str, str]] = {}
+    for field, value, ids in rows:
+        key = tuple(sorted(int(i) for i in ids))
+        # The first, plainest reason wins when two rules find the same customers.
+        found.setdefault(key, (str(field), str(value)))
+    # A similar-name pair already inside a group found another way adds nothing.
+    plain = [set(k) for k, (f, _) in found.items() if f != "similar_name"]
+    found = {
+        k: v
+        for k, v in found.items()
+        if v[0] != "similar_name" or not any(set(k) <= g for g in plain)
+    }
+
+    groups = (
+        await db.scalars(
+            select(DuplicateGroup).where(
+                DuplicateGroup.tenant_id == tenant_id,
+                DuplicateGroup.entity_type == "contact",
+                DuplicateGroup.status.in_(("pending", "dismissed")),
+            )
+        )
+    ).all()
+    known = {tuple(sorted(int(i) for i in (g.entity_ids or []))): g for g in groups}
+    for key, g in known.items():
+        if g.status == "pending" and key not in found:
+            await db.delete(g)
+    added = 0
+    for key, (field, value) in found.items():
+        if key in known:
+            continue
+        added += 1
+        db.add(
+            DuplicateGroup(
+                tenant_id=tenant_id,
+                entity_type="contact",
+                match_field=field,
+                match_value=value[:500],
+                entity_ids=list(key),
+            )
+        )
+    await db.execute(
+        text(
+            "INSERT INTO crm_duplicate_scans (tenant_id, scanned_at, last_contact_id)"
+            " VALUES (:t, now(), :last) ON CONFLICT (tenant_id) DO UPDATE"
+            " SET scanned_at = now(), last_contact_id = :last"
+        ),
+        {"t": tenant_id, "last": last_id},
+    )
+    await db.flush()
+    return added
 
 
 async def find_duplicates(
@@ -89,84 +221,96 @@ async def find_duplicates(
     tenant_id: int,
     entity_type: str,
 ) -> list[schemas.DuplicateGroupOut]:
+    """The groups of customers waiting for someone to merge or dismiss them. Only reads: the
+    worker finds them (scan above)."""
+    if entity_type != "contact":
+        return []
     pending = (
-        (
-            await db.execute(
-                select(DuplicateGroup).where(
-                    DuplicateGroup.tenant_id == tenant_id,
-                    DuplicateGroup.entity_type == entity_type,
-                    DuplicateGroup.status == "pending",
-                )
+        await db.scalars(
+            select(DuplicateGroup)
+            .where(
+                DuplicateGroup.tenant_id == tenant_id,
+                DuplicateGroup.entity_type == "contact",
+                DuplicateGroup.status == "pending",
             )
+            .order_by(DuplicateGroup.id)
         )
-        .scalars()
-        .all()
+    ).all()
+    # A group whose customers were merged or archived since is no longer a duplicate.
+    alive = set(
+        (
+            await db.scalars(
+                select(Contact.id).where(
+                    Contact.tenant_id == tenant_id,
+                    Contact.archived_at.is_(None),
+                    Contact.id.in_({int(i) for g in pending for i in (g.entity_ids or [])}),
+                )
+            )
+        ).all()
     )
-    if pending:
-        return await _enrich_groups(db, tenant_id, list(pending))
+    still = [g for g in pending if sum(int(i) in alive for i in (g.entity_ids or [])) > 1]
+    return await _enrich_groups(db, tenant_id, still)
 
-    if entity_type == "contact":
-        phone_dupes = (
-            await db.execute(
-                select(Contact.phone_e164, func.array_agg(Contact.id))
-                .where(
-                    Contact.tenant_id == tenant_id,
-                    Contact.phone_e164.is_not(None),
-                    Contact.phone_e164 != "",
-                )
-                .group_by(Contact.phone_e164)
-                .having(func.count(Contact.id) > 1)
-            )
-        ).all()
 
-        email_dupes = (
-            await db.execute(
-                select(Contact.email, func.array_agg(Contact.id))
-                .where(
-                    Contact.tenant_id == tenant_id,
-                    Contact.email.is_not(None),
-                    Contact.email != "",
-                )
-                .group_by(Contact.email)
-                .having(func.count(Contact.id) > 1)
-            )
-        ).all()
+# Everything that belongs to a customer moves to the one kept. Tags and live sequences the kept
+# customer already has, and a chat on a number they already chat on, cannot be moved twice.
+_MOVE = (
+    "leads",
+    "crm_activities",
+    "customer_notes",
+    "customer_calls",
+    "contact_entries",
+    "finance_invoices",
+    "messages_outbound",
+)
 
-        groups = []
-        seen_values: set[str] = set()
 
-        for value, ids in phone_dupes:
-            if value in seen_values:
-                continue
-            seen_values.add(value)
-            g = DuplicateGroup(
-                tenant_id=tenant_id,
-                entity_type="contact",
-                match_field="phone",
-                match_value=value,
-                entity_ids=sorted(ids),
-            )
-            db.add(g)
-            groups.append(g)
-
-        for value, ids in email_dupes:
-            if value in seen_values:
-                continue
-            seen_values.add(value)
-            g = DuplicateGroup(
-                tenant_id=tenant_id,
-                entity_type="contact",
-                match_field="email",
-                match_value=value,
-                entity_ids=sorted(ids),
-            )
-            db.add(g)
-            groups.append(g)
-
-        await db.flush()
-        return await _enrich_groups(db, tenant_id, groups)
-
-    return []
+async def _move_everything(db: AsyncSession, tenant_id: int, loser: int, winner: int) -> None:
+    args = {"t": tenant_id, "l": loser, "w": winner}
+    for table in _MOVE:
+        await db.execute(
+            text(f"UPDATE {table} SET contact_id = :w WHERE tenant_id = :t AND contact_id = :l"),
+            args,
+        )
+    await db.execute(
+        text(
+            "DELETE FROM crm_contact_tags l WHERE l.tenant_id = :t AND l.contact_id = :l AND"
+            " EXISTS (SELECT 1 FROM crm_contact_tags w WHERE w.tenant_id = :t"
+            " AND w.contact_id = :w AND w.tag_id = l.tag_id)"
+        ),
+        args,
+    )
+    await db.execute(
+        text(
+            "UPDATE crm_contact_tags SET contact_id = :w WHERE tenant_id = :t AND contact_id = :l"
+        ),
+        args,
+    )
+    await db.execute(
+        text(
+            "UPDATE crm_sequence_enrollments l SET status = 'stopped', stopped_at = now(),"
+            " stop_reason = 'merged' WHERE l.tenant_id = :t AND l.contact_id = :l"
+            " AND l.status IN ('active', 'paused') AND EXISTS (SELECT 1 FROM"
+            " crm_sequence_enrollments w WHERE w.tenant_id = :t AND w.contact_id = :w"
+            " AND w.sequence_id = l.sequence_id AND w.status IN ('active', 'paused'))"
+        ),
+        args,
+    )
+    await db.execute(
+        text(
+            "UPDATE crm_sequence_enrollments SET contact_id = :w WHERE tenant_id = :t"
+            " AND contact_id = :l"
+        ),
+        args,
+    )
+    await db.execute(
+        text(
+            "UPDATE whatsapp_conversations l SET contact_id = :w WHERE l.tenant_id = :t"
+            " AND l.contact_id = :l AND NOT EXISTS (SELECT 1 FROM whatsapp_conversations w"
+            " WHERE w.tenant_id = :t AND w.contact_id = :w AND w.connection_id = l.connection_id)"
+        ),
+        args,
+    )
 
 
 async def merge_contacts(
@@ -193,22 +337,37 @@ async def merge_contacts(
     loser_ids = [eid for eid in entity_ids if eid != winner_id]
     merged = 0
 
+    winner = await db.scalar(
+        select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == winner_id)
+    )
+    if winner is None:
+        raise ApiError("invalid_winner", "That customer no longer exists.", 422)
+    ts = now()
     for loser_id in loser_ids:
-        leads = (
-            (
-                await db.execute(
-                    select(Lead).where(
-                        Lead.tenant_id == tenant_id,
-                        Lead.contact_id == loser_id,
-                    )
+        loser = await db.scalar(
+            select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == loser_id)
+        )
+        if loser is None or loser.archived_at is not None:
+            continue
+        merged += int(
+            await db.scalar(
+                select(func.count(Lead.id)).where(
+                    Lead.tenant_id == tenant_id, Lead.contact_id == loser_id
                 )
             )
-            .scalars()
-            .all()
+            or 0
         )
-        for lead in leads:
-            lead.contact_id = winner_id
-        merged += len(leads)
+        await _move_everything(db, tenant_id, loser_id, winner_id)
+        # The kept customer takes what it lacks: a phone, an email, a company. Each is one per
+        # customer, so the other record lets go first.
+        phone, email = loser.phone_e164, loser.email
+        loser.phone_e164, loser.email = None, None
+        loser.archived_at, loser.archived_by = ts, user_id
+        await db.flush()
+        winner.phone_e164 = winner.phone_e164 or phone
+        winner.email = winner.email or email
+        winner.company = winner.company or loser.company
+        await db.flush()
 
     g.status = "merged"
     g.merged_into_id = winner_id

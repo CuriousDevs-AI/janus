@@ -2,12 +2,14 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowRight, CircleCheck, FileCheck2, Gavel } from "lucide-react";
+import { ArrowRight, CircleCheck, FileCheck2, Gavel, ShieldCheck } from "lucide-react";
 
 /** Where leads came from, in words. */
-const sourceWords: Record<string, string> = { website: "your website", whatsapp: "WhatsApp", phone_call: "phone calls", webhook: "connected apps", api: "connected apps", csv_import: "imports", meta_lead_ads: "Meta ads", indiamart: "IndiaMART", manual: "entered by hand", referral: "referrals" };
+const sourceWords: Record<string, string> = { website: "your website", whatsapp: "WhatsApp", email: "email", phone_call: "phone calls", webhook: "connected apps", api: "connected apps", csv_import: "imports", meta_lead_ads: "Meta ads", messenger: "Messenger", instagram_dm: "Instagram", indiamart: "IndiaMART", manual: "entered by hand", referral: "referrals" };
 const deals = (count: number) => `${count} open deal${count === 1 ? "" : "s"}`;
 import { useApi } from "@/lib/api/use-api";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 import { ChaseList, GrowthTrend, MonthTargets, WinBack, useMonths } from "@/components/business/growth-panels";
 import { Badge } from "@/components/ui/badge";
 import { FilterChips, StatTile, workspaceHref } from "@/components/shared/stat-tile";
@@ -76,7 +78,9 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
         <span className="size-1.5 rounded-full bg-warning" aria-hidden />
         {item}
       </li>)}</ul>
-      <Link href={`/portfolio?view=companies&company=${company.id}`} className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Edit company details<ArrowRight className="size-3.5" aria-hidden /></Link>
+      <div className="mt-3 flex flex-wrap gap-4">
+        <Link href="/settings?tab=workspace&view=profile&workspace=business" className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Complete the company profile<ArrowRight className="size-3.5" aria-hidden /></Link>
+      </div>
     </section>}
 
     <section className={card} aria-label="Needs you">
@@ -85,7 +89,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
         : <ul className="flex flex-col">{company.attention.map((item, index) => <li key={index}>
           <Link href={item.to.startsWith("/portfolio?view=compliance") ? compliance : item.to} className="-mx-2 flex items-start justify-between gap-3 rounded-md px-2 py-2 text-sm transition-colors hover:bg-surface-2">
             <span className="flex items-start gap-2.5"><span className={`mt-1.5 size-2 shrink-0 rounded-full ${dot[item.severity]}`} aria-label={`${item.severity} urgency`} />{item.text}</span>
-            <ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            {/* A link that leaves Business Management says where it goes. */}
+            <span className="flex shrink-0 items-center gap-1.5">{item.to.startsWith("/portfolio") && <span className="border border-border px-1.5 text-[10px] text-muted-foreground">Opens Portfolio</span>}<ArrowRight className="mt-0.5 size-4 text-muted-foreground" aria-hidden /></span>
           </Link>
         </li>)}</ul>}
     </section>
@@ -147,6 +152,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       </section>
     </div>
 
+    <PrivacyRequestsCard />
+
     <div>
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Workspaces</h3>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -160,6 +167,22 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       {off.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Not switched on: {off.join(", ")}. <Link href="/settings?tab=workspace&view=workspaces&workspace=business" className="text-accent hover:underline">Switch one on</Link></p>}
     </div>
   </div>;
+}
+
+/**
+ * Privacy requests (DPDP) waiting: open and past their due date. Shown to those who handle them
+ * (settings:manage, as Business → Privacy & DPDP and its API require).
+ */
+function PrivacyRequestsCard() {
+  const session = useSession();
+  const allowed = can(session, "settings:manage");
+  const summary = useApi<{ open: number; overdue: number; awaitingVerification: number; dueThisWeek: number }>(allowed ? "/privacy/summary" : null);
+  const s = summary.data;
+  if (!allowed || !s) return null;
+  return <Link href="/business/privacy?workspace=business" className="group flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4 transition-[border-color] hover:border-accent-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" aria-label="Privacy requests">
+    <span className="flex items-center gap-2 text-sm font-semibold"><ShieldCheck className="size-4 text-muted-foreground" aria-hidden />Privacy requests (DPDP){s.overdue > 0 && <Badge variant="danger">{s.overdue} overdue</Badge>}</span>
+    <span className="flex items-center gap-2 text-xs text-muted-foreground">{s.open === 0 ? "None open" : `${s.open} open${s.dueThisWeek ? ` · ${s.dueThisWeek} due this week` : ""}`}{s.awaitingVerification > 0 ? ` · ${s.awaitingVerification} waiting for email` : ""}<ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden /></span>
+  </Link>;
 }
 
 const healthWord = { red: "Needs attention", amber: "Watch closely", green: "On track" } as const;

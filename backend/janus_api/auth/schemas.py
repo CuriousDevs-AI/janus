@@ -129,6 +129,12 @@ class CrmBrief(BaseModel):
     isDefault: bool = False
 
 
+class TwoStepState(BaseModel):
+    enabled: bool = False
+    # The company requires two-step sign-in; with it off, only setting it up is allowed.
+    required: bool = False
+
+
 class Me(BaseModel):
     user: UserOut
     tenant: TenantOut
@@ -136,6 +142,7 @@ class Me(BaseModel):
     permissions: list[str]
     tenants: list[TenantOut]
     crms: list[CrmBrief] = []
+    twoStep: TwoStepState = TwoStepState()
 
 
 class TokenPair(BaseModel):
@@ -157,3 +164,118 @@ class SessionOut(BaseModel):
 
 class Message(BaseModel):
     message: str
+
+
+# --- Two-step sign-in and the company's sign-in policy (auth/two_step.py) ---
+
+Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=6, max_length=20)]
+
+
+class TwoStepChallenge(BaseModel):
+    """The password was right and the account uses two-step sign-in: send a code with this."""
+
+    two_step_required: bool = True
+    challenge: str
+
+
+class TwoStepLogin(BaseModel):
+    challenge: str = Field(min_length=20, max_length=2048)
+    # The authenticator's 6 digits, or a recovery code (XXXX-XXXX).
+    code: Code
+
+
+class PasswordOnly(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class TwoStepCode(BaseModel):
+    code: Code
+
+
+class TwoStepConfirmed(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    code: Code
+
+
+class TwoStepStatus(BaseModel):
+    enabled: bool
+    enabledAt: datetime | None = None
+    settingUp: bool
+    recoveryCodesLeft: int
+    requiredByCompany: bool
+
+
+class TwoStepSetup(BaseModel):
+    """Shown once: the key to type into an authenticator app, and the same as an otpauth link."""
+
+    secret: str
+    otpauthUri: str
+
+
+class RecoveryCodes(BaseModel):
+    """Shown once. Each signs in one time in place of the app's code."""
+
+    codes: list[str]
+
+
+class PersonBrief(BaseModel):
+    name: str
+    email: str
+
+
+class SecurityPolicy(BaseModel):
+    requireTwoStep: bool
+    idleTimeoutMinutes: int | None
+    withoutTwoStepCount: int
+    # Up to 50 of them, by name.
+    withoutTwoStep: list[PersonBrief]
+    canRequireTwoStep: bool
+
+
+class SecurityPolicyUpdate(BaseModel):
+    requireTwoStep: bool | None = None
+    idleTimeoutMinutes: int | None = None
+
+
+class NetworkEntry(BaseModel):
+    # An IPv4 or IPv6 address, or a CIDR range; checked in auth/ip_allowlist.py.
+    cidr: str = Field(min_length=1, max_length=64)
+    label: str = Field(default="", max_length=60)
+
+
+class NetworkRules(BaseModel):
+    enabled: bool
+    entries: list[NetworkEntry]
+    # The address this request came from, as the API sees it.
+    currentIp: str
+    currentIpAllowed: bool
+    # True when no trusted proxy named the browser's address: the address is the direct peer's,
+    # which behind the web app is the web server's own.
+    addressSeenByServer: bool
+    canEdit: bool
+    maxEntries: int
+
+
+class NetworkRulesUpdate(BaseModel):
+    enabled: bool | None = None
+    # The whole list, replacing the old one; leave out to keep it.
+    entries: list[NetworkEntry] | None = Field(default=None, max_length=200)
+
+
+class CompanySessionOut(BaseModel):
+    id: str
+    userId: str
+    name: str
+    email: str
+    twoStep: bool
+    device: str
+    ip: str
+    createdAt: datetime
+    lastUsedAt: datetime
+    current: bool
+
+
+class CompanySessionsPage(BaseModel):
+    items: list[CompanySessionOut]
+    # Pass as ?before= for the next page; None when there are no more.
+    nextBefore: str | None = None

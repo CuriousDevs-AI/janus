@@ -1,26 +1,33 @@
 "use client";
+import { PageHeader } from "@/components/shared/page-header";
 
 import * as React from "react";
 import { toast } from "sonner";
-import { Loader2, Mail, Plus, RotateCw, Search, ShieldCheck, Trash2, UserPlus, Users, X } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, Copy, Loader2, Mail, Pencil, Plus, RotateCw, Search, ShieldCheck, Trash2, UserPlus, Users, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SectionCard } from "@/components/settings/section-ui";
+import { LiveAuditLog } from "@/components/business/audit-log";
 import { StatTile } from "@/components/shared/stat-tile";
 import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { useAllRows } from "@/lib/api/use-all-rows";
+import { can } from "@/lib/permissions";
+import { RoleEditor, rolePowers } from "@/components/business/role-editor";
+import { FieldAccessCard } from "@/components/business/field-access-card";
 import { mayOpenWorkspace, roleLabel } from "@/lib/access";
 import { workspaceDefinitions } from "@/lib/workspace-config";
+import { formatDate } from "@/lib/format";
 
-type Member = { id: string; user_id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[]; last_active_at?: string | null };
-type Role = { id: string; name: string; permissions: string[] };
+type Member = { id: string; user_id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[]; manager_id?: string | null; last_active_at?: string | null };
+type Role = { id: string; name: string; permissions: string[]; builtIn?: boolean; members?: number };
 type Invitation = { id: string; email: string; role: string; created_at: string; expires_at: string; last_sent_at: string };
 type Team = { id: string; name: string; description: string; member_count: number };
-type AccessEvent = { at: string; actor: string; text: string; kind: "member" | "invitation" | "team" | "sign_in" };
 
 /** What each role is for, in the words an owner would use. */
 const roleText: Record<string, string> = {
@@ -36,12 +43,17 @@ const roleText: Record<string, string> = {
   group_admin: "The Portfolio only: manages people and sharing for the group. No workspaces.",
 };
 const roleOrder = ["owner", "admin", "company_admin", "finance_manager", "operations_manager", "manager", "agent", "group_admin", "group_finance", "group_analyst"];
+/** Built-in roles in their usual order, then the company's own roles by name. */
+const rank = (name: string) => { const index = roleOrder.indexOf(name); return index === -1 ? roleOrder.length : index; };
+const byRank = (a: string, b: string) => rank(a) - rank(b) || a.localeCompare(b);
+/** What a role is for: Janus's words for a built-in role, or what a company's own role can do. */
+const describe = (role: Role | undefined) => !role ? "" : roleText[role.name] ?? `The company's own role: ${rolePowers(role.permissions)}.`;
 /** Access that can be given to one person on top of their role (the API's GRANTABLE). */
 const extras: [string, string, string][] = [
   ["billing:manage", "Finance & Accounting", "Invoices, bills, payments and bank lines"],
   ["stock:adjust", "Operations & Inventory", "Stock, purchases and dispatches"],
   ["projects:manage", "Projects & Delivery", "Projects, milestones and tasks"],
-  ["settings:manage", "IT & settings", "IT changes and business settings"],
+  ["it:manage", "IT & Infrastructure", "IT helpdesk, assets, access and change requests"],
   ["approvals:manage", "Approvals", "Decide approvals waiting in the workspaces"],
   ["reports:read", "Business Reports", "Read the business's reports"],
 ];
@@ -62,11 +74,11 @@ const ago = (iso?: string | null) => {
   if (minutes < 30) return "Active now";
   if (minutes < 24 * 60) { const h = Math.round(minutes / 60) || 1; return `${h} ${h === 1 ? "hour" : "hours"} ago`; }
   const days = Math.round(minutes / 1440);
-  return days < 30 ? `${days} day${days === 1 ? "" : "s"} ago` : new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return days < 30 ? `${days} day${days === 1 ? "" : "s"} ago` : formatDate(iso);
 };
 /** Whether a moment is more than `days` days ago. */
 const past = (iso: string, days: number) => Date.now() - Date.parse(iso) > days * 864e5;
-const day = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+const day = (iso: string) => formatDate(iso, { day: "numeric", month: "short" });
 const select = "h-9 w-full rounded-md border border-input bg-surface-2 px-2 text-sm";
 
 const sections = [["members", "Members"], ["invitations", "Invitations"], ["roles", "Roles"], ["teams", "Teams"], ["activity", "Access history"]] as const;
@@ -79,9 +91,7 @@ type Section = (typeof sections)[number][0];
  */
 export function LivePeopleAccess({ initialSection = "members" }: { initialSection?: string }) {
   const session = useSession();
-  const canManageMembers = session.permissions.includes("*") || session.permissions.includes("members:manage");
-  const [section, setSection] = React.useState<Section>(() => sections.some(([value]) => value === initialSection) ? initialSection as Section : "members");
-  if (!canManageMembers) {
+  if (!can(session, "members:manage")) {
     return (
       <div className="flex flex-col items-center gap-3 py-16 text-center">
         <Users className="size-8 text-muted-foreground" />
@@ -90,64 +100,75 @@ export function LivePeopleAccess({ initialSection = "members" }: { initialSectio
       </div>
     );
   }
-  const members = useApi<Member[]>("/members");
+  return <PeopleAccess initialSection={initialSection} />;
+}
+
+function PeopleAccess({ initialSection }: { initialSection: string }) {
+  const session = useSession();
+  const [section, setSection] = React.useState<Section>(() => sections.some(([value]) => value === initialSection) ? initialSection as Section : "members");
+  // Every member and invitation, page after page: a company of any size is listed in full.
+  const members = useAllRows<Member>("/members");
   const spaces = useApi<Array<{ type: string; status: string }>>("/workspaces");
   const on = React.useMemo(() => spaces.data ? new Set(spaces.data.filter((item) => item.status === "active").map((item) => item.type.replaceAll("_", "-"))) : null, [spaces.data]);
   const roles = useApi<Role[]>("/roles");
-  const invitations = useApi<Invitation[]>("/invitations");
+  const invitations = useAllRows<Invitation>("/invitations");
   const [inviting, setInviting] = React.useState(false);
   const permissions = roles.data ?? [];
   const mine = session.permissions;
   const iAmOwner = (session.tenant.role ?? "").toLowerCase() === "owner";
   // A role can be given by its Owner, or by someone whose own permissions cover it (as the API checks).
   const assignable = permissions.filter((role) => role.name === "owner" ? iAmOwner : iAmOwner || mine.includes("*") || role.permissions.every((item) => mine.includes(item) || item === "hr:self"));
+  // Changing a role needs roles:manage on the server; inviting needs members:manage only.
+  const changesRoles = can(session, "roles:manage");
   const active = (members.data ?? []).filter((item) => item.status === "active");
   const quiet = active.filter((item) => !item.last_active_at || past(item.last_active_at, 30));
 
   return <OnContext.Provider value={on}><div className="flex flex-col gap-5">
-    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">People &amp; Access</h1>
-        <p className="mt-1 max-w-2xl text-sm text-muted-foreground">Who can sign in to {session.tenant.name}, the role each person holds, and what it lets them open. Employee records are kept in HR &amp; People.</p>
-      </div>
-      <Button onClick={() => setInviting(true)}><UserPlus className="size-3.5" />Invite someone</Button>
-    </div>
+    <PageHeader className="-mx-6 mb-0" title="People & Access" description={<>Who can sign in to {session.tenant.name}, the role each person holds, and what it lets them open. Employee records are kept in HR &amp; People.</>}
+      actions={<Button size="sm" onClick={() => setInviting(true)}><UserPlus className="size-3.5" />Invite someone</Button>} />
     <div className="grid gap-3 sm:grid-cols-3">
       <StatTile label="People who can sign in" value={String(active.length)} detail={`${(members.data ?? []).length - active.length} switched off`} />
       <StatTile label="Invitations open" value={String(invitations.data?.length ?? 0)} detail="Not accepted yet" />
       <StatTile label="Not in for 30 days" value={String(quiet.length)} detail={quiet.length ? "Check they still need access" : "Everyone has been in recently"} />
     </div>
     <div role="tablist" className="janus-tab-strip flex gap-1 overflow-x-auto rounded-lg bg-surface-2 p-1">{sections.map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={section === value} onClick={() => setSection(value)} className={`shrink-0 rounded-sm px-3 py-2 text-xs transition-colors ${section === value ? "bg-surface font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
-    {section === "members" && <MembersTab members={members} roles={permissions} assignable={assignable} me={session.user.id} />}
+    {(members.capped || invitations.capped) && <p className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-muted-foreground">This company has more than 5,000 people or invitations; the first 5,000 are shown. Use Find a person to narrow the list.</p>}
+    {section === "members" && <MembersTab members={members} roles={permissions} assignable={changesRoles ? assignable : []} me={session.user.id} />}
     {section === "invitations" && <InvitationsTab invitations={invitations} onInvite={() => setInviting(true)} />}
-    {section === "roles" && <RolesTab roles={permissions} members={members.data ?? []} loading={roles.loading} />}
+    {section === "roles" && <RolesTab roles={permissions} loading={roles.loading} error={roles.error} canEdit={changesRoles} onChanged={roles.reload} />}
     {section === "teams" && <TeamsTab members={active} />}
     {section === "activity" && <ActivityTab />}
-    {inviting && <InviteDialog roles={assignable} onClose={() => setInviting(false)} onDone={() => { setInviting(false); invitations.reload(); setSection("invitations"); }} />}
+    {inviting && <InviteDialog roles={assignable} all={permissions} onClose={() => setInviting(false)} onDone={() => { setInviting(false); invitations.reload(); setSection("invitations"); }} />}
   </div></OnContext.Provider>;
 }
 
 type Loaded<T> = { data?: T; loading: boolean; error?: string; reload: () => void };
 
 function MembersTab({ members, roles, assignable, me }: { members: Loaded<Member[]>; roles: Role[]; assignable: Role[]; me: string }) {
+  const session = useSession();
+  const iAmOwner = (session.tenant.role ?? "").toLowerCase() === "owner";
   const [query, setQuery] = React.useState("");
   const [busy, setBusy] = React.useState<string | null>(null);
   const [granting, setGranting] = React.useState<Member | null>(null);
-  const list = (members.data ?? []).filter((item) => `${item.name} ${item.email} ${roleLabel(item.role)}`.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => roleOrder.indexOf(a.role) - roleOrder.indexOf(b.role) || a.name.localeCompare(b.name));
-  async function change(member: Member, body: Record<string, string>, done: string) {
+  const everyone = members.data ?? [];
+  const list = everyone.filter((item) => `${item.name} ${item.email} ${roleLabel(item.role)}`.toLowerCase().includes(query.toLowerCase()))
+    .sort((a, b) => byRank(a.role, b.role) || a.name.localeCompare(b.name));
+  // Changing roles needs roles:manage; without it nothing is assignable.
+  const changesRoles = assignable.length > 0;
+  async function change(member: Member, body: Record<string, string | number | null>, done: string) {
     setBusy(member.id);
     try { await api(`/members/${member.id}`, { method: "PATCH", body: JSON.stringify(body) }); toast.success(done); members.reload(); }
     catch (error) { toast.error(message(error)); } finally { setBusy(null); }
   }
   const permissionsOf = (member: Member) => [...(roles.find((role) => role.name === member.role)?.permissions ?? []), ...(member.extra_permissions ?? [])];
-  return <SectionCard title="Members" description="Change a role, give extra access to one department, or switch someone off. Every change is recorded in Access history.">
+  return <SectionCard title="Members" description={changesRoles ? "Change a role, give extra access to one department, or switch someone off. Every change is recorded in Access history." : "Give extra access to one department, or switch someone off. Changing someone's role needs the Roles permission. Every change is recorded in Access history."}>
     <div className="relative mb-3 max-w-sm"><Search className="pointer-events-none absolute left-3 top-2.5 size-3.5 text-muted-foreground" /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a person" aria-label="Find a person" className="pl-9" /></div>
     {members.loading ? <p className="text-sm text-muted-foreground">Loading people…</p> : members.error ? <p className="text-sm text-danger">{members.error}</p>
       : <ul className="divide-y divide-border">{list.map((member) => {
         const self = member.user_id === me;
         const off = member.status !== "active";
-        const canEdit = !self && (member.role !== "owner" || assignable.some((role) => role.name === "owner"));
+        // An Owner is changed only by an Owner (the server refuses anyone else).
+        const canEdit = !self && (member.role !== "owner" || iAmOwner);
         const where = <Opens permissions={permissionsOf(member)} />;
         return <li key={member.id} className={`flex flex-wrap items-start gap-3 py-3 ${off ? "opacity-60" : ""}`}>
           <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-muted text-xs font-semibold text-accent">{member.name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</span>
@@ -155,10 +176,18 @@ function MembersTab({ members, roles, assignable, me }: { members: Loaded<Member
             <p className="flex flex-wrap items-center gap-2 text-sm font-medium">{member.name}{self && <Badge variant="neutral">You</Badge>}{off && <Badge variant="warning">Switched off</Badge>}</p>
             <p className="truncate text-xs text-muted-foreground">{member.email} · {ago(member.last_active_at)}</p>
             <p className="mt-1 text-xs text-muted-foreground">{where}{member.extra_permissions?.length ? ` · extra: ${member.extra_permissions.map((key) => extras.find(([value]) => value === key)?.[1] ?? key).join(", ")}` : ""}</p>
+            {canEdit && !off && <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span>Reports to</span>
+              <select aria-label={`Manager of ${member.name}`} className="h-6 rounded border border-input bg-surface-2 px-1.5 text-xs" value={member.manager_id ?? ""} disabled={busy !== null} onChange={(event) => { const mgr = event.target.value; void change(member, { manager_id: mgr || null }, mgr ? `${member.name} now reports to ${everyone.find((m) => m.id === mgr)?.name ?? "their manager"}.` : `Cleared manager for ${member.name}.`); }}>
+                <option value="">None</option>
+                {/* Everyone active, not only those the search shows. */}
+                {[...everyone].sort((a, b) => a.name.localeCompare(b.name)).filter((m) => m.id !== member.id && m.status === "active").map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
+            </div>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {canEdit && !off ? <select aria-label={`Role of ${member.name}`} className="h-8 rounded-md border border-input bg-surface-2 px-2 text-xs" value={member.role} disabled={busy !== null} onChange={(event) => { const next = event.target.value; if (window.confirm(`Make ${member.name} ${roleLabel(next)}? ${roleText[next] ?? ""}`)) void change(member, { role: next }, `${member.name} is now ${roleLabel(next)}.`); }}>
-              {[...new Set([member.role, ...assignable.map((role) => role.name)])].sort((a, b) => roleOrder.indexOf(a) - roleOrder.indexOf(b)).map((name) => <option key={name} value={name}>{roleLabel(name)}</option>)}
+            {canEdit && !off && changesRoles ? <select aria-label={`Role of ${member.name}`} className="h-8 rounded-md border border-input bg-surface-2 px-2 text-xs" value={member.role} disabled={busy !== null} onChange={(event) => { const next = event.target.value; if (window.confirm(`Make ${member.name} ${roleLabel(next)}? ${describe(roles.find((role) => role.name === next))}`)) void change(member, { role: next }, `${member.name} is now ${roleLabel(next)}.`); }}>
+              {[...new Set([member.role, ...assignable.map((role) => role.name)])].sort(byRank).map((name) => <option key={name} value={name}>{roleLabel(name)}</option>)}
             </select> : <Badge variant={member.role === "owner" ? "accent" : "neutral"}>{roleLabel(member.role)}</Badge>}
             {canEdit && !off && member.role !== "owner" && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setGranting(member)}>Extra access</Button>}
             {canEdit && member.role !== "owner" && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => { if (off || window.confirm(`Switch off ${member.name}? They are signed out and cannot sign in until switched back on.`)) void change(member, { status: off ? "active" : "disabled" }, off ? `${member.name} can sign in again.` : `${member.name} is switched off.`); }}>{busy === member.id ? <Loader2 className="size-3.5 animate-spin" /> : null}{off ? "Switch on" : "Switch off"}</Button>}
@@ -184,8 +213,8 @@ function ExtraAccessDialog({ member, onClose, onDone }: { member: Member; onClos
   </DialogContent></Dialog>;
 }
 
-function InviteDialog({ roles, onClose, onDone }: { roles: Role[]; onClose: () => void; onDone: () => void }) {
-  const offered = roles.filter((role) => role.name !== "owner").sort((a, b) => roleOrder.indexOf(a.name) - roleOrder.indexOf(b.name));
+function InviteDialog({ roles, all, onClose, onDone }: { roles: Role[]; all: Role[]; onClose: () => void; onDone: () => void }) {
+  const offered = roles.filter((role) => role.name !== "owner").sort((a, b) => byRank(a.name, b.name));
   const [email, setEmail] = React.useState("");
   const [role, setRole] = React.useState(offered.find((item) => item.name === "agent")?.name ?? offered[0]?.name ?? "agent");
   const [saving, setSaving] = React.useState(false);
@@ -202,7 +231,7 @@ function InviteDialog({ roles, onClose, onDone }: { roles: Role[]; onClose: () =
       <DialogHeader><DialogTitle>Invite someone</DialogTitle><DialogDescription>They get an email with a link to join. Choose the narrowest role that lets them do their job.</DialogDescription></DialogHeader>
       <div className="my-4 grid gap-3">
         <div className="grid gap-1.5"><Label htmlFor="invite-email">Email</Label><Input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.in" autoFocus /></div>
-        <div className="grid gap-1.5"><Label htmlFor="invite-role">Role</Label><select id="invite-role" className={select} value={role} onChange={(event) => setRole(event.target.value)}>{offered.map((item) => <option key={item.name} value={item.name}>{roleLabel(item.name)}</option>)}</select><p className="text-xs text-muted-foreground">{roleText[role]}</p></div>
+        <div className="grid gap-1.5"><Label htmlFor="invite-role">Role</Label><select id="invite-role" className={select} value={role} onChange={(event) => setRole(event.target.value)}>{offered.map((item) => <option key={item.name} value={item.name}>{roleLabel(item.name)}</option>)}</select><p className="text-xs text-muted-foreground">{describe(all.find((item) => item.name === role))}</p></div>
       </div>
       <DialogFooter><Button type="button" variant="secondary" disabled={saving} onClick={onClose}>Cancel</Button><Button type="submit" disabled={!valid || saving}>{saving ? <Loader2 className="size-3.5 animate-spin" /> : <Mail className="size-3.5" />}Send invitation</Button></DialogFooter>
     </form>
@@ -230,25 +259,55 @@ function InvitationsTab({ invitations, onInvite }: { invitations: Loaded<Invitat
   </SectionCard>;
 }
 
-function RolesTab({ roles, members, loading }: { roles: Role[]; members: Member[]; loading: boolean }) {
-  const sorted = [...roles].sort((a, b) => roleOrder.indexOf(a.name) - roleOrder.indexOf(b.name));
-  return <SectionCard title="Roles" description="What each role lets a person do. Roles are set by Janus; to let one person into one more department, give them extra access in Members.">
-    {loading ? <p className="text-sm text-muted-foreground">Loading roles…</p> : <ul className="grid gap-3 md:grid-cols-2">{sorted.map((role) => {
-      const holders = members.filter((item) => item.role === role.name && item.status === "active");
+function RolesTab({ roles, loading, error, canEdit, onChanged }: { roles: Role[]; loading: boolean; error?: string; canEdit: boolean; onChanged: () => void }) {
+  const [editing, setEditing] = React.useState<{ role?: Role; from?: Role } | null>(null);
+  const [busy, setBusy] = React.useState<string | null>(null);
+  const builtIn = roles.filter((role) => role.builtIn !== false).sort((a, b) => byRank(a.name, b.name));
+  const own = roles.filter((role) => role.builtIn === false).sort((a, b) => a.name.localeCompare(b.name));
+  async function remove(role: Role) {
+    if (!window.confirm(`Delete the ${role.name} role? Nobody holds it, so nobody loses access.`)) return;
+    setBusy(role.id);
+    try { await api(`/roles/${role.id}`, { method: "DELETE" }); toast.success(`${role.name} deleted.`); onChanged(); }
+    catch (error) { toast.error(message(error)); } finally { setBusy(null); }
+  }
+  const card = (role: Role) => <li key={role.id} className="flex flex-col rounded-lg border border-border p-3">
+    <div className="flex items-center justify-between gap-2"><p className="flex min-w-0 items-center gap-1.5 text-sm font-semibold"><ShieldCheck className="size-3.5 shrink-0 text-accent" /><span className="truncate">{roleLabel(role.name)}</span></p><span className="shrink-0 text-xs text-muted-foreground">{role.members ?? 0} {role.members === 1 ? "person" : "people"}</span></div>
+    {roleText[role.name] && <p className="mt-1 text-xs leading-5 text-muted-foreground">{roleText[role.name]}</p>}
+    <p className="mt-2 text-xs"><Opens permissions={role.permissions} label /></p>
+    <p className="mt-1 text-xs"><span className="font-medium">Can:</span> <span className="text-muted-foreground">{rolePowers(role.permissions)}</span></p>
+    {canEdit && <div className="mt-auto flex flex-wrap gap-1.5 pt-2">
+      {role.builtIn === false ? <>
+        <Button size="sm" variant="secondary" onClick={() => setEditing({ role })}><Pencil className="size-3.5" />Edit</Button>
+        <Button size="sm" variant="ghost" disabled={busy !== null || (role.members ?? 0) > 0} title={(role.members ?? 0) > 0 ? "Give its people another role first" : undefined} onClick={() => void remove(role)}>{busy === role.id ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}Delete</Button>
+      </> : role.name !== "owner" && <Button size="sm" variant="ghost" onClick={() => setEditing({ from: role })}><Copy className="size-3.5" />Copy to a new role</Button>}
+    </div>}
+  </li>;
+  return <div className="flex flex-col gap-5">
+    <SectionCard title="Your company's roles" description="Roles you make from exactly the permissions a job needs. Nobody can make or give a role that does more than they can, and sharing the company on the Portfolio stays with the Owner." action={canEdit ? <Button size="sm" onClick={() => setEditing({})}><Plus className="size-3.5" />New role</Button> : undefined}>
+      {loading ? <p className="text-sm text-muted-foreground">Loading roles…</p> : error ? <p className="text-sm text-danger">{error}</p>
+        : own.length ? <ul className="grid gap-3 md:grid-cols-2">{own.map(card)}</ul>
+        : <p className="rounded-md border border-dashed border-border px-4 py-6 text-sm text-muted-foreground">{canEdit ? "None yet. Start from a built-in role below with Copy to a new role, or make one from scratch." : "None yet. Someone with the Roles permission can make them."}</p>}
+    </SectionCard>
+    <SectionCard title="Built-in roles" description="Set by Janus and read-only. To let one person into one more department, give them extra access in Members instead.">
+      {loading ? <p className="text-sm text-muted-foreground">Loading roles…</p> : <ul className="grid gap-3 md:grid-cols-2">{builtIn.map(card)}</ul>}
+    </SectionCard>
+    <FieldAccessCard canEdit={canEdit} />
+    <CrmMembershipNote />
+    {editing && <RoleEditor role={editing.role} from={editing.from} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
+  </div>;
+}
 
-      return <li key={role.id} className="rounded-lg border border-border p-3">
-        <div className="flex items-center justify-between gap-2"><p className="flex items-center gap-1.5 text-sm font-semibold"><ShieldCheck className="size-3.5 text-accent" />{roleLabel(role.name)}</p><span className="text-xs text-muted-foreground">{holders.length} {holders.length === 1 ? "person" : "people"}</span></div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{roleText[role.name] ?? ""}</p>
-        <p className="mt-2 text-xs"><Opens permissions={role.permissions} label /></p>
-        <p className="mt-1 text-xs"><span className="font-medium">Can:</span> <span className="text-muted-foreground">{[role.permissions.includes("members:manage") && "invite and manage people", role.permissions.includes("approvals:manage") && "decide approvals", role.permissions.includes("portfolio:finance") ? "see the company's money" : role.permissions.includes("portfolio:read") && "see the company's figures", role.permissions.includes("settings:manage") && "change settings", role.permissions.includes("billing:manage") && "handle billing and Finance"].filter(Boolean).join(", ") || "work in what it opens"}</span></p>
-        {holders.length > 0 && <p className="mt-1 truncate text-xs text-muted-foreground">{holders.map((item) => item.name).join(", ")}</p>}
-      </li>;
-    })}</ul>}
+/** CRM & Sales keeps its own workspaces (one per branch or product line) with their own members. */
+function CrmMembershipNote() {
+  const session = useSession();
+  return <SectionCard title="Pipelines" description="A role decides whether someone opens CRM & Sales at all. Inside it, a company can keep several pipelines (for a branch or a product line), and who works in each is set in CRM & Sales itself.">
+    {can(session, "settings:manage") ? <Button size="sm" variant="outline" asChild><Link href="/crm?workspace=crm-sales">Open CRM & Sales → Pipelines<ArrowRight className="size-3.5" /></Link></Button>
+      : <p className="text-xs text-muted-foreground">Ask someone who changes business settings to add people to a pipeline.</p>}
   </SectionCard>;
 }
 
 function TeamsTab({ members }: { members: Member[] }) {
-  const teams = useApi<Team[]>("/teams");
+  const teams = useAllRows<Team>("/teams");
   const [open, setOpen] = React.useState<string | null>(null);
   const [name, setName] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -277,7 +336,7 @@ function TeamsTab({ members }: { members: Member[] }) {
 }
 
 function TeamPeople({ team, members, onChanged }: { team: Team; members: Member[]; onChanged: () => void }) {
-  const people = useApi<Member[]>(`/teams/${team.id}/members`);
+  const people = useAllRows<Member>(`/teams/${team.id}/members`);
   const inside = new Set((people.data ?? []).map((item) => item.id));
   const [adding, setAdding] = React.useState("");
   async function change(member: string, add: boolean) {
@@ -290,18 +349,14 @@ function TeamPeople({ team, members, onChanged }: { team: Team; members: Member[
   </div>;
 }
 
+/** Access history is the audit log, held to people and sign-ins: one trail, read in one way. */
 function ActivityTab() {
-  const log = useApi<AccessEvent[]>("/access-log");
-  const tone = { member: "accent", invitation: "neutral", team: "neutral", sign_in: "success" } as const;
-  const word = { member: "Access", invitation: "Invitation", team: "Team", sign_in: "Joined" } as const;
-  return <SectionCard title="Access history" description="Every change to who can get in, newest first: invitations, roles, extra access, switching people off, and teams.">
-    {log.loading ? <p className="text-sm text-muted-foreground">Loading history…</p> : log.error ? <p className="text-sm text-danger">{log.error}</p>
-      : !(log.data ?? []).length ? <p className="text-sm text-muted-foreground">No access changes recorded yet.</p>
-      : <ul className="divide-y divide-border">{(log.data ?? []).map((item, index) => <li key={index} className="flex flex-wrap items-center gap-3 py-2.5 text-sm">
-        <Badge variant={tone[item.kind]}>{word[item.kind]}</Badge>
-        <span className="min-w-0 flex-1"><span className="font-medium">{item.actor}</span> {item.text}</span>
-        <span className="text-xs text-muted-foreground">{new Date(item.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
-      </li>)}</ul>}
+  const session = useSession();
+  return <SectionCard title="Access history" description="Every change to who can get in, newest first: invitations, roles, extra access, switching people off, teams and sign-ins. It is the company's audit log, shown for people and access."
+    action={can(session, "settings:manage") ? <Button size="sm" variant="outline" asChild><Link href="/audit?workspace=business&area=people">Open in Audit Logs<ArrowRight className="size-3.5" /></Link></Button> : undefined}>
+    <React.Suspense fallback={<p className="text-sm text-muted-foreground">Loading history…</p>}>
+      <LiveAuditLog only={["people", "sign-in"]} />
+    </React.Suspense>
   </SectionCard>;
 }
 

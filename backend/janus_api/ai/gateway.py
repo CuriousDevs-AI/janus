@@ -1,8 +1,11 @@
 import asyncio
+import json
 import logging
 import re
+from dataclasses import dataclass, field
 from decimal import Decimal
 from time import monotonic
+from typing import Any
 
 import httpx
 import litellm
@@ -54,6 +57,7 @@ def usage_out(row: AIUsage) -> schemas.UsageOut:
         costUsd=row.cost_usd,
         costEstimated=row.cost_usd is not None,
         errorCode=row.error_code,
+        errorDetail=row.error_detail,
         latencyMs=row.latency_ms,
         finishedAt=row.finished_at,
     )
@@ -62,9 +66,12 @@ def usage_out(row: AIUsage) -> schemas.UsageOut:
 async def provider_call(
     credential: AICredential,
     key: str,
-    messages: list[schemas.Message],
+    messages: list[schemas.Message] | list[dict[str, Any]],
     max_tokens: int,
+    **extra: Any,
 ) -> litellm.ModelResponse:
+    """One call to the provider. `extra` carries tool definitions (tools=, tool_choice=) for
+    complete_with_tools; LiteLLM turns them into each provider's own format."""
     provider = credential.provider if credential.provider in ("anthropic", "gemini") else "openai"
     base_url = (
         credential.base_url
@@ -89,12 +96,13 @@ async def provider_call(
                 api_key=key,
                 api_base=base_url,
                 client=client,
-                messages=[message.model_dump() for message in messages],
+                messages=[m if isinstance(m, dict) else m.model_dump() for m in messages],
                 max_tokens=max_tokens,
                 timeout=30,
                 num_retries=0,
                 stream=False,
                 caching=False,
+                **extra,
             )
         if not isinstance(response, litellm.ModelResponse):
             raise ApiError("ai_invalid_response", "The provider returned an invalid response.", 502)
@@ -104,6 +112,8 @@ async def provider_call(
 
 
 def capture_usage(row: AIUsage, response: litellm.ModelResponse) -> None:
+    """Adds one response's tokens and price to the call's record (a retry after a cut-off answer
+    is the same call, so its tokens are added, not replaced)."""
     usage = response.model_dump().get("usage")
     if not isinstance(usage, dict):
         return
@@ -112,7 +122,10 @@ def capture_usage(row: AIUsage, response: litellm.ModelResponse) -> None:
         return
     if counts[2] == 0:
         return  # Some compatible providers omit usage; the SDK supplies zero defaults.
-    row.input_tokens, row.output_tokens, row.total_tokens = counts
+    used, made, total = (int(count or 0) for count in counts)
+    row.input_tokens = (row.input_tokens or 0) + used
+    row.output_tokens = (row.output_tokens or 0) + made
+    row.total_tokens = (row.total_tokens or 0) + total
     if row.provider not in BASE_URLS:
         return  # A custom deployment's prices cannot be inferred from its model name.
     try:
@@ -121,9 +134,32 @@ def capture_usage(row: AIUsage, response: litellm.ModelResponse) -> None:
         )
         cost = Decimal(str(amount))
         if cost.is_finite() and 0 <= cost < 10**10:
-            row.cost_usd = cost.quantize(Decimal("0.0000000001"))
+            row.cost_usd = ((row.cost_usd or Decimal(0)) + cost).quantize(Decimal("0.0000000001"))
     except Exception:
         pass  # Unknown model prices remain NULL; successful calls still return their output.
+
+
+MAX_OUTPUT = 4096
+
+
+def _choice(response: litellm.ModelResponse) -> tuple[dict[str, Any], str | None]:
+    """The first choice's message and why it stopped ("length": the output limit was reached)."""
+    choice = response.model_dump()["choices"][0]
+    return choice.get("message") or {}, choice.get("finish_reason")
+
+
+def _empty(finish: str | None, limit: int) -> ApiError:
+    cut = f" (it stopped at the {limit}-token output limit)" if finish == "length" else ""
+    return ApiError("ai_empty_response", f"The provider returned no text{cut}.", 502)
+
+
+def _failed(row: AIUsage, error: Exception) -> ApiError:
+    safe = provider_error(error)
+    row.status, row.error_code = "failed", safe.code
+    row.error_detail = (
+        (_reason(error) if not isinstance(error, ApiError) else "") or safe.message
+    )[:300]
+    return safe
 
 
 def _reason(error: Exception) -> str:
@@ -172,7 +208,10 @@ def provider_error(error: Exception) -> ApiError:
     ):
         return ApiError(
             "ai_model_not_found",
-            "The provider has no model by that name. Pick one from its list."
+            # Providers retire models often (Groq's Llama models, Aug 2026): the person is told
+            # to pick another, and Settings → AI offers a one-click switch (ai.service.setup).
+            "This model is not offered by the provider any more (it was retired or renamed)."
+            " Pick another model in Settings → AI; Janus can switch to a working one for you."
             + (f" It said: {reason}" if reason else ""),
             502,
         )
@@ -235,21 +274,384 @@ async def complete(
         await db.flush()
     started = monotonic()
     try:
-        response = await provider_call(credential, key, messages, max_tokens)
-        capture_usage(row, response)
-        value = response.model_dump()["choices"][0]["message"].get("content")
-        if not isinstance(value, str) or not value.strip():
-            raise ApiError("ai_empty_response", "The provider returned no text.", 502)
+        limit = max_tokens
+        while True:
+            response = await provider_call(credential, key, messages, limit)
+            capture_usage(row, response)
+            message, finish = _choice(response)
+            value = message.get("content")
+            value = value if isinstance(value, str) else ""
+            # A reasoning model can spend the whole limit thinking, or be cut off mid-answer:
+            # asked once more with room to finish.
+            if finish == "length" and limit < MAX_OUTPUT:
+                limit = min(limit * 2, MAX_OUTPUT)
+                continue
+            break
+        if not value.strip():
+            raise _empty(finish, limit)
         row.status = "succeeded"
     except asyncio.CancelledError:
         row.status, row.error_code = "failed", "request_cancelled"
         raise
     except Exception as error:
-        safe = provider_error(error)
-        row.status, row.error_code = "failed", safe.code
-        raise safe from None
+        raise _failed(row, error) from None
     finally:
         row.latency_ms = round((monotonic() - started) * 1000)
         row.finished_at = now()
         await asyncio.shield(finish_usage(row))
     return schemas.CompletionOut(text=value, usage=usage_out(row))
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass
+class ToolTurn:
+    """What the model said back: text, or tools it wants run (or both)."""
+
+    text: str
+    calls: list[ToolCall] = field(default_factory=list)
+    usage: schemas.UsageOut | None = None
+
+
+TOOL_ROLES = ("system", "user", "assistant", "tool")
+
+
+def _tool_calls(message: dict[str, Any]) -> list[ToolCall]:
+    calls: list[ToolCall] = []
+    for raw in message.get("tool_calls") or []:
+        if not isinstance(raw, dict):
+            continue
+        function = raw.get("function") or {}
+        name = function.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z_]{1,40}", name):
+            continue
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments or "{}")
+            except ValueError:
+                arguments = {}
+        calls.append(
+            ToolCall(
+                id=str(raw.get("id") or f"call_{len(calls)}")[:80],
+                name=name,
+                arguments=arguments if isinstance(arguments, dict) else {},
+            )
+        )
+    return calls[:8]
+
+
+async def complete_with_tools(
+    credential: AICredential,
+    key: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    *,
+    feature: str,
+    max_tokens: int,
+    tool_choice: str = "auto",
+) -> ToolTurn:
+    """One model turn that may ask for tools (OpenAI's tool format, which LiteLLM converts for
+    Anthropic, Gemini and the compatible providers). Same limits, timeouts, usage record and error
+    words as complete(); running the tools is the caller's job."""
+    size = sum(len(json.dumps(m, default=str)) for m in messages)
+    if (
+        not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", feature)
+        or not 1 <= max_tokens <= 4096
+        or not 1 <= len(messages) <= 40
+        or not 1 <= len(tools) <= 20
+        or size > 64000
+        or any(not isinstance(m, dict) or m.get("role") not in TOOL_ROLES for m in messages)
+    ):
+        raise ApiError("invalid_ai_request", "Invalid AI request limits or feature.", 422)
+    row = AIUsage(
+        tenant_id=credential.tenant_id,
+        provider=credential.provider,
+        model=credential.model,
+        feature=feature,
+    )
+    async with session_factory()() as db, db.begin():
+        await set_context(db, tenant_id=row.tenant_id)
+        db.add(row)
+        await db.flush()
+    started = monotonic()
+    try:
+        limit = max_tokens
+        while True:
+            response = await provider_call(
+                credential, key, messages, limit, tools=tools, tool_choice=tool_choice
+            )
+            capture_usage(row, response)
+            message, finish = _choice(response)
+            text = message.get("content")
+            text = text if isinstance(text, str) else ""
+            calls = _tool_calls(message)
+            if finish == "length" and limit < MAX_OUTPUT:
+                limit = min(limit * 2, MAX_OUTPUT)
+                continue
+            break
+        if not calls and not text.strip():
+            raise _empty(finish, limit)
+        row.status = "succeeded"
+    except asyncio.CancelledError:
+        row.status, row.error_code = "failed", "request_cancelled"
+        raise
+    except Exception as error:
+        raise _failed(row, error) from None
+    finally:
+        row.latency_ms = round((monotonic() - started) * 1000)
+        row.finished_at = now()
+        await asyncio.shield(finish_usage(row))
+    return ToolTurn(text=text, calls=calls, usage=usage_out(row))
+
+
+EMBED_BATCH = 64
+EMBED_CHARS = 8000
+
+
+def _field(item: Any, name: str) -> Any:
+    """A field of one embedding: a dict from some providers, an object from others."""
+    return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+
+def _unit(vector: list[float]) -> list[float]:
+    """The vector scaled to length 1, so a dot product is the cosine similarity."""
+    size = sum(v * v for v in vector) ** 0.5
+    return [v / size for v in vector] if size else vector
+
+
+async def embed(
+    credential: AICredential,
+    key: str,
+    model: str,
+    texts: list[str],
+    *,
+    feature: str,
+    dimensions: int | None = None,
+) -> list[list[float]]:
+    """Embeds up to EMBED_BATCH texts in one provider call, recorded in AI usage like a chat call
+    (feature knowledge_embed or knowledge_search). Vectors come back scaled to length 1."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", feature) or not 1 <= len(texts) <= EMBED_BATCH:
+        raise ApiError("invalid_ai_request", "Invalid AI request limits or feature.", 422)
+    provider = "gemini" if credential.provider == "gemini" else "openai"
+    base_url = (
+        None
+        if provider == "gemini"
+        else credential.base_url
+        or catalog.COMPATIBLE.get(credential.provider)
+        or BASE_URLS[credential.provider]
+    )
+    row = AIUsage(
+        tenant_id=credential.tenant_id, provider=credential.provider, model=model, feature=feature
+    )
+    async with session_factory()() as db, db.begin():
+        await set_context(db, tenant_id=row.tenant_id)
+        db.add(row)
+        await db.flush()
+    started = monotonic()
+    extra: dict[str, Any] = {}
+    if provider == "openai":
+        # As for chat calls: no proxy from the environment, no redirects, no SDK retries.
+        extra["client"] = AsyncOpenAI(
+            api_key=key,
+            base_url=base_url,
+            max_retries=0,
+            http_client=httpx.AsyncClient(follow_redirects=False, trust_env=False),
+        )
+    try:
+        async with asyncio.timeout(35):
+            response = await litellm.aembedding(
+                model=f"{provider}/{model}",
+                custom_llm_provider=provider,
+                input=[t[:EMBED_CHARS] or " " for t in texts],
+                api_key=key,
+                api_base=base_url,
+                dimensions=dimensions,
+                timeout=30,
+                num_retries=0,
+                caching=False,
+                **extra,
+            )
+        data = sorted(response.data, key=lambda item: _field(item, "index") or 0)
+        vectors = [_unit([float(v) for v in _field(item, "embedding") or []]) for item in data]
+        if len(vectors) != len(texts) or any(not v for v in vectors):
+            raise ApiError("ai_invalid_response", "The provider returned no embeddings.", 502)
+        usage = getattr(response, "usage", None)
+        used = getattr(usage, "prompt_tokens", None) or getattr(usage, "total_tokens", None)
+        if type(used) is int and 0 <= used < 2**63:
+            row.input_tokens, row.output_tokens, row.total_tokens = used, 0, used
+        if credential.provider in BASE_URLS:
+            try:
+                cost = Decimal(
+                    str(litellm.completion_cost(completion_response=response, model=model))
+                )
+                if cost.is_finite() and 0 <= cost < 10**10:
+                    row.cost_usd = cost.quantize(Decimal("0.0000000001"))
+            except Exception:
+                pass  # Unknown prices stay NULL.
+        row.status = "succeeded"
+    except asyncio.CancelledError:
+        row.status, row.error_code = "failed", "request_cancelled"
+        raise
+    except Exception as error:
+        raise _failed(row, error) from None
+    finally:
+        if "client" in extra:
+            await extra["client"].close()
+        row.latency_ms = round((monotonic() - started) * 1000)
+        row.finished_at = now()
+        await asyncio.shield(finish_usage(row))
+    return vectors
+
+
+# ── Speech to text (call recordings, janus_api/callintel) ──
+# Per minute of audio where the provider bills by the minute and Janus knows the price. Groq and
+# other compatible providers keep an empty cost, as their chat calls do.
+TRANSCRIBE_USD_PER_MINUTE = {
+    "whisper-1": Decimal("0.006"),
+    "gpt-4o-mini-transcribe": Decimal("0.003"),
+}
+TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024
+
+
+@dataclass
+class Transcript:
+    text: str
+    language: str | None
+    duration: float | None
+    segments: list[dict[str, Any]]
+
+
+def _field(item: Any, key: str) -> Any:
+    return item.get(key) if isinstance(item, dict) else getattr(item, key, None)
+
+
+def _segments(
+    raw: Any, text: str, duration: float | None, words: Any = None
+) -> list[dict[str, Any]]:
+    """Segments with times. Where the model gives word times, each segment is tightened to its
+    first and last word, so silence on one side of a two-channel call is not counted as talk.
+    A segment Whisper itself thinks is silence, or one with no words in it, is a made-up line
+    (Whisper's "the" or "thank you" in silence) and is left out."""
+    timed: list[tuple[float, float]] = []
+    for w in words or []:
+        ws, we = _field(w, "start"), _field(w, "end")
+        if isinstance(ws, (int, float)) and isinstance(we, (int, float)):
+            timed.append((float(ws), float(we)))
+    out: list[dict[str, Any]] = []
+    for item in raw or []:
+        said, start, end = _field(item, "text"), _field(item, "start"), _field(item, "end")
+        if not isinstance(said, str) or not said.strip():
+            continue
+        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+            continue
+        start, end = float(start), float(max(end, start))
+        silent = _field(item, "no_speech_prob")
+        unsure = _field(item, "avg_logprob")
+        if (
+            isinstance(silent, (int, float))
+            and silent >= 0.6
+            and (not isinstance(unsure, (int, float)) or unsure <= -0.5)
+        ):
+            continue
+        if timed:
+            inside = [(ws, we) for ws, we in timed if ws >= start - 0.1 and we <= end + 0.1]
+            if not inside:
+                continue
+            start, end = inside[0][0], max(inside[-1][1], inside[0][0])
+        out.append({"start": start, "end": end, "text": said.strip()})
+    if not out and not timed and text.strip():
+        # A model without timestamps: the whole text as one passage.
+        out.append({"start": 0.0, "end": float(duration or 0), "text": text.strip()})
+    return out
+
+
+async def transcribe(
+    credential: AICredential,
+    key: str,
+    model: str,
+    audio: bytes,
+    filename: str,
+    *,
+    feature: str,
+    language: str | None = None,
+    prompt: str | None = None,
+) -> Transcript:
+    """One piece of audio to text in the language it was spoken (never translated), with
+    timestamps where the model gives them. Recorded in AI usage like a chat call, with the same
+    no-redirect, no-retry client and the same error words as complete()."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", feature) or not (
+        0 < len(audio) <= TRANSCRIBE_MAX_BYTES
+    ):
+        raise ApiError("invalid_ai_request", "Invalid AI request limits or feature.", 422)
+    base_url = (
+        credential.base_url
+        or catalog.COMPATIBLE.get(credential.provider)
+        or BASE_URLS.get(credential.provider)
+    )
+    if credential.provider in ("anthropic", "gemini") or not base_url:
+        raise ApiError("ai_no_speech", "This provider has no speech-to-text in Janus.", 422)
+    row = AIUsage(
+        tenant_id=credential.tenant_id, provider=credential.provider, model=model, feature=feature
+    )
+    async with session_factory()() as db, db.begin():
+        await set_context(db, tenant_id=row.tenant_id)
+        db.add(row)
+        await db.flush()
+    started = monotonic()
+    client = AsyncOpenAI(
+        api_key=key,
+        base_url=base_url,
+        max_retries=0,
+        http_client=httpx.AsyncClient(follow_redirects=False, trust_env=False),
+    )
+    verbose = model != "gpt-4o-mini-transcribe"  # The 4o models answer text only.
+    data: dict[str, Any] = {}
+    try:
+        async with asyncio.timeout(185):
+            response = await litellm.atranscription(
+                model=f"openai/{model}",
+                custom_llm_provider="openai",
+                file=(filename, audio),
+                api_key=key,
+                api_base=base_url,
+                client=client,
+                language=language,
+                prompt=prompt,
+                response_format="verbose_json" if verbose else "json",
+                timestamp_granularities=["segment", "word"] if verbose else None,
+                timeout=180,
+                max_retries=0,
+            )
+        dumped = response.model_dump() if hasattr(response, "model_dump") else response
+        data = dumped if isinstance(dumped, dict) else {}
+        price = TRANSCRIBE_USD_PER_MINUTE.get(model)
+        seconds = data.get("duration")
+        if credential.provider == "openai" and price is not None and seconds:
+            row.cost_usd = (price * Decimal(str(seconds)) / 60).quantize(Decimal("0.0000000001"))
+        row.status = "succeeded"
+    except asyncio.CancelledError:
+        row.status, row.error_code = "failed", "request_cancelled"
+        raise
+    except Exception as error:
+        raise _failed(row, error) from None
+    finally:
+        await client.close()
+        row.latency_ms = round((monotonic() - started) * 1000)
+        row.finished_at = now()
+        await asyncio.shield(finish_usage(row))
+    text = data.get("text") if isinstance(data.get("text"), str) else ""
+    duration = data.get("duration")
+    duration = float(duration) if isinstance(duration, (int, float)) else None
+    language_found = data.get("language")
+    return Transcript(
+        text=text or "",
+        language=language_found if isinstance(language_found, str) else None,
+        duration=duration,
+        segments=_segments(data.get("segments"), text or "", duration, data.get("words")),
+    )

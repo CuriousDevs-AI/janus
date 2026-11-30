@@ -5,7 +5,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
-from janus_api.auth import schemas
+from janus_api.auth import ip_allowlist, schemas, two_step
 from janus_api.auth.models import (
     EmailChange,
     EmailVerification,
@@ -38,6 +38,8 @@ class Actor:
     session: Session
     role: str
     permissions: list[str]
+    # The company requires two-step sign-in and this person has not set it up yet.
+    two_step_missing: bool = False
 
 
 def user_out(user: User) -> schemas.UserOut:
@@ -140,10 +142,23 @@ async def signup(db: AsyncSession, data: schemas.Signup, ip: str) -> schemas.Mes
 
 
 async def issue_session(
-    db: AsyncSession, user: User, tenant_id: int, ip: str, device: str
+    db: AsyncSession,
+    user: User,
+    tenant_id: int,
+    ip: str,
+    device: str,
+    *,
+    via: str = "password",
 ) -> schemas.TokenPair:
+    from janus_api.sso.service import check_session_method
+
     await set_context(db, user_id=user.id, tenant_id=tenant_id)
-    await org.membership(db, user.id, tenant_id)
+    _, role = await org.membership(db, user.id, tenant_id)
+    # Every way in to a company (password, two-step code, switching company, an invitation,
+    # single sign-on) comes through here, so its approved networks are checked once, here, and
+    # a company that requires single sign-on refuses the other ways (its Owners excepted).
+    await ip_allowlist.check_sign_in(db, tenant_id, user.id, ip)
+    await check_session_method(db, tenant_id, role.name, via)
     refresh = random_token()
     session = Session(
         user_id=user.id,
@@ -152,6 +167,7 @@ async def issue_session(
         ip=ip,
         device=device[:512],
         expires_at=now() + timedelta(days=30),
+        via=via,
     )
     db.add(session)
     await db.flush()
@@ -160,7 +176,9 @@ async def issue_session(
     )
 
 
-async def login(db: AsyncSession, data: schemas.Login, ip: str, device: str) -> schemas.TokenPair:
+async def login(
+    db: AsyncSession, data: schemas.Login, ip: str, device: str
+) -> schemas.TokenPair | schemas.TwoStepChallenge:
     address = data.email.casefold()
     if "@" not in address:
         # A username: sign in as the account that chose it. Attempts are still counted per
@@ -206,10 +224,18 @@ async def login(db: AsyncSession, data: schemas.Login, ip: str, device: str) -> 
         raise ApiError(
             "invalid_credentials", "Invalid email, username or password.", 401, commit=True
         )
+    from janus_api.sso.service import password_workspace
+
+    if user.totp_enabled_at is not None:
+        # The password is right; the code comes next. Failures are not cleared until the code is
+        # right too, so wrong codes and wrong passwords share the same limit.
+        await password_workspace(db, user.id)
+        return two_step.challenge_for(user)
     attempt.failed_count, attempt.locked_until = 0, None
     user.failed_login_count, user.locked_until = 0, None
     try:
-        tenant_id = await org.first_workspace(db, user.id)
+        # The first company that still takes a password from this person (single sign-on).
+        tenant_id = await password_workspace(db, user.id)
     except ApiError as error:
         record(
             db,
@@ -225,7 +251,9 @@ async def login(db: AsyncSession, data: schemas.Login, ip: str, device: str) -> 
     return pair
 
 
-async def authenticate(db: AsyncSession, token: str) -> Actor:
+async def authenticate(db: AsyncSession, token: str, ip: str | None = None) -> Actor:
+    """The signed-in person for an access token. With `ip`, the company's approved networks are
+    checked too (core/deps.current_actor passes it for every signed-in request)."""
     user_id, tenant_id, session_id = decode_access(token)
     await set_context(db, user_id=user_id, tenant_id=tenant_id)
     # Lock account before session writes, including concurrent revoke/refresh requests.
@@ -242,8 +270,9 @@ async def authenticate(db: AsyncSession, token: str) -> Actor:
     if session is None:
         raise ApiError("unauthorized", "Invalid or expired session.", 401)
     member, role = await org.membership(db, user_id, tenant_id)
+    missing = await two_step.enforce_policy(db, session, user, ip)
     session.last_used_at = now()
-    return Actor(user, session, role.name, org.permissions_of(member, role))
+    return Actor(user, session, role.name, org.permissions_of(member, role), missing)
 
 
 async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
@@ -267,6 +296,7 @@ async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
         raise ApiError("unauthorized", "Invalid or expired refresh token.", 401)
     await set_context(db, user_id=user.id, tenant_id=session.tenant_id)
     await org.membership(db, user.id, session.tenant_id)
+    await two_step.enforce_policy(db, session, user, ip)
     new_refresh = random_token()
     session.refresh_hash, session.last_used_at = digest(new_refresh), now()
     record(db, "auth.refresh", user_id=user.id, tenant_id=session.tenant_id, ip=ip)
@@ -501,8 +531,7 @@ async def me(db: AsyncSession, actor: Actor) -> schemas.Me:
 
     crm_rows = await list_crms_brief(db, actor.session.tenant_id)
     crms = [
-        schemas.CrmBrief(id=c.id, name=c.name, slug=c.slug, isDefault=c.isDefault)
-        for c in crm_rows
+        schemas.CrmBrief(id=c.id, name=c.name, slug=c.slug, isDefault=c.isDefault) for c in crm_rows
     ]
     return schemas.Me(
         user=user_out(actor.user),
@@ -511,6 +540,10 @@ async def me(db: AsyncSession, actor: Actor) -> schemas.Me:
         permissions=actor.permissions,
         tenants=tenants,
         crms=crms,
+        twoStep=schemas.TwoStepState(
+            enabled=actor.user.totp_enabled_at is not None,
+            required=await two_step.requires(db, actor.session.tenant_id),
+        ),
     )
 
 
@@ -585,7 +618,9 @@ async def switch_tenant(
     await set_context(db, user_id=user.id, tenant_id=tenant_id)
     await org.membership(db, user.id, tenant_id)
     actor.session.revoked_at = now()
-    pair = await issue_session(db, user, tenant_id, ip, device)
+    # A single sign-on is the company's own: another company that requires one asks for its own.
+    same = actor.session.via == "sso" and tenant_id == actor.session.tenant_id
+    pair = await issue_session(db, user, tenant_id, ip, device, via="sso" if same else "switch")
     record(db, "auth.tenant_switched", user_id=user.id, tenant_id=tenant_id, ip=ip)
     return pair
 
@@ -641,7 +676,7 @@ async def accept_invitation(
     await org.accept_membership(db, invite, user.id)
     # Invitations sent with this one, to the other companies of a Portfolio share, are accepted too.
     await org.accept_siblings(db, token, invite, user.id)
-    pair = await issue_session(db, user, invite.tenant_id, ip, device)
+    pair = await issue_session(db, user, invite.tenant_id, ip, device, via="invitation")
     record(db, "auth.invitation_accepted", user_id=user.id, tenant_id=invite.tenant_id, ip=ip)
     return pair
 

@@ -11,10 +11,11 @@ import { blankCandidateDetail, lifecycleEvent, useHrLifecycleStore, type HrCandi
 import { actorDisplayName, canManageHr, salaryVisible } from "@/lib/hr-people-access";
 import { HrField, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrCandidate, HrDemoRole } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
 const stages = ["screening", "interview", "offer", "accepted"] as const;
 const stageLabels: Record<HrCandidate["stage"], string> = { screening: "Screening", interview: "Interview", offer: "Offer", accepted: "Accepted", rejected: "Rejected" };
-const dateTime = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+const dateTime = (value: string) => formatDateTime(value, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 const departments = ["Management", "People", "Sales", "Operations", "Finance", "Support"];
 
 export function HrRecruitmentView({ role, actorId }: { role: HrDemoRole; actorId: string }) {

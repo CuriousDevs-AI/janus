@@ -93,6 +93,9 @@ class UsageOut(BaseModel):
     costUsd: Decimal | None
     costEstimated: bool
     errorCode: str | None
+    errorDetail: str | None = None
+    # What the call was for, in words ("Workflow AI: classify"), as on the usage page's lines.
+    featureLabel: str | None = None
     latencyMs: int | None
     finishedAt: datetime | None
 
@@ -100,3 +103,68 @@ class UsageOut(BaseModel):
 class CompletionOut(BaseModel):
     text: str
     usage: UsageOut
+
+
+class SetupIn(BaseModel):
+    """Guided setup: a key (or the saved one), and a model if the person chose one; otherwise
+    Janus lists the provider's models and picks the first that answers."""
+
+    model_config = ConfigDict(extra="forbid")
+    apiKey: SecretStr | None = Field(default=None, min_length=8, max_length=4096)
+    model: str | None = Field(
+        default=None, min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    )
+    # Models not to pick, such as the one just retired.
+    avoid: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("apiKey")
+    @classmethod
+    def valid_key(cls, key: SecretStr | None) -> SecretStr | None:
+        return CredentialPut.valid_key(key)
+
+
+class ModelInfo(BaseModel):
+    id: str
+    # Answers with tools (Janus Intelligence's actions); None when the provider does not say.
+    tools: bool | None = None
+
+
+class Tried(BaseModel):
+    model: str
+    error: str
+
+
+class SetupOut(BaseModel):
+    credential: CredentialOut
+    model: str
+    # Where the list came from: the provider itself for this key, or Janus's built-in list.
+    listedBy: Literal["provider", "catalog"]
+    models: list[ModelInfo]
+    tried: list[Tried]
+    tools: bool | None
+    limits: str | None
+    limitsUrl: str | None
+    # The free limits are tight for this model; `lighter` is the faster model to suggest.
+    tight: bool
+    lighter: str | None
+    hint: str | None
+    # The provider also gives embeddings, so knowledge search understands meaning.
+    embeddings: bool
+
+
+class Problem(BaseModel):
+    code: Literal["model_retired"]
+    provider: Provider
+    model: str
+    message: str
+
+
+class StatusOut(BaseModel):
+    """Whether AI is on for this company, for every AI surface's "Turn on AI" card."""
+
+    on: bool
+    provider: Provider | None
+    model: str | None
+    canManage: bool
+    problem: Problem | None
+    semantic: bool

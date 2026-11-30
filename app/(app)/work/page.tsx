@@ -6,6 +6,7 @@ import {
   NOTE_COLORS,
   type PersonalTask,
   type NoteColor,
+  useMyNotes,
 } from "@/lib/stores/personal-tasks-store";
 import { todayIso } from "@/lib/today";
 import {
@@ -36,10 +37,13 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { formatDate } from "@/lib/format";
 
 type TabId = "mynotes" | "quick" | "reminders";
 
-export default function WorkInboxPage() {
+/** My notes: your own notes, tasks and reminders, kept on the server and private to you. */
+export default function MyNotesPage() {
+  const notesStatus = useMyNotes();
   const today = todayIso();
   const [tab, setTab] = React.useState<TabId>("quick");
   const [focusMode, setFocusMode] = React.useState(false);
@@ -60,7 +64,9 @@ export default function WorkInboxPage() {
       <div className="px-6 pt-6 pb-0">
         <div className="flex items-end justify-between">
           <div className="flex items-center gap-3">
-            <h1 className="text-lg font-semibold tracking-tight text-foreground">Work</h1>
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">My notes</h1>
+            {notesStatus === "loading" && <span className="text-[10px] text-muted-foreground">Reading your notes…</span>}
+            {notesStatus === "error" && <button type="button" onClick={() => void usePersonalTasksStore.getState().load()} className="text-[10px] text-danger underline">Could not read your notes. Try again</button>}
             {overdueCount > 0 && (
               <span className="flex items-center gap-1 rounded-full bg-danger/10 px-2 py-0.5 text-[10px] font-medium text-danger">
                 <Clock className="size-2.5" />{overdueCount} overdue
@@ -77,7 +83,7 @@ export default function WorkInboxPage() {
             </button>
             <div className="flex items-center gap-1 text-[10px] text-muted-foreground/40">
               <Lock className="size-3" />
-              Private to you
+              Private to you, kept in your account
             </div>
           </div>
         </div>
@@ -103,7 +109,7 @@ export default function WorkInboxPage() {
         <div className="mt-3 flex gap-0 border-b border-border">
           {([
             { id: "quick" as TabId, label: "Quick Notes", icon: Pencil, count: quickCount },
-            { id: "mynotes" as TabId, label: "My Notes", icon: StickyNote, count: myNotesCount },
+            { id: "mynotes" as TabId, label: "Tasks", icon: StickyNote, count: myNotesCount },
             { id: "reminders" as TabId, label: "Reminders", icon: Bell, count: remindersCount },
           ]).map((t) => (
             <button
@@ -858,8 +864,8 @@ function dateLabel(iso: string): string {
   const diff = Math.floor((now.getTime() - d.getTime()) / 86400000);
   if (diff === 0) return "Today";
   if (diff === 1) return "Yesterday";
-  if (diff < 7) return d.toLocaleDateString("en-IN", { weekday: "long" });
-  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  if (diff < 7) return formatDate(d, { weekday: "long" });
+  return formatDate(d, { day: "numeric", month: "short" });
 }
 
 function formatDue(date: string, today: string): string {
@@ -870,7 +876,7 @@ function formatDue(date: string, today: string): string {
   if (diff === -1) return "Yesterday";
   if (diff < 0) return `${Math.abs(diff)}d overdue`;
   if (diff <= 7) return `In ${diff}d`;
-  return new Date(date + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  return formatDate(date, { day: "numeric", month: "short" });
 }
 
 function timeAgo(iso: string): string {
@@ -883,5 +889,5 @@ function timeAgo(iso: string): string {
   const days = Math.floor(hrs / 24);
   if (days === 1) return "yesterday";
   if (days < 7) return `${days}d ago`;
-  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  return formatDate(iso, { day: "numeric", month: "short" });
 }

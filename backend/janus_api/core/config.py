@@ -1,10 +1,11 @@
 import base64
+import ipaddress
 import re
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import Field, HttpUrl, SecretStr, model_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,8 +13,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="JANUS_", extra="ignore")
     database_url: str
     migration_database_url: str = ""
+    # Lets an operator call POST /health/migrate and see GET /health/db in full, sent as the
+    # X-Janus-Deploy-Token header. Unset (the default): those endpoints answer 404 / only "ok".
+    migrate_token: SecretStr = SecretStr("")
     jwt_secret: SecretStr = Field(min_length=32)
     encryption_key: SecretStr = SecretStr("")
+    # Several Fernet keys, comma separated, newest first: the first encrypts, all decrypt.
+    encryption_keys: SecretStr = SecretStr("")
     environment: Literal["development", "production", "test"] = "development"
     email_backend: Literal["console", "smtp"] = "console"
     email_from: str = "Janus by CuriousDevs <hello@localhost>"
@@ -46,8 +52,65 @@ class Settings(BaseSettings):
     janus_gstin: str = ""
     janus_state_code: str = ""
     janus_address: str = ""
-    meta_graph_version: str = Field(default="", pattern=r"^(?:v[0-9]{1,3}\.0)?$")
+    # Meta (one Janus app for WhatsApp Embedded Signup, Lead Ads, Messenger and Instagram).
+    # The Graph API version is pinned here, in one place: Meta keeps each version about two years
+    # (https://developers.facebook.com/docs/graph-api/changelog); v27.0 is the latest (Nov 2026).
+    meta_graph_version: str = Field(default="v27.0", pattern=r"^(?:v[0-9]{1,3}\.0)?$")
+    meta_app_id: str = ""
+    meta_app_secret: SecretStr = SecretStr("")
+    # Facebook Login for Business configurations (App Dashboard → Facebook Login for Business →
+    # Configurations): Embedded Signup for WhatsApp, one for Lead Ads, one for Messenger and
+    # Instagram DMs (falls back to the Lead Ads one when it asks for every permission).
+    meta_es_config_id: str = ""
+    meta_login_config_id: str = ""
+    meta_messaging_config_id: str = ""
+    # The verify token typed into the Meta app's webhook settings (app-level callback).
+    meta_webhook_verify_token: SecretStr = SecretStr("")
+    # Set once Meta approves the Human Agent feature: replies to Messenger and Instagram chats up
+    # to 7 days after the customer's last message (otherwise 24 hours).
+    meta_human_agent: bool = False
+    # Google sign-in, shared by the Google plugins (Sheets, Forms and Gmail): an OAuth web client
+    # in a Google Cloud project with the Sheets API and the Picker API on, a browser API key for
+    # the Picker (restricted to the Janus origin), and the project number (the Picker's app id).
+    # The client id is public (it rides in the sign-in URL); the secret is not. Empty: "waiting
+    # for setup". Both redirect URIs (Plugins connect and email sign-in) go on the same client.
+    # Company single sign-on (sso/oidc.py, "Sign in with Google Workspace") uses this client too:
+    # add {frontend_url}/sso/callback as a redirect URI (Microsoft Entra likewise, below).
+    google_client_id: str = ""
+    google_client_secret: SecretStr = SecretStr("")
+    google_picker_api_key: str = ""
+    google_app_id: str = Field(default="", pattern=r"^[0-9]{0,20}$")
+    # Gmail also needs Google's restricted-scope verification and the yearly CASA assessment:
+    # gmail_approved stays off until both are done.
+    gmail_approved: bool = False
+    # Google Calendar sync (My account → Calendar) uses the sensitive calendar.events.owned scope:
+    # it shows "waiting for Google approval" until Google has verified the app and this is on.
+    # Redirect URI to register: {frontend_url}/account/calendar/oauth/google (and .../microsoft).
+    google_calendar_approved: bool = False
+    # Typeform plugin: an app registered in Typeform's developer area.
+    typeform_client_id: SecretStr = SecretStr("")
+    typeform_client_secret: SecretStr = SecretStr("")
+    # Microsoft 365 / Outlook mail sign-in (Microsoft identity platform, multi-tenant app with
+    # delegated Mail.Read, Mail.Send, offline_access). Empty: the sign-in shows as waiting for
+    # approval. Other organisations' users can consent only once the app is publisher verified.
+    microsoft_client_id: str = ""
+    microsoft_client_secret: SecretStr = SecretStr("")
+    microsoft_tenant: str = Field(default="common", pattern=r"^[A-Za-z0-9.-]{1,100}$")
+    # Bring your data: Janus's own OAuth apps for moving a company's CRM in. Empty: "Sign in with
+    # Zoho / HubSpot" shows as waiting for approval; importing their export files still works.
+    zoho_client_id: str = ""
+    zoho_client_secret: SecretStr = SecretStr("")
+    hubspot_client_id: str = ""
+    hubspot_client_secret: SecretStr = SecretStr("")
+    # The web app (or a load balancer) that forwards browsers' requests, as addresses or CIDR
+    # ranges, JSON in the environment: JANUS_TRUSTED_PROXIES='["10.0.0.0/8"]'. Only a request
+    # whose direct peer is in this list may name the browser's address, in X-Janus-Client-IP (set
+    # by app/api/backend from JANUS_CLIENT_IP_FROM). Empty (the default): every request's address
+    # is its direct peer, and nothing a client sends can change it.
+    trusted_proxies: list[str] = Field(default_factory=list)
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
+    # Requests one public API key may make each minute (developers/keys.py).
+    developer_api_per_minute: int = Field(default=120, ge=1, le=6000)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person
     # from the shared secret (coturn's use-auth-secret), so no TURN password reaches the browser.
@@ -60,6 +123,36 @@ class Settings(BaseSettings):
     # Empty turns push off; announcements still go by email and in-app alerts.
     vapid_private_key: SecretStr = SecretStr("")
     vapid_subject: str = "mailto:support@janus.local"
+
+    @field_validator("meta_graph_version", mode="before")
+    @classmethod
+    def meta_graph_default(cls, value: object) -> object:
+        """An empty JANUS_META_GRAPH_VERSION (as older .env files have) means the pinned default,
+        not "no version"."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return cls.model_fields["meta_graph_version"].default
+        return value
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def proxy_ranges(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            try:
+                ipaddress.ip_network(entry.strip(), strict=False)
+            except ValueError as error:
+                raise ValueError(f"JANUS_TRUSTED_PROXIES: {entry!r} is not an address") from error
+        return [entry.strip() for entry in value]
+
+    @property
+    def meta_secret(self) -> str:
+        """The Meta app secret as text ("" when this deployment has none)."""
+        value = self.meta_app_secret
+        return value.get_secret_value() if isinstance(value, SecretStr) else str(value or "")
+
+    @property
+    def meta_verify_token(self) -> str:
+        value = self.meta_webhook_verify_token
+        return value.get_secret_value() if isinstance(value, SecretStr) else str(value or "")
 
     @property
     def stun_list(self) -> list[str]:

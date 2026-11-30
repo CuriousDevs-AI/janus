@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, APIError, message } from "@/lib/api/client";
@@ -10,6 +10,10 @@ import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { setStorePermissions } from "@/lib/stores/workspace-storage";
 import { rememberTenant, watchTenant } from "@/lib/live-company";
 import { scopeApiCache } from "@/lib/api/use-api";
+import { TwoStepCard } from "@/components/settings/two-step-card";
+import { formatSettings, setFormatSettings } from "@/lib/format";
+import { wipeOffline } from "@/lib/offline/store";
+import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
 
 const SessionContext = createContext<Me | null>(null);
 /** Fired to re-read the session, e.g. after a plan change archives or restores a company. */
@@ -41,6 +45,11 @@ const noSubscribe = () => () => {};
 export function useSignOut() {
   const router = useRouter();
   return async () => {
+    // Offline changes still waiting get one short try to send; then this device keeps nothing of
+    // this person's (the offline copy, the queue and the app caches go).
+    await flushBeforeLeaving();
+    setOfflineScope(null);
+    await wipeOffline().catch(() => undefined);
     writeSessionCache(null);
     scopeApiCache(null);
     try {
@@ -79,7 +88,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (error instanceof APIError && error.status === 401) {
           writeSessionCache(null);
           scopeApiCache(null);
-          window.location.replace("/login");
+          // The session expired: the offline copy goes with it.
+          setOfflineScope(null);
+          void wipeOffline().catch(() => undefined).finally(() => window.location.replace("/login"));
         }
         else setError(message(error));
       });
@@ -92,6 +103,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener(sessionChanged, again);
     return () => window.removeEventListener(sessionChanged, again);
   }, []);
+  // Dates, money and numbers follow the company's profile. Set before the app below renders, so
+  // the first paint already writes them the company's way; a new session re-renders everything.
+  if (session) setFormatSettings({ locale: session.tenant.locale, timeZone: session.tenant.timezone, currency: session.tenant.currency, dateFormat: session.tenant.dateFormat });
+  const formatKey = Object.values(formatSettings()).join("|");
   const tenantId = session?.tenant.id ?? null;
   useEffect(() => (tenantId ? watchTenant(tenantId) : undefined), [tenantId]);
   if (!session)
@@ -109,9 +124,37 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         )}
       </div>
     );
+  // The company requires two-step sign-in and this person has not set it up: the API refuses
+  // everything else until they do, so the app shows only the set-up.
+  if (session.twoStep?.required && !session.twoStep.enabled)
+    return (
+      <SessionContext.Provider value={session}>
+        <TwoStepGate company={session.tenant.name} onDone={() => setAttempt((v) => v + 1)} />
+      </SessionContext.Provider>
+    );
   return (
     <SessionContext.Provider value={session}>
-      {children}
+      {/* A change to the company's date or number style redraws the app once, in the new style. */}
+      <Fragment key={formatKey}>{children}</Fragment>
     </SessionContext.Provider>
+  );
+}
+
+function TwoStepGate({ company, onDone }: { company: string; onDone: () => void }) {
+  const signOut = useSignOut();
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-5 bg-background px-4 py-10">
+      <div className="flex w-full max-w-2xl flex-col gap-4">
+        <div className="flex flex-col gap-2">
+          <CuriousdevsLogo className="size-12 text-accent" />
+          <h1 className="text-xl font-semibold tracking-tight">Set up two-step sign-in to carry on</h1>
+          <p className="text-sm text-muted-foreground">{company} asks everyone to sign in with a code from their phone as well as their password. It takes about a minute.</p>
+        </div>
+        <TwoStepCard onEnabled={onDone} />
+        <div className="flex justify-end">
+          <Button variant="ghost" onClick={() => void signOut()}>Sign out</Button>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -270,7 +270,7 @@ async def test_concurrent_deliveries_and_workers(
         ({"name": "No identity"}, "missing_contact_identity"),
         ({"phone": "123"}, "invalid_phone"),
         ({"phone": ["9876543210"]}, "invalid_field_type"),
-        ({"email": "not-an-email"}, "invalid_contact_fields"),
+        ({"email": "not-an-email"}, "invalid_email"),
     ],
 )
 async def test_invalid_contacts_are_stored_as_failures(
@@ -530,8 +530,11 @@ async def test_team_visibility_and_disabled_owner(
     assert disabled.status_code == 200
     assert await run_once(worker_factory)
     owner_leads = (await client.get("/v1/leads", headers=owner.headers)).json()
-    assert owner_leads[-1]["ownerId"] is None
-    assert (await client.get("/v1/leads", headers=manager_headers)).json() == []
+    # Newest first: the lead that arrived after its default owner was disabled.
+    assert owner_leads[0]["ownerId"] is None
+    # Unassigned, it sits in the shared pool, which anyone with leads access sees and can claim.
+    pool = (await client.get("/v1/leads", headers=manager_headers)).json()
+    assert [lead["id"] for lead in pool] == [owner_leads[0]["id"]]
 
 
 @pytest.mark.parametrize(

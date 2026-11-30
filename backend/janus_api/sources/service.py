@@ -1,17 +1,28 @@
 from cryptography.fernet import InvalidToken
-from sqlalchemy import and_, func, select, true
+from sqlalchemy import Date, and_, cast, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
+from janus_api.core import calendar as cal
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import cipher, now, random_token
+from janus_api.core.tenancy import current_tenant
 from janus_api.crm.models import CrmWorkspace, Lead
 from janus_api.crm.service import capture
+from janus_api.org.overview import company_calendar
 from janus_api.org.service import lock_workspace
+from janus_api.plugins import words
+from janus_api.plugins.routing import note_failure, owner_plan
 from janus_api.sources import schemas
-from janus_api.sources.models import ChannelVote, IngestReceipt, RawEvent, SourceConnection
-from janus_api.sources.presets import PRESETS, contact_payload, source_value, value_at
+from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
+from janus_api.sources.presets import (
+    PRESETS,
+    TOKEN_IN_URL,
+    contact_payload,
+    source_value,
+    value_at,
+)
 
 
 def webhook_secret(connection: SourceConnection) -> str:
@@ -89,10 +100,9 @@ async def connection_with_metrics(
         )
     )
     crm_name: str | None = None
-    if connection.crm_id:
-        crm_name = await db.scalar(
-            select(CrmWorkspace.name).where(CrmWorkspace.id == connection.crm_id)
-        )
+    routed, crm_id = await _route_state(db, connection)
+    if crm_id:
+        crm_name = await db.scalar(select(CrmWorkspace.name).where(CrmWorkspace.id == crm_id))
     failed_count = await db.scalar(
         select(func.count(RawEvent.receipt_id))
         .join(
@@ -123,17 +133,50 @@ async def connection_with_metrics(
             RawEvent.status == "failed",
         )
     )
-    return connection_out(
+    out = connection_out(
         connection,
         captured_leads=int(captured_leads or 0),
         crm_name=crm_name,
         failed_count=int(failed_count or 0),
         last_error_at=last_error_at,
     )
+    # Where it goes is the route's now (a chat number's lives there too, not on this row).
+    out.crmId = str(crm_id) if crm_id else None
+    if out.healthStatus == "needs_setup" and routed:
+        failures = int(failed_count or 0)
+        out.healthStatus = "error" if failures >= 5 else "warning" if failures else "healthy"
+    elif out.healthStatus != "paused" and not routed:
+        out.healthStatus = "needs_setup"
+    return out
+
+
+async def _route_state(db: AsyncSession, connection: SourceConnection) -> tuple[bool, int | None]:
+    """Whether the source is switched on in a CRM, and the first CRM it feeds."""
+    from janus_api.plugins.models import PluginRoute
+
+    if connection.plugin_connection_id is None:
+        return connection.crm_id is not None, connection.crm_id
+    routes = (
+        await db.scalars(
+            select(PluginRoute)
+            .where(PluginRoute.connection_id == connection.plugin_connection_id)
+            .order_by(PluginRoute.id)
+        )
+    ).all()
+    enabled = [r for r in routes if r.enabled or connection.kind == "oauth"]
+    first = enabled[0] if enabled else (routes[0] if routes else None)
+    return bool(enabled), first.crm_id if first else None
 
 
 async def get_connection(db: AsyncSession, connection_id: int) -> SourceConnection:
-    connection = await db.get(SourceConnection, connection_id)
+    connection = await db.scalar(
+        select(SourceConnection).where(
+            SourceConnection.id == connection_id,
+            SourceConnection.tenant_id == current_tenant(),
+            # The hidden source behind leads typed in by hand is Janus's own, not a connection.
+            SourceConnection.kind != "manual",
+        )
+    )
     if connection is None:
         raise ApiError("not_found", "Source connection not found.", 404)
     return connection
@@ -147,7 +190,11 @@ async def list_connections(
         for connection in (
             await db.scalars(
                 select(SourceConnection)
-                .where(SourceConnection.id > after_id, SourceConnection.kind != "manual")
+                .where(
+                    SourceConnection.tenant_id == current_tenant(),
+                    SourceConnection.id > after_id,
+                    SourceConnection.kind != "manual",
+                )
                 .order_by(SourceConnection.id)
                 .limit(limit)
             )
@@ -198,7 +245,9 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
             IngestReceipt.connection_id.in_(conn_ids),
         )
     )
-    today = now().date()
+    # "Today" is the company's day, not the server's UTC day.
+    clock = await company_calendar(db, tenant_id)
+    today = cal.today_in(clock.timezone)
     leads_today = await db.scalar(
         select(func.count(Lead.id))
         .join(IngestReceipt, Lead.receipt_id == IngestReceipt.id)
@@ -206,7 +255,7 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
             Lead.tenant_id == tenant_id,
             IngestReceipt.tenant_id == tenant_id,
             IngestReceipt.connection_id.in_(conn_ids),
-            func.date(Lead.created_at) == today,
+            cast(func.timezone(clock.timezone, Lead.created_at), Date) == today,
         )
     )
     failed = await db.scalar(
@@ -224,7 +273,10 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
             RawEvent.status == "failed",
         )
     )
-    needs_attention = sum(1 for c in connections if c.status == "connected" and c.crm_id is None)
+    needs_attention = 0
+    for c in connections:
+        if c.status == "connected" and not (await _route_state(db, c))[0]:
+            needs_attention += 1
     return schemas.SourceMetrics(
         activeSources=active,
         pausedSources=paused,
@@ -258,6 +310,9 @@ async def create_connection(
     )
     db.add(connection)
     await db.flush()
+    from janus_api.plugins.service import adopt_source
+
+    await adopt_source(db, connection, user_id=user_id, crm_id=crm_id)
     record(
         db,
         "source.created",
@@ -294,6 +349,9 @@ async def update_connection(
     connection.preset = data.preset
     connection.event_id_field = data.eventIdField or PRESETS[data.preset].event_id_field
     connection.allowed_origins = data.allowedOrigins
+    from janus_api.plugins.service import sync_source
+
+    await sync_source(db, connection, crm_id)
     details: dict[str, object] = {"connection_id": connection.id}
     if old_crm_id != crm_id:
         details["from_crm_id"] = old_crm_id
@@ -318,6 +376,13 @@ async def rotate_secret(
         raise ApiError("invalid_source", "Only webhooks have signing secrets.", 422)
     secret = random_token()
     connection.secret_encrypted = cipher().encrypt(secret.encode()).decode()
+    if connection.plugin_connection_id is not None:
+        from janus_api.plugins.models import PluginConnection
+
+        plugin = await db.get(PluginConnection, connection.plugin_connection_id)
+        if plugin is not None:
+            # The new token goes in the X-Janus-Token header, not the URL.
+            plugin.config = {k: v for k, v in (plugin.config or {}).items() if k != "query_token"}
     record(
         db,
         "source.secret_rotated",
@@ -491,33 +556,99 @@ async def process_event(db: AsyncSession, receipt_id: int) -> None:
         await process_whatsapp(db, event)
         event.status, event.processed_at, event.error_code = "processed", now(), None
         return
-    receipt = await db.get(IngestReceipt, receipt_id)
-    connection = (
-        await db.scalar(
-            select(SourceConnection).where(
-                SourceConnection.id == receipt.connection_id,
-                SourceConnection.tenant_id == event.tenant_id,
+    if event.preset == "meta_lead_ads":
+        # The webhook named the lead; read it from Meta before it is filed.
+        from janus_api.plugins.providers.meta_leads import complete
+
+        await complete(db, event)
+    flat = event.source == "csv_import"
+    payload = contact_payload(event.preset, event.payload)
+    fields = mapped_fields(payload, event.field_mapping, flat=flat)
+    if event.owner_rule is not None:
+        # The route as it was when the event arrived; never re-read.
+        crm_id = event.crm_id
+    else:
+        # An event stored before routes existed takes its source's CRM.
+        receipt = await db.get(IngestReceipt, receipt_id)
+        connection = (
+            await db.scalar(
+                select(SourceConnection).where(
+                    SourceConnection.id == receipt.connection_id,
+                    SourceConnection.tenant_id == event.tenant_id,
+                )
             )
+            if receipt
+            else None
         )
-        if receipt
-        else None
-    )
-    crm_id = connection.crm_id if connection else None
+        crm_id = connection.crm_id if connection else None
+    call = event.payload.get("call") if event.source == "phone_call" else None
+    if isinstance(call, dict) and call:
+        # A call from cloud telephony: a lead only for a new number (as the account says), and
+        # a call activity with its duration and recording either way.
+        from janus_api.plugins.calls import process_call
+
+        await process_call(db, event, receipt_id, fields, crm_id, payload)
+        event.status, event.processed_at, event.error_code = "processed", now(), None
+        return
+    plan = await owner_plan(db, event, fields, payload, flat)
+    # A row that names its owner (an active member) goes to them, not to the round-robin.
+    named = fields.pop("owner_email", "").strip().casefold()
+    if named:
+        # Answers only for an active member of this company; the worker cannot read users.
+        named_id = await db.scalar(
+            text("SELECT app_member_for_email(:address)"), {"address": named}
+        )
+        if named_id is None:
+            raise ProcessingError("unknown_owner")
+        plan.owner_id, plan.fixed = int(named_id), True
     contact_id, lead_id, result = await capture(
         db,
         event.tenant_id,
         receipt_id,
-        mapped_fields(
-            contact_payload(event.preset, event.payload),
-            event.field_mapping,
-            flat=event.source == "csv_import",
-        ),
-        event.owner_id,
+        fields,
+        plan.owner_id,
         event.source,
         crm_id=crm_id,
+        owner_fixed=plan.fixed,
+        rotate=plan.rotate,
+        rotation=plan.rotation,
+        stage=event.stage,
+        repeat_mode=event.repeat_mode or "new_lead",
+        source_label=event.source_label,
     )
     event.contact_id, event.lead_id, event.result = contact_id, lead_id, result
+    await _capture_consent(db, event.tenant_id, contact_id, event.source, payload)
     event.status, event.processed_at, event.error_code = "processed", now(), None
+
+
+async def _capture_consent(
+    db: AsyncSession,
+    tenant_id: int,
+    contact_id: int | None,
+    source: str,
+    payload: dict[str, object],
+) -> None:
+    """A form or import that carries an explicit consent tick (whatsapp_consent=yes, …) records
+    it in the consent log (DPDP). Nothing is assumed from a submission without one."""
+    from janus_api.crm.models import Contact
+    from janus_api.privacy import consent as consent_log
+
+    flat = {k: v for k, v in payload.items() if not isinstance(v, dict | list)}
+    fields = payload.get("fields")
+    if isinstance(fields, dict):
+        flat.update({k: v for k, v in fields.items() if not isinstance(v, dict | list)})
+    purposes = consent_log.purposes_in(flat)
+    if not purposes or contact_id is None:
+        return
+    contact = await db.scalar(
+        select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
+    )
+    if contact is None or contact.erased_at is not None:
+        return
+    kind = {"website": "web_form", "web_form": "web_form", "csv_import": "import"}.get(
+        source, "lead_source"
+    )
+    await consent_log.record_many(db, contact, purposes, "granted", kind, note=source[:300])
 
 
 async def retry_failed_event(
@@ -581,6 +712,7 @@ async def record_failure(db: AsyncSession, receipt_id: int, code: str, terminal:
     if terminal:
         event.status = "failed"
         event.processed_at = now()
+        await note_failure(db, event.plugin_connection_id, words.reason(code) or code)
         record(
             db,
             "lead.capture_failed",
@@ -608,7 +740,8 @@ def secret_out(connection: SourceConnection, secret: str | None) -> schemas.Conn
     )
     if secret:
         result.callbackUrl = str(get_settings().public_api_url).rstrip("/") + result.ingestUrl
-        if connection.preset not in {"custom", "google_ads_lead_form"}:
+        if connection.preset in TOKEN_IN_URL:
+            # Only providers that cannot send headers; everyone else sends X-Janus-Token.
             result.callbackUrl += f"?token={secret}"
     return result
 
@@ -629,55 +762,7 @@ def list_presets() -> list[schemas.PresetOut]:
             }
         )
         for key, preset in PRESETS.items()
+        # Marketplaces are connected in Plugins, with their own receivers, and Meta Lead Ads with
+        # Facebook in Plugins: never as a pasted webhook.
+        if preset.group != "Marketplaces" and key != "meta_lead_ads"
     ]
-
-
-async def list_channel_votes(
-    db: AsyncSession, tenant_id: int, user_id: int
-) -> list[schemas.ChannelVoteOut]:
-    rows = (
-        (
-            await db.execute(
-                select(ChannelVote).where(
-                    ChannelVote.tenant_id == tenant_id,
-                    ChannelVote.user_id == user_id,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    return [
-        schemas.ChannelVoteOut(channel=r.channel, notify=r.notify, requested=r.requested)
-        for r in rows
-    ]
-
-
-async def upsert_channel_vote(
-    db: AsyncSession, tenant_id: int, user_id: int, data: schemas.ChannelVoteInput
-) -> schemas.ChannelVoteOut:
-    row = (
-        await db.execute(
-            select(ChannelVote).where(
-                ChannelVote.tenant_id == tenant_id,
-                ChannelVote.user_id == user_id,
-                ChannelVote.channel == data.channel,
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        row = ChannelVote(
-            tenant_id=tenant_id,
-            user_id=user_id,
-            channel=data.channel,
-        )
-        db.add(row)
-    if data.notify is not None:
-        row.notify = data.notify
-    if data.requested is not None:
-        row.requested = data.requested
-    if data.requestMessage:
-        row.request_message = data.requestMessage
-    row.updated_at = now()
-    await db.flush()
-    return schemas.ChannelVoteOut(channel=row.channel, notify=row.notify, requested=row.requested)

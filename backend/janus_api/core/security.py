@@ -6,7 +6,7 @@ from pathlib import Path
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from starlette.concurrency import run_in_threadpool
 
 from janus_api.core.config import get_settings
@@ -91,9 +91,26 @@ def decode_access(token: str) -> tuple[int, int, int]:
         raise ApiError("unauthorized", "Invalid or expired session.", 401) from error
 
 
-def cipher() -> Fernet:
+def encryption_keys() -> list[str]:
+    """The secret keys, newest first: JANUS_ENCRYPTION_KEYS (comma separated, the first encrypts)
+    followed by JANUS_ENCRYPTION_KEY, so a deployment with one key keeps working unchanged."""
+    settings = get_settings()
+    keys = [k.strip() for k in settings.encryption_keys.get_secret_value().split(",") if k.strip()]
+    single = settings.encryption_key.get_secret_value().strip()
+    if single and single not in keys:
+        keys.append(single)
+    return keys
+
+
+def cipher() -> MultiFernet:
+    """Encrypts with the primary key and decrypts with any listed key, so keys can rotate: add a
+    new key at the front of JANUS_ENCRYPTION_KEYS, re-encrypt (cipher().rotate), then drop the
+    old one."""
     try:
-        return Fernet(get_settings().encryption_key.get_secret_value().encode())
+        keys = encryption_keys()
+        if not keys:
+            raise ValueError("No encryption key")
+        return MultiFernet([Fernet(key.encode()) for key in keys])
     except (ValueError, TypeError) as error:
         raise ApiError(
             "encryption_unavailable", "Secret encryption is not configured.", 503

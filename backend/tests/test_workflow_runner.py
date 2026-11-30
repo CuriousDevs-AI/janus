@@ -6,6 +6,7 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from janus_api.business import engine
 from janus_api.business.engine import run_once
 from tests.conftest import Mailbox
 from tests.helpers import Account, signup
@@ -41,7 +42,11 @@ async def _company(client: httpx.AsyncClient, mailbox: Mailbox) -> tuple[Account
 
 
 async def _workflow(
-    client: httpx.AsyncClient, owner: Account, actions: list[dict[str, Any]], **extra: Any
+    client: httpx.AsyncClient,
+    owner: Account,
+    actions: list[dict[str, Any]],
+    publish: bool = True,
+    **extra: Any,
 ) -> str:
     created = await client.post(
         "/v1/business/automations",
@@ -49,6 +54,13 @@ async def _workflow(
         json={"name": "Lead follow-up", "trigger": {"type": "manual"}, "actions": actions, **extra},
     )
     assert created.status_code == 201, created.text
+    if publish:
+        published = await client.post(
+            f"/v1/business/automations/{created.json()['id']}/publish",
+            headers=owner.headers,
+            json={"changeNote": "First version"},
+        )
+        assert published.status_code == 200, published.text
     return str(created.json()["id"])
 
 
@@ -93,6 +105,7 @@ async def test_an_approved_run_carries_out_its_steps_and_records_each_one(
             _post("Follow up the new enquiry ({{workflow.name}})"),
             TASK,
         ],
+        requiresApproval=True,
     )
     run = await client.post(f"/v1/business/automations/{workflow}/run", headers=owner.headers)
     assert run.status_code == 202, run.text
@@ -138,7 +151,7 @@ async def test_a_run_waits_at_an_approval_step_after_its_earlier_steps(
     assert await run_once(worker) is True
     [waiting] = await _runs(client, owner, workflow)
     assert waiting["status"] == "pending_approval"
-    assert [step["status"] for step in waiting["steps"]] == ["done"]
+    assert [step["status"] for step in waiting["steps"]] == ["done", "waiting"]
     assert await _messages(client, owner, space) == ["First"]
 
     approve = f"/v1/business/automations/executions/{run.json()['id']}/approve"
@@ -165,21 +178,23 @@ async def test_a_failing_step_stops_the_run_and_says_why(
     assert failed["status"] == "failed"
     assert [step["status"] for step in failed["steps"]] == ["done", "failed"]
     assert failed["steps"][1]["error"] == {"code": "not_found", "message": "Project not found."}
-    assert failed["result"]["error"]["message"] == "Step 2 failed."
+    assert failed["error"] == "Step 2 failed: Project not found."
     # A step already carried out stays done; the steps after the failure never run.
     assert await _messages(client, owner, space) == ["Posted"]
 
+    # A field the trigger does not give is caught before publishing, not on every run.
     unknown = await _workflow(
         client,
         owner,
         [{**_post("Hello {{lead.name}}"), "id": "hello"}],
+        publish=False,
         name="Lead greeting",
         requiresApproval=False,
     )
-    await client.post(f"/v1/business/automations/{unknown}/run", headers=owner.headers)
-    assert await run_once(worker) is True
-    [bad] = await _runs(client, owner, unknown)
-    assert bad["status"] == "failed" and bad["steps"][0]["error"]["code"] == "unknown_field"
+    refused = await client.post(
+        f"/v1/business/automations/{unknown}/publish", headers=owner.headers, json={}
+    )
+    assert refused.status_code == 422 and "{{lead.name}}" in refused.json()["error"]["message"]
 
 
 async def test_unsupported_steps_are_refused_without_running_anything(
@@ -187,41 +202,61 @@ async def test_unsupported_steps_are_refused_without_running_anything(
 ) -> None:
     owner, space = await _company(client, mailbox)
     catalog = (await client.get("/v1/business/automation-catalog", headers=owner.headers)).json()
-    supported = {(item["type"], item["module"]): item["supported"] for item in catalog["actions"]}
-    assert supported[("send_notification", "communication")] is True
-    assert supported[("create_task", "projects_delivery")] is True
-    assert supported[("create_task", "crm_sales")] is False
-    # The catalog offers only core steps and those the templates use; a step it does not list is
-    # still refused when a workflow carries one.
-    assert ("list_low_stock", "operations_inventory") not in supported
+    supported = {item["type"]: item for item in catalog["actions"]}
+    assert supported["send_notification"]["supported"] is True
+    assert supported["create_task"]["module"] == "projects_delivery"
+    # A CRM "task" is a follow-up activity; a project task under CRM is refused, with the reason.
+    assert engine.is_supported("create_task", "crm_sales") is False
+    assert "Add a follow-up" in engine.UNSUPPORTED_REASONS[("create_task", "crm_sales")]
+    # The catalog lists what runs; a step it does not list is refused when a workflow has one.
+    assert "list_low_stock" not in supported
 
     low_stock = {"id": "stock", "module": "operations_inventory", "action": "list_low_stock"}
-    workflow = await _workflow(client, owner, [_post("Hi"), low_stock], requiresApproval=False)
-    refused = await client.post(f"/v1/business/automations/{workflow}/run", headers=owner.headers)
+    workflow = await _workflow(
+        client, owner, [_post("Hi"), low_stock], publish=False, requiresApproval=False
+    )
+    refused = await client.post(
+        f"/v1/business/automations/{workflow}/publish", headers=owner.headers, json={}
+    )
     assert refused.status_code == 422
     assert refused.json()["error"]["code"] == "unsupported_steps"
     assert "step 2" in refused.json()["error"]["message"]
+    # Not published, so it cannot be run by hand either; a test says why without running.
+    not_live = await client.post(f"/v1/business/automations/{workflow}/run", headers=owner.headers)
+    assert not_live.status_code == 422 and not_live.json()["error"]["code"] == "not_published"
     test = await client.post(
         f"/v1/business/automations/{workflow}/test", headers=owner.headers, json={}
     )
-    assert [item["action"] for item in test.json()["result"]["unsupported"]] == ["list_low_stock"]
+    assert test.status_code == 200, test.text
+    assert test.json()["status"] == "refused"
+    assert [item["action"] for item in test.json()["steps"]] == ["list_low_stock"]
 
-    # A disabled step is skipped, so the workflow can run.
+    # A disabled step is skipped, so the workflow can be published and run.
     await client.patch(
         f"/v1/business/automations/{workflow}",
         headers=owner.headers,
         json={"actions": [_post("Hi"), {**low_stock, "disabled": True}]},
     )
+    assert (
+        await client.post(
+            f"/v1/business/automations/{workflow}/publish", headers=owner.headers, json={}
+        )
+    ).status_code == 200
     run = await client.post(f"/v1/business/automations/{workflow}/run", headers=owner.headers)
     assert run.status_code == 202, run.text
-    # The workflow is changed again before the worker picks the run up: the run is refused.
+    # The draft is changed again before the worker picks the run up: the run keeps its version.
     await client.patch(
         f"/v1/business/automations/{workflow}",
         headers=owner.headers,
         json={"actions": [_post("Hi"), low_stock]},
     )
     assert await run_once(worker) is True
-    run_out, dry_run = await _runs(client, owner, workflow)
-    assert (run_out["status"], dry_run["status"]) == ("refused", "dry_run")
-    assert [(step["id"], step["status"]) for step in run_out["steps"]] == [("stock", "refused")]
-    assert await _messages(client, owner, space) == []
+    [done] = await _runs(client, owner, workflow)
+    assert done["status"] == "completed" and done["version"] == 1
+    assert [(step["id"], step["status"]) for step in done["steps"]] == [
+        ("notify", "done"),
+        ("stock", "skipped"),
+    ]
+    assert await _messages(client, owner, space) == ["Hi"]
+    # Tests are not runs: nothing was stored for the test above.
+    assert len(await _runs(client, owner, workflow)) == 1

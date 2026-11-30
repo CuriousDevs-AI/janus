@@ -23,13 +23,11 @@ import type {
   ActivityType,
   ActivityActor,
   Agent,
-  KnowledgeDocument,
   Customer,
   Company,
 } from "@/lib/types";
 const currentUser = { id: "user-me", name: "You", email: "me@company.com", role: "admin" as const, avatarColor: "#2563eb", online: true };
 
-let idCounter = 1000;
 /**
  * A record id. These records are shared by everyone in the company, and a counter restarts in every
  * browser, so two people would make the same id; a real account gets a random one. The preview keeps
@@ -81,7 +79,6 @@ interface AppState {
   messages: Message[];
   activities: Activity[];
   agents: Agent[];
-  knowledgeDocuments: KnowledgeDocument[];
   customers: Customer[];
   companies: Company[];
 
@@ -125,9 +122,6 @@ interface AppState {
   toggleAutomation: (id: string) => void;
   runAutomationOnce: (id: string) => void;
 
-  // knowledge
-  addKnowledgeDocument: (doc: Partial<KnowledgeDocument> & { title: string }) => void;
-
   // agents
   switchAgentVersion: (agentId: string, version: string) => void;
 
@@ -150,7 +144,6 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   messages: [],
   activities: [],
   agents: [],
-  knowledgeDocuments: [],
   customers: [],
   companies: [],
 
@@ -458,26 +451,6 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     }));
   },
 
-  addKnowledgeDocument: (doc) => {
-    const newDoc: KnowledgeDocument = {
-      id: nextId("kb"),
-      title: doc.title,
-      type: doc.type ?? "pdf",
-      category: doc.category ?? "product",
-      status: "processing",
-      version: 1,
-      chunkCount: 0,
-      usedByAgentIds: [],
-      updatedAt: new Date().toISOString(),
-      createdAt: new Date().toISOString(),
-      sizeLabel: doc.sizeLabel ?? "—",
-      retrievalCount30d: 0,
-      excerpt: doc.excerpt ?? "Processing document — content will appear once indexing completes.",
-      versions: [{ version: 1, updatedAt: new Date().toISOString(), updatedBy: currentUser.name, changeSummary: "Initial upload" }],
-    };
-    set((s) => ({ knowledgeDocuments: [newDoc, ...s.knowledgeDocuments] }));
-  },
-
   switchAgentVersion: (agentId, version) => {
     set((s) => ({
       agents: s.agents.map((a) =>
@@ -640,7 +613,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     if (repaired) setTimeout(() => useAppStore.setState({}), 0);
     return next as unknown as AppState;
   },
-  partialize: (state) => ({ leads: state.leads, deals: state.deals, tickets: state.tickets, approvals: state.approvals, automations: state.automations, notifications: state.notifications, conversations: state.conversations, messages: state.messages, activities: state.activities, agents: state.agents, knowledgeDocuments: state.knowledgeDocuments, customers: state.customers, companies: state.companies }),
+  partialize: (state) => ({ leads: state.leads, deals: state.deals, tickets: state.tickets, approvals: state.approvals, automations: state.automations, notifications: state.notifications, conversations: state.conversations, messages: state.messages, activities: state.activities, agents: state.agents, customers: state.customers, companies: state.companies }),
 }));
 
 function hashString(s: string): number {

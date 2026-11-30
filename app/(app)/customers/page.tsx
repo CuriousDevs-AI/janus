@@ -5,12 +5,10 @@ import { useRouter } from "next/navigation";
 import {
   Archive,
   ArrowUpDown,
+  FileSpreadsheet,
   ArrowUp,
   ArrowDown,
   AlertTriangle,
-  Building2,
-  ChevronLeft,
-  ChevronRight,
   GripVertical,
   Loader2,
   RefreshCw,
@@ -18,17 +16,21 @@ import {
   SlidersHorizontal,
   Tag,
   MessageCircle,
-  Trash2,
   User,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
+import { AddCustomerDialog } from "@/components/crm/add-customer-dialog";
+import { GuidedImport } from "@/components/imports/guided-import";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
+import { useFieldAccess } from "@/lib/field-access";
 import { PageHeader } from "@/components/shared/page-header";
+import { CustomerViewSwitch } from "@/components/crm/customer-view-switch";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -47,14 +49,20 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatCurrencyINR, formatRelativeTime, formatDate, cn } from "@/lib/utils";
 import { useCrmContext } from "@/lib/hooks/use-crm-context";
+import { apiPage, type APIError } from "@/lib/api/client";
+import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
+import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
+import { useCrmLabel } from "@/components/crm/crm-picker";
+import { SavedViews } from "@/components/crm/saved-views";
 import { CustomerDetailPanel } from "@/components/crm/customer-detail";
+import { formatNumber } from "@/lib/format";
 
 type Filter = "all" | "active" | "won" | "needs_attention";
 type TypeFilter = "all" | "leads_only" | "has_deals";
 type SortKey = "name" | "stage" | "lastActivity" | "value" | "followUp" | "owner";
-type SortDir = "asc" | "desc";
 
 const FILTERS: { key: Filter; label: string }[] = [
   { key: "all", label: "All" },
@@ -63,7 +71,6 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: "needs_attention", label: "Needs attention" },
 ];
 
-const stageOrder = ["lost", "new", "contacted", "qualified", "converted", "won"];
 
 function ownerInitials(name: string | null): string {
   if (!name) return "—";
@@ -79,6 +86,18 @@ interface CrmTag {
   id: string;
   name: string;
   color: string;
+}
+
+/** /customers/summary: header counts over every customer in view. */
+interface CustomerSummary {
+  total: number;
+  active: number;
+  overdueFollowUps: number;
+  dueToday: number;
+  openDeals: number;
+  openDealValue: string;
+  needsAttention: number;
+  unassigned: number;
 }
 
 interface CustomerRow {
@@ -115,32 +134,41 @@ function followUpStatus(dateStr: string | null): { label: string; cls: string } 
   return { label: formatDate(dateStr), cls: "text-muted-foreground" };
 }
 
+// Every filter is in the page link: shareable, and Back returns to the filters before.
+const CUSTOMER_FILTERS = { q: "", filter: "all", deals: "all", tag: "all", owner: "all", archived: "", sort: "recent" };
+const SERVER_SORT: Partial<Record<SortKey, string>> = { name: "name", value: "value", followUp: "follow_up", lastActivity: "recent" };
+
 export default function CustomersPage() {
   const router = useRouter();
   const session = useSession();
+  // Columns this person's role hides are not drawn (the server sends no values for them).
+  const fieldAccess = useFieldAccess();
+  const valueHidden = fieldAccess.hidden("amount");
+  const ownerHidden = fieldAccess.hidden("owner");
   const canWrite = can(session, "leads:write");
-  const { crms, multiCrm } = useCrmContext();
-  const [crmFilter, setCrmFilter] = useState<string>("all");
-  const crmParam =
-    multiCrm && crmFilter !== "all" ? `&crm_id=${crmFilter}` : "";
-
-  const [query, setQuery] = useState("");
-  const [serverQuery, setServerQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
-  const [tagFilter, setTagFilter] = useState<string>("all");
-  const [myOnly, setMyOnly] = useState(false);
-  const [sortKey, setSortKey] = useState<SortKey>("lastActivity");
-  const [sortDir, setSortDir] = useState<SortDir>("desc");
-  const [showArchived, setShowArchived] = useState(false);
+  const { multiCrm, selectedId: crmId } = useCrmContext();
+  const crmLabel = useCrmLabel();
+  const canAssign = can(session, "leads:assign");
+  const { filters, setFilters, clear: clearUrlFilters, active: filtersActive } = useUrlFilters(CUSTOMER_FILTERS);
+  const filter = filters.filter as Filter;
+  const typeFilter = filters.deals as TypeFilter;
+  const tagFilter = filters.tag;
+  const myOnly = filters.owner === "me";
+  const showArchived = filters.archived === "1";
+  const sortKey = (Object.entries(SERVER_SORT).find(([, v]) => v === filters.sort)?.[0] ?? "lastActivity") as SortKey;
+  const setTypeFilterUrl = (deals: TypeFilter) => setFilters({ deals });
+  const setTagFilterUrl = (tag: string) => setFilters({ tag });
+  const [query, setQuery] = useState(filters.q);
+  const [linkQuery, setLinkQuery] = useState(filters.q);
+  if (linkQuery !== filters.q) { setLinkQuery(filters.q); setQuery(filters.q); }
   const [refreshing, setRefreshing] = useState(false);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(
     null,
   );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [bulkUpdating, setBulkUpdating] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [deletingContact, setDeletingContact] = useState<{ id: string; name: string } | null>(null);
 
   const DRAWER_MIN = 420;
   const DRAWER_MAX = 1200;
@@ -191,127 +219,80 @@ export default function CustomersPage() {
     }
   });
 
-  const [cursors, setCursors] = useState(["0"]);
-  const afterId = cursors.at(-1)!;
-
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setServerQuery(query.trim());
-      setCursors(["0"]);
-    }, 300);
+    if (query.trim() === filters.q.trim()) return;
+    const timer = setTimeout(() => setFilters({ q: query.trim() }, { replace: true }), 300);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, filters.q, setFilters]);
 
-  const changeFilter = useCallback((v: Filter) => {
-    setFilter(v);
-    setCursors(["0"]);
-  }, []);
+  const changeFilter = useCallback((v: Filter) => setFilters({ filter: v }), [setFilters]);
+  const apiFilters = apiQuery({
+    q: filters.q.trim(),
+    filter: filter !== "all" ? filter : null,
+    has_deals: typeFilter === "has_deals" ? "true" : typeFilter === "leads_only" ? "false" : null,
+    tag_id: tagFilter !== "all" ? tagFilter : null,
+    owner: filters.owner !== "all" ? filters.owner : null,
+    include_archived: showArchived,
+    crm_id: multiCrm && crmId ? crmId : null,
+  });
+  const sortParam = filters.sort !== "recent" ? `&sort=${filters.sort}` : "";
+  const listKey = `${apiFilters}|${sortParam}|${perPage}`;
+  const pages = useCursorPages(listKey);
+  const [version, setVersion] = useState(0);
+  const [page, setPage] = useState<{ key: string; rows: CustomerRow[]; total: number | null; error?: string } | null>(null);
+  const pageKey = `${listKey}|${pages.after}|${version}`;
+  useEffect(() => {
+    const controller = new AbortController();
+    apiPage<CustomerRow>(`/customers?limit=${perPage}&after_id=${pages.after}${apiFilters ? `&${apiFilters}` : ""}${sortParam}`, { signal: controller.signal })
+      .then(({ rows, total }) => { if (!controller.signal.aborted) setPage({ key: pageKey, rows, total }); })
+      .catch((e) => { if (!controller.signal.aborted) setPage({ key: pageKey, rows: [], total: null, error: message(e) }); });
+    return () => controller.abort();
+  }, [pageKey, perPage, pages.after, apiFilters, sortParam]);
+  const loadedPage = page && page.key.startsWith(`${listKey}|${pages.after}|`) ? page : null;
+  const customers = { data: loadedPage && !loadedPage.error ? loadedPage.rows : undefined, error: loadedPage?.error, reload: () => setVersion((v) => v + 1) };
+  const crmParam = multiCrm && crmId ? `&crm_id=${crmId}` : "";
 
-  const searchParam = serverQuery
-    ? `&q=${encodeURIComponent(serverQuery)}`
-    : "";
-  const filterParam = filter !== "all" ? `&filter=${filter}` : "";
-  const ownerParam = myOnly ? `&owner_id=${session.user.id}` : "";
-  const archivedParam = showArchived ? "&include_archived=true" : "";
-  const customers = useApi<CustomerRow[]>(
-    `/customers?limit=${perPage}&after_id=${afterId}${searchParam}${filterParam}${crmParam}${ownerParam}${archivedParam}`,
-  );
-
-  const serverRows = useMemo(() => customers.data ?? [], [customers.data]);
-  const loading = !customers.data && !customers.error;
+  const serverRows = useMemo(() => loadedPage?.rows ?? [], [loadedPage]);
+  // Header figures come from the server over every customer in view, not from this page of rows.
+  const summary = useApi<CustomerSummary>(`/customers/summary?_=1${crmParam}`);
+  const loading = !loadedPage;
   const loadError = customers.error;
 
   const reload = useCallback(() => {
     setRefreshing(true);
-    customers.reload();
+    setVersion((v) => v + 1);
+    summary.reload();
     setTimeout(() => setRefreshing(false), 600);
-  }, [customers]);
+  }, [summary]);
 
+  // The server sorts the whole list; a column without a server order is not sortable.
   function toggleSort(key: SortKey) {
-    if (sortKey === key) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    else {
-      setSortKey(key);
-      setSortDir(key === "lastActivity" ? "desc" : "asc");
-    }
+    const order = SERVER_SORT[key];
+    if (order) setFilters({ sort: order });
   }
 
   const sortIcon = (col: SortKey) => {
-    if (sortKey !== col)
-      return <ArrowUpDown className="size-3 text-muted-foreground/50" />;
-    return sortDir === "asc" ? (
-      <ArrowUp className="size-3" />
-    ) : (
-      <ArrowDown className="size-3" />
-    );
+    if (!SERVER_SORT[col]) return null;
+    if (sortKey !== col) return <ArrowUpDown className="size-3 text-muted-foreground/50" />;
+    return col === "lastActivity" || col === "value" ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />;
   };
 
-  const filtered = useMemo(() => {
-    let rows = serverRows;
-    if (typeFilter !== "all")
-      rows = rows.filter((r) =>
-        typeFilter === "has_deals" ? (r.dealCount ?? 0) > 0 : (r.dealCount ?? 0) === 0,
-      );
-    if (tagFilter !== "all")
-      rows = rows.filter((r) => r.tags?.some((t) => t.id === tagFilter));
-    return rows;
-  }, [serverRows, typeFilter, tagFilter]);
+  // The server already filtered and sorted every customer; the page shows what it sent.
+  const sorted = serverRows;
 
-  const sorted = useMemo(() => {
-    const list = [...filtered];
-    const dir = sortDir === "asc" ? 1 : -1;
-    list.sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === "name")
-        cmp = displayName(a).localeCompare(displayName(b));
-      else if (sortKey === "value")
-        cmp = Number(a.dealValue) - Number(b.dealValue);
-      else if (sortKey === "stage")
-        cmp = stageOrder.indexOf(a.stage) - stageOrder.indexOf(b.stage);
-      else if (sortKey === "followUp")
-        cmp = (a.nextFollowUpOn ?? "9999").localeCompare(b.nextFollowUpOn ?? "9999");
-      else if (sortKey === "owner")
-        cmp = (a.ownerName ?? "").localeCompare(b.ownerName ?? "");
-      else
-        cmp = (a.lastActivityAt ?? "").localeCompare(b.lastActivityAt ?? "");
-      return cmp * dir;
-    });
-    return list;
-  }, [filtered, sortKey, sortDir]);
-
-  const [todayStr] = useState(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d.toISOString().slice(0, 10);
-  });
-  const [threeDayCutoff] = useState(() =>
-    new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
-  );
   const stats = useMemo(() => {
-    const active = serverRows.filter(
-      (r) => r.stage && !["won", "lost"].includes(r.stage),
-    );
+    const s = summary.data;
     return {
-      total: serverRows.length,
-      activeCount: active.length,
-      overdueFollowUps: serverRows.filter(
-        (r) => r.nextFollowUpOn && r.nextFollowUpOn < todayStr && !["won", "lost"].includes(r.stage),
-      ).length,
-      todayFollowUps: serverRows.filter(
-        (r) => r.nextFollowUpOn === todayStr,
-      ).length,
-      totalRev: serverRows.reduce((s, r) => s + Number(r.dealValue), 0),
-      totalDeals: serverRows.filter((r) => (r.dealCount ?? 0) > 0).length,
-      unassigned: serverRows.filter(
-        (r) => !r.ownerId && !["won", "lost"].includes(r.stage),
-      ).length,
-      needsAttCount: serverRows.filter(
-        (r) =>
-          r.lastActivityAt &&
-          r.lastActivityAt < threeDayCutoff &&
-          !["won", "lost"].includes(r.stage),
-      ).length,
+      total: s?.total ?? 0,
+      activeCount: s?.active ?? 0,
+      overdueFollowUps: s?.overdueFollowUps ?? 0,
+      todayFollowUps: s?.dueToday ?? 0,
+      totalRev: Number(s?.openDealValue ?? 0),
+      totalDeals: s?.openDeals ?? 0,
+      unassigned: s?.unassigned ?? 0,
+      needsAttCount: s?.needsAttention ?? 0,
     };
-  }, [serverRows, threeDayCutoff, todayStr]);
+  }, [summary.data]);
 
   const toggleSelect = (id: string) =>
     setSelectedIds((prev) => {
@@ -323,66 +304,51 @@ export default function CustomersPage() {
   const allSelected =
     sorted.length > 0 && sorted.every((r) => selectedIds.has(r.contactId));
 
-  const filtersActive =
-    query.trim() ||
-    filter !== "all" ||
-    crmFilter !== "all" ||
-    typeFilter !== "all" ||
-    tagFilter !== "all" ||
-    myOnly ||
-    showArchived;
-  const clearFilters = () => {
-    setQuery("");
-    setFilter("all");
-    setTypeFilter("all");
-    setTagFilter("all");
-    setCrmFilter("all");
-    setMyOnly(false);
-    setShowArchived(false);
-  };
+  const clearFilters = () => { setQuery(""); clearUrlFilters(); };
 
-  async function deleteSelected() {
-    if (!selectedIds.size) return;
-    setBulkUpdating(true);
-    let deleted = 0;
-    let skipped = 0;
-    for (const cid of selectedIds) {
-      try {
-        await api(`/contacts/${encodeURIComponent(cid)}`, { method: "DELETE" });
-        deleted++;
-      } catch {
-        skipped++;
-      }
-    }
-    if (deleted > 0 && skipped === 0) {
-      toast.success(`${deleted} customer${deleted === 1 ? "" : "s"} deleted`);
-    } else if (deleted > 0 && skipped > 0) {
-      toast.success(
-        `${deleted} deleted, ${skipped} skipped (have leads)`,
-      );
-    } else if (skipped > 0) {
-      toast.error(
-        `${skipped} customer${skipped === 1 ? "" : "s"} skipped — delete their leads first`,
-      );
-    }
-    setDeleting(false);
-    setSelectedIds(new Set());
-    setBulkUpdating(false);
-    customers.reload();
-  }
+  const [bulkAction, setBulkAction] = useState<null | "assign" | "tag" | "archive">(null);
+  const [bulkValue, setBulkValue] = useState("");
+  const members = useApi<{ user_id: string | number; name: string; status: string }[]>(canAssign ? "/members/directory" : null);
 
-  async function deleteSingleContact() {
-    if (!deletingContact) return;
+  async function applyBulk() {
+    if (!selectedIds.size || !bulkAction) return;
     setBulkUpdating(true);
+    const ids = [...selectedIds];
     try {
-      await api(`/contacts/${encodeURIComponent(deletingContact.id)}`, { method: "DELETE" });
-      toast.success("Customer deleted");
-      customers.reload();
+      if (bulkAction === "assign") {
+        const done = await api<{ affected: number }>("/contacts/bulk-assign", { method: "POST", body: JSON.stringify({ contactIds: ids, ownerId: bulkValue === "none" ? null : bulkValue }) });
+        toast.success(`${done.affected} lead${done.affected === 1 ? "" : "s"} of ${ids.length} customer${ids.length === 1 ? "" : "s"} handed over`);
+      } else if (bulkAction === "tag") {
+        const done = await api<{ affected: number }>("/contacts/bulk-tag", { method: "POST", body: JSON.stringify({ contactIds: ids, tagId: bulkValue }) });
+        toast.success(`${done.affected} customer${done.affected === 1 ? "" : "s"} tagged ${tagList.find((t) => t.id === bulkValue)?.name ?? ""}`);
+      } else {
+        // Archiving hides a customer from lists without losing their history; it can be undone.
+        const failures: string[] = [];
+        let done = 0;
+        for (const id of ids) {
+          try { await api(`/contacts/${encodeURIComponent(id)}/archive`, { method: "POST" }); done += 1; }
+          catch (e) { failures.push((e as APIError).message); }
+        }
+        if (failures.length) toast.warning(`${done} archived; ${failures.length} not archived`, { description: [...new Set(failures)].slice(0, 2).join(" ") });
+        else toast.success(`${done} customer${done === 1 ? "" : "s"} archived`);
+      }
+      setBulkAction(null);
+      setBulkValue("");
+      setSelectedIds(new Set());
+      reload();
     } catch (e) {
       toast.error(message(e));
     } finally {
       setBulkUpdating(false);
-      setDeletingContact(null);
+    }
+  }
+
+  async function openChat(contactId: string) {
+    try {
+      const conversation = await api<{ id: string }>("/whatsapp/conversations", { method: "POST", body: JSON.stringify({ contactId }) });
+      router.push(`/inbox?c=${conversation.id}&workspace=crm-sales`);
+    } catch (e) {
+      toast.error(message(e));
     }
   }
 
@@ -390,8 +356,23 @@ export default function CustomersPage() {
     <div className="mx-auto flex max-w-[1500px] flex-col">
       <PageHeader
         title="Customers"
-        description="Every customer across your pipeline."
+        description={crmLabel ? `Every customer in ${crmLabel}.` : "Every customer across your pipeline."}
         actions={
+          <>
+          {canWrite && (
+            <Button size="sm" onClick={() => setAdding(true)}>
+              <UserPlus className="size-3.5" />
+              Add customer
+            </Button>
+          )}
+          {/* The one importer: a spreadsheet of customers, checked first and undoable. */}
+          {canWrite && can(session, "sources:manage") && (
+            <Button size="sm" variant="secondary" onClick={() => setImporting(true)}>
+              <FileSpreadsheet className="size-3.5" />
+              Import
+            </Button>
+          )}
+          <ExportMenu kind="customers" query={`${apiFilters}${sortParam}`} total={loadedPage?.total} />
           <Button
             size="sm"
             variant="secondary"
@@ -405,8 +386,10 @@ export default function CustomersPage() {
               <RefreshCw className="size-3.5" />
             )}
           </Button>
+          </>
         }
       />
+      <CustomerViewSwitch />
 
       {loadError && (
         <p
@@ -490,7 +473,7 @@ export default function CustomersPage() {
         <button
           type="button"
           aria-pressed={myOnly}
-          onClick={() => { setMyOnly((v) => !v); setCursors(["0"]); }}
+          onClick={() => setFilters({ owner: myOnly ? null : "me" })}
           className={cn(
             "inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors",
             myOnly ? "font-semibold text-accent" : "text-muted-foreground hover:text-foreground",
@@ -552,19 +535,19 @@ export default function CustomersPage() {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <DropdownMenuItem
-              onSelect={() => setTypeFilter("all")}
+              onSelect={() => setTypeFilterUrl("all")}
               className={typeFilter === "all" ? "font-semibold" : ""}
             >
               All types
             </DropdownMenuItem>
             <DropdownMenuItem
-              onSelect={() => setTypeFilter("leads_only")}
+              onSelect={() => setTypeFilterUrl("leads_only")}
               className={typeFilter === "leads_only" ? "font-semibold" : ""}
             >
               Leads
             </DropdownMenuItem>
             <DropdownMenuItem
-              onSelect={() => setTypeFilter("has_deals")}
+              onSelect={() => setTypeFilterUrl("has_deals")}
               className={typeFilter === "has_deals" ? "font-semibold" : ""}
             >
               Deals
@@ -593,7 +576,7 @@ export default function CustomersPage() {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
               <DropdownMenuItem
-                onSelect={() => setTagFilter("all")}
+                onSelect={() => setTagFilterUrl("all")}
                 className={tagFilter === "all" ? "font-semibold" : ""}
               >
                 All tags
@@ -601,7 +584,7 @@ export default function CustomersPage() {
               {tagList.map((t) => (
                 <DropdownMenuItem
                   key={t.id}
-                  onSelect={() => setTagFilter(t.id)}
+                  onSelect={() => setTagFilterUrl(t.id)}
                   className={cn(
                     "gap-2",
                     tagFilter === t.id && "font-semibold",
@@ -643,48 +626,10 @@ export default function CustomersPage() {
           )}
         </button>
 
-        {multiCrm && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className={cn(
-                  "inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors",
-                  crmFilter !== "all"
-                    ? "font-semibold text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <Building2 className="size-3" />
-                {crmFilter === "all"
-                  ? "CRM"
-                  : (crms.find((c) => c.id === crmFilter)?.name ?? "CRM")}
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem
-                onSelect={() => setCrmFilter("all")}
-                className={crmFilter === "all" ? "font-semibold" : ""}
-              >
-                All CRMs
-              </DropdownMenuItem>
-              {crms.map((c) => (
-                <DropdownMenuItem
-                  key={c.id}
-                  onSelect={() => setCrmFilter(c.id)}
-                  className={crmFilter === c.id ? "font-semibold" : ""}
-                >
-                  {c.name}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-
         <button
           type="button"
           aria-pressed={showArchived}
-          onClick={() => { setShowArchived((v) => !v); setCursors(["0"]); }}
+          onClick={() => setFilters({ archived: showArchived ? null : "1" })}
           className={cn(
             "inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors",
             showArchived ? "font-semibold text-amber-600 dark:text-amber-400" : "text-muted-foreground hover:text-foreground",
@@ -694,6 +639,7 @@ export default function CustomersPage() {
           Archived
         </button>
 
+        <SavedViews list="customers" />
         {filtersActive && (
           <button
             type="button"
@@ -707,7 +653,7 @@ export default function CustomersPage() {
         <div className="ml-auto flex items-center gap-1">
           {customers.data && (
             <span className="hidden text-[11px] tabular-nums text-muted-foreground sm:inline">
-              {sorted.length} customers
+              {formatNumber(loadedPage?.total ?? sorted.length)} customer{(loadedPage?.total ?? sorted.length) === 1 ? "" : "s"}
             </span>
           )}
         </div>
@@ -736,7 +682,7 @@ export default function CustomersPage() {
           <p className="text-sm font-medium">
             {filtersActive
               ? "No customers match"
-              : afterId === "0"
+              : pages.page === 1
                 ? "No customers yet"
                 : "End of list"}
           </p>
@@ -760,7 +706,26 @@ export default function CustomersPage() {
       {/* ── Table ── */}
       {!loading && !loadError && sorted.length > 0 && (
         <div className="flex-1 overflow-x-auto px-4 py-3 sm:px-6">
-          <table className="w-full min-w-[500px] text-left text-sm">
+          {/* On a phone, one card per customer: who, stage, value, owner and follow-up. */}
+          <ul className="divide-y divide-border/40 sm:hidden" aria-label="Customers">
+            {sorted.map((row) => {
+              const name = displayName(row);
+              const fu = followUpStatus(row.nextFollowUpOn);
+              const hasDeals = (row.dealCount ?? 0) > 0;
+              const val = Number(row.dealValue);
+              return <li key={row.contactId}>
+                <button type="button" onClick={() => setSelectedContactId(row.contactId)} className="flex w-full items-start justify-between gap-3 py-3 text-left">
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">{name}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{[row.company, row.phone || row.email].filter(Boolean).join(" · ") || "—"}</span>
+                    <span className="mt-1 block truncate text-[11px] text-muted-foreground">{(hasDeals && row.dealStage ? row.dealStage : row.stage).replaceAll("_", " ")}{ownerHidden ? "" : ` · ${row.ownerName || "Unassigned"}`}{row.nextFollowUpOn ? <> · <span className={fu.cls}>{fu.label}</span></> : null}</span>
+                  </span>
+                  {val > 0 && <span className="shrink-0 text-sm tabular-nums">{formatCurrencyINR(val)}</span>}
+                </button>
+              </li>;
+            })}
+          </ul>
+          <table className="hidden w-full min-w-[500px] text-left text-sm sm:table">
             <thead>
               <tr className="border-b border-border/50 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                 <th className="w-8 pb-2 pr-2">
@@ -784,29 +749,27 @@ export default function CustomersPage() {
                   </span>
                 </th>
                 <th
-                  className="cursor-pointer select-none pb-2 pr-3"
-                  onClick={() => toggleSort("stage")}
+                  className="select-none pb-2 pr-3"
                 >
                   <span className="inline-flex items-center gap-1">
                     Stage {sortIcon("stage")}
                   </span>
                 </th>
-                <th
+                {!valueHidden && <th
                   className="hidden cursor-pointer select-none pb-2 pr-3 text-right sm:table-cell"
                   onClick={() => toggleSort("value")}
                 >
                   <span className="inline-flex items-center gap-1">
                     Value {sortIcon("value")}
                   </span>
-                </th>
-                <th
-                  className="hidden cursor-pointer select-none pb-2 pr-3 md:table-cell"
-                  onClick={() => toggleSort("owner")}
+                </th>}
+                {!ownerHidden && <th
+                  className="hidden select-none pb-2 pr-3 md:table-cell"
                 >
                   <span className="inline-flex items-center gap-1">
                     Owner {sortIcon("owner")}
                   </span>
-                </th>
+                </th>}
                 <th
                   className="hidden cursor-pointer select-none pb-2 pr-3 lg:table-cell"
                   onClick={() => toggleSort("followUp")}
@@ -904,7 +867,7 @@ export default function CustomersPage() {
                       </div>
                     </td>
                     {/* Value */}
-                    <td className="hidden py-2.5 pr-3 text-right sm:table-cell">
+                    {!valueHidden && <td className="hidden py-2.5 pr-3 text-right sm:table-cell">
                       {val > 0 ? (
                         <span className="text-xs font-medium tabular-nums text-foreground">
                           {formatCurrencyINR(val)}
@@ -912,9 +875,9 @@ export default function CustomersPage() {
                       ) : (
                         <span className="text-xs text-muted-foreground/40">—</span>
                       )}
-                    </td>
+                    </td>}
                     {/* Owner */}
-                    <td className="hidden py-2.5 pr-3 md:table-cell">
+                    {!ownerHidden && <td className="hidden py-2.5 pr-3 md:table-cell">
                       {row.ownerName ? (
                         <span
                           className="inline-flex size-6 items-center justify-center rounded-full bg-surface-2 text-[10px] font-semibold text-muted-foreground"
@@ -925,7 +888,7 @@ export default function CustomersPage() {
                       ) : (
                         <span className="text-[10px] text-danger/60">Unassigned</span>
                       )}
-                    </td>
+                    </td>}
                     {/* Follow-up */}
                     <td className="hidden py-2.5 pr-3 lg:table-cell">
                       <span className={cn("text-xs", fu.cls)}>
@@ -947,19 +910,20 @@ export default function CustomersPage() {
                         <button
                           className="inline-flex size-7 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"
                           title="Chat"
-                          onClick={() => router.push("/inbox")}
+                          onClick={() => void openChat(row.contactId)}
                         >
                           <MessageCircle className="size-3.5" />
                         </button>
-                        <button
-                          className="inline-flex size-7 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-2 hover:text-danger"
-                          title="Delete"
-                          onClick={() => {
-                            setDeletingContact({ id: row.contactId, name: row.name });
-                          }}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
+                        {canWrite && !showArchived && (
+                          <button
+                            className="inline-flex size-7 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"
+                            title="Archive"
+                            aria-label={`Archive ${row.name}`}
+                            onClick={() => { setSelectedIds(new Set([row.contactId])); setBulkAction("archive"); }}
+                          >
+                            <Archive className="size-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -980,15 +944,21 @@ export default function CustomersPage() {
             <span className="text-muted-foreground">selected</span>
           </span>
           <div className="h-5 w-px bg-border" />
-          <button
-            type="button"
-            disabled={bulkUpdating}
-            onClick={() => setDeleting(true)}
-            className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-danger transition-colors hover:bg-danger/10 disabled:opacity-50"
-          >
-            <Trash2 className="size-3" />
-            Delete
-          </button>
+          {canAssign && (
+            <button type="button" disabled={bulkUpdating} onClick={() => { setBulkAction("assign"); setBulkValue(""); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-50">
+              <User className="size-3" />Assign
+            </button>
+          )}
+          {tagList.length > 0 && (
+            <button type="button" disabled={bulkUpdating} onClick={() => { setBulkAction("tag"); setBulkValue(""); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-50">
+              <Tag className="size-3" />Tag
+            </button>
+          )}
+          {!showArchived && (
+            <button type="button" disabled={bulkUpdating} onClick={() => setBulkAction("archive")} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-50">
+              <Archive className="size-3" />Archive
+            </button>
+          )}
           <div className="h-5 w-px bg-border" />
           <button
             type="button"
@@ -1001,147 +971,77 @@ export default function CustomersPage() {
       )}
 
       {/* ── Pagination ── */}
-      {customers.data && (
-        <div className="flex items-center justify-between border-t border-border px-4 py-2 sm:px-6">
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-muted-foreground">Per page</span>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-surface-2"
-                >
-                  {perPage}
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="min-w-0">
-                {([10, 25, 50, 100] as const).map((n) => (
-                  <DropdownMenuItem
-                    key={n}
-                    onSelect={() => {
-                      setPerPage(n);
-                      try {
-                        localStorage.setItem(
-                          "janus:customers:perPage",
-                          String(n),
-                        );
-                      } catch {}
-                      setCursors(["0"]);
-                    }}
-                    className={cn(
-                      "text-xs",
-                      perPage === n && "font-semibold",
-                    )}
-                  >
-                    {n}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            {!loadError && (
-              <span className="text-[11px] tabular-nums text-muted-foreground">
-                Showing {sorted.length} customer
-                {sorted.length !== 1 ? "s" : ""}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-[11px] text-muted-foreground">
-              Page {cursors.length}
-            </span>
-            <button
-              type="button"
-              disabled={cursors.length === 1}
-              onClick={() => setCursors(cursors.slice(0, -1))}
-              className="rounded-md p-1 transition-colors hover:bg-surface-2 disabled:opacity-30"
-            >
-              <ChevronLeft className="size-4" />
-            </button>
-            <button
-              type="button"
-              disabled={serverRows.length < perPage}
-              onClick={() =>
-                setCursors([...cursors, serverRows.at(-1)!.contactId])
-              }
-              className="rounded-md p-1 transition-colors hover:bg-surface-2 disabled:opacity-30"
-            >
-              <ChevronRight className="size-4" />
-            </button>
-          </div>
-        </div>
+      {loadedPage && (
+        <ListPager
+          page={pages.page}
+          perPage={perPage}
+          shown={serverRows.length}
+          total={loadedPage.total}
+          noun={["customer", "customers"]}
+          onPrev={pages.prev}
+          onNext={() => { const last = serverRows.at(-1); if (last) pages.next(last.contactId); }}
+        >
+          <span className="text-[11px] text-muted-foreground">Per page</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className="inline-flex items-center gap-1 border border-border px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-surface-2">{perPage}</button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-0">
+              {([10, 25, 50, 100] as const).map((n) => (
+                <DropdownMenuItem key={n} onSelect={() => { setPerPage(n); try { localStorage.setItem("janus:customers:perPage", String(n)); } catch {} }} className={cn("text-xs", perPage === n && "font-semibold")}>{n}</DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </ListPager>
       )}
 
-      {/* ── Delete confirmation dialog ── */}
-      <Dialog open={deleting} onOpenChange={(open) => !open && setDeleting(false)}>
+      <Dialog open={bulkAction !== null} onOpenChange={(open) => { if (!open) setBulkAction(null); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              Delete {selectedIds.size} customer{selectedIds.size === 1 ? "" : "s"}?
+              {bulkAction === "assign" ? `Give ${selectedIds.size} customer${selectedIds.size === 1 ? "" : "s"} to` : bulkAction === "tag" ? `Tag ${selectedIds.size} customer${selectedIds.size === 1 ? "" : "s"}` : `Archive ${selectedIds.size} customer${selectedIds.size === 1 ? "" : "s"}?`}
             </DialogTitle>
             <DialogDescription>
-              This action cannot be undone.
+              {bulkAction === "assign"
+                ? "Their open leads, deals and follow-ups move to the person you choose."
+                : bulkAction === "tag"
+                  ? "The tag is added; tags they already have stay."
+                  : "Archived customers leave the lists but keep all their leads, deals and history. Show Archived to bring one back."}
             </DialogDescription>
           </DialogHeader>
-          {(() => {
-            const withLeads = sorted.filter(
-              (r) => selectedIds.has(r.contactId) && r.leadCount > 0,
-            );
-            if (withLeads.length > 0)
-              return (
-                <div className="rounded border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-warning">
-                  <p className="font-medium">
-                    {withLeads.length} customer{withLeads.length === 1 ? " has" : "s have"} leads and will be skipped:
-                  </p>
-                  <ul className="mt-1 list-disc pl-4 text-muted-foreground">
-                    {withLeads.slice(0, 5).map((r) => (
-                      <li key={r.contactId}>
-                        {displayName(r)} ({r.leadCount} lead{r.leadCount === 1 ? "" : "s"})
-                      </li>
-                    ))}
-                    {withLeads.length > 5 && (
-                      <li>…and {withLeads.length - 5} more</li>
-                    )}
-                  </ul>
-                </div>
-              );
-            return null;
-          })()}
+          {bulkAction === "assign" && (
+            <Select value={bulkValue} onValueChange={setBulkValue}>
+              <SelectTrigger aria-label="New owner"><SelectValue placeholder="Choose a person" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Nobody yet</SelectItem>
+                {(members.data ?? []).filter((m) => m.status === "active").map((m) => <SelectItem key={m.user_id} value={String(m.user_id)}>{m.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          )}
+          {bulkAction === "tag" && (
+            <Select value={bulkValue} onValueChange={setBulkValue}>
+              <SelectTrigger aria-label="Tag"><SelectValue placeholder="Choose a tag" /></SelectTrigger>
+              <SelectContent>{tagList.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent>
+            </Select>
+          )}
           <DialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setDeleting(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={bulkUpdating}
-              onClick={() => void deleteSelected()}
-            >
-              {bulkUpdating ? "Deleting…" : "Delete"}
+            <Button type="button" variant="secondary" onClick={() => setBulkAction(null)}>Cancel</Button>
+            <Button type="button" disabled={bulkUpdating || (bulkAction !== "archive" && !bulkValue)} onClick={() => void applyBulk()}>
+              {bulkUpdating ? "Saving…" : bulkAction === "archive" ? "Archive" : "Apply"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!deletingContact} onOpenChange={(open) => !open && setDeletingContact(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-danger">Delete {deletingContact?.name}?</DialogTitle>
-            <DialogDescription>
-              This action cannot be undone. All associated data will be permanently removed.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setDeletingContact(null)} disabled={bulkUpdating}>Cancel</Button>
-            <Button variant="destructive" onClick={deleteSingleContact} disabled={bulkUpdating}>
-              {bulkUpdating ? "Deleting…" : "Delete"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {canWrite && (
+        <AddCustomerDialog
+          open={adding}
+          onOpenChange={setAdding}
+          onAdded={(id) => { pages.first(); reload(); setSelectedContactId(id); }}
+          onOpenExisting={(id) => setSelectedContactId(id)}
+        />
+      )}
+      <GuidedImport open={importing} onOpenChange={setImporting} object="customers" crmId={multiCrm && crmId ? crmId : null} onDone={() => { pages.first(); reload(); }} />
 
       {/* ── Detail drawer (resizable) ── */}
       <Sheet open={!!selectedContactId} onOpenChange={(open) => !open && setSelectedContactId(null)}>
@@ -1161,6 +1061,7 @@ export default function CustomersPage() {
             <CustomerDetailPanel
               contactId={selectedContactId}
               onBack={() => setSelectedContactId(null)}
+              variant="drawer"
             />
           )}
         </SheetContent>

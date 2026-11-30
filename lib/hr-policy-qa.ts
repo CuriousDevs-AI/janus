@@ -1,5 +1,6 @@
 import type { HrPolicySettings } from "@/lib/stores/hr-operations-store";
 import { parseBlocks, stripInline } from "@/lib/hr-document-content";
+import { formatDate } from "@/lib/format";
 
 export interface PolicyParagraph { id: string; text: string; heading?: string }
 export interface PolicySource { id: string; title: string; version: number | null; issuedAt: string | null; kind: "policy" | "settings"; paragraphs: PolicyParagraph[] }
@@ -29,7 +30,7 @@ const synonymStems = (word: string) => { const group = groups.find((items) => it
 /** Builds the leave and attendance rules from HR Settings so answers never drift from what the app enforces. */
 export function settingsSource(settings: HrPolicySettings): PolicySource {
   const [month, day] = settings.yearStart.split("-").map(Number);
-  const start = new Date(2000, month - 1, day).toLocaleDateString("en-IN", { day: "numeric", month: "long" });
+  const start = formatDate(new Date(Date.UTC(2000, month - 1, day, 12)), { day: "numeric", month: "long", timeZone: "UTC" });
   const week = settings.workWeek.length ? settings.workWeek.join(", ") : "no working days set";
   const chain = settings.approvalChain === "manager_hr" ? "the reporting manager first, then HR" : "the reporting manager";
   return { id: "settings", title: "Time & leave policy (HR Settings)", version: null, issuedAt: null, kind: "settings", paragraphs: [
@@ -56,11 +57,18 @@ export function policySource(policy: { id: string; name: string; version: number
 
 const sensitive = /\b(salary|salaries|pay ?slip|payslip|ctc|bank|pan|aadhaar|rating|appraisal|warning|disciplinary|address|phone number|leave balance|balance)\b/i;
 
-export function answerQuestion(question: string, sources: PolicySource[], people: { name: string }[], actorName: string): Answer {
+/** Policy questions never reach someone else's personal records (salary, rating, balance…). */
+export function refusePersonal(question: string, people: { name: string }[], actorName: string): string | null {
   const q = question.trim();
   const lower = q.toLowerCase();
   const mentioned = people.filter((person) => person.name !== actorName && person.name.split(" ").some((part) => part.length > 2 && new RegExp(`\\b${part.toLowerCase()}\\b`).test(lower)));
-  if (mentioned.length && sensitive.test(q)) return { kind: "refused", reason: `This tool explains company policy. It can't share details about an individual such as ${mentioned[0].name}. Ask HR directly.` };
+  return mentioned.length && sensitive.test(q) ? `This tool explains company policy. It can't share details about an individual such as ${mentioned[0].name}. Ask HR directly.` : null;
+}
+
+export function answerQuestion(question: string, sources: PolicySource[], people: { name: string }[], actorName: string): Answer {
+  const q = question.trim();
+  const refused = refusePersonal(q, people, actorName);
+  if (refused) return { kind: "refused", reason: refused };
   const queryWords = [...new Set(words(q).map(stem))];
   if (!queryWords.length) return { kind: "none", reason: 'Try asking a fuller question, like "How many sick days do I get?"' };
   const all = sources.flatMap((source) => source.paragraphs.map((paragraph, index) => ({ source, paragraph, index, set: new Set(stems(paragraph.text)), title: new Set(stems(source.title)) })));

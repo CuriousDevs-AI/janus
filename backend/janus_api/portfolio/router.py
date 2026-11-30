@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
@@ -54,10 +54,21 @@ router = APIRouter(
 
 @router.get("/summary", response_model=schemas.PortfolioSummary)
 async def read_summary(
-    actor: CurrentActor, db: Db, request: Request, period: schemas.PeriodKey = "month"
+    actor: CurrentActor,
+    db: Db,
+    request: Request,
+    period: schemas.PeriodKey = "month",
+    company: Literal["all", "current"] = "all",
 ) -> schemas.PortfolioSummary:
+    """Every company this person sees, or with company=current only the open one (Business
+    Management's overview, profile and Janus Intelligence)."""
     return await summary.summary(
-        db, actor.user.id, actor.session.tenant_id, request_ip(request), period
+        db,
+        actor.user.id,
+        actor.session.tenant_id,
+        request_ip(request),
+        period,
+        only_current=company == "current",
     )
 
 
@@ -254,6 +265,21 @@ async def intelligence_ask(
     return await intelligence.ask(
         db, actor.user.id, actor.session.tenant_id, request_ip(request), data
     )
+
+
+@router.post("/intelligence/report", response_model=schemas.ReportOut)
+async def intelligence_report(
+    data: schemas.ReportIn, actor: CurrentActor, db: Db
+) -> schemas.ReportOut:
+    """The report for a question Janus rules answer on the page (top customers, collections by
+    month, sales by workspace, the CRM's reports), worked out from the records; nulls when the
+    question asks for none."""
+    from janus_api.portfolio import reports
+
+    text, report = await reports.report_for(
+        db, actor.user.id, actor.session.tenant_id, data.question, data.period, data.companyId
+    )
+    return schemas.ReportOut(text=text, report=report)
 
 
 @router.get("/intelligence/history", response_model=list[schemas.AskOut])

@@ -7,13 +7,13 @@ const SUPPORT = "customer-support";
 test.describe("Support looks after a customer, and IT looks after the staff", () => {
   test("Arjun opens a ticket for a customer", async ({ browser }) => {
     const arjun = await signIn(browser, "arjun");
-    await open(arjun.page, "/tickets?workspace=crm-sales");
+    await open(arjun.page, "/workspace/customer-support?view=tickets");
     await arjun.page.getByRole("button", { name: /New Ticket/ }).click();
     const dialog = arjun.page.getByRole("dialog");
     await dialog.getByRole("combobox").first().click();
     await arjun.page.getByRole("option", { name: /Ramesh Agarwal/ }).click();
-    await arjun.page.fill("#ticket-subject", "Fabric shade does not match the sample");
-    await arjun.page.fill("#ticket-description", "Two rolls from the last dispatch are a lighter shade.");
+    await arjun.page.fill("#ws-ticket-subject", "Fabric shade does not match the sample");
+    await arjun.page.fill("#ws-ticket-description", "Two rolls from the last dispatch are a lighter shade.");
     await dialog.getByRole("combobox").nth(1).click();
     await arjun.page.getByRole("option", { name: /High/ }).click();
     await dialog.getByRole("button", { name: "Create ticket" }).click();
@@ -25,7 +25,7 @@ test.describe("Support looks after a customer, and IT looks after the staff", ()
 
   const openTicket = async (browser: Browser, who: string) => {
     const session = await signIn(browser, who);
-    await open(session.page, "/tickets?workspace=crm-sales");
+    await open(session.page, "/workspace/customer-support?view=tickets");
     await session.page.locator("main").getByText("Fabric shade does not match the sample").first().click();
     await session.page.waitForURL(/\/tickets\/.+/, { timeout: 15000 });
     await session.page.waitForTimeout(1500);

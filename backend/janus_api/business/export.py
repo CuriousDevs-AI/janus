@@ -3,22 +3,31 @@
 What goes in is a fixed list of the business's records: customers and sales, money, people, stock,
 projects, support and its company details. What never goes in: passwords, sign-in and API keys,
 encrypted secrets and bank account numbers, and the team's chat, which is people's own messages.
-Each export is written to the audit log with who made it.
+Each export is written to the audit log with who asked, and each download with who took it.
+
+The ZIP is built by the worker (business/export_jobs.py), not in the request: rows are read and
+written a chunk at a time straight into a file, so a company of any size neither times out nor
+fills the memory.
 """
 
+import asyncio
 import csv
+import importlib
 import io
 import json
+import pkgutil
 import re
 import zipfile
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, BinaryIO
 
-from sqlalchemy import Table, select
+from sqlalchemy import Select, Table, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.audit.service import record
+import janus_api
 from janus_api.auth.models import User
 from janus_api.core.db import Base
 from janus_api.core.errors import ApiError
@@ -131,22 +140,105 @@ def _scrub(value: Any) -> Any:
     return value
 
 
-def _csv(header: list[str], rows: list[list[str]]) -> bytes:
+def _line(values: list[str]) -> str:
     out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow(header)
-    writer.writerows(rows)
-    # With a byte-order mark, Excel reads ₹ and Indian names correctly.
-    return ("﻿" + out.getvalue()).encode()
+    csv.writer(out).writerow(values)
+    return out.getvalue()
 
 
+def _lines(rows: list[list[str]]) -> bytes:
+    out = io.StringIO()
+    csv.writer(out).writerows(rows)
+    return out.getvalue().encode()
+
+
+# With a byte-order mark, Excel reads ₹ and Indian names correctly.
+BOM = "﻿"
 # Records that point at a contact also carry who it is, so the sheet reads on its own.
 WITH_CONTACT = {"leads", "customer_calls"}
+# Rows are read and written this many at a time, so memory stays the same for any size of company.
+CHUNK_ROWS = 2000
+# Besides one file per table: HR's records, the member list and the workspaces' own data.
+EXTRA_STEPS = 3
+
+# (files done, files in all, rows written so far)
+Progress = Callable[[int, int, int], Awaitable[None]]
 
 
-async def _table(db: AsyncSession, table: Table, tenant_id: int) -> tuple[bytes, int] | None:
-    if "tenant_id" not in table.columns:
-        return None
+async def _ignore(tables_done: int, tables_total: int, rows: int) -> None:
+    return None
+
+
+@dataclass
+class Built:
+    name: str
+    rows: int
+    tables: int
+
+
+class _Writer:
+    """Writes the ZIP's files a chunk of rows at a time and reports how far it has got. The
+    compressing runs in a thread, so the worker keeps serving its other jobs meanwhile."""
+
+    def __init__(self, archive: zipfile.ZipFile, progress: Progress, total: int) -> None:
+        self.archive, self.progress, self.total = archive, progress, total
+        self.done = 0
+        self.rows = 0
+
+    async def text(self, path: str, body: str) -> None:
+        await asyncio.to_thread(self.archive.writestr, path, body)
+
+    async def rows_of(
+        self,
+        db: AsyncSession,
+        path: str,
+        header: list[str],
+        query: Select[Any],
+        convert: Callable[[Any], list[str]],
+    ) -> int:
+        count = 0
+        entry = self.archive.open(path, "w", force_zip64=True)
+        try:
+            await asyncio.to_thread(entry.write, (BOM + _line(header)).encode())
+            result = await db.stream(query.execution_options(yield_per=CHUNK_ROWS))
+            async for part in result.partitions(CHUNK_ROWS):
+                await asyncio.to_thread(entry.write, _lines([convert(row) for row in part]))
+                count += len(part)
+                self.rows += len(part)
+                await self.progress(self.done, self.total, self.rows)
+        finally:
+            await asyncio.to_thread(entry.close)
+        return count
+
+    async def step(self) -> None:
+        self.done += 1
+        await self.progress(self.done, self.total, self.rows)
+
+
+def _load_models() -> None:
+    """The worker imports only what its jobs use, so tables such as hr_records would be missing
+    from the metadata there; load every area's models before planning the sheets."""
+    for area in pkgutil.iter_modules(janus_api.__path__):
+        name = f"janus_api.{area.name}.models"
+        try:
+            importlib.import_module(name)
+        except ModuleNotFoundError as error:
+            if error.name != name:
+                raise
+
+
+def _plan() -> list[tuple[str, Table]]:
+    _load_models()
+    tables = Base.metadata.tables
+    return [
+        (folder, tables[name])
+        for folder, names in SECTIONS.items()
+        for name in names
+        if name in tables and "tenant_id" in tables[name].columns
+    ]
+
+
+def _table_query(table: Table, tenant_id: int) -> tuple[list[str], Select[Any]]:
     columns = [column for column in table.columns if not HIDDEN.search(column.name)]
     header = [column.name for column in columns]
     query = select(*columns).where(table.c.tenant_id == tenant_id)
@@ -157,88 +249,109 @@ async def _table(db: AsyncSession, table: Table, tenant_id: int) -> tuple[bytes,
         header += ["contact_name", "contact_phone", "contact_email", "contact_company"]
     if "id" in table.columns:
         query = query.order_by(table.c.id)
-    rows = [[_cell(value) for value in row] for row in await db.execute(query)]
-    return _csv(header, rows), len(rows)
+    return header, query
 
 
-def _records(rows: list[dict[str, Any]]) -> bytes:
-    """Records kept as documents (HR's), one row each, a column per field."""
-    header: list[str] = []
-    for item in rows:
-        header += [key for key in item if key not in header]
-    return _csv(header, [[_cell(item.get(key)) for key in header] for item in rows])
+def _row(row: Any) -> list[str]:
+    return [_cell(value) for value in row]
 
 
-async def build(db: AsyncSession, tenant_id: int, user_id: int, ip: str) -> tuple[str, bytes]:
-    """The ZIP's file name and bytes. Only the business's Owner may export it."""
+def _hr_item(row: Any) -> dict[str, Any]:
+    item = _scrub({"key": row.key, **(row.data or {}), "updated_at": row.updated_at})
+    return item if isinstance(item, dict) else {}
+
+
+async def _hr(db: AsyncSession, out: _Writer, tenant_id: int, counts: dict[str, int]) -> None:
+    """HR keeps each employee, leave request and day's attendance as a document: one sheet per
+    kind, a column per field. Each kind is read twice (its columns first, then its rows), so a
+    long attendance history is never held in memory."""
+    hr = Base.metadata.tables["hr_records"]
+    kinds = list(
+        await db.scalars(
+            select(hr.c.kind).where(hr.c.tenant_id == tenant_id).distinct().order_by(hr.c.kind)
+        )
+    )
+    for kind in kinds:
+        query = (
+            select(hr.c.key, hr.c.data, hr.c.updated_at)
+            .where(hr.c.tenant_id == tenant_id, hr.c.kind == kind)
+            .order_by(hr.c.key)
+        )
+        header: list[str] = []
+        seen: set[str] = set()
+        result = await db.stream(query.execution_options(yield_per=CHUNK_ROWS))
+        async for part in result.partitions(CHUNK_ROWS):
+            for row in part:
+                for key in _hr_item(row):
+                    if key not in seen:
+                        seen.add(key)
+                        header.append(key)
+
+        def convert(row: Any, header: list[str] = header) -> list[str]:
+            item = _hr_item(row)
+            return [_cell(item.get(key)) for key in header]
+
+        counts[f"hr_{kind}"] = await out.rows_of(db, f"people/{kind}.csv", header, query, convert)
+
+
+async def build(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    target: BinaryIO,
+    progress: Progress = _ignore,
+) -> Built:
+    """Writes the ZIP into `target` (an open file) and returns its file name and row count.
+
+    Only the business's Owner may export it. The worker checks this again when it builds, so
+    someone who stopped being Owner after asking gets nothing. Run it in one read-only
+    REPEATABLE READ transaction, so every sheet shows the same moment.
+    """
     _, role = await membership(db, user_id, tenant_id)
     if role.name != "owner":
         raise ApiError("forbidden", "Only the business's Owner can export all of its records.", 403)
     tenant = await db.get(Tenant, tenant_id)
-    user = await db.get(User, user_id)
-    if tenant is None or user is None:
+    who = await db.scalar(select(User.name).where(User.id == user_id))
+    if tenant is None or who is None:
         raise ApiError("not_found", "Business not found.", 404)
-    tables = Base.metadata.tables
+    plan = _plan()
     counts: dict[str, int] = {}
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+        out = _Writer(archive, progress, len(plan) + EXTRA_STEPS)
         stamp = now()
-        archive.writestr(
+        await out.text(
             "README.txt",
-            README.format(
-                when=stamp.strftime("%d %b %Y, %H:%M UTC"), who=user.name, company=tenant.name
-            ),
+            README.format(when=stamp.strftime("%d %b %Y, %H:%M UTC"), who=who, company=tenant.name),
         )
-        for folder, names in SECTIONS.items():
-            for name in names:
-                table = tables.get(name)
-                if table is None:
-                    continue
-                found = await _table(db, table, tenant_id)
-                if found is None:
-                    continue
-                archive.writestr(f"{folder}/{name}.csv", found[0])
-                counts[name] = found[1]
-        # HR keeps each employee, leave request and day's attendance as a document.
-        hr = tables["hr_records"]
-        by_kind: dict[str, list[dict[str, Any]]] = {}
-        for row in await db.execute(
-            select(hr.c.kind, hr.c.key, hr.c.data, hr.c.updated_at)
-            .where(hr.c.tenant_id == tenant_id)
-            .order_by(hr.c.kind, hr.c.key)
-        ):
-            by_kind.setdefault(row.kind, []).append(
-                {"key": row.key, **(row.data or {}), "updated_at": row.updated_at}
+        for folder, table in plan:
+            header, query = _table_query(table, tenant_id)
+            counts[table.name] = await out.rows_of(
+                db, f"{folder}/{table.name}.csv", header, query, _row
             )
-        for kind, items in by_kind.items():
-            archive.writestr(f"people/{kind}.csv", _records(_scrub(items)))
-            counts[f"hr_{kind}"] = len(items)
-        people = await db.execute(
+            await out.step()
+        await _hr(db, out, tenant_id, counts)
+        await out.step()
+        people = (
             select(User.name, User.email, Role.name.label("role"), Membership.status)
             .join(Membership, Membership.user_id == User.id)
             .join(Role, Role.id == Membership.role_id)
             .where(Membership.tenant_id == tenant_id)
             .order_by(User.name)
         )
-        archive.writestr(
-            "members.csv",
-            _csv(["name", "email", "role", "status"], [[_cell(v) for v in row] for row in people]),
+        await out.rows_of(db, "members.csv", ["name", "email", "role", "status"], people, _row)
+        await out.step()
+        state = Base.metadata.tables["workspace_state"]
+        result = await db.stream(
+            select(state.c.store_key, state.c.data)
+            .where(state.c.tenant_id == tenant_id)
+            .execution_options(yield_per=20)
         )
-        state = tables["workspace_state"]
-        for row in await db.execute(
-            select(state.c.store_key, state.c.data).where(state.c.tenant_id == tenant_id)
-        ):
-            archive.writestr(
+        async for row in result:
+            await out.text(
                 f"app-data/{row.store_key}.json",
                 json.dumps(_scrub(row.data), ensure_ascii=False, indent=1, default=str),
             )
-    record(
-        db,
-        "business.exported",
-        tenant_id=tenant_id,
-        user_id=user_id,
-        ip=ip,
-        details={"rows": str(sum(counts.values()))},
-    )
+        await out.step()
     slug = re.sub(r"[^a-z0-9]+", "-", tenant.name.lower()).strip("-") or "business"
-    return f"{slug}-janus-export-{now().date().isoformat()}.zip", buffer.getvalue()
+    name = f"{slug}-janus-export-{now().date().isoformat()}.zip"
+    return Built(name=name, rows=sum(counts.values()), tables=len(counts))

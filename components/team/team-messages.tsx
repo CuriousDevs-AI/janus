@@ -37,6 +37,7 @@ import {
   type TeamAttachment,
   type TeamMessage,
 } from "@/components/team/types";
+import { formatDate, formatDateTime, formatTime } from "@/lib/format";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 const COLORS = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2"];
@@ -48,7 +49,7 @@ function colorFor(name: string) {
 }
 
 function timeOf(iso: string) {
-  return new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+  return formatTime(iso, { hour: "numeric", minute: "2-digit" });
 }
 
 function dayLabel(iso: string) {
@@ -58,7 +59,7 @@ function dayLabel(iso: string) {
   yesterday.setDate(today.getDate() - 1);
   if (date.toDateString() === today.toDateString()) return "Today";
   if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return date.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
+  return formatDate(date, { weekday: "long", day: "numeric", month: "long" });
 }
 
 /** Messages come newest first from the server; the screen reads them oldest first, with a day line. */
@@ -589,7 +590,7 @@ function MessageInfoDialog({ messageId, open, onOpenChange }: { messageId: strin
               </section>
             ) : null}
 
-            <p className="text-[10px] text-muted-foreground">Sent {new Date(info.createdAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</p>
+            <p className="text-[10px] text-muted-foreground">Sent {formatDateTime(info.createdAt, { dateStyle: "medium", timeStyle: "short" })}</p>
           </div>
         ) : null}
       </DialogContent>

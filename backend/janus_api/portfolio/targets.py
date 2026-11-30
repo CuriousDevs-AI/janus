@@ -1,4 +1,7 @@
-"""Each company's monthly targets for leads, value won and money collected."""
+"""Each company's monthly targets for leads, value won and money collected.
+
+Reads and writes through the goals module; keeps the legacy portfolio_targets table in sync.
+"""
 
 from decimal import Decimal
 
@@ -8,25 +11,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
+from janus_api.goals import schemas as goal_schemas
+from janus_api.goals import service as goals
 from janus_api.portfolio import schemas
 from janus_api.portfolio.access import enter_company
 from janus_api.portfolio.models import PortfolioTarget
 
+METRICS = ("leads", "won_value", "collected")
+
 
 async def targets_view(db: AsyncSession, tenant_id: int, *, money: bool) -> schemas.Targets:
-    rows: dict[str, Decimal] = {
-        metric: monthly
-        for metric, monthly in (
-            await db.execute(
-                select(PortfolioTarget.metric, PortfolioTarget.monthly).where(
-                    PortfolioTarget.tenant_id == tenant_id
-                )
-            )
-        ).all()
-    }
+    goal_rows = await goals.list_goals(db, tenant_id, subject_kind="company", period_key="monthly")
+    rows: dict[str, str] = {g.metric: g.amount for g in goal_rows if g.metric in METRICS}
 
     def value(metric: str) -> str | None:
-        return str(rows[metric]) if metric in rows else None
+        return rows.get(metric)
 
     return schemas.Targets(
         leads=value("leads"),
@@ -51,6 +50,24 @@ async def set_targets(
             ("won_value", data.wonValue),
             ("collected", data.collected),
         ):
+            if value is not None:
+                goal_data = goal_schemas.GoalIn(
+                    metric=metric,
+                    subjectKind="company",
+                    subjectId=None,
+                    periodKey="monthly",
+                    amount=value,
+                )
+                await goals.upsert(db, tenant_id, user_id, goal_data)
+            else:
+                # Delete from goals if clearing
+                existing = await goals.list_goals(
+                    db, tenant_id, metric=metric, subject_kind="company", period_key="monthly"
+                )
+                for g in existing:
+                    await goals.delete_goal(db, tenant_id, user_id, int(g.id))
+
+            # Keep legacy table in sync
             row = await db.scalar(
                 select(PortfolioTarget).where(
                     PortfolioTarget.tenant_id == tenant_id, PortfolioTarget.metric == metric
@@ -67,6 +84,7 @@ async def set_targets(
                 )
             else:
                 row.monthly, row.updated_by, row.updated_at = value, user_id, now()
+
         record(db, "portfolio.targets_set", user_id=user_id, tenant_id=tenant_id, ip=ip)
         await db.flush()
         from janus_api.portfolio.summary import invalidate_summary

@@ -1,0 +1,477 @@
+"""CRM AI fixes from the live run with a reasoning model (Groq gpt-oss-120b, 30 Nov 2026).
+
+Dated actions pass a provider that validates tool calls against the schema; a fallback never
+proposes a change to a record the person did not name; the agent can list records and find
+teammates; a rules answer is a fact for the model, not a final answer; cut-off reasoning output is
+retried; rate limits and provider failures are said, and recorded with their reason; rules-made
+activities are not labelled AI; a stated lead source is kept; HR's internal knowledge stays with
+HR; and a salesperson can preview their own morning list. The provider is mocked at HTTP level.
+"""
+
+import json
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from jsonschema import Draft202012Validator, FormatChecker
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from tests.conftest import Mailbox
+from tests.helpers import accept_new, invite, signup
+from tests.test_ai import provider_transport
+from tests.test_ai_actions import _approve, _ask, _rows, _said, _tool_call, _world
+
+IST = ZoneInfo("Asia/Kolkata")
+H = dict[str, str]
+
+
+def _cut_off(n: int) -> httpx.Response:
+    """A reasoning model that spent the whole output limit thinking: no text, stopped at length."""
+    return httpx.Response(
+        200,
+        json={
+            "id": f"cut-{n}",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gpt-oss",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": ""},
+                    "finish_reason": "length",
+                }
+            ],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 1200, "total_tokens": 1300},
+        },
+    )
+
+
+async def _key(client: httpx.AsyncClient, owner: Any) -> None:
+    saved = await client.put(
+        "/v1/ai/credentials/openai",
+        headers=owner.headers,
+        json={"model": "gpt-4o-mini", "apiKey": "provider-key-1234"},
+    )
+    assert saved.status_code == 200, saved.text
+
+
+async def _lead(client: httpx.AsyncClient, who: H, name: str, phone: str) -> dict[str, Any]:
+    made = await client.post(
+        "/v1/leads",
+        headers={**who, "Idempotency-Key": f"{name}-{phone}"},
+        json={"name": name, "phone": phone, "requirement": "Fabric"},
+    )
+    assert made.status_code == 201, made.text
+    return dict(made.json())
+
+
+async def _deal(
+    client: httpx.AsyncClient, who: H, lead: str, name: str, amount: str, stage: str
+) -> int:
+    made = await client.post(
+        f"/v1/leads/{lead}/deal",
+        headers=who,
+        json={"name": name, "amount": amount, "stage": stage},
+    )
+    assert made.status_code == 200, made.text
+    return int(made.json()["id"])
+
+
+# ── 1. Tool schemas a strict provider accepts, and the times the prompt asks for ──
+def test_tool_schemas_are_plain_and_take_local_times() -> None:
+    from janus_api.crm import ai_actions as acts
+    from janus_api.crm import ai_agent
+
+    asker = acts.Asker(
+        tenant_id=1,
+        user_id=1,
+        permissions=["leads:write", "leads:assign", "leads:read_all"],
+        scope=None,  # type: ignore[arg-type]
+        tz="Asia/Kolkata",
+    )
+    tools = ai_agent.write_tools(asker) + ai_agent.READ_TOOLS
+    assert {t["function"]["name"] for t in tools} >= {
+        "propose_create_task",
+        "propose_log_activity",
+        "list_records",
+        "find_person",
+    }
+    banned = {"format", "anyOf", "oneOf", "allOf", "$ref", "$defs", "pattern", "title"}
+
+    def walk(node: Any, where: str) -> None:
+        if isinstance(node, dict):
+            assert not banned & set(node), (where, banned & set(node))
+            if "type" in node:
+                assert node["type"] in (
+                    "object",
+                    "string",
+                    "integer",
+                    "number",
+                    "boolean",
+                    "array",
+                ), where
+            for key, value in node.items():
+                if key == "properties":  # property names, not schema keywords
+                    for name, prop in value.items():
+                        walk(prop, f"{where}.{name}")
+                else:
+                    walk(value, f"{where}.{key}")
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, where)
+
+    for tool in tools:
+        params = tool["function"]["parameters"]
+        walk(params, tool["function"]["name"])
+        Draft202012Validator.check_schema(params)
+        for name, prop in params["properties"].items():
+            assert "type" in prop, (tool["function"]["name"], name)
+
+    by_name = {t["function"]["name"]: t["function"]["parameters"] for t in tools}
+    task = by_name["propose_create_task"]
+    # What Groq refused before: no title, and a zone-less local time.
+    assert task["required"] == ["due_at"]
+    assert task["properties"]["due_at"]["type"] == "string"
+    assert "Asia/Kolkata" in task["properties"]["due_at"]["description"]
+    checker = FormatChecker()
+    for due in ("2026-12-02T15:30", "2026-12-02 15:30", "2026-12-02T15:30+05:30"):
+        Draft202012Validator(task, format_checker=checker).validate(
+            {"lead_id": 5, "due_at": due, "kind": "call"}
+        )
+    log = by_name["propose_log_activity"]
+    Draft202012Validator(log, format_checker=checker).validate(
+        {"lead_id": 5, "text": "Spoke", "happened_at": "2026-11-30T11:00", "outcome": "interested"}
+    )
+    lead = by_name["propose_create_lead"]
+    Draft202012Validator(lead, format_checker=checker).validate(
+        {"name": "Ramesh", "phone": "9876500111", "email": "r@example.com", "source": "JustDial"}
+    )
+    follow = by_name["propose_update_lead"]
+    Draft202012Validator(follow, format_checker=checker).validate(
+        {"lead_id": 5, "next_follow_up_on": "2026-12-03"}
+    )
+
+    # Janus reads each of those in the company's clock.
+    expected = datetime(2026, 12, 2, 15, 30, tzinfo=IST)
+    for due in (
+        "2026-12-02T15:30",
+        "2026-12-02 15:30",
+        "2026-12-02T15:30+05:30",
+        "2026-12-02T10:00:00Z",
+    ):
+        p = acts.validate("create_task", {"lead_id": 5, "due_at": due}, "Asia/Kolkata")
+        assert isinstance(p, acts.CreateTask)
+        assert p.due_at == expected, due
+        assert p.title == "Call"  # left out: the kind names it
+    day = acts.validate("create_task", {"due_at": "2026-12-02", "kind": "task"}, "Asia/Kolkata")
+    assert isinstance(day, acts.CreateTask) and day.due_at == datetime(2026, 12, 2, 10, tzinfo=IST)
+
+    # A source Janus has no lead source for is kept as the detail, and said.
+    jd = acts.validate("create_lead", {"name": "A", "phone": "9876500111", "source": "JustDial"})
+    assert isinstance(jd, acts.CreateLead)
+    assert (jd.source, jd.source_detail) == ("manual", "JustDial")
+    im = acts.validate("create_lead", {"name": "A", "phone": "9876500111", "source": "IndiaMart"})
+    assert isinstance(im, acts.CreateLead) and (im.source, im.source_detail) == ("indiamart", None)
+    assert "Janus has no JustDial lead source" in acts.source_words("manual", "JustDial")
+
+
+# ── 2. The rules never guess a record ──
+async def test_the_rules_never_propose_a_change_to_a_record_not_named(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner, rep, _rep_id, priya, priya_id = await _world(client, mailbox, admin_engine)
+    mine = await _lead(client, rep, "Qureshi Mills", "9811100011")
+    qureshi = await _deal(client, rep, mine["id"], "AUDIT Qureshi rayon 1200m", "150000", "won")
+    hers = await _lead(client, priya, "Surat Weaves", "9811100012")
+    await _deal(client, priya, hers["id"], "Surat Weaves rayon", "360000", "proposal")
+
+    # Her deal shares one word ("rayon") with his won deal: never his deal in its place.
+    theirs = await _ask(client, rep, "move the Surat Weaves rayon deal to negotiation")
+    assert theirs["proposals"] == [], theirs
+    assert theirs["answer"].startswith("That deal isn't yours"), theirs
+    # A won (or lost) deal is not reopened unless asked.
+    closed = await _ask(client, rep, "move the Qureshi deal to negotiation")
+    assert closed["proposals"] == [] and "won't reopen" in closed["answer"], closed
+    reopened = await _ask(client, rep, "reopen the Qureshi deal and move it to negotiation")
+    assert [p["kind"] for p in reopened["proposals"]] == ["move_deal_stage"], reopened
+    assert {"label": "To", "value": "Negotiation"} in reopened["proposals"][0]["fields"]
+    assert f"deal #{qureshi}" in reopened["proposals"][0]["fields"][0]["value"]
+    # Many deals at once is not something it does.
+    bulk = await _ask(client, rep, "move all my open deals to won")
+    assert bulk["proposals"] == [] and bulk["answer"].startswith("I can't move many deals")
+
+    # An exact name is not ambiguous with its twin.
+    two = await _lead(client, owner.headers, "QA AUTO Website Lead 2", "9811100013")
+    three = await _lead(client, owner.headers, "QA AUTO Website Lead 3", "9811100014")
+    handed = await _ask(client, owner.headers, "assign QA AUTO Website Lead 3 to Priya Singh")
+    assert [p["kind"] for p in handed["proposals"]] == ["assign_lead"], handed
+    fields = handed["proposals"][0]["fields"]
+    assert {"label": "Lead", "value": f"QA AUTO Website Lead 3 (lead #{three['id']})"} in fields
+    assert {"label": "Give to", "value": "Priya Singh"} in fields
+    assert two["id"] != three["id"] and priya_id
+
+
+# ── 3. The agent: unfinished, rate limits, facts, lists, people, dates, cut-off output ──
+async def test_the_agent_answers_honestly_and_uses_its_new_tools(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, rep, _rep_id, priya, priya_id = await _world(client, mailbox, admin_engine)
+    sharma = await _lead(client, rep, "Ramesh Sharma", "9811122334")
+    small = await _lead(client, owner.headers, "Menon Sarees", "9811100021")
+    await _deal(client, owner.headers, small["id"], "Menon sarees order", "20000", "proposal")
+    big = await _lead(client, owner.headers, "Kavya Silks", "9811100022")
+    biggest = await _deal(client, owner.headers, big["id"], "Kavya silk order", "90000", "new")
+    das = await _lead(client, owner.headers, "Das Traders", "9811100023")
+
+    sent: list[dict[str, Any]] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return replies.pop(0)
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+
+    # a) The model keeps calling tools: the last call must answer (tool_choice none), and when
+    #    even that gives nothing, it says so; the rules never guess a record instead.
+    replies += [_tool_call("search_records", {"query": "Surat rayon"}, n) for n in range(5)]
+    stuck = await _ask(client, rep, "move the Surat Weaves rayon deal to negotiation")
+    assert len(sent) == 5 and sent[-1]["tool_choice"] == "none" and sent[0]["tool_choice"] == "auto"
+    assert stuck["proposals"] == [] and stuck["mode"] == "rules"
+    assert stuck["answer"].startswith("I couldn't finish that"), stuck
+
+    # b) A rate limit falls back to the rules, flagged and said; ai_usage keeps the reason.
+    sent.clear()
+    replies += [
+        httpx.Response(429, json={"error": {"message": "Rate limit reached for model gpt-oss"}})
+    ]
+    limited = await _ask(client, rep, "Create a task to call Sharma tomorrow at 11")
+    assert limited["mode"] == "rules" and limited["fallback"] == "rate_limited", limited
+    assert [(p["kind"], p["source"]) for p in limited["proposals"]] == [("create_task", "rules")]
+    assert "rate limit" in limited["answer"]
+    reason = await _rows(
+        admin_engine,
+        "SELECT error_code, error_detail FROM ai_usage WHERE status = 'failed' ORDER BY id DESC",
+    )
+    assert reason[0][0] == "ai_rate_limited" and "Rate limit reached" in reason[0][1]
+    # The rules-drafted task, once approved, is the rep's own work, not the model's.
+    done = await _approve(client, rep, limited["proposals"][0]["id"])
+    source = await _rows(
+        admin_engine,
+        "SELECT source FROM crm_activities WHERE id = :i",
+        i=int(done["result"]["recordId"]),
+    )
+    assert source == [("manual",)]
+
+    # c) A question the rules recognise still goes to the model, with their answer as a fact.
+    sent.clear()
+    replies += [_said("Koi lead thanda nahi hai.")]
+    cold = await _ask(client, rep, "show me my cold leads")
+    assert cold["mode"] == "ai" and cold["intent"] == "cold_leads"
+    assert cold["answer"] == "Koi lead thanda nahi hai."
+    system = sent[0]["messages"][0]["content"]
+    assert "No open lead has gone 14 days" in system
+    assert "Roman Hinglish" in system and "assigned to" in system
+
+    # d) Records without a name: the biggest open deal, and whose it is.
+    sent.clear()
+    replies += [
+        _tool_call("list_records", {"kind": "deal", "sort": "biggest", "limit": 2}, 1),
+        _said(f"Your biggest open deal is [Kavya silk order](/deals/{biggest}), ₹90,000."),
+    ]
+    big_one = await _ask(client, owner.headers, "biggest open deal right now, and whose is it?")
+    listed = json.loads(next(m for m in sent[1]["messages"] if m["role"] == "tool")["content"])
+    records = listed["data"]["records"]
+    assert [r["id"] for r in records] == [biggest, records[1]["id"]]
+    assert records[0]["amount"] == "90000.00" and records[0]["owner"]
+    assert big_one["mode"] == "ai" and f"/deals/{biggest}" in [i["href"] for i in big_one["items"]]
+
+    # e) A teammate by name: "Priya" resolves to her member id, and the hand-over is proposed.
+    sent.clear()
+    replies += [
+        _tool_call("find_person", {"name": "Priya"}, 1),
+        _tool_call("propose_assign_lead", {"lead_id": int(das["id"]), "owner_id": priya_id}, 2),
+        _said("Handing Das Traders to Priya is ready to approve."),
+    ]
+    handed = await _ask(client, owner.headers, "assign Das Traders to Priya")
+    people = json.loads(next(m for m in sent[1]["messages"] if m["role"] == "tool")["content"])
+    assert {"id": priya_id, "name": "Priya Singh", "isYou": False} in people["data"]
+    assert [(p["kind"], p["source"]) for p in handed["proposals"]] == [("assign_lead", "ai")]
+    assert {"label": "Give to", "value": "Priya Singh"} in handed["proposals"][0]["fields"]
+
+    # f) A dated task as the prompt asks for it (local, no zone) and without a title.
+    sent.clear()
+    day = datetime.now(IST).date() + timedelta(days=2)
+    due = f"{day.isoformat()}T15:30"
+    replies += [
+        _tool_call(
+            "propose_create_task", {"lead_id": int(sharma["id"]), "due_at": due, "kind": "call"}, 1
+        ),
+        _said("A call with Ramesh Sharma is ready to approve."),
+    ]
+    dated = await _ask(
+        client, rep, "Add a call task for Ramesh Sharma at 3:30 pm day after tomorrow"
+    )
+    assert dated["mode"] == "ai", dated
+    card = dated["proposals"][0]
+    assert {"label": "Task", "value": "Call Ramesh Sharma"} in card["fields"]
+    when = next(e for e in card["editable"] if e["name"] == "due_at")
+    assert datetime.fromisoformat(when["value"]) == datetime(
+        day.year, day.month, day.day, 15, 30, tzinfo=IST
+    )
+
+    # g) A lead "from JustDial": the card and the record keep JustDial, and the model is told.
+    sent.clear()
+    replies += [
+        _tool_call(
+            "propose_create_lead",
+            {"name": "QA AI Ramesh Gupta", "phone": "9876500111", "source": "JustDial"},
+            1,
+        ),
+        _said("New lead QA AI Ramesh Gupta from JustDial is ready to approve."),
+    ]
+    jd = await _ask(client, rep, "Create a lead QA AI Ramesh Gupta, 9876500111, from JustDial")
+    told = json.loads(next(m for m in sent[1]["messages"] if m["role"] == "tool")["content"])
+    assert "Janus has no JustDial lead source" in told["data"]["note"]
+    lead_card = jd["proposals"][0]
+    assert any(
+        f["label"] == "Source" and f["value"].startswith("JustDial") for f in lead_card["fields"]
+    )
+    made = await _approve(client, rep, lead_card["id"])
+    stored = await _rows(
+        admin_engine,
+        "SELECT source, source_label FROM leads WHERE id = :i",
+        i=int(made["result"]["recordId"]),
+    )
+    assert stored == [("manual", "JustDial")]
+
+    # h) A reasoning model that used the whole limit thinking is asked once more with room.
+    sent.clear()
+    replies += [_cut_off(1), _said("Kavya Silks first.")]
+    preview = await client.get("/v1/business/agents/sales-agent/preview", headers=owner.headers)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["figures"]["note"] == "Kavya Silks first."
+    assert [m["max_tokens"] for m in sent] == [1200, 2400]
+    usage = await _rows(
+        admin_engine,
+        "SELECT status, output_tokens FROM ai_usage WHERE feature = 'sales_agent'",
+    )
+    assert usage == [("succeeded", 1220)]
+    assert priya
+
+
+# ── 4. Follow-ups name who a task is with, not only who it is assigned to ──
+async def test_follow_up_items_say_who_the_task_is_with(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner, rep, rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    kavya = await _lead(client, rep, "Kavya Silks", "9811100031")
+    now = datetime.now(IST)
+    due = min(now + timedelta(minutes=5), now.replace(hour=23, minute=59, second=0))
+    task = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "kind": "call",
+            "subject": "Call back",
+            "contactId": kavya["customerId"],
+            "dueAt": due.isoformat(),
+            "assignedTo": str(rep_id),
+        },
+    )
+    assert task.status_code in (200, 201), task.text
+    asked = await _ask(client, rep, "aaj kis ko call karna hai?")
+    item = next(i for i in asked["items"] if i["label"] == "Call back")
+    assert "with Kavya Silks" in item["detail"] and "assigned to Rahul Verma" in item["detail"]
+
+
+# ── 5. Knowledge: HR's internal sources stay with HR; a failed answer is not a 502 ──
+async def test_a_rep_cannot_read_hr_internal_knowledge_and_ask_never_502s(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    for name, body, internal in (
+        ("AUDIT HR salary bands 2026", "Salary bands: L1 three lakh, L2 five lakh. HR only.", True),
+        ("Leave policy", "Every employee gets 18 days of paid leave and salary on the 1st.", False),
+    ):
+        made = await client.post(
+            "/v1/knowledge/sources/text",
+            headers=owner.headers,
+            json={"name": name, "body": body, "area": "hr-people", "internal": internal},
+        )
+        assert made.status_code == 201, made.text
+    secret_id = next(
+        s["id"]
+        for s in (await client.get("/v1/knowledge/sources", headers=owner.headers)).json()[
+            "sources"
+        ]
+        if s["name"].startswith("AUDIT")
+    )
+
+    async def names(who: H, q: str) -> set[str]:
+        got = await client.post("/v1/knowledge/search", headers=who, json={"q": q})
+        assert got.status_code == 200, got.text
+        return {h["sourceName"] for h in got.json()["hits"]}
+
+    assert "AUDIT HR salary bands 2026" in await names(owner.headers, "salary bands")
+    assert await names(rep, "salary bands") <= {"Leave policy"}
+    listed = (await client.get("/v1/knowledge/sources", headers=rep)).json()["sources"]
+    assert [s["name"] for s in listed if s["area"] == "hr-people"] == ["Leave policy"]
+    hidden = await client.get(f"/v1/knowledge/sources/{secret_id}", headers=rep)
+    assert hidden.status_code == 404
+    asked = await client.post("/v1/knowledge/ask", headers=rep, json={"q": "salary bands"})
+    assert asked.status_code == 200
+    assert all(not h["sourceName"].startswith("AUDIT") for h in asked.json()["hits"])
+
+    # With a key whose provider fails, the passages come back with a plain note, not a 502.
+    provider_transport(
+        monkeypatch,
+        lambda request: httpx.Response(503, json={"error": {"message": "overloaded"}}),
+    )
+    await _key(client, owner)
+    failed = await client.post(
+        "/v1/knowledge/ask", headers=owner.headers, json={"q": "salary bands"}
+    )
+    assert failed.status_code == 200, failed.text
+    body = failed.json()
+    assert body["reason"] == "ai_failed" and body["hits"]
+    assert body["answer"].startswith("Janus Intelligence couldn't write an answer just now")
+
+
+# ── 6. A salesperson previews their own Sales Morning Agent list ──
+async def test_a_rep_previews_their_own_morning_list_but_not_business_reports(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    boss = await accept_new(
+        client, await invite(client, mailbox, owner, "boss@example.com", "manager")
+    )
+    await _lead(client, rep, "Ravi Textiles", "9811100041")
+    for who in (rep, boss):
+        own = await client.get("/v1/business/agents/sales-agent/preview", headers=who)
+        assert own.status_code == 200, own.text
+        assert "New leads nobody has called" in [r["label"] for r in own.json()["figures"]["rows"]]
+        health = await client.get("/v1/business/agents/health-brief/preview", headers=who)
+        assert health.status_code == 403
+
+
+def test_record_numbers_without_a_hash_are_understood() -> None:
+    from janus_api.crm import action_rules
+
+    cases = (
+        ("assign lead 75 to priya", ("lead", "75")),
+        ("move deal no. 12 to won", ("deal", "12")),
+    )
+    for text, want in cases:
+        found = action_rules.REF_BARE.search(text)
+        assert found and found.groups() == want, text
+    for text in ("a deal 5 lakh big", "lead 3 days old", "deal 2 crore"):
+        assert action_rules.REF_BARE.search(text) is None, text

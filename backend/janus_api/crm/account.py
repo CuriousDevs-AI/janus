@@ -41,6 +41,7 @@ async def account(
         {str(deal) for deal in deals.all()},
         [contact.company, contact.name],
         datetime.now(IST).date(),
+        contact_id=contact_id,
     )
     full = bool(MONEY & set(permissions))
     if found is None:

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -12,20 +12,28 @@ from pydantic import (
     model_validator,
 )
 
-SystemRole = Literal[
-    "owner",
-    "admin",
-    "manager",
-    "agent",
-    "group_finance",
-    "group_analyst",
-    "group_admin",
-    "company_admin",
-    "finance_manager",
-    "operations_manager",
-]
 MemberStatus = Literal["active", "disabled"]
+# A built-in role (owner, admin, manager, ...) or one of the company's own roles, by its name.
+RoleName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+# How the company writes dates and numbers. Janus is in English only, so the language setting
+# chooses the number and date style (en-IN groups by lakh and crore), not a translation.
+DateFormat = Literal["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"]
+NumberLocale = Literal["en-IN", "en-GB", "en-US"]
+DATE_FORMATS: tuple[str, ...] = get_args(DateFormat)
+NUMBER_LOCALES: tuple[str, ...] = get_args(NumberLocale)
+
+
+def number_locale(stored: str | None) -> str:
+    """The stored language as a number style; "en" (the column's default) and anything unknown
+    read as English (India)."""
+    return stored if stored in NUMBER_LOCALES else "en-IN"
+
+
+def date_format(stored: str | None) -> str:
+    return stored if stored in DATE_FORMATS else "DD/MM/YYYY"
 
 
 class TenantOut(BaseModel):
@@ -34,6 +42,12 @@ class TenantOut(BaseModel):
     timezone: str
     role: str
     status: str
+    # Read by the app's formatting helpers. Books are kept in rupees, so currency is INR today.
+    dateFormat: str = "DD/MM/YYYY"
+    locale: str = "en-IN"
+    currency: str = "INR"
+    # A sandbox copy of another company (backup/sandbox.py): nothing is sent from it.
+    sandbox: bool = False
 
 
 class BusinessHours(BaseModel):
@@ -46,6 +60,13 @@ class BusinessHours(BaseModel):
         if self.start == self.end:
             raise ValueError("Start and end must differ; overnight hours are allowed")
         return self
+
+
+def business_hours_of(stored: dict[str, Any] | None) -> BusinessHours:
+    """The tenant's business_hours JSON also keeps the setup wizard's finished steps; read only
+    the hours from it."""
+    stored = stored or {}
+    return BusinessHours(start=stored.get("start", "09:00"), end=stored.get("end", "18:00"))
 
 
 class WorkspaceOut(BaseModel):
@@ -92,7 +113,7 @@ class WorkspaceUpdate(BaseModel):
 class InvitationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: EmailStr
-    role: SystemRole
+    role: RoleName
 
 
 class InvitationOut(BaseModel):
@@ -119,14 +140,13 @@ class InvitationReceipt(BaseModel):
 class MembershipUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: MemberStatus | None = None
-    role: SystemRole | None = None
+    role: RoleName | None = None
+    manager_id: int | None = None
 
     @model_validator(mode="after")
     def nonempty_patch(self) -> Self:
-        if not self.model_fields_set or any(
-            getattr(self, key) is None for key in self.model_fields_set
-        ):
-            raise ValueError("Supply status or role, not null")
+        if not self.model_fields_set:
+            raise ValueError("Supply at least one field to update")
         return self
 
 
@@ -138,20 +158,11 @@ class MemberOut(BaseModel):
     avatar_url: str | None
     role: str
     status: str
-    # Workspace access given on top of the role.
     extra_permissions: list[str] = []
-    # When they last signed in or used Janus in this company (a session refreshes every few
-    # minutes while open), from the audit log; None if never.
+    manager_id: str | None = None
     last_active_at: datetime | None = None
-
-
-class AccessEvent(BaseModel):
-    """One change to who can get into the business, in words: who did what, and when."""
-
-    at: datetime
-    actor: str
-    text: str
-    kind: Literal["member", "invitation", "team", "sign_in"]
+    suspended_at: datetime | None = None
+    suspended_by: str | None = None
 
 
 class WorkspaceAccess(BaseModel):
@@ -161,6 +172,37 @@ class WorkspaceAccess(BaseModel):
 class RoleOut(BaseModel):
     id: str
     name: str
+    permissions: list[str]
+    # Built-in roles are Janus's and read-only; the others are the company's own.
+    builtIn: bool = True
+    # Active people holding the role.
+    members: int = 0
+
+
+RoleLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=60)]
+
+
+class RoleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: RoleLabel
+    permissions: list[str] = Field(default_factory=list, max_length=80)
+
+
+class RoleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: RoleLabel | None = None
+    permissions: list[str] | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def nonempty_patch(self) -> Self:
+        if self.name is None and self.permissions is None:
+            raise ValueError("Supply a name or permissions to change")
+        return self
+
+
+class PermissionsOut(BaseModel):
+    """Every permission a custom role may hold (the server refuses any other)."""
+
     permissions: list[str]
 
 
@@ -176,19 +218,21 @@ class TeamCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Name
     description: str = Field(default="", max_length=1000)
+    parent_id: int | None = None
+    lead_id: int | None = None
 
 
 class TeamUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Name | None = None
     description: str | None = Field(default=None, max_length=1000)
+    parent_id: int | None = None
+    lead_id: int | None = None
 
     @model_validator(mode="after")
     def nonempty_patch(self) -> Self:
-        if not self.model_fields_set or any(
-            getattr(self, key) is None for key in self.model_fields_set
-        ):
-            raise ValueError("Supply name or description, not null")
+        if not self.model_fields_set:
+            raise ValueError("Supply at least one field to update")
         return self
 
 
@@ -196,4 +240,6 @@ class TeamOut(BaseModel):
     id: str
     name: str
     description: str
+    parent_id: str | None = None
+    lead_id: str | None = None
     member_count: int

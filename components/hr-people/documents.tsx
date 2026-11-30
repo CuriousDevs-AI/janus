@@ -20,6 +20,7 @@ import { DeclineDialog, SignDialog, SignatureSummary } from "@/components/hr-peo
 import { certificateText, deviceLabel, firstSentence, plainText, readingMinutes, sampleMarkup, type SignatureRecord } from "@/lib/hr-document-content";
 import { downloadHrFile } from "@/lib/hr-payroll";
 import type { DocumentVisibility, HrDemoRole, HrDocument, HrEmployee, HrSignatureAudit, SignatureStatus } from "@/lib/types";
+import { formatDate, formatDateTime } from "@/lib/format";
 
 export interface HrDocumentsProps { role: HrDemoRole; actorId: string; personal?: boolean }
 const inputClass = "h-9 w-full border border-border bg-surface px-3 text-sm rounded-none";
@@ -29,7 +30,7 @@ const categories = ["Identity & verification", "Offer letter", "Employment agree
 const visibilityLabels: Record<DocumentVisibility, string> = { employee: "Employee only", employee_manager: "Employee & reporting manager", hr: "HR only", payroll: "Payroll authorised users", business_management: "Business Management authorised users", selected_roles: "Selected HR roles" };
 const signatureLabels: Record<SignatureStatus, string> = { draft: "Draft", sent: "Sent for signature", viewed: "Viewed", partially_signed: "Partially signed", signed: "Signed", rejected: "Rejected", expired: "Expired", cancelled: "Cancelled" };
 const templates = ["NDA & confidentiality", "Offer letter", "Employment agreement", "Policy acknowledgement", "Salary revision letter", "Warning / notice letter", "Exit clearance", "Full & final acknowledgement", "Experience letter", "Relieving letter"];
-const date = (value?: string | null) => value ? new Date(value).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "Not set";
+const date = (value?: string | null) => value ? formatDate(value) : "Not set";
 const nowDate = () => new Date().toISOString().slice(0, 10);
 const canManage = (role: HrDemoRole) => role === "owner" || role === "hr_manager";
 const isPayroll = (item: HrDocument) => /salary|compensation|tax|bank|pan|uan|esi|payroll|settlement/i.test(item.category);
@@ -67,7 +68,7 @@ function SignatureAuditTimeline({ role, actorId }: { role: HrDemoRole; actorId: 
   const entries = signatureAudits.filter((item) => visibleIds.has(item.documentId)).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
   return <section aria-label="Signature audit timeline" className={panelClass}>
     <div className="border-b border-border p-4"><h2 className="text-sm font-semibold">Signature audit timeline</h2><p className="mt-1 text-xs text-muted-foreground">Newest first.</p></div>
-    {entries.length ? <ol className="divide-y divide-border">{entries.map((item) => <li key={item.id} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm"><div><p className="font-medium">{auditLabels[item.event]} · {item.documentName}</p><p className="mt-1 text-xs text-muted-foreground">{item.employeeName} · by {item.actorName} · {item.device}</p></div><time dateTime={item.occurredAt} className="text-xs text-muted-foreground">{new Date(item.occurredAt).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })}</time></li>)}</ol> : <p className="p-6 text-center text-sm text-muted-foreground">No signature activity yet.</p>}
+    {entries.length ? <ol className="divide-y divide-border">{entries.map((item) => <li key={item.id} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm"><div><p className="font-medium">{auditLabels[item.event]} · {item.documentName}</p><p className="mt-1 text-xs text-muted-foreground">{item.employeeName} · by {item.actorName} · {item.device}</p></div><time dateTime={item.occurredAt} className="text-xs text-muted-foreground">{formatDateTime(item.occurredAt, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })}</time></li>)}</ol> : <p className="p-6 text-center text-sm text-muted-foreground">No signature activity yet.</p>}
   </section>;
 }
 

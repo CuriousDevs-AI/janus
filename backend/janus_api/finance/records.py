@@ -19,6 +19,9 @@ from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.crm import gst
+from janus_api.crm import overview as crm_overview
+from janus_api.crm.schemas import GstSlab
 from janus_api.finance.models import (
     FinanceCreditNote,
     FinanceInvoice,
@@ -44,16 +47,25 @@ class LineIn(BaseModel):
     hsn: str = Field(pattern=r"^\d{4,8}$")
     qty: Decimal = Field(gt=0, le=1_000_000, max_digits=12, decimal_places=3)
     rate_paise: int = Field(gt=0, le=MAX_PAISE)
-    gst_rate: int = Field(ge=0, le=28)
+    # Any GST rate in crm/gst.py RATES: 0, 0.1, 0.25, 1.5, 3, 5, 6, 12, 18, 28 or 40.
+    gst_rate: GstSlab
+    # Taken off the line before tax (a quote's line and quote-level discounts).
+    discount_paise: int = Field(default=0, ge=0, le=MAX_PAISE)
+    unit: str | None = Field(default=None, max_length=10)
 
 
 class InvoiceCreate(BaseModel):
     customer: str = Field(min_length=2, max_length=160)
     customer_company: str = Field(default="", max_length=160)
     deal_ref: str | None = Field(default=None, max_length=80)
+    # The CRM customer, when known; taken from the deal when the invoice is raised from one.
+    contact_id: int | None = Field(default=None, gt=0)
     invoice_date: date
     due_date: date
     same_state: bool
+    supply_type: gst.SupplyType = "b2b"
+    pos_state_code: str | None = Field(default=None, pattern=r"^\d{2}$")
+    buyer_gstin: str | None = Field(default=None, max_length=15)
     lines: list[LineIn] = Field(min_length=1, max_length=MAX_LINES)
 
 
@@ -81,7 +93,14 @@ class LineOut(BaseModel):
     hsn: str
     qty: float
     rate_paise: int
-    gst_rate: int
+    gst_rate: float
+    discount_paise: int = 0
+    unit: str | None = None
+    # Stored per line on invoices made since the equal-halves rule (migration 0139).
+    taxable_paise: int | None = None
+    cgst_paise: int | None = None
+    sgst_paise: int | None = None
+    igst_paise: int | None = None
 
 
 class PaymentOut(BaseModel):
@@ -117,6 +136,9 @@ class InvoiceOut(BaseModel):
     invoice_date: date
     due_date: date
     same_state: bool
+    supply_type: str = "b2b"
+    pos_state_code: str | None = None
+    buyer_gstin: str | None = None
     taxable_paise: int
     cgst_paise: int
     sgst_paise: int
@@ -133,18 +155,34 @@ class InvoiceOut(BaseModel):
     credit_notes: list[CreditNoteOut]
 
 
-def _totals(lines: list[LineIn], same_state: bool) -> tuple[int, int, int, int]:
-    """Taxable value, CGST, SGST and IGST in paise. An odd paisa of tax goes to SGST."""
-    taxable = 0
-    tax = 0
-    for line in lines:
-        line_taxable = _round(line.qty * line.rate_paise)
-        taxable += line_taxable
-        tax += _round(Decimal(line_taxable) * line.gst_rate / 100)
-    if same_state:
-        cgst = _round(Decimal(tax) / 2)
-        return taxable, cgst, tax - cgst, 0
-    return taxable, 0, 0, tax
+def _line_figures(lines: list[LineIn], same_state: bool, supply_type: str) -> list[gst.LineTax]:
+    """Each line's taxable value and tax, the same maths as a quote (crm/gst.py): CGST and SGST
+    are each half the rate on the line, so they are always equal."""
+    taxable: list[tuple[int, Decimal]] = []
+    for n, line in enumerate(lines, 1):
+        value = gst.gross(line.qty, line.rate_paise)
+        if line.discount_paise > value:
+            raise ApiError(
+                "discount_too_high", f"Line {n}: the discount is more than the line.", 422
+            )
+        taxable.append((value - line.discount_paise, line.gst_rate))
+    return gst.totals(taxable, gst.mode(supply_type, same_state))[0]
+
+
+def _line_out(line: FinanceInvoiceLine) -> LineOut:
+    return LineOut(
+        item=line.item,
+        hsn=line.hsn,
+        qty=float(line.qty),
+        rate_paise=line.rate_paise,
+        gst_rate=float(line.gst_rate),
+        discount_paise=line.discount_paise or 0,
+        unit=line.unit,
+        taxable_paise=line.taxable_paise,
+        cgst_paise=line.cgst_paise,
+        sgst_paise=line.sgst_paise,
+        igst_paise=line.igst_paise,
+    )
 
 
 async def _invoice(
@@ -214,6 +252,9 @@ async def _invoice_out(db: Db, row: FinanceInvoice) -> InvoiceOut:
         invoice_date=row.invoice_date,
         due_date=row.due_date,
         same_state=row.same_state,
+        supply_type=row.supply_type,
+        pos_state_code=row.pos_state_code,
+        buyer_gstin=row.buyer_gstin,
         taxable_paise=row.taxable_paise,
         opening=row.opening,
         cgst_paise=row.cgst_paise,
@@ -224,16 +265,7 @@ async def _invoice_out(db: Db, row: FinanceInvoice) -> InvoiceOut:
         credited_paise=credited,
         due_paise=max(0, row.total_paise - paid - credited),
         created_by=row.created_by_name,
-        lines=[
-            LineOut(
-                item=line.item,
-                hsn=line.hsn,
-                qty=float(line.qty),
-                rate_paise=line.rate_paise,
-                gst_rate=line.gst_rate,
-            )
-            for line in lines
-        ],
+        lines=[_line_out(line) for line in lines],
         payments=[
             PaymentOut(
                 id=str(payment.id),
@@ -362,6 +394,9 @@ async def list_invoices(
                 invoice_date=row.invoice_date,
                 due_date=row.due_date,
                 same_state=row.same_state,
+                supply_type=row.supply_type,
+                pos_state_code=row.pos_state_code,
+                buyer_gstin=row.buyer_gstin,
                 taxable_paise=row.taxable_paise,
                 opening=row.opening,
                 cgst_paise=row.cgst_paise,
@@ -372,16 +407,7 @@ async def list_invoices(
                 credited_paise=credited,
                 due_paise=max(0, row.total_paise - paid - credited),
                 created_by=row.created_by_name,
-                lines=[
-                    LineOut(
-                        item=line.item,
-                        hsn=line.hsn,
-                        qty=float(line.qty),
-                        rate_paise=line.rate_paise,
-                        gst_rate=line.gst_rate,
-                    )
-                    for line in inv_lines
-                ],
+                lines=[_line_out(line) for line in inv_lines],
                 payments=[
                     PaymentOut(
                         id=str(p.id),
@@ -399,19 +425,22 @@ async def list_invoices(
     return result
 
 
-@router.post("/invoices", response_model=InvoiceOut, status_code=201)
-async def create_invoice(
-    data: InvoiceCreate,
-    actor: Billing,
+async def _raise_invoice(
     db: Db,
-    request: Request,
-    response: Response,
-    idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
-) -> InvoiceOut:
+    actor: Actor,
+    data: InvoiceCreate,
+    idempotency_key: str,
+    ip: str | None,
+    quote_id: int | None = None,
+) -> tuple[FinanceInvoice, bool]:
+    """The invoice, and whether it already existed (a replay of the same request)."""
     tenant_id = actor.session.tenant_id
     if data.due_date < data.invoice_date:
         raise ApiError("due_before_invoice", "The due date cannot be before the invoice date.", 422)
-    taxable, cgst, sgst, igst = _totals(data.lines, data.same_state)
+    figures = _line_figures(data.lines, data.same_state, data.supply_type)
+    taxable = sum(f.taxable for f in figures)
+    cgst, sgst = sum(f.cgst for f in figures), sum(f.sgst for f in figures)
+    igst = sum(f.igst for f in figures)
     existing = await db.scalar(
         select(FinanceInvoice).where(
             FinanceInvoice.tenant_id == tenant_id,
@@ -423,9 +452,14 @@ async def create_invoice(
             existing.customer == data.customer.strip()
             and existing.total_paise == taxable + cgst + sgst + igst
         )
-        response.status_code = 200
-        return await _invoice_out(db, existing)
+        return existing, True
     await ensure_open(db, tenant_id, data.invoice_date)
+    # Link the invoice to its CRM customer: the one given, else the customer of its deal.
+    contact_id = data.contact_id
+    if contact_id is None and data.deal_ref and data.deal_ref.isdigit():
+        contact_id = await crm_overview.deal_customer(db, tenant_id, int(data.deal_ref))
+    if contact_id is not None and not await crm_overview.customer_exists(db, tenant_id, contact_id):
+        raise ApiError("customer_not_found", "That customer was not found.", 404)
     # Opening balances have their own series, so the invoice series stays continuous.
     count = await db.scalar(
         select(func.count())
@@ -438,9 +472,14 @@ async def create_invoice(
         customer=data.customer.strip(),
         customer_company=data.customer_company.strip(),
         deal_ref=data.deal_ref,
+        contact_id=contact_id,
+        quote_id=quote_id,
         invoice_date=data.invoice_date,
         due_date=data.due_date,
         same_state=data.same_state,
+        supply_type=data.supply_type,
+        pos_state_code=data.pos_state_code,
+        buyer_gstin=(data.buyer_gstin or "").strip().upper() or None,
         taxable_paise=taxable,
         cgst_paise=cgst,
         sgst_paise=sgst,
@@ -452,7 +491,7 @@ async def create_invoice(
     )
     db.add(row)
     await db.flush()
-    for position, line in enumerate(data.lines):
+    for position, (line, figure) in enumerate(zip(data.lines, figures, strict=True)):
         db.add(
             FinanceInvoiceLine(
                 tenant_id=tenant_id,
@@ -463,6 +502,12 @@ async def create_invoice(
                 qty=line.qty,
                 rate_paise=line.rate_paise,
                 gst_rate=line.gst_rate,
+                discount_paise=line.discount_paise,
+                unit=line.unit,
+                taxable_paise=figure.taxable,
+                cgst_paise=figure.cgst,
+                sgst_paise=figure.sgst,
+                igst_paise=figure.igst,
             )
         )
     await db.flush()
@@ -471,13 +516,111 @@ async def create_invoice(
         "finance.invoice_created",
         user_id=actor.user.id,
         tenant_id=tenant_id,
-        ip=request_ip(request),
+        ip=ip,
         details={
             "invoice": row.number,
             "total_paise": row.total_paise,
             "customer": (row.customer_company or row.customer)[:160],
+            **({"quote_id": quote_id} if quote_id else {}),
         },
     )
+    return row, False
+
+
+@router.post("/invoices", response_model=InvoiceOut, status_code=201)
+async def create_invoice(
+    data: InvoiceCreate,
+    actor: Billing,
+    db: Db,
+    request: Request,
+    response: Response,
+    idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
+) -> InvoiceOut:
+    row, replayed = await _raise_invoice(db, actor, data, idempotency_key, request_ip(request))
+    if replayed:
+        response.status_code = 200
+    return await _invoice_out(db, row)
+
+
+class FromQuoteIn(BaseModel):
+    invoice_date: date
+    due_date: date
+
+
+@router.post("/invoices/from-quote/{quote_id}", response_model=InvoiceOut, status_code=201)
+async def invoice_from_quote(
+    quote_id: int,
+    data: FromQuoteIn,
+    actor: Billing,
+    db: Db,
+    request: Request,
+    response: Response,
+) -> InvoiceOut:
+    """The tax invoice for an accepted CRM quote: its customer, lines, HSN codes and GST, exactly.
+    One invoice per quote; asking again returns the one already raised."""
+    tenant_id = actor.session.tenant_id
+    already = await db.scalar(
+        select(FinanceInvoice).where(
+            FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id == quote_id
+        )
+    )
+    if already is not None:
+        response.status_code = 200
+        return await _invoice_out(db, already)
+    from janus_api.crm import quotes as crm_quotes
+
+    quote = await crm_quotes.quote_for_invoice(db, tenant_id, quote_id)
+    if quote is None:
+        raise ApiError("quote_not_accepted", "Only an accepted quote can be invoiced.", 409)
+    missing = [str(n) for n, line in enumerate(quote.lines, 1) if not line.hsn]
+    if missing:
+        raise ApiError(
+            "hsn_missing",
+            f"Line {', '.join(missing)} of quote {quote.number} has no HSN or SAC code. Add it on"
+            " the accepted quote (Fix HSN), then raise the invoice.",
+            422,
+        )
+    lines = [
+        LineIn(
+            item=(line.description[:200] if len(line.description.strip()) >= 2 else f"Item {n}"),
+            hsn=str(line.hsn),
+            qty=line.quantity,
+            rate_paise=line.unit_price_paise,
+            gst_rate=line.gst_rate,
+            discount_paise=line.discount_paise,
+            unit=line.unit,
+        )
+        for n, line in enumerate(quote.lines, 1)
+        if line.unit_price_paise > 0
+    ]
+    if not lines:
+        raise ApiError("quote_empty", "This quote has nothing to invoice.", 422)
+    row, _ = await _raise_invoice(
+        db,
+        actor,
+        InvoiceCreate(
+            customer=quote.customer if len(quote.customer.strip()) >= 2 else "Customer",
+            customer_company=quote.company,
+            deal_ref=str(quote.deal_id),
+            contact_id=quote.contact_id,
+            invoice_date=data.invoice_date,
+            due_date=data.due_date,
+            same_state=quote.same_state,
+            supply_type=quote.supply_type,
+            pos_state_code=quote.pos_state_code,
+            buyer_gstin=quote.buyer_gstin,
+            lines=lines,
+        ),
+        f"quote:{quote.id}",
+        request_ip(request),
+        quote_id=quote.id,
+    )
+    if row.total_paise != quote.total_paise:
+        raise ApiError(
+            "totals_mismatch",
+            f"The invoice would not equal quote {quote.number}. Nothing was raised.",
+            409,
+        )
     return await _invoice_out(db, row)
 
 

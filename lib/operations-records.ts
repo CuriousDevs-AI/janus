@@ -18,6 +18,7 @@ import {
   TODAY,
   useOperationsStore,
 } from "@/lib/stores/operations-store";
+import { formatMoney } from "@/lib/format";
 
 /**
  * The stock ledger is kept on the server: the item master, batches, goods received and adjustments.
@@ -433,7 +434,7 @@ export async function requestAdjustment(
         "operations",
         TODAY,
         by,
-        row.status === "pending" ? `Requested adjustment ${change} (₹${value.toLocaleString("en-IN")}), waiting approval` : `Adjusted ${change}`,
+        row.status === "pending" ? `Requested adjustment ${change} (${formatMoney(value)}), waiting approval` : `Adjusted ${change}`,
       ),
     );
     return null;

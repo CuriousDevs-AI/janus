@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0e14" media="(prefers-color-scheme: dark)">
+  <title>You're offline · Janus</title>
+  <link rel="icon" href="/icons/icon-192.png">
+  <style>
+    :root { --bg: #ffffff; --surface: #f5f6f8; --fg: #0a1424; --muted: #5b6475; --border: #e3e6eb; --accent: #2563eb; --accent-fg: #ffffff; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0c0e14; --surface: #13161e; --fg: #e8eaf0; --muted: #9aa3b5; --border: #262b36; --accent: #3b82f6; } }
+    * { box-sizing: border-box; border-radius: 0; }
+    html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 440px; margin: 0 auto; padding: max(48px, env(safe-area-inset-top)) 16px 32px; display: flex; flex-direction: column; gap: 16px; }
+    .mark { width: 44px; height: 44px; }
+    h1 { font-size: 22px; line-height: 1.25; margin: 0; letter-spacing: -0.01em; }
+    p { margin: 0; color: var(--muted); }
+    .box { border: 1px solid var(--border); background: var(--surface); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+    .box strong { color: var(--fg); font-weight: 600; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    a.button, button { appearance: none; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font: inherit; font-size: 14px; font-weight: 500; padding: 10px 14px; min-height: 44px; text-decoration: none; display: inline-flex; align-items: center; cursor: pointer; }
+    a.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" fill="currentColor"><g transform="translate(50 50) rotate(45)"><path d="M-44.5-20.5V20.5H10.1V13.4H-37.4V-13.4H-24.15V-20.5Z"/><path d="M-44.5-20.5V20.5H10.1V13.4H-37.4V-13.4H-24.15V-20.5Z" transform="rotate(90)"/><path d="M-44.5-20.5V20.5H10.1V13.4H-37.4V-13.4H-24.15V-20.5Z" transform="rotate(180)"/><path d="M-44.5-20.5V20.5H10.1V13.4H-37.4V-13.4H-24.15V-20.5Z" transform="rotate(270)"/></g></svg>
+    <h1>You're offline</h1>
+    <p>This page needs a connection to Janus. Nothing on it was saved on this device, so it cannot open until you're back online.</p>
+    <div class="box" id="lists" hidden>
+      <strong>Your offline lists are on this device</strong>
+      <p>Today's tasks and your recent leads, as they were when Janus last updated them. You can mark tasks done, add notes, log calls and add leads; they are sent when you're back online.</p>
+      <div class="actions"><a class="button primary" href="/offline">Open offline lists</a></div>
+    </div>
+    <div class="box" id="none">
+      <strong>No offline lists on this device yet</strong>
+      <p>Sign in to Janus while online and your tasks for today and recent leads are kept here for times like this.</p>
+    </div>
+    <div class="actions"><button type="button" id="retry">Try again</button></div>
+  </main>
+  <script>
+    (function () {
+      var has = false;
+      try { has = !!window.localStorage.getItem("janus.offline.scope"); } catch (e) {}
+      document.getElementById("lists").hidden = !has;
+      document.getElementById("none").hidden = has;
+      document.getElementById("retry").addEventListener("click", function () { window.location.reload(); });
+      window.addEventListener("online", function () { window.location.reload(); });
+    })();
+  </script>
+</body>
+</html>

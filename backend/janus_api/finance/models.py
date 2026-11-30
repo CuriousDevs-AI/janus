@@ -78,9 +78,17 @@ class FinanceInvoice(Base):
     customer: Mapped[str] = mapped_column(String(160))
     customer_company: Mapped[str] = mapped_column(String(160), default="")
     deal_ref: Mapped[str | None] = mapped_column(String(80))
+    # The CRM customer this invoice is for (migration 0126); None for old, unlinked invoices.
+    contact_id: Mapped[int | None] = mapped_column(BigInteger)
+    # The CRM quote it was raised from; one invoice per quote.
+    quote_id: Mapped[int | None] = mapped_column(BigInteger)
     invoice_date: Mapped[date] = mapped_column(Date)
     due_date: Mapped[date] = mapped_column(Date)
     same_state: Mapped[bool] = mapped_column(Boolean)
+    # How GST applies (crm/gst.py SUPPLY_TYPES), the place of supply and the buyer's GSTIN.
+    supply_type: Mapped[str] = mapped_column(String(20), default="b2b", server_default="b2b")
+    pos_state_code: Mapped[str | None] = mapped_column(String(2))
+    buyer_gstin: Mapped[str | None] = mapped_column(String(15))
     taxable_paise: Mapped[int] = mapped_column(BigInteger)
     cgst_paise: Mapped[int] = mapped_column(BigInteger)
     sgst_paise: Mapped[int] = mapped_column(BigInteger)
@@ -100,7 +108,8 @@ class FinanceInvoiceLine(Base):
     __table_args__ = (
         UniqueConstraint("invoice_id", "position"),
         CheckConstraint("qty > 0 AND rate_paise > 0", name="ck_invoice_lines_amounts"),
-        CheckConstraint("gst_rate >= 0 AND gst_rate <= 28", name="ck_invoice_lines_gst"),
+        CheckConstraint("gst_rate >= 0 AND gst_rate <= 40", name="ck_invoice_lines_gst"),
+        CheckConstraint("discount_paise >= 0", name="ck_invoice_lines_discount"),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
     invoice_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("finance_invoices.id"))
@@ -109,7 +118,14 @@ class FinanceInvoiceLine(Base):
     hsn: Mapped[str] = mapped_column(String(8))
     qty: Mapped[Decimal] = mapped_column(Numeric(12, 3))
     rate_paise: Mapped[int] = mapped_column(BigInteger)
-    gst_rate: Mapped[int] = mapped_column(Integer)
+    gst_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    unit: Mapped[str | None] = mapped_column(String(10))
+    discount_paise: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    # Each line's own figures (equal CGST and SGST halves); None on invoices made before 0139.
+    taxable_paise: Mapped[int | None] = mapped_column(BigInteger)
+    cgst_paise: Mapped[int | None] = mapped_column(BigInteger)
+    sgst_paise: Mapped[int | None] = mapped_column(BigInteger)
+    igst_paise: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class FinancePayment(Base):

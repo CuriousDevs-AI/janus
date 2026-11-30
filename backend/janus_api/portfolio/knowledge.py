@@ -1,61 +1,83 @@
-"""What Janus knows about each company beyond its records, and finding the parts that answer a
-question.
+"""What Janus knows about each company beyond its records, as the Portfolio shows it: a thin
+adapter over the company's knowledge (janus_api.knowledge), so the Portfolio and Janus
+Intelligence read and write the same store as the Knowledge page.
 
-A fact is one line the owner approved ("Kavita Stores pays on the 20th"). A document is text the
-owner added (a policy, a contract, a note from the CA), kept in passages of about 1,200 characters.
-Janus may suggest a fact from a conversation; it waits for the owner and is never used until they
-approve it. Finding passages uses Postgres full-text search, so it needs no model and costs nothing.
+A fact is one line the owner approved ("Kavita Stores pays on the 20th"). A document is any
+other ready source (pasted text, a file, a web page), shown as its passages. Janus may suggest a
+fact from a conversation; it waits for the owner and is never used until they approve it.
 """
 
-import re
-import secrets
+from dataclasses import dataclass
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.ai.models import KnowledgeChunk, KnowledgeSource
 from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
+from janus_api.knowledge import retrieve, service
+from janus_api.knowledge import schemas as k
+from janus_api.knowledge.text import Piece
 from janus_api.org import overview as org
 from janus_api.portfolio import schemas
 from janus_api.portfolio.access import enter_company, readable_companies
-from janus_api.portfolio.models import PortfolioKnowledge
 
-PASSAGE = 1200
-
-
-def passages(text: str) -> list[str]:
-    """Splits a document at paragraph, then sentence, boundaries into passages of about 1,200
-    characters, so one passage answers one thing."""
-    parts: list[str] = []
-    current = ""
-    for piece in re.split(r"(?<=[.!?])\s+|\n\s*\n", text.strip()):
-        piece = piece.strip()
-        while len(piece) > PASSAGE:
-            parts.append(piece[:PASSAGE])
-            piece = piece[PASSAGE:]
-        if current and len(current) + len(piece) + 1 > PASSAGE:
-            parts.append(current)
-            current = ""
-        current = f"{current} {piece}".strip()
-    if current:
-        parts.append(current)
-    return parts
+FACTS = 30
+PASSAGES_PER_COMPANY = 2000
 
 
-def item_out(row: PortfolioKnowledge, company: str) -> schemas.KnowledgeItem:
+@dataclass
+class Known:
+    """A fact or a passage, as Janus Intelligence quotes it."""
+
+    title: str
+    body: str
+
+
+def _item(
+    source: KnowledgeSource, company: str, body: str, passage: int = 0
+) -> schemas.KnowledgeItem:
+    fact = source.type == "fact"
     return schemas.KnowledgeItem(
-        id=str(row.id),
-        companyId=str(row.tenant_id),
+        id=str(source.id),
+        companyId=str(source.tenant_id),
         company=company,
-        kind=row.kind,
-        status=row.status,
-        title=row.title,
-        body=row.body,
-        document=row.document,
-        passage=row.passage,
-        createdAt=row.created_at.isoformat(),
+        kind="fact" if fact else "document",
+        status="suggested" if source.status == "needs_review" else "approved",
+        title=source.name,
+        body=body,
+        document=None if fact else f"k{source.id}",
+        passage=passage,
+        createdAt=source.created_at.isoformat(),
     )
+
+
+async def _items(db: AsyncSession, tenant_id: int, company: str) -> list[schemas.KnowledgeItem]:
+    out: list[schemas.KnowledgeItem] = []
+    facts = await db.scalars(
+        select(KnowledgeSource)
+        .where(
+            KnowledgeSource.tenant_id == tenant_id,
+            KnowledgeSource.type == "fact",
+            KnowledgeSource.status.in_(("ready", "needs_review")),
+        )
+        .order_by(KnowledgeSource.id.desc())
+    )
+    out += [_item(row, company, row.content or "") for row in facts]
+    rows = await db.execute(
+        select(KnowledgeSource, KnowledgeChunk.content, KnowledgeChunk.chunk_index)
+        .join(KnowledgeChunk, KnowledgeChunk.source_id == KnowledgeSource.id)
+        .where(
+            KnowledgeSource.tenant_id == tenant_id,
+            KnowledgeSource.type != "fact",
+            KnowledgeSource.status == "ready",
+        )
+        .order_by(KnowledgeSource.id.desc(), KnowledgeChunk.chunk_index)
+        .limit(PASSAGES_PER_COMPANY)
+    )
+    out += [_item(row, company, body, index or 0) for row, body, index in rows]
+    return out
 
 
 async def list_knowledge(
@@ -67,13 +89,7 @@ async def list_knowledge(
         for tenant_id in await readable_companies(db, user_id):
             await set_context(db, user_id=user_id, tenant_id=tenant_id)
             company = await org.company(db, tenant_id)
-            rows = await db.scalars(
-                select(PortfolioKnowledge)
-                .where(PortfolioKnowledge.tenant_id == tenant_id)
-                .order_by(PortfolioKnowledge.id.desc())
-                .limit(500)
-            )
-            out += [item_out(row, company.name if company else "") for row in rows]
+            out += await _items(db, tenant_id, company.name if company else "")
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)
     return out
@@ -90,44 +106,25 @@ async def add(
     try:
         tenant_id = await enter_company(db, user_id, data.companyId, "owner")
         company = await org.company(db, tenant_id)
+        who = service.Who(tenant_id, user_id)
         if data.kind == "fact":
-            # The same fact twice (a double click, a retry) would only repeat itself in answers.
-            same = " ".join(data.body.split()).lower()
-            kept = await db.scalars(
-                select(PortfolioKnowledge.body).where(
-                    PortfolioKnowledge.tenant_id == tenant_id,
-                    PortfolioKnowledge.kind == "fact",
-                )
+            row = await service.add_fact(
+                db, who, k.FactIn(answer=data.body[:2000]), ip or "", review=False
             )
-            if any(" ".join(body.split()).lower() == same for body in kept):
-                raise ApiError("duplicate_fact", "Janus already knows this fact.", 409)
-            texts, document = [data.body], None
         else:
-            texts, document = passages(data.body), secrets.token_hex(8)
-        rows = [
-            PortfolioKnowledge(
-                tenant_id=tenant_id,
-                kind=data.kind,
-                status="approved",
-                title=data.title,
-                body=text,
-                document=document,
-                passage=index,
-                created_by=user_id,
+            row = await service.add_text(
+                db, who, k.TextIn(name=data.title, body=data.body), ip or "", review=False
             )
-            for index, text in enumerate(texts)
-        ]
-        db.add_all(rows)
-        await db.flush()
         record(
             db,
             "portfolio.knowledge_added",
             user_id=user_id,
             tenant_id=tenant_id,
             ip=ip,
-            details={"kind": data.kind, "passages": len(rows)},
+            details={"kind": data.kind, "passages": row.chunk_count},
         )
-        return [item_out(row, company.name if company else "") for row in rows]
+        items = await _items(db, tenant_id, company.name if company else "")
+        return [item for item in items if item.id == str(row.id)]
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)
 
@@ -135,15 +132,17 @@ async def add(
 async def suggest(db: AsyncSession, tenant_id: int, text: str) -> None:
     """Janus suggests a fact from a conversation; the caller is already in the company's context.
     It is used only after the owner approves it."""
-    db.add(
-        PortfolioKnowledge(
-            tenant_id=tenant_id,
-            kind="fact",
-            status="suggested",
-            title="Suggested by Janus",
-            body=text[:1000],
-        )
+    row = KnowledgeSource(
+        tenant_id=tenant_id,
+        type="fact",
+        name="Suggested by Janus",
+        content=text[:1000],
+        status="processing",
+        review=True,
     )
+    db.add(row)
+    await db.flush()
+    await service.write_passages(db, row, [Piece(row.content or "")])
 
 
 async def decide(
@@ -160,15 +159,11 @@ async def decide(
         raise ApiError("not_found", "Not found.", 404)
     try:
         tenant_id = await enter_company(db, user_id, company_id, "owner")
-        row = await db.get(PortfolioKnowledge, int(item_id))
+        row = await db.get(KnowledgeSource, int(item_id))
         if row is None or row.tenant_id != tenant_id:
             raise ApiError("not_found", "Not found.", 404)
         if approve:
-            row.status = "approved"
-        elif row.document:
-            await db.execute(
-                delete(PortfolioKnowledge).where(PortfolioKnowledge.document == row.document)
-            )
+            row.status, row.review = "ready", False
         else:
             await db.delete(row)
         record(
@@ -184,37 +179,30 @@ async def decide(
 
 
 async def relevant(
-    db: AsyncSession, tenant_id: int, question: str, limit: int = 4
-) -> tuple[list[PortfolioKnowledge], list[PortfolioKnowledge]]:
-    """For a question, under the company's own context: its approved facts (all of them, up to
-    30), and the document passages that best match the question's words."""
-    facts = list(
-        await db.scalars(
-            select(PortfolioKnowledge)
-            .where(
-                PortfolioKnowledge.tenant_id == tenant_id,
-                PortfolioKnowledge.kind == "fact",
-                PortfolioKnowledge.status == "approved",
-            )
-            .order_by(PortfolioKnowledge.id.desc())
-            .limit(30)
+    db: AsyncSession,
+    tenant_id: int,
+    question: str,
+    limit: int = 4,
+    areas: list[str] | None = None,
+) -> tuple[list[Known], list[Known]]:
+    """For a question, under the company's own context: its approved facts (the newest 30), and
+    the passages of its other knowledge that best match the question, from the same search the
+    chats use (Hindi and Hinglish included)."""
+    facts = await db.scalars(
+        select(KnowledgeSource)
+        .where(
+            KnowledgeSource.tenant_id == tenant_id,
+            KnowledgeSource.type == "fact",
+            KnowledgeSource.status == "ready",
+            *([KnowledgeSource.area.in_(areas)] if areas is not None else []),
         )
+        .order_by(KnowledgeSource.id.desc())
+        .limit(FACTS)
     )
-    words = " OR ".join(re.findall(r"[\w]{3,}", question, re.UNICODE)[:20])
-    if not words:
-        return facts, []
-    document = func.to_tsvector("simple", PortfolioKnowledge.title + " " + PortfolioKnowledge.body)
-    query = func.websearch_to_tsquery("simple", words)
-    found = list(
-        await db.scalars(
-            select(PortfolioKnowledge)
-            .where(
-                PortfolioKnowledge.tenant_id == tenant_id,
-                PortfolioKnowledge.kind == "document",
-                document.op("@@")(query),
-            )
-            .order_by(func.ts_rank(document, query).desc())
-            .limit(limit)
-        )
+    found = await retrieve.search(
+        db, question, limit=limit, types=("text", "file", "url"), areas=areas
     )
-    return facts, found
+    return (
+        [Known(row.name, row.content or "") for row in facts],
+        [Known(hit.source_name, hit.text) for hit in found.hits],
+    )

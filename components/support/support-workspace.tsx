@@ -39,6 +39,7 @@ import { useCrmLinkOptions } from "@/lib/record-links";
 import { formatRelativeTime, cn } from "@/lib/utils";
 import type { Ticket, TicketPriority, TicketStatus } from "@/lib/types";
 import { todayIso } from "@/lib/today";
+import { formatMoney } from "@/lib/format";
 
 const selectClass = "h-8 rounded-md border border-input bg-surface px-2 text-xs";
 const closed = (ticket: Ticket) => ticket.status === "resolved" || ticket.status === "closed";
@@ -319,7 +320,7 @@ function RenewalsView() {
           <Card key={r.id}>
             <CardContent className="grid gap-2 p-4 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium">{r.customerName} <span className="font-normal text-muted-foreground">· {r.owner} · ₹{r.value.toLocaleString("en-IN")}</span></span>
+                <span className="font-medium">{r.customerName} <span className="font-normal text-muted-foreground">· {r.owner} · {formatMoney(r.value)}</span></span>
                 <span className="flex gap-2">
                   <Badge variant={status === "lapsed" ? "danger" : status === "renewal due" ? "warning" : "neutral"}>{status}</Badge>
                   <Badge variant={health === "at risk" ? "danger" : health === "watch" ? "warning" : "success"}>{health}</Badge>

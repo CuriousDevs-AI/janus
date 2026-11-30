@@ -15,6 +15,7 @@ import { parseBlocks, plainText, sampleMarkup } from "@/lib/hr-document-content"
 import { downloadHrFile } from "@/lib/hr-payroll";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStatus, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrDocument } from "@/lib/types";
+import { formatDate } from "@/lib/format";
 
 export const letterTypes = ["Employment verification letter", "Experience letter", "Salary certificate", "Address proof letter", "Bonafide / no-objection letter"] as const;
 const link = (view: string, extra = "") => `/workspace/hr-people?view=${view}&workspace=hr-people${extra}`;
@@ -25,7 +26,7 @@ const forms: { title: string; fields: string[] }[] = [
   { title: "Nomination form (PF and insurance)", fields: ["Nominee name", "Relationship", "Date of birth", "Share (%)"] },
   { title: "Reimbursement claim form", fields: ["Expense date", "Category", "Amount", "Business purpose", "Receipt attached (yes or no)"] },
 ];
-const formText = (form: { title: string; fields: string[] }, name: string) => plainText(parseBlocks(`# ${form.title}\n${"\n"}**Employee:** ${name}\n**Date:** ${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}\n\n## Details\n${form.fields.map((field) => `- ${field}: ______________________`).join("\n")}\n\n## Declaration\nI confirm the details above are correct.\n\nSignature: ______________________`));
+const formText = (form: { title: string; fields: string[] }, name: string) => plainText(parseBlocks(`# ${form.title}\n${"\n"}**Employee:** ${name}\n**Date:** ${formatDate(new Date(), { day: "numeric", month: "long", year: "numeric" })}\n\n## Details\n${form.fields.map((field) => `- ${field}: ______________________`).join("\n")}\n\n## Declaration\nI confirm the details above are correct.\n\nSignature: ______________________`));
 
 function Tile({ icon, title, count, hint, href, action }: { icon: React.ReactNode; title: string; count?: number | string; hint: string; href?: string; action?: React.ReactNode }) {
   return <li className="flex flex-col justify-between gap-3 border border-border bg-surface p-4">

@@ -27,11 +27,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { TeamAnnouncement, TeamMessage, TeamPerson, TeamPostKind } from "@/components/team/types";
+import { formatDate, formatDateTime } from "@/lib/format";
 
 export const KUDOS_VALUES = ["Customer first", "Ownership", "Teamwork", "Going the extra mile", "Quality", "Learning"];
 
 const when = (iso: string) =>
-  new Intl.DateTimeFormat("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+  formatDateTime(iso, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 const COLORS = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2"];
 
@@ -204,9 +205,9 @@ export function PostCard({ item, onChanged }: { item: TeamMessage; onChanged: ()
     return (
       <article aria-label="Event" className="flex w-full max-w-lg overflow-hidden rounded-2xl border border-border bg-surface shadow-md">
         <div className="flex w-20 shrink-0 flex-col items-center justify-center bg-gradient-to-b from-accent to-[#7c3aed] py-4 text-white">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-white/85">{new Intl.DateTimeFormat("en-IN", { month: "short" }).format(start)}</span>
+          <span className="text-[11px] font-bold uppercase tracking-wider text-white/85">{formatDate(start, { month: "short" })}</span>
           <span className="text-3xl font-bold leading-none">{start.getDate()}</span>
-          <span className="mt-1 text-[10px] text-white/80">{new Intl.DateTimeFormat("en-IN", { weekday: "short" }).format(start)}</span>
+          <span className="mt-1 text-[10px] text-white/80">{formatDate(start, { weekday: "short" })}</span>
         </div>
         <div className="min-w-0 flex-1 p-4">
           <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-accent">Event</p>
@@ -264,9 +265,9 @@ export function PostCard({ item, onChanged }: { item: TeamMessage; onChanged: ()
     return (
       <article aria-label="Meeting" className="flex w-full max-w-lg overflow-hidden rounded-2xl border border-border bg-surface shadow-md">
         <div className="flex w-20 shrink-0 flex-col items-center justify-center bg-gradient-to-b from-info to-accent py-4 text-white">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-white/85">{new Intl.DateTimeFormat("en-IN", { month: "short" }).format(start)}</span>
+          <span className="text-[11px] font-bold uppercase tracking-wider text-white/85">{formatDate(start, { month: "short" })}</span>
           <span className="text-3xl font-bold leading-none">{start.getDate()}</span>
-          <span className="mt-1 text-[10px] text-white/80">{new Intl.DateTimeFormat("en-IN", { weekday: "short" }).format(start)}</span>
+          <span className="mt-1 text-[10px] text-white/80">{formatDate(start, { weekday: "short" })}</span>
         </div>
         <div className="min-w-0 flex-1 p-4">
           <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-info">Meeting</p>

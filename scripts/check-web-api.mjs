@@ -12,6 +12,9 @@ assert(
   "Set JANUS_TEST_EMAIL and JANUS_TEST_PASSWORD for a verified test account",
 );
 const cookies = new Map();
+// Outside production the session cookies carry the web port (janus_access_3000).
+const cookie = (name) =>
+  [...cookies].find(([key]) => key === name || new RegExp(`^${name}_\\d+$`).test(key))?.[1];
 async function request(path, options = {}) {
   const response = await fetch(origin + "/api/backend" + path, {
     ...options,
@@ -54,15 +57,15 @@ assert(
   !result.body.access_token && !result.body.refresh_token,
   "Tokens must not reach browser JavaScript",
 );
-assert(cookies.get("janus_access") && cookies.get("janus_refresh"));
+assert(cookie("janus_access") && cookie("janus_refresh"));
 result = await request("/me");
 assert.equal(result.response.status, 200);
 assert(result.body.user.email_verified_at, "Use a verified test account");
-const oldRefresh = cookies.get("janus_refresh");
+const oldRefresh = cookie("janus_refresh");
 result = await request("/auth/refresh", { method: "POST" });
 assert.equal(result.response.status, 200);
 assert.notEqual(
-  cookies.get("janus_refresh"),
+  cookie("janus_refresh"),
   oldRefresh,
   "Refresh token must rotate",
 );
@@ -132,7 +135,7 @@ assert.equal((await request(`/leads/${leadId}`)).body.stage, "qualified");
 assert.equal((await request(`/deals/${dealId}/events`)).body.length, 2);
 result = await request("/auth/logout", { method: "POST" });
 assert.equal(result.response.status, 200);
-assert(!cookies.get("janus_access") && !cookies.get("janus_refresh"));
+assert(!cookie("janus_access") && !cookie("janus_refresh"));
 assert.equal((await request("/me")).response.status, 401);
 console.log(
   "Passed: cookie sessions, CSRF, refresh, CSV idempotency, worker results, real lead/contact, saved deal/stage/history, logout.",

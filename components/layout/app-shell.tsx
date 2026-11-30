@@ -17,6 +17,7 @@ import { AnnouncementWatcher } from "@/components/team/team-posts";
 import { useAutoAway, useCallStatus, useStatusExpiry } from "@/lib/hooks/use-auto-status";
 import { useProfileStore } from "@/lib/stores/profile-store";
 import { loadAndApplyAppearance } from "@/lib/appearance";
+import { PwaRuntime } from "@/components/pwa/pwa-runtime";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
@@ -77,12 +78,15 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (needsPlan && pathname !== "/choose-plan") router.replace(`/choose-plan?next=${encodeURIComponent(pathname)}`);
   }, [needsPlan, pathname, router]);
-  // Until setup is done, only the portfolio and choose-plan pages are reachable.
-  const setupPages = ["/choose-plan", "/portfolio", "/verify-email", "/account"];
+  // Until setup is done, only the setup itself and the pages its steps send you to are reachable:
+  // the Portfolio (where the wizard is), choosing a plan, your account, inviting people (People &
+  // Access) and connecting lead sources.
+  const setupPages = ["/choose-plan", "/portfolio", "/verify-email", "/account", "/setup", "/lead-sources"];
   const onSetupPage = setupPages.some((prefix) => pathname === prefix || pathname.startsWith(prefix + "/"));
   React.useEffect(() => {
-    if (setupDone === false && !onSetupPage) router.replace("/portfolio?view=companies");
-  }, [setupDone, onSetupPage, router]);
+    const peopleStep = pathname === "/settings" && new URLSearchParams(window.location.search).get("tab") === "team";
+    if (setupDone === false && !onSetupPage && !peopleStep) router.replace("/portfolio?view=companies");
+  }, [setupDone, onSetupPage, pathname, router]);
   // Choosing a plan fills the screen, before any workspace.
   if (pathname === "/choose-plan") return <main className="h-dvh overflow-y-auto">{children}</main>;
   return (
@@ -94,6 +98,11 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
         {/* relative: hidden controls inside (a file picker's sr-only input) stay in the scrolling
             area instead of stretching the whole page below the screen. */}
         <main className="app-main relative flex-1 overflow-y-scroll">
+          {session.tenant.sandbox && (
+            <div role="status" className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning px-4 py-2 text-sm font-medium text-black sm:px-6">
+              <span>Sandbox: a copy for trying things out. Nothing is sent to customers from here: emails, WhatsApp messages and webhooks stop.</span>
+            </div>
+          )}
           {!session.user.email_verified_at && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-warning/30 bg-warning-muted px-6 py-3 text-sm">
               <p>Verify your email to connect lead sources.</p>
@@ -138,6 +147,7 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
       <CommandPalette />
       <AnnouncementWatcher />
       <StatusAutoManager />
+      <PwaRuntime />
     </div>
   );
 }

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import Numeric, func, or_, select
+from sqlalchemy import Numeric, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.names import document_key, party_key
@@ -872,6 +872,20 @@ async def invoiced_deals(db: AsyncSession, tenant_id: int) -> set[str]:
     return {str(ref) for ref in rows if ref}
 
 
+async def invoices_for_quotes(
+    db: AsyncSession, tenant_id: int, quote_ids: list[int]
+) -> dict[int, tuple[int, str]]:
+    """The invoice raised from each of these CRM quotes, as (invoice id, number)."""
+    if not quote_ids:
+        return {}
+    rows = await db.execute(
+        select(FinanceInvoice.quote_id, FinanceInvoice.id, FinanceInvoice.number).where(
+            FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id.in_(quote_ids)
+        )
+    )
+    return {int(q): (int(i), str(n)) for q, i, n in rows.all()}
+
+
 @dataclass(frozen=True)
 class AccountInvoice:
     id: int
@@ -902,11 +916,17 @@ ACCOUNT_LATEST = 10
 
 
 async def customer_account(
-    db: AsyncSession, tenant_id: int, deal_refs: set[str], names: list[str], today: date
+    db: AsyncSession,
+    tenant_id: int,
+    deal_refs: set[str],
+    names: list[str],
+    today: date,
+    contact_id: int | None = None,
 ) -> CustomerAccount | None:
-    """One CRM customer's invoices: those raised from one of their deals, and those to their
-    company or name (as `party_key` matches names). None when nothing matches. Opening balances
-    from before Janus count, since the customer owes them too."""
+    """One CRM customer's invoices: those linked to them by id, and, among invoices not yet linked
+    to anyone, those raised from one of their deals or to their company or name (as `party_key`
+    matches names). An invoice linked to another customer is never theirs, even at the same
+    company. None when nothing matches. Opening balances count, since the customer owes them too."""
     wanted = {party_key(name) for name in names if name.strip()}
     party = func.coalesce(func.nullif(FinanceInvoice.customer_company, ""), FinanceInvoice.customer)
     parties = [
@@ -916,11 +936,16 @@ async def customer_account(
         ).all()
         if wanted and party_key(str(name)) in wanted
     ]
-    matches = []
+    unlinked = []
     if parties:
-        matches.append(party.in_(parties))
+        unlinked.append(party.in_(parties))
     if deal_refs:
-        matches.append(FinanceInvoice.deal_ref.in_(sorted(deal_refs)))
+        unlinked.append(FinanceInvoice.deal_ref.in_(sorted(deal_refs)))
+    matches = []
+    if contact_id is not None:
+        matches.append(FinanceInvoice.contact_id == contact_id)
+    if unlinked:
+        matches.append(and_(FinanceInvoice.contact_id.is_(None), or_(*unlinked)))
     if not matches:
         return None
     paid = (
@@ -992,3 +1017,40 @@ async def customer_account(
         last_invoice_on=rows[0][2],
         latest=latest,
     )
+
+
+async def receivable_on(db: AsyncSession, tenant_id: int, day: date) -> int:
+    """What customers owed at the end of a day, in paise: each invoice raised by then, less what
+    was paid and the approved credit notes dated by then, counted only while still unpaid (as
+    `money` counts what is owed today)."""
+    paid = (
+        select(FinancePayment.invoice_id, func.sum(FinancePayment.amount_paise).label("paise"))
+        .where(FinancePayment.tenant_id == tenant_id, FinancePayment.paid_on <= day)
+        .group_by(FinancePayment.invoice_id)
+        .subquery()
+    )
+    credited = (
+        select(
+            FinanceCreditNote.invoice_id, func.sum(FinanceCreditNote.amount_paise).label("paise")
+        )
+        .where(
+            FinanceCreditNote.tenant_id == tenant_id,
+            FinanceCreditNote.status == "approved",
+            FinanceCreditNote.noted_on <= day,
+        )
+        .group_by(FinanceCreditNote.invoice_id)
+        .subquery()
+    )
+    balances = (
+        await db.execute(
+            select(
+                FinanceInvoice.total_paise
+                - func.coalesce(paid.c.paise, 0)
+                - func.coalesce(credited.c.paise, 0)
+            )
+            .outerjoin(paid, paid.c.invoice_id == FinanceInvoice.id)
+            .outerjoin(credited, credited.c.invoice_id == FinanceInvoice.id)
+            .where(FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.invoice_date <= day)
+        )
+    ).scalars()
+    return sum(max(0, int(b)) for b in balances)

@@ -24,8 +24,9 @@ import { projectPersonRefs } from "@/lib/timeline-team";
 import { repairMissingProjects } from "@/lib/project-records";
 import { mirrorMilestone, mirrorMilestoneStatus, mirrorNewProject, mirrorTask, mirrorTaskStatus, refreshMilestones, refreshProjectRecords, refreshTasks, setProjectRecordStatus } from "@/lib/project-records";
 import { message } from "@/lib/api/client";
+import { formatMoney } from "@/lib/format";
 
-const money = (value: number) => `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+const money = (value: number) => formatMoney(value);
 const selectClass = "h-9 w-full rounded-md border border-input bg-surface px-3 text-sm";
 
 /** Load the company's team members from the directory API (real mode only). */

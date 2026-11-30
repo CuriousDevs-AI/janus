@@ -35,6 +35,7 @@ import { ChatAvatar, ChatList, isChannel } from "@/components/team/chat-list";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { PostMenu } from "@/components/team/team-posts";
 import { can } from "@/lib/permissions";
+import { formatDate, formatDateTime } from "@/lib/format";
 
 const CHANNEL_NAME = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const REFRESH_MS = 4000;
@@ -250,7 +251,7 @@ export function TeamChat() {
   async function scheduleSend(body: string, sendAt: string) {
     if (!selected) return;
     try {
-      await api("/team/spaces/" + selected + "/schedule", {
+      await api(`/team/spaces/${selected}/schedule`, {
         method: "POST",
         body: JSON.stringify({ body, send_at: sendAt }),
       });
@@ -1174,7 +1175,7 @@ function SearchResults({ term, hits, onOpen }: {
                   <div className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground">
                     <span className="truncate font-medium text-foreground">{hit.spaceLabel}</span>
                     <time dateTime={hit.message.createdAt} className="shrink-0">
-                      {new Date(hit.message.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                      {formatDate(hit.message.createdAt, { day: "numeric", month: "short" })}
                     </time>
                   </div>
                   {hit.message.attachments.length > 0 ? (
@@ -1246,7 +1247,7 @@ function PinnedPanel({
                       <p className="text-xs font-medium text-foreground">{msg.author.name}</p>
                       <p className="mt-0.5 text-sm text-foreground">{msg.body}</p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {new Date(msg.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                        {formatDateTime(msg.createdAt, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
                         {msg.pinnedBy ? ` · Pinned by ${msg.pinnedBy.name}` : null}
                       </p>
                     </div>
@@ -1378,7 +1379,7 @@ function SavedPanel({
                       <p className="text-xs font-medium text-foreground">{msg.author.name}</p>
                       <p className="mt-0.5 line-clamp-3 text-sm text-foreground">{msg.body}</p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {new Date(msg.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                        {formatDateTime(msg.createdAt, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
                       </p>
                     </button>
                     <Button variant="ghost" size="sm" className="shrink-0 text-xs" onClick={() => void unsaveMessage(msg.id)}>
@@ -1498,7 +1499,7 @@ function ThreadsPanel({
                     <p className="text-xs font-medium text-foreground">{msg.author.name}</p>
                     <p className="mt-0.5 line-clamp-2 text-sm text-foreground">{msg.body}</p>
                     <p className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
-                      <span>{new Date(msg.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
+                      <span>{formatDateTime(msg.createdAt, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
                       {msg.replyCount > 0 ? <span className="inline-flex items-center gap-1"><ThreadIcon className="size-3" />{msg.replyCount} {msg.replyCount === 1 ? "reply" : "replies"}</span> : null}
                     </p>
                   </button>
@@ -1662,7 +1663,7 @@ function ChannelDetailPanel({
             {detail?.kind === "group" ? "Group details" : detail?.name ?? "Channel details"}
           </DialogTitle>
           <DialogDescription>
-            {detail ? `${detail.memberCount} member${detail.memberCount === 1 ? "" : "s"} · Created ${new Date(detail.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}` : "Loading…"}
+            {detail ? `${detail.memberCount} member${detail.memberCount === 1 ? "" : "s"} · Created ${formatDate(detail.createdAt, { day: "numeric", month: "short", year: "numeric" })}` : "Loading…"}
           </DialogDescription>
         </DialogHeader>
 
@@ -1856,7 +1857,7 @@ function ScheduledPanel({
                     <div className="min-w-0 flex-1">
                       <p className="line-clamp-2 text-sm text-foreground">{msg.body}</p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        Sends {new Date(msg.sendAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                        Sends {formatDateTime(msg.sendAt, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
                       </p>
                     </div>
                     <Button variant="ghost" size="sm" className="shrink-0 text-xs text-destructive" onClick={() => void cancel(msg.id)}>
@@ -2034,7 +2035,7 @@ function CallHistoryDialog({
                     <span className="text-muted-foreground">{CALL_ACTIONS[evt.action] ?? evt.action}</span>
                   </span>
                   <time className="shrink-0 text-xs text-muted-foreground" dateTime={evt.createdAt}>
-                    {new Date(evt.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                    {formatDateTime(evt.createdAt, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
                   </time>
                 </li>
               ))}
