@@ -58,6 +58,7 @@ WORDS: dict[str, str] = {
     "crm.report.deleted": "Deleted a report",
     "crm.report.scheduled": "Scheduled a report by email",
     "crm.report.unscheduled": "Stopped a report's emails",
+    "crm.report.exported": "Downloaded a report",
     "crm.sequence.created": "Created a sequence",
     "crm.sequence.updated": "Changed a sequence",
     "crm.sequence.steps_changed": "Changed a sequence's steps",
