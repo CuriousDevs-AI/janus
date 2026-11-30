@@ -145,7 +145,7 @@ export function ConnectNumber({ onConnected, first, initialWay = "facebook", way
       <div>
         <h2 className="text-sm font-semibold">{first ? "Connect your WhatsApp number" : "Add another number"}</h2>
         <p className="mt-1 text-xs text-muted-foreground">
-          Each number can feed its own CRM workspace and team. Already on AiSensy, WATI, Interakt or another provider?
+          Each number can feed its own pipeline and team. Already on AiSensy, WATI, Interakt or another provider?
           You can keep it there.
         </p>
       </div>

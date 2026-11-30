@@ -298,9 +298,9 @@ function RolesTab({ roles, loading, error, canEdit, onChanged }: { roles: Role[]
 /** CRM & Sales keeps its own workspaces (one per branch or product line) with their own members. */
 function CrmMembershipNote() {
   const session = useSession();
-  return <SectionCard title="CRM workspaces" description="A role decides whether someone opens CRM & Sales at all. Inside it, a company can keep several CRM workspaces (for a branch or a product line), and who works in each is set in CRM & Sales itself.">
-    {can(session, "settings:manage") ? <Button size="sm" variant="outline" asChild><Link href="/crm?workspace=crm-sales">Open CRM & Sales → CRM workspaces<ArrowRight className="size-3.5" /></Link></Button>
-      : <p className="text-xs text-muted-foreground">Ask someone who changes business settings to add people to a CRM workspace.</p>}
+  return <SectionCard title="Pipelines" description="A role decides whether someone opens CRM & Sales at all. Inside it, a company can keep several pipelines (for a branch or a product line), and who works in each is set in CRM & Sales itself.">
+    {can(session, "settings:manage") ? <Button size="sm" variant="outline" asChild><Link href="/crm?workspace=crm-sales">Open CRM & Sales → Pipelines<ArrowRight className="size-3.5" /></Link></Button>
+      : <p className="text-xs text-muted-foreground">Ask someone who changes business settings to add people to a pipeline.</p>}
   </SectionCard>;
 }
 

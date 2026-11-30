@@ -56,7 +56,7 @@ def compose(
     more = overdue + today - len(items)
     if more > 0:
         lines.append(f"- and {more} more")
-    lines += ["", "Open your Task Center in Janus to start."]
+    lines += ["", "Open Activities in Janus to start."]
     return subject, "\n".join(lines)
 
 

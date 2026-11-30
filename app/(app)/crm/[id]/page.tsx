@@ -138,7 +138,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
     <div className="mx-auto flex max-w-[1200px] flex-col gap-4 px-6 py-6">
       {/* Breadcrumb */}
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Link href="/crm?workspace=crm-sales" className="hover:text-foreground transition-colors">CRM Workspaces</Link>
+        <Link href="/crm?workspace=crm-sales" className="hover:text-foreground transition-colors">Pipelines</Link>
         <ChevronRight className="size-3" />
         <span className="text-foreground">{ws.name}</span>
       </div>
@@ -168,7 +168,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
             <Link href={`/deals?${q}`}>Deals</Link>
           </Button>
           {canManage && (
-            <Button size="sm" variant="ghost" className="size-7 p-0" title="Edit" aria-label="Edit workspace" onClick={() => setEditingGeneral(true)}>
+            <Button size="sm" variant="ghost" className="size-7 p-0" title="Edit" aria-label="Edit pipeline" onClick={() => setEditingGeneral(true)}>
               <Pencil className="size-3.5" />
             </Button>
           )}
@@ -250,7 +250,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
             </div>
           )}
           {pipeline.data && pipeline.data.stages.length === 0 && (
-            <p className="px-4 pb-3 text-[11px] text-muted-foreground">No open deals in this CRM.</p>
+            <p className="px-4 pb-3 text-[11px] text-muted-foreground">No open deals in this pipeline.</p>
           )}
         </section>
 
@@ -323,7 +323,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
               </div>
               <p className="mt-3 text-xs font-medium">No restrictions</p>
               <p className="mt-1 max-w-[260px] mx-auto text-[10px] leading-relaxed text-muted-foreground">
-                Everyone with CRM access can use this CRM{crm.data?.membersOpen ? ` (${crm.data.memberCount} ${crm.data.memberCount === 1 ? "person" : "people"} today)` : ""}. Add members to restrict it to specific people.
+                Everyone with CRM access can use this pipeline{crm.data?.membersOpen ? ` (${crm.data.memberCount} ${crm.data.memberCount === 1 ? "person" : "people"} today)` : ""}. Add members to restrict it to specific people.
               </p>
               {canManage && (
                 <Button size="sm" variant="outline" className="mt-3 h-7 text-[11px] gap-1" onClick={() => setAddingMember(true)}>
@@ -349,7 +349,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
                       <p className="text-[13px] font-medium leading-tight truncate">{m.memberName || `#${m.membershipId}`}</p>
                       <p className="mt-0.5 text-[10px] text-muted-foreground">
                         {m.role === "manager"
-                          ? "Can view all data, assign leads, and manage this CRM"
+                          ? "Can view all data, assign leads, and manage this pipeline"
                           : "Can view and edit their own leads and deals"}
                       </p>
                     </div>
@@ -392,7 +392,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
           <div className="border-t border-border bg-surface-2/30 px-4 py-2.5 flex items-start gap-2">
             <Shield className="size-3 mt-0.5 shrink-0 text-muted-foreground/50" />
             <p className="text-[10px] leading-relaxed text-muted-foreground">
-              When members are added, <strong className="text-foreground/70">only they</strong> can access this CRM&rsquo;s leads and deals. Without members, the workspace is open to everyone with CRM permission.
+              When members are added, <strong className="text-foreground/70">only they</strong> can access this pipeline&rsquo;s leads and deals. Without members, the pipeline is open to everyone with CRM permission.
             </p>
           </div>
         </section>
@@ -437,7 +437,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Remove member?</DialogTitle>
-            <DialogDescription>Remove <strong>{removingMember?.memberName}</strong> from this CRM.</DialogDescription>
+            <DialogDescription>Remove <strong>{removingMember?.memberName}</strong> from this pipeline.</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setRemovingMember(null)}>Cancel</Button>
@@ -472,7 +472,7 @@ function GeneralEditDialog({ open, onOpenChange, ws, busy, onSave }: {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Edit workspace</DialogTitle>
+          <DialogTitle>Edit pipeline</DialogTitle>
           <DialogDescription>Update &quot;{ws.name}&quot;.</DialogDescription>
         </DialogHeader>
         <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); onSave({ name: name.trim(), description: desc.trim() }); }}>
@@ -482,7 +482,7 @@ function GeneralEditDialog({ open, onOpenChange, ws, busy, onSave }: {
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="g-d">Description</Label>
-            <Textarea id="g-d" value={desc} onChange={(e) => setDesc(e.target.value)} rows={3} placeholder="What this CRM is for" />
+            <Textarea id="g-d" value={desc} onChange={(e) => setDesc(e.target.value)} rows={3} placeholder="What this pipeline is for" />
           </div>
           <p className="text-[11px] text-muted-foreground">Slug: <code className="font-mono">{ws.slug}</code> (auto-generated)</p>
           <DialogFooter>
@@ -524,7 +524,7 @@ function ArchiveDialog({ open, onOpenChange, crmName, isDefault, leadCount, deal
         <DialogFooter>
           <Button variant="secondary" onClick={() => { setTyped(""); onOpenChange(false); }}>Cancel</Button>
           <Button variant="destructive" disabled={busy || !ok || isDefault} onClick={onConfirm}>
-            {busy ? "Archiving…" : "Archive this CRM"}
+            {busy ? "Archiving…" : "Archive this pipeline"}
           </Button>
         </DialogFooter>
         {isDefault && <p className="text-xs text-warning">Default CRM cannot be archived.</p>}
@@ -548,12 +548,12 @@ function AddMemberDialog({ open, onOpenChange, available, loading, busy, onAdd }
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Add member</DialogTitle>
-          <DialogDescription>Give a person access to this CRM.</DialogDescription>
+          <DialogDescription>Give a person access to this pipeline.</DialogDescription>
         </DialogHeader>
         {loading ? (
           <div className="h-40 animate-pulse border border-border bg-surface-2" />
         ) : available.length === 0 ? (
-          <p className="py-4 text-sm text-muted-foreground">Everyone in the company is already in this CRM.</p>
+          <p className="py-4 text-sm text-muted-foreground">Everyone in the company is already in this pipeline.</p>
         ) : (
           <div className="space-y-4">
             <div className="flex flex-col gap-1.5">
@@ -576,7 +576,7 @@ function AddMemberDialog({ open, onOpenChange, available, loading, busy, onAdd }
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label>Role in this CRM</Label>
+              <Label>Role in this pipeline</Label>
               <Select value={role} onValueChange={setRole}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>

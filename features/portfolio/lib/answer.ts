@@ -149,6 +149,32 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   if (customer && !own && /owe|overdue|outstanding|invoice|due|pay/.test(q)) {
     return { text: `${unsupported}Janus has ${whose(customer.name)} sales here, not what they owe one by one: open ${whose(customer.company.name)} Finance, Receivables for their invoices. Sales before GST this period: ${inr(Number(customer.current))} (${inr(Number(customer.previous))} in the same days before).` };
   }
+  // "Top 5 customers", "top ten clients", "our 3 biggest customers": a ranked list of N (5 when the
+  // ask gives none) from the per-customer sales already in the summary.
+  const topN = topCustomersAsked(q);
+  if (topN !== null) {
+    const withBooks = scope.filter((item) => item.books);
+    if (!withBooks.length) return { text: scope.some((item) => item.money) ? "No customer has invoices in this period or the same days before." : "Customers come from the books, and money is not shared with your role." };
+    const rows: [string, string][] = [];
+    let fewest = Infinity;
+    for (const item of withBooks) {
+      const sales = Number(item.books!.current.netSales);
+      const buying = item.customers.filter((entry) => Number(entry.current) > 0);
+      fewest = Math.min(fewest, buying.length);
+      buying.slice(0, topN).forEach((entry, index) => {
+        const share = sales > 0 ? `, ${Math.round((Number(entry.current) / sales) * 100)}% of sales` : "";
+        rows.push([`${withBooks.length > 1 ? `${item.name} · ` : ""}${index + 1}. ${entry.name}`, `${inr(Number(entry.current))}${share} (${inr(Number(entry.previous))} in the same days before)`]);
+      });
+      if (!buying.length) rows.push([item.name, "No customer has invoices in this period yet"]);
+    }
+    // The summary carries each company's biggest buyers only (up to SUMMARY_BUYERS of them).
+    const short = fewest < topN
+      ? fewest >= SUMMARY_BUYERS
+        ? ` I have each company's ${SUMMARY_BUYERS} biggest buyers here, so this shows ${SUMMARY_BUYERS}, not ${topN}. Every customer's sales are in Finance, under Customer Master.`
+        : ` ${fewest === 0 ? "No customer" : `Only ${fewest} ${fewest === 1 ? "customer" : "customers"}`} bought in this period${withBooks.length > 1 ? " at one of the companies" : ""}, so the list is shorter than ${topN}.`
+      : "";
+    return { text: `${unsupported}${withBooks.length === 1 ? `The top ${topN} customers` : `Each company's top ${topN} customers`} this period, by sales before GST, with their share of sales.${short}`, rows };
+  }
   if (/biggest customer|top\s+\S*\s*customer|largest customer|main customer|concentrat|depend/.test(q)) {
     const rows = scope.filter((item) => item.books && item.customers.length).map((item): [string, string] => {
       const sales = Number(item.books!.current.netSales); const top = item.customers[0];
@@ -415,4 +441,20 @@ export function answerFromKnowledge(question: string, items: PortfolioKnowledgeI
     text: `From what you told Janus${found.every((entry) => entry.item.company === found[0].item.company) ? ` about ${found[0].item.company}` : ""}, word for word:`,
     rows: found.map(({ item }): [string, string] => [item.kind === "fact" ? "Fact" : item.title, item.body]),
   };
+}
+
+/** How many buyers per company the summary carries (backend portfolio/summary.py: customers). */
+const SUMMARY_BUYERS = 8;
+const NUMBER_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15, twenty: 20 };
+
+/** N from "top 5 customers", "top ten clients", "5 biggest customers" (5 when no number); null when not asked. */
+export function topCustomersAsked(q: string): number | null {
+  const n = "(\\d{1,3}|" + Object.keys(NUMBER_WORDS).join("|") + ")";
+  const who = "(?:customers|clients|buyers)";
+  const asked = q.match(new RegExp(`\\b${n}\\s+(?:top|biggest|largest|best)\\s+${who}\\b`)) ?? q.match(new RegExp(`\\b(?:top|biggest|largest|best)\\s+(?:${n}\\s+)?${who}\\b`));
+  if (!asked) return null;
+  const said = asked[1];
+  if (!said) return 5;
+  const value = NUMBER_WORDS[said] ?? Number(said);
+  return Number.isFinite(value) && value > 0 ? Math.min(value, 50) : 5;
 }
