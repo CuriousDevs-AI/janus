@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LostReasonFields } from "@/components/crm/lost-reason-fields";
+import { FieldLock } from "@/components/crm/field-lock";
+import { useFieldAccess } from "@/lib/field-access";
 import type { LostCategory } from "@/lib/lost-reasons";
 import {
   Dialog,
@@ -55,6 +57,10 @@ export function DealForm({
   const [lostReason, setLostReason] = useState(deal?.lostReason ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const fields = useFieldAccess();
+  // A saved deal's value the person's role hides or locks is left out of the save (unchanged).
+  const valueHidden = Boolean(deal) && fields.hidden("amount");
+  const valueLocked = Boolean(deal) && fields.readOnly("amount");
   return (
     <form
       onSubmit={async (event) => {
@@ -69,7 +75,7 @@ export function DealForm({
               method: deal ? "PUT" : "POST",
               body: JSON.stringify({
                 name: data.get("name"),
-                amount: data.get("amount"),
+                ...(valueHidden || valueLocked ? {} : { amount: data.get("amount") }),
                 stage,
                 expectedCloseAt: data.get("expectedCloseAt") || null,
                 lostCategory: stage === "lost" ? lostCategory || null : null,
@@ -105,8 +111,8 @@ export function DealForm({
           />
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="deal-amount">Value (₹)</Label>
+          {!valueHidden && <div className="space-y-1.5">
+            <Label htmlFor="deal-amount" className="flex items-center gap-1">Value (₹){valueLocked && <FieldLock label="Deal value" />}</Label>
             <Input
               id="deal-amount"
               name="amount"
@@ -114,7 +120,8 @@ export function DealForm({
               min="0"
               max="999999999999.99"
               step="0.01"
-              required
+              required={!valueLocked}
+              disabled={valueLocked}
               readOnly={amountFromItems}
               aria-describedby={amountFromItems ? "deal-amount-note" : undefined}
               defaultValue={deal?.amount ? String(Number(deal.amount)) : ""}
@@ -123,7 +130,7 @@ export function DealForm({
             {amountFromItems && (
               <p id="deal-amount-note" className="text-xs text-muted-foreground">From the deal&apos;s pricing, before GST.</p>
             )}
-          </div>
+          </div>}
           <div className="space-y-1.5">
             <Label htmlFor="deal-close">Expected close</Label>
             <Input

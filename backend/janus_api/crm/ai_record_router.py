@@ -14,8 +14,13 @@ from janus_api.core.deps import Db, require
 from janus_api.crm import ai_actions as acts
 from janus_api.crm import ai_record as rec
 from janus_api.crm.analytics_router import Context
+from janus_api.crm.field_security import FieldSecureRoute
 
-router = APIRouter(prefix="/v1/crm/ai/records", tags=["Janus Intelligence on records"])
+router = APIRouter(
+    prefix="/v1/crm/ai/records",
+    tags=["Janus Intelligence on records"],
+    route_class=FieldSecureRoute,
+)
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 
 

@@ -38,11 +38,12 @@ from janus_api.crm import (
 from janus_api.crm import (
     template_schemas as tpl_schemas,
 )
+from janus_api.crm.field_security import FieldSecureRoute
 from janus_api.crm.models import ContactEntry, Lead
 from janus_api.crm.record_access import ensure_visible
 from janus_api.org.overview import CompanyCalendar, company_calendar
 
-router = APIRouter(prefix="/v1", tags=["CRM"])
+router = APIRouter(prefix="/v1", tags=["CRM"], route_class=FieldSecureRoute)
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Writer = Annotated[Actor, Depends(require("leads:write"))]
 # Finding and merging duplicates looks across every rep's customers, so it needs company-wide reach.

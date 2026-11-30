@@ -356,6 +356,7 @@ WORDS: dict[str, str] = {
     "role.created": "Created a role",
     "role.updated": "Changed a role",
     "role.deleted": "Deleted a role",
+    "role.field_access_changed": "Changed which CRM fields a role can see or edit",
     # Company profile and locations
     "organization.renamed": "Renamed the company",
     "organization.location_added": "Added a company location",

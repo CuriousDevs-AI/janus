@@ -19,6 +19,7 @@ import { useApi } from "@/lib/api/use-api";
 import { useAllRows } from "@/lib/api/use-all-rows";
 import { can } from "@/lib/permissions";
 import { RoleEditor, rolePowers } from "@/components/business/role-editor";
+import { FieldAccessCard } from "@/components/business/field-access-card";
 import { mayOpenWorkspace, roleLabel } from "@/lib/access";
 import { workspaceDefinitions } from "@/lib/workspace-config";
 import { formatDate } from "@/lib/format";
@@ -290,6 +291,7 @@ function RolesTab({ roles, loading, error, canEdit, onChanged }: { roles: Role[]
     <SectionCard title="Built-in roles" description="Set by Janus and read-only. To let one person into one more department, give them extra access in Members instead.">
       {loading ? <p className="text-sm text-muted-foreground">Loading roles…</p> : <ul className="grid gap-3 md:grid-cols-2">{builtIn.map(card)}</ul>}
     </SectionCard>
+    <FieldAccessCard canEdit={canEdit} />
     <CrmMembershipNote />
     {editing && <RoleEditor role={editing.role} from={editing.from} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
   </div>;

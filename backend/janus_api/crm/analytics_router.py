@@ -21,11 +21,14 @@ from janus_api.core.reports import Report
 from janus_api.crm import analytics as engine
 from janus_api.crm.ai_actions import ActionOut
 from janus_api.crm.crm_access import crm_scope
+from janus_api.crm.field_security import FieldSecureRoute
 from janus_api.crm.models import Lead
 from janus_api.crm.schemas import _SOURCE_LABELS
 from janus_api.org.overview import company_calendar
 
-router = APIRouter(prefix="/v1/crm/analytics", tags=["CRM analytics"])
+router = APIRouter(
+    prefix="/v1/crm/analytics", tags=["CRM analytics"], route_class=FieldSecureRoute
+)
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 CHANNELS = ("whatsapp", "email")
 

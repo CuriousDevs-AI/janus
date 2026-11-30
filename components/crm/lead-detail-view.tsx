@@ -13,6 +13,8 @@ import { can } from "@/lib/permissions";
 import { useApi } from "@/lib/api/use-api";
 import { rememberOpenedLead } from "@/lib/offline/sync";
 import { LeadScoreBadge } from "@/components/crm/leads/lead-score-badge";
+import { FieldLock } from "@/components/crm/field-lock";
+import { useFieldAccess } from "@/lib/field-access";
 import type { Activity, Contact, CrmTag, Deal, DealEvent, DealItem, Lead, LeadEvent, LeadNote, LeadScore } from "@/lib/api/types";
 import { useSession } from "@/components/auth/session-provider";
 import { ActivityForm } from "@/components/crm/activity-form";
@@ -226,6 +228,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   const id = encodeURIComponent(leadId);
   const session = useSession();
   const writable = can(session, "leads:write");
+  const fields = useFieldAccess();
   const lead = useApi<Lead>(`/leads/${id}`);
   const deal = useApi<Deal>(lead.data?.dealId ? `/deals/${encodeURIComponent(lead.data.dealId)}` : null);
   const dealEvents = useApi<DealEvent[]>(deal.data ? `/deals/${encodeURIComponent(deal.data.id)}/events?limit=50` : null);
@@ -534,14 +537,14 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
     <Section title="Customer">
       <div className="mt-3 space-y-2.5 text-sm">
         <div className="flex items-start justify-between gap-2"><span className="text-xs text-muted-foreground">Name</span><span className="text-right text-xs font-medium">{displayName}</span></div>
-        <div className="flex items-start justify-between gap-2">
-          <span className="text-xs text-muted-foreground">Mobile</span>
+        {!fields.hidden("phone") && <div className="flex items-start justify-between gap-2">
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">Mobile{fields.readOnly("phone") && <FieldLock label="Phone number" />}</span>
           {contactData.phone ? <a href={`tel:${contactData.phone.replace(/[^\d+]/g, "")}`} className="text-xs font-medium text-accent hover:underline">{contactData.phone}</a> : <span className="text-xs text-muted-foreground">—</span>}
-        </div>
-        <div className="flex items-start justify-between gap-2">
-          <span className="shrink-0 text-xs text-muted-foreground">Email</span>
+        </div>}
+        {!fields.hidden("email") && <div className="flex items-start justify-between gap-2">
+          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</span>
           {contactData.email ? <a href={`mailto:${encodeURIComponent(contactData.email)}`} className="break-all text-right text-xs font-medium text-accent hover:underline">{contactData.email}</a> : <span className="text-xs text-muted-foreground">—</span>}
-        </div>
+        </div>}
         {contactData.company && <div className="flex items-start justify-between gap-2"><span className="text-xs text-muted-foreground">Company</span><span className="text-right text-xs font-medium">{contactData.company}</span></div>}
       </div>
       <Button size="sm" variant="secondary" asChild className="mt-4 w-full">
@@ -554,10 +557,10 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
     <Section title="Lead details">
       <dl className="mt-3 space-y-2.5 text-xs">
         <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Source</dt><dd><SourceBadge source={leadData.source} /></dd></div>
-        <div className="flex items-start justify-between gap-3">
-          <dt className="text-muted-foreground">Owner</dt>
+        {!fields.hidden("owner") && <div className="flex items-start justify-between gap-3">
+          <dt className="flex items-center gap-1 text-muted-foreground">Owner{fields.readOnly("owner") && <FieldLock label="Owner" />}</dt>
           <dd>
-            {!can(session, "leads:assign") ? (
+            {!can(session, "leads:assign") || fields.readOnly("owner") ? (
               leadData.ownerId ? <span className="font-medium">{owner}</span>
                 : writable ? <button type="button" disabled={busy} onClick={() => void claim()} className="border border-accent/40 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-50">Claim</button>
                 : <span className="text-muted-foreground">Unassigned</span>
@@ -572,7 +575,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
               </Select>
             )}
           </dd>
-        </div>
+        </div>}
         <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Created</dt><dd className="text-right font-medium">{formatDateTime(leadData.createdAt)}</dd></div>
         <div className="flex items-start justify-between gap-3">
           <dt className="text-muted-foreground">Lead age</dt>
@@ -751,6 +754,9 @@ function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team, canAssig
   const [company, setCompany] = useState(lead.company);
   const [requirement, setRequirement] = useState(lead.requirement);
   const [ownerId, setOwnerId] = useState(lead.ownerId ?? "unassigned");
+  const fields = useFieldAccess();
+  const mayChange = (key: "phone" | "email") => !fields.hidden(key) && !fields.readOnly(key);
+  const mayAssign = canAssign && !fields.hidden("owner") && !fields.readOnly("owner");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -760,12 +766,12 @@ function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team, canAssig
           e.preventDefault();
           onSave({
             name: name.trim(),
-            phone: phone.trim() || null,
-            email: email.trim() || null,
+            ...(mayChange("phone") ? { phone: phone.trim() || null } : {}),
+            ...(mayChange("email") ? { email: email.trim() || null } : {}),
             company: company.trim(),
             requirement: requirement.trim(),
             // The owner is sent only when someone who may assign changed it.
-            ...(canAssign && ownerId !== (lead.ownerId ?? "unassigned") ? { _ownerId: ownerId === "unassigned" ? null : ownerId } : {}),
+            ...(mayAssign && ownerId !== (lead.ownerId ?? "unassigned") ? { _ownerId: ownerId === "unassigned" ? null : ownerId } : {}),
           });
         }}>
           <div className="flex flex-col gap-1.5">
@@ -773,20 +779,20 @@ function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team, canAssig
             <Input id="le-name" value={name} onChange={(e) => setName(e.target.value)} required />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="le-phone">Phone</Label>
-              <Input id="le-phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="le-email">Email</Label>
-              <Input id="le-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-            </div>
+            {!fields.hidden("phone") && <div className="flex flex-col gap-1.5">
+              <Label htmlFor="le-phone" className="flex items-center gap-1">Phone{fields.readOnly("phone") && <FieldLock label="Phone number" />}</Label>
+              <Input id="le-phone" type="tel" value={phone} disabled={fields.readOnly("phone")} onChange={(e) => setPhone(e.target.value)} />
+            </div>}
+            {!fields.hidden("email") && <div className="flex flex-col gap-1.5">
+              <Label htmlFor="le-email" className="flex items-center gap-1">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</Label>
+              <Input id="le-email" type="email" value={email} disabled={fields.readOnly("email")} onChange={(e) => setEmail(e.target.value)} />
+            </div>}
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="le-company">Company</Label>
             <Input id="le-company" value={company} onChange={(e) => setCompany(e.target.value)} />
           </div>
-          {canAssign && (
+          {mayAssign && (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="le-owner">Owner</Label>
               <Select value={ownerId} onValueChange={setOwnerId}>

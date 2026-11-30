@@ -15,6 +15,8 @@ import { useSession } from "@/components/auth/session-provider";
 import { ActivityForm } from "@/components/crm/activity-form";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { FieldLock } from "@/components/crm/field-lock";
+import { useFieldAccess } from "@/lib/field-access";
 import { DealItemsEditor } from "@/components/crm/deal-items";
 import { ContactConversation } from "@/components/chat/contact-conversation";
 import { CustomerCalls } from "@/components/calls/customer-call";
@@ -125,6 +127,8 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   const id = encodeURIComponent(dealId);
   const session = useSession();
   const canWrite = can(session, "leads:write");
+  const fields = useFieldAccess();
+  const valueHidden = fields.hidden("amount");
   const drawer = variant === "drawer";
 
   const result = useApi<Deal>(`/deals/${id}`);
@@ -251,10 +255,10 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             )}
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-6">
-            <div>
-              <span className="text-xs text-muted-foreground">Value</span>
+            {!valueHidden && deal.amount != null && <div>
+              <span className="flex items-center gap-1 text-xs text-muted-foreground">Value{fields.readOnly("amount") && <FieldLock label="Deal value" />}</span>
               <p className="flex items-center gap-1 text-xl font-semibold"><IndianRupee className="size-4" />{formatCurrencyINR(Number(deal.amount), false).replace("₹", "").trim()}</p>
-            </div>
+            </div>}
             {deal.expectedCloseAt && (
               <div>
                 <span className="text-xs text-muted-foreground">Expected close</span>
@@ -332,7 +336,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
 
       {/* Tabs */}
       <div className="flex gap-1 overflow-x-auto border-b border-border">
-        {(["overview", "pricing", "quotes", "history", "documents"] as const).map((t) => (
+        {(["overview", "pricing", "quotes", "history", "documents"] as const).filter((t) => !valueHidden || (t !== "pricing" && t !== "quotes")).map((t) => (
           <button
             key={t}
             type="button"
@@ -374,7 +378,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 <p className="mt-4 text-xs text-muted-foreground">Created {formatDateTime(deal.createdAt)} · updated {formatDateTime(deal.updatedAt)}</p>
               </section>
 
-              <DealCredit deal={deal} canAssign={can(session, "leads:assign")} onChanged={() => { result.reload(); history.reload(); }} />
+              {!fields.hidden("owner") && <DealCredit deal={deal} canAssign={can(session, "leads:assign") && !fields.readOnly("owner")} onChanged={() => { result.reload(); history.reload(); }} />}
 
               {deal.requirement && (() => {
                 const rs = REQ_STATUS[deal.requirementStatus] ?? REQ_STATUS.received;
@@ -538,7 +542,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
         </div>
       )}
 
-      {tab === "pricing" && (
+      {tab === "pricing" && !valueHidden && (
         <section className="border border-border bg-surface p-4">
           <div className="mb-4">
             <h2 className="text-sm font-semibold">Pricing</h2>
@@ -552,14 +556,14 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               dealId={deal.id}
               items={dealItems.data}
               onChanged={() => { dealItems.reload(); result.reload(); }}
-              readOnly={!canWrite}
+              readOnly={!canWrite || fields.readOnly("amount")}
               closed={isWon || isLost}
             />
           )}
         </section>
       )}
 
-      {tab === "quotes" && (
+      {tab === "quotes" && !valueHidden && (
         <DealQuotes
           dealId={deal.id}
           dealClosed={isWon || isLost}

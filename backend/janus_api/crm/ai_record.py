@@ -643,7 +643,11 @@ def facts_data(f: Facts) -> dict[str, Any]:
             if f.chat.awaiting_since
             else None,
         }
-    return data
+    # A field hidden from the asker's role is never read by the model (crm/field_security).
+    from janus_api.crm import field_security
+
+    redacted: dict[str, Any] = field_security.redact_keys(data, field_security.current().hidden)
+    return redacted
 
 
 # ── Risks and the next step: rules, always ──

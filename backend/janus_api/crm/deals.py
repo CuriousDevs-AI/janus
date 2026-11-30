@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Select, and_, exists, func, or_, select
+from sqlalchemy import Select, and_, exists, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
@@ -18,6 +18,7 @@ from janus_api.core import paging
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
+from janus_api.crm.field_security import searchable
 from janus_api.crm.models import Activity, Contact, Deal, DealHistory, DealItem, DealSplit, Lead
 from janus_api.crm.service import set_lost, visible_owners
 
@@ -202,8 +203,8 @@ def _deal_where(f: DealFilters, today: date, at: datetime) -> list[Any]:
             Deal.name.ilike(pattern)
             | Contact.name.ilike(pattern)
             | Contact.company.ilike(pattern)
-            | Contact.phone_e164.ilike(pattern)
-            | Contact.email.ilike(pattern)
+            | (Contact.phone_e164.ilike(pattern) if searchable("phone") else false())
+            | (Contact.email.ilike(pattern) if searchable("email") else false())
         )
     return where
 
@@ -450,6 +451,8 @@ async def apply_update(
     screen and a workflow's Update the deal step both change deals here. False: nothing changed."""
     if deal.version != data.version:
         raise ApiError("stale_deal", "This deal changed. Refresh it before saving again.", 409)
+    if data.amount is None:
+        data.amount = deal.amount
     if not amount_from_quote and format(data.amount, ".2f") != format(deal.amount, ".2f"):
         has_items = await db.scalar(
             select(DealItem.id).where(
