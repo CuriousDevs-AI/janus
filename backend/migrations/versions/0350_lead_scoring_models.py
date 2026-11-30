@@ -16,7 +16,7 @@
   learned models, and ask for leads to be rescored after retraining (INSERT on crm_jobs).
 
 Revision ID: 0350
-Revises: 0320
+Revises: 0330
 """
 
 from collections.abc import Sequence
@@ -26,7 +26,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0350"
-down_revision: str = "0320"
+down_revision: str = "0330"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -120,7 +120,7 @@ def upgrade() -> None:
     op.execute("GRANT SELECT, INSERT, UPDATE ON crm_scoring_learned TO janus_worker")
     op.execute("GRANT SELECT ON crm_custom_field_defs, crm_custom_field_vals TO janus_worker")
     # After retraining, the worker asks for the model's open leads to be rescored.
-    op.execute("GRANT INSERT ON crm_jobs TO janus_worker")
+    # INSERT on crm_jobs for the worker is already granted by 0290 (workflow time triggers).
 
     op.execute(
         """CREATE FUNCTION public.scoring_retrain_due(max_rows integer)
@@ -152,7 +152,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DROP FUNCTION IF EXISTS public.scoring_retrain_due(integer)")
-    op.execute("REVOKE INSERT ON crm_jobs FROM janus_worker")
     op.execute("REVOKE SELECT ON crm_custom_field_defs, crm_custom_field_vals FROM janus_worker")
     op.drop_index("ix_crm_lead_scores_tenant_grade", table_name="crm_lead_scores")
     op.drop_index("ix_crm_lead_scores_tenant_score", table_name="crm_lead_scores")
