@@ -1078,9 +1078,11 @@ async def close_follow_ups(
     deal_id: int | None,
     why: str,
     sources: tuple[str, ...] = SYSTEM_FOLLOW_UPS,
+    kinds: tuple[str, ...] | None = None,
 ) -> int:
     """A deal won or lost, or a lead lost: its open follow-up reminders are withdrawn, so they
-    leave the Task Center and nobody calls a customer about a decided deal. Returns how many."""
+    leave the Task Center and nobody calls a customer about a decided deal. Returns how many.
+    Withdrawn tasks are not completed, so they never count as calls made."""
     links = [Activity.lead_id == lead_id] if lead_id else []
     links += [Activity.deal_id == deal_id] if deal_id else []
     if not links:
@@ -1092,6 +1094,7 @@ async def close_follow_ups(
                 Activity.tenant_id == tenant_id,
                 or_(*links),
                 Activity.source.in_(sources),
+                *([Activity.kind.in_(kinds)] if kinds else []),
                 Activity.completed_at.is_(None),
                 Activity.deleted_at.is_(None),
             )
