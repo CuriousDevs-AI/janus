@@ -69,6 +69,32 @@ async def test_concurrent_refresh_only_one_wins(
     assert sorted(r.status_code for r in results) == [200, 401]
 
 
+async def test_signed_in_requests_never_wait_on_the_person_or_session_row(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    account = await signup(client, mailbox)
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE sessions SET last_used_at = :at"), {"at": now() - timedelta(minutes=5)}
+        )
+    # Another request holds both rows (a profile save, a busy request of the same session): a
+    # signed-in request still answers at once, and leaves the last-used time to that one.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("SELECT 1 FROM users WHERE email = :e FOR UPDATE"), {"e": account.email}
+        )
+        await db.execute(text("SELECT 1 FROM sessions FOR UPDATE"))
+        me = await asyncio.wait_for(client.get("/v1/me", headers=account.headers), 5)
+        assert me.status_code == 200
+    async with admin_engine.connect() as db:
+        stale = await db.scalar(text("SELECT max(last_used_at) FROM sessions"))
+    assert stale < now() - timedelta(minutes=4)
+    assert (await client.get("/v1/me", headers=account.headers)).status_code == 200
+    async with admin_engine.connect() as db:
+        used = await db.scalar(text("SELECT max(last_used_at) FROM sessions"))
+    assert used > now() - timedelta(minutes=1)
+
+
 async def test_session_revocation(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
     first = await signup(client, mailbox)
     second = await login(client, first.email)

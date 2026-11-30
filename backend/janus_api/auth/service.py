@@ -257,8 +257,9 @@ async def authenticate(db: AsyncSession, token: str, ip: str | None = None) -> A
     checked too (core/deps.current_actor passes it for every signed-in request)."""
     user_id, tenant_id, session_id = decode_access(token)
     await set_context(db, user_id=user_id, tenant_id=tenant_id)
-    # Lock account before session writes, including concurrent revoke/refresh requests.
-    user = await active_user(db, user_id, lock=True)
+    # No row lock: it would be held for the whole request, so one person's requests would run one
+    # at a time and anyone saving a row that names this person would wait for them.
+    user = await active_user(db, user_id)
     session = await db.scalar(
         select(Session).where(
             Session.id == session_id,
@@ -272,8 +273,25 @@ async def authenticate(db: AsyncSession, token: str, ip: str | None = None) -> A
         raise ApiError("unauthorized", "Invalid or expired session.", 401)
     member, role = await org.membership(db, user_id, tenant_id)
     missing = await two_step.enforce_policy(db, session, user, ip)
-    session.last_used_at = now()
+    await mark_used(db, session)
     return Actor(user, session, role.name, org.permissions_of(member, role), missing)
+
+
+USE_INTERVAL = timedelta(minutes=1)
+
+
+async def mark_used(db: AsyncSession, session: Session) -> None:
+    """Notes when the session was last used (the idle sign-out reads it), at most once a minute and
+    without waiting: if another request of the same session holds the row, that one notes it."""
+    if session.last_used_at > now() - USE_INTERVAL:
+        return
+    free = select(Session.id).where(Session.id == session.id).with_for_update(skip_locked=True)
+    await db.execute(
+        update(Session)
+        .where(Session.id.in_(free.scalar_subquery()))
+        .values(last_used_at=now())
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:

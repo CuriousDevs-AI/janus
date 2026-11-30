@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.business import overview as business
 from janus_api.business import service as business_service
-from janus_api.core.db import session_factory
+from janus_api.core.db import side_session_factory
 from janus_api.core.names import party_key
 from janus_api.core.tenancy import set_context
 from janus_api.crm import overview as crm
@@ -650,7 +650,7 @@ async def _read_company(
     so the parallel sessions stay read-only and cannot deadlock via FK-check ShareLock waits.
     """
     local_trade: dict[int, Trade] = {}
-    async with session_factory()() as conn:
+    async with side_session_factory()() as conn:
         await set_context(conn, user_id=user_id, tenant_id=tenant_id)
         result = await company_summary(
             conn,
@@ -811,7 +811,7 @@ async def _summary_uncached(
     # closed before the parallel reads, so it cannot hold a transaction lock they wait on.
     resolved: list[tuple[int, org.Company, list[str]]] = []  # (tenant_id, company, permissions)
     names: set[str] = set()
-    async with session_factory()() as setup:
+    async with side_session_factory()() as setup:
         await set_context(setup, user_id=user_id, tenant_id=current_tenant)
         limits = (await preferences.read(setup, user_id)).thresholds
         readable = await readable_companies(setup, user_id)
