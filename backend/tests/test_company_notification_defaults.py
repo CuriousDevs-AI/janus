@@ -80,7 +80,7 @@ async def test_a_company_default_reaches_people_who_did_not_choose(
             {"t": owner.tenant_id},
         )
     assert details is not None
-    assert "lead_assigned email on" in details and "quote_viewed bell off" in details
+    assert "Lead given to you: email on" in details and "Quote opened: bell off" in details
     assert "lead_assigned bell off" in details
 
 

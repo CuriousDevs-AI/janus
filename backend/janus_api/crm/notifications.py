@@ -737,16 +737,25 @@ async def put_company_defaults(
 
 
 def _changes(before: CompanyPrefsOut, after: CompanyPrefsOut) -> list[str]:
-    """What changed, in words for the audit log: "lead_assigned email on", "… bell locked"."""
+    """What changed, in words for the audit log: "Lead given to you: email on", "…: bell locked"."""
     words = {"inApp": "bell", "push": "browser", "email": "email"}
+    labels = {
+        "lead_assigned": "Lead given to you",
+        "quote_viewed": "Quote opened",
+        "quote_accepted": "Quote accepted",
+        "quote_declined": "Quote declined",
+        "customer_waiting": "Customer waiting for a reply",
+    }
     out: list[str] = []
     for old, new in zip(before.items, after.items, strict=True):
         for key, word in words.items():
             was, now_is = getattr(old, key), getattr(new, key)
             if was is not None and was != now_is:
-                out.append(f"{new.kind} {word} {'on' if now_is else 'off'}")
+                name = labels.get(new.kind, new.kind)
+                out.append(f"{name}: {word} {'on' if now_is else 'off'}")
         for key in sorted(set(old.locked) ^ set(new.locked)):
-            out.append(f"{new.kind} {words[key]} {'locked' if key in new.locked else 'unlocked'}")
+            state = "locked" if key in new.locked else "unlocked"
+            out.append(f"{labels.get(new.kind, new.kind)}: {words[key]} {state}")
     return out
 
 
