@@ -288,8 +288,10 @@ export default function DealsPage() {
       )}
 
       {view === "board" ? (
-        <div className="flex min-h-0 flex-1 overflow-x-auto px-4 py-3 sm:px-6">
-          <div className="flex min-h-0 flex-1 gap-3">
+        // Phones stack the stages one under another (the page scrolls); wider screens lay them side
+        // by side, each column scrolling on its own.
+        <div className="flex min-h-0 flex-1 px-4 py-3 sm:px-6 md:overflow-x-auto">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 md:flex-row">
             {stages.filter((s) => filters.stage === "all" || s.key === filters.stage).filter((s) => filters.status === "all" || (filters.status === "open" ? s.key !== "won" && s.key !== "lost" : s.key === filters.status)).map((stage) => (
               <StageColumn
                 key={`${stage.key}|${boardQuery}|${sortParam}|${version}`}
@@ -404,7 +406,7 @@ function StageColumn({
         // The card carries its own deal, so a deal from any column (or page) can be moved.
         try { const deal = JSON.parse(e.dataTransfer.getData("application/json")) as Deal; if (deal?.id) onMove(deal, stage.key); } catch {}
       }}
-      className={cn("flex min-w-[250px] flex-1 flex-col border border-border bg-surface-2/40 transition-colors", over && "ring-2 ring-accent/40")}
+      className={cn("flex min-w-0 flex-1 flex-col border border-border md:min-w-[250px] bg-surface-2/40 transition-colors", over && "ring-2 ring-accent/40")}
     >
       <div className="flex shrink-0 items-center gap-2 bg-surface px-3 py-2.5">
         <span className={cn("size-2.5 shrink-0 rounded-full", stage.color)} />

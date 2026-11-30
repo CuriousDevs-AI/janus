@@ -387,6 +387,31 @@ async def set_contact_company(
     )
 
 
+@router.post("/customers", response_model=schemas.ContactOut, status_code=201)
+async def create_customer(
+    data: schemas.CustomerIn,
+    actor: Writer,
+    db: Db,
+    response: Response,
+    idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
+    crm_id: int | None = None,
+) -> schemas.ContactOut:
+    """Adds a customer by hand into the CRM chosen at the top. One key per dialog: a retry
+    after a lost answer returns the same customer (200), never a second one."""
+    customer, created = await service.create_customer(
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        actor.permissions,
+        data,
+        idempotency_key,
+        crm_id=crm_id,
+    )
+    if not created:
+        response.status_code = 200
+    return customer
+
+
 @router.get("/customers/summary", response_model=schemas.CustomerSummaryOut)
 async def customer_summary(
     actor: Reader, db: Db, crm_id: int | None = None
