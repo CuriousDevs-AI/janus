@@ -47,6 +47,8 @@ class DomainCreate(BaseModel):
 
 class CertificateOut(BaseModel):
     expiresAt: datetime
+    # Whole days until it expires (negative once it has).
+    daysLeft: int
 
 
 class SamlOut(BaseModel):

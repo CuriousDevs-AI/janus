@@ -191,7 +191,8 @@ async def view(
             idpSsoUrl=row.saml_idp_sso_url,
             idpMetadataUrl=row.saml_metadata_url,
             certificates=[
-                s.CertificateOut(expiresAt=saml.cert_expiry(pem)) for pem in row.saml_idp_certs
+                s.CertificateOut(expiresAt=expiry, daysLeft=(expiry - now()).days)
+                for expiry in (saml.cert_expiry(pem) for pem in row.saml_idp_certs)
             ],
         ),
         domains=[domain_out(item) for item in domains],

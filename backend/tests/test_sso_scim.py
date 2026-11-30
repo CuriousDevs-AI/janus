@@ -15,6 +15,7 @@ from cryptography.x509.oid import NameOID
 from lxml import etree
 from signxml import XMLSigner
 
+from janus_api.auth.two_step import code_at, current_step
 from janus_api.core.errors import ApiError
 from janus_api.sso import saml
 from janus_api.sso import service as sso_service
@@ -597,3 +598,26 @@ async def test_scim_tokens_are_per_company_and_revocable(
     response = await client.delete(f"/v1/security/scim-tokens/{token_id}", headers=first.headers)
     assert response.status_code == 200
     assert (await client.get("/scim/v2/Users", headers=bearer(token_a))).status_code == 401
+
+
+async def test_sso_still_asks_for_the_two_step_code(
+    client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]], idp: FakeIdp
+) -> None:
+    from tests.test_auth_two_step import _switch_on
+
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    secret, _ = await _switch_on(client, owner)
+    config = await setup_saml(client, owner, dns, idp)
+    response = await saml_sign_in(client, idp, config, "owner@acme-test.in")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["two_step_required"] is True and "access_token" not in body
+    response = await client.post(
+        "/v1/auth/two-step",
+        json={"challenge": body["challenge"], "code": code_at(secret, current_step() + 1)},
+    )
+    assert response.status_code == 200, response.text
+    me = await client.get(
+        "/v1/me", headers={"Authorization": f"Bearer {response.json()['access_token']}"}
+    )
+    assert me.json()["tenant"]["id"] == str(owner.tenant_id)
