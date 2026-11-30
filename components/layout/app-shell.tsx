@@ -17,6 +17,7 @@ import { AnnouncementWatcher } from "@/components/team/team-posts";
 import { useAutoAway, useCallStatus, useStatusExpiry } from "@/lib/hooks/use-auto-status";
 import { useProfileStore } from "@/lib/stores/profile-store";
 import { loadAndApplyAppearance } from "@/lib/appearance";
+import { PwaRuntime } from "@/components/pwa/pwa-runtime";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
@@ -141,6 +142,7 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
       <CommandPalette />
       <AnnouncementWatcher />
       <StatusAutoManager />
+      <PwaRuntime />
     </div>
   );
 }

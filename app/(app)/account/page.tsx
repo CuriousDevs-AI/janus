@@ -8,6 +8,7 @@ import { PrismColorPicker } from "@/components/shared/prism-color-picker";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/shared/page-header";
 import { ProfileCard } from "@/components/settings/profile-card";
+import { InstallJanusCard } from "@/components/pwa/install-janus";
 import { SecuritySection } from "@/components/settings/security-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 import { SettingRow } from "@/components/settings/section-ui";
@@ -43,7 +44,7 @@ function Account() {
         className={`flex items-center gap-1.5 shrink-0 rounded-sm px-3 py-2 text-xs transition-all ${item.value === tab ? "bg-surface font-medium text-foreground shadow-sm" : "text-muted-foreground hover:bg-surface/70 hover:text-foreground"}`}><Icon className="size-3.5" />{item.label}</Link>; })}
     </nav>
     <div className="mt-5 px-6">
-      {tab === "profile" && <div className="flex flex-col gap-5"><ProfileCard /></div>}
+      {tab === "profile" && <div className="flex flex-col gap-5"><ProfileCard /><InstallJanusCard /></div>}
       {tab === "appearance" && <AccountAppearanceTab />}
       {tab === "security" && <SecuritySection />}
       {tab === "notifications" && <NotificationsSection />}

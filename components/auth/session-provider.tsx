@@ -12,6 +12,8 @@ import { rememberTenant, watchTenant } from "@/lib/live-company";
 import { scopeApiCache } from "@/lib/api/use-api";
 import { TwoStepCard } from "@/components/settings/two-step-card";
 import { formatSettings, setFormatSettings } from "@/lib/format";
+import { wipeOffline } from "@/lib/offline/store";
+import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
 
 const SessionContext = createContext<Me | null>(null);
 /** Fired to re-read the session, e.g. after a plan change archives or restores a company. */
@@ -43,6 +45,11 @@ const noSubscribe = () => () => {};
 export function useSignOut() {
   const router = useRouter();
   return async () => {
+    // Offline changes still waiting get one short try to send; then this device keeps nothing of
+    // this person's (the offline copy, the queue and the app caches go).
+    await flushBeforeLeaving();
+    setOfflineScope(null);
+    await wipeOffline().catch(() => undefined);
     writeSessionCache(null);
     scopeApiCache(null);
     try {
@@ -81,7 +88,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (error instanceof APIError && error.status === 401) {
           writeSessionCache(null);
           scopeApiCache(null);
-          window.location.replace("/login");
+          // The session expired: the offline copy goes with it.
+          setOfflineScope(null);
+          void wipeOffline().catch(() => undefined).finally(() => window.location.replace("/login"));
         }
         else setError(message(error));
       });
