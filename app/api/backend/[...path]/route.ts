@@ -19,13 +19,14 @@ import { calendarRoutes, publicBookingRoute } from "@/lib/api/routes/calendar";
 import { developersRoutes } from "@/lib/api/routes/developers";
 import { customObjectRoutes, customObjectDownloads } from "@/lib/api/routes/custom-objects";
 import { privacyRoutes, publicPrivacyRoute } from "@/lib/api/routes/privacy";
+import { callAudioRoute, callIntelRoutes } from "@/lib/api/routes/calls";
 import { sessionCookieNames } from "@/lib/session-cookies";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
 const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
   ...pluginsRoutes, ...importsRoutes, ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes,
-  ...crmRoutes, ...teamRoutes, ...emailTrackingRoutes, ...scoringRoutes, ...calendarRoutes, ...developersRoutes, ...customObjectRoutes, ...privacyRoutes];
+  ...crmRoutes, ...teamRoutes, ...emailTrackingRoutes, ...scoringRoutes, ...calendarRoutes, ...developersRoutes, ...customObjectRoutes, ...privacyRoutes, ...callIntelRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
 const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification", "auth/two-step", "auth/sso/start", "auth/sso/finish"]);
@@ -42,7 +43,7 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
   if (path.some((segment, index) => !/^[A-Za-z0-9_-]+$/.test(segment) && !/^janus\.[a-z0-9.-]+$/.test(segment) && !hrKey(segment, index))) return error("not_found", "Endpoint not found.", 404);
   const route = path.join("/");
   const allowed = /^(audit\/events|ai\/(status|setup\/[a-z_]+|usage(\/summary)?|quality|feedback|credentials(\/[a-z_]+(\/test)?)?|chats\/[a-z][a-z-]{1,39})|auth\/(signup|login|refresh|logout|logout-all|forgot-password|reset-password|verify-email|resend-verification|sessions(\/\d+)?)|me(\/(switch-tenant|change-password))?|billing(\/(plan|details|preview|sample-invoices|checkout(\/verify)?))?|members(\/(directory|\d+(\/workspace-access)?))?|roles|teams(\/\d+(\/members(\/\d+)?)?)?|portfolio\/(ai-models\/[a-z_]+|ai-keys\/[a-z_]+(\/(test|companies|revoke))?|summary|activity|trends|knowledge|preferences|alerts|customers|intercompany(\/bills)?|compliance\/register|intelligence\/(models|ask|history|report)|companies(\/\d+\/(targets|compliance|registration|details|logo|filings\/[a-z0-9]+_[0-9a-z-]+|ai\/(openai|anthropic|gemini|openai_compatible|openrouter|groq|cerebras|mistral|sambanova|github|nvidia|huggingface)(\/(test|move))?|knowledge\/\d+(\/approve)?|documents(\/\d+(\/file)?)?|payroll(\/\d{4}-\d{2})?|bank-statement|history(\/customers)?|customers\/merges(\/\d+)?|opening-balances(\/(customer|supplier)-\d+)?))?|access(\/remove)?|digest(\/preview)?)|business\/(setup|settings(\/[a-z_]+)?|automation-analytics|agents\/(health-brief|monthly-review|sales-agent)\/preview|advisor|reports\/(summary|figures|pins|saved(\/\d+)?|schedules(\/\d+(\/send)?)?)|automation-catalog|automation-templates|automation-folders(\/\d+)?|runs\/\d+(\/(retry|cancel))?|automations(\/executions(\/\d+\/approve)?|\/\d+(\/(run|draft|publish|test|on|off|archive|runs|enrollment-preview|folder)(\/\d+)?)?)?)|organization\/profile|workspaces(\/\d+(\/(members(\/\d+)?|deactivate))?)?|sources(\/presets|\/metrics|\/\d+(\/(events(\/\d+\/retry)?|test|embed|rotate-secret|keys(\/\d+)?))?)?|leads(\/(assign|filter-options|bulk-delete|bulk-stage|score-all|summary)|\/\d+(\/(deal|notes|events|detail|score|claim|tags(\/\d+)?))?)?|contacts\/\d+(\/(calls(\/browser)?|account|company|notes|detail|consent|journey|archive|restore|entries(\/\d+)?|tags(\/\d+)?))?|customers(\/summary)?|accounts(\/\d+)?|deals(\/\d+(\/(events|items(\/\d+)?|quote|quote-setup|owner|splits))?)?|activities(\/(summary|analysis|team|bulk|morning-summary)|\/(\d+(\/(complete|reschedule|reopen|history))?))?|tags(\/\d+)?|forecast(\/reps)?|duplicates\/([a-z]+|\d+\/(merge|dismiss))|sequences(\/\d+(\/(enroll|enrollments(\/\d+)?|stats))?)?|quotes(\/\d+(\/(revise|versions|document))?)?|custom-fields(\/[\w]+)?|custom-field-values\/(lead|contact|deal)\/\d+(\/\d+)?|templates(\/(summary|variables|languages|validate)|\/\d+(\/(duplicate|archive|restore|versions))?)?|web-forms(\/\d+)?|products(\/\d+)?|crm-workspaces(\/\d+(\/(archive|members(\/\d+)?))?)?|targets|attachments(\/(customer|lead|deal|contact)\/\d+|\/\d+(\/file)?)|calls\/\d+(\/(end|signal|stream))?|push\/(key|subscriptions(\/remove)?)|hr\/records(\/seed|\/[a-z_]{2,24}\/[A-Za-z0-9_.:%-]{1,120})?|public\/calls\/[A-Za-z0-9_-]{20,100}(\/(join|signal|leave|stream))?|whatsapp\/(connection|numbers(\/(provider|email|\d+(\/health)?))?|embedded-signup|templates|tags|views|agents|agent-status|routing|events|stream|usage|quick-replies(\/\d+)?|conversations(\/start|\/\d+(\/(messages(\/\d+\/(react|retry))?|media|typing|ai\/summary|assign|status|priority|read|notes|variables|members(\/\d+)?|tags(\/\d+)?))?)?|media\/\d+|contacts\/\d+\/conversation)|invitations(\/[A-Za-z0-9_-]+(\/(accept|resend))?)?|workspace-state\/janus\.[a-z0-9.-]+|vendor-bank-accounts(\/\d+\/(approve|reject))?|project-timelines(\/[A-Za-z0-9_-]+(\/(entries|members(\/\d+)?|archive|stream))?)?|project-records(\/[A-Za-z0-9_-]+(\/(milestones(\/[A-Za-z0-9_-]+\/status)?|tasks(\/[A-Za-z0-9_-]+\/status)?|hours|allocations|changes(\/\d+\/decision)?))?)?|finance\/(books|expenses|petty-cash|bank-movements|bank-lines\/import|bank-lines\/\d+\/match|settings|close-reviews|budget-plans)|finance\/budget-lines(\/[A-Za-z0-9_-]+\/(draws|releases|allocations))?|finance\/invoices(\/\d+\/(payments|credit-notes)|\/from-quote\/\d+)?|finance\/credit-notes\/\d+\/(approve|reject)|operations\/(ledger|import|items(\/[A-Za-z0-9_.-]+\/(receipts|adjustments))?|adjustments\/\d+\/(approve|reject)|dispatches(\/\d+(\/(checkpoints\/(picked|packed|shipped)|deliver))?)?|returns(\/\d+\/inspect)?|transfers(\/\d+\/receive)?|counts|purchase-orders(\/[A-Za-z0-9_.-]+\/receive)?|requisitions(\/[A-Za-z0-9_.-]+\/(approve|reject|order))?)|finance\/bills(\/\d+\/(payments|blocked-credit))?|finance\/fund-requests(\/[A-Za-z0-9_.-]+\/(owner-approve|finance-approve|reject))?|company-rules|it\/changes(\/\d+\/(decision|complete))?|channels\/(templates(\/\d+\/(submit|edit-on-provider|provider|parameters|status-history|analytics))?|templates\/sync|variables|suppression(\/[^/]+)?)|unsubscribe\/[A-Za-z0-9:_-]+|support\/tickets(\/[A-Za-z0-9_.-]+\/(status|assign|resolve))?|team\/(people|search|ice-servers|attachments\/\d+|voice\/\d+(\/(join|leave|state|signal|signals|stream))?|channels(\/\d+\/(join|leave))?|conversations|spaces\/\d+\/(messages|read|files|posts)|messages\/\d+(\/(replies|respond|reactions(\/remove)?))?|announcements)?)$/;
-  if (!allowed.test(route) && !AREA_ROUTES.some((pattern) => pattern.test(route))) return error("not_found", "Endpoint not found.", 404);
+  if (!allowed.test(route) && !AREA_ROUTES.some((pattern) => pattern.test(route)) && !callAudioRoute(route)) return error("not_found", "Endpoint not found.", 404);
   const mutating = !["GET", "HEAD"].includes(request.method);
   if (mutating && request.headers.get("origin") !== (process.env.JANUS_APP_ORIGIN || new URL(request.url).origin)) {
     return error("invalid_origin", "Reload Janus and try again.", 403);
@@ -50,7 +51,7 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
   const { accessCookie, refreshCookie } = sessionCookieNames(request.url);
   const access = request.cookies.get(accessCookie)?.value;
   // A customer on a browser call link has no account: the link's token is the key.
-  const publicRoute = publicAuth.has(route) || route.startsWith("invitations/") || route.startsWith("public/calls/") || publicBookingRoute(route) || publicPrivacyRoute(route);
+  const publicRoute = publicAuth.has(route) || route.startsWith("invitations/") || route.startsWith("public/calls/") || publicBookingRoute(route) || publicPrivacyRoute(route) || callAudioRoute(route);
   if (!access && !publicRoute && route !== "auth/refresh") return error("unauthorized", "Sign in to continue.", 401);
   try {
     const origin = process.env.JANUS_API_URL || "http://127.0.0.1:8000";
@@ -59,7 +60,8 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
     if (access) headers.set("Authorization", `Bearer ${access}`);
     const ip = clientIp((name) => request.headers.get(name));
     if (ip) headers.set(CLIENT_IP_HEADER, ip);
-    for (const name of ["content-type", "idempotency-key", "last-event-id"]) {
+    // A call recording is played in pieces (the player asks for byte ranges to seek).
+    for (const name of ["content-type", "idempotency-key", "last-event-id", ...(callAudioRoute(route) ? ["range"] : [])]) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
     }
@@ -100,6 +102,12 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
     // A team file, a company document or the business export is passed through as bytes, with the type and disposition the API chose.
     if (upstream.ok && request.method === "GET" && /^(team\/attachments\/\d+|attachments\/\d+\/file|portfolio\/companies\/\d+\/documents\/\d+\/file|business\/exports\/\d+\/file|whatsapp\/media\/\d+|imports\/\d+\/errors)$/.test(route)) {
       return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
+    }
+    // A call recording: the bytes (or the part asked for) as the API sent them, for the audio player.
+    if (upstream.ok && request.method === "GET" && callAudioRoute(route)) {
+      const passed = new Headers({ "Content-Type": upstream.headers.get("content-type") || "audio/mpeg", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store", "Accept-Ranges": "bytes" });
+      for (const name of ["content-range", "content-length"]) { const value = upstream.headers.get(name); if (value) passed.set(name, value); }
+      return new Response(upstream.body, { status: upstream.status, headers: passed });
     }
     // A CRM list export (CSV or Excel) streams through as the file the API built.
     if (upstream.ok && request.method === "GET" && [...crmDownloads, ...customObjectDownloads].some((pattern) => pattern.test(route))) {

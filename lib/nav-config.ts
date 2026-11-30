@@ -1,5 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  AudioLines,
+  PhoneCall,
   KeyRound,
   LockKeyhole,
   Calculator,
@@ -114,6 +116,9 @@ export const crmNavSections: NavSection[] = [
       { label: "Sequences", href: "/sequences", icon: Mail, requiredPermission: "leads:read_own" },
       { label: "Quotes", href: "/quotes", icon: FileCheck2, requiredPermission: "leads:read_own" },
       { label: "Sales Analytics", href: "/analytics", icon: BarChart3, requiredPermission: "leads:read_own" },
+      // Calls from the company's call provider: connect rate, talk time and trackers per rep
+      // (callintel/router.py, /v1/call-intel/insights); a rep sees their own calls.
+      { label: "Call Insights", href: "/call-insights", icon: PhoneCall, requiredPermission: "leads:read_own" },
       // Reports a person builds, saves, shares and has emailed (crm/report_builder_router.py).
       { label: "Reports", href: "/reports", icon: TableProperties, requiredPermission: "leads:read_own" },
     ],
@@ -130,6 +135,8 @@ export const crmNavSections: NavSection[] = [
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
       // How leads are scored and graded Hot, Warm or Cold: rules, a learned model, or both.
       { label: "Lead Scoring", href: "/lead-scoring", icon: Gauge, requiredPermission: "settings:manage" },
+      // Call recordings transcribed and summarised with the company's AI key; trackers, retention.
+      { label: "Call Transcription", href: "/call-settings", icon: AudioLines, requiredPermission: "settings:manage" },
       // The company's own record types (site visits, machines…); each lists under "Custom records".
       { label: "Custom Objects", href: "/custom-objects", icon: Boxes, requiredPermission: "settings:manage" },
       // Sections and order of the company's own fields on lead, deal, customer and custom pages.

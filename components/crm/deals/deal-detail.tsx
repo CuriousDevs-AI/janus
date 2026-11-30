@@ -21,6 +21,7 @@ import { RelatedRecords } from "@/components/crm/custom-objects/related-records"
 import { DealItemsEditor } from "@/components/crm/deal-items";
 import { ContactConversation } from "@/components/chat/contact-conversation";
 import { CustomerCalls } from "@/components/calls/customer-call";
+import { CallRecordings } from "@/components/calls/call-recordings";
 import { DealCredit } from "@/components/deals/deal-credit";
 import { DealForm } from "@/components/deals/deal-form";
 import { DealQuotes } from "@/components/deals/deal-quotes";
@@ -603,6 +604,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
         </section>
       )}
 
+      <CallRecordings dealId={deal.id} />
       <ContactConversation contactId={deal.customerId} />
       <CustomerCalls contactId={deal.customerId} />
 

@@ -35,10 +35,10 @@ FEATURE = "call_transcribe"
 MODELS = {"groq": "whisper-large-v3-turbo", "openai": "whisper-1"}
 NO_SPEECH = (
     "Your AI key's provider has no speech-to-text. Add a Groq key (free) or an OpenAI key in "
-    "Business → AI Models & Keys, then transcribe again."
+    "Settings → AI, then transcribe again."
 )
 NO_KEY = (
-    "No AI key yet. Add a Groq key (free) or an OpenAI key in Business → AI Models & Keys, then "
+    "No AI key yet. Add a Groq key (free) or an OpenAI key in Settings → AI, then "
     "transcribe again."
 )
 

@@ -450,7 +450,7 @@ async def ask(db: AsyncSession, actor: Actor, recording_id: int, question: str) 
     if provider is None:
         return {
             "question": question,
-            "answer": "Add an AI key in Business → AI Models & Keys to ask questions about calls."
+            "answer": "Add an AI key in Settings → AI to ask questions about calls."
             " The transcript and its search work without one.",
             "mode": "rules",
         }
