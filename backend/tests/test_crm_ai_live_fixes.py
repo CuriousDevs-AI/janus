@@ -461,3 +461,17 @@ async def test_a_rep_previews_their_own_morning_list_but_not_business_reports(
         assert "New leads nobody has called" in [r["label"] for r in own.json()["figures"]["rows"]]
         health = await client.get("/v1/business/agents/health-brief/preview", headers=who)
         assert health.status_code == 403
+
+
+def test_record_numbers_without_a_hash_are_understood() -> None:
+    from janus_api.crm import action_rules
+
+    cases = (
+        ("assign lead 75 to priya", ("lead", "75")),
+        ("move deal no. 12 to won", ("deal", "12")),
+    )
+    for text, want in cases:
+        found = action_rules.REF_BARE.search(text)
+        assert found and found.groups() == want, text
+    for text in ("a deal 5 lakh big", "lead 3 days old", "deal 2 crore"):
+        assert action_rules.REF_BARE.search(text) is None, text

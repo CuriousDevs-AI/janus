@@ -344,6 +344,12 @@ pichhle agle hafte next about regarding re named called name mobile number about
 )
 
 REF = re.compile(r"\b(lead|deal|customer|contact)\s*#\s*(\d{1,18})\b")
+# "lead 61", "lead no. 61": used only when no record is named, since names can hold numbers
+# ("Website Lead 3"); never an amount or a span ("deal 5 lakh", "lead 3 days").
+REF_BARE = re.compile(
+    r"\b(lead|deal|customer|contact)\s*(?:no\.?|number)?\s*(\d{1,18})\b"
+    r"(?!\s*(?:lakh|lac|crore|cr|k|%|rs|days?|hours?|weeks?|months?|baje)\b)"
+)
 NEWEST_LEAD = re.compile(
     r"\b(my )?(newest|latest|last|most recent|recent|naya wala|sabse naya|sabse nayi?)\s+lead\b"
 )
@@ -555,6 +561,8 @@ async def resolve(
     """(records the request names, how it named them) — an explicit "lead #61", "my newest lead",
     "my biggest open deal", or name words."""
     m = REF.search(q)
+    if not m and not words:
+        m = REF_BARE.search(q)
     if m:
         kind, rid = m.group(1), int(m.group(2))
         if kind == "lead":
@@ -828,7 +836,8 @@ async def _task(db: AsyncSession, asker: acts.Asker, question: str, q: str) -> P
         person_words = set()
     words = tokens(q, person_words)
     rec = None
-    if words or REF.search(q) or NEWEST_LEAD.search(q) or BIGGEST_DEAL.search(q):
+    named = REF.search(q) or REF_BARE.search(q)
+    if words or named or NEWEST_LEAD.search(q) or BIGGEST_DEAL.search(q):
         rec, stop = await _choose(db, asker, question, q, words, ("lead", "deal"), "lead or deal")
         if stop:
             return stop
