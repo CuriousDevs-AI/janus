@@ -5,6 +5,7 @@ import {
   Calculator,
   CreditCard,
   BarChart3,
+  TableProperties,
   Bell,
   BookOpen,
   CalendarCheck,
@@ -110,6 +111,8 @@ export const crmNavSections: NavSection[] = [
       { label: "Sequences", href: "/sequences", icon: Mail, requiredPermission: "leads:read_own" },
       { label: "Quotes", href: "/quotes", icon: FileCheck2, requiredPermission: "leads:read_own" },
       { label: "Sales Analytics", href: "/analytics", icon: BarChart3, requiredPermission: "leads:read_own" },
+      // Reports a person builds, saves, shares and has emailed (crm/report_builder_router.py).
+      { label: "Reports", href: "/reports", icon: TableProperties, requiredPermission: "leads:read_own" },
     ],
   },
   aiAutomationSection("crm-sales"),

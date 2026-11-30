@@ -2,10 +2,11 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ChartColumn, Check, Copy, Download, GitCompareArrows, Table2 } from "lucide-react";
+import { ChartColumn, Check, Copy, Download, GitCompareArrows, SlidersHorizontal, Table2 } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { cellNumber, chartScale, reportCsv, reportFileName, reportTsv, shownTable, type Report, type ReportAction, type ReportColumn, type ReportRow } from "@/lib/ai/report";
+import { BUILDABLE_CHAT_KINDS } from "@/lib/api/report-builder-types";
 import { cn } from "@/lib/utils";
 
 /** The chart palette Sales Analytics uses (validated for colour vision, light and dark). */
@@ -27,7 +28,7 @@ export function formatCell(value: unknown, column: Pick<ReportColumn, "type">, c
   }
 }
 
-function download(report: Report, compare: boolean) {
+export function downloadReportCsv(report: Report, compare = false) {
   // A byte-order mark, so Excel reads ₹ and Indian names in UTF-8.
   const blob = new Blob(["﻿", reportCsv(report, { compare })], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -40,15 +41,26 @@ function download(report: Report, compare: boolean) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Where the report builder opens a CRM chat report, or null when it cannot repeat it. */
+function builderHref(report: Report): string | null {
+  if (!BUILDABLE_CHAT_KINDS.has(report.kind)) return null;
+  const query = new URLSearchParams({ chat: report.kind });
+  if (report.period) { query.set("start", report.period.start); query.set("end", report.period.end); query.set("label", report.period.label); }
+  return `/reports?${query.toString()}`;
+}
+
 /**
  * A report under a Janus Intelligence answer: a compact table, a small chart, and buttons to
  * download it as CSV or copy it. `action` ("export this", "make a chart", "as Excel") is done once,
- * when the answer arrives; a kept answer redrawn after a reload never repeats it.
+ * when the answer arrives; a kept answer redrawn after a reload never repeats it. `openInBuilder`
+ * offers the same report in CRM & Sales → Reports, to change and save; `initialView` and
+ * `tall` are for the report builder, which draws its own reports here too.
  */
-export function ReportView({ report, action }: { report: Report; action?: ReportAction | null }) {
+export function ReportView({ report, action, openInBuilder = false, initialView, tall = false }: { report: Report; action?: ReportAction | null; openInBuilder?: boolean; initialView?: "table" | "chart"; tall?: boolean }) {
   const comparable = Boolean(report.compare);
   const [compare, setCompare] = React.useState(Boolean(report.compareOn && comparable));
-  const [view, setView] = React.useState<"table" | "chart">(action === "chart" && report.chart ? "chart" : "table");
+  const [view, setView] = React.useState<"table" | "chart">(initialView ?? (action === "chart" && report.chart ? "chart" : "table"));
+  const builder = openInBuilder ? builderHref(report) : null;
   const [copied, setCopied] = React.useState(false);
   const done = React.useRef(false);
   const box = React.useRef<HTMLDivElement>(null);
@@ -62,7 +74,7 @@ export function ReportView({ report, action }: { report: Report; action?: Report
   React.useEffect(() => {
     if (!action || done.current) return;
     done.current = true;
-    if (action === "csv" || action === "excel") download(report, compare);
+    if (action === "csv" || action === "excel") downloadReportCsv(report, compare);
     if (action === "copy") navigator.clipboard.writeText(reportTsv(report, { compare })).then(() => toast.success("Table copied."), () => toast.error("Could not copy. Use Copy table."));
     if (action === "chart") box.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   // Once, for the answer that asked.
@@ -85,12 +97,13 @@ export function ReportView({ report, action }: { report: Report; action?: Report
 
     {report.rows.length === 0 ? <p className="px-3 py-3 text-[13px] text-muted-foreground">Nothing to show for this period.</p>
       : view === "chart" && report.chart ? <div className="overflow-x-auto px-3 py-3"><ReportChartView report={report} compare={compare} /></div>
-        : <ReportTable columns={table.columns} rows={table.rows} totals={table.totals} />}
+        : <ReportTable columns={table.columns} rows={table.rows} totals={table.totals} tall={tall} />}
 
     {report.note && <p className="border-t border-border px-3 py-1.5 text-[11px] leading-snug text-muted-foreground">{report.note}</p>}
     <div className="flex flex-wrap items-center gap-1 border-t border-border px-2 py-1.5">
-      <ActionButton onClick={() => download(report, compare)}><Download className="size-3" aria-hidden />Download CSV</ActionButton>
+      <ActionButton onClick={() => downloadReportCsv(report, compare)}><Download className="size-3" aria-hidden />Download CSV</ActionButton>
       <ActionButton onClick={() => void copy()}>{copied ? <><Check className="size-3" aria-hidden />Copied</> : <><Copy className="size-3" aria-hidden />Copy table</>}</ActionButton>
+      {builder && <Link href={builder} className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"><SlidersHorizontal className="size-3" aria-hidden />Open in Reports to change and save</Link>}
       {comparable && <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground">
         <input type="checkbox" className="size-3 accent-[var(--accent)]" checked={compare} onChange={(event) => setCompare(event.target.checked)} />
         <GitCompareArrows className="size-3" aria-hidden />Compare with last period
@@ -108,14 +121,14 @@ function ActionButton({ onClick, children }: { onClick: () => void; children: Re
   return <button type="button" onClick={onClick} className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground">{children}</button>;
 }
 
-function ReportTable({ columns, rows, totals }: { columns: ReportColumn[]; rows: ReportRow[]; totals: ReportRow | null }) {
+function ReportTable({ columns, rows, totals, tall = false }: { columns: ReportColumn[]; rows: ReportRow[]; totals: ReportRow | null; tall?: boolean }) {
   const numeric = (column: ReportColumn) => column.type !== "text" && column.type !== "date";
   const change = (column: ReportColumn, value: unknown) => {
     if (!column.key.startsWith("chg_")) return "";
     const n = cellNumber(value);
     return n === null || n === 0 ? "" : n > 0 ? "text-success" : "text-danger";
   };
-  return <div className="max-h-[360px] overflow-auto">
+  return <div className={cn("overflow-auto", tall ? "max-h-[640px] print:max-h-none print:overflow-visible" : "max-h-[360px]")}>
     <table className="w-full border-collapse text-left text-[12px]">
       <thead className="sticky top-0 bg-surface-2"><tr>{columns.map((column) => <th key={column.key} scope="col" className={cn("whitespace-nowrap border-b border-border px-3 py-1.5 font-medium", numeric(column) && "text-right")}>{column.label}</th>)}</tr></thead>
       <tbody>
@@ -149,6 +162,26 @@ function ReportChartView({ report, compare }: { report: Report; compare: boolean
   const shown = rows.slice(0, 24);
   const legend = series.length > 1 && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">{series.map((key, index) => <span key={key} className="inline-flex items-center gap-1"><span aria-hidden className="inline-block size-2.5" style={{ background: color(key, index) }} />{label(key)}</span>)}</div>;
   const name = (row: ReportRow) => String(row[chart.x] ?? "");
+
+  if (chart.type === "funnel") {
+    const values = shown.map((row) => Math.max(0, cellNumber(row[chart.y]) ?? 0));
+    const top = Math.max(1, ...values);
+    return <ol className="flex flex-col gap-1" aria-label={`${report.title}, as a funnel`}>
+      {shown.map((row, index) => {
+        const reached = cellNumber(row.reached);
+        return <li key={String(row._key ?? index)} className="grid grid-cols-[minmax(84px,140px)_1fr] items-center gap-2 text-[12px]">
+          <span className="truncate">{name(row)}</span>
+          <span className="flex items-center justify-center">
+            <span className="flex h-6 min-w-[2px] items-center justify-center text-[11px] font-medium text-white tabular-nums" style={{ width: `${Math.max(2, (values[index] / top) * 100)}%`, background: PALETTE[0] }} title={`${name(row)}: ${formatCell(values[index], measure)}`}>
+              {values[index] / top > 0.18 ? formatCell(values[index], measure) : ""}
+            </span>
+            {values[index] / top <= 0.18 && <span className="ml-1.5 tabular-nums text-muted-foreground">{formatCell(values[index], measure)}</span>}
+            {reached !== null && <span className="ml-2 hidden text-[11px] text-muted-foreground sm:inline">{formatNumber(reached)} at this stage or later</span>}
+          </span>
+        </li>;
+      })}
+    </ol>;
+  }
 
   if (chart.type === "pie") {
     const values = shown.map((row) => Math.max(0, cellNumber(row[chart.y]) ?? 0));

@@ -171,7 +171,7 @@ function AnswerBody({ answer, onAsk, onAction, busy }: { answer: AssistantAnswer
     <Markdown text={answer.answer} />
     {(answer.proposals ?? []).map((action) => <ActionCard key={action.id} action={action} onChange={onAction} />)}
     {needs && <NeedsChoices needs={needs} onAsk={onAsk} disabled={busy} showQuestion={!answer.answer.includes(needs.question)} />}
-    {answer.report && <ReportView report={answer.report} action={answer.reportAction} />}
+    {answer.report && <ReportView report={answer.report} action={answer.reportAction} openInBuilder />}
     {!answer.report && answer.items.length > 0 && <ul className="mt-3 overflow-hidden rounded-lg border border-border bg-surface">{answer.items.map((item, row) => <li key={item.href + item.label} className={row ? "border-t border-border" : ""}>
       <Link href={item.href} className="group grid gap-x-4 gap-y-0.5 px-3 py-2 hover:bg-surface-2 sm:grid-cols-[minmax(140px,0.35fr)_1fr_auto] sm:items-center">
         <span className="truncate font-medium">{item.label}</span>

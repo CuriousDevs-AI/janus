@@ -9,7 +9,8 @@
 
 export type ReportColumnType = "text" | "number" | "money" | "percent" | "date";
 export interface ReportColumn { key: string; label: string; type: ReportColumnType }
-export interface ReportChart { type: "bar" | "line" | "pie"; x: string; y: string; series?: string[] | null }
+/** "funnel": deal or lead stages in pipeline order (the report builder). */
+export interface ReportChart { type: "bar" | "line" | "pie" | "funnel"; x: string; y: string; series?: string[] | null }
 export interface ReportPeriod { label: string; start: string; end: string }
 export type ReportRow = Record<string, unknown>;
 /** The same report for the period before, matched to this one's rows by `_key`. */

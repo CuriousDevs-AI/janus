@@ -24,6 +24,8 @@ import { count, inr, minutes, pct } from "@/components/analytics/sales/format";
 import { AnalyticsProvider, Card, Definition, DrillLink, Kpi, type DrillTarget } from "@/components/analytics/sales/kit";
 import { FunnelCard, LossesCard, RepsCard } from "@/components/analytics/sales/sales-analytics";
 import { companyDay } from "@/lib/format";
+import { PinnedReport } from "@/components/reports/report-builder";
+import type { SavedReport } from "@/lib/api/report-builder-types";
 
 /** The same days of last month as this month so far (1st to today, or to last month's end). */
 function sameDaysLastMonth(from: string, to: string): [string, string] {
@@ -54,6 +56,8 @@ export default function DashboardPage() {
   const recent = useApi<Lead[]>(`/leads?limit=6${crm.crmParam}`);
   // "You or your team": the tasks of everyone this person may see (a rep: their own), in this CRM.
   const tasks = useApi<ActivitySummary>(`/activities/summary?scope=all${crm.crmParam}`);
+  // Reports this person pinned from CRM & Sales → Reports, worked out for them.
+  const pinned = useApi<SavedReport[]>("/crm/report-builder/reports?pinned=true");
 
   const reloads = [meta.reload, summary.reload, before.reload, response.reload, pipeline.reload, recent.reload, tasks.reload];
   const reloadAll = () => reloads.forEach((reload) => reload());
@@ -136,6 +140,10 @@ export default function DashboardPage() {
         </div>
 
         <LossesCard top={5} />
+
+        {pinned.data && pinned.data.length > 0 && <div className="grid gap-4 lg:grid-cols-2">
+          {pinned.data.map((report) => <PinnedReport key={report.id} report={report} />)}
+        </div>}
       </div>
     </AnalyticsProvider>
   );

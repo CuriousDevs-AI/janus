@@ -1226,7 +1226,10 @@ class CatalogOut(BaseModel):
     ops: dict[str, str]
     buckets: dict[str, str]
     fiscalYearStart: str
+    # People whose records the viewer may filter by (themselves, or their team, or everyone).
     people: list[OptionOut]
+    # Everyone in the company, to send a scheduled report to (each sees only their own slice).
+    members: list[OptionOut]
 
 
 async def catalog(db: AsyncSession, viewer: Viewer) -> CatalogOut:
@@ -1267,6 +1270,10 @@ async def catalog(db: AsyncSession, viewer: Viewer) -> CatalogOut:
         buckets=BUCKET_LABELS,
         fiscalYearStart=lk.fy_start,
         people=people,
+        members=[
+            OptionOut(value=str(i), label=n)
+            for i, n in sorted(lk.names.items(), key=lambda x: x[1].casefold())
+        ],
     )
 
 
