@@ -850,6 +850,7 @@ export default function CustomersPage() {
                     >
                       <Checkbox
                         checked={selected}
+                        aria-label={`Select ${name}`}
                         onCheckedChange={() => toggleSelect(row.contactId)}
                       />
                     </td>
@@ -863,9 +864,14 @@ export default function CustomersPage() {
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-foreground">
+                            {/* The row opens on a click; the name is its button for the keyboard and screen readers. */}
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); setSelectedContactId(row.contactId); }}
+                              className="truncate text-left text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                            >
                               {name}
-                            </span>
+                            </button>
                             {row.source && (
                               <span className="hidden shrink-0 rounded bg-surface-2 px-1.5 py-px text-[9px] font-medium uppercase tracking-wide text-muted-foreground sm:inline">
                                 {row.source}
@@ -945,10 +951,12 @@ export default function CustomersPage() {
                       className="py-2.5"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <div className="flex items-center gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
+                      <div className="flex items-center gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100 sm:focus-within:opacity-100">
                         <button
+                          type="button"
                           className="inline-flex size-7 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"
                           title="Chat"
+                          aria-label={`Chat with ${name}`}
                           onClick={() => void openChat(row.contactId)}
                         >
                           <MessageCircle className="size-3.5" />
@@ -956,8 +964,9 @@ export default function CustomersPage() {
                         {canWrite && !showArchived && (
                           <button
                             className="inline-flex size-7 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"
+                            type="button"
                             title="Archive"
-                            aria-label={`Archive ${row.name}`}
+                            aria-label={`Archive ${name}`}
                             onClick={() => { setSelectedIds(new Set([row.contactId])); setBulkAction("archive"); }}
                           >
                             <Archive className="size-3.5" />
