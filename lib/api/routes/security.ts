@@ -8,4 +8,8 @@ export const securityRoutes: RegExp[] = [
   /^auth\/two-step$/,
   /^me\/two-step(\/(setup|confirm|disable|recovery-codes))?$/,
   /^security\/(policy|networks|sessions(\/\d+)?|members\/\d+\/sign-out)$/,
+  // Single sign-on and SCIM provisioning (Business → Sign-in & security).
+  /^security\/(sso(\/domains(\/\d+(\/check)?)?)?|scim-tokens(\/\d+)?)$/,
+  // Continue with SSO, and finishing it on /sso/callback (public: no session yet).
+  /^auth\/sso\/(start|finish)$/,
 ];

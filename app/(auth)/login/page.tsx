@@ -7,16 +7,13 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { toast } from "sonner";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { api, APIError, message } from "@/lib/api/client";
-import { useSessionStore } from "@/lib/stores/session-store";
-import { useAuditLog } from "@/lib/stores/audit-log-store";
-import type { Me } from "@/lib/api/types";
-import { PORTFOLIO_ROLES, homeForPermissions, managesBusiness } from "@/lib/access";
+import { afterSignIn as afterSignInTo, SSO_BROWSER_KEY } from "@/lib/after-sign-in";
 
 const schema = z.object({
   // An email, or the username chosen at signup. The preview's accounts sign in by email only.
@@ -27,8 +24,6 @@ type FormValues = z.infer<typeof schema>;
 
 export default function LoginPage() {
   const router = useRouter();
-  const ensureSession = useSessionStore((s) => s.ensureSession);
-  const appendLog = useAuditLog((s) => s.append);
   const {
     register,
     handleSubmit,
@@ -76,33 +71,27 @@ export default function LoginPage() {
   }
 
   async function afterSignIn() {
+    await afterSignInTo((href) => router.replace(href));
+  }
+
+  // "Continue with SSO": the work email finds the company by its verified domain, and the browser
+  // goes to that company's identity provider. A random key stays in this tab to finish with.
+  const [ssoMode, setSsoMode] = React.useState(false);
+  const [ssoEmail, setSsoEmail] = React.useState("");
+  const [ssoBusy, setSsoBusy] = React.useState(false);
+  async function startSso(event: React.FormEvent) {
+    event.preventDefault();
+    if (!ssoEmail.includes("@")) { toast.error("Enter your work email address."); return; }
+    setSsoBusy(true);
     try {
-      const me = await api<Me>("/me");
-      if (!me.user.email_verified_at) {
-        router.replace(`/verify-email?email=${encodeURIComponent(me.user.email)}`);
-        return;
-      }
-      // Someone who owns or oversees two or more companies starts on the Portfolio, across them;
-      // a single new company still starts on its own setup.
-      const overseen = me.tenants.filter((item) => item.status === "active" && PORTFOLIO_ROLES.includes(item.role));
-      if (overseen.length >= 2) {
-        router.replace("/portfolio?view=overview");
-        return;
-      }
-      if (!managesBusiness(me.permissions)) {
-        router.replace(homeForPermissions(me.permissions));
-        return;
-      }
-      try {
-        const setup = await api<{ setupCompleted: boolean; completedSteps?: string[] }>("/business/setup");
-        const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];
-        const done = setup.setupCompleted || allStepIds.every((s) => (setup.completedSteps ?? []).includes(s));
-        router.replace(done ? "/settings?tab=workspace&view=overview&workspace=business" : "/portfolio?view=companies");
-      } catch {
-        router.replace("/leads");
-      }
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      const browserKey = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      sessionStorage.setItem(SSO_BROWSER_KEY, browserKey);
+      const result = await api<{ redirectUrl: string }>("/auth/sso/start", { method: "POST", body: JSON.stringify({ email: ssoEmail.trim(), browserKey }) });
+      window.location.assign(result.redirectUrl);
     } catch (error) {
       toast.error(message(error));
+      setSsoBusy(false);
     }
   }
 
@@ -110,10 +99,10 @@ export default function LoginPage() {
     <div className="flex flex-col gap-6 border border-border bg-surface p-6 shadow-sm sm:p-8">
       <div className="flex flex-col gap-1.5">
         <h1 className="text-[24px] font-semibold leading-tight tracking-tight text-foreground">
-          {challenge ? "One more step" : "Welcome back"}
+          {challenge ? "One more step" : ssoMode ? "Sign in with SSO" : "Welcome back"}
         </h1>
         <p className="text-[13px] text-muted-foreground">
-          {challenge ? "Enter the 6-digit code from your authenticator app." : "Sign in to your Janus workspace."}
+          {challenge ? "Enter the 6-digit code from your authenticator app." : ssoMode ? "Use your work email. Your company must have set up single sign-on in Janus." : "Sign in to your Janus workspace."}
         </p>
       </div>
 
@@ -141,6 +130,19 @@ export default function LoginPage() {
           <Button type="button" variant="ghost" onClick={() => { setChallenge(null); setCode(""); }}>
             Use a different account
           </Button>
+        </form>
+      ) : ssoMode ? (
+        <form onSubmit={startSso} className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="sso-email">Work email</Label>
+            <Input id="sso-email" type="email" autoFocus autoComplete="email" placeholder="you@yourcompany.in" value={ssoEmail} onChange={(event) => setSsoEmail(event.target.value)} />
+            <p className="text-[11px] text-muted-foreground">Your company&apos;s Google Workspace, Microsoft or SAML sign-in opens next.</p>
+          </div>
+          <Button type="submit" size="lg" className="mt-1 w-full" disabled={ssoBusy || !ssoEmail.trim()}>
+            {ssoBusy ? "Opening your company's sign-in…" : "Continue"}
+            {!ssoBusy && <ArrowRight className="size-3.5" />}
+          </Button>
+          <Button type="button" variant="ghost" onClick={() => setSsoMode(false)}>Sign in with a password instead</Button>
         </form>
       ) : (
       <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
@@ -180,6 +182,9 @@ export default function LoginPage() {
         <Button type="submit" size="lg" className="mt-1 w-full" disabled={isSubmitting}>
           {isSubmitting ? "Signing in…" : "Sign in"}
           {!isSubmitting && <ArrowRight className="size-3.5" />}
+        </Button>
+        <Button type="button" variant="secondary" className="w-full" onClick={() => setSsoMode(true)}>
+          <KeyRound className="size-3.5" />Continue with SSO
         </Button>
       </form>
       )}

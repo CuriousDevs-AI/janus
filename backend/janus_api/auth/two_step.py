@@ -106,9 +106,15 @@ def check_code(user: User, code: str, *, allow_recovery: bool = True) -> str | N
 # --- The sign-in challenge --------------------------------------------------------------------
 
 
-def challenge_for(user: User) -> schemas.TwoStepChallenge:
+def challenge_for(
+    user: User, *, tenant_id: int | None = None, via: str | None = None
+) -> schemas.TwoStepChallenge:
+    """After a password, or after a company's single sign-on (`tenant_id`, `via` = "sso"), whose
+    code then opens that company."""
+    extra: dict[str, str] = {"t": str(tenant_id), "via": via} if tenant_id and via else {}
     token = jwt.encode(
         {
+            **extra,
             "sub": str(user.id),
             "iat": now(),
             "exp": now() + timedelta(minutes=CHALLENGE_MINUTES),
@@ -124,7 +130,7 @@ def challenge_for(user: User) -> schemas.TwoStepChallenge:
     return schemas.TwoStepChallenge(challenge=token)
 
 
-def _challenge_user(token: str) -> tuple[int, str]:
+def _challenge_user(token: str) -> tuple[int, str, int | None]:
     try:
         claims = jwt.decode(
             token,
@@ -136,7 +142,8 @@ def _challenge_user(token: str) -> tuple[int, str]:
         )
         if claims["type"] != "two_step":
             raise ValueError
-        return int(claims["sub"]), str(claims["v"])
+        sso_tenant = int(claims["t"]) if claims.get("via") == "sso" and claims.get("t") else None
+        return int(claims["sub"]), str(claims["v"]), sso_tenant
     except (jwt.PyJWTError, ValueError, TypeError) as error:
         raise ApiError(
             "challenge_expired", "That sign-in has expired. Enter your password again.", 401
@@ -163,9 +170,9 @@ async def complete_login(
     db: AsyncSession, data: schemas.TwoStepLogin, ip: str, device: str
 ) -> schemas.TokenPair:
     from janus_api.auth.service import active_user, issue_session
-    from janus_api.org import service as org
+    from janus_api.sso.service import password_workspace
 
-    user_id, version = _challenge_user(data.challenge)
+    user_id, version, sso_tenant = _challenge_user(data.challenge)
     await set_context(db, user_id=user_id)
     user = await active_user(db, user_id, lock=True)
     if not user.totp_enabled_at or not hmac.compare_digest(
@@ -200,14 +207,17 @@ async def complete_login(
     attempt.failed_count, attempt.locked_until = 0, None
     user.failed_login_count, user.locked_until = 0, None
     try:
-        tenant_id = await org.first_workspace(db, user.id)
+        tenant_id = sso_tenant or await password_workspace(db, user.id)
     except ApiError as error:
         error.commit = True
         raise
-    pair = await issue_session(db, user, tenant_id, ip, device)
-    record(
-        db, "auth.login", user_id=user.id, tenant_id=tenant_id, ip=ip, details={"two_step": True}
+    pair = await issue_session(
+        db, user, tenant_id, ip, device, via="sso" if sso_tenant else "password"
     )
+    details: dict[str, str | int | bool] = {"two_step": True}
+    if sso_tenant:
+        details["sso"] = True
+    record(db, "auth.login", user_id=user.id, tenant_id=tenant_id, ip=ip, details=details)
     if used == "recovery":
         record(
             db,

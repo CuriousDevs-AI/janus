@@ -51,6 +51,9 @@ class Session(Base):
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # How it was signed in (migration 0360): "password", "sso" (this company's single sign-on)
+    # or "invitation". A company that requires single sign-on keeps only its own SSO sessions.
+    via: Mapped[str] = mapped_column(String(12), server_default="password", default="password")
 
 
 class LoginAttempt(Base):

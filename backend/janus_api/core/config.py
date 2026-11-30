@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     # the Picker (restricted to the Janus origin), and the project number (the Picker's app id).
     # The client id is public (it rides in the sign-in URL); the secret is not. Empty: "waiting
     # for setup". Both redirect URIs (Plugins connect and email sign-in) go on the same client.
+    # Company single sign-on (sso/oidc.py, "Sign in with Google Workspace") uses this client too:
+    # add {frontend_url}/sso/callback as a redirect URI (Microsoft Entra likewise, below).
     google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")
     google_picker_api_key: str = ""

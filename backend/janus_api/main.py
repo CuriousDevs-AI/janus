@@ -68,6 +68,8 @@ from janus_api.projects.router import router as project_records_router
 from janus_api.push.router import router as push_router
 from janus_api.rules.router import router as rules_router
 from janus_api.sources.router import router as sources_router
+from janus_api.sso.router import router as sso_router
+from janus_api.sso.scim import router as scim_router
 from janus_api.state.router import router as state_router
 from janus_api.support.router import router as support_router
 from janus_api.team.router import router as team_router
@@ -174,6 +176,8 @@ app.include_router(support_router, dependencies=[workspace_on("customer_support"
 app.include_router(operations_router, dependencies=[workspace_on("operations_inventory")])
 app.include_router(team_router)
 app.include_router(knowledge_router)
+app.include_router(sso_router)
+app.include_router(scim_router)
 
 
 @app.get("/health")

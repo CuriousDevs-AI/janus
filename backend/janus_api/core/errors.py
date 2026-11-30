@@ -26,6 +26,18 @@ class ApiError(Exception):
 def install_errors(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def api_error(request: Request, error: ApiError) -> JSONResponse:
+        if request.url.path.startswith("/scim/"):
+            # SCIM clients (Okta, Entra…) read errors in SCIM's own shape (RFC 7644 3.12).
+            scim: dict[str, object] = {
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                "status": str(error.status),
+                "detail": error.message,
+            }
+            if scim_type := getattr(error, "scim_type", None):
+                scim["scimType"] = scim_type
+            return JSONResponse(
+                scim, status_code=error.status, media_type="application/scim+json"
+            )
         body: dict[str, object] = {"code": error.code, "message": error.message}
         if error.detail:
             body["detail"] = error.detail
