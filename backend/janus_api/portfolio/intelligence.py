@@ -49,6 +49,9 @@ Use ONLY the numbered facts and passages below. Each line starts with its id in 
 - If the facts do not answer the question, say "Janus does not have that in its records" and name
   what would answer it. Do not guess.
 - Write plainly for a business owner in India: short sentences, rupees as written in the facts.
+- Answer in the owner's own language and script. Hinglish typed in Roman letters ("is mahine ki
+  sales kitni hui?") gets a Roman-letter Hinglish answer, never Devanagari; English gets English;
+  use Devanagari only when the owner writes in Devanagari.
 - At most 150 words, unless a list of companies needs more.
 - If the owner states a lasting fact about one company that is not already in the facts (when a
   customer pays, who files GST), end with one line: REMEMBER <company name>: <the fact>.
@@ -311,6 +314,20 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
             f"{n} open deals: {c.crm.openDeals} worth {inr(c.crm.pipelineValue)}; won all time"
             f" {c.crm.wonDeals} worth {inr(c.crm.wonValue)}.",
         )
+        crm = c.crm
+        earliest = "; ".join(f"{item.name} ({item.on})" for item in crm.followUpList[:5])
+        add(
+            n,
+            f"{n} lead follow-ups due today: {crm.followUpsToday}; overdue (date passed):"
+            f" {crm.followUpsOverdue}" + (f". Earliest due: {earliest}" if earliest else "") + ".",
+        )
+        if c.money is not None:
+            # Worked out only for a role with money; without it the count is not known.
+            add(
+                n,
+                f"{n} deals won this period with no invoice raised yet: {c.wonNotInvoiced},"
+                f" worth {inr(c.wonNotInvoicedValue)}.",
+            )
         for customer in c.customers[:3]:
             add(
                 n,
