@@ -31,8 +31,14 @@ export function mayOpenWorkspace(id: string, permissions: string[]) {
   return required ? has(permissions, required) : false;
 }
 
-/** Roles that see the Portfolio: the Owner, and the roles it is shared with, company by company. */
-export const PORTFOLIO_ROLES = ["owner", "group_admin", "company_admin", "finance_manager", "operations_manager", "group_finance", "group_analyst"];
+/** Roles that see the Portfolio: the Owner, the Admin, and the roles it is shared with, company by
+ * company (the server's portfolio:read). */
+export const PORTFOLIO_ROLES = ["owner", "admin", "group_admin", "company_admin", "finance_manager", "operations_manager", "group_finance", "group_analyst"];
+
+/** Whether any of a person's companies shows them the Portfolio. */
+export function seesPortfolio(tenants: { role: string; status: string }[]) {
+  return tenants.some((item) => item.status === "active" && PORTFOLIO_ROLES.includes(item.role));
+}
 /** Portfolio roles that include money. */
 export const MONEY_ROLES = ["owner", "group_admin", "company_admin", "finance_manager", "group_finance"];
 export const roleLabel = (role: string) => ({ owner: "Owner", admin: "Admin", manager: "Manager", agent: "Agent", group_finance: "Group finance", group_analyst: "Read-only", group_admin: "Portfolio administrator", company_admin: "Company administrator", finance_manager: "Finance manager", operations_manager: "Operations manager" } as Record<string, string>)[role] ?? role;
@@ -45,6 +51,11 @@ export function homeForPermissions(permissions: string[]) {
   if (has(permissions, "leads:write")) return "/dashboard?workspace=crm-sales";
   if (has(permissions, "leads:read_own")) return "/leads?workspace=crm-sales";
   return "/team?workspace=team-chat";
+}
+
+/** The workspace a person's home page is in, for the menus of a page they cannot open. */
+export function homeWorkspace(permissions: string[]) {
+  return new URLSearchParams(homeForPermissions(permissions).split("?")[1]).get("workspace") ?? "team-chat";
 }
 
 /** Workspaces whose permission can be given to one member on top of their role (the server's GRANTABLE). */

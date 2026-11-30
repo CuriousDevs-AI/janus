@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
-import { PORTFOLIO_ROLES } from "@/lib/access";
+import { seesPortfolio } from "@/lib/access";
 import { enablePush } from "@/lib/push";
 import { can } from "@/lib/permissions";
 import { NotificationPrefsCard } from "@/components/settings/notification-prefs-card";
@@ -31,7 +31,7 @@ function Row({ icon: Icon, title, text, children }: { icon: React.ComponentType<
 export function NotificationsSection() {
   const session = useSession();
   const inCrm = can(session, "leads:read_own");
-  const hasPortfolio = session.tenants.some((item) => PORTFOLIO_ROLES.includes(item.role) && item.status === "active");
+  const hasPortfolio = seesPortfolio(session.tenants);
   const digest = useApi<Digest>(hasPortfolio ? "/portfolio/digest" : null);
   const alerts = useApi<Alerts>(hasPortfolio ? "/portfolio/alerts" : null);
   const [saving, setSaving] = React.useState<string | null>(null);
