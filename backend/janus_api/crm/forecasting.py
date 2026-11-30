@@ -29,6 +29,14 @@ from janus_api.org.overview import CompanyCalendar
 METRIC = "bookings"
 
 
+def _value_shown() -> bool:
+    """Whether the asker may see deal value (crm/field_security); money figures are removed from
+    the answer by the route, but an order by value must be avoided here."""
+    from janus_api.crm.field_security import current
+
+    return "amount" not in current().hidden
+
+
 def _fmt(d: Decimal | int) -> str:
     return format(Decimal(d), ".2f")
 
@@ -268,7 +276,9 @@ async def _bucket(
     total = (
         await db.execute(select(func.count(), func.coalesce(func.sum(base.subquery().c.amount), 0)))
     ).one()
-    rows = (await db.execute(base.order_by(Deal.amount.desc(), Deal.id).limit(SHOWN))).all()
+    # Largest first, unless deal value is hidden from the asker: then the order would tell it.
+    order = [Deal.amount.desc()] if _value_shown() else [Deal.expected_close_at.asc().nulls_last()]
+    rows = (await db.execute(base.order_by(*order, Deal.id).limit(SHOWN))).all()
     names = await member_names(db) if rows else {}
     return schemas.ForecastBucket(
         count=int(total[0]),
@@ -351,6 +361,9 @@ async def rep_attainment(
                 weightedPipeline=_fmt(pipeline_by.get(person, Decimal(0))),
             )
         )
+    if not _value_shown():
+        # Deal value hidden from the asker: by name, so the order does not rank what they won.
+        return sorted(result, key=lambda r: r.name.casefold())
     return sorted(result, key=lambda r: (-Decimal(r.attainmentPct), -Decimal(r.wonAmount)))
 
 

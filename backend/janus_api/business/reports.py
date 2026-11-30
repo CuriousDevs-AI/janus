@@ -25,9 +25,11 @@ from janus_api.business.report_figures import (
     SALES_REPORTS,
     Figures,
     all_figures,
+    deal_value_hidden,
     figures,
     sales_for,
     with_books,
+    without_deal_value,
 )
 from janus_api.business.report_mail import current, deliver, next_due
 from janus_api.core.deps import Db, request_ip, require, require_any
@@ -167,6 +169,10 @@ async def read_figures(actor: Reports, db: Db, period: PeriodKey = "month") -> F
             shown[report] = (
                 with_books(found, shown.get(report)) if report == "sales-summary" else found
             )
+    if await deal_value_hidden(db, tenant_id, actor.user.id):
+        # Their CRM role hides deal value: won value and pipeline say so; counts stay.
+        for report, found in shown.items():
+            shown[report] = without_deal_value(found) or found
     return FiguresOut(readable=True, period=seen[1], figures=shown)
 
 
@@ -203,7 +209,10 @@ async def preview_agent(report: AgentId, actor: Previewer, db: Db) -> PreviewOut
     seen = await current(db, actor.user.id, actor.session.tenant_id, "month", report)
     if seen is None:
         raise ApiError("forbidden", "Your role does not include this company's figures.", 403)
-    return PreviewOut(name=AGENT_NAMES[report], figures=figures(report, seen[0]))
+    found = figures(report, seen[0])
+    if await deal_value_hidden(db, actor.session.tenant_id, actor.user.id):
+        found = without_deal_value(found)
+    return PreviewOut(name=AGENT_NAMES[report], figures=found)
 
 
 def _saved_out(row: SavedReport, names: dict[int, tuple[str, str]], me: int) -> SavedOut:

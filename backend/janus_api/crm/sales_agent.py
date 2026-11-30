@@ -41,6 +41,7 @@ async def brief(
     from janus_api.core import calendar as cal
     from janus_api.crm import analytics as engine
     from janus_api.crm import assistant
+    from janus_api.crm import field_security as fs
     from janus_api.crm.crm_access import crm_scope
     from janus_api.org.overview import company_calendar
 
@@ -52,16 +53,26 @@ async def brief(
     f = engine.Filters(start=today.replace(day=1), end=today)
     c = engine.context(scope, clock, f, may_assign=engine.may_assign(scope, permissions))
     frontend = get_settings().frontend_url.rstrip("/")
+    # Built outside a request (the 9 am email): what this person's role hides (deal value, phone,
+    # email) is taken out of every line before it is written, emailed or read by the model.
+    hidden = await fs.hidden_for(db, tenant_id, user_id)
     rows: list[Row] = []
     facts: list[str] = []
-    for intent, heading, urgent in SECTIONS:
-        answer = await assistant.rules(db, c, intent)  # type: ignore[arg-type]
-        rows.append(Row(label=heading, value=answer.text, warn=urgent and bool(answer.items)))
-        facts.append(f"{heading}: {answer.text}")
-        for item in answer.items[:PER_SECTION]:
-            rows.append(Row(label=f"  {item.label}", value=item.detail, href=frontend + item.href))
-            facts.append(f"- {item.label}: {item.detail}")
-    return Figures(covers="now", rows=rows, note=await _written(db, facts))
+    with fs.use(fs.FieldPolicy(dict.fromkeys(hidden, "hidden"))):
+        for intent, heading, urgent in SECTIONS:
+            answer = await assistant.rules(db, c, intent)  # type: ignore[arg-type]
+            text = fs.scrub_text(answer.text, hidden)
+            rows.append(Row(label=heading, value=text, warn=urgent and bool(answer.items)))
+            facts.append(f"{heading}: {text}")
+            for item in answer.items[:PER_SECTION]:
+                label = fs.scrub_text(item.label, hidden)
+                detail = fs.scrub_text(item.detail, hidden)
+                rows.append(Row(label=f"  {label}", value=detail, href=frontend + item.href))
+                facts.append(f"- {label}: {detail}")
+    note = await _written(db, facts)
+    return Figures(
+        covers="now", rows=rows, note=fs.scrub_text(note, hidden) if note else None
+    )
 
 
 async def _written(db: AsyncSession, facts: list[str]) -> str | None:
