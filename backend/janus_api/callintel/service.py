@@ -262,7 +262,7 @@ def _brief(row: CallRecording, act: Activity, names: dict[int, str]) -> dict[str
         "at": (act.completed_at or act.created_at).isoformat(),
         "provider": row.provider,
         "providerName": PROVIDER_NAMES.get(
-            row.provider, "Browser call" if row.source == "browser" else "Telephony"
+            row.provider, "Janus browser call" if row.source == "browser" else "Telephony"
         ),
         "direction": row.direction,
         "answered": row.answered,

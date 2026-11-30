@@ -39,6 +39,9 @@ class CallOut(BaseModel):
     startedAt: str | None
     endedAt: str | None
     createdAt: str
+    # Browser calls: off (not recorded), asked (waiting for the customer), agreed or declined.
+    recording: str = "off"
+    recordingId: str | None = None
 
 
 class BrowserCallOut(BaseModel):
@@ -69,6 +72,15 @@ class SignalOut(BaseModel):
     payload: dict[str, Any]
 
 
+class GuestRecordingOut(BaseModel):
+    """Whether the company records this call, the notice the customer reads, and their answer."""
+
+    asked: bool
+    notice: str | None
+    noticeVersion: str | None
+    consent: str | None
+
+
 class GuestCallOut(BaseModel):
     """What the customer sees on the call page: who is calling, and how to connect."""
 
@@ -76,3 +88,17 @@ class GuestCallOut(BaseModel):
     agentName: str
     status: str
     ice: IceConfigOut
+    recording: GuestRecordingOut
+
+
+class GuestJoinIn(BaseModel):
+    """The customer's answer to the recording notice; needed when the call is to be recorded."""
+
+    model_config = ConfigDict(extra="forbid")
+    recording: Literal["agreed", "declined"] | None = None
+
+
+class RecordingSavedOut(BaseModel):
+    recordingId: str
+    activityId: str
+    status: str

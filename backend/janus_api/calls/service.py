@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
-from janus_api.calls import schemas
+from janus_api.calls import recording, schemas
 from janus_api.calls.models import CustomerCall, CustomerCallSignal
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
@@ -56,6 +56,8 @@ def _out(call: CustomerCall, agent_name: str) -> schemas.CallOut:
         startedAt=_iso(call.started_at),
         endedAt=_iso(call.ended_at),
         createdAt=_iso(call.created_at) or "",
+        recording=recording.recording_state(call),
+        recordingId=str(call.recording_id) if call.recording_id else None,
     )
 
 
@@ -133,6 +135,8 @@ async def start_browser_call(
         status="ringing",
         token_hash=_hash(token),
         expires_at=_now() + timedelta(minutes=LINK_MINUTES),
+        # Recorded only when the company records browser calls now and the customer agrees.
+        recording_asked=await recording.company_records(db, actor.session.tenant_id),
     )
     db.add(call)
     await db.flush()
@@ -167,7 +171,7 @@ async def update_call(
     return _out(call, actor.user.name)
 
 
-async def _finish(db: AsyncSession, call: CustomerCall) -> None:
+async def finish(db: AsyncSession, call: CustomerCall) -> None:
     if call.status in ("ended", "logged"):
         return
     now = _now()
@@ -184,7 +188,7 @@ async def _finish(db: AsyncSession, call: CustomerCall) -> None:
 
 async def end_call(db: AsyncSession, actor: Actor, call_id: int) -> schemas.CallOut:
     call = await _own_call(db, actor, call_id)
-    await _finish(db, call)
+    await finish(db, call)
     return _out(call, actor.user.name)
 
 
@@ -213,6 +217,14 @@ async def agent_signal(
     await _signal(db, await _own_call(db, actor, call_id), "agent", data)
 
 
+async def save_recording(
+    db: AsyncSession, actor: Actor, call_id: int, data: bytes, mime: str, ip: str
+) -> schemas.RecordingSavedOut:
+    """The agent's recording of their own browser call (calls/recording.py)."""
+    call = await _own_call(db, actor, call_id)
+    return schemas.RecordingSavedOut(**await recording.save_upload(db, actor, call, data, mime, ip))
+
+
 async def agent_call(db: AsyncSession, actor: Actor, call_id: int) -> CustomerCall:
     call = await db.scalar(
         select(CustomerCall).where(
@@ -228,7 +240,11 @@ async def call_state(db: AsyncSession, call_id: int) -> dict[str, str | None] | 
     call = await db.scalar(select(CustomerCall).where(CustomerCall.id == call_id))
     if call is None:
         return None
-    return {"status": _status(call), "guestJoinedAt": _iso(call.guest_joined_at)}
+    return {
+        "status": _status(call),
+        "guestJoinedAt": _iso(call.guest_joined_at),
+        "recording": recording.recording_state(call),
+    }
 
 
 async def signals_for(
@@ -271,17 +287,32 @@ async def guest_call(db: AsyncSession, token: str, lock: bool = False) -> Custom
 async def guest_view(db: AsyncSession, token: str) -> schemas.GuestCallOut:
     call = await guest_call(db, token)
     company = await db.scalar(select(Tenant.name).where(Tenant.id == call.tenant_id)) or ""
+    agent = await _agent_name(db, call.agent_id)
     return schemas.GuestCallOut(
         company=company,
-        agentName=await _agent_name(db, call.agent_id),
+        agentName=agent,
         status=_status(call),
         ice=ice_for(f"guest-{call.id}"),
+        recording=schemas.GuestRecordingOut(
+            asked=call.recording_asked,
+            notice=recording.notice(company, agent) if call.recording_asked else None,
+            noticeVersion=recording.NOTICE_VERSION if call.recording_asked else None,
+            consent=call.recording_consent,
+        ),
     )
 
 
-async def guest_join(db: AsyncSession, token: str) -> None:
+async def guest_join(db: AsyncSession, token: str, data: schemas.GuestJoinIn) -> None:
     call = await guest_call(db, token, lock=True)
     _open(call)
+    if call.recording_asked:
+        if data.recording is None:
+            raise ApiError(
+                "recording_consent_required",
+                "Choose whether this call may be recorded before joining.",
+                422,
+            )
+        await recording.set_consent(db, call, data.recording)
     now = _now()
     if call.status == "ringing":
         call.status = "live"
@@ -301,4 +332,4 @@ async def guest_signal(db: AsyncSession, token: str, data: schemas.SignalIn) -> 
 
 
 async def guest_leave(db: AsyncSession, token: str) -> None:
-    await _finish(db, await guest_call(db, token, lock=True))
+    await finish(db, await guest_call(db, token, lock=True))

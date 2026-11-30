@@ -4,15 +4,15 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
-from janus_api.calls import schemas, service
+from janus_api.calls import recording, schemas, service
 from janus_api.core.db import session_factory
-from janus_api.core.deps import Db, require
+from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
 
@@ -61,6 +61,32 @@ async def agent_signal(
 ) -> Response:
     await service.agent_signal(db, actor, call_id, data)
     return Response(status_code=204)
+
+
+@router.post(
+    "/calls/{call_id}/recording", response_model=schemas.RecordingSavedOut, status_code=201
+)
+async def upload_recording(
+    call_id: Identifier, request: Request, actor: Writer, db: Db
+) -> schemas.RecordingSavedOut:
+    """The agent's recording of their own browser call, as the raw audio (WebM, Ogg or MP4, at
+    most 50 MB), sent once the call ends. Only with the customer's consent on the call page."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > recording.MAX_BYTES:
+        raise ApiError("payload_too_large", "The recording is larger than 50 MB.", 413)
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > recording.MAX_BYTES:
+            raise ApiError("payload_too_large", "The recording is larger than 50 MB.", 413)
+    return await service.save_recording(
+        db,
+        actor,
+        call_id,
+        bytes(data),
+        request.headers.get("content-type", ""),
+        request_ip(request),
+    )
 
 
 STREAM_SECONDS = 300.0
@@ -154,8 +180,10 @@ async def guest_view(token: str, db: Db) -> schemas.GuestCallOut:
 
 
 @public.post("/{token}/join", status_code=204)
-async def guest_join(token: str, db: Db) -> Response:
-    await service.guest_join(db, token)
+async def guest_join(
+    token: str, db: Db, data: Annotated[schemas.GuestJoinIn | None, Body()] = None
+) -> Response:
+    await service.guest_join(db, token, data or schemas.GuestJoinIn())
     return Response(status_code=204)
 
 
