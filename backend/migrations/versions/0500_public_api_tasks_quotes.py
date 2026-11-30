@@ -6,7 +6,7 @@
   than a day are cleared as the key makes new ones.
 
 Revision ID: 0500
-Revises: 0450
+Revises: 0490
 """
 
 from collections.abc import Sequence
@@ -16,7 +16,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0500"
-down_revision: str = "0450"
+down_revision: str = "0490"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

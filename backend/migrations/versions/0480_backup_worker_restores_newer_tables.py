@@ -11,7 +11,7 @@ Every grant this migration makes is noted in company_backup_worker_grants (kind 
 "sequence_0480"), so downgrade revokes exactly those and nothing granted before.
 
 Revision ID: 0480
-Revises: 0450
+Revises: 0470
 """
 
 from collections.abc import Sequence
@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "0480"
-down_revision: str = "0450"
+down_revision: str = "0470"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

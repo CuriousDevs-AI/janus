@@ -12,7 +12,7 @@ count is printed and written to each affected company's audit log.
 No new table and no new grants: janus_app already reads and writes crm_custom_records.
 
 Revision ID: 0530
-Revises: 0450
+Revises: 0510
 """
 
 from collections.abc import Sequence
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0530"
-down_revision: str = "0450"
+down_revision: str = "0510"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

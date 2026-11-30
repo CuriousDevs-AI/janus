@@ -6,7 +6,7 @@ crm_reports.schedule_attach   none, csv, pdf or both: what each recipient's emai
 No new table and no new grants: janus_app and janus_worker already read and update crm_reports.
 
 Revision ID: 0510
-Revises: 0450
+Revises: 0500
 """
 
 from collections.abc import Sequence
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0510"
-down_revision: str = "0450"
+down_revision: str = "0500"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

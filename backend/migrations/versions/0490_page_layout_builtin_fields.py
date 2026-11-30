@@ -8,7 +8,7 @@ crm_page_layouts   `hidden`: the built-in fields ("bi:<key>") an admin took off 
 No new table: the existing grants and RLS policy cover the new column.
 
 Revision ID: 0490
-Revises: 0450
+Revises: 0480
 """
 
 from collections.abc import Sequence
@@ -18,7 +18,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0490"
-down_revision: str = "0450"
+down_revision: str = "0480"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
