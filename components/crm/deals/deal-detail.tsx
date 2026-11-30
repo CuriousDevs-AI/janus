@@ -17,6 +17,7 @@ import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { FieldLock } from "@/components/crm/field-lock";
 import { useFieldAccess } from "@/lib/field-access";
+import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
 import { DealItemsEditor } from "@/components/crm/deal-items";
 import { ContactConversation } from "@/components/chat/contact-conversation";
 import { CustomerCalls } from "@/components/calls/customer-call";
@@ -539,6 +540,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             </section>
           </div>
           <CustomFieldsCard entity="deal" id={deal.id} />
+          <RelatedRecords kind="deal" id={deal.id} label={deal.name} className="border border-border bg-surface p-4" />
         </div>
       )}
 

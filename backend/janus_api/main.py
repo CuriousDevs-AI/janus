@@ -36,6 +36,7 @@ from janus_api.core.errors import install_errors
 from janus_api.crm.ai_actions_router import router as crm_ai_actions_router
 from janus_api.crm.ai_record_router import router as crm_ai_record_router
 from janus_api.crm.analytics_router import router as crm_analytics_router
+from janus_api.crm.custom_objects_router import router as crm_custom_objects_router
 from janus_api.crm.email_tracking_router import public as email_tracking_public_router
 from janus_api.crm.email_tracking_router import router as email_tracking_router
 from janus_api.crm.field_security_router import router as field_access_router
@@ -151,6 +152,7 @@ app.include_router(crm_lead_scoring_router, dependencies=[workspace_on("crm_sale
 # The bell serves every area, so it is not switched off with CRM & Sales.
 app.include_router(notifications_router)
 app.include_router(crm_views_router, dependencies=[workspace_on("crm_sales")])
+app.include_router(crm_custom_objects_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(whatsapp_router)
 app.include_router(channels_router)
 app.include_router(plugins_router)

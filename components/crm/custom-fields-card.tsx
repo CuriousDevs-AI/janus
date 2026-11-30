@@ -12,6 +12,7 @@ import { useFieldAccess } from "@/lib/field-access";
 import { FieldLock } from "@/components/crm/field-lock";
 import { Input } from "@/components/ui/input";
 import type { CustomFieldDef, CustomFieldValue } from "@/lib/api/types";
+import type { PageLayout } from "@/lib/custom-objects";
 
 type Entity = "lead" | "contact" | "deal";
 const select = "h-8 w-full border border-input bg-surface px-2 text-sm text-foreground";
@@ -26,6 +27,7 @@ export function CustomFieldsCard({ entity, id, editable = true }: { entity: Enti
   const access = useFieldAccess();
   const defs = useApi<CustomFieldDef[]>(`/custom-fields/${entity}`);
   const values = useApi<CustomFieldValue[]>(`/custom-field-values/${entity}/${id}`);
+  const layout = useApi<PageLayout>(`/page-layouts/${entity === "contact" ? "customer" : entity}`);
   const fields = (defs.data ?? []).filter((d) => d.active).sort((a, b) => a.sortOrder - b.sortOrder);
   // The person's role hides custom fields: the server sends no values, and none are drawn.
   if (access.hidden("custom_fields")) return null;
@@ -37,12 +39,28 @@ export function CustomFieldsCard({ entity, id, editable = true }: { entity: Enti
     </section>;
   }
   const byField = new Map((values.data ?? []).map((v) => [v.fieldDefId, v]));
-  return <section className="border border-border bg-surface">
-    <h3 className="flex items-center gap-1.5 border-b border-border px-4 py-2.5 text-sm font-semibold">More details{locked && <FieldLock label="Custom fields" />}</h3>
-    <dl className="grid gap-x-4 gap-y-3 px-4 py-3 sm:grid-cols-2">
-      {fields.map((field) => <Field key={`${field.id}:${shown(field, byField.get(field.id))}`} entity={entity} id={id} field={field} value={byField.get(field.id)} editable={editable && !locked && can(session, "leads:write")} onSaved={values.reload} />)}
-    </dl>
-  </section>;
+  // Sections and order from CRM Management → Page Layouts; until a layout is saved (or while it
+  // loads) this is one "More details" section in the fields' own order, as it always was.
+  const byRef = new Map(fields.map((f) => [`cf:${f.id}`, f]));
+  const sections = (layout.data?.sections ?? [{ title: "More details", fields: fields.map((f) => ({ ref: `cf:${f.id}` })) }])
+    .map((s) => ({ title: s.title, fields: s.fields.map((f) => byRef.get(f.ref)).filter((f): f is CustomFieldDef => Boolean(f)) }))
+    .filter((s) => s.fields.length > 0);
+  const placed = new Set(sections.flatMap((s) => s.fields.map((f) => f.id)));
+  const rest = fields.filter((f) => !placed.has(f.id));
+  if (rest.length) {
+    if (sections.length) sections[sections.length - 1].fields.push(...rest);
+    else sections.push({ title: "More details", fields: rest });
+  }
+  return <div className="flex flex-col gap-4">
+    {sections.map((section) => (
+      <section key={section.title} className="border border-border bg-surface">
+        <h3 className="flex items-center gap-1.5 border-b border-border px-4 py-2.5 text-sm font-semibold">{section.title}{locked && <FieldLock label="Custom fields" />}</h3>
+        <dl className="grid gap-x-4 gap-y-3 px-4 py-3 sm:grid-cols-2">
+          {section.fields.map((field) => <Field key={`${field.id}:${shown(field, byField.get(field.id))}`} entity={entity} id={id} field={field} value={byField.get(field.id)} editable={editable && !locked && can(session, "leads:write")} onSaved={values.reload} />)}
+        </dl>
+      </section>
+    ))}
+  </div>;
 }
 
 function shown(field: CustomFieldDef, value?: CustomFieldValue): string {
