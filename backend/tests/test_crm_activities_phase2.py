@@ -348,3 +348,57 @@ async def test_morning_summary_goes_once_a_day_and_can_be_turned_off(
             {"u": owner.user_id},
         )
     assert sent
+
+
+async def test_reassigning_a_lead_hands_over_every_task_of_the_previous_owner(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    """Automation, AI and hand-made tasks of the previous owner go to the new one; a task given to
+    someone else stays; taking the lead from its owner keeps the tasks where they are."""
+    owner = await signup(client, mailbox)
+    people = ("asha@example.com", "ravi@example.com", "meera@example.com")
+    for address in people:
+        await accept_new(client, await invite(client, mailbox, owner, address))
+    async with admin_engine.connect() as db:
+        rows = await db.execute(
+            text("SELECT email, id FROM users WHERE email = ANY(:people)"),
+            {"people": list(people)},
+        )
+        ids = {str(r[0]): int(r[1]) for r in rows}
+    asha, ravi, meera = (ids[address] for address in people)
+    lead = await _lead(client, owner, "hand-over-1")
+
+    async def assign(to: int | None) -> None:
+        sent = await client.post(
+            "/v1/leads/assign",
+            headers=owner.headers,
+            json={"leadIds": [lead["id"]], "ownerId": str(to) if to else None},
+        )
+        assert sent.status_code == 200, sent.text
+
+    async def holders() -> dict[str, int]:
+        async with admin_engine.connect() as db:
+            rows = await db.execute(
+                text(
+                    "SELECT subject, assigned_to FROM crm_activities"
+                    " WHERE lead_id = :id AND subject IN ('automation', 'ai', 'manual')"
+                ),
+                {"id": int(lead["id"])},
+            )
+            return {str(r[0]): int(r[1]) for r in rows}
+
+    await assign(asha)
+    async with admin_engine.begin() as db:
+        for source, assignee in (("automation", asha), ("ai", asha), ("manual", meera)):
+            await db.execute(
+                text(
+                    "INSERT INTO crm_activities (tenant_id, kind, subject, lead_id, source,"
+                    " assigned_to) SELECT tenant_id, 'call', :source, id, :source, :who"
+                    " FROM leads WHERE id = :id"
+                ),
+                {"source": source, "who": assignee, "id": int(lead["id"])},
+            )
+    await assign(ravi)
+    assert await holders() == {"automation": ravi, "ai": ravi, "manual": meera}
+    await assign(None)
+    assert await holders() == {"automation": ravi, "ai": ravi, "manual": meera}

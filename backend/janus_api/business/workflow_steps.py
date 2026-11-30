@@ -538,8 +538,9 @@ async def update_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         if new_owner is not None:
             old_owner = deal.owner_id or lead.owner_id
             await notifications.leads_assigned(db, tenant_id, call.who.user_id, new_owner, [lead])
+            previous = {lead.id: lead.owner_id}
             lead.owner_id = new_owner
-            await crm_service._hand_over(db, tenant_id, [lead.id], new_owner)
+            await crm_service._hand_over(db, tenant_id, previous, new_owner)
             await db.refresh(deal)
             await deals.owner_changed(db, deal, call.who.user_id, old_owner, new_owner)
         await db.flush()

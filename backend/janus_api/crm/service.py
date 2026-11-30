@@ -1,7 +1,7 @@
 import hashlib
 import json
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import phonenumbers
 from pydantic import ValidationError
-from sqlalchemy import Select, case, false, func, literal, or_, select, text, update
+from sqlalchemy import Select, case, false, func, literal, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -453,23 +453,32 @@ async def _assignment_scope(
 
 
 async def _hand_over(
-    db: AsyncSession, tenant_id: int, lead_ids: list[int], new_owner: int | None
+    db: AsyncSession, tenant_id: int, previous: Mapping[int, int | None], new_owner: int | None
 ) -> None:
-    """A lead's deal and its open follow-up tasks go with the lead to its new owner."""
-    if not lead_ids:
+    """A lead's deal and its open tasks go with the lead to its new owner: every task that was
+    the previous owner's, whoever made it (a person, an automation, the AI, a booking link).
+    `previous` maps each lead to the owner it was taken from; a task given to someone else on
+    purpose stays with them. A lead nobody owned hands over all its tasks: they sat with whoever
+    made them only because there was no owner."""
+    if not previous:
         return
     await db.execute(
         update(Deal)
-        .where(Deal.tenant_id == tenant_id, Deal.lead_id.in_(lead_ids))
+        .where(Deal.tenant_id == tenant_id, Deal.lead_id.in_(list(previous)))
         .values(owner_id=new_owner)
     )
-    if new_owner is not None:
+    if new_owner is None:
+        return
+    by_owner: dict[int | None, list[int]] = {}
+    for lead_id, owner in previous.items():
+        by_owner.setdefault(owner, []).append(lead_id)
+    for owner, lead_ids in by_owner.items():
         await db.execute(
             update(Activity)
             .where(
                 Activity.tenant_id == tenant_id,
                 Activity.lead_id.in_(lead_ids),
-                Activity.source == "follow_up",
+                Activity.assigned_to == owner if owner is not None else true(),
                 Activity.completed_at.is_(None),
                 Activity.deleted_at.is_(None),
             )
@@ -1969,9 +1978,10 @@ async def contact_bulk_assign(
     from janus_api.crm import notifications
 
     await notifications.leads_assigned(db, tenant_id, user_id, owner.id if owner else None, leads)
+    previous = {lead.id: lead.owner_id for lead in leads}
     for lead in leads:
         lead.owner_id = owner.id if owner else None
-    await _hand_over(db, tenant_id, [lead.id for lead in leads], owner.id if owner else None)
+    await _hand_over(db, tenant_id, previous, owner.id if owner else None)
     await db.flush()
     record(
         db,
@@ -2213,9 +2223,10 @@ async def assign_leads(
     from janus_api.crm import notifications
 
     await notifications.leads_assigned(db, tenant_id, user_id, owner.id if owner else None, leads)
+    previous = {lead.id: lead.owner_id for lead in leads}
     for lead in leads:
         lead.owner_id = owner.id if owner else None
-    await _hand_over(db, tenant_id, [lead.id for lead in leads], owner.id if owner else None)
+    await _hand_over(db, tenant_id, previous, owner.id if owner else None)
     await db.flush()
     record(
         db,
@@ -2749,7 +2760,7 @@ async def claim_lead(
     )
     if claimed is None:
         raise ApiError("already_claimed", "Someone has already taken this lead.", 409)
-    await _hand_over(db, tenant_id, [lead.id], user_id)
+    await _hand_over(db, tenant_id, {lead.id: None}, user_id)
     record(
         db,
         "lead.assigned",
