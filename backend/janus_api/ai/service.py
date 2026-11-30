@@ -19,7 +19,7 @@ from janus_api.audit.service import record
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, now
-from janus_api.org.service import lock_workspace
+from janus_api.org.service import lock_workspace, membership
 
 
 def credential_out(row: AICredential) -> schemas.CredentialOut:
@@ -543,7 +543,12 @@ async def setup(
     """Turns AI on with one key: lists the provider's models for it, tries the chosen model or
     the preferred ones in order until one answers, and saves the key with that model. A key the
     provider rejects is never saved. Needs ai:manage; audited like a saved key."""
-    await lock_workspace(db, tenant_id, user_id, "ai:manage")
+    # The workspace is NOT locked while the provider is called: each trial records its usage on
+    # its own connection, which would wait for that lock forever (and so would every request for
+    # this company). The lock is taken when the key is saved, after the trials.
+    _, role = await membership(db, user_id, tenant_id)
+    if "ai:manage" not in role.permissions and "*" not in role.permissions:
+        raise ApiError("forbidden", "You do not have permission for this action.", 403)
     saved = await db.scalar(select(AICredential).where(AICredential.provider == provider))
     if data.apiKey is not None:
         key = data.apiKey.get_secret_value()

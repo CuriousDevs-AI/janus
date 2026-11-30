@@ -11,7 +11,7 @@ import { can } from "@/lib/permissions";
 import { useSession } from "@/components/auth/session-provider";
 import { SetupModelDialog, providerName, type AiProvider, type PortfolioModels } from "@/features/portfolio";
 import { companyKeyTarget, type CompanyKey } from "@/components/ai/company-key";
-import { GuidedAiSetup, TurnOnAiCard, announceAiChanged } from "@/components/ai/ai-setup";
+import { GuidedAiSetup, TurnOnAiCard, announceAiChanged, useOnAiChanged } from "@/components/ai/ai-setup";
 
 interface Completion { text: string }
 
@@ -25,6 +25,8 @@ export function AISection() {
   const manage = can(session, "ai:manage");
   const keys = useApi<CompanyKey[]>(manage ? "/ai/credentials" : null);
   const catalog = useApi<PortfolioModels>(manage ? "/portfolio/intelligence/models" : null);
+  // The "Turn on AI" card saves a key on its own: show it here at once.
+  useOnAiChanged(keys.reload);
   const [editing, setEditing] = React.useState<AiProvider | "new" | null>(null);
   // Guided setup: a free key with a model picked for it, or a saved key's models (`provider`).
   const [guided, setGuided] = React.useState<{ provider?: AiProvider } | null>(null);

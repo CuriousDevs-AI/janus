@@ -46,6 +46,14 @@ export function announceAiChanged() {
   window.dispatchEvent(new Event(CHANGED));
 }
 
+/** Runs `reload` whenever the company's AI changes anywhere on the page (a card's setup, a key). */
+export function useOnAiChanged(reload: () => void) {
+  React.useEffect(() => {
+    window.addEventListener(CHANGED, reload);
+    return () => window.removeEventListener(CHANGED, reload);
+  }, [reload]);
+}
+
 export function useAiStatus() {
   const status = useApi<AiStatus>("/ai/status");
   const { reload } = status;
