@@ -7,10 +7,11 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
+from janus_api.core import gst
 from janus_api.core.deps import CurrentActor, Db, request_device, request_ip, require
 from janus_api.core.errors import ApiError
-from janus_api.crm import gst, quotes, quotes_doc, quotes_public, quotes_send
 from janus_api.crm import quote_schemas as qs
+from janus_api.crm import quotes, quotes_doc, quotes_public, quotes_send
 from janus_api.crm.field_security import FieldSecureRoute, current
 
 router = APIRouter(prefix="/v1", tags=["Quotes"], route_class=FieldSecureRoute)

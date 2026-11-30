@@ -3,7 +3,7 @@ on the quote itself.
 
 - Only people who may see the deal see or change its quotes.
 - Lines are held in paise with unit and HSN/SAC; a quote-level discount is shared across the item
-  lines before tax; freight and other charges are taxed lines. GST follows crm/gst.py, the same
+  lines before tax; freight and other charges are taxed lines. GST follows core/gst.py, the same
   maths Finance uses, so an invoice raised from a quote equals it to the paisa.
 - A quote moves draft -> sent -> accepted / rejected / expired (a draft may be accepted or
   rejected by hand: many customers say yes on WhatsApp, and that is recorded with how). Accepted
@@ -30,9 +30,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth.models import Session, User
 from janus_api.auth.service import Actor
+from janus_api.core import gst
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, deal_items, deals, gst, price_books, schemas
+from janus_api.crm import crm_access, deal_items, deals, price_books, schemas
 from janus_api.crm import quote_schemas as qs
 from janus_api.crm.models import Contact, CrmAccount, CrmProduct, Deal, Lead
 from janus_api.crm.quote_models import (

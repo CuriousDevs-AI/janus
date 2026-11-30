@@ -76,3 +76,44 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         monthly_payroll=Decimal(payroll or 0),
         claims_value=Decimal(claim_value),
     )
+
+
+@dataclass(frozen=True)
+class Department:
+    id: str
+    name: str
+    # The work emails (lower case) of the people in it who are not archived.
+    emails: frozenset[str]
+
+
+async def departments(db: AsyncSession, tenant_id: int) -> list[Department]:
+    """The company's active departments (HR's org.departments setting), each with its people."""
+    config = await db.scalar(
+        select(HrRecord).where(
+            HrRecord.tenant_id == tenant_id,
+            HrRecord.kind == "config",
+            HrRecord.key == "org.departments",
+        )
+    )
+    listed: list[dict[str, object]] = ((config.data if config else None) or {}).get("value", [])
+    if not listed:
+        return []
+    employees = (
+        await db.scalars(
+            select(HrRecord).where(HrRecord.tenant_id == tenant_id, HrRecord.kind == "employee")
+        )
+    ).all()
+    emails: dict[str, set[str]] = {}
+    for employee in employees:
+        data = employee.data or {}
+        name = data.get("department", "")
+        email = (data.get("email") or "").lower()
+        if data.get("status", "active") == "archived" or not name or not email:
+            continue
+        emails.setdefault(name, set()).add(email)
+    found = []
+    for item in listed:
+        dept_id, name = str(item.get("id", "")), str(item.get("name", ""))
+        if item.get("active", True) and dept_id and name:
+            found.append(Department(dept_id, name, frozenset(emails.get(name, set()))))
+    return found

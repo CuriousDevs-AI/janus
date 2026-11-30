@@ -20,7 +20,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
 from janus_api.org import service as org_service
 from janus_api.projects.models import Project
-from janus_api.team import hooks as team_hooks
+from janus_api.team import service as team
 from janus_api.timeline.service import record_event
 
 router = APIRouter(prefix="/v1/project-records", tags=["Project records"])
@@ -87,7 +87,7 @@ async def _sync_project_channel(
 ) -> None:
     async with session_factory()() as db:
         await set_context(db, tenant_id=tenant_id, user_id=user_id)
-        await team_hooks.sync_project_channel(db, tenant_id, user_id, project_key, project_name)
+        await team.sync_project_channel(db, tenant_id, user_id, project_key, project_name)
 
 
 @router.post("", response_model=ProjectOut, status_code=201)

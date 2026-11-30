@@ -85,7 +85,7 @@ class FinanceInvoice(Base):
     invoice_date: Mapped[date] = mapped_column(Date)
     due_date: Mapped[date] = mapped_column(Date)
     same_state: Mapped[bool] = mapped_column(Boolean)
-    # How GST applies (crm/gst.py SUPPLY_TYPES), the place of supply and the buyer's GSTIN.
+    # How GST applies (core/gst.py SUPPLY_TYPES), the place of supply and the buyer's GSTIN.
     supply_type: Mapped[str] = mapped_column(String(20), default="b2b", server_default="b2b")
     pos_state_code: Mapped[str | None] = mapped_column(String(2))
     buyer_gstin: Mapped[str | None] = mapped_column(String(15))

@@ -12,9 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.auth.service import Actor
+from janus_api.core import gst
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import deals, gst, schemas
+from janus_api.crm import deals, schemas
 from janus_api.crm.models import CrmProduct, Deal, DealItem
 
 

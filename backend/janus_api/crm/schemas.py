@@ -15,27 +15,18 @@ from pydantic import (
     model_validator,
 )
 
+from janus_api.core import gst
+from janus_api.core.gst import GstSlab
 from janus_api.core.ids import IdText
-from janus_api.crm import gst
 
 # ---------------------------------------------------------------------------
 # CRM Workspaces
 # ---------------------------------------------------------------------------
 
 
-# HSN (goods) or SAC (services): 4 to 8 digits. GST rates as Finance accepts them (crm/gst.py).
+# HSN (goods) or SAC (services): 4 to 8 digits. GST rates as Finance accepts them (core/gst.py).
 Hsn = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{4,8}$")]
 
-
-def _gst_rate(value: Decimal) -> Decimal:
-    from janus_api.crm.gst import RATES
-
-    if value not in RATES:
-        raise ValueError("Choose a GST rate: 0, 0.1, 0.25, 1.5, 3, 5, 6, 12, 18, 28 or 40.")
-    return value.quantize(Decimal("0.01"))
-
-
-GstSlab = Annotated[Decimal, AfterValidator(_gst_rate)]
 
 class CrmBrief(BaseModel):
     id: str

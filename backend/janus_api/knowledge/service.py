@@ -775,3 +775,34 @@ async def ask(
     by_ref = {f"S{n}": h for n, h in enumerate(found.hits, start=1)}
     retrieve.record_hits(db, [by_ref[r.ref] for r in used], "knowledge_test")
     return schemas.AskOut(**base, answer=answer, reason=None, sources=used)
+
+
+async def suggest_fact(db: AsyncSession, tenant_id: int, text: str) -> None:
+    """A fact Janus suggests from a conversation, under the company's context. It waits for review
+    and is used only once someone approves it."""
+    row = KnowledgeSource(
+        tenant_id=tenant_id,
+        type="fact",
+        name="Suggested by Janus",
+        content=text[:1000],
+        status="processing",
+        review=True,
+    )
+    db.add(row)
+    await db.flush()
+    await write_passages(db, row, [Piece(row.content or "")])
+
+
+async def approve_or_remove(
+    db: AsyncSession, tenant_id: int, source_id: int, approve: bool
+) -> bool:
+    """Approves a suggested fact, or removes a fact or a whole source. False when the company has
+    no such source. The caller checks who may, and records it in its own words."""
+    row = await db.get(KnowledgeSource, source_id)
+    if row is None or row.tenant_id != tenant_id:
+        return False
+    if approve:
+        row.status, row.review = "ready", False
+    else:
+        await db.delete(row)
+    return True

@@ -23,9 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.auth.service import Actor
+from janus_api.core import gst
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import gst
 from janus_api.crm import price_book_schemas as ps
 from janus_api.crm.models import Contact, CrmProduct, Deal, Lead
 from janus_api.crm.price_book_models import (

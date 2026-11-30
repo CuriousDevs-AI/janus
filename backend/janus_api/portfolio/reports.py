@@ -60,8 +60,6 @@ def _q(text: str) -> str:
 
 def kind_of(question: str) -> str | None:
     """Which Business report the question asks for, or None."""
-    from janus_api.crm.assistant import intent_of
-
     q = _q(question)
     if TOP_CUSTOMERS.search(q):
         return "top_customers"
@@ -69,7 +67,7 @@ def kind_of(question: str) -> str | None:
         return "collections_by_month"
     if BY_WORKSPACE.search(q):
         return "sales_by_workspace"
-    intent = intent_of(question)
+    intent = crm.question_intent(question)
     return intent if intent in CRM_INTENTS else None
 
 
@@ -377,45 +375,21 @@ async def _sales_by_unit(
 async def _crm(
     db: AsyncSession, company: Company, intent: str, p: AskedPeriod, question: str
 ) -> tuple[str, Report | None]:
-    from dataclasses import replace
-
-    from janus_api.crm import analytics as engine
-    from janus_api.crm import reports as crm_reports
-
-    clock = await org.company_calendar(db, company.tenant_id)
-    c = engine.context(
-        engine.company_scope(company.tenant_id),
-        clock,
-        engine.Filters(start=p.start, end=p.end),
-        may_assign=True,
-    )
-    c = c.at(replace(c.f, start=p.start, end=p.end))
-    compare_on = rp.wants_compare(question)
+    report = await crm.company_report(db, company.tenant_id, intent, p, question)
+    total = report.totals or {}
     if intent == "stages":
-        lines, slipped, undated = await engine.pipeline(db, c)
-        report = await crm_reports.pipeline_by_stage(c, lines, slipped, undated)
-        total = report.totals or {}
         text = (
             f"{company.name} has {inr(Decimal(str(total.get('value') or 0)))} open in"
             f" {total.get('deals', 0)} deals, by stage."
         )
         return text, report
     if intent == "reps":
-        report = await crm_reports.sales_by_rep(
-            db, c, p, await engine.reps(db, c), compare_on=compare_on
-        )
         return f"Sales by person at {company.name}, {p.label}.", report
     if intent in ("sources", "leads_in"):
-        conversion = bool(re.search(r"\b(conver\w*|win rate|won)\b", _q(question)))
-        report = await crm_reports.by_source(
-            db, c, p, await engine.sources(db, c), conversion=conversion, compare_on=compare_on
-        )
-        total = report.totals or {}
         return (
             f"{total.get('leads', 0)} leads came in {p.label} at {company.name}, by source.",
             report,
         )
-    report = await crm_reports.losses(db, c, p, await engine.losses(db, c), compare_on=compare_on)
     return f"Losses by reason at {company.name}, {p.label}.", report
 
 

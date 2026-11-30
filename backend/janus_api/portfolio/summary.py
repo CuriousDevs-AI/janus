@@ -24,7 +24,7 @@ from janus_api.it import overview as it
 from janus_api.operations import overview as operations
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
-from janus_api.portfolio import attention, customers, documents, preferences, schemas
+from janus_api.portfolio import attention, cache, customers, documents, preferences, schemas
 from janus_api.portfolio.access import readable_companies
 from janus_api.portfolio.compliance import plan as compliance_plan
 from janus_api.portfolio.compliance.plan import compliance_view
@@ -667,18 +667,16 @@ async def _read_company(
     return result, tenant_id, local_trade.get(tenant_id)
 
 
-_summary_cache: dict[str, tuple[float, schemas.PortfolioSummary]] = {}
 _summary_locks: dict[str, asyncio.Lock] = {}
 _SUMMARY_TTL = 15
-_SUMMARY_MAX = 200
 
 
 def invalidate_summary(user_id: int) -> None:
-    """Drop every cached summary for this user so the next read is fresh."""
-    stale = [k for k in _summary_cache if k.startswith(f"{user_id}:")]
-    for k in stale:
-        _summary_cache.pop(k, None)
-        _summary_locks.pop(k, None)
+    """Drop every cached summary for this user so the next read is fresh.
+
+    A committed change to a company already drops every summary that reads it (see cache), so
+    this is only for a change that is not audited."""
+    cache.drop(users=[user_id])
 
 
 # Each recently active person, when they last asked and which company they had open, so the
@@ -690,7 +688,12 @@ def _cache_key(
     user_id: int, current_tenant: int | None, period_key: str, detail: bool, only_current: bool
 ) -> str:
     # The open company is part of the answer (it is marked current), so it is part of the key.
-    return f"{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}"
+    return f"summary:{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}"
+
+
+def _keep(cache_key: str, user_id: int, result: schemas.PortfolioSummary, since: int) -> None:
+    tenants = [int(company.id) for company in result.companies]
+    cache.put(cache_key, user_id, tenants, result, since, _SUMMARY_TTL)
 
 
 _WARM_INTERVAL = 60
@@ -714,8 +717,9 @@ async def summary(
     Each is read on its own connection, in parallel, never across companies. Money is included
     only where the person's role there holds portfolio:finance.
 
-    Results are cached for 15 seconds per person, open company and period so concurrent requests
-    coalesce. A summary for another day (`today` or `as_of`, as reports use) is never cached.
+    Results are kept for 15 seconds per person, open company and period so concurrent requests
+    coalesce, and dropped as soon as any company in them changes (see cache). A summary for
+    another day (`today` or `as_of`, as reports use) is never kept.
     With only_current, only the open company is read: Business Management shows one company and
     should not pay for every other one the person can see.
     """
@@ -734,16 +738,15 @@ async def summary(
     if not only_current:
         _warm_users[user_id] = (time.monotonic(), current_tenant)
     cache_key = _cache_key(user_id, current_tenant, period_key, detail, only_current)
-    now = time.monotonic()
-    cached = _summary_cache.get(cache_key)
-    if cached and now - cached[0] < _SUMMARY_TTL:
-        return cached[1]
-    if cache_key not in _summary_locks:
-        _summary_locks[cache_key] = asyncio.Lock()
-    async with _summary_locks[cache_key]:
-        cached = _summary_cache.get(cache_key)
-        if cached and time.monotonic() - cached[0] < _SUMMARY_TTL:
-            return cached[1]
+    cached = cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary)
+    if cached is not None:
+        return cached
+    lock = _summary_locks.setdefault(cache_key, asyncio.Lock())
+    async with lock:
+        cached = cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary)
+        if cached is not None:
+            return cached
+        since = cache.generation()
         result = await _summary_uncached(
             db,
             user_id,
@@ -755,17 +758,10 @@ async def summary(
             as_of=as_of,
             only_current=only_current,
         )
-        _summary_cache[cache_key] = (time.monotonic(), result)
-        expired = [k for k, (t, _) in _summary_cache.items() if now - t > _SUMMARY_TTL * 4]
-        for k in expired:
-            _summary_cache.pop(k, None)
-            _summary_locks.pop(k, None)
-        if len(_summary_cache) > _SUMMARY_MAX:
-            by_age = sorted(_summary_cache, key=lambda k: _summary_cache[k][0])
-            for k in by_age[: len(_summary_cache) - _SUMMARY_MAX]:
-                _summary_cache.pop(k, None)
-                _summary_locks.pop(k, None)
-        return result
+        _keep(cache_key, user_id, result, since)
+    if not lock.locked():
+        _summary_locks.pop(cache_key, None)
+    return result
 
 
 async def _summary_uncached(
@@ -858,13 +854,13 @@ async def _warm_loop() -> None:
             _warm_users.pop(uid, None)
         for user_id, (_, tenant) in list(_warm_users.items()):
             for period_key in ("month",):
-                cache_key = _cache_key(user_id, tenant, period_key, True)
-                cached = _summary_cache.get(cache_key)
-                if cached and now - cached[0] < _SUMMARY_TTL:
+                cache_key = _cache_key(user_id, tenant, period_key, True, False)
+                if cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary) is not None:
                     continue
                 try:
+                    since = cache.generation()
                     result = await _summary_uncached(None, user_id, tenant, None, period_key)
-                    _summary_cache[cache_key] = (time.monotonic(), result)
+                    _keep(cache_key, user_id, result, since)
                 except Exception:
                     log.debug("portfolio warm-up failed for user %s", user_id, exc_info=True)
 

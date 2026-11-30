@@ -19,8 +19,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from janus_api.core import blobstore
-from janus_api.crm import gst
+from janus_api.core import blobstore, gst
 from janus_api.crm.quotes import fy_label
 from janus_api.crm.quotes import today as ist_today
 from janus_api.crm.quotes_jobs import expire_once, remind_once

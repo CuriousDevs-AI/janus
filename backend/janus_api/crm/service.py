@@ -2707,3 +2707,10 @@ async def claim_lead(
         details={"lead_id": lead.id, "leads": 1, "owner_id": user_id, "claimed": True},
     )
     return await get_lead(db, tenant_id, user_id, permissions, lead.id)
+
+
+async def ensure_default_crm(db: AsyncSession, tenant_id: int, user_id: int) -> int:
+    """The company's default CRM workspace, made when it has none, for a new company."""
+    from janus_api.crm import crm_workspace
+
+    return await crm_workspace.ensure_default_crm(db, tenant_id, user_id)
