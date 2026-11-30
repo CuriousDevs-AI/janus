@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import quote
 
@@ -14,6 +13,7 @@ from janus_api.portfolio import (
     ai_keys,
     alerts,
     bank,
+    cache,
     companies,
     customers,
     digest,
@@ -42,7 +42,6 @@ async def _portfolio_guard(actor: CurrentActor, db: Db) -> None:
         raise ApiError("forbidden", "You do not have access to the Portfolio.", 403)
 
 
-_digest_cache: dict[int, tuple[datetime, schemas.DigestPreview]] = {}
 _DIGEST_TTL = 300
 
 router = APIRouter(
@@ -120,13 +119,17 @@ async def set_digest(
 
 @router.get("/digest/preview", response_model=schemas.DigestPreview)
 async def digest_preview(actor: CurrentActor, db: Db) -> schemas.DigestPreview:
-    cached = _digest_cache.get(actor.user.id)
-    if cached and (datetime.now(UTC) - cached[0]).total_seconds() < _DIGEST_TTL:
-        return cached[1]
+    # Kept a few minutes, and dropped as soon as any company in it changes.
+    key = f"digest:{actor.user.id}:{actor.session.tenant_id}"
+    cached = cache.get(key, _DIGEST_TTL, schemas.DigestPreview)
+    if cached is not None:
+        return cached
+    since = cache.generation()
+    tenants = await readable_companies(db, actor.user.id)
     message = await digest.build(db, actor.user.id, actor.user.name, actor.session.tenant_id, None)
     if message is None:
         raise ApiError("not_found", "There is no company in your Portfolio yet.", 404)
-    _digest_cache[actor.user.id] = (datetime.now(UTC), message)
+    cache.put(key, actor.user.id, tenants, message, since, _DIGEST_TTL)
     return message
 
 
