@@ -1,6 +1,8 @@
 import json
 import smtplib
 import ssl
+from collections.abc import Sequence
+from dataclasses import dataclass
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Protocol
@@ -11,25 +13,68 @@ from starlette.concurrency import run_in_threadpool
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 
+# All the files on one email together. Most mail providers refuse a message over 20 to 25 MB, and
+# base64 adds a third, so 10 MB of files stays well inside every common limit.
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 
-class EmailSender(Protocol):
-    async def send(self, recipient: str, subject: str, body: str) -> None: ...
+
+@dataclass(frozen=True)
+class Attachment:
+    filename: str
+    content_type: str  # "text/csv", "application/pdf"
+    data: bytes
 
 
-class ConsoleEmailSender:
-    async def send(self, recipient: str, subject: str, body: str) -> None:
-        print(
-            json.dumps({"event": "dev_email", "to": recipient, "subject": subject, "body": body}),
-            flush=True,
+def attachments_fit(attachments: Sequence[Attachment]) -> bool:
+    return sum(len(a.data) for a in attachments) <= MAX_ATTACHMENT_BYTES
+
+
+def _check(attachments: Sequence[Attachment]) -> None:
+    if not attachments_fit(attachments):
+        raise ApiError(
+            "attachment_too_large",
+            f"Files on one email can add up to {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB.",
+            413,
         )
 
 
+class EmailSender(Protocol):
+    async def send(
+        self, recipient: str, subject: str, body: str, attachments: Sequence[Attachment] = ()
+    ) -> None: ...
+
+
+class ConsoleEmailSender:
+    async def send(
+        self, recipient: str, subject: str, body: str, attachments: Sequence[Attachment] = ()
+    ) -> None:
+        _check(attachments)
+        event: dict[str, object] = {
+            "event": "dev_email", "to": recipient, "subject": subject, "body": body
+        }
+        if attachments:
+            # Listed, not printed: the name, type and size of each file.
+            event["attachments"] = [
+                {"name": a.filename, "type": a.content_type, "bytes": len(a.data)}
+                for a in attachments
+            ]
+        print(json.dumps(event), flush=True)
+
+
 class SMTPEmailSender:
-    async def send(self, recipient: str, subject: str, body: str) -> None:
+    async def send(
+        self, recipient: str, subject: str, body: str, attachments: Sequence[Attachment] = ()
+    ) -> None:
+        _check(attachments)
         settings = get_settings()
         message = EmailMessage()
         message["From"], message["To"], message["Subject"] = settings.email_from, recipient, subject
         message.set_content(body)
+        for a in attachments:
+            maintype, _, subtype = a.content_type.partition("/")
+            message.add_attachment(
+                a.data, maintype=maintype, subtype=subtype or "octet-stream", filename=a.filename
+            )
 
         def deliver() -> None:
             ctx = ssl.create_default_context()
@@ -63,7 +108,12 @@ class SMTPEmailSender:
             raise ApiError(
                 "email_unavailable", "Email delivery is temporarily unavailable.", 503
             ) from error
-        print(json.dumps({"event": "email_sent", "subject": subject}), flush=True)
+        print(
+            json.dumps(
+                {"event": "email_sent", "subject": subject, "attachments": len(attachments)}
+            ),
+            flush=True,
+        )
 
 
 def get_sender() -> EmailSender:
