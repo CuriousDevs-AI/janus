@@ -662,7 +662,11 @@ async def create_activity(
     user_id: int,
     permissions: list[str],
     data: schemas.ActivityIn,
+    *,
+    source: schemas.ActivitySource = "manual",
 ) -> schemas.ActivityOut:
+    """Adds a to-do or logs what happened. `source` says who wrote it: "ai" when the person
+    approved a change Janus Intelligence proposed (crm/ai_actions.py)."""
     contact_id: int | None = int(data.contactId) if data.contactId else None
     lead_id: int | None = int(data.leadId) if data.leadId else None
     deal_id: int | None = int(data.dealId) if data.dealId else None
@@ -713,7 +717,7 @@ async def create_activity(
         outcome=data.outcome,
         duration_seconds=data.durationSeconds,
         remind_at=None if done else data.remindAt,
-        source="manual",
+        source=source,
         crm_id=crm_id,
         location=data.location.strip(),
         follow_up_on=follow_up_on,

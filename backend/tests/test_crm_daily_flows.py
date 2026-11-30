@@ -245,6 +245,30 @@ def test_the_assistant_understands_every_question_it_suggests() -> None:
     assert assistant.intent_of("kis lead ko kisi ne call nahi kiya") == "not_contacted"
 
 
+def test_the_assistant_tells_requests_for_work_from_questions() -> None:
+    from janus_api.crm import action_rules, assistant
+
+    # Every suggested question stays a question; requests for work are proposals first.
+    starters = [*assistant.CAN_ANSWER, "Aaj kaun se follow-up due hain?", "aaj ke follow-ups"]
+    for question in starters:
+        assert action_rules.kind_of(question) is None, question
+    asks = {
+        "add a follow-up task tomorrow 11am": "create_task",
+        "Add a call task for my newest lead tomorrow 11am": "create_task",
+        "kal 11 baje Sharma ko call karna hai": "create_task",
+        "Log a call with my newest lead: interested, send quote": "log_activity",
+        "Ramesh se baat hui: interested hai": "log_activity",
+        "Move my biggest open deal to Negotiation": "move_stage",
+        "Gupta deal ko negotiation mein daal do": "move_stage",
+        "naya lead daalo: Ramesh 9811122334": "create_lead",
+        "Sharma wala lead Priya ko de do": "assign_lead",
+        "Set the next follow-up for Ramesh on Friday": "update_lead",
+        "Send a WhatsApp to Sharma": "cant",
+    }
+    for question, kind in asks.items():
+        assert action_rules.kind_of(question) == kind, question
+
+
 async def test_notifications_tell_a_rep_what_needs_them(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

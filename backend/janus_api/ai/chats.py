@@ -42,6 +42,13 @@ async def _conversation(
     return found
 
 
+async def conversation_id(db: AsyncSession, tenant_id: int, user_id: int, workspace: str) -> int:
+    """This person's chat here, started if need be: proposals made in it point to it."""
+    chat = await _conversation(db, tenant_id, user_id, workspace, create=True)
+    assert chat is not None
+    return chat.id
+
+
 async def save_turn(
     db: AsyncSession,
     tenant_id: int,

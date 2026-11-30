@@ -2,6 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -131,6 +132,31 @@ async def complete(
             "encryption_unavailable", "AI credential cannot be decrypted.", 503
         ) from error
     return await gateway.complete(row, key, messages, feature=feature, max_tokens=max_tokens)
+
+
+async def complete_with_tools(
+    db: AsyncSession,
+    provider: schemas.Provider,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    *,
+    feature: str,
+    max_tokens: int = 700,
+) -> gateway.ToolTurn:
+    """One model turn that may ask for tools, with this company's key (see gateway)."""
+    row = await get_credential(db, provider)
+    if not row.enabled:
+        raise ApiError("ai_provider_disabled", "This AI provider is disabled.", 409)
+    validate_endpoint(provider, row.base_url)
+    try:
+        key = cipher().decrypt(row.secret_encrypted.encode()).decode()
+    except InvalidToken as error:
+        raise ApiError(
+            "encryption_unavailable", "AI credential cannot be decrypted.", 503
+        ) from error
+    return await gateway.complete_with_tools(
+        row, key, messages, tools, feature=feature, max_tokens=max_tokens
+    )
 
 
 async def test_connection(db: AsyncSession, provider: schemas.Provider) -> schemas.CompletionOut:
