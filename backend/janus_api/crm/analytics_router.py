@@ -18,6 +18,7 @@ from janus_api.core import calendar as cal
 from janus_api.core.deps import Db, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import analytics as engine
+from janus_api.crm.ai_actions import ActionOut
 from janus_api.crm.crm_access import crm_scope
 from janus_api.crm.models import Lead
 from janus_api.crm.schemas import _SOURCE_LABELS
@@ -665,6 +666,18 @@ class AssistantItem(BaseModel):
     href: str
 
 
+class NeedsChoice(BaseModel):
+    label: str
+    value: str
+
+
+class NeedsOut(BaseModel):
+    """What Janus must know before it can propose: which record, person, stage or reason."""
+
+    question: str
+    choices: list[NeedsChoice]
+
+
 class AssistantOut(BaseModel):
     question: str
     answer: str
@@ -672,16 +685,28 @@ class AssistantOut(BaseModel):
     intent: str | None
     items: list[AssistantItem]
     canAnswer: list[str]
+    # Changes Janus prepared for this person to approve (crm/ai_actions); nothing is made yet.
+    proposals: list[ActionOut] = []
+    needs: NeedsOut | None = None
 
 
 @router.post("/assistant", response_model=AssistantOut)
-async def assistant(data: AssistantIn, c: Context, db: Db) -> AssistantOut:
-    """A salesperson's question, answered from their own CRM (their scope), this month."""
+async def assistant(data: AssistantIn, c: Context, db: Db, actor: Reader) -> AssistantOut:
+    """A salesperson's question, answered from their own CRM (their scope), this month; or a
+    request for sales work, prepared as changes they approve."""
     from janus_api.ai import chats
     from janus_api.crm import assistant as crm_assistant
 
     question = data.question.strip()
-    found, mode = await crm_assistant.ask(db, c, question)
+    found, mode = await crm_assistant.ask(db, c, question, actor)
+    needs = (
+        NeedsOut(
+            question=found.needs.question,
+            choices=[NeedsChoice(label=a, value=b) for a, b in found.needs.choices],
+        )
+        if found.needs
+        else None
+    )
     out = AssistantOut(
         question=question,
         answer=found.text,
@@ -689,17 +714,22 @@ async def assistant(data: AssistantIn, c: Context, db: Db) -> AssistantOut:
         intent=found.intent,
         items=[AssistantItem(label=i.label, detail=i.detail, href=i.href) for i in found.items],
         canAnswer=crm_assistant.CAN_ANSWER,
+        proposals=found.proposals,
+        needs=needs,
     )
+    meta: dict[str, object] = {
+        "mode": mode,
+        "intent": found.intent,
+        "items": [i.model_dump() for i in out.items],
+    }
+    if out.proposals:
+        # The cards as they were, so they redraw after a reload (GET /v1/ai/actions?ids= for now).
+        meta["proposals"] = [p.model_dump(mode="json") for p in out.proposals]
+        meta["proposalIds"] = [p.id for p in out.proposals]
+    if needs:
+        meta["needs"] = needs.model_dump()
     # Kept in the asker's own chat, which nobody else can read.
-    await chats.save_turn(
-        db,
-        c.tenant_id,
-        c.scope.user_id,
-        "crm-sales",
-        question,
-        found.text,
-        {"mode": mode, "intent": found.intent, "items": [i.model_dump() for i in out.items]},
-    )
+    await chats.save_turn(db, c.tenant_id, c.scope.user_id, "crm-sales", question, found.text, meta)
     return out
 
 
