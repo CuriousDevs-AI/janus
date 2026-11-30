@@ -9,6 +9,8 @@ interface GuestCall {
   company: string;
   agentName: string;
   status: string;
+  /** Whether the company records this call: the notice to read and the customer's answer. */
+  recording: { asked: boolean; notice: string | null; noticeVersion: string | null; consent: "agreed" | "declined" | null };
   ice: {
     iceServers: Array<{ urls: string[]; username?: string | null; credential?: string | null }>;
     iceTransportPolicy: RTCIceTransportPolicy;
@@ -47,6 +49,8 @@ export default function CallPage({ params }: { params: Promise<{ token: string }
   const [connected, setConnected] = React.useState(false);
   const [muted, setMuted] = React.useState(false);
   const [problem, setProblem] = React.useState("");
+  const [agree, setAgree] = React.useState(false);
+  const [consent, setConsent] = React.useState<"agreed" | "declined" | null>(null);
   const [since, setSince] = React.useState<number | null>(null);
   const [now, setNow] = React.useState(() => Date.now());
   const audioRef = React.useRef<HTMLAudioElement>(null);
@@ -128,7 +132,7 @@ export default function CallPage({ params }: { params: Promise<{ token: string }
     }
   }
 
-  async function join() {
+  async function join(answer?: "agreed" | "declined") {
     setStage("joining");
     setProblem("");
     try {
@@ -137,7 +141,8 @@ export default function CallPage({ params }: { params: Promise<{ token: string }
       setProblem("Your microphone is blocked, so they will not hear you. Allow it in the browser to talk.");
     }
     try {
-      await post(`${encodeURIComponent(token)}/join`);
+      await post(`${encodeURIComponent(token)}/join`, answer ? { recording: answer } : undefined);
+      setConsent(answer ?? null);
     } catch {
       stop();
       setStage("invalid");
@@ -163,6 +168,15 @@ export default function CallPage({ params }: { params: Promise<{ token: string }
     stop();
     setStage("ended");
     await post(`${encodeURIComponent(token)}/leave`).catch(() => undefined);
+  }
+
+  async function stopRecording() {
+    try {
+      await post(`${encodeURIComponent(token)}/recording`, { recording: "declined" });
+      setConsent("declined");
+    } catch {
+      setProblem("Could not stop the recording. Hang up if you do not want to be recorded.");
+    }
   }
 
   function toggleMute() {
@@ -206,7 +220,28 @@ export default function CallPage({ params }: { params: Promise<{ token: string }
             </span>
             <h1 className="mt-4 text-lg font-semibold">{call?.agentName}</h1>
             <p className="text-sm text-muted-foreground">{call?.company}</p>
-            {stage === "ready" ? (
+            {stage === "ready" && call?.recording.asked ? (
+              <>
+                <p className="mt-4 text-sm">wants to talk to you. The call runs in this browser; nothing to install.</p>
+                <div className="mt-4 border border-border bg-surface-2 p-3 text-left">
+                  <p className="flex items-center gap-2 text-sm font-semibold">
+                    <span className="size-2.5 rounded-full bg-danger" aria-hidden /> This call will be recorded
+                  </p>
+                  <p className="mt-1.5 text-xs text-muted-foreground">{call.recording.notice}</p>
+                  <label className="mt-3 flex cursor-pointer items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5 size-4 accent-[var(--accent)]" checked={agree} onChange={(event) => setAgree(event.target.checked)} />
+                    <span>I agree to this call being recorded</span>
+                  </label>
+                </div>
+                <Button className="mt-4 w-full" size="lg" disabled={!agree} onClick={() => void join("agreed")}>
+                  <Phone className="size-4" /> Join the call
+                </Button>
+                <Button className="mt-2 w-full" variant="ghost" onClick={() => void join("declined")}>
+                  Join without recording
+                </Button>
+                <p className="mt-3 text-[11px] text-muted-foreground">Your browser will ask to use the microphone.</p>
+              </>
+            ) : stage === "ready" ? (
               <>
                 <p className="mt-4 text-sm">wants to talk to you. The call runs in this browser; nothing to install.</p>
                 <Button className="mt-5 w-full" size="lg" onClick={() => void join()}>
@@ -220,6 +255,16 @@ export default function CallPage({ params }: { params: Promise<{ token: string }
                   {stage === "joining" ? "Joining…" : connected ? "Connected" : "Connecting…"}
                 </p>
                 <p className="mt-1 text-2xl font-semibold tabular-nums" aria-label="Call length">{clock(elapsed)}</p>
+                {consent === "agreed" && connected ? (
+                  <p className="mt-2 flex items-center justify-center gap-2 text-xs font-medium text-danger" role="status">
+                    <span className="size-2.5 animate-pulse rounded-full bg-danger" aria-hidden /> Recording
+                    <button type="button" className="font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => void stopRecording()}>
+                      Stop recording
+                    </button>
+                  </p>
+                ) : consent === "declined" ? (
+                  <p className="mt-2 text-xs text-muted-foreground" role="status">Not recorded</p>
+                ) : null}
                 <div className="mt-5 flex justify-center gap-3">
                   <Button variant={muted ? "destructive" : "secondary"} size="lg" onClick={toggleMute} aria-pressed={muted} aria-label={muted ? "Unmute" : "Mute"}>
                     {muted ? <MicOff className="size-4" /> : <Mic className="size-4" />}

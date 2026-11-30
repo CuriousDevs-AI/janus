@@ -1,11 +1,12 @@
 """The consent log (DPDP Act 2023, s.6): who agreed to what, where, when, under which notice, and
 who took it back.
 
-Each purpose has its own consent: marketing email, WhatsApp, calls and SMS. A row is never edited;
-the latest row for a person and purpose is where it stands now. A person with no row for a purpose
-has not been asked through Janus, which is not a withdrawal: sends keep their own rules (opt-in
-flags, suppression list, STOP) for them. A withdrawal, though, always stops the sends that need
-that consent (see `withdrawn`), whatever the older flags say.
+Each purpose has its own consent: marketing email, WhatsApp, calls, SMS and call recording (in-app
+browser calls). A row is never edited; the latest row for a person and purpose is where it stands
+now. A person with no row for a purpose has not been asked through Janus, which is not a
+withdrawal: sends keep their own rules (opt-in flags, suppression list, STOP) for them. A
+withdrawal, though, always stops the sends that need that consent (see `withdrawn`), whatever the
+older flags say.
 
 The contact's opt-in flags (email_opt_in, whatsapp_opt_in) follow the log, so every screen and
 send that already reads them agrees with it.
@@ -29,6 +30,8 @@ PURPOSES: dict[str, str] = {
     "whatsapp": "WhatsApp messages",
     "calls": "Phone calls",
     "sms": "SMS",
+    # Recording an in-app browser call (asked on the call page each time; migration 0450).
+    "call_recording": "Call recording",
 }
 SOURCES: dict[str, str] = {
     "web_form": "Website form",
@@ -39,6 +42,7 @@ SOURCES: dict[str, str] = {
     "email_unsubscribe": "Email unsubscribe link",
     "privacy_request": "Privacy request",
     "lead_source": "Lead source",
+    "browser_call": "In-app call page",
 }
 ACTIONS = ("granted", "withdrawn")
 # What the contact's own flags hold for a purpose.

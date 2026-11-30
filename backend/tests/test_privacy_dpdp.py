@@ -250,7 +250,8 @@ async def test_erasure_anonymises_the_person_but_keeps_invoices(
         "SELECT count(*) FROM crm_consent_events WHERE contact_id = :c AND action = 'withdrawn'",
         c=contact,
     )
-    assert withdrawn[0] == 4
+    # Every purpose: marketing email, WhatsApp, calls, SMS and call recording.
+    assert withdrawn[0] == 5
     audit = await _sql(
         admin_engine,
         "SELECT details FROM audit_log WHERE action = 'privacy.person_erased' AND tenant_id = :t",

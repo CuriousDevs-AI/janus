@@ -89,7 +89,7 @@ export function CallRecordings({ leadId, dealId, contactId, className }: { leadI
     <section className={cn("border border-border bg-surface p-5 shadow-sm", className)} aria-label="Recorded calls">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">Recorded calls</h2>
-        <span className="text-[11px] text-muted-foreground">Transcripts and summaries from your call provider&apos;s recordings</span>
+        <span className="text-[11px] text-muted-foreground">Transcripts and summaries from your call provider&apos;s recordings and recorded browser calls</span>
       </div>
       <ul className="mt-3 divide-y divide-border border border-border">
         {calls.data.map((call) => (

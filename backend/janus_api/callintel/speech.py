@@ -275,7 +275,8 @@ async def hear(
     choice: SpeechChoice, audio: bytes, mime: str, language: str | None, prompt: str
 ) -> Heard:
     """The recording's words with timestamps, by channel where it has two."""
-    name = "call." + ("wav" if "wav" in mime else "ogg" if "ogg" in mime else "mp3")
+    kinds = (("wav", "wav"), ("ogg", "ogg"), ("webm", "webm"), ("mp4", "m4a"))
+    name = "call." + next((ext for word, ext in kinds if word in mime), "mp3")
     if not FFMPEG:
         if len(audio) > gateway.TRANSCRIBE_MAX_BYTES:
             raise ApiError(
