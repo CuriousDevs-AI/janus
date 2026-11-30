@@ -30,7 +30,7 @@ export function ApiDocs() {
   return <div className="mx-auto flex max-w-[1100px] flex-col">
     <PageHeader
       title="API docs"
-      description="Read and change your leads, deals and customers from your own software, and check the webhooks Janus sends you."
+      description="Read and change your leads, deals, customers, tasks and quotes from your own software, and check the webhooks Janus sends you."
       actions={<Button size="sm" variant="ghost" asChild><Link href="/business/developers?workspace=business"><ArrowLeft />Keys and webhooks</Link></Button>}
     />
     <div className="flex flex-col gap-4 px-4 pb-10 sm:px-6">
@@ -50,6 +50,7 @@ export function ApiDocs() {
           <ul className="mt-3 list-disc pl-5 text-sm text-muted-foreground">
             <li><b>401</b> <code className="font-mono text-xs">invalid_api_key</code>: the key is wrong, expired or revoked.</li>
             <li><b>403</b> <code className="font-mono text-xs">insufficient_scope</code>: the key was not given that area (for example, it only reads leads).</li>
+            <li><b>403</b> <code className="font-mono text-xs">field_read_only</code>: the role of the person who made the key may not change that field. Fields their role hides are left out of every answer, as on their screen.</li>
             <li><b>429</b> <code className="font-mono text-xs">rate_limited</code>: more than {o.ratePerMinute} requests in a minute with one key. Wait a minute and try again.</li>
             <li>Every error is <code className="font-mono text-xs">{`{"error": {"code": "...", "message": "..."}}`}</code>, with a message you can show to a person.</li>
           </ul>
@@ -57,7 +58,7 @@ export function ApiDocs() {
 
         <SectionCard title="Lists and pages" description="Lists come 25 at a time by default (up to 100). Pass nextCursor back to get the next page; it is null on the last page.">
           <Code>{`curl ${auth} \\\n  "${base}/leads?limit=100&stage=new&q=sharma"\n\n# {"data": [...], "nextCursor": "YWZ0ZXI6MTIz"}\n\ncurl ${auth} \\\n  "${base}/leads?limit=100&cursor=YWZ0ZXI6MTIz"`}</Code>
-          <p className="mt-2 text-sm text-muted-foreground">Filters: leads by <code className="font-mono text-xs">stage</code>, <code className="font-mono text-xs">source</code>, <code className="font-mono text-xs">owner_id</code> and <code className="font-mono text-xs">q</code>; deals by <code className="font-mono text-xs">stage</code>, <code className="font-mono text-xs">status</code> (open, won, lost), <code className="font-mono text-xs">owner_id</code> and <code className="font-mono text-xs">q</code>; customers by <code className="font-mono text-xs">q</code>, <code className="font-mono text-xs">owner_id</code> and <code className="font-mono text-xs">include_archived</code>.</p>
+          <p className="mt-2 text-sm text-muted-foreground">Filters: leads by <code className="font-mono text-xs">stage</code>, <code className="font-mono text-xs">source</code>, <code className="font-mono text-xs">owner_id</code> and <code className="font-mono text-xs">q</code>; deals by <code className="font-mono text-xs">stage</code>, <code className="font-mono text-xs">status</code> (open, won, lost), <code className="font-mono text-xs">owner_id</code> and <code className="font-mono text-xs">q</code>; customers by <code className="font-mono text-xs">q</code>, <code className="font-mono text-xs">owner_id</code> and <code className="font-mono text-xs">include_archived</code>; tasks by <code className="font-mono text-xs">assignee_id</code>, <code className="font-mono text-xs">due_from</code> and <code className="font-mono text-xs">due_to</code> (India dates), <code className="font-mono text-xs">done</code>, <code className="font-mono text-xs">kind</code>, <code className="font-mono text-xs">lead_id</code>, <code className="font-mono text-xs">deal_id</code> and <code className="font-mono text-xs">customer_id</code>; quotes by <code className="font-mono text-xs">deal_id</code>, <code className="font-mono text-xs">status</code> and <code className="font-mono text-xs">q</code>.</p>
         </SectionCard>
 
         <SectionCard title="Leads" description="Needs leads:read to read and leads:write to add or change.">
@@ -71,6 +72,20 @@ export function ApiDocs() {
 
         <SectionCard title="Customers" description="Needs customers:read to read and customers:write to add or change.">
           <Code>{`curl -X POST ${auth} \\\n  -H "Content-Type: application/json" \\\n  -H "Idempotency-Key: tally-ledger-5521" \\\n  -d '{"name": "Sharma Textiles", "phone": "+91 98222 00001", "company": "Sharma Textiles Pvt Ltd", "email": "accounts@sharmatextiles.in"}' \\\n  "${base}/customers"\n\ncurl -X PATCH ${auth} \\\n  -H "Content-Type: application/json" \\\n  -d '{"company": "Sharma Textiles and Sons"}' \\\n  "${base}/customers/88"`}</Code>
+        </SectionCard>
+
+        <SectionCard title="Tasks and activities" description="Needs tasks:read to read and tasks:write to add, change or complete. Times are ISO 8601 with a timezone.">
+          <Code>{`# A to-do on a deal, due tomorrow at 11 am India time\ncurl -X POST ${auth} \\\n  -H "Content-Type: application/json" \\\n  -H "Idempotency-Key: erp-followup-3391" \\\n  -d '{"kind": "task", "subject": "Call back about the revised rate", "dealId": "45", "dueAt": "2026-12-01T11:00:00+05:30", "priority": "high"}' \\\n  "${base}/tasks"\n\n# Still to do this week\ncurl ${auth} \\\n  "${base}/tasks?done=false&due_from=2026-11-30&due_to=2026-12-06"\n\n# Mark it done (sends the task.completed webhook)\ncurl -X POST ${auth} \\\n  -H "Content-Type: application/json" \\\n  -d '{"outcome": "completed", "note": "Agreed at 2% less"}' \\\n  "${base}/tasks/310/complete"`}</Code>
+          <p className="mt-2 text-sm text-muted-foreground">A call, meeting or note needs a <code className="font-mono text-xs">contactId</code> (the customer); send <code className="font-mono text-xs">{`"done": true`}</code> to log one that already happened. <code className="font-mono text-xs">PATCH /tasks/310</code> changes only what you send.</p>
+        </SectionCard>
+
+        <SectionCard title="Quotes" description="Needs quotes:read to read and download the PDF, and quotes:write to draft, change and send. Amounts are in rupees; Janus works out the GST.">
+          <Code>{`# Draft a quote from the deal's line items\ncurl -X POST ${auth} \\\n  -H "Content-Type: application/json" \\\n  -H "Idempotency-Key: erp-quote-45-1" \\\n  -d '{"dealId": "45", "validUntil": "2026-12-15"}' \\\n  "${base}/quotes"\n\n# Change the draft's lines (they replace the old ones)\ncurl -X PATCH ${auth} \\\n  -H "Content-Type: application/json" \\\n  -d '{"lockVersion": 1, "lines": [{"description": "MS pipe 2 inch", "hsn": "7306", "unit": "MTR", "quantity": "500", "unitPrice": "410.00", "discountKind": "pct", "discountValue": "5", "gstRate": "18"}]}' \\\n  "${base}/quotes/72"\n\n# Email the customer the link and PDF from your connected inbox\ncurl -X POST ${auth} \\\n  -H "Content-Type: application/json" \\\n  -H "Idempotency-Key: erp-quote-72-send" \\\n  -d '{"channel": "email"}' \\\n  "${base}/quotes/72/send"\n\n# Download the PDF\ncurl ${auth} -o quote.pdf "${base}/quotes/72/pdf"`}</Code>
+          <ul className="mt-2 list-disc pl-5 text-sm text-muted-foreground">
+            <li>The same rules as in Janus: a discount above the owner&apos;s limit is approved in Janus before the quote can go (409 <code className="font-mono text-xs">approval_needed</code>), every line needs an HSN or SAC code (422 <code className="font-mono text-xs">hsn_missing</code>), and a sent quote can no longer be changed (409 <code className="font-mono text-xs">quote_not_draft</code>).</li>
+            <li>Email needs an inbox connected in Janus; without one the answer is 409 <code className="font-mono text-xs">no_email_inbox</code>. Send <code className="font-mono text-xs">{`"channel": "manual"`}</code> to get the customer&apos;s link and share it yourself.</li>
+            <li>With an Idempotency-Key, a retried new quote or send never makes a second quote or a second email: the first answer comes back.</li>
+          </ul>
         </SectionCard>
 
         <SectionCard title="Webhooks Janus sends you" description="Each is a POST with a JSON body. Answer with any 2xx code within 10 seconds; Janus tries a busy or unreachable address again later.">
