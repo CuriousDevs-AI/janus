@@ -3,10 +3,11 @@
 import { StatTile } from "@/components/shared/stat-tile";
 import { inr } from "@/features/portfolio/lib/format";
 import type { CustomerFigures, PortfolioCompany, SalesRatios } from "@/features/portfolio/types";
+import { formatDate } from "@/lib/format";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
 const pct = (value: number | null | undefined) => (value == null ? "—" : `${value}%`);
-const monthName = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
+const monthName = (iso: string) => formatDate(iso, { month: "short", year: "numeric" });
 
 /** "Dec 2025 – Nov 2026": the twelve finished months the customer figures cover. */
 export const twelveMonths = (figures: CustomerFigures) => `${monthName(figures.recentStart)} – ${monthName(figures.recentEnd)}`;

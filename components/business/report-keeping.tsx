@@ -13,6 +13,7 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { periodWords, type ReportPeriod } from "@/components/business/report-figures";
 import type { ReportDefinition } from "@/lib/report-catalogue";
+import { formatDateTime } from "@/lib/format";
 
 /** A library report kept under a name the business chose, with the period it opens on. */
 export type SavedReport = { id: string; name: string; report: string; period: ReportPeriod; note: string; createdByName: string; createdAt: string; mine: boolean };
@@ -22,7 +23,7 @@ type Member = { user_id: string; name: string; email: string; status: string };
 
 const frequencyWords = { daily: "Every morning", weekly: "Every Monday", monthly: "On the 1st" } as const;
 const select = "mt-1 h-9 w-full rounded-md border border-input bg-surface-2 px-2 text-sm";
-const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+const when = (iso: string) => formatDateTime(iso, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 function Empty({ title, description, action }: { title: string; description: string; action?: React.ReactNode }) {
   return <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-5 py-12 text-center"><BarChart3 className="size-6 text-muted-foreground" /><p className="text-sm font-medium">{title}</p><p className="max-w-md text-xs text-muted-foreground">{description}</p>{action}</div>;

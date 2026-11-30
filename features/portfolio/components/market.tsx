@@ -17,6 +17,7 @@ import { outsideSales } from "@/features/portfolio/lib/companies";
 import { inr } from "@/features/portfolio/lib/format";
 import { palette } from "@/features/portfolio/components/figures";
 import type { PortfolioCompany, PortfolioTrends } from "@/features/portfolio/types";
+import { companyDay, formatDate } from "@/lib/format";
 
 type Point = PortfolioTrends["companies"][number]["points"][number];
 const n = (value: string | number | null | undefined) => Number(value ?? 0);
@@ -51,7 +52,7 @@ export function Sparkline({ values, label, up, days, format = inr }: { values: n
   const colour = up === null ? "var(--muted-foreground)" : up ? UP : DOWN;
   const point = at ?? values.length - 1;
   const move = (event: React.MouseEvent<SVGRectElement>) => { const box = event.currentTarget.getBoundingClientRect(); setAt(Math.max(0, Math.min(values.length - 1, Math.round(((event.clientX - box.left) / box.width) * (values.length - 1))))); };
-  const when = days?.[point] ? new Date(`${days[point]}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : null;
+  const when = days?.[point] ? formatDate(days[point], { day: "numeric", month: "short" }) : null;
   return <svg width={width} height={height} role="img" aria-label={`${label}, last ${values.length} days`} className="overflow-visible">
     {at !== null && <><line x1={x(at)} x2={x(at)} y1={top} y2={height} stroke="var(--border)" /><text x={Math.min(width, Math.max(0, x(at)))} y={8} textAnchor={at > values.length * 0.6 ? "end" : at < values.length * 0.4 ? "start" : "middle"} fontSize={10} fill="var(--foreground)" className="tabular-nums">{when ? `${when} · ` : ""}{format(values[at])}</text></>}
     <polyline fill="none" stroke={colour} strokeWidth={1.75} strokeLinejoin="round" points={values.map((value, index) => `${x(index)},${y(value)}`).join(" ")} />
@@ -174,7 +175,7 @@ export function Waterfall({ sales, costs, salaries }: { sales: number; costs: nu
 /** This month's days, each shaded by the group's sales that day, to spot the quiet ones. Click a day
  * to see what each company sold on it. */
 export function SalesHeatmap({ money, color }: { money: boolean; color: Map<string, string> }) {
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const today = companyDay();
   const dayOfMonth = Number(today.slice(8, 10));
   const data = usePortfolioApi<PortfolioTrends>(`/portfolio/trends?unit=day&count=${Math.max(2, dayOfMonth)}`);
   const [chosen, setChosen] = React.useState<string | null>(null);
@@ -185,7 +186,8 @@ export function SalesHeatmap({ money, color }: { money: boolean; color: Map<stri
   const max = Math.max(1, ...days.map((entry) => entry.value));
   // One hue, light to dark, by how much was sold; the number is in each square's label.
   const shade = (value: number) => value <= 0 ? "var(--surface-2)" : ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#1c5cab"][Math.min(4, Math.floor((value / max) * 4.999))];
-  const first = new Date(`${today.slice(0, 7)}-01T12:00:00+05:30`).getDay();
+  // Weekday of the month's first calendar day: zone-free arithmetic on the day itself.
+  const first = new Date(`${today.slice(0, 7)}-01T12:00:00Z`).getUTCDay();
   const blanks = (first + 6) % 7;
   const show = (value: number) => money ? inr(value) : `${value} ${value === 1 ? "lead" : "leads"}`;
   const picked = days.find((entry) => entry.iso === chosen);
@@ -199,12 +201,12 @@ export function SalesHeatmap({ money, color }: { money: boolean; color: Map<stri
     </div>
     <div className="mt-3 min-h-[72px] max-w-[360px] border-t border-border pt-3 text-xs" aria-live="polite">
       {picked ? <>
-        <p className="mb-1.5 flex justify-between font-semibold"><span>{new Date(`${picked.iso}T12:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</span><span className="tabular-nums">{show(picked.value)}</span></p>
+        <p className="mb-1.5 flex justify-between font-semibold"><span>{formatDate(picked.iso, { weekday: "short", day: "numeric", month: "short" })}</span><span className="tabular-nums">{show(picked.value)}</span></p>
         {parts.length === 0 ? <p className="text-muted-foreground">Nothing recorded in any company.</p> : <ul className="flex flex-col gap-1">{parts.map((part) => <li key={part.id}>
           <div className="flex justify-between gap-3"><span className="flex items-center gap-1.5"><span aria-hidden className="size-2 rounded-full" style={{ background: color.get(part.id) ?? palette[0] }} />{part.name}</span><span className="tabular-nums">{show(part.value)}</span></div>
           <div className="mt-0.5 h-1 rounded bg-surface-2"><div className="h-1 rounded" style={{ width: `${Math.max(3, (part.value / picked.value) * 100)}%`, background: color.get(part.id) ?? palette[0] }} /></div>
         </li>)}</ul>}
-      </> : <p className="text-muted-foreground">{best && best.value > 0 ? <>Best day so far: <button type="button" className="text-accent hover:underline" onClick={() => setChosen(best.iso)}>{Number(best.iso.slice(8))}{" "}{new Date(`${best.iso}T12:00:00+05:30`).toLocaleDateString("en-IN", { month: "short" })}, {show(best.value)}</button>. </> : null}{quiet} {quiet === 1 ? "day" : "days"} with nothing recorded.</p>}
+      </> : <p className="text-muted-foreground">{best && best.value > 0 ? <>Best day so far: <button type="button" className="text-accent hover:underline" onClick={() => setChosen(best.iso)}>{formatDate(best.iso, { day: "numeric", month: "short" })}, {show(best.value)}</button>. </> : null}{quiet} {quiet === 1 ? "day" : "days"} with nothing recorded.</p>}
     </div>
   </SectionCard>;
 }

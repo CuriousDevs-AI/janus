@@ -10,8 +10,9 @@ import { useRoles } from "@/features/portfolio/lib/companies";
 import { inr } from "@/features/portfolio/lib/format";
 import { parseCustomerHistory } from "@/features/portfolio/lib/history-csv";
 import type { PortfolioCompany, PortfolioRetention } from "@/features/portfolio/types";
+import { formatDate } from "@/lib/format";
 
-const monthName = (value: string) => new Date(`${value.length === 7 ? `${value}-01` : value}T00:00:00Z`).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
+const monthName = (value: string) => formatDate(value.length === 7 ? `${value}-01` : value, { month: "short", year: "numeric" });
 
 /** Customers kept, new and lost per company over the last twelve finished months against the twelve
  * before, with the customers who stopped buying, largest first. */

@@ -4,6 +4,7 @@ import { api, message } from "@/lib/api/client";
 import { syncBudgetLines, toPaise } from "@/lib/finance-records";
 import { trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type FundRequest, useFinanceStore } from "@/lib/stores/finance-store";
+import { formatMoney } from "@/lib/format";
 
 /**
  * Fund requests are approved on the server. An approval that puts money on a budget line allocates it in
@@ -72,7 +73,7 @@ export async function addFundRequest(
     });
     keep(row);
     useFinanceStore.setState((state) => ({
-      trail: withTrail(state.trail, trailEntry("finance", input.date, by, `Requested funds ${row.number} of ₹${input.amount.toLocaleString("en-IN")}: ${input.purpose}`)),
+      trail: withTrail(state.trail, trailEntry("finance", input.date, by, `Requested funds ${row.number} of ${formatMoney(input.amount)}: ${input.purpose}`)),
     }));
     return null;
   } catch (error: unknown) {

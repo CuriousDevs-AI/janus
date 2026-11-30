@@ -13,6 +13,7 @@ import { FilterChips } from "@/components/shared/stat-tile";
 import { SectionCard } from "@/components/settings/section-ui";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { formatDateTime, formatNumber } from "@/lib/format";
 
 type Area = "sign-in" | "sales" | "chats" | "money" | "people" | "hr" | "workflows" | "settings" | "support" | "operations" | "projects" | "it" | "other";
 type Detail = { label: string; value: string };
@@ -38,7 +39,7 @@ const areas: { value: Area | "all"; label: string }[] = [
   { value: "other", label: "Other" },
 ];
 const areaLabel = (area: Area) => areas.find((item) => item.value === area)?.label ?? "Other";
-const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+const when = (iso: string) => formatDateTime(iso, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 const KEEP = [
   { value: "1", label: "1 year" },
   { value: "2", label: "2 years" },
@@ -89,7 +90,7 @@ export function LiveAuditLog() {
       const link = document.createElement("a");
       link.href = url; link.download = file.filename; link.click();
       URL.revokeObjectURL(url);
-      toast.success(file.truncated ? `Downloaded the newest ${file.rows.toLocaleString("en-IN")} events. Narrow the dates for older ones.` : `Downloaded ${file.rows.toLocaleString("en-IN")} ${file.rows === 1 ? "event" : "events"}.`);
+      toast.success(file.truncated ? `Downloaded the newest ${formatNumber(file.rows)} events. Narrow the dates for older ones.` : `Downloaded ${formatNumber(file.rows)} ${file.rows === 1 ? "event" : "events"}.`);
     } catch (error) { toast.error(message(error)); } finally { setDownloading(false); }
   }
 
@@ -167,7 +168,7 @@ function AuditRetention() {
     setSaving(true);
     try {
       const saved = await api<AuditSettings & { removed: number }>("/audit/settings", { method: "PUT", body: JSON.stringify({ retentionYears: years }) });
-      toast.success(saved.removed ? `Kept for ${years} ${years === 1 ? "year" : "years"}. ${saved.removed.toLocaleString("en-IN")} older ${saved.removed === 1 ? "event was" : "events were"} removed.` : `The audit log is now kept for ${years} ${years === 1 ? "year" : "years"}.`);
+      toast.success(saved.removed ? `Kept for ${years} ${years === 1 ? "year" : "years"}. ${formatNumber(saved.removed)} older ${saved.removed === 1 ? "event was" : "events were"} removed.` : `The audit log is now kept for ${years} ${years === 1 ? "year" : "years"}.`);
       setPending(null);
       settings.reload();
     } catch (error) { toast.error(message(error)); } finally { setSaving(false); }

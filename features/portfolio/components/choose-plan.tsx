@@ -10,8 +10,10 @@ import { api, message } from "@/lib/api/client";
 import { ChangePlan } from "@/features/portfolio/components/plan";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import type { Billing, BillingPlan } from "@/features/portfolio/types";
+import { formatMoney } from "@/lib/format";
 
-const rupees = (value: string) => Number(value).toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+// Janus's own plan prices are charged in rupees (Razorpay), whatever the company keeps its books in.
+const rupees = (value: string) => formatMoney(value, { currency: "INR", decimals: 0 });
 
 /**
  * The first thing a new Owner sees: the plans, to choose one before going on. Free starts at once;

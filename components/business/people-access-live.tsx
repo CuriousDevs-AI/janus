@@ -19,6 +19,7 @@ import { can } from "@/lib/permissions";
 import { RoleEditor, rolePowers } from "@/components/business/role-editor";
 import { mayOpenWorkspace, roleLabel } from "@/lib/access";
 import { workspaceDefinitions } from "@/lib/workspace-config";
+import { formatDate, formatDateTime } from "@/lib/format";
 
 type Member = { id: string; user_id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[]; manager_id?: string | null; last_active_at?: string | null };
 type Role = { id: string; name: string; permissions: string[]; builtIn?: boolean; members?: number };
@@ -71,11 +72,11 @@ const ago = (iso?: string | null) => {
   if (minutes < 30) return "Active now";
   if (minutes < 24 * 60) { const h = Math.round(minutes / 60) || 1; return `${h} ${h === 1 ? "hour" : "hours"} ago`; }
   const days = Math.round(minutes / 1440);
-  return days < 30 ? `${days} day${days === 1 ? "" : "s"} ago` : new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return days < 30 ? `${days} day${days === 1 ? "" : "s"} ago` : formatDate(iso);
 };
 /** Whether a moment is more than `days` days ago. */
 const past = (iso: string, days: number) => Date.now() - Date.parse(iso) > days * 864e5;
-const day = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+const day = (iso: string) => formatDate(iso, { day: "numeric", month: "short" });
 const select = "h-9 w-full rounded-md border border-input bg-surface-2 px-2 text-sm";
 
 const sections = [["members", "Members"], ["invitations", "Invitations"], ["roles", "Roles"], ["teams", "Teams"], ["activity", "Access history"]] as const;
@@ -360,7 +361,7 @@ function ActivityTab() {
       : <ul className="divide-y divide-border">{(log.data ?? []).map((item, index) => <li key={index} className="flex flex-wrap items-center gap-3 py-2.5 text-sm">
         <Badge variant={tone[item.kind]}>{word[item.kind]}</Badge>
         <span className="min-w-0 flex-1"><span className="font-medium">{item.actor}</span> {item.text}</span>
-        <span className="text-xs text-muted-foreground">{new Date(item.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
+        <span className="text-xs text-muted-foreground">{formatDateTime(item.at, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
       </li>)}</ul>}
   </SectionCard>;
 }

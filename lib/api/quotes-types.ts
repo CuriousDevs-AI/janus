@@ -4,6 +4,7 @@
  * it. Previews while typing use the same paise maths as the server (crm/gst.py), and the server's
  * answer replaces them on save.
  */
+import { companyDay, formatDate, formatDateTime } from "@/lib/format";
 
 export type QuoteStatus = "draft" | "sent" | "accepted" | "rejected" | "expired" | "cancelled";
 export type SupplyType = "b2b" | "b2c" | "sez_with_tax" | "sez_lut" | "export_with_tax" | "export_lut" | "deemed_export";
@@ -303,7 +304,11 @@ export const SUPPLY_TYPES: Record<SupplyType, string> = {
 
 export const UNITS = ["NOS", "PCS", "KGS", "LTR", "MTR", "SQM", "BOX", "SET", "HRS", "DAYS", "MON"] as const;
 
-/** Exact rupees with paise, as on a tax document: ₹1,85,000.00. */
+/**
+ * Exact rupees with paise, as on a tax document: ₹1,85,000.00. Kept fixed on purpose (not the
+ * company's number style): a GST quote is an Indian tax document, priced in rupees and written
+ * in Indian grouping, the same on screen, in print and on the customer's link.
+ */
 export const rupees = (value: string | number | null | undefined) =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value ?? 0));
 
@@ -373,10 +378,11 @@ export const DELIVERY_LABEL: Record<string, string> = {
   unknown: "Unconfirmed",
 };
 
-export const istToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+/** Today on the company's clock, as YYYY-MM-DD. */
+export const istToday = () => companyDay();
 
-export const formatDay = (iso: string | null | undefined) =>
-  iso ? new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }).format(new Date(iso.length === 10 ? `${iso}T00:00:00+05:30` : iso)) : "";
+/** A day (a bare YYYY-MM-DD is read as that calendar day) in the company's date format. */
+export const formatDay = (iso: string | null | undefined) => formatDate(iso);
 
 export const formatMoment = (iso: string | null | undefined) =>
-  iso ? new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }).format(new Date(iso)) : "";
+  formatDateTime(iso, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });

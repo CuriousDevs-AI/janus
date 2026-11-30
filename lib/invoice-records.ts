@@ -6,6 +6,7 @@ import { trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type CreditNote, type Invoice, type Payment, useFinanceStore } from "@/lib/stores/finance-store";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { todayIso } from "@/lib/today";
+import { formatMoney } from "@/lib/format";
 
 /**
  * Invoices, payments and credit notes are recorded on the server, in paise. The server works out the
@@ -53,7 +54,7 @@ interface ServerInvoice {
 
 const TODAY = todayIso();
 const rupees = (paise: number) => paise / 100;
-const shown = (value: number) => `₹${value.toLocaleString("en-IN")}`;
+const shown = (value: number) => formatMoney(value);
 
 const toInvoice = (row: ServerInvoice): Invoice => ({
   id: row.id,
