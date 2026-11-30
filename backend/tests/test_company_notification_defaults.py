@@ -81,7 +81,7 @@ async def test_a_company_default_reaches_people_who_did_not_choose(
         )
     assert details is not None
     assert "Lead given to you: email on" in details and "Quote opened: bell off" in details
-    assert "lead_assigned bell off" in details
+    assert "Lead given to you: bell off" in details
 
 
 async def test_your_own_choice_wins_and_reset_follows_the_company_again(
