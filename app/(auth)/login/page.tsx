@@ -169,7 +169,7 @@ export default function LoginPage() {
           <PasswordInput
             id="password"
             autoComplete="current-password"
-            placeholder="••••••••"
+            placeholder="Your password"
             {...register("password")}
           />
           {errors.password && (
