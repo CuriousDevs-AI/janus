@@ -248,3 +248,30 @@ class RouteOut(BaseModel):
     singleRoute: bool
     leads: int = 0
     lastEventAt: datetime | None = None
+
+
+class RouteSummaryOut(BaseModel):
+    """What a source switched on in a CRM does, for anyone in CRM & Sales: no secrets, no
+    mapping or filters, owners by name."""
+
+    id: str
+    connectionId: str
+    plugin: str
+    pluginName: str
+    category: str
+    connectionLabel: str
+    connectionHealth: Health
+    healthReason: str
+    crmId: str | None
+    crmName: str
+    stage: str | None
+    ownerRule: OwnerRule
+    # fixed: the person; round_robin: the people in turn; by_field: who is set per value.
+    ownerNames: list[str]
+    ownerField: str | None
+    # Who gets a lead nobody else takes (crm_rule / by_field).
+    fallbackName: str | None
+    singleRoute: bool
+    leads: int = 0
+    received7d: int = 0
+    lastEventAt: datetime | None = None

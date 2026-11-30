@@ -110,6 +110,12 @@ async def routes(
     return await service.list_routes(db, actor.session.tenant_id, workspace, crm_id)
 
 
+@router.get("/routes/summary", response_model=list[schemas.RouteSummaryOut])
+async def route_summaries(actor: Reader, db: Db) -> list[schemas.RouteSummaryOut]:
+    """What is switched on in each CRM, for everyone in CRM & Sales (read only)."""
+    return await service.route_summaries(db, actor.session.tenant_id)
+
+
 @router.post("/routes", status_code=201, response_model=schemas.RouteOut)
 async def create_route(data: schemas.RouteCreate, actor: Manager, db: Db) -> schemas.RouteOut:
     return await service.create_route(db, actor, data)

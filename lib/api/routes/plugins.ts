@@ -7,6 +7,7 @@ export const pluginsRoutes: RegExp[] = [
   /^plugins\/connections\/\d+(\/(disconnect|reconnect|rotate-secret|test|events|mail|calls))?$/,
   /^plugins\/connections\/\d+\/events\/\d+\/retry$/,
   /^plugins\/routes\/\d+$/,
+  /^plugins\/routes\/summary$/,
   // Marketplaces (IndiaMART, JustDial, TradeIndia, portal emails): connect, details, key, fetch.
   /^plugins\/marketplaces\/connections$/,
   /^plugins\/marketplaces\/\d+(\/(credentials|fetch))?$/,

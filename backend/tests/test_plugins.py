@@ -401,6 +401,36 @@ async def test_owner_rules_fixed_round_robin_and_by_field(
     assert by_phone["+919876533333"] == ids[1]
 
 
+async def test_anyone_in_sales_sees_what_is_on_without_settings(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    agent_headers = await accept_new(client, await invite(client, mailbox, owner, "asha@x.in"))
+    asha = int((await client.get("/v1/me", headers=agent_headers)).json()["user"]["id"])
+    on = await connect(client, owner, "zapier")
+    off = await connect(client, owner, "make")
+    on_route = await route_of(client, owner, on["id"])
+    off_route = await route_of(client, owner, off["id"])
+    set_owner = await client.patch(
+        f"/v1/plugins/routes/{on_route['id']}",
+        headers=owner.headers,
+        json={"ownerRule": "round_robin", "ownerRules": {"members": [asha]}},
+    )
+    assert set_owner.status_code == 200, set_owner.text
+    await client.patch(
+        f"/v1/plugins/routes/{off_route['id']}", headers=owner.headers, json={"enabled": False}
+    )
+    response = await client.get("/v1/plugins/routes/summary", headers=agent_headers)
+    assert response.status_code == 200, response.text
+    (row,) = response.json()
+    assert row["connectionId"] == on["id"] and row["ownerRule"] == "round_robin"
+    assert len(row["ownerNames"]) == 1 and row["ownerNames"][0]  # by name, never an id
+    assert "fieldMapping" not in row and "filter" not in row and "endpoint" not in row
+    # Another company's routes never show.
+    other = await signup(client, mailbox, "other@example.com")
+    assert (await client.get("/v1/plugins/routes/summary", headers=other.headers)).json() == []
+
+
 async def test_webhook_tokens_ride_in_a_header(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:

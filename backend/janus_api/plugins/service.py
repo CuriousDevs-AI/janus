@@ -14,11 +14,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
+from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, now, random_token
 from janus_api.crm.models import CrmWorkspace, Lead
+from janus_api.org.models import Membership
 from janus_api.org.service import active_member, lock_workspace
 from janus_api.plugins import registry, schemas, words
 from janus_api.plugins.catalog import CATEGORIES, Plugin
@@ -1176,6 +1178,73 @@ async def list_routes(
                 default,
                 mappings.get(plugin.id, []),
                 int(leads.get(route.id, 0)),
+            )
+        )
+    return out
+
+
+async def route_summaries(db: AsyncSession, tenant_id: int) -> list[schemas.RouteSummaryOut]:
+    """The routes switched on in CRM & Sales, readable by anyone who works leads."""
+    routes = [r for r in await list_routes(db, tenant_id) if r.enabled]
+    if not routes:
+        return []
+    connections = {c.id: c for c in await _connection_rows(db, tenant_id)}
+    wanted: set[int] = set()
+    for r in routes:
+        rules = r.ownerRules
+        wanted.update(rules.members)
+        wanted.update(item.userId for item in rules.rules)
+        if rules.userId:
+            wanted.add(rules.userId)
+    names: dict[int, str] = {}
+    if wanted:
+        rows = await db.execute(
+            select(User.id, User.name, User.email)
+            .join(Membership, Membership.user_id == User.id)
+            .where(
+                Membership.tenant_id == tenant_id,
+                Membership.status == "active",
+                User.id.in_(wanted),
+            )
+        )
+        names = {user_id: name or email for user_id, name, email in rows.all()}
+
+    def name_of(user_id: int | None) -> str | None:
+        return names.get(user_id) if user_id else None
+
+    out = []
+    for r in routes:
+        connection = connections.get(r.connectionId)
+        rules = r.ownerRules
+        if r.ownerRule == "fixed":
+            owners = [n for n in [name_of(rules.userId)] if n]
+        elif r.ownerRule == "round_robin":
+            owners = [n for n in (name_of(m) for m in rules.members) if n]
+        elif r.ownerRule == "by_field":
+            owners = list(dict.fromkeys(n for n in (name_of(i.userId) for i in rules.rules) if n))
+        else:
+            owners = []
+        out.append(
+            schemas.RouteSummaryOut(
+                id=r.id,
+                connectionId=r.connectionId,
+                plugin=r.plugin,
+                pluginName=r.pluginName,
+                category=connection.category if connection else "",
+                connectionLabel=r.connectionLabel,
+                connectionHealth=r.connectionHealth,
+                healthReason=connection.healthReason if connection else "",
+                crmId=r.crmId,
+                crmName=r.crmName,
+                stage=r.stage,
+                ownerRule=r.ownerRule,
+                ownerNames=owners,
+                ownerField=rules.field if r.ownerRule == "by_field" else None,
+                fallbackName=None if r.ownerRule == "fixed" else name_of(rules.userId),
+                singleRoute=r.singleRoute,
+                leads=r.leads,
+                received7d=connection.received7d if connection else 0,
+                lastEventAt=r.lastEventAt,
             )
         )
     return out

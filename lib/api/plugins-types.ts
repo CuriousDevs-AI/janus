@@ -151,3 +151,26 @@ export interface MarketplaceDetails {
 }
 
 export interface MarketplaceConnected extends PluginConnectionSecret { marketplace: MarketplaceDetails }
+
+/** A source switched on in a CRM, readable by anyone in CRM & Sales (GET /plugins/routes/summary). */
+export interface RouteSummary {
+  id: string;
+  connectionId: string;
+  plugin: string;
+  pluginName: string;
+  category: string;
+  connectionLabel: string;
+  connectionHealth: Health;
+  healthReason: string;
+  crmId: string | null;
+  crmName: string;
+  stage: string | null;
+  ownerRule: OwnerRule;
+  ownerNames: string[];
+  ownerField: string | null;
+  fallbackName: string | null;
+  singleRoute: boolean;
+  leads: number;
+  received7d: number;
+  lastEventAt: string | null;
+}
