@@ -32,6 +32,8 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import type { Lead, LeadGrade } from "@/lib/api/types";
 import { GRADE_LABELS } from "@/components/crm/leads/lead-score-badge";
+import { FieldLock } from "@/components/crm/field-lock";
+import { useFieldAccess, type FieldKey } from "@/lib/field-access";
 import { useSession } from "@/components/auth/session-provider";
 import { AddLeadDialog } from "@/components/leads/add-lead-dialog";
 import { AddToSequenceDialog } from "@/components/sequences/add-to-sequence-dialog";
@@ -241,6 +243,10 @@ export default function LeadsPage() {
   const loaded = result && result.key.startsWith(`${listKey}|${after}|`) ? result : null;
   const canEditRows = canWrite;
   const canAssign = session.permissions.includes("*") || can(session, "leads:assign");
+  // Fields this person's role hides are not shown or sent; read-only ones are locked.
+  const fieldAccess = useFieldAccess();
+  const mayChange = (key: "phone" | "email" | "owner") => !fieldAccess.hidden(key) && !fieldAccess.readOnly(key);
+  const columnField: Partial<Record<string, FieldKey>> = { email: "email", owner: "owner", score: "score" };
   const members = useApi<{ user_id: string | number; name: string; status: string }[]>(canAssign ? "/members/directory" : null);
   const people = (members.data ?? []).filter((item) => item.status === "active").map((item) => ({ id: String(item.user_id), label: item.name }));
   const [assigning, setAssigning] = useState(false);
@@ -256,7 +262,8 @@ export default function LeadsPage() {
   const allVisibleSelected = rows.length > 0 && rows.every(({ lead }) => selectedIds.includes(lead.id));
   const orderedOptionalColumns = columnOrder
     .map((key) => optionalColumns.find((column) => column.key === key))
-    .filter((column): column is { key: OptionalColumn; label: string } => Boolean(column));
+    .filter((column): column is { key: OptionalColumn; label: string } => Boolean(column))
+    .filter((column) => { const key = columnField[column.key]; return !key || !fieldAccess.hidden(key); });
   const resetColumns = () => {
     setVisibleColumns({ crm: multiCrm, followUp: true, email: false, company: false, source: false, owner: true, score: false, created: false });
     setColumnOrder(optionalColumns.map(({ key }) => key));
@@ -288,10 +295,10 @@ export default function LeadsPage() {
     try {
       await api<Lead>(`/leads/${editing.lead.id}`, {
         method: "PATCH",
-        body: JSON.stringify(leadBody(editForm)),
+        body: JSON.stringify(Object.fromEntries(Object.entries(leadBody(editForm)).filter(([key]) => (key !== "phone" && key !== "email") || mayChange(key)))),
       });
       const owner = editForm.ownerId && editForm.ownerId !== "none" ? editForm.ownerId : null;
-      if (canAssign && owner !== (editing.lead.ownerId ?? null)) {
+      if (canAssign && mayChange("owner") && owner !== (editing.lead.ownerId ?? null)) {
         await api("/leads/assign", { method: "POST", body: JSON.stringify({ leadIds: [editing.lead.id], ownerId: owner }) });
       }
       setEditing(null);
@@ -677,11 +684,11 @@ export default function LeadsPage() {
         <DialogContent>
           <DialogHeader><DialogTitle>Edit lead</DialogTitle><DialogDescription>Update contact details, requirement or pipeline stage.</DialogDescription></DialogHeader>
           {editForm && <form className="flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}>
-            <div className="grid grid-cols-2 gap-3"><div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-name">Name</Label><Input id="lead-edit-name" value={editForm.name} onChange={(event) => setEditForm({ ...editForm, name: event.target.value })} /></div><div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-phone">Mobile</Label><Input id="lead-edit-phone" placeholder="+91 99999 99999" value={editForm.phone} onChange={(event) => setEditForm({ ...editForm, phone: event.target.value })} /></div></div>
-            <div className="grid grid-cols-2 gap-3"><div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-email">Email</Label><Input id="lead-edit-email" type="email" value={editForm.email} onChange={(event) => setEditForm({ ...editForm, email: event.target.value })} /></div><div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-company">Company</Label><Input id="lead-edit-company" value={editForm.company} onChange={(event) => setEditForm({ ...editForm, company: event.target.value })} /></div></div>
+            <div className="grid grid-cols-2 gap-3"><div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-name">Name</Label><Input id="lead-edit-name" value={editForm.name} onChange={(event) => setEditForm({ ...editForm, name: event.target.value })} /></div>{!fieldAccess.hidden("phone") && <div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-phone" className="flex items-center gap-1">Mobile{fieldAccess.readOnly("phone") && <FieldLock label="Phone number" />}</Label><Input id="lead-edit-phone" placeholder="+91 99999 99999" value={editForm.phone} disabled={fieldAccess.readOnly("phone")} onChange={(event) => setEditForm({ ...editForm, phone: event.target.value })} /></div>}</div>
+            <div className="grid grid-cols-2 gap-3">{!fieldAccess.hidden("email") && <div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-email" className="flex items-center gap-1">Email{fieldAccess.readOnly("email") && <FieldLock label="Email address" />}</Label><Input id="lead-edit-email" type="email" value={editForm.email} disabled={fieldAccess.readOnly("email")} onChange={(event) => setEditForm({ ...editForm, email: event.target.value })} /></div>}<div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-company">Company</Label><Input id="lead-edit-company" value={editForm.company} onChange={(event) => setEditForm({ ...editForm, company: event.target.value })} /></div></div>
             <div className="flex flex-col gap-1.5"><Label>Stage</Label>{editForm.stage === "converted" ? <p className="flex items-center gap-2 rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-muted-foreground">Converted to deal — stage is locked</p> : <Select value={editForm.stage} onValueChange={(stage) => setEditForm({ ...editForm, stage })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{stages.filter((s) => s !== "converted").map((stage) => <SelectItem key={stage} value={stage}>{label(stage)}</SelectItem>)}</SelectContent></Select>}</div>
             {editForm.stage === "lost" && <LostReasonFields id="lead-lost" category={editForm.lostCategory} note={editForm.lostReason} onChange={(lostCategory, lostReason) => setEditForm({ ...editForm, lostCategory, lostReason })} />}
-            {canAssign && people.length > 0 && <div className="flex flex-col gap-1.5"><Label>Assigned to</Label><Select value={editForm.ownerId || "none"} onValueChange={(ownerId) => setEditForm({ ...editForm, ownerId })}><SelectTrigger aria-label="Assigned to"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">Nobody yet</SelectItem>{people.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>}
+            {canAssign && mayChange("owner") && people.length > 0 && <div className="flex flex-col gap-1.5"><Label>Assigned to</Label><Select value={editForm.ownerId || "none"} onValueChange={(ownerId) => setEditForm({ ...editForm, ownerId })}><SelectTrigger aria-label="Assigned to"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">Nobody yet</SelectItem>{people.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>}
             <div className="flex flex-col gap-1.5"><Label htmlFor="lead-edit-requirement">Requirement</Label><Textarea id="lead-edit-requirement" value={editForm.requirement} onChange={(event) => setEditForm({ ...editForm, requirement: event.target.value })} /></div>
             {actionError && <p role="alert" className="text-xs text-danger">{actionError}</p>}
             <DialogFooter><Button type="button" variant="secondary" onClick={() => setEditing(null)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save changes"}</Button></DialogFooter>

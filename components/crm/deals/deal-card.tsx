@@ -62,7 +62,7 @@ export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUs
         </div>
       )}
 
-      <p className="text-sm font-bold tabular-nums">{formatCurrencyINR(Number(deal.amount), false)}</p>
+      {deal.amount != null && <p className="text-sm font-bold tabular-nums">{formatCurrencyINR(Number(deal.amount), false)}</p>}
 
       {deal.nextStep && (
         <p className="line-clamp-2 text-[11px] text-foreground/80" title={deal.nextStep}>

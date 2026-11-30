@@ -5,6 +5,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { GST_STATES, gstStateName, gstinProblem, gstinState } from "@/lib/gst";
+import type { FieldAccessLevel } from "@/lib/field-access";
+import { FieldLock } from "@/components/crm/field-lock";
 
 /** A customer's billing profile as a form holds it: one per company, or an individual's own. */
 export interface BillingForm {
@@ -65,13 +67,18 @@ export function BillingFields({
   onChange,
   errors,
   gstinHint,
+  access,
 }: {
   idPrefix: string;
   value: BillingForm;
   onChange: (next: BillingForm) => void;
   errors: Partial<Record<keyof BillingForm, string>>;
   gstinHint?: string;
+  /** What the person's role may do with the GSTIN and the place of supply (Edit when left out). */
+  access?: { gstin: FieldAccessLevel; placeOfSupply: FieldAccessLevel };
 }) {
+  const gstinAccess = access?.gstin ?? "edit";
+  const posAccess = access?.placeOfSupply ?? "edit";
   const [touched, setTouched] = useState<Partial<Record<keyof BillingForm, boolean>>>({});
   const show = (key: keyof BillingForm) =>
     errors[key] && (touched[key] || (key === "gstin" && value.gstin.trim().length >= 15) || key === "placeOfSupply") ? errors[key] : undefined;
@@ -92,13 +99,14 @@ export function BillingFields({
 
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      <div className="space-y-1.5 sm:col-span-2">
-        <Label htmlFor={`${idPrefix}-gstin`}>GSTIN</Label>
+      {gstinAccess !== "hidden" && <div className="space-y-1.5 sm:col-span-2">
+        <Label htmlFor={`${idPrefix}-gstin`} className="flex items-center gap-1">GSTIN{gstinAccess === "read" && <FieldLock label="GSTIN" />}</Label>
         <Input
           id={`${idPrefix}-gstin`}
           placeholder="27AAPFU0939F1ZV"
           maxLength={15}
           className="font-mono uppercase"
+          disabled={gstinAccess === "read"}
           value={value.gstin}
           aria-invalid={!!show("gstin")}
           aria-describedby={show("gstin") ? `${idPrefix}-gstin-error` : undefined}
@@ -106,10 +114,11 @@ export function BillingFields({
           onBlur={() => setTouched((t) => ({ ...t, gstin: true }))}
         />
         {err("gstin") ?? (gstinHint ? <p className="text-xs text-muted-foreground">{gstinHint}</p> : null)}
-      </div>
-      <div className="space-y-1.5 sm:col-span-2">
-        <Label htmlFor={`${idPrefix}-pos`}>Place of supply</Label>
+      </div>}
+      {posAccess !== "hidden" && <div className="space-y-1.5 sm:col-span-2">
+        <Label htmlFor={`${idPrefix}-pos`} className="flex items-center gap-1">Place of supply{posAccess === "read" && <FieldLock label="Address" />}</Label>
         <Select
+          disabled={posAccess === "read"}
           value={chosen ?? NONE}
           onValueChange={(v) => onChange({ ...value, placeOfSupply: v === NONE ? "" : v })}
         >
@@ -124,7 +133,7 @@ export function BillingFields({
           </SelectContent>
         </Select>
         {err("placeOfSupply") ?? <p className="text-xs text-muted-foreground">The state the goods or services go to. It decides CGST + SGST or IGST on quotes.</p>}
-      </div>
+      </div>}
       <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-terms`}>Payment terms</Label>
         <Input id={`${idPrefix}-terms`} placeholder="e.g. 30 days" maxLength={30} value={value.paymentTerms} onChange={(e) => onChange({ ...value, paymentTerms: e.target.value })} />

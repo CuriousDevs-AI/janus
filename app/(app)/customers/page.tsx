@@ -28,6 +28,7 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
+import { useFieldAccess } from "@/lib/field-access";
 import { PageHeader } from "@/components/shared/page-header";
 import { CustomerViewSwitch } from "@/components/crm/customer-view-switch";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
@@ -140,6 +141,10 @@ const SERVER_SORT: Partial<Record<SortKey, string>> = { name: "name", value: "va
 export default function CustomersPage() {
   const router = useRouter();
   const session = useSession();
+  // Columns this person's role hides are not drawn (the server sends no values for them).
+  const fieldAccess = useFieldAccess();
+  const valueHidden = fieldAccess.hidden("amount");
+  const ownerHidden = fieldAccess.hidden("owner");
   const canWrite = can(session, "leads:write");
   const { multiCrm, selectedId: crmId } = useCrmContext();
   const crmLabel = useCrmLabel();
@@ -713,7 +718,7 @@ export default function CustomersPage() {
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">{name}</span>
                     <span className="block truncate text-xs text-muted-foreground">{[row.company, row.phone || row.email].filter(Boolean).join(" · ") || "—"}</span>
-                    <span className="mt-1 block truncate text-[11px] text-muted-foreground">{(hasDeals && row.dealStage ? row.dealStage : row.stage).replaceAll("_", " ")} · {row.ownerName || "Unassigned"}{row.nextFollowUpOn ? <> · <span className={fu.cls}>{fu.label}</span></> : null}</span>
+                    <span className="mt-1 block truncate text-[11px] text-muted-foreground">{(hasDeals && row.dealStage ? row.dealStage : row.stage).replaceAll("_", " ")}{ownerHidden ? "" : ` · ${row.ownerName || "Unassigned"}`}{row.nextFollowUpOn ? <> · <span className={fu.cls}>{fu.label}</span></> : null}</span>
                   </span>
                   {val > 0 && <span className="shrink-0 text-sm tabular-nums">{formatCurrencyINR(val)}</span>}
                 </button>
@@ -750,21 +755,21 @@ export default function CustomersPage() {
                     Stage {sortIcon("stage")}
                   </span>
                 </th>
-                <th
+                {!valueHidden && <th
                   className="hidden cursor-pointer select-none pb-2 pr-3 text-right sm:table-cell"
                   onClick={() => toggleSort("value")}
                 >
                   <span className="inline-flex items-center gap-1">
                     Value {sortIcon("value")}
                   </span>
-                </th>
-                <th
+                </th>}
+                {!ownerHidden && <th
                   className="hidden select-none pb-2 pr-3 md:table-cell"
                 >
                   <span className="inline-flex items-center gap-1">
                     Owner {sortIcon("owner")}
                   </span>
-                </th>
+                </th>}
                 <th
                   className="hidden cursor-pointer select-none pb-2 pr-3 lg:table-cell"
                   onClick={() => toggleSort("followUp")}
@@ -862,7 +867,7 @@ export default function CustomersPage() {
                       </div>
                     </td>
                     {/* Value */}
-                    <td className="hidden py-2.5 pr-3 text-right sm:table-cell">
+                    {!valueHidden && <td className="hidden py-2.5 pr-3 text-right sm:table-cell">
                       {val > 0 ? (
                         <span className="text-xs font-medium tabular-nums text-foreground">
                           {formatCurrencyINR(val)}
@@ -870,9 +875,9 @@ export default function CustomersPage() {
                       ) : (
                         <span className="text-xs text-muted-foreground/40">—</span>
                       )}
-                    </td>
+                    </td>}
                     {/* Owner */}
-                    <td className="hidden py-2.5 pr-3 md:table-cell">
+                    {!ownerHidden && <td className="hidden py-2.5 pr-3 md:table-cell">
                       {row.ownerName ? (
                         <span
                           className="inline-flex size-6 items-center justify-center rounded-full bg-surface-2 text-[10px] font-semibold text-muted-foreground"
@@ -883,7 +888,7 @@ export default function CustomersPage() {
                       ) : (
                         <span className="text-[10px] text-danger/60">Unassigned</span>
                       )}
-                    </td>
+                    </td>}
                     {/* Follow-up */}
                     <td className="hidden py-2.5 pr-3 lg:table-cell">
                       <span className={cn("text-xs", fu.cls)}>

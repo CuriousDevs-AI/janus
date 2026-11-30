@@ -8,6 +8,8 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
+import { useFieldAccess } from "@/lib/field-access";
+import { FieldLock } from "@/components/crm/field-lock";
 import { Input } from "@/components/ui/input";
 import type { CustomFieldDef, CustomFieldValue } from "@/lib/api/types";
 
@@ -21,9 +23,13 @@ const select = "h-8 w-full border border-input bg-surface px-2 text-sm text-fore
  */
 export function CustomFieldsCard({ entity, id, editable = true }: { entity: Entity; id: string; editable?: boolean }) {
   const session = useSession();
+  const access = useFieldAccess();
   const defs = useApi<CustomFieldDef[]>(`/custom-fields/${entity}`);
   const values = useApi<CustomFieldValue[]>(`/custom-field-values/${entity}/${id}`);
   const fields = (defs.data ?? []).filter((d) => d.active).sort((a, b) => a.sortOrder - b.sortOrder);
+  // The person's role hides custom fields: the server sends no values, and none are drawn.
+  if (access.hidden("custom_fields")) return null;
+  const locked = access.readOnly("custom_fields");
   if (!fields.length) {
     if (defs.loading || !can(session, "settings:manage")) return null;
     return <section className="border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
@@ -32,9 +38,9 @@ export function CustomFieldsCard({ entity, id, editable = true }: { entity: Enti
   }
   const byField = new Map((values.data ?? []).map((v) => [v.fieldDefId, v]));
   return <section className="border border-border bg-surface">
-    <h3 className="border-b border-border px-4 py-2.5 text-sm font-semibold">More details</h3>
+    <h3 className="flex items-center gap-1.5 border-b border-border px-4 py-2.5 text-sm font-semibold">More details{locked && <FieldLock label="Custom fields" />}</h3>
     <dl className="grid gap-x-4 gap-y-3 px-4 py-3 sm:grid-cols-2">
-      {fields.map((field) => <Field key={`${field.id}:${shown(field, byField.get(field.id))}`} entity={entity} id={id} field={field} value={byField.get(field.id)} editable={editable && can(session, "leads:write")} onSaved={values.reload} />)}
+      {fields.map((field) => <Field key={`${field.id}:${shown(field, byField.get(field.id))}`} entity={entity} id={id} field={field} value={byField.get(field.id)} editable={editable && !locked && can(session, "leads:write")} onSaved={values.reload} />)}
     </dl>
   </section>;
 }

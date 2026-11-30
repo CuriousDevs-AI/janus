@@ -14,6 +14,7 @@ import type { Deal, Lead } from "@/lib/api/types";
 import { useSession } from "@/components/auth/session-provider";
 import { PageHeader } from "@/components/shared/page-header";
 import { formatCurrencyINR, formatRelativeTime, cn } from "@/lib/utils";
+import { useFieldAccess } from "@/lib/field-access";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -71,6 +72,8 @@ function useLocalPref<T extends string>(key: string, fallback: T): [T, (v: T) =>
 
 export default function DealsPage() {
   const session = useSession();
+  // A role that hides the deal value sees counts, never money (the server sends none).
+  const valueHidden = useFieldAccess().hidden("amount");
   const { crms, multiCrm, selectedId: crmId } = useCrmContext();
   const crmLabel = useCrmLabel();
   const canWrite = can(session, "leads:write");
@@ -252,7 +255,7 @@ export default function DealsPage() {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {SORTS.map(([k, l]) => (
+              {SORTS.filter(([k]) => !valueHidden || k !== "amount").map(([k, l]) => (
                 <DropdownMenuItem key={k} onSelect={() => setFilters({ sort: k })} className={filters.sort === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -268,13 +271,13 @@ export default function DealsPage() {
       {board.data && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[11px] tabular-nums text-muted-foreground sm:px-6">
           <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open deals</span>
-          <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>
-          <span><span className="font-semibold text-foreground">{formatCurrencyINR(weighted)}</span> weighted by stage</span>
+          {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>}
+          {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(weighted)}</span> weighted by stage</span>}
           {winRate !== null && <span><span className="font-semibold text-foreground">{winRate}%</span> won of {formatNumber(won + lost)} closed</span>}
         </div>
       )}
 
-      {board.data && view === "board" && (
+      {board.data && view === "board" && !valueHidden && (
         <div className="px-4 pb-2 sm:px-6">
           <div className="flex h-2 w-full overflow-hidden bg-surface-2">
             {pipelineStages.map((stage) => {
@@ -424,7 +427,7 @@ function StageColumn({
         )}
       </div>
       <div className="flex shrink-0 items-baseline justify-between border-b border-border bg-surface px-3 pb-2">
-        <span className="text-sm font-bold tabular-nums">{formatCurrencyINR(Number(total?.amount ?? 0))}</span>
+        <span className="text-sm font-bold tabular-nums">{total && total.amount == null ? "" : formatCurrencyINR(Number(total?.amount ?? 0))}</span>
         <span className="text-[10px] text-muted-foreground">{formatNumber(all)} deal{all !== 1 ? "s" : ""}</span>
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
@@ -474,6 +477,7 @@ function DealsTable({
   onChanged: () => void;
 }) {
   const listKey = `${query}|${sortParam}|${pageSize}`;
+  const valueHidden = useFieldAccess().hidden("amount");
   const pages = useCursorPages(listKey);
   const [result, setResult] = useState<{ key: string; rows: Deal[]; total: number | null; error?: string } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -540,7 +544,7 @@ function DealsTable({
                 <th className="pb-2 pr-3">Deal</th>
                 {crms && <th className="hidden pb-2 pr-3 md:table-cell">CRM</th>}
                 <th className="hidden pb-2 pr-3 sm:table-cell">Customer</th>
-                <th className="pb-2 pr-3 text-right">Value</th>
+                {!valueHidden && <th className="pb-2 pr-3 text-right">Value</th>}
                 <th className="pb-2 pr-3">Stage</th>
                 <th className="hidden pb-2 pr-3 sm:table-cell">Expected close</th>
                 <th className="hidden pb-2 pr-3 md:table-cell">Owner</th>
@@ -561,7 +565,7 @@ function DealsTable({
                     </td>
                     {crms && <td className="hidden py-2 pr-3 text-xs text-muted-foreground md:table-cell">{crms.find((c) => c.id === deal.crmId)?.name ?? "—"}</td>}
                     <td className="hidden max-w-[160px] truncate py-2 pr-3 text-xs text-muted-foreground sm:table-cell">{deal.customerName || deal.company || "—"}</td>
-                    <td className="py-2 pr-3 text-right text-xs font-semibold tabular-nums">{formatCurrencyINR(Number(deal.amount), false)}</td>
+                    {!valueHidden && <td className="py-2 pr-3 text-right text-xs font-semibold tabular-nums">{deal.amount != null ? formatCurrencyINR(Number(deal.amount), false) : ""}</td>}
                     <td className="py-2 pr-3">
                       {writable ? (
                         <DropdownMenu>
@@ -606,7 +610,7 @@ function DealsTable({
 
       {writable && selected.size > 0 && (
         <div className="fixed inset-x-2 bottom-4 z-50 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-wrap items-center gap-1 border border-border bg-surface px-3 py-1.5 shadow-xl">
-          <span className="pr-2 text-xs"><span className="font-semibold text-accent">{selected.size}</span> selected · <span className="tabular-nums">{formatCurrencyINR(selectedValue)}</span></span>
+          <span className="pr-2 text-xs"><span className="font-semibold text-accent">{selected.size}</span> selected{!valueHidden && <> · <span className="tabular-nums">{formatCurrencyINR(selectedValue)}</span></>}</span>
           {canAssign && <button type="button" onClick={() => { setBulk("owner"); setBulkValue(""); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground"><UserPlus className="size-3" />Owner</button>}
           <button type="button" onClick={() => { setBulk("stage"); setBulkValue(""); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground"><SlidersHorizontal className="size-3" />Stage</button>
           <button type="button" onClick={() => { setBulk("close_date"); setBulkValue(today); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground"><CalendarDays className="size-3" />Close date</button>
