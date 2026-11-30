@@ -232,6 +232,9 @@ def _apply_bucket(query, bucket: str | None):
         query = query.where(Activity.completed_at.is_(None), Activity.due_at.is_(None))
     elif bucket == "done":
         query = query.where(Activity.completed_at.is_not(None))
+    elif bucket == "open":
+        # Every one not done yet, whenever due (the public API's done=false).
+        query = query.where(Activity.completed_at.is_(None))
     return query
 
 

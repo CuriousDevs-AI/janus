@@ -258,6 +258,7 @@ def _registry() -> dict[type, dict[str, str]]:
         s.AccountRow: {"gstin": "gstin", "openValue": "amount", "wonValue": "amount", **owner},
         s.AccountOut: {"placeOfSupply": "address"},
         s.AccountContact: {"phone": "phone", "email": "email"},
+        s.ActivityOut: {"contactPhone": "phone"},
         qs.PartyOut: {
             "phone": "phone",
             "email": "email",
@@ -724,6 +725,17 @@ def _find(kwargs: dict[str, Any], kind: type) -> Any:
     return next((v for v in kwargs.values() if isinstance(v, kind)), None)
 
 
+def _actor_of(kwargs: dict[str, Any]) -> Actor | None:
+    """The person asking, or the person a non-human caller acts as (an API key's maker:
+    developers/keys.KeyPrincipal.actor), so a key sees no more than they would."""
+    actor = _find(kwargs, Actor)
+    if actor is not None:
+        return actor
+    return next(
+        (v.actor for v in kwargs.values() if isinstance(getattr(v, "actor", None), Actor)), None
+    )
+
+
 def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callable[..., Any]:
     is_async = inspect.iscoroutinefunction(endpoint)
 
@@ -734,7 +746,7 @@ def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callabl
 
     @functools.wraps(endpoint)
     async def guarded(**kwargs: Any) -> Any:
-        actor, db = _find(kwargs, Actor), _find(kwargs, AsyncSession)
+        actor, db = _actor_of(kwargs), _find(kwargs, AsyncSession)
         if actor is None or db is None:
             return await call(**kwargs)
         policy = await policy_for(db, actor)
