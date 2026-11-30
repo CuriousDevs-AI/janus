@@ -241,8 +241,9 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
             )
             add(
                 n,
-                f"{n} money in from customers {inr(now.moneyIn)}, out to suppliers"
-                f" {inr(now.moneyOut)} this period.",
+                f"{n} money in from customers {inr(now.moneyIn)}; money out {inr(now.moneyOut)}"
+                f" this period, of which {inr(now.paidToSuppliers)} paid to suppliers against"
+                " bills and the rest expenses paid from the bank and petty-cash top-ups.",
             )
         if c.gst:
             last = c.gst.lastMonth

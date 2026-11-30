@@ -318,13 +318,15 @@ class ComplianceGap(BaseModel):
 
 class Books(BaseModel):
     """From the books, in rupees: sales before GST less credit notes; supplier bills as recorded
-    plus write-offs; and money in from customers and out to suppliers."""
+    plus write-offs; money in from customers; and money out of the bank (supplier payments,
+    bank-paid expenses, petty-cash top-ups), of which paidToSuppliers went against bills."""
 
     netSales: str
     costs: str
     profitBeforePayroll: str
     moneyIn: str
     moneyOut: str
+    paidToSuppliers: str = "0.00"
     # Salaries posted to the books for months in the span, and which months ("2026-10"). Where
     # every month the span touches is posted, profit after salaries is recorded, not estimated.
     salariesPosted: str = "0.00"

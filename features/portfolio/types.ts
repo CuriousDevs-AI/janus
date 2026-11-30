@@ -121,13 +121,16 @@ export type LeaderRole = "director" | "founder" | "cofounder";
 export interface PortfolioPersonRecord { name: string; din: string | null; roles: LeaderRole[]; title: string | null }
 /** Rupees: sales before GST less credit notes, supplier bills before their recorded GST plus write-offs, money in and out. */
 /** The money fields of the books, as decimal strings. */
-export type PortfolioBooksAmount = "netSales" | "costs" | "profitBeforePayroll" | "moneyIn" | "moneyOut" | "salariesPosted";
+export type PortfolioBooksAmount = "netSales" | "costs" | "profitBeforePayroll" | "moneyIn" | "moneyOut" | "paidToSuppliers" | "salariesPosted";
 export interface PortfolioBooks {
   netSales: string;
   costs: string;
   profitBeforePayroll: string;
   moneyIn: string;
+  /** Everything that left the bank: supplier payments, bank-paid expenses, petty-cash top-ups. */
   moneyOut: string;
+  /** Of money out, what was paid against supplier bills. */
+  paidToSuppliers: string;
   /** Salaries posted to the books for months in the span; complete when every month is posted. */
   salariesPosted: string;
   salariesMonths: string[];

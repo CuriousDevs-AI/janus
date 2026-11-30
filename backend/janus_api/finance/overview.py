@@ -208,8 +208,11 @@ class Books:
     net_sales: int
     # Supplier bills before the GST recorded in them, plus approved write-offs.
     costs: int
-    # What was paid to suppliers.
+    # Money that left the bank: supplier bill payments, expenses paid from the bank (with their
+    # GST) and petty-cash top-ups.
     paid_out: int
+    # Of it, what was paid against supplier bills.
+    paid_suppliers: int
 
 
 async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Books:
@@ -303,6 +306,7 @@ async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Boo
         net_sales=int(taxable or 0) - credit_taxable,
         costs=int(bills or 0) + write_offs + expenses,
         paid_out=int(paid or 0) + from_bank + int(topped or 0),
+        paid_suppliers=int(paid or 0),
     )
 
 

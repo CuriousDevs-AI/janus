@@ -929,6 +929,17 @@ async def test_books_profit_and_sales_between_own_companies(
         },
     )
     assert bill.status_code == 201, bill.text
+    # Money out is everything that left the bank; only the bill payment went to a supplier.
+    settled = await client.post(
+        f"/v1/finance/bills/{bill.json()['id']}/payments",
+        headers={**owner.headers, "Idempotency-Key": "ic-bill-pay"},
+        json={"amount_paise": 10000, "method": "UPI", "reference": "UPI-78", "paid_on": today},
+    )
+    assert settled.status_code == 201, settled.text
+    topped = await client.post(
+        "/v1/finance/petty-cash", headers=owner.headers, json={"date": today, "amount": "500"}
+    )
+    assert topped.status_code == 201, topped.text
 
     companies = {
         item["name"]: item
@@ -943,7 +954,8 @@ async def test_books_profit_and_sales_between_own_companies(
         "costs": "300.00",
         "profitBeforePayroll": "1200.00",
         "moneyIn": "200.00",
-        "moneyOut": "0.00",
+        "moneyOut": "600.00",
+        "paidToSuppliers": "100.00",
         "salariesPosted": "0.00",
         "salariesMonths": [],
         "salariesComplete": False,

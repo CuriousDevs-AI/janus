@@ -603,6 +603,7 @@ async def books_for(db: AsyncSession, tenant_id: int, start: date, end: date) ->
         profitBeforePayroll=rupees(kept.net_sales - kept.costs, paise=True),
         moneyIn=rupees(flow.collected, paise=True),
         moneyOut=rupees(kept.paid_out, paise=True),
+        paidToSuppliers=rupees(kept.paid_suppliers, paise=True),
     )
 
 

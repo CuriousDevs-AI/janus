@@ -30,6 +30,7 @@ export function Finance({ list, hidden, period, onChanged }: { list: WithMoney[]
   const costs = sumBooks(list, "current", "costs");
   const moneyIn = sumBooks(list, "current", "moneyIn");
   const moneyOut = sumBooks(list, "current", "moneyOut");
+  const toSuppliers = sumBooks(list, "current", "paidToSuppliers");
   const group = groupBooks(list, "current");
   const groupBefore = groupBooks(list, "previous");
   const { internalSales, internalBills } = group;
@@ -55,7 +56,7 @@ export function Finance({ list, hidden, period, onChanged }: { list: WithMoney[]
       <Kpi label="Sales" value={inr(groupSales)} detail={`Group, before GST, sales between your companies taken out. ${change(groupSales, groupBefore.sales)}`} delta={<Delta now={groupSales} before={groupBefore.sales} compact />} href={`/portfolio?view=analytics${period.key === "month" ? "" : `&period=${period.key}`}`} />
       {payroll ? <Kpi label="Profit after salaries" value={inr(groupSales - groupCosts - payroll)} detail={`${recorded ? "Salaries posted" : "Estimate"} · ${inr(groupSales - groupCosts)} before ${inr(payroll)} of salaries (margin ${margin(groupSales - groupCosts, groupSales)} before)`} />
         : <Kpi label="Profit before salaries" value={inr(groupSales - groupCosts)} detail={`Margin ${margin(groupSales - groupCosts, groupSales)} · salaries not on record`} />}
-      <Kpi label="Money in − money out" value={inr(moneyIn - moneyOut)} detail={`${inr(moneyIn)} from customers, ${inr(moneyOut)} to suppliers`} href="#finance-cash" />
+      <Kpi label="Money in − money out" value={inr(moneyIn - moneyOut)} detail={`${inr(moneyIn)} from customers; ${inr(moneyOut)} out: ${inr(toSuppliers)} to suppliers, ${inr(moneyOut - toSuppliers)} expenses and petty cash`} href="#finance-cash" />
       <Kpi label="Customers owe" value={inr(owed)} detail={overdue ? `${inr(overdue)} of it past due: open to chase it` : "Nothing past due"} href={overdue ? "/portfolio?view=work&kind=collect" : undefined} />
     </div>
     {mode === "group" && <SectionCard title="From sales to profit" description={`${steps.who}, ${period.label}: sales before GST, less supplier bills, less salaries where they are in HR (an estimate).${one ? " Each company as it recorded them, sales to your other companies included." : ""}`}>
