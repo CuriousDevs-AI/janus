@@ -7,7 +7,6 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { api, message } from "@/lib/api/client";
 import { toast } from "sonner";
-import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -59,9 +58,8 @@ export default function SignupPage() {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-3">
-        <CuriousdevsLogo className="size-14 text-accent" loading />
+    <div className="flex flex-col gap-6 border border-border bg-surface p-6 shadow-sm sm:p-8">
+      <div className="flex flex-col gap-1.5">
         <h1 className="text-[24px] font-semibold tracking-tight text-foreground">
           Create your account
         </h1>

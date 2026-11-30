@@ -297,44 +297,29 @@ body {
   animation: logo-spin 1.5s linear infinite;
 }
 
-/* Logo build loop: each arm wipes in like being drawn, one by one */
-@keyframes logo-write-1 {
-  0%       { clip-path: inset(0 0 0 100%); }
-  15%      { clip-path: inset(0); }
-  80%      { clip-path: inset(0); }
-  83%      { clip-path: inset(0 0 0 100%); }
-  100%     { clip-path: inset(0 0 0 100%); }
+/* Logo build: each arm is drawn in once, one after another, and then stays; the whole mark then
+   breathes gently so a loading screen still shows life. The logo never disappears. */
+@keyframes logo-draw {
+  from { clip-path: inset(0 0 0 100%); }
+  to   { clip-path: inset(0); }
 }
-@keyframes logo-write-2 {
-  0%, 8%   { clip-path: inset(0 0 0 100%); }
-  23%      { clip-path: inset(0); }
-  80%      { clip-path: inset(0); }
-  83%      { clip-path: inset(0 0 0 100%); }
-  100%     { clip-path: inset(0 0 0 100%); }
+@keyframes logo-breathe {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.72; }
 }
-@keyframes logo-write-3 {
-  0%, 16%  { clip-path: inset(0 0 0 100%); }
-  31%      { clip-path: inset(0); }
-  80%      { clip-path: inset(0); }
-  83%      { clip-path: inset(0 0 0 100%); }
-  100%     { clip-path: inset(0 0 0 100%); }
-}
-@keyframes logo-write-4 {
-  0%, 24%  { clip-path: inset(0 0 0 100%); }
-  39%      { clip-path: inset(0); }
-  80%      { clip-path: inset(0); }
-  83%      { clip-path: inset(0 0 0 100%); }
-  100%     { clip-path: inset(0 0 0 100%); }
-}
-
 .logo-arm {
   clip-path: inset(0 0 0 100%);
+  animation: logo-draw 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
-.logo-arm-1 { animation: logo-write-1 3s ease-in-out infinite; }
-.logo-arm-2 { animation: logo-write-2 3s ease-in-out infinite; }
-.logo-arm-3 { animation: logo-write-3 3s ease-in-out infinite; }
-.logo-arm-4 { animation: logo-write-4 3s ease-in-out infinite; }
-.logo-build-pulse {}
+.logo-arm-1 { animation-delay: 0s; }
+.logo-arm-2 { animation-delay: 0.18s; }
+.logo-arm-3 { animation-delay: 0.36s; }
+.logo-arm-4 { animation-delay: 0.54s; }
+.logo-build-pulse { animation: logo-breathe 2.6s ease-in-out 1.3s infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .logo-arm { animation: none; clip-path: none; }
+  .logo-build-pulse { animation: none; }
+}
 
 @media print {
   [data-sidebar], [data-radix-popper-content-wrapper], [data-radix-dialog-overlay],

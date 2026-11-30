@@ -7,7 +7,6 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { toast } from "sonner";
-import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -108,16 +107,13 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-3">
-        <CuriousdevsLogo className="size-14 text-accent" loading />
-        <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-foreground">
-          Your customer operations,
-          <br />
-          with intelligence built in.
+    <div className="flex flex-col gap-6 border border-border bg-surface p-6 shadow-sm sm:p-8">
+      <div className="flex flex-col gap-1.5">
+        <h1 className="text-[24px] font-semibold leading-tight tracking-tight text-foreground">
+          {challenge ? "One more step" : "Welcome back"}
         </h1>
         <p className="text-[13px] text-muted-foreground">
-          Sign in to your Janus workspace.
+          {challenge ? "Enter the 6-digit code from your authenticator app." : "Sign in to your Janus workspace."}
         </p>
       </div>
 
@@ -181,14 +177,14 @@ export default function LoginPage() {
           )}
         </div>
 
-        <Button type="submit" className="mt-1 w-full" disabled={isSubmitting}>
+        <Button type="submit" size="lg" className="mt-1 w-full" disabled={isSubmitting}>
           {isSubmitting ? "Signing in…" : "Sign in"}
           {!isSubmitting && <ArrowRight className="size-3.5" />}
         </Button>
       </form>
       )}
 
-      <p className="text-center text-[12px] text-muted-foreground">
+      <p className="border-t border-border pt-5 text-center text-[12px] text-muted-foreground">
         Don&apos;t have a workspace?{" "}
         <Link href="/signup" className="text-accent hover:underline">
           Create account
