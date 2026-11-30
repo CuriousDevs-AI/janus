@@ -118,6 +118,8 @@ class Contact(Base):
     place_of_supply: Mapped[str | None] = mapped_column(String(60))
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     archived_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    # When the person's details were erased on their request (DPDP, migration 0410).
+    erased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

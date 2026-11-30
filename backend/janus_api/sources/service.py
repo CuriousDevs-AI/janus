@@ -617,7 +617,38 @@ async def process_event(db: AsyncSession, receipt_id: int) -> None:
         source_label=event.source_label,
     )
     event.contact_id, event.lead_id, event.result = contact_id, lead_id, result
+    await _capture_consent(db, event.tenant_id, contact_id, event.source, payload)
     event.status, event.processed_at, event.error_code = "processed", now(), None
+
+
+async def _capture_consent(
+    db: AsyncSession,
+    tenant_id: int,
+    contact_id: int | None,
+    source: str,
+    payload: dict[str, object],
+) -> None:
+    """A form or import that carries an explicit consent tick (whatsapp_consent=yes, …) records
+    it in the consent log (DPDP). Nothing is assumed from a submission without one."""
+    from janus_api.crm.models import Contact
+    from janus_api.privacy import consent as consent_log
+
+    flat = {k: v for k, v in payload.items() if not isinstance(v, dict | list)}
+    fields = payload.get("fields")
+    if isinstance(fields, dict):
+        flat.update({k: v for k, v in fields.items() if not isinstance(v, dict | list)})
+    purposes = consent_log.purposes_in(flat)
+    if not purposes or contact_id is None:
+        return
+    contact = await db.scalar(
+        select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
+    )
+    if contact is None or contact.erased_at is not None:
+        return
+    kind = {"website": "web_form", "web_form": "web_form", "csv_import": "import"}.get(
+        source, "lead_source"
+    )
+    await consent_log.record_many(db, contact, purposes, "granted", kind, note=source[:300])
 
 
 async def retry_failed_event(

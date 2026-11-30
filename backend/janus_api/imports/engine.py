@@ -897,9 +897,37 @@ async def do_lead(
         lost_reason=values.get("lost_reason", ""),
         external_id=ext,
     )
+    await import_consent(ctx, contact, values)
     if values.get("notes"):
         await lead_note(ctx, "leads", lead.id, values["notes"])
     return "created" if created else "merged"
+
+
+async def import_consent(ctx: Ctx, contact: Contact, values: dict[str, str]) -> None:
+    """A row's consent columns (yes / no) go into the consent log (DPDP). An empty cell says
+    nothing; "no" is recorded as a withdrawal, so sends that need consent skip the person."""
+    from janus_api.privacy import consent as consent_log
+
+    pairs = (("email_consent", "marketing_email"), ("whatsapp_consent", "whatsapp"))
+    for field_name, purpose in pairs:
+        raw = (values.get(field_name) or "").strip()
+        if not raw:
+            continue
+        if consent_log.is_yes(raw):
+            action = "granted"
+        elif raw.casefold() in {"no", "n", "false", "0", "nahi", "off"}:
+            action = "withdrawn"
+        else:
+            continue
+        await consent_log.record_many(
+            ctx.db,
+            contact,
+            [purpose],
+            action,
+            "import",
+            note=f"Imported from {ctx.system_name}"[:300],
+            stop_sequences=False,
+        )
 
 
 async def do_customer(
@@ -1004,6 +1032,7 @@ async def do_customer(
         )
         if p
     )
+    await import_consent(ctx, contact, values)
     if extra:
         await customer_note(ctx, "customers", contact.id, extra)
     return "created" if created else "merged"

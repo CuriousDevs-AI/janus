@@ -524,6 +524,18 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         thread.lead_id, thread.crm_id = lead.id, lead.crm_id
     word = " ".join(body.casefold().split()).strip(".!") if kind == "text" else ""
     if word in STOP_WORDS and thread.opted_out_at is None:
+        from janus_api.privacy import consent as consent_log
+
+        # Sequences are stopped by their own STOP check; only the log is written here.
+        await consent_log.record_consent(
+            db,
+            contact,
+            "whatsapp",
+            "withdrawn",
+            "whatsapp",
+            note="Sent STOP",
+            stop_sequences=False,
+        )
         thread.opted_out_at = now()
         contact.whatsapp_opt_in = False
         contact.consent_source, contact.consent_updated_at = "whatsapp_stop", now()
@@ -534,6 +546,11 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             "opt_out",
         )
     elif word in START_WORDS and thread.opted_out_at is not None:
+        from janus_api.privacy import consent as consent_log
+
+        await consent_log.record_consent(
+            db, contact, "whatsapp", "granted", "whatsapp", note="Sent START"
+        )
         thread.opted_out_at = None
         contact.whatsapp_opt_in = True
         contact.consent_source, contact.consent_updated_at = "whatsapp_start", now()

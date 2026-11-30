@@ -174,6 +174,10 @@ async def _not_contactable(db: AsyncSession, tenant_id: int, contact: Any) -> st
         return "the customer asked not to be contacted"
     if not contact.email:
         return "the customer has no email address"
+    from janus_api.privacy.consent import withdrawn
+
+    if await withdrawn(db, tenant_id, contact.id, "marketing_email"):
+        return "the customer withdrew consent for marketing email"
     reason = await db.scalar(
         select(SuppressionEntry.reason).where(
             SuppressionEntry.tenant_id == tenant_id,

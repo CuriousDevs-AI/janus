@@ -62,6 +62,8 @@ LABELS: dict[str, str] = {
     "status": "Status (done or open)",
     "related_external_id": "Related record's id in the old system",
     "duration_minutes": "Duration",
+    "email_consent": "Agreed to marketing email (yes / no)",
+    "whatsapp_consent": "Agreed to WhatsApp messages (yes / no)",
 }
 
 FIELDS: dict[str, tuple[str, ...]] = {
@@ -85,6 +87,8 @@ FIELDS: dict[str, tuple[str, ...]] = {
         "owner",
         "created_at",
         "notes",
+        "email_consent",
+        "whatsapp_consent",
     ),
     "customers": (
         "name",
@@ -102,6 +106,8 @@ FIELDS: dict[str, tuple[str, ...]] = {
         "owner",
         "created_at",
         "notes",
+        "email_consent",
+        "whatsapp_consent",
     ),
     "companies": (
         "company",
@@ -171,6 +177,12 @@ def _words(*items: str) -> tuple[str, ...]:
 
 # Common names for each field, English first, then Hindi and Hinglish.
 COMMON: dict[str, tuple[str, ...]] = {
+    "email_consent": _words(
+        "email consent", "email opt in", "email optin", "marketing consent", "email marketing"
+    ),
+    "whatsapp_consent": _words(
+        "whatsapp consent", "whatsapp opt in", "whatsapp optin", "wa opt in", "whatsapp permission"
+    ),
     "name": _words(
         "name",
         "full name",

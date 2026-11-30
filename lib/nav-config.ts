@@ -163,6 +163,8 @@ export const businessNavSections: NavSection[] = [
       // Who changed what across the company, with filters, details and a CSV download.
       { label: "Audit Logs", href: "/audit?workspace=business", icon: ScrollText, requiredPermission: "settings:manage" },
       { label: "Sign-in & security", href: "/business/security", icon: LockKeyhole, requiredPermission: "settings:manage" },
+      // DPDP Act 2023: requests from the people in the CRM, the consent log and the public request form.
+      { label: "Privacy & DPDP", href: "/business/privacy", icon: ShieldCheck, requiredPermission: "settings:manage" },
       // Everything Janus connects to, connected once for the company; workspaces switch it on.
       { label: "Plugins", href: "/plugins?workspace=business", icon: Plug, requiredPermission: "sources:manage" },
       // API keys for the public REST API and outbound webhooks; its API docs page lives under it.

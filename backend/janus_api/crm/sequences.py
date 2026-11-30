@@ -63,6 +63,7 @@ SKIP_WORDS = {
     "no_whatsapp_opt_in": "No WhatsApp opt-in (the sequence sends a WhatsApp template)",
     "no_email": "No email address for the email steps",
     "email_suppressed": "Unsubscribed or bounced from email",
+    "consent_withdrawn": "Withdrew consent for this sequence's channel",
     "workspace": "The lead is in a different CRM workspace from this sequence",
 }
 
@@ -951,6 +952,12 @@ async def enroll(
             )
         ).all()
     )
+    from janus_api.privacy.consent import withdrawn_for
+
+    no_consent: set[int] = set()
+    for purpose, channel in (("whatsapp", "whatsapp"), ("marketing_email", "email")):
+        if channel in kinds:
+            no_consent |= await withdrawn_for(db, who.tenant_id, contact_ids, purpose)
     emails = [c.email.lower() for _, c in found.values() if c.email]
     suppressed = (
         set(
@@ -1023,6 +1030,8 @@ async def enroll(
             reason = "no_email"
         elif "email" in kinds and contact.email and contact.email.lower() in suppressed:
             reason = "email_suppressed"
+        elif contact.id in no_consent:
+            reason = "consent_withdrawn"
         if reason:
             skipped.append(
                 s.SkippedLead(

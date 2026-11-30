@@ -720,6 +720,16 @@ async def queue_message(
                 "This customer sent STOP. They can be messaged again after they write START.",
                 409,
             )
+        if data.kind == "template":
+            from janus_api.privacy.consent import withdrawn
+
+            if await withdrawn(db, contact.tenant_id, contact.id, "whatsapp"):
+                raise ApiError(
+                    "consent_withdrawn",
+                    "This customer withdrew consent for WhatsApp messages. A template cannot be "
+                    "sent until they agree again.",
+                    409,
+                )
         if data.kind == "template" and not contact.whatsapp_opt_in:
             raise ApiError(
                 "whatsapp_opt_in_required",

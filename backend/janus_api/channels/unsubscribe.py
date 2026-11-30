@@ -123,6 +123,17 @@ async def process_unsubscribe(
             contact_id=contact.id,
             source="one_click_rfc8058",
         )
+    from janus_api.privacy import consent as consent_log
+
+    await consent_log.record_many(
+        db,
+        contact,
+        ["marketing_email" if channel == "email" else "whatsapp"],
+        "withdrawn",
+        "email_unsubscribe",
+        note="Unsubscribe link",
+        stop_sequences=False,
+    )
     if channel == "email":
         contact.email_opt_in = False
         contact.consent_source = "email_unsubscribe"

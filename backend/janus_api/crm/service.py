@@ -1086,6 +1086,24 @@ async def update_contact_consent(
             "Say where the permission came from, such as the website form or a signed order.",
             422,
         )
+    from janus_api.privacy import consent as consent_log
+
+    note = (data.consentSource or "").strip()
+    changes = [
+        (purpose, "granted" if wanted else "withdrawn")
+        for purpose, before, wanted in (
+            ("whatsapp", contact.whatsapp_opt_in, data.whatsappOptIn),
+            ("marketing_email", contact.email_opt_in, data.emailOptIn),
+        )
+        if before != wanted
+    ]
+    if data.doNotContact and not contact.do_not_contact:
+        # "Do not contact" takes back every purpose, calls and SMS included.
+        changes = [(p, "withdrawn") for p in consent_log.PURPOSES]
+    for purpose, action in changes:
+        await consent_log.record_many(
+            db, contact, [purpose], action, "manual", user_id=user_id, note=note
+        )
     contact.whatsapp_opt_in = data.whatsappOptIn
     contact.email_opt_in = data.emailOptIn
     contact.do_not_contact = data.doNotContact
