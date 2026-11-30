@@ -855,6 +855,19 @@ def without_table(text: str) -> str:
     return out or text
 
 
+async def _earlier(db: AsyncSession, c: engine.Ctx) -> list[tuple[str, str]]:
+    """The asker's own recent questions and answers in this chat, oldest first."""
+    from janus_api.ai import chats
+    from janus_api.crm import ai_agent
+
+    turns = await chats.history(db, c.tenant_id, c.scope.user_id, "crm-sales")
+    return [
+        (str(t.get("question") or ""), str(t.get("answer") or ""))
+        for t in turns[-ai_agent.EARLIER_TURNS :]
+        if t.get("question") and t.get("answer")
+    ]
+
+
 async def ask(
     db: AsyncSession, c: engine.Ctx, question: str, actor: Actor | None = None
 ) -> tuple[Answer, str]:
@@ -904,6 +917,7 @@ async def ask(
             question,
             facts=facts,
             knowledge=await _knowledge(db, question, list(actor.permissions)),
+            earlier=await _earlier(db, c),
         )
     except ApiError as error:
         if error.code == "ai_unfinished":

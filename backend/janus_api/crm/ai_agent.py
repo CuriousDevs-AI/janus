@@ -543,6 +543,9 @@ def _tidy(text: str) -> str:
     return re.sub(r"【[^】]*】", "", text).strip()
 
 
+EARLIER_TURNS = 4
+
+
 async def run(
     db: AsyncSession,
     c: engine.Ctx,
@@ -552,6 +555,7 @@ async def run(
     *,
     facts: str = "",
     knowledge: str = "",
+    earlier: list[tuple[str, str]] | None = None,
 ) -> AgentResult:
     """The model's answer and the proposals it drafted, from `facts` (what the rules already
     found for this question) and its tools. Raises ApiError when the model fails, and
@@ -574,6 +578,16 @@ async def run(
                 knowledge=knowledge or "none",
             ),
         },
+        # The last few turns of this person's own chat, so "and last month?" or "move it to
+        # Won" mean what was just discussed. Answers are trimmed; tools re-check every figure.
+        *[
+            message
+            for asked, said in (earlier or [])[-EARLIER_TURNS:]
+            for message in (
+                {"role": "user", "content": asked[:600]},
+                {"role": "assistant", "content": said[:900]},
+            )
+        ],
         {"role": "user", "content": question},
     ]
     tools = list(READ_TOOLS)
