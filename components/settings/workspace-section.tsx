@@ -35,6 +35,7 @@ import { LiveBusinessOverview } from "@/components/business/business-overview";
 import { inr, usePortfolioApi, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
 import { LiveDataExport } from "@/components/business/company-settings";
 import { NotificationDefaults } from "@/components/business/notification-defaults";
+import { EmailTrackingSettings } from "@/components/crm/email-tracking";
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 
@@ -75,6 +76,7 @@ export function WorkspaceSection() {
       <main className="min-w-0">
           {section === "structure" && <SectionCard title="Organization structure" description="The company's departments and who heads them, kept in HR & People."><RealStructure /></SectionCard>}
           {section === "notifications" && <SectionCard title="CRM notification defaults" description="What everyone in this company hears about their leads, quotes and chats, and where, until they choose otherwise."><NotificationDefaults /></SectionCard>}
+          {section === "notifications" && <SectionCard className="mt-5" title="Email open and click tracking" description="Whether emails to customers show when they were opened and which links were clicked."><EmailTrackingSettings /></SectionCard>}
           {section === "data" && <SectionCard title="Export your records" description="Everything your business keeps in Janus, as spreadsheets you own."><LiveDataExport /></SectionCard>}
       </main>
     </div>

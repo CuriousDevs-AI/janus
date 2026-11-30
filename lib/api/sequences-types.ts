@@ -194,6 +194,12 @@ export interface ReportStep {
   skipped: number;
   tasksCreated: number;
   tasksDone: number;
+  /** Email steps with open and click tracking: sent tracked, opened (machines included), by a likely person, clicked. */
+  tracked?: number;
+  opened?: number;
+  openedLikelyHuman?: number;
+  clicked?: number;
+  clickedLikelyHuman?: number;
 }
 
 export interface SequenceReport {

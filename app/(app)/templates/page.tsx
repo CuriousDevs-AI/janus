@@ -29,6 +29,7 @@ import { MetricCard } from "@/components/shared/metric-card";
 import { STATUS_CONFIG } from "@/components/templates/constants";
 import { WhatsAppPreview } from "@/components/templates/whatsapp-preview";
 import { EmailPreview } from "@/components/templates/email-preview";
+import { TemplateTrackingStats } from "@/components/crm/email-tracking";
 import { TemplateEditorDialog } from "@/components/templates/template-editor-dialog";
 import { useTemplateChannels } from "@/components/templates/use-channels";
 
@@ -408,6 +409,7 @@ export default function TemplatesPage() {
                   </span>
                   <span>v{preview.version}</span>
                   <span>Used {preview.usageCount} times</span>
+                  {preview.channel === "email" && <TemplateTrackingStats templateId={preview.id} />}
                 </span>
               )}
             </DialogDescription>

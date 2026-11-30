@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ConsentDialog } from "@/components/crm/consent-dialog";
+import { TrackedEmails } from "@/components/crm/email-tracking";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -1015,6 +1016,7 @@ export function CustomerDetailPanel({
 
               return (
                 <div className="space-y-5">
+                  <TrackedEmails kind="customer" id={contactId} />
                   {/* Add note input */}
                   <div className="relative">
                     <Textarea

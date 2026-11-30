@@ -56,7 +56,7 @@ export function ReportTab({ sequenceId }: { sequenceId: string }) {
           <section className="flex flex-col gap-2">
             <h2 className="text-[14px] font-semibold">Step by step</h2>
             <div className="overflow-x-auto border border-border">
-              <table className="w-full min-w-[640px] text-[13px]">
+              <table className="w-full min-w-[780px] text-[13px]">
                 <thead className="bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground">
                   <tr>
                     <th className="px-3 py-2 font-medium">Step</th>
@@ -64,6 +64,8 @@ export function ReportTab({ sequenceId }: { sequenceId: string }) {
                     <th className="px-3 py-2 text-right font-medium">Sent</th>
                     <th className="px-3 py-2 text-right font-medium">Delivered</th>
                     <th className="px-3 py-2 text-right font-medium">Read</th>
+                    <th className="px-3 py-2 text-right font-medium">Opened</th>
+                    <th className="px-3 py-2 text-right font-medium">Clicked</th>
                     <th className="px-3 py-2 text-right font-medium">Replied</th>
                     <th className="px-3 py-2 text-right font-medium">Failed</th>
                     <th className="px-3 py-2 text-right font-medium">Skipped</th>
@@ -81,7 +83,23 @@ export function ReportTab({ sequenceId }: { sequenceId: string }) {
                         <td className="px-3 py-2 text-right tabular-nums">{task ? "—" : s.sent}</td>
                         <td className="px-3 py-2 text-right tabular-nums">{task ? "—" : s.delivered}</td>
                         <td className="px-3 py-2 text-right tabular-nums">{s.kind === "whatsapp" ? s.read : "—"}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{task ? "—" : s.replied}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {s.kind === "email" && s.tracked ? (
+                            <span title={`${s.opened ?? 0} of ${s.tracked} tracked emails opened; ${s.openedLikelyHuman ?? 0} by a likely person (a mail app or browser), the rest may be automatic.`}>
+                              {percent(s.opened ?? 0, s.tracked)}
+                              <span className="block text-[11px] text-muted-foreground">{s.openedLikelyHuman ?? 0} likely a person</span>
+                            </span>
+                          ) : "—"}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {s.kind === "email" && s.tracked ? (
+                            <span title={`${s.clicked ?? 0} of ${s.tracked} tracked emails had a link clicked; ${s.clickedLikelyHuman ?? 0} by a likely person.`}>{percent(s.clicked ?? 0, s.tracked)}</span>
+                          ) : "—"}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {task ? "—" : s.replied}
+                          {!task && s.sent > 0 && <span className="block text-[11px] text-muted-foreground">{percent(s.replied, s.sent)}</span>}
+                        </td>
                         <td className="px-3 py-2 text-right tabular-nums">{s.failed}</td>
                         <td className="px-3 py-2 text-right tabular-nums">{s.skipped}</td>
                         <td className="px-3 py-2 text-right tabular-nums">{task ? `${s.tasksDone} of ${s.tasksCreated}` : "—"}</td>
@@ -91,6 +109,11 @@ export function ReportTab({ sequenceId }: { sequenceId: string }) {
                 </tbody>
               </table>
             </div>
+            {data.steps.some((s) => s.kind === "email" && s.tracked) && (
+              <p className="text-xs text-muted-foreground">
+                Opened and clicked are shares of the emails sent with tracking. Some opens are not a person reading: Apple Mail Privacy Protection, Gmail&apos;s image proxy and security scanners load emails on their own, so &ldquo;likely a person&rdquo; counts only opens and clicks from a mail app or browser.
+              </p>
+            )}
             {data.olderVersions > 0 && <p className="text-xs text-muted-foreground">{data.olderVersions} of these people went through an earlier version; their steps are counted by position.</p>}
           </section>
 

@@ -17,6 +17,7 @@ import { ActivityForm } from "@/components/crm/activity-form";
 import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { lastActivity, trackingDetail, trackingLine, useTrackedEmails } from "@/components/crm/email-tracking";
 import { DealItemsEditor } from "@/components/crm/deal-items";
 import { FollowUpBox, followUpWords } from "@/components/crm/follow-up";
 import { TagsManager } from "@/components/crm/tags-manager";
@@ -231,6 +232,8 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   // Everyone's tasks on this lead that this person may see (a manager sees the reps'), not only theirs.
   const leadActivities = useApi<Activity[]>(`/activities?lead_id=${id}&scope=all&limit=20`);
   const leadEvents = useApi<LeadEvent[]>(`/leads/${id}/events?limit=50`);
+  // Emails sent to this customer with open and click tracking (its deal's included).
+  const trackedEmails = useTrackedEmails("lead", leadId);
   const tags = useApi<CrmTag[]>(`/leads/${id}/tags`);
   const score = useApi<LeadScore>(`/leads/${id}/score`);
   // The people a lead can be handed to: only loaded for those who may assign leads.
@@ -383,6 +386,16 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           ),
         }]
       : []),
+    ...(trackedEmails.data ?? []).map((email) => ({
+      key: `email-${email.id}`,
+      at: lastActivity(email),
+      node: (
+        <TimelineItem key={`email-${email.id}`} icon={<Mail className="size-4" />}
+          title={trackingLine(email)}
+          detail={trackingDetail(email)} time={formatDateTime(lastActivity(email))}
+          tone={email.opens > 0 && !email.mayBeAutomatic ? "success" : "info"} />
+      ),
+    })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 
   const header = (

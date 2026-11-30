@@ -28,6 +28,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { lostWords } from "@/lib/lost-reasons";
 import { dealStageMeta } from "@/lib/status-meta";
+import { TrackedEmails } from "@/components/crm/email-tracking";
 import { barColor, usePipelineConfig, type PipelineStage } from "@/lib/hooks/use-pipeline-config";
 import { cn, formatCurrencyINR, formatDateTime, formatRelativeTime } from "@/lib/utils";
 import { companyDay, companyTimeToIso, formatDate } from "@/lib/format";
@@ -515,6 +516,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 </ol>
               </section>
             )}
+            <TrackedEmails kind="deal" id={deal.id} />
             <section className="border border-border bg-surface p-4">
               <h2 className="mb-4 text-sm font-semibold">Recent changes</h2>
               {history.error && <p className="text-sm text-danger">{history.error}</p>}
