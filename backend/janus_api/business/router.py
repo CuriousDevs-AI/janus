@@ -3,9 +3,11 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import StreamingResponse
 
 from janus_api.auth.service import Actor
-from janus_api.business import automation_routes, export, schemas, service
+from janus_api.business import automation_routes, export_jobs, schemas, service
+from janus_api.business.models import BusinessExport
 from janus_api.core.deps import CurrentActor, Db, request_ip, require
 from janus_api.core.errors import ApiError
 
@@ -66,19 +68,60 @@ async def deactivate_workspace(
     return Response(status_code=204)
 
 
+def _export_out(job: BusinessExport) -> schemas.ExportOut:
+    return schemas.ExportOut(
+        id=str(job.id),
+        status=job.status,
+        file_name=job.file_name,
+        file_bytes=job.file_bytes,
+        rows_done=job.rows_done,
+        tables_done=job.tables_done,
+        tables_total=job.tables_total,
+        downloads=job.downloads,
+        error=job.error,
+        requested_by=str(job.requested_by) if job.requested_by else None,
+        created_at=job.created_at,
+        finished_at=job.finished_at,
+        expires_at=job.expires_at,
+    )
+
+
+@router.get("/business/exports", response_model=list[schemas.ExportOut])
+async def list_exports(actor: Owner, db: Db) -> list[schemas.ExportOut]:
+    """The business's latest exports, newest first, with how far the one being made has got."""
+    export_jobs.require_owner(actor.role)
+    return [_export_out(job) for job in await export_jobs.recent(db, actor.session.tenant_id)]
+
+
+@router.post("/business/exports", response_model=schemas.ExportOut, status_code=202)
+async def start_export(actor: Owner, db: Db, request: Request) -> schemas.ExportOut:
+    """Every record of the business as spreadsheets in one ZIP, made in the background by the
+    worker. Owner only; one at a time per business; audited."""
+    export_jobs.require_owner(actor.role)
+    job = await export_jobs.start(db, actor.session.tenant_id, actor.user.id, request_ip(request))
+    return _export_out(job)
+
+
 @router.get(
-    "/business/export",
-    response_class=Response,
+    "/business/exports/{export_id}/file",
+    response_class=StreamingResponse,
     responses={200: {"content": {"application/zip": {}}}},
 )
-async def export_business(actor: Owner, db: Db, request: Request) -> Response:
-    """Every record of the business as spreadsheets in one ZIP. Owner only; audited."""
-    name, body = await export.build(db, actor.session.tenant_id, actor.user.id, request_ip(request))
-    return Response(
+async def download_export(
+    export_id: int, actor: Owner, db: Db, request: Request
+) -> StreamingResponse:
+    """The ready ZIP, streamed. Owner only, with their own session; every download audited."""
+    export_jobs.require_owner(actor.role)
+    name, size, body = await export_jobs.open_download(
+        db, actor.session.tenant_id, actor.user.id, export_id, request_ip(request)
+    )
+    # The audit row and the download count commit before the first byte goes out (Db's scope).
+    return StreamingResponse(
         body,
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{name}"',
+            "Content-Length": str(size),
             "Cache-Control": "no-store",
         },
     )

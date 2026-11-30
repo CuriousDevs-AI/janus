@@ -11,4 +11,6 @@ export const businessRoutes: RegExp[] = [
   /^me\/notes(\/(\d+|import))?$/,
   // Business Settings → Organization Structure, counted on the server.
   /^business\/structure$/,
+  // The Owner's export of every record: start one, see how far it has got, download the ZIP.
+  /^business\/exports(\/\d+\/file)?$/,
 ];

@@ -6,6 +6,8 @@ import { ArrowRight, Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useAllRows } from "@/lib/api/use-all-rows";
 import { useSession } from "@/components/auth/session-provider";
@@ -97,33 +99,79 @@ export function LiveDataExport() {
   const session = useSession();
   // The server makes the whole-business export for the Owner alone (admins are refused).
   const owner = (session.tenant.role ?? "").toLowerCase() === "owner";
-  const [busy, setBusy] = React.useState(false);
-  const [done, setDone] = React.useState<string | null>(null);
-  async function download() {
-    setBusy(true);
-    try {
-      const response = await fetch("/api/backend/business/export", { credentials: "same-origin", cache: "no-store" });
-      if (!response.ok) {
-        const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
-        throw new Error(body?.error?.message ?? "The export could not be made. Try again in a minute.");
-      }
-      const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "janus-export.zip";
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url; link.download = name; link.click();
-      URL.revokeObjectURL(url);
-      setDone(name);
-      toast.success("Your records are downloading.");
-    } catch (error) { toast.error(error instanceof Error ? error.message : "The export could not be made."); } finally { setBusy(false); }
-  }
   return <div className="flex flex-col gap-4">
     <ul className="grid gap-2 sm:grid-cols-2">{exported.map(([title, text]) => <li key={title} className="border border-border bg-surface-2 p-3"><p className="text-sm font-medium">{title}</p><p className="mt-0.5 text-xs text-muted-foreground">{text}</p></li>)}</ul>
     <p className="text-xs text-muted-foreground">One ZIP of spreadsheets (CSV) that open in Excel or Google Sheets, with a note explaining each folder. Left out on purpose: passwords, sign-in and API keys, encrypted bank account numbers, uploaded document files, and the team&apos;s chat messages.</p>
-    <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
-      {owner ? <Button disabled={busy} onClick={() => void download()}>{busy ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}{busy ? "Preparing your records…" : "Download all records"}</Button>
-        : <p className="text-sm text-muted-foreground">Only the business&apos;s Owner can export all of its records.</p>}
-      {done && <span className="text-xs text-muted-foreground">Downloaded {done}.</span>}
+    <div className="border-t border-border pt-3">
+      {owner ? <ExportPanel /> : <p className="text-sm text-muted-foreground">Only the business&apos;s Owner can export all of its records.</p>}
     </div>
-    <p className="text-[11px] text-muted-foreground">Every export is recorded in the audit log with who made it. Keep the file somewhere safe: it holds customer, salary and bank details.</p>
+    <p className="text-[11px] text-muted-foreground">Asking for an export and every download are recorded in the audit log with who did it. The file is kept for 7 days, then deleted. Keep your copy somewhere safe: it holds customer, salary and bank details.</p>
+  </div>;
+}
+
+type ExportRow = {
+  id: string; status: "queued" | "running" | "ready" | "failed" | "expired"; file_name: string; file_bytes: number;
+  rows_done: number; tables_done: number; tables_total: number; downloads: number; error: string | null;
+  created_at: string; finished_at: string | null; expires_at: string | null;
+};
+
+function size(bytes: number) {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
+/** Start an export, watch the worker make it, then download it (made in the background, so a big company never times out). */
+function ExportPanel() {
+  const exports = useApi<ExportRow[]>("/business/exports");
+  const { reload } = exports;
+  const [starting, setStarting] = React.useState(false);
+  const latest = exports.data?.[0];
+  const working = latest?.status === "queued" || latest?.status === "running";
+  React.useEffect(() => {
+    if (!working) return;
+    const timer = window.setInterval(reload, 3000);
+    return () => window.clearInterval(timer);
+  }, [working, reload]);
+  async function start() {
+    setStarting(true);
+    try {
+      await api("/business/exports", { method: "POST" });
+      toast.success("Making your export. You can leave this page; it carries on.");
+      reload();
+    } catch (error) { toast.error(message(error)); reload(); } finally { setStarting(false); }
+  }
+  async function download(row: ExportRow) {
+    try {
+      // Checks the export is still there (and renews the sign-in if it lapsed) before the browser downloads it.
+      const fresh = (await api<ExportRow[]>("/business/exports")).find((item) => item.id === row.id);
+      if (fresh?.status !== "ready") { toast.error("This export is no longer available. Start a new one."); reload(); return; }
+      const link = document.createElement("a");
+      link.href = `/api/backend/business/exports/${row.id}/file`;
+      link.download = row.file_name;
+      link.click();
+      toast.success("Your records are downloading.");
+      window.setTimeout(reload, 1500);
+    } catch (error) { toast.error(message(error)); }
+  }
+  if (exports.loading) return <p className="text-sm text-muted-foreground">Loading your exports…</p>;
+  if (exports.error) return <p className="text-sm text-muted-foreground">{exports.error}</p>;
+  const ready = (exports.data ?? []).filter((item) => item.status === "ready");
+  const percent = latest && latest.tables_total > 0 ? Math.round((latest.tables_done / latest.tables_total) * 100) : 0;
+  return <div className="flex flex-col gap-3">
+    {working && latest ? <div className="flex flex-col gap-2 border border-border bg-surface-2 p-3">
+      <p className="flex items-center gap-2 text-sm font-medium"><Loader2 className="size-3.5 animate-spin" />{latest.status === "queued" ? "Waiting to start…" : `Making your export: ${percent}%`}</p>
+      <Progress value={percent} />
+      <p className="text-xs text-muted-foreground">{latest.rows_done.toLocaleString("en-IN")} records so far. A large business can take several minutes; you can leave this page and come back.</p>
+    </div> : <div className="flex flex-wrap items-center gap-3">
+      <Button disabled={starting} onClick={() => void start()}>{starting ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}{starting ? "Starting…" : "Export all records"}</Button>
+      {latest?.status === "failed" && <span className="text-xs text-destructive">The last export did not finish: {latest.error ?? "something went wrong"}. Start it again.</span>}
+    </div>}
+    {ready.length > 0 && <ul className="divide-y divide-border border border-border">{ready.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+      <span className="min-w-0"><span className="block truncate font-medium">{item.file_name}</span><span className="text-xs text-muted-foreground">{size(item.file_bytes)} · {item.rows_done.toLocaleString("en-IN")} records · made {when(item.finished_at ?? item.created_at)}{item.expires_at ? ` · deleted ${when(item.expires_at)}` : ""}{item.downloads ? ` · downloaded ${item.downloads}×` : ""}</span></span>
+      <Button size="sm" variant="outline" onClick={() => void download(item)}><Download className="size-3.5" />Download</Button>
+    </li>)}</ul>}
   </div>;
 }

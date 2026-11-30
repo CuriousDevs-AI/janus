@@ -209,3 +209,29 @@ class ReportSchedule(Base):
     last_problem: Mapped[str | None] = mapped_column(String(500))
     created_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BusinessExport(Base):
+    """The Owner's export of all the business's records, built by the worker (migration 0240)."""
+
+    __tablename__ = "business_exports"
+    __table_args__ = (Index("ix_business_exports_tenant", "tenant_id", "id"),)
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    # queued, running, ready, failed or expired (the file removed after 7 days).
+    status: Mapped[str] = mapped_column(String(10), server_default="queued")
+    requested_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    file_name: Mapped[str] = mapped_column(String(255), server_default="")
+    # Where the ZIP is in the file store; never shown, never in a URL.
+    storage_key: Mapped[str | None] = mapped_column(String(255))
+    file_bytes: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    rows_done: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    tables_done: Mapped[int] = mapped_column(Integer, server_default="0")
+    tables_total: Mapped[int] = mapped_column(Integer, server_default="0")
+    downloads: Mapped[int] = mapped_column(Integer, server_default="0")
+    error: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
