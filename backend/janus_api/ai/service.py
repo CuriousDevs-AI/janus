@@ -142,6 +142,7 @@ async def complete_with_tools(
     *,
     feature: str,
     max_tokens: int = 700,
+    tool_choice: str = "auto",
 ) -> gateway.ToolTurn:
     """One model turn that may ask for tools, with this company's key (see gateway)."""
     row = await get_credential(db, provider)
@@ -155,7 +156,7 @@ async def complete_with_tools(
             "encryption_unavailable", "AI credential cannot be decrypted.", 503
         ) from error
     return await gateway.complete_with_tools(
-        row, key, messages, tools, feature=feature, max_tokens=max_tokens
+        row, key, messages, tools, feature=feature, max_tokens=max_tokens, tool_choice=tool_choice
     )
 
 

@@ -93,6 +93,7 @@ class UsageOut(BaseModel):
     costUsd: Decimal | None
     costEstimated: bool
     errorCode: str | None
+    errorDetail: str | None = None
     latencyMs: int | None
     finishedAt: datetime | None
 

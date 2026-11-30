@@ -688,6 +688,9 @@ class AssistantOut(BaseModel):
     # Changes Janus prepared for this person to approve (crm/ai_actions); nothing is made yet.
     proposals: list[ActionOut] = []
     needs: NeedsOut | None = None
+    # Set when the company has an AI key but Janus rules answered instead: the provider's rate
+    # limit was reached, it failed, or this month's AI budget is used up. The answer says so too.
+    fallback: Literal["rate_limited", "provider_error", "budget"] | None = None
 
 
 @router.post("/assistant", response_model=AssistantOut)
@@ -716,9 +719,11 @@ async def assistant(data: AssistantIn, c: Context, db: Db, actor: Reader) -> Ass
         canAnswer=crm_assistant.CAN_ANSWER,
         proposals=found.proposals,
         needs=needs,
+        fallback=found.fallback,
     )
     meta: dict[str, object] = {
         "mode": mode,
+        "fallback": found.fallback,
         "intent": found.intent,
         "items": [i.model_dump() for i in out.items],
     }

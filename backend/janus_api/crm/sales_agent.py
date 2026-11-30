@@ -81,7 +81,8 @@ async def _written(db: AsyncSession, facts: list[str]) -> str | None:
             BRIEF.format(facts=knowledge.quoted("\n".join(facts))),
             [("user", "Write my morning brief.")],
             feature=FEATURE,
-            max_tokens=200,
+            # Reasoning models think before they write; 200 left nothing for the brief.
+            max_tokens=1200,
         )
     except ApiError:
         return None

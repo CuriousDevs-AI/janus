@@ -6,7 +6,11 @@ one workspace, or to the whole company. AI in a workspace answers from that work
 and the company-wide ones only.
 
 Reading follows the same rule as opening the workspace (lib/access.ts), so a payroll policy
-never reaches a sales rep. Managing needs knowledge:manage, or the permission that runs that
+never reaches a sales rep. HR & People is read by every employee, and it has no customers to keep
+"internal only" sources from: there, an internal source (pay bands, a case note, or a file whose
+name says salary) is for the HR team, read as the HR team's own knowledge is (hidden_internal).
+
+Managing needs knowledge:manage, or the permission that runs that
 workspace (an HR manager manages HR knowledge).
 """
 
@@ -52,6 +56,22 @@ def may_read(area: str, permissions: Iterable[str]) -> bool:
         return True
     # People managers see HR & People without their own HR record (lib/access.ts).
     return area in ("hr-people", "hr-private") and "members:manage" in held
+
+
+# Areas whose "internal only" sources need another area's reading permission.
+INTERNAL_READ_AS = {"hr-people": "hr-private"}
+
+
+def hidden_internal(permissions: Iterable[str]) -> list[str]:
+    """Areas whose internal sources this person may not read (HR & People's, for anyone outside
+    the HR team)."""
+    held = set(permissions)
+    return [area for area, like in INTERNAL_READ_AS.items() if not may_read(like, held)]
+
+
+def may_read_source(area: str, internal: bool, permissions: Iterable[str]) -> bool:
+    held = set(permissions)
+    return may_read(area, held) and not (internal and area in hidden_internal(held))
 
 
 def may_manage(area: str, permissions: Iterable[str]) -> bool:

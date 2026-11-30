@@ -66,6 +66,32 @@ LogKind = Literal["call", "meeting", "note", "whatsapp", "email"]
 LEAD_STAGES = ("new", "contacted", "qualified", "lost")
 
 
+TASK_TITLES = {
+    "call": "Call",
+    "meeting": "Meeting",
+    "task": "Follow up",
+    "whatsapp": "WhatsApp",
+    "email": "Email",
+}
+# What people call lead sources Janus has no source for yet: kept as the lead's source detail.
+SOURCE_NAMES = {"justdial": "JustDial", "tradeindia": "TradeIndia", "sulekha": "Sulekha"}
+
+
+def source_parts(value: str) -> tuple[str, str | None]:
+    """(the lead source, the words to keep as its detail when Janus has no such source)."""
+    from janus_api.crm.service import canonical_source
+
+    raw = " ".join(value.split())
+    key = raw.casefold().replace(" ", "").replace("-", "").replace("_", "")
+    for known, label in schemas._SOURCE_LABELS.items():
+        if key in (known.replace("_", ""), label.casefold().replace(" ", "")):
+            return canonical_source(known), None
+    found = canonical_source(raw.casefold())
+    if found != "manual" or key == "manual":
+        return found, None
+    return "manual", SOURCE_NAMES.get(key, raw[:120])
+
+
 class _Payload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -79,7 +105,8 @@ class CreateTask(_Payload):
     lead_id: RecordId | None = None
     deal_id: RecordId | None = None
     contact_id: RecordId | None = None
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    # Optional: a model often leaves it out; then the kind of task names it.
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
     due_at: AwareDatetime
     kind: TaskKind = "call"
     owner_id: RecordId | None = None
@@ -89,6 +116,8 @@ class CreateTask(_Payload):
         if not (self.lead_id or self.deal_id or self.contact_id) and self.kind != "task":
             # A call or meeting is with someone; without a record it is a plain to-do.
             self.kind = "task"
+        if not self.title:
+            self.title = TASK_TITLES[self.kind]
         return self
 
 
@@ -116,6 +145,8 @@ class CreateLead(_Payload):
     email: EmailStr | None = None
     company: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
     source: str | None = Field(default=None, max_length=40)
+    # A source Janus has no lead source for ("JustDial"): kept as the lead's source label.
+    source_detail: str | None = Field(default=None, max_length=120)
     requirement: Text = ""
     crm_id: RecordId | None = None
     owner_id: RecordId | None = None
@@ -129,10 +160,11 @@ class CreateLead(_Payload):
     def reachable(self) -> CreateLead:
         if not self.phone and not self.email:
             raise ValueError("Add a mobile number or an email, so the lead can be reached.")
-        if self.source is not None:
-            from janus_api.crm.service import canonical_source
-
-            self.source = canonical_source(self.source)
+        if self.source is not None and self.source.strip():
+            self.source, detail = source_parts(self.source)
+            self.source_detail = self.source_detail or detail
+        elif self.source is not None:
+            self.source = None
         return self
 
 
@@ -214,13 +246,19 @@ def validate(kind: str, payload: dict[str, Any], tz: str = "Asia/Kolkata") -> _P
     data = dict(payload)
     for key in ("due_at", "happened_at"):
         value = data.get(key)
-        if isinstance(value, str) and value:
+        if isinstance(value, str) and value.strip():
+            # What the prompt asks for ("2026-12-02T15:30", in the company's clock), a space for
+            # the T, a bare day (10 am), or a full ISO time with an offset or Z.
+            text = value.strip().replace("Z", "+00:00").replace("z", "+00:00")
             try:
-                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                parsed = datetime.fromisoformat(text)
             except ValueError:
                 continue
+            if len(text) == 10:
+                parsed = parsed.replace(hour=10)
             if parsed.tzinfo is None:
-                data[key] = parsed.replace(tzinfo=cal.tz_for(tz)).isoformat()
+                parsed = parsed.replace(tzinfo=cal.tz_for(tz))
+            data[key] = parsed.isoformat()
     try:
         return model.model_validate(data)
     except ValidationError as error:
@@ -442,6 +480,13 @@ async def _about(db: AsyncSession, asker: Asker, p: Any) -> str | None:
     return None
 
 
+def source_words(source: str | None, detail: str | None) -> str:
+    """The card's source line. A source Janus has no lead source for says so plainly."""
+    if detail:
+        return f"{detail} (saved as Manual; Janus has no {detail} lead source yet)"
+    return schemas._SOURCE_LABELS.get(source or "", "") if source else ""
+
+
 async def describe(
     db: AsyncSession, asker: Asker, kind: str, p: Any
 ) -> tuple[str, list[dict[str, str]]]:
@@ -450,7 +495,8 @@ async def describe(
         about = await _about(db, asker, p)
         when = when_words(p.due_at, asker.tz)
         word = KIND_WORDS[p.kind]
-        summary = f"{word} task" + (f" for {about.split(' (')[0]}" if about else "") + f", {when}"
+        head = "Task" if p.kind == "task" else f"{word} task"
+        summary = head + (f" for {about.split(' (')[0]}" if about else "") + f", {when}"
         fields = [{"label": "Task", "value": p.title}]
         fields += [{"label": "For", "value": about}] if about else []
         fields += [
@@ -484,7 +530,7 @@ async def describe(
             ("Email", str(p.email) if p.email else None),
             ("Company", p.company),
             ("Requirement", p.requirement),
-            ("Source", schemas._SOURCE_LABELS.get(p.source or "", "") if p.source else ""),
+            ("Source", source_words(p.source, p.source_detail)),
         ):
             if value:
                 fields.append({"label": label, "value": value})
@@ -968,6 +1014,9 @@ async def execute(db: AsyncSession, actor: Actor, row: AIAction, p: Any) -> dict
 
     tenant_id, user_id, perms = actor.session.tenant_id, actor.user.id, actor.permissions
     scope = await crm_access.crm_scope(db, tenant_id, user_id, perms)
+    # "ai" only when the model drafted it; a card the rules planner filled in and the person
+    # approved is their own (manual) work.
+    made_by: Literal["ai", "manual"] = "ai" if row.source == "ai" else "manual"
 
     async def contact_of(lead_id: int | None, deal_id: int | None) -> int | None:
         if deal_id:
@@ -993,14 +1042,15 @@ async def execute(db: AsyncSession, actor: Actor, row: AIAction, p: Any) -> dict
             schemas.ActivityIn(
                 kind=task_kind,
                 subject=p.title,
-                description=f"Added with {SOURCE_LABEL}.",
+                description=f"Added with {SOURCE_LABEL}"
+                + (" (prepared by its rules, without AI)." if row.source == "rules" else "."),
                 leadId=str(p.lead_id) if p.lead_id else None,
                 dealId=str(p.deal_id) if p.deal_id else None,
                 contactId=str(contact_id) if contact_id else None,
                 dueAt=p.due_at,
                 assignedTo=str(p.owner_id) if p.owner_id else None,
             ),
-            source="ai",
+            source=made_by,
         )
         return {
             "record_kind": "task",
@@ -1036,7 +1086,7 @@ async def execute(db: AsyncSession, actor: Actor, row: AIAction, p: Any) -> dict
                 outcome=p.outcome if log_kind != "note" else None,
                 done=True,
             ),
-            source="ai",
+            source=made_by,
         )
         href = (
             f"/deals/{p.deal_id}"
@@ -1068,7 +1118,7 @@ async def execute(db: AsyncSession, actor: Actor, row: AIAction, p: Any) -> dict
             f"ai-action-{row.id}",
             crm_id=p.crm_id,
             source=p.source or "manual",
-            source_label=SOURCE_LABEL,
+            source_label=p.source_detail or SOURCE_LABEL,
         )
         return {
             "record_kind": "lead",

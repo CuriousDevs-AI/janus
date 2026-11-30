@@ -67,6 +67,8 @@ class AIUsage(Base):
     total_tokens: Mapped[int | None] = mapped_column(BigInteger)
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(20, 10))
     error_code: Mapped[str | None] = mapped_column(String(80))
+    # The provider's own reason for a failure, short and with anything like a key removed.
+    error_detail: Mapped[str | None] = mapped_column(String(300))
     latency_ms: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

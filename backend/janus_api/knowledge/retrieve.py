@@ -28,6 +28,7 @@ SELECT c.id, c.tenant_id, c.source_id, c.content, c.location, s.name, s.type, s.
    AND (:everyone = false OR s.access_scope = 'everyone')
    AND (cardinality(CAST(:types AS text[])) = 0 OR s.type = ANY(CAST(:types AS text[])))
    AND (CAST(:areas AS text[]) IS NULL OR s.area = ANY(CAST(:areas AS text[])))
+   AND NOT (s.access_scope = 'internal' AND s.area = ANY(CAST(:hide AS text[])))
  ORDER BY score DESC, c.id
  LIMIT :n
 """
@@ -42,6 +43,7 @@ SELECT c.id, c.tenant_id, c.source_id, c.content, c.location, s.name, s.type, s.
    AND (:everyone = false OR s.access_scope = 'everyone')
    AND (cardinality(CAST(:types AS text[])) = 0 OR s.type = ANY(CAST(:types AS text[])))
    AND (CAST(:areas AS text[]) IS NULL OR s.area = ANY(CAST(:areas AS text[])))
+   AND NOT (s.access_scope = 'internal' AND s.area = ANY(CAST(:hide AS text[])))
  GROUP BY c.id, s.id
  ORDER BY score DESC, c.id
  LIMIT :n
@@ -146,10 +148,13 @@ async def search(
     customer_facing: bool = False,
     types: tuple[str, ...] = (),
     areas: list[str] | None = None,
+    hide_internal: list[str] | None = None,
 ) -> Found:
     """The passages that best answer a question. `customer_facing` leaves out internal-only
     sources (for anything that may be quoted to a customer); `areas` keeps to those workspaces'
-    knowledge (None: every workspace, for the owner's company-wide answers)."""
+    knowledge (None: every workspace, for the owner's company-wide answers); `hide_internal`
+    leaves out the internal sources of those areas (areas.hidden_internal: HR & People's internal
+    sources for anyone outside the HR team)."""
     found = terms(query)
     if not found:
         return Found([], [])
@@ -157,6 +162,7 @@ async def search(
         "everyone": customer_facing,
         "types": list(types),
         "areas": list(areas) if areas is not None else None,
+        "hide": list(hide_internal or []),
         "n": limit,
     }
     hits: dict[int, Hit] = {}

@@ -30,7 +30,7 @@ from janus_api.business.report_figures import (
     with_books,
 )
 from janus_api.business.report_mail import current, deliver, next_due
-from janus_api.core.deps import Db, request_ip, require
+from janus_api.core.deps import Db, request_ip, require, require_any
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
@@ -39,6 +39,10 @@ from janus_api.portfolio import schemas as portfolio
 
 router = APIRouter(prefix="/v1", tags=["Business reports"])
 Reports = Annotated[Actor, Depends(require("reports:read"))]
+# An agent's preview: Business reports, or a salesperson's own Sales Morning Agent list.
+Previewer = Annotated[
+    Actor, Depends(require_any("reports:read", "leads:read_own", "leads:read_all"))
+]
 IST = ZoneInfo("Asia/Kolkata")
 SEND_TIME = time(9, 0)
 
@@ -181,8 +185,10 @@ class PreviewOut(BaseModel):
 
 
 @router.get("/business/agents/{report}/preview", response_model=PreviewOut)
-async def preview_agent(report: AgentId, actor: Reports, db: Db) -> PreviewOut:
-    """What an agent's next email would say, from today's figures, without sending anything."""
+async def preview_agent(report: AgentId, actor: Previewer, db: Db) -> PreviewOut:
+    """What an agent's next email would say, from today's figures, without sending anything.
+    The Sales Morning Agent's preview is the asker's own morning list (their CRM scope), so a
+    sales manager or rep sees what their own 9 am email will say; the other agents need Reports."""
     if report == "sales-agent":
         from janus_api.crm import sales_agent
 
@@ -192,6 +198,8 @@ async def preview_agent(report: AgentId, actor: Reports, db: Db) -> PreviewOut:
         if found is None:
             raise ApiError("forbidden", "Your role does not include the CRM.", 403)
         return PreviewOut(name=AGENT_NAMES[report], figures=found)
+    if "reports:read" not in actor.permissions:
+        raise ApiError("forbidden", "Your role does not include Business reports.", 403)
     seen = await current(db, actor.user.id, actor.session.tenant_id, "month", report)
     if seen is None:
         raise ApiError("forbidden", "Your role does not include this company's figures.", 403)

@@ -159,14 +159,18 @@ async def settings(data: schemas.ReviewIn, actor: Manager, db: Db) -> schemas.Re
 @router.post("/search", response_model=schemas.SearchOut)
 async def search(data: schemas.SearchIn, actor: Reader, db: Db) -> schemas.SearchOut:
     """Free: matching passages only, no model."""
-    return await service.search(db, data.q, areas.scope(data.area, actor.permissions))
+    return await service.search(
+        db, data.q, areas.scope(data.area, actor.permissions), list(actor.permissions)
+    )
 
 
 @router.post("/ask", response_model=schemas.AskOut)
 async def ask(data: schemas.SearchIn, actor: Reader, db: Db) -> schemas.AskOut:
     """The test box: matching passages always, and an AI answer citing them when the company
     has an AI key and something matched."""
-    return await service.ask(db, data.q, areas.scope(data.area, actor.permissions))
+    return await service.ask(
+        db, data.q, areas.scope(data.area, actor.permissions), list(actor.permissions)
+    )
 
 
 @router.post("/chats/{conversation_id}/suggest", response_model=schemas.SuggestOut)

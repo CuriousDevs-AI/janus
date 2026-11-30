@@ -165,8 +165,9 @@ class Citation(BaseModel):
 class AskOut(BaseModel):
     q: str
     answer: str | None
-    # Why there is no answer: nothing matched, or no AI key.
-    reason: Literal["not_found", "ai_not_configured"] | None
+    # Why there is no answer: nothing matched, no AI key, or the provider failed (then `answer`
+    # is a plain note saying so, and the passages are still listed).
+    reason: Literal["not_found", "ai_not_configured", "ai_failed"] | None
     sources: list[Citation]
     words: list[str]
     hits: list[HitOut]
