@@ -19,6 +19,8 @@ from janus_api.business.export_jobs import run_once as export_once
 from janus_api.business.report_mail import run_once as report_once
 from janus_api.calendars.sync import push_once as calendar_push_once
 from janus_api.calendars.sync import sync_once as calendar_sync_once
+from janus_api.callintel.jobs import process_once as call_recording_once
+from janus_api.callintel.jobs import retention_once as call_audio_retention_once
 from janus_api.core import redact
 from janus_api.core.db import check_database_role, session_factory
 from janus_api.crm.background import run_once as crm_jobs_once
@@ -114,6 +116,12 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     "calendars": [("calendar_push", calendar_push_once), ("calendar_sync", calendar_sync_once)],
     # Outbound webhooks: signed POSTs of CRM events, retried with backoff (developers/outbound.py).
     "webhooks": [("webhook_deliveries", webhook_deliver_once)],
+    # Call recordings fetched, transcribed and summarised (slow: provider downloads and speech to
+    # text), and audio removed past each company's retention (callintel/jobs.py).
+    "calls": [
+        ("call_recordings", call_recording_once),
+        ("call_audio_retention", call_audio_retention_once),
+    ],
 }
 
 

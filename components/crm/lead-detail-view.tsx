@@ -28,6 +28,7 @@ import { FollowUpBox, followUpWords } from "@/components/crm/follow-up";
 import { TagsManager } from "@/components/crm/tags-manager";
 import { ContactConversation } from "@/components/chat/contact-conversation";
 import { CustomerCalls } from "@/components/calls/customer-call";
+import { CallRecordings } from "@/components/calls/call-recordings";
 import { LeadDeal } from "@/components/deals/deal-form";
 import { WhatsAppButton } from "@/components/inbox/whatsapp-button";
 import { SourceBadge } from "@/components/shared/source-badge";
@@ -696,6 +697,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         {followUp}
         {details}
         {activities}
+        <CallRecordings leadId={String(leadData.id)} />
         {timelineSection}
         <ContactConversation contactId={leadData.customerId} />
         <CustomerCalls contactId={leadData.customerId} />
@@ -723,6 +725,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           {pipeline}
           {followUp}
           {activities}
+          <CallRecordings leadId={String(leadData.id)} />
           {timelineSection}
           <ContactConversation contactId={leadData.customerId} />
           <CustomerCalls contactId={leadData.customerId} />

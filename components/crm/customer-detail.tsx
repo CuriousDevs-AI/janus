@@ -37,6 +37,7 @@ import { BillingFields, billingChanges, billingErrors, billingForm, type Billing
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import { AIRecordPanel } from "@/components/crm/ai-record-panel";
+import { CallRecordings } from "@/components/calls/call-recordings";
 import { formatDate } from "@/lib/format";
 
 const ACTIVITY_ICON: Record<string, typeof Phone> = {
@@ -1013,6 +1014,7 @@ export function CustomerDetailPanel({
 
           {/* ── Activity (merged: activities + follow-ups + notes) ── */}
           <TabsContent value="activity" className="mt-0 p-6">
+            <CallRecordings contactId={contactId} className="mb-5" />
             {(() => {
               const timeline = [
                 ...activities.map((a) => ({ type: "activity" as const, item: a, at: a.createdAt })),

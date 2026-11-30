@@ -27,6 +27,8 @@ from janus_api.business.router import router as business_router
 from janus_api.calendars.router import pages_router as booking_pages_router
 from janus_api.calendars.router import public as booking_public_router
 from janus_api.calendars.router import router as calendar_router
+from janus_api.callintel.router import public as call_audio_router
+from janus_api.callintel.router import router as call_intel_router
 from janus_api.calls.router import public as calls_public_router
 from janus_api.calls.router import router as calls_router
 from janus_api.channels.router import router as channels_router
@@ -177,6 +179,9 @@ app.include_router(imports_router)
 app.include_router(plugins_meta_router)
 app.include_router(calls_router)
 app.include_router(calls_public_router)
+# Call recordings: transcripts, summaries and insights (CRM & Sales); the audio by signed link.
+app.include_router(call_intel_router, dependencies=[workspace_on("crm_sales")])
+app.include_router(call_audio_router)
 app.include_router(push_router)
 app.include_router(hr_router, dependencies=[workspace_on("hr_people")])
 app.include_router(state_router)
