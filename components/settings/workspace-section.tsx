@@ -1,4 +1,5 @@
 "use client";
+import { PageHeader } from "@/components/shared/page-header";
 
 import * as React from "react";
 import Link from "next/link";
@@ -102,27 +103,14 @@ function BusinessOverviewPanel() {
   const mine = shown?.companies.find((item) => item.current);
   const top = mine?.attention[0];
   if (!canView) return (
-    <div className="mt-4 flex flex-col gap-6 rounded-xl bg-surface-2 p-4 sm:mt-5 sm:p-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Business Overview</h1>
-        <p className="mt-3 text-sm text-muted-foreground">This view is for the Owner and people whose role includes reports. Ask the Owner if you need it.</p>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader className="-mx-6" title="Business Overview" description="This view is for the Owner and people whose role includes reports. Ask the Owner if you need it." />
     </div>
   );
   return (
-    <div className="mt-4 flex flex-col gap-6 rounded-xl bg-surface-2 p-4 sm:mt-5 sm:p-6">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight">Business Overview</h1>
-          </div>
-          <p className="mt-1 text-sm text-muted-foreground">A view of verified activity from your connected workspaces.</p>
-        </div>
-        <Button size="sm" variant="secondary" onClick={() => (mine ? figures.reload() : window.location.reload())}>
-          <RefreshCw className="size-3.5" />
-          Refresh
-        </Button>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader className="-mx-6 mb-0" title="Business Overview" description="How the business is doing this period, from every workspace it runs."
+        actions={<Button size="sm" variant="secondary" onClick={() => (mine ? figures.reload() : window.location.reload())}><RefreshCw className="size-3.5" />Refresh</Button>} />
 
       <section className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-5 sm:flex-row sm:items-center">
         <div className="flex min-w-0 items-start gap-3">
@@ -239,13 +227,8 @@ function WorkspacesPanel() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-end">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Workspaces</h1>
-          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">The departments this business runs in Janus. Who can open each one comes from their role and any extra access given in People &amp; Access.</p>
-        </div>
-        {available.length > 0 && <Button size="sm" onClick={() => openActivate()}><Plus className="size-3.5" />Activate workspace</Button>}
-      </div>
+      <PageHeader className="-mx-6 mb-0" title="Workspaces" description={<>The departments this business runs in Janus. Who can open each one comes from their role and any extra access given in People &amp; Access.</>}
+        actions={available.length > 0 ? <Button size="sm" onClick={() => openActivate()}><Plus className="size-3.5" />Activate workspace</Button> : undefined} />
 
       <div className="grid gap-3 sm:grid-cols-2">
         <WorkspaceMetric label="Active workspaces" value={ready ? String(created.length) : "—"} detail={ready && created.some((workspace) => staffing(workspace.id)?.warn) ? `${created.filter((workspace) => staffing(workspace.id)?.warn).length} run by nobody but the Owner` : "Switched on for this business"} />

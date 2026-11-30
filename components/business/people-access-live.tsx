@@ -1,4 +1,5 @@
 "use client";
+import { PageHeader } from "@/components/shared/page-header";
 
 import * as React from "react";
 import { toast } from "sonner";
@@ -122,13 +123,8 @@ function PeopleAccess({ initialSection }: { initialSection: string }) {
   const quiet = active.filter((item) => !item.last_active_at || past(item.last_active_at, 30));
 
   return <OnContext.Provider value={on}><div className="flex flex-col gap-5">
-    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">People &amp; Access</h1>
-        <p className="mt-1 max-w-2xl text-sm text-muted-foreground">Who can sign in to {session.tenant.name}, the role each person holds, and what it lets them open. Employee records are kept in HR &amp; People.</p>
-      </div>
-      <Button onClick={() => setInviting(true)}><UserPlus className="size-3.5" />Invite someone</Button>
-    </div>
+    <PageHeader className="-mx-6 mb-0" title="People & Access" description={<>Who can sign in to {session.tenant.name}, the role each person holds, and what it lets them open. Employee records are kept in HR &amp; People.</>}
+      actions={<Button size="sm" onClick={() => setInviting(true)}><UserPlus className="size-3.5" />Invite someone</Button>} />
     <div className="grid gap-3 sm:grid-cols-3">
       <StatTile label="People who can sign in" value={String(active.length)} detail={`${(members.data ?? []).length - active.length} switched off`} />
       <StatTile label="Invitations open" value={String(invitations.data?.length ?? 0)} detail="Not accepted yet" />
