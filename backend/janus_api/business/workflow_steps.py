@@ -192,6 +192,18 @@ async def _not_contactable(db: AsyncSession, tenant_id: int, contact: Any) -> st
     return None
 
 
+async def _sandboxed(db: AsyncSession, tenant_id: int) -> bool:
+    from janus_api.backup import sandbox
+
+    return await sandbox.is_sandbox(db, tenant_id)
+
+
+def _not_sent() -> dict[str, Any]:
+    from janus_api.backup import sandbox
+
+    return {"detail": sandbox.NOT_SENT, "output": {"sent": False, "reason": "sandbox"}}
+
+
 async def send_email(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     to = str(call.config.get("to") or "")
     if to == "customer":
@@ -243,6 +255,8 @@ async def _email_customer(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     if call.test:
         how = "from your connected mailbox" if live else "(printed in the server log here)"
         return {"detail": f"Would email {contact.email} {how}: “{subject}”", "output": {}}
+    if await _sandboxed(db, tenant_id):
+        return _not_sent()
     if not live:
         _, page = unsubscribe_links(tenant_id, contact.id)
         body = send.UNSUBSCRIBE.sub(page, send.fill(body_raw, values, []))
@@ -318,6 +332,8 @@ async def _email_member(db: AsyncSession, call: StepCall, to: str) -> dict[str, 
     subject = fill(subject_raw, values, [])[:200]
     if call.test:
         return {"detail": f"Would email {name}{note} at {address}: “{subject}”", "output": {}}
+    if await _sandboxed(db, call.run.tenant_id):
+        return _not_sent()
     workflow = str(call.record.values.get("workflow", {}).get("name") or "a workflow")
     body = (
         fill(body_raw, values, []) + f"\n\n—\nSent by the workflow “{workflow}” in Janus. "
@@ -370,6 +386,8 @@ async def call_webhook(db: AsyncSession, call: StepCall) -> dict[str, Any]:
                 "detail": f"Would send the record to {host}, signed (nothing is sent in a test)",
                 "output": {},
             }
+        if await _sandboxed(db, call.run.tenant_id):
+            return _not_sent()
         status = await webhooks.post(
             url,
             _payload(call),

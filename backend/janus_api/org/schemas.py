@@ -46,6 +46,8 @@ class TenantOut(BaseModel):
     dateFormat: str = "DD/MM/YYYY"
     locale: str = "en-IN"
     currency: str = "INR"
+    # A sandbox copy of another company (backup/sandbox.py): nothing is sent from it.
+    sandbox: bool = False
 
 
 class BusinessHours(BaseModel):
