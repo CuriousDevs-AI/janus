@@ -1,5 +1,6 @@
 import { activeCompany } from "@/lib/company";
 import type { HrDocument, HrEmployee } from "@/lib/types";
+import { formatDate } from "@/lib/format";
 
 export const COMPANY_NAME = activeCompany().name;
 
@@ -60,7 +61,7 @@ export function readingMinutes(markup: string) {
   return Math.max(1, Math.round(words / 200));
 }
 
-const longDate = (value?: string | null) => value ? new Date(`${value.slice(0, 10)}T12:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) : "the date of issue";
+const longDate = (value?: string | null) => value ? formatDate(value.slice(0, 10), { day: "numeric", month: "long", year: "numeric" }) : "the date of issue";
 const typeLabel = { full_time: "Full time", part_time: "Part time", contract: "Contract" } as const;
 
 /** A readable sample for documents that have no uploaded file. Never includes pay figures. */
@@ -115,6 +116,7 @@ export function deviceLabel() {
 export const makeReference = (hash: string, at: Date) => `SIG-${at.toISOString().slice(0, 10).replaceAll("-", "")}-${hash.slice(0, 6).toUpperCase()}`;
 
 export function certificateText(document: HrDocument, signerName: string, record: SignatureRecord) {
+  // The certificate states its time as IST, so it stays in India time and Indian style.
   const when = new Date(record.signedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "long", timeStyle: "medium" });
   return ["SIGNATURE CERTIFICATE (DEMO)", "This is a demonstration record. It is not a legally valid electronic signature.", "", `Document: ${document.name}`, `Version: ${document.version}`, `Signed by: ${signerName}`, `Method: ${record.method === "typed" ? `Typed name (${record.typedName})` : record.method === "drawn" ? "Drawn signature" : "Read and acknowledged"}`, `Signed at: ${when} IST`, `Device: ${record.device}`, `Reference: ${record.reference}`, `Document fingerprint (SHA-256): ${record.hash}`, "", "The fingerprint changes if even one character of the document changes."].join("\n");
 }

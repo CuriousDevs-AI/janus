@@ -14,11 +14,12 @@ import { toMinutes } from "@/lib/hr-attendance";
 import { useHolidays } from "@/lib/hr-holidays";
 import { PunchCard } from "@/components/hr-people/punch-card";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrToday } from "@/components/hr-people/operations-ui";
+import { formatDate } from "@/lib/format";
 
 const heads = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const pad = (value: number) => String(value).padStart(2, "0");
 const iso = (year: number, month: number, day: number) => `${year}-${pad(month + 1)}-${pad(day)}`;
-const title = (year: number, month: number) => new Date(year, month, 1, 12).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+const title = (year: number, month: number) => formatDate(new Date(Date.UTC(year, month, 1, 12)), { month: "long", year: "numeric", timeZone: "UTC" });
 const tone: Record<DayKind, string> = { na: "bg-surface-2 text-muted-foreground", upcoming: "bg-surface text-muted-foreground", holiday: "bg-info-muted text-info", off: "bg-surface-2 text-muted-foreground", leave: "bg-accent-muted text-accent", present: "bg-success-muted text-success", late: "bg-warning-muted text-warning", incomplete: "bg-warning-muted text-warning", absent: "bg-danger/10 text-danger", gap: "bg-danger/10 text-danger" };
 const short: Record<DayKind, string> = { na: "", upcoming: "", holiday: "Holiday", off: "Off", leave: "Leave", present: "Present", late: "Late", incomplete: "No out", absent: "Absent", gap: "Gap" };
 const hoursText = (hours: number | null) => hours === null ? "—" : `${Math.floor(hours)}h ${pad(Math.round((hours % 1) * 60))}m`;
@@ -76,7 +77,7 @@ export function HrAttendanceInfoView({ actorId }: { actorId: string }) {
             </button></td>;
         })}</tr>)}</tbody></table></div>
     </HrPanel>
-    {open && <HrModal open onOpenChange={(value) => !value && setOpen(null)} title={hrDate(open.date)} description={`${new Date(`${open.date}T12:00:00`).toLocaleDateString("en-IN", { weekday: "long" })} · ${open.label}`}>
+    {open && <HrModal open onOpenChange={(value) => !value && setOpen(null)} title={hrDate(open.date)} description={`${formatDate(open.date, { weekday: "long" })} · ${open.label}`}>
       <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-sm"><dt className="text-muted-foreground">Status</dt><dd><HrStatus status={open.kind === "present" ? "present" : open.kind === "absent" || open.kind === "gap" ? "absent" : open.kind === "late" || open.kind === "incomplete" ? "late" : open.kind === "leave" ? "on_leave" : "info"} /></dd>
         <dt className="text-muted-foreground">Shift</dt><dd>{open.record?.shift ?? "—"}</dd><dt className="text-muted-foreground">Check in</dt><dd>{open.record?.checkIn ?? "—"}</dd><dt className="text-muted-foreground">Check out</dt><dd>{open.record?.checkOut ?? "—"}</dd><dt className="text-muted-foreground">Hours worked</dt><dd>{hoursText(open.hours)}</dd>{open.record?.overtimeHours ? <><dt className="text-muted-foreground">Overtime</dt><dd>{open.record.overtimeHours}h</dd></> : null}{open.holiday && <><dt className="text-muted-foreground">Holiday</dt><dd>{open.holiday.name}</dd></>}{open.leave && <><dt className="text-muted-foreground">Leave</dt><dd>{open.leave.type} · {hrDate(open.leave.from)}{open.leave.to !== open.leave.from ? ` – ${hrDate(open.leave.to)}` : ""}</dd></>}{open.record?.anomaly && <><dt className="text-muted-foreground">Note</dt><dd>{open.record.anomaly}</dd></>}</dl>
       {open.needsFix && open.date >= oldest() && <p className="mt-4 text-sm"><a className="text-accent underline" href={`/workspace/hr-people?view=my-regularization&workspace=hr-people&date=${open.date}`}>Correct this day</a></p>}

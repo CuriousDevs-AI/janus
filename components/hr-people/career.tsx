@@ -14,8 +14,9 @@ import { applyChange, canDecideChange, changeLines, kindLabels, needsOwnerApprov
 import { canManageHr, salaryVisible } from "@/lib/hr-people-access";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
-const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const statusTone = (status: CareerChange["status"]) => status === "applied" || status === "approved" ? "approved" : status === "rejected" || status === "withdrawn" ? "rejected" : "pending";
 
 export function HrCareerView({ role, actorId }: { role: HrDemoRole; actorId: string }) {

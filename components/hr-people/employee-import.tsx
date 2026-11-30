@@ -13,9 +13,10 @@ import { useHrImportStore, type HrImportBatch } from "@/lib/stores/hr-import-sto
 import { MAX_BYTES, MAX_ROWS, autoMap, buildImport, importFields, parseDelimited, reportCsv, sampleCsv, validateRows, type ImportFieldKey, type Mapping, type RowState } from "@/lib/hr-import";
 import { HrEmpty, HrStatus, downloadHrCsv, hrInputClass } from "@/components/hr-people/operations-ui";
 import { downloadHrFile } from "@/lib/hr-payroll";
+import { formatDateTime } from "@/lib/format";
 
 type Step = "upload" | "map" | "review" | "done";
-const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const stateLabel: Record<RowState, string> = { ready: "Ready", warning: "Warnings", error: "Rejected", duplicate: "Duplicate" };
 const stateStatus: Record<RowState, string> = { ready: "approved", warning: "pending", error: "rejected", duplicate: "review" };
 const SHOW_ROWS = 200;

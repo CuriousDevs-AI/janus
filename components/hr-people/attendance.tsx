@@ -13,9 +13,10 @@ import { isTeamOf } from "@/lib/hr-leave";
 import { PunchCard } from "@/components/hr-people/punch-card";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrAttendanceRecord, HrDemoRole } from "@/lib/types";
+import { formatDate, formatDateTime } from "@/lib/format";
 
-const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-const dayName = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString("en-IN", { weekday: "short" });
+const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const dayName = (date: string) => formatDate(date, { weekday: "short" });
 const statusLabel: Record<HrAttendanceRecord["status"], string> = { present: "present", late: "late", absent: "absent", on_leave: "on_leave", holiday: "holiday" };
 
 export function HrAttendanceView({ role, actorId }: { role: HrDemoRole; actorId: string }) {

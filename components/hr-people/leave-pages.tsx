@@ -16,6 +16,7 @@ import { useLeaveTypes } from "@/lib/hr-leave-hooks";
 import { useHolidays } from "@/lib/hr-holidays";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrLeaveRequest } from "@/lib/types";
+import { formatDate } from "@/lib/format";
 
 const applyHref = (date: string) => `/workspace/hr-people?view=leave-apply&workspace=hr-people&from=${date}`;
 const covers = (request: HrLeaveRequest, date: string) => request.status !== "rejected" && request.from <= date && date <= request.to;
@@ -81,12 +82,12 @@ export function HrHolidayCalendarView({ role, actorId }: { role: HrDemoRole; act
   const months = Array.from({ length: 12 }, (_, month) => ({ month, items: inYear.filter((item) => Number(item.date.slice(5, 7)) === month + 1) }));
   const next = holidays.find((item) => item.date >= today);
   const mineFor = (date: string) => leaveRequests.find((item) => item.employeeId === actorId && covers(item, date));
-  const weekday = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString("en-IN", { weekday: "short" });
+  const weekday = (date: string) => formatDate(date, { weekday: "short" });
   return <div className="space-y-5">
     <HrStats items={[{ label: "Company holidays", value: inYear.filter((item) => item.kind === "company").length, hint: `In ${year}` }, { label: "Optional holidays", value: inYear.filter((item) => item.kind === "optional").length, hint: "Take them as leave if you wish" }, { label: "Next holiday", value: next ? hrDate(next.date).replace(/ \d{4}$/, "") : "—", hint: next ? `${next.name} · ${weekday(next.date)}` : "None coming up" }]} />
     <HrPanel title="Holiday calendar" description="HR can add or remove holidays." actions={<div className="flex gap-2"><select aria-label="Year" className={`${hrInputClass} w-auto`} value={year} onChange={(event) => setYear(event.target.value)}>{years.map((item) => <option key={item}>{item}</option>)}</select>{hr && <Button size="sm" onClick={() => setAdding(true)}><Plus className="mr-1 size-3.5" />Add holiday</Button>}</div>}>
-      <div className="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-3">{months.map(({ month, items }) => <section key={month} aria-label={new Date(2000, month, 1).toLocaleDateString("en-IN", { month: "long" })} className="border border-border">
-        <h3 className="border-b border-border bg-surface-2 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{new Date(2000, month, 1).toLocaleDateString("en-IN", { month: "short" })} {year}</h3>
+      <div className="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-3">{months.map(({ month, items }) => <section key={month} aria-label={formatDate(new Date(Date.UTC(2000, month, 1, 12)), { month: "long", timeZone: "UTC" })} className="border border-border">
+        <h3 className="border-b border-border bg-surface-2 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{formatDate(new Date(Date.UTC(2000, month, 1, 12)), { month: "short", timeZone: "UTC" })} {year}</h3>
         {items.length ? <ul className="divide-y divide-border">{items.map((item) => { const leave = mineFor(item.date); const weekend = [0, 6].includes(new Date(`${item.date}T12:00:00`).getDay()); return <li key={item.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
           <div className="w-10 shrink-0 text-center"><p className="text-lg font-semibold leading-none">{item.date.slice(8)}</p><p className="text-[10px] text-muted-foreground">{weekday(item.date)}</p></div>
           <div className="min-w-0 flex-1"><p className="truncate font-medium">{item.name}</p><p className="text-[11px] text-muted-foreground">{item.kind === "company" ? "Company holiday" : "Optional holiday"}{weekend ? " · falls on a weekend" : ""}</p></div>

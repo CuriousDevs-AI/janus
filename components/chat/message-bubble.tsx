@@ -7,6 +7,7 @@ import type { WhatsAppMessage } from "@/lib/api/types";
 import { sendErrorWords } from "@/lib/chat-words";
 import { MessageStatus } from "@/components/chat/message-status";
 import { cn } from "@/lib/utils";
+import { formatTime } from "@/lib/format";
 
 const QUICK_EMOJI = ["👍", "❤️", "😂", "🙏", "😮", "😢"];
 
@@ -117,7 +118,7 @@ export function MessageBubble({
           )}
           <span className="ml-3 inline-flex items-center gap-1 align-bottom text-[10px] text-muted-foreground">
             {m.source === "phone" && <Smartphone className="size-2.5" aria-label="Sent from the WhatsApp Business app" />}
-            {new Date(m.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
+            {formatTime(m.createdAt, { hour: "2-digit", minute: "2-digit" })}
             {outbound && <MessageStatus status={m.status} />}
           </span>
           {reactions.length > 0 && (

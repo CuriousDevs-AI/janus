@@ -17,9 +17,10 @@ import { answerQuestion, refusePersonal, settingsSource, type Answer } from "@/l
 import { sourceHref } from "@/components/knowledge/knowledge-ui";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
 const suggestions = ["How many sick days do I get?", "Who approves my leave?", "When am I marked late?", "How do I claim a reimbursement?", "What should I do if I lose my laptop?"];
-const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const HR = "hr-people";
 
 /**

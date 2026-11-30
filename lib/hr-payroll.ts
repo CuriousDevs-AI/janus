@@ -42,9 +42,12 @@ export function buildPayslip(employee: HrEmployee, month: string): HrPayslip | n
   ].filter((item) => item.amount > 0);
   const gross = earnings.reduce((s, i) => s + i.amount, 0), totalDeductions = deductions.reduce((s, i) => s + i.amount, 0);
   const published = key < "2026-10";
+  // The label is printed on the payslip (a statutory record), so it stays in Indian English.
   return { id: `slip-${employee.id}-${key}`, employeeId: employee.id, employeeName: employee.name, month: key, label: date.toLocaleDateString("en-IN", { month: "long", year: "numeric" }), status: published ? "published" : "review", paidDays, totalDays, earnings, deductions, gross, totalDeductions, net: gross - totalDeductions, paidAt: published ? `${key}-${totalDays}` : null, bankLast4: employee.id === "emp-006" ? "Pending" : "4821", paymentReference: published ? `DEMO-${key.replace("-", "")}-${employee.id}` : null };
 }
 
+// A payslip is a statutory pay record: its month label and INR amounts stay in Indian style,
+// whatever date and number style the company picks for the app.
 export function payslipText(slip: HrPayslip, employee: HrEmployee) {
   return [`JANUS · ${activeCompany().name.toUpperCase()} · PAYSLIP`, "Deductions follow the current India rules. Confirm special cases with your accountant.", "", slip.label, `${employee.name} · ${employee.id.toUpperCase()}`, `${employee.title} · ${employee.department} · ${employee.branch}`, `Paid days: ${slip.paidDays}/${slip.totalDays}`, "", "EARNINGS", ...slip.earnings.map(i => `${i.label}: INR ${i.amount.toLocaleString("en-IN")}`), "", "DEDUCTIONS", ...slip.deductions.map(i => `${i.label}: INR ${i.amount.toLocaleString("en-IN")}`), "", `Gross: INR ${slip.gross}`, `Deductions: INR ${slip.totalDeductions}`, `Net pay: INR ${slip.net}`, `Status: ${slip.status}`, `Payment reference: ${slip.paymentReference ?? "Not released"}`].join("\n");
 }

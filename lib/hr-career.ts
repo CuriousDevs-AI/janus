@@ -9,6 +9,7 @@ import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { hasPermission } from "@/lib/hr-org";
 import { sampleMarkup } from "@/lib/hr-document-content";
 import { todayIst } from "@/lib/hr-import";
+import { formatMoney } from "@/lib/format";
 
 export const kindLabels: Record<ChangeKind, string> = { promotion: "Promotion", transfer: "Transfer", salary_revision: "Salary revision", manager_change: "Change of reporting manager" };
 export const statusLabels: Record<ChangeStatus, string> = { pending_hr: "Waiting for HR", pending_owner: "Waiting for the Owner", approved: "Approved, starts on its date", applied: "In effect", rejected: "Rejected", withdrawn: "Withdrawn" };
@@ -49,7 +50,7 @@ export function changeLines(change: CareerChange, showPay: boolean) {
   if (to.department !== undefined && to.department !== before.department) lines.push(`Department: ${before.department} → ${to.department}`);
   if (to.branch !== undefined && to.branch !== before.branch) lines.push(`Branch: ${before.branch} → ${to.branch}`);
   if (to.managerId !== undefined && to.managerId !== before.managerId) lines.push(`Reports to: ${before.managerName ?? "No one"} → ${to.managerName ?? "No one"}`);
-  if (to.salaryMonthly !== undefined && to.salaryMonthly !== before.salaryMonthly) lines.push(showPay ? `Monthly pay: ₹${before.salaryMonthly.toLocaleString("en-IN")} → ₹${to.salaryMonthly.toLocaleString("en-IN")}` : "Pay changes");
+  if (to.salaryMonthly !== undefined && to.salaryMonthly !== before.salaryMonthly) lines.push(showPay ? `Monthly pay: ${formatMoney(before.salaryMonthly)} → ${formatMoney(to.salaryMonthly)}` : "Pay changes");
   return lines;
 }
 

@@ -11,9 +11,10 @@ import { exitChecklist, lifecycleEvent, lifecycleId, useHrLifecycleStore, type H
 import { actorDisplayName, canManageHr } from "@/lib/hr-people-access";
 import { downloadHrCsv, HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
 const ownerLabels: Record<HrClearanceOwner, string> = { manager: "Manager", hr: "HR", finance: "Finance", it: "IT", operations: "Operations", employee: "Employee" };
-const dateTime = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const dateTime = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 /** Which exit tasks a preview role may tick off. HR and the owner can close any task. */
 function canActOnTask(role: HrDemoRole, owner: HrClearanceOwner) {
