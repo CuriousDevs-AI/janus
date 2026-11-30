@@ -790,9 +790,10 @@ async def test_a_workflow_adds_the_lead_to_a_sequence_once(
 
 
 def test_every_step_has_a_worker_test_and_the_helpers_say_things_plainly() -> None:
+    from tests.test_workflow_ai import TESTED_AI
     from tests.test_workflow_reach_out import TESTED_THERE
 
-    assert TESTED_HERE | TESTED_THERE | engine.CHAT_ACTIONS == set(engine.STEPS)
+    assert TESTED_HERE | TESTED_THERE | TESTED_AI | engine.CHAT_ACTIONS == set(engine.STEPS)
     assert engine.rupees(Decimal("250000")) == "₹2,50,000"
     assert engine.rupees(Decimal("1810.2")) == "₹1,810.20"
     assert engine.rupees(Decimal("12345678.05")) == "₹1,23,45,678.05"

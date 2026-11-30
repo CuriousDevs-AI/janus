@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 
 from janus_api.auth.service import Actor
-from janus_api.business import automation_routes, export_jobs, schemas, service
+from janus_api.business import agent_routes, automation_routes, export_jobs, schemas, service
 from janus_api.business.models import BusinessExport
 from janus_api.core.deps import CurrentActor, Db, request_ip, require
 from janus_api.core.errors import ApiError
@@ -14,6 +14,8 @@ from janus_api.core.errors import ApiError
 router = APIRouter(prefix="/v1", tags=["Business management"])
 # Workflows (automations) live in their own module, included here.
 router.include_router(automation_routes.router)
+# AI agents: workflows whose single step is "AI decides the next step" (business/workflow_ai.py).
+router.include_router(agent_routes.router)
 Owner = Annotated[Actor, Depends(require("workspaces:manage"))]
 Reports = Annotated[Actor, Depends(require("reports:read"))]
 SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
