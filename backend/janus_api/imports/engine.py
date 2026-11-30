@@ -30,9 +30,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
+from janus_api.core import gst
 from janus_api.core.errors import ProcessingError
 from janus_api.core.security import now
-from janus_api.crm import gst
 from janus_api.crm.accounts import name_key
 from janus_api.crm.crm_workspace import DEFAULT_STAGES
 from janus_api.crm.deals import FORECAST_CATEGORY_FROM_STAGE

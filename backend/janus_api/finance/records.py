@@ -17,11 +17,11 @@ from sqlalchemy import func, select
 
 from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
+from janus_api.core import gst
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
-from janus_api.crm import gst
+from janus_api.core.gst import GstSlab
 from janus_api.crm import overview as crm_overview
-from janus_api.crm.schemas import GstSlab
 from janus_api.finance.models import (
     FinanceCreditNote,
     FinanceInvoice,
@@ -47,7 +47,7 @@ class LineIn(BaseModel):
     hsn: str = Field(pattern=r"^\d{4,8}$")
     qty: Decimal = Field(gt=0, le=1_000_000, max_digits=12, decimal_places=3)
     rate_paise: int = Field(gt=0, le=MAX_PAISE)
-    # Any GST rate in crm/gst.py RATES: 0, 0.1, 0.25, 1.5, 3, 5, 6, 12, 18, 28 or 40.
+    # Any GST rate in core/gst.py RATES: 0, 0.1, 0.25, 1.5, 3, 5, 6, 12, 18, 28 or 40.
     gst_rate: GstSlab
     # Taken off the line before tax (a quote's line and quote-level discounts).
     discount_paise: int = Field(default=0, ge=0, le=MAX_PAISE)
@@ -156,7 +156,7 @@ class InvoiceOut(BaseModel):
 
 
 def _line_figures(lines: list[LineIn], same_state: bool, supply_type: str) -> list[gst.LineTax]:
-    """Each line's taxable value and tax, the same maths as a quote (crm/gst.py): CGST and SGST
+    """Each line's taxable value and tax, the same maths as a quote (core/gst.py): CGST and SGST
     are each half the rate on the line, so they are always equal."""
     taxable: list[tuple[int, Decimal]] = []
     for n, line in enumerate(lines, 1):
@@ -567,9 +567,7 @@ async def invoice_from_quote(
     if already is not None:
         response.status_code = 200
         return await _invoice_out(db, already)
-    from janus_api.crm import quotes as crm_quotes
-
-    quote = await crm_quotes.quote_for_invoice(db, tenant_id, quote_id)
+    quote = await crm_overview.quote_for_invoice(db, tenant_id, quote_id)
     if quote is None:
         raise ApiError("quote_not_accepted", "Only an accepted quote can be invoiced.", 409)
     missing = [str(n) for n, line in enumerate(quote.lines, 1) if not line.hsn]

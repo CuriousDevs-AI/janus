@@ -4,15 +4,21 @@ Other modules read CRM through these functions, never its tables. Each runs unde
 own context (the caller sets it), so row-level security applies.
 """
 
+import re
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.crm import analytics as engine
 from janus_api.crm.models import Contact, Deal, Lead
+
+if TYPE_CHECKING:
+    from janus_api.core.reports import AskedPeriod, Report
+    from janus_api.crm.quotes import QuoteForInvoice
 
 
 async def _ctx(
@@ -373,3 +379,61 @@ async def customer_exists(db: AsyncSession, tenant_id: int, contact_id: int) -> 
         select(Contact.id).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
     )
     return found is not None
+
+
+async def quote_for_invoice(
+    db: AsyncSession, tenant_id: int, quote_id: int
+) -> "QuoteForInvoice | None":
+    """An accepted quote with its lines, as Finance raises an invoice from it; None when there is
+    no such quote or it was not accepted."""
+    from janus_api.crm import quotes
+
+    return await quotes.quote_for_invoice(db, tenant_id, quote_id)
+
+
+def question_intent(question: str) -> str | None:
+    """Which of the CRM's reports a question asks for ("stages", "reps", "sources", "leads_in",
+    "losses", …), as the CRM's own assistant reads it; None for none."""
+    from janus_api.crm.assistant import intent_of
+
+    return intent_of(question)
+
+
+async def company_report(
+    db: AsyncSession, tenant_id: int, intent: str, p: "AskedPeriod", question: str
+) -> "Report":
+    """One of the CRM's reports for the whole company over a period, the same figures Sales
+    Analytics shows: pipeline by stage ("stages"), sales by person ("reps"), leads by source
+    ("sources", "leads_in"), or losses by reason (anything else). The question says whether it
+    is compared with the period before."""
+    from janus_api.core import reports as rp
+    from janus_api.crm import reports as crm_reports
+    from janus_api.org.overview import company_calendar
+
+    clock = await company_calendar(db, tenant_id)
+    c = engine.context(
+        engine.company_scope(tenant_id),
+        clock,
+        engine.Filters(start=p.start, end=p.end),
+        may_assign=True,
+    )
+    c = c.at(replace(c.f, start=p.start, end=p.end))
+    compare_on = rp.wants_compare(question)
+    if intent == "stages":
+        lines, slipped, undated = await engine.pipeline(db, c)
+        return await crm_reports.pipeline_by_stage(c, lines, slipped, undated)
+    if intent == "reps":
+        return await crm_reports.sales_by_rep(
+            db, c, p, await engine.reps(db, c), compare_on=compare_on
+        )
+    if intent in ("sources", "leads_in"):
+        conversion = bool(
+            re.search(
+                r"\b(conver\w*|win rate|won)\b",
+                " ".join(question.casefold().replace("’", "'").split()),
+            )
+        )
+        return await crm_reports.by_source(
+            db, c, p, await engine.sources(db, c), conversion=conversion, compare_on=compare_on
+        )
+    return await crm_reports.losses(db, c, p, await engine.losses(db, c), compare_on=compare_on)

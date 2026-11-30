@@ -20,11 +20,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
-from janus_api.core import blobstore
+from janus_api.core import blobstore, gst
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import gst, quotes
 from janus_api.crm import quote_schemas as qs
+from janus_api.crm import quotes
 from janus_api.crm.quote_models import CrmQuote, CrmQuoteItem, CrmQuoteSettings, CrmQuoteVersion
 
 _ONES = [
