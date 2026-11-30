@@ -558,6 +558,9 @@ async def automation_catalog(
                 for k, v in {**engine.LEAD_STAGES, "converted": "Converted"}.items()
             ],
             "leadStageTargets": [{"value": k, "label": v} for k, v in engine.LEAD_STAGES.items()],
+            "lead.grade": [
+                {"value": k, "label": k.capitalize()} for k in ("hot", "warm", "cold")
+            ],
             "deal.stage": [
                 {"value": str(s["key"]), "label": str(s.get("label") or s["key"])}
                 for s in deal_stages

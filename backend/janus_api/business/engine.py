@@ -638,6 +638,9 @@ FIELDS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("campaign", "Campaign", "text"),
         ("created", "Came in on", "date"),
         ("next_follow_up", "Next follow-up", "date"),
+        # The stored lead score 0-100 and its grade (CRM Management → Lead scoring).
+        ("score", "Lead score", "number"),
+        ("grade", "Lead grade", "choice"),
     ),
     "deal": (
         ("name", "Name", "text"),
@@ -1446,6 +1449,22 @@ async def _workspace_name(db: AsyncSession, tenant_id: int, crm_id: int | None) 
     return str(name or "")
 
 
+async def _lead_score(db: AsyncSession, tenant_id: int, lead_id: int) -> dict[str, Any]:
+    """{{lead.score}} and {{lead.grade}}: the stored score ("" when not scored yet)."""
+    from janus_api.crm.models import LeadScore
+
+    row = (
+        await db.execute(
+            select(LeadScore.score, LeadScore.grade).where(
+                LeadScore.tenant_id == tenant_id, LeadScore.lead_id == lead_id
+            )
+        )
+    ).first()
+    if row is None:
+        return {"score": "", "grade": ""}
+    return {"score": int(row.score), "grade": (row.grade or "").capitalize()}
+
+
 async def load_record(db: AsyncSession, tenant_id: int, event: dict[str, Any]) -> Record:
     """Everything a run's steps may use about its record: {{lead.name}}, {{deal.amount}} …"""
     from janus_api.crm.models import Contact, CrmQuote, Deal, Lead
@@ -1533,6 +1552,7 @@ async def load_record(db: AsyncSession, tenant_id: int, event: dict[str, Any]) -
             "campaign": lead.campaign or "",
             "created": _day(lead.created_at),
             "next_follow_up": _day(lead.next_follow_up_on),
+            **(await _lead_score(db, tenant_id, lead.id)),
         }
         out.raw["lead"] = {
             **out.values["lead"],
@@ -1544,6 +1564,7 @@ async def load_record(db: AsyncSession, tenant_id: int, event: dict[str, Any]) -
             if lead.created_at
             else "",
             "next_follow_up": lead.next_follow_up_on.isoformat() if lead.next_follow_up_on else "",
+            "grade": (out.values["lead"]["grade"] or "").lower(),
         }
         out.labels["lead"] = f"Lead: {contact.name or 'New lead'}"
     ticket_id = refs.get("ticket_id")

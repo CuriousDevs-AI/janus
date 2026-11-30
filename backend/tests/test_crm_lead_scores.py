@@ -63,7 +63,8 @@ async def test_events_on_a_lead_rescore_it_in_the_background(
     owner = await signup(client, mailbox)
     lead = await _lead(client, owner.headers, "s1")
     first = (await client.get(f"/v1/leads/{lead['id']}/score", headers=owner.headers)).json()
-    assert first["factors"]["notes"] == 0 and first["factors"]["stage_progress"] == 0
+    assert "signal:note" not in first["factors"] and "stage" not in first["factors"]
+    assert first["grade"] in ("hot", "warm", "cold") and first["reasons"]
 
     # Two notes in a row: one waiting job, not two.
     for body in ("Called, wants a quote", "Sent the price list"):
@@ -79,8 +80,8 @@ async def test_events_on_a_lead_rescore_it_in_the_background(
     await _drain(worker)
     assert await _waiting(admin_engine, lead["id"]) == 0
     fresh = (await client.get(f"/v1/leads/{lead['id']}/score", headers=owner.headers)).json()
-    # Two notes, and the first note moved it from new to contacted.
-    assert fresh["factors"]["notes"] == 10 and fresh["factors"]["stage_progress"] == 5
+    # Two notes (2 points each), and the first note moved it from new to contacted.
+    assert fresh["factors"]["signal:note"] == 4 and fresh["factors"]["stage"] == 5
     assert fresh["score"] > first["score"]
 
     # Logging a call and changing the stage ask again.
@@ -105,7 +106,7 @@ async def test_events_on_a_lead_rescore_it_in_the_background(
     assert await _waiting(admin_engine, lead["id"]) == 1
     await _drain(worker)
     last = (await client.get(f"/v1/leads/{lead['id']}/score", headers=owner.headers)).json()
-    assert last["factors"]["activities"] >= 4 and last["factors"]["stage_progress"] == 10
+    assert last["factors"]["signal:call"] >= 4 and last["factors"]["stage"] == 10
 
 
 async def test_rescoring_every_lead_is_for_admins_and_runs_in_the_background(
@@ -139,6 +140,11 @@ async def test_scores_a_day_old_are_refreshed_without_any_event(
 ) -> None:
     owner = await signup(client, mailbox)
     lead = await _lead(client, owner.headers, "old-1")
+    noted = await client.post(
+        f"/v1/leads/{lead['id']}/notes", headers=owner.headers, json={"body": "Wants a price"}
+    )
+    assert noted.status_code in (200, 201), noted.text
+    await _drain(worker)
     await client.get(f"/v1/leads/{lead['id']}/score", headers=owner.headers)
     async with admin_engine.begin() as db:
         # Quiet for twenty days, scored the day before yesterday.
@@ -154,4 +160,6 @@ async def test_scores_a_day_old_are_refreshed_without_any_event(
     assert await _waiting(admin_engine, lead["id"]) == 1
     await _drain(worker)
     score = (await client.get(f"/v1/leads/{lead['id']}/score", headers=owner.headers)).json()
-    assert score["factors"]["inactivity_penalty"] == -13
+    # Quiet for 20 days: 6 days past the 14 before fading, over 30 days, so a fifth of the
+    # note's 2 points are gone.
+    assert score["factors"]["decay"] == -0.4

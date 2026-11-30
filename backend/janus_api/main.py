@@ -37,6 +37,7 @@ from janus_api.crm.notifications import router as notifications_router
 from janus_api.crm.quotes_router import public as quotes_public_router
 from janus_api.crm.quotes_router import router as quotes_router
 from janus_api.crm.router import router as crm_router
+from janus_api.crm.scoring_router import router as crm_lead_scoring_router
 from janus_api.crm.sequences_router import router as sequences_router
 from janus_api.crm.views import router as crm_views_router
 from janus_api.finance.bills import router as finance_bills_router
@@ -129,6 +130,7 @@ app.include_router(quotes_public_router)
 app.include_router(crm_analytics_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_actions_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_record_router, dependencies=[workspace_on("crm_sales")])
+app.include_router(crm_lead_scoring_router, dependencies=[workspace_on("crm_sales")])
 # The bell serves every area, so it is not switched off with CRM & Sales.
 app.include_router(notifications_router)
 app.include_router(crm_views_router, dependencies=[workspace_on("crm_sales")])

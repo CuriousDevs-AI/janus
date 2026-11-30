@@ -24,6 +24,7 @@ from janus_api.crm.notifications import push_once as notification_push_once
 from janus_api.crm.quotes_jobs import expire_once as quote_expire_once
 from janus_api.crm.quotes_jobs import remind_once as quote_remind_once
 from janus_api.crm.reminders import run_once as remind_once
+from janus_api.crm.scoring_config import learn_once as lead_scoring_learn_once
 from janus_api.crm.sequences_runner import run_once as sequence_once
 from janus_api.crm.sequences_runner import sweep_once as sequence_sweep
 from janus_api.imports.worker import run_once as imports_once
@@ -94,7 +95,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     # Bring your data: big files and CRM pulls; give it its own worker for large imports.
     "imports": [("data_imports", imports_once)],
     # Lead scores and duplicate checks, asked for by the API and done here (crm/background.py).
-    "crm": [("crm_jobs", crm_jobs_once)],
+    # Learned lead scoring models retrained weekly or when asked (crm/scoring_config.py).
+    "crm": [("crm_jobs", crm_jobs_once), ("lead_scoring_learn", lead_scoring_learn_once)],
 }
 
 

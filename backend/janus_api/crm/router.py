@@ -94,7 +94,10 @@ async def lead_summary(actor: Reader, db: Db, crm_id: int | None = None) -> sche
 
 
 FollowUpQ = Annotated[str | None, Query(pattern="^(has|none|overdue|due)$")]
-LeadSortQ = Annotated[str | None, Query(pattern="^(newest|oldest|follow_up|last_activity|name)$")]
+LeadSortQ = Annotated[
+    str | None, Query(pattern="^(newest|oldest|follow_up|last_activity|name|score)$")
+]
+GradeQ = Annotated[str | None, Query(pattern="^(hot|warm|cold)$")]
 OwnerQ = Annotated[str | None, Query(pattern="^(me|none|[0-9]{1,18})$")]
 
 
@@ -109,6 +112,7 @@ def lead_filters(
     crm_id: int | None = None,
     follow_up: FollowUpQ = None,
     not_contacted: bool = False,
+    grade: GradeQ = None,
 ) -> service.LeadFilters:
     """The lead list's filters, read the same way by the list, its total and its export.
     `owner` is "me", "none" (nobody's) or a person's id."""
@@ -126,6 +130,7 @@ def lead_filters(
         crm_id=crm_id,
         follow_up=follow_up,
         not_contacted=not_contacted,
+        grade=grade,
     )
 
 
