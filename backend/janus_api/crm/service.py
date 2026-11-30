@@ -175,6 +175,8 @@ async def capture(
         raise ProcessingError("contact_identity_conflict")
     contact = by_phone or by_email
     result = "merged" if contact else "new_profile"
+    # What a typed lead changed on the customer the team already had, recorded as an edit is.
+    renamed: dict[str, str] = {}
     if contact is None:
         contact = Contact(
             tenant_id=tenant_id, name=data.name, phone_e164=phone, email=email, company=data.company
@@ -188,8 +190,11 @@ async def capture(
             raise ProcessingError("contact_identity_conflict")
         if actor_id is not None:
             # A person typing the lead in means it: their name and company win.
-            contact.name = data.name or contact.name
-            contact.company = data.company or contact.company
+            for field, typed in (("name", data.name), ("company", data.company)):
+                before = getattr(contact, field) or ""
+                if typed and typed != before:
+                    renamed |= {f"from_{field}": before, f"to_{field}": typed}
+                    setattr(contact, field, typed)
         else:
             # A form, file or chat only fills gaps; a repeat enquiry ("Asha") never overwrites a
             # name or company the team already has for this customer.
@@ -198,7 +203,7 @@ async def capture(
         contact.phone_e164 = contact.phone_e164 or phone
         contact.email = contact.email or email
     await db.flush()
-    if contact.company and contact.account_id is None:
+    if contact.company and (contact.account_id is None or "to_company" in renamed):
         from janus_api.crm.accounts import link_to_company
 
         await link_to_company(db, tenant_id, contact, actor_id)
@@ -264,6 +269,7 @@ async def capture(
             "contact_id": contact.id,
             "receipt_id": receipt_id,
             "result": result,
+            **renamed,
         },
     )
     await enqueue_event(db, tenant_id, "lead_created", {"lead_id": lead.id})

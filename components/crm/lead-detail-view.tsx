@@ -378,12 +378,13 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           detail={dealChangeDetail(event)} time={formatDateTime(event.createdAt)} tone="accent" />
       ),
     })),
-    ...(leadEvents.data ?? []).filter((e) => e.action === "lead.updated").map((event) => ({
+    // A typed lead that renamed the customer the team already had shows what it changed.
+    ...(leadEvents.data ?? []).filter((e) => e.action === "lead.updated" || (e.action === "lead.captured" && (e.details.from_name !== undefined || e.details.from_company !== undefined))).map((event) => ({
       key: `lead-event-${event.id}`,
       at: event.createdAt,
       node: (
         <TimelineItem key={`lead-event-${event.id}`} icon={<ChevronRight className="size-4" />}
-          title={event.details.from_stage !== event.details.to_stage ? "Stage changed" : "Lead updated"}
+          title={event.action === "lead.captured" ? "Customer details changed" : event.details.from_stage !== event.details.to_stage ? "Stage changed" : "Lead updated"}
           detail={leadChangeDetail(event)} time={formatDateTime(event.createdAt)} tone="info" />
       ),
     })),
