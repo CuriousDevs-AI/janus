@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, APIError, message } from "@/lib/api/client";
@@ -11,6 +11,7 @@ import { setStorePermissions } from "@/lib/stores/workspace-storage";
 import { rememberTenant, watchTenant } from "@/lib/live-company";
 import { scopeApiCache } from "@/lib/api/use-api";
 import { TwoStepCard } from "@/components/settings/two-step-card";
+import { formatSettings, setFormatSettings } from "@/lib/format";
 
 const SessionContext = createContext<Me | null>(null);
 /** Fired to re-read the session, e.g. after a plan change archives or restores a company. */
@@ -93,6 +94,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener(sessionChanged, again);
     return () => window.removeEventListener(sessionChanged, again);
   }, []);
+  // Dates, money and numbers follow the company's profile. Set before the app below renders, so
+  // the first paint already writes them the company's way; a new session re-renders everything.
+  if (session) setFormatSettings({ locale: session.tenant.locale, timeZone: session.tenant.timezone, currency: session.tenant.currency, dateFormat: session.tenant.dateFormat });
+  const formatKey = Object.values(formatSettings()).join("|");
   const tenantId = session?.tenant.id ?? null;
   useEffect(() => (tenantId ? watchTenant(tenantId) : undefined), [tenantId]);
   if (!session)
@@ -120,7 +125,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     );
   return (
     <SessionContext.Provider value={session}>
-      {children}
+      {/* A change to the company's date or number style redraws the app once, in the new style. */}
+      <Fragment key={formatKey}>{children}</Fragment>
     </SessionContext.Provider>
   );
 }

@@ -62,12 +62,6 @@ type AccountPrefs = {
   reduceMotion?: boolean;
   highContrast?: boolean;
   focusIndicators?: string;
-  dateFormat?: string;
-  timeFormat?: string;
-  numberFormat?: string;
-  firstDayOfWeek?: string;
-  currencyDisplay?: string;
-  language?: string;
 };
 
 function readAccountPrefs(): AccountPrefs { try { return JSON.parse(window.localStorage.getItem(scoped("janus.account.appearance")) ?? "{}"); } catch { return {}; } }
