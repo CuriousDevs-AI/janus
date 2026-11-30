@@ -1,8 +1,11 @@
 import asyncio
+import json
 import logging
 import re
+from dataclasses import dataclass, field
 from decimal import Decimal
 from time import monotonic
+from typing import Any
 
 import httpx
 import litellm
@@ -62,9 +65,12 @@ def usage_out(row: AIUsage) -> schemas.UsageOut:
 async def provider_call(
     credential: AICredential,
     key: str,
-    messages: list[schemas.Message],
+    messages: list[schemas.Message] | list[dict[str, Any]],
     max_tokens: int,
+    **extra: Any,
 ) -> litellm.ModelResponse:
+    """One call to the provider. `extra` carries tool definitions (tools=, tool_choice=) for
+    complete_with_tools; LiteLLM turns them into each provider's own format."""
     provider = credential.provider if credential.provider in ("anthropic", "gemini") else "openai"
     base_url = (
         credential.base_url
@@ -89,12 +95,13 @@ async def provider_call(
                 api_key=key,
                 api_base=base_url,
                 client=client,
-                messages=[message.model_dump() for message in messages],
+                messages=[m if isinstance(m, dict) else m.model_dump() for m in messages],
                 max_tokens=max_tokens,
                 timeout=30,
                 num_retries=0,
                 stream=False,
                 caching=False,
+                **extra,
             )
         if not isinstance(response, litellm.ModelResponse):
             raise ApiError("ai_invalid_response", "The provider returned an invalid response.", 502)
@@ -253,3 +260,106 @@ async def complete(
         row.finished_at = now()
         await asyncio.shield(finish_usage(row))
     return schemas.CompletionOut(text=value, usage=usage_out(row))
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass
+class ToolTurn:
+    """What the model said back: text, or tools it wants run (or both)."""
+
+    text: str
+    calls: list[ToolCall] = field(default_factory=list)
+    usage: schemas.UsageOut | None = None
+
+
+TOOL_ROLES = ("system", "user", "assistant", "tool")
+
+
+def _tool_calls(message: dict[str, Any]) -> list[ToolCall]:
+    calls: list[ToolCall] = []
+    for raw in message.get("tool_calls") or []:
+        if not isinstance(raw, dict):
+            continue
+        function = raw.get("function") or {}
+        name = function.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z_]{1,40}", name):
+            continue
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments or "{}")
+            except ValueError:
+                arguments = {}
+        calls.append(
+            ToolCall(
+                id=str(raw.get("id") or f"call_{len(calls)}")[:80],
+                name=name,
+                arguments=arguments if isinstance(arguments, dict) else {},
+            )
+        )
+    return calls[:8]
+
+
+async def complete_with_tools(
+    credential: AICredential,
+    key: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    *,
+    feature: str,
+    max_tokens: int,
+) -> ToolTurn:
+    """One model turn that may ask for tools (OpenAI's tool format, which LiteLLM converts for
+    Anthropic, Gemini and the compatible providers). Same limits, timeouts, usage record and error
+    words as complete(); running the tools is the caller's job."""
+    size = sum(len(json.dumps(m, default=str)) for m in messages)
+    if (
+        not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", feature)
+        or not 1 <= max_tokens <= 4096
+        or not 1 <= len(messages) <= 40
+        or not 1 <= len(tools) <= 20
+        or size > 64000
+        or any(not isinstance(m, dict) or m.get("role") not in TOOL_ROLES for m in messages)
+    ):
+        raise ApiError("invalid_ai_request", "Invalid AI request limits or feature.", 422)
+    row = AIUsage(
+        tenant_id=credential.tenant_id,
+        provider=credential.provider,
+        model=credential.model,
+        feature=feature,
+    )
+    async with session_factory()() as db, db.begin():
+        await set_context(db, tenant_id=row.tenant_id)
+        db.add(row)
+        await db.flush()
+    started = monotonic()
+    try:
+        response = await provider_call(
+            credential, key, messages, max_tokens, tools=tools, tool_choice="auto"
+        )
+        capture_usage(row, response)
+        message = response.model_dump()["choices"][0]["message"]
+        text = message.get("content")
+        text = text if isinstance(text, str) else ""
+        calls = _tool_calls(message)
+        if not calls and not text.strip():
+            raise ApiError("ai_empty_response", "The provider returned no text.", 502)
+        row.status = "succeeded"
+    except asyncio.CancelledError:
+        row.status, row.error_code = "failed", "request_cancelled"
+        raise
+    except Exception as error:
+        safe = provider_error(error)
+        row.status, row.error_code = "failed", safe.code
+        raise safe from None
+    finally:
+        row.latency_ms = round((monotonic() - started) * 1000)
+        row.finished_at = now()
+        await asyncio.shield(finish_usage(row))
+    return ToolTurn(text=text, calls=calls, usage=usage_out(row))
