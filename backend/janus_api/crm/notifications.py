@@ -11,6 +11,10 @@ Three kinds of thing reach a person's bell:
   copied into events: the chat itself already says so, clears when you reply, and the inbox
   already sends its own browser notification, so a copy would only go stale or arrive twice.
 - What needs you (/v1/crm/analytics/needs-you): overdue tasks, follow-ups and the rest.
+
+Each person chooses, per kind, whether it shows in the bell, as a browser notification, or by
+email (/v1/notifications/preferences, crm/notification_prefs.py). The bell leaves out kinds
+switched off for it; the worker skips browser and email for kinds switched off there.
 """
 
 import logging
@@ -28,10 +32,13 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
+from janus_api.core import email
+from janus_api.core.config import get_settings
 from janus_api.core.db import Base
 from janus_api.core.deps import Db, require
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
+from janus_api.crm import notification_prefs
 from janus_api.crm.analytics_router import Context as NeedsContext
 from janus_api.crm.analytics_router import needs_you
 from janus_api.crm.models import Contact, Lead
@@ -211,33 +218,61 @@ async def quote_answered(db: AsyncSession, quote: CrmQuote, kind: Kind, detail: 
 
 
 async def push_once(factory: async_sessionmaker[AsyncSession]) -> bool:
-    """Sends one new event to its recipient's browsers; False when none is waiting. The event is
-    marked sent first, in its own transaction: a push service that is down must not make the
-    worker repeat it forever, and a failure here never touches the event itself."""
+    """Sends one new event to its recipient's browsers, and by email if they asked for that;
+    False when none is waiting. Their preferences (My account → Notifications) are read first:
+    a channel they switched off is skipped. The event is marked sent first, in its own
+    transaction: a push or mail service that is down must not make the worker repeat it forever,
+    and a failure here never touches the event itself."""
     from janus_api.push import service as push
 
     async with factory() as db, db.begin():
         claim = (await db.execute(sql("SELECT * FROM public.claim_notification_push()"))).first()
     if claim is None:
         return False
-    if push._private_key() is None or claim.created_at < now() - PUSH_FRESH_FOR:
+    if claim.created_at < now() - PUSH_FRESH_FOR:
         return True
     try:
         async with factory() as db, db.begin():
-            await push.send_to_user(
-                db,
-                claim.user_id,
-                [claim.tenant_id],
-                {
-                    "title": claim.title[:120],
-                    "body": claim.body[:200],
-                    "url": claim.link,
-                    "tag": f"notification-{claim.id}",
-                },
-            )
-    except Exception as error:  # Best effort: the event is in the bell either way.
-        log.warning('{"event": "notification_push_failed", "type": "%s"}', type(error).__name__)
+            prefs = await notification_prefs.for_person(db, claim.tenant_id, claim.user_id)
+            address = await db.scalar(select(User.email).where(User.id == claim.user_id))
+    except Exception as error:  # Unreadable preferences: send nothing rather than the wrong way.
+        log.warning('{"event": "notification_prefs_failed", "type": "%s"}', type(error).__name__)
+        return True
+    if notification_prefs.wants(prefs, claim.kind, "push") and push._private_key() is not None:
+        try:
+            async with factory() as db, db.begin():
+                await push.send_to_user(
+                    db,
+                    claim.user_id,
+                    [claim.tenant_id],
+                    {
+                        "title": claim.title[:120],
+                        "body": claim.body[:200],
+                        "url": claim.link,
+                        "tag": f"notification-{claim.id}",
+                    },
+                )
+        except Exception as error:  # Best effort: the event is in the bell either way.
+            log.warning('{"event": "notification_push_failed", "type": "%s"}', type(error).__name__)
+    if notification_prefs.wants(prefs, claim.kind, "email") and address:
+        subject, text = _email(claim.title, claim.body, claim.link)
+        try:
+            await email.get_sender().send(str(address), subject, text)
+        except ApiError:  # Best effort, like the browser notification.
+            log.warning('{"event": "notification_email_failed"}')
     return True
+
+
+def _email(title: str, body: str, link: str) -> tuple[str, str]:
+    url = f"{get_settings().frontend_url.rstrip('/')}{link}"
+    lines = [title, ""] + ([body, ""] if body else [])
+    lines += [
+        f"Open it in Janus: {url}",
+        "",
+        "You get this email because you switched it on in My account, Notifications."
+        " Switch it off there at any time.",
+    ]
+    return title[:150], "\n".join(lines)
 
 
 # ── API ──
@@ -314,7 +349,10 @@ async def list_events(
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
 ) -> EventPage:
     """This person's notifications, newest first, `limit` at a time (`before` the last id)."""
-    q = select(NotificationEvent).where(*_mine(actor))
+    prefs = await notification_prefs.mine(db, actor.session.tenant_id, actor.user.id)
+    q = select(NotificationEvent).where(
+        *_mine(actor), NotificationEvent.kind.in_(notification_prefs.shown(prefs))
+    )
     if before is not None:
         q = q.where(NotificationEvent.id < before)
     rows = (await db.scalars(q.order_by(NotificationEvent.id.desc()).limit(limit + 1))).all()
@@ -375,16 +413,24 @@ async def waiting_replies(
 
 @router.get("/unread", response_model=SummaryOut)
 async def unread(actor: Reader, db: Db, c: NeedsContext) -> SummaryOut:
-    """What the bell shows: unread events, customers waiting for a reply, and what needs you."""
+    """What the bell shows: unread events, customers waiting for a reply, and what needs you.
+    Kinds this person switched off for the bell are left out."""
+    prefs = await notification_prefs.mine(db, actor.session.tenant_id, actor.user.id)
     events = (
         await db.scalar(
             select(func.count())
             .select_from(NotificationEvent)
-            .where(*_mine(actor), NotificationEvent.read_at.is_(None))
+            .where(
+                *_mine(actor),
+                NotificationEvent.read_at.is_(None),
+                NotificationEvent.kind.in_(notification_prefs.shown(prefs)),
+            )
         )
         or 0
     )
-    replies, recent = await waiting_replies(db, actor)
+    replies, recent = 0, []
+    if prefs["customer_waiting"]["in_app"]:
+        replies, recent = await waiting_replies(db, actor)
     needs = await needs_you(c, db)
     needed = sum(n.count for n in needs)
     return SummaryOut(
@@ -407,6 +453,82 @@ async def read_all(actor: Reader, db: Db) -> Response:
         .values(read_at=now())
     )
     return Response(status_code=204)
+
+
+class PrefOut(BaseModel):
+    kind: str
+    inApp: bool
+    push: bool
+    # None: email is not offered for this kind.
+    email: bool | None
+
+
+class PrefsOut(BaseModel):
+    items: list[PrefOut]
+    # False until this person saves their own choices: they get the defaults.
+    saved: bool
+
+
+class PrefIn(BaseModel):
+    kind: str
+    inApp: bool
+    push: bool
+    email: bool | None = None
+
+
+class PrefsIn(BaseModel):
+    items: list[PrefIn]
+
+
+def _prefs_out(prefs: notification_prefs.Prefs, saved: bool) -> PrefsOut:
+    return PrefsOut(
+        items=[
+            PrefOut(
+                kind=kind,
+                inApp=channels["in_app"],
+                push=channels["push"],
+                email=channels.get("email"),
+            )
+            for kind, channels in prefs.items()
+        ],
+        saved=saved,
+    )
+
+
+@router.get("/preferences", response_model=PrefsOut)
+async def get_preferences(actor: Reader, db: Db) -> PrefsOut:
+    """Your own choices of what reaches you, and where, in this company (defaults until saved)."""
+    row = await notification_prefs.stored(db, actor.session.tenant_id, actor.user.id)
+    return _prefs_out(notification_prefs.resolve(row), row is not None)
+
+
+@router.put("/preferences", response_model=PrefsOut)
+async def put_preferences(data: PrefsIn, actor: Reader, db: Db) -> PrefsOut:
+    """Saves your own choices. Kinds left out keep what they were; email is ignored where it is
+    not offered."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    tenant_id, user_id = actor.session.tenant_id, actor.user.id
+    unknown = sorted({item.kind for item in data.items} - set(notification_prefs.KINDS))
+    if unknown:
+        raise ApiError(
+            "unknown_notification", f"Unknown kind of notification: {', '.join(unknown)}.", 422
+        )
+    prefs = notification_prefs.resolve(await notification_prefs.stored(db, tenant_id, user_id))
+    for item in data.items:
+        channels = prefs[item.kind]
+        channels["in_app"], channels["push"] = item.inApp, item.push
+        if "email" in channels and item.email is not None:
+            channels["email"] = item.email
+    stored = {kind: dict(channels) for kind, channels in prefs.items()}
+    await db.execute(
+        insert(notification_prefs.UserNotificationPrefs)
+        .values(tenant_id=tenant_id, user_id=user_id, prefs=stored)
+        .on_conflict_do_update(
+            index_elements=["tenant_id", "user_id"], set_={"prefs": stored, "updated_at": now()}
+        )
+    )
+    return _prefs_out(prefs, True)
 
 
 @router.post("/{event_id}/read", status_code=204)

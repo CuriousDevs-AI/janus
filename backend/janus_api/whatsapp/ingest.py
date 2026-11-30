@@ -575,6 +575,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
                         "url": f"/inbox?c={thread.id}",
                         "tag": f"chat-{thread.id}",
                     },
+                    kind="customer_waiting",
                 )
     elif current is not None:
         notify(
@@ -586,6 +587,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
                 "url": f"/inbox?c={thread.id}",
                 "tag": f"chat-{thread.id}",
             },
+            kind="customer_waiting",
         )
     # Workflows: a new chat, each customer message, an opt-out (never for auto-replies).
     if new_chat:

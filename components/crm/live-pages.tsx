@@ -141,7 +141,7 @@ export function LiveNotifications() {
   const quoteWait = quotes.data?.awaitingMyApproval ?? 0;
   const needs = mine.data ?? [];
   return <div className="mx-auto flex max-w-[1000px] flex-col pb-10">
-    <PageHeader title="Notifications" description="What needs you, what is waiting for your decision, and what the team announced. Choose what reaches you by email in My account." />
+    <PageHeader title="Notifications" description="What needs you, what is waiting for your decision, and what the team announced. Choose what reaches you, and where, in My account → Notifications." />
     <div className="flex flex-col gap-5 px-6">
       {inCrm && <YourNotifications />}
       {inCrm && <section className="rounded-lg border border-border bg-surface p-4">
