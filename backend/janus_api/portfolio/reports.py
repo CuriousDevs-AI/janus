@@ -52,6 +52,12 @@ BY_WORKSPACE = re.compile(
     r"|\b(workspace|company|business)[\s-]?wise\b"
 )
 TOP_N = re.compile(r"\btop\s+(\d{1,2})\b")
+# A company's money loss ("which company made a loss", "are we in the red"), not deals lost: the
+# profit answer on the page, not the CRM's losses by reason.
+MONEY_LOSS = re.compile(
+    r"\b(made|make|makes|making|run(s|ning)?|post(ed)?|book(ed)?)\s+an?\s+loss\b"
+    r"|\bloss[\s-]?making\b|\blosing money\b|\bin the red\b|\bprofit (and|or|&) loss\b"
+)
 CRM_INTENTS = ("stages", "reps", "sources", "leads_in", "losses")
 
 
@@ -68,6 +74,8 @@ def kind_of(question: str) -> str | None:
         return "collections_by_month"
     if BY_WORKSPACE.search(q):
         return "sales_by_workspace"
+    if MONEY_LOSS.search(q):
+        return None
     intent = crm.question_intent(question)
     return intent if intent in CRM_INTENTS else None
 

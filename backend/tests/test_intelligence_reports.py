@@ -26,6 +26,21 @@ LAST_MONTH = (
 H = dict[str, str]
 
 
+def test_a_company_loss_is_not_read_as_deals_lost() -> None:
+    """A company that made a loss gets the profit answer on the page; losing deals is the CRM's
+    losses by reason."""
+    from janus_api.portfolio.reports import kind_of
+
+    for question in (
+        "Which company made a loss this quarter?",
+        "Are we in the red?",
+        "Is any company losing money?",
+        "Show me the profit and loss",
+    ):
+        assert kind_of(question) is None, question
+    assert kind_of("why are we losing deals?") == "losses"
+
+
 # ── Periods ──
 def test_periods_are_read_from_the_question_with_the_indian_financial_year() -> None:
     from janus_api.core.reports import before, period_in

@@ -27,6 +27,14 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     }
   }
   const scope = named ? [named] : list;
+  // A question with two asks ("how much do customers owe, and how much GST did we charge") gets
+  // both answers, not only the first rule that matches. If either ask has no rule, it is read whole.
+  const asks = q.split(/,?\s+and\s+(?=(?:how|what|which|who|when|where|why|is|are|do|does|did)\b)/);
+  if (asks.length > 1) {
+    // Two asks the same rule answers ("what do they owe and what is overdue") read as one answer.
+    const answers = asks.map((ask) => answerLive(ask, scope, period)).filter((answer, index, all) => all.findIndex((other) => other.text === answer.text) === index);
+    if (answers.every((answer) => answer.matched !== false)) return { text: answers.map((answer) => answer.text).join(" "), rows: answers.flatMap((answer) => answer.rows ?? []) };
+  }
   const top = <T,>(pick: (item: PortfolioCompany) => T | null | undefined, value: (item: PortfolioCompany) => number) => [...scope].filter((item) => pick(item) !== null && pick(item) !== undefined).sort((a, b) => value(b) - value(a))[0];
   const one = list.length === 1;
   if (/^\s*(hi|hello|hey|namaste|good (morning|afternoon|evening))\b[\s!.?]*$/.test(q)) {
@@ -273,7 +281,8 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     const first = ranked[0];
     return { text: first?.health && first.health.status !== "green" ? `${first.name} needs you most: ${first.health.reasons[0]}.` : "Every company is on track right now.", rows: ranked.map((item) => [item.name, item.health ? `${healthWord[item.health.status]}${item.health.reasons.length ? ` · ${item.health.reasons.join("; ")}` : ""}` : "—"]) };
   }
-  if (/profit|margin|profitab/.test(q)) {
+  const lossAsked = /\bloss(es)?\b|\blosing\b|\bin the red\b|\blost money\b/.test(q);
+  if (lossAsked || /profit|margin|profitab/.test(q)) {
     const withBooks = scope.filter((item) => item.books && sells(item));
     const notSelling = scope.filter((item) => item.books && !sells(item));
     if (!withBooks.length) return { text: notSelling.length ? `None of these companies sells, so there is no profit from sales to compare: ${notSelling.map((item) => `${item.name} (${businessName(item).toLowerCase()})`).join(", ")}.` : "Profit comes from the books, and money is not shared with your role." };
@@ -281,7 +290,13 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
       const won = withBooks.reduce((sum, item) => sum + (item.dealValueHidden ? 0 : Number(item.period.current.wonValue)), 0);
       return { text: unsupported + `No invoices or supplier bills are recorded${named ? ` at ${named.name}` : ""} this period, so there is no profit to work out. Profit is counted from invoices and bills in Finance & Accounting.${won > 0 ? ` Deals worth ${inr(won)} were won this period, but they count once they are invoiced.` : ""}` };
     }
-    return { text: `Profit this period: sales before GST less supplier bills, then less salaries where they are in HR (an estimate, as salaries are not booked yet).${notSelling.length ? ` Left out, as they do not sell: ${notSelling.map((item) => `${item.name} (${businessName(item).toLowerCase()})`).join(", ")}.` : ""}`, rows: withBooks.map((item) => { const sales = Number(item.books!.current.netSales), profit = Number(item.books!.current.profitBeforePayroll); const pay = period ? payrollFor(item, period) : null; return [item.name, `${inr(profit)} before salaries on ${inr(sales)} of sales${sales > 0 ? ` (${Math.round((profit / sales) * 100)}% margin)` : ""}${pay === null ? " · salaries unknown" : ` · about ${inr(profit - pay)} after ${inr(pay)} of salaries`}`]; }) };
+    // "Which company made a loss": the companies below zero, before salaries and after them.
+    const after = (item: PortfolioCompany) => { const pay = period ? payrollFor(item, period) : null; return pay === null ? null : Number(item.books!.current.profitBeforePayroll) - pay; };
+    const names = (items: PortfolioCompany[]) => items.map((item) => item.name).join(", ");
+    const lossBefore = withBooks.filter((item) => Number(item.books!.current.profitBeforePayroll) < 0);
+    const lossAfter = withBooks.filter((item) => !lossBefore.includes(item) && (after(item) ?? 0) < 0);
+    const losses = lossAsked ? `${lossBefore.length ? `${names(lossBefore)} made a loss before salaries` : "No company made a loss before salaries"}${lossAfter.length ? `; after salaries (an estimate), ${names(lossAfter)} ${lossAfter.length === 1 ? "is" : "are"} below zero` : ""}. ` : "";
+    return { text: `${losses}Profit this period: sales before GST less supplier bills, then less salaries where they are in HR (an estimate, as salaries are not booked yet).${notSelling.length ? ` Left out, as they do not sell: ${notSelling.map((item) => `${item.name} (${businessName(item).toLowerCase()})`).join(", ")}.` : ""}`, rows: withBooks.map((item) => { const sales = Number(item.books!.current.netSales), profit = Number(item.books!.current.profitBeforePayroll); const pay = period ? payrollFor(item, period) : null; return [item.name, `${inr(profit)} before salaries on ${inr(sales)} of sales${sales > 0 ? ` (${Math.round((profit / sales) * 100)}% margin)` : ""}${pay === null ? " · salaries unknown" : ` · about ${inr(profit - pay)} after ${inr(pay)} of salaries`}`]; }) };
   }
   if (/attention|urgent|need|worry|problem|health|red|what should (i|we) do|where (should|do) (i|we) start|priorit|focus on|to do today/.test(q)) {
     const items = attentionOf(scope);
