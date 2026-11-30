@@ -414,6 +414,9 @@ _KEYS: dict[str, frozenset[str]] = {
             "wonamount",
             "amountwords",
             "totalinr",
+            "fromamount",
+            "toamount",
+            "amountfromquote",
         }
     ),
     "discount": frozenset(
