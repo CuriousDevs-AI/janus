@@ -155,6 +155,9 @@ class QuoteLineOut(BaseModel):
     # Older readers: the line's taxable value and rate.
     lineTotal: str
     taxPct: str
+    # The price book's price the line is measured against (selling below it is a discount).
+    listPrice: str | None = None
+    priceBookId: str | None = None
 
 
 class RateRowOut(BaseModel):
@@ -442,3 +445,9 @@ class PublicQuoteOut(BaseModel):
     sellerPhone: str | None = None
     sha256: str | None = None
     document: dict[str, Any]
+    # Electronic signature (typed name, drawn signature, email code) on this version.
+    canSign: bool = False
+    signed: bool = False
+    signedBy: str | None = None
+    signedAt: datetime | None = None
+    countersigned: bool = False

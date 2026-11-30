@@ -25,6 +25,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from janus_api.core.db import Base
+from janus_api.crm import price_book_models  # noqa: F401  (crm_price_books, for the FK)
 
 
 class CrmQuote(Base):
@@ -156,6 +157,12 @@ class CrmQuoteItem(Base):
         Numeric(14, 2), default=Decimal(0), server_default="0"
     )
     tax_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal(0), server_default="0")
+    # The price book's price for this product and quantity (migration 0430). A unit price below
+    # it counts as a discount for the approval limit. None: the line was not priced from a book.
+    list_price_paise: Mapped[int | None] = mapped_column(BigInteger)
+    price_book_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("crm_price_books.id", ondelete="SET NULL")
+    )
     gross_paise: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     # Everything off this line before tax: its own discount and its share of the quote's.
     discount_paise: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")

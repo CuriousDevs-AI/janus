@@ -32,7 +32,7 @@ from janus_api.auth.models import Session, User
 from janus_api.auth.service import Actor
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, deal_items, deals, gst, schemas
+from janus_api.crm import crm_access, deal_items, deals, gst, price_books, schemas
 from janus_api.crm import quote_schemas as qs
 from janus_api.crm.models import Contact, CrmAccount, CrmProduct, Deal, Lead
 from janus_api.crm.quote_models import (
@@ -321,6 +321,13 @@ def price(quote: CrmQuote, rows: list[CrmQuoteItem]) -> None:
             item_taxable += t.taxable
             if p.gross:
                 worst = max(worst, Decimal(p.line_discount * 100) / p.gross)
+            # Selling below the price book's price is a discount too, measured from the book.
+            if r.list_price_paise:
+                at_list = gst.gross(r.quantity, r.list_price_paise)
+                if at_list > 0:
+                    worst = max(
+                        worst, Decimal((at_list - p.gross + p.line_discount) * 100) / at_list
+                    )
     if item_gross:
         worst = max(worst, Decimal(quote.quote_discount_paise * 100) / item_gross)
     quote.max_discount_pct = worst.quantize(Decimal("0.01"))
@@ -352,11 +359,19 @@ def pricing_hash(quote: CrmQuote, rows: list[CrmQuoteItem]) -> str:
             r.discount_kind,
             str(r.discount_value),
             str(r.tax_pct),
+            r.list_price_paise,
         ]
         for r in rows
     ]
     blob = json.dumps({"lines": body, "discount": quote.quote_discount_paise}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
+
+
+async def discount_limit(
+    db: AsyncSession, quote: CrmQuote, settings: CrmQuoteSettings
+) -> Decimal | None:
+    """The quote owner's role limit (Quote settings, Discount limits), else the company's."""
+    return await price_books.limit_for(db, quote, settings.approval_above_pct)
 
 
 def refresh_approval(quote: CrmQuote, rows: list[CrmQuoteItem], limit: Decimal | None) -> None:
@@ -421,6 +436,8 @@ def _copy_rows(quote: CrmQuote, rows: list[CrmQuoteItem]) -> list[CrmQuoteItem]:
             discount_kind=r.discount_kind,
             discount_value=r.discount_value,
             tax_pct=r.tax_pct,
+            list_price_paise=r.list_price_paise,
+            price_book_id=r.price_book_id,
         )
         for r in rows
     ]
@@ -545,6 +562,8 @@ def line_out(r: CrmQuoteItem) -> qs.QuoteLineOut:
         igst=gst.money(r.igst_paise),
         lineTotal=gst.money(r.taxable_paise),
         taxPct=format(r.tax_pct, ".2f"),
+        listPrice=gst.money(r.list_price_paise) if r.list_price_paise is not None else None,
+        priceBookId=str(r.price_book_id) if r.price_book_id else None,
     )
 
 
@@ -660,6 +679,12 @@ async def outputs(
     )
     seller = await seller_info(db, tenant_id)
     settings = await settings_of(db, tenant_id)
+    limits = await price_books.limits_for(
+        db,
+        tenant_id,
+        {int(q.owner_id or q.created_by or 0) for q in quotes},
+        settings.approval_above_pct,
+    )
     perms = actor.permissions if actor else []
     me = actor.user.id if actor else None
     out = []
@@ -704,8 +729,8 @@ async def outputs(
                 blendedDiscountPct=_pct(q.blended_discount_pct),
                 approval=qs.ApprovalOut(
                     state=q.approval_state,
-                    limitPct=_pct(settings.approval_above_pct)
-                    if settings.approval_above_pct is not None
+                    limitPct=_pct(limit)
+                    if (limit := limits.get(int(q.owner_id or q.created_by or 0))) is not None
                     else None,
                     requestedByName=names.get(q.approval_requested_by or 0),
                     requestedAt=q.approval_requested_at,
@@ -1028,8 +1053,9 @@ async def create_quote(
     db.add(quote)
     await db.flush()
     rows = _rows_from_deal(quote, items)
+    await price_books.apply_books(db, quote, rows, reprice=True)
     price(quote, rows)
-    refresh_approval(quote, rows, settings.approval_above_pct)
+    refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     db.add_all(rows)
     await db.flush()
     event(
@@ -1143,8 +1169,9 @@ async def update_quote(
         raise ApiError(
             "discount_too_high", "The quote discount is more than the items are worth.", 422
         )
+    await price_books.apply_books(db, quote, rows, reprice=False)
     price(quote, rows)
-    refresh_approval(quote, rows, settings.approval_above_pct)
+    refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     await _replace_rows(db, quote, rows)
     quote.lock_version = (quote.lock_version or 1) + 1
     quote.updated_at = now()
@@ -1165,8 +1192,9 @@ async def refresh_from_deal(db: AsyncSession, actor: Actor, quote_id: int) -> qs
         raise ApiError("quote_needs_items", "The deal has no pricing lines to quote.", 422)
     settings = await settings_of(db, quote.tenant_id)
     rows = _rows_from_deal(quote, items)
+    await price_books.apply_books(db, quote, rows, reprice=True)
     price(quote, rows)
-    refresh_approval(quote, rows, settings.approval_above_pct)
+    refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     await _replace_rows(db, quote, rows)
     quote.lock_version = (quote.lock_version or 1) + 1
     await db.flush()
@@ -1201,7 +1229,7 @@ async def duplicate_quote(db: AsyncSession, actor: Actor, quote_id: int) -> qs.Q
     await db.flush()
     rows = _copy_rows(quote, await lines_of(db, source))
     price(quote, rows)
-    refresh_approval(quote, rows, settings.approval_above_pct)
+    refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     db.add_all(rows)
     await db.flush()
     event(db, quote, "created", user_id=actor.user.id, details={"duplicateOf": source.number})
@@ -1512,7 +1540,7 @@ async def revise_quote(
     elif quote.valid_until is None or quote.valid_until < today():
         quote.valid_until = today() + timedelta(days=settings.default_validity_days)
     price(quote, rows)
-    refresh_approval(quote, rows, settings.approval_above_pct)
+    refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     quote.lock_version = (quote.lock_version or 1) + 1
     quote.updated_at = now()
     await db.flush()
