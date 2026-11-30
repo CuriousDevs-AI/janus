@@ -85,6 +85,59 @@ async def test_a_new_follow_up_replaces_the_open_one(
     assert str(follow_up_on) == "2026-12-03"
 
 
+async def test_a_follow_up_closes_the_automatic_contact_tasks(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    """The automation's and the AI's call or email is the contact the note records; a meeting the
+    rep planned by hand stays open, and the lead's date is the one the rep chose."""
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "p0-auto-follow")
+    lead_id = int(lead["id"])
+    async with admin_engine.begin() as db:
+        for kind, source, due in (
+            ("call", "automation", "2026-12-01 18:00+05:30"),
+            ("email", "ai", "2026-12-02 09:00+05:30"),
+            ("meeting", "manual", "2026-12-10 11:00+05:30"),
+        ):
+            await db.execute(
+                text(
+                    "INSERT INTO crm_activities (tenant_id, kind, subject, lead_id, source,"
+                    " due_at) SELECT tenant_id, :kind, :kind, id, :source,"
+                    " CAST(CAST(:due AS text) AS timestamptz) FROM leads WHERE id = :id"
+                ),
+                {"kind": kind, "source": source, "due": due, "id": lead_id},
+            )
+    sent = await client.post(
+        f"/v1/leads/{lead_id}/notes",
+        headers=owner.headers,
+        json={
+            "body": "Asked for the rate card, call back Thursday",
+            "nextFollowUpOn": "2026-12-03",
+        },
+    )
+    assert sent.status_code == 201, sent.text
+
+    async with admin_engine.connect() as db:
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT source, completed_at IS NULL, outcome_note FROM crm_activities"
+                    " WHERE lead_id = :id AND kind <> 'note' ORDER BY id"
+                ),
+                {"id": lead_id},
+            )
+        ).all()
+    assert [(r[0], r[1]) for r in rows] == [
+        ("automation", False),
+        ("ai", False),
+        ("manual", True),
+        ("follow_up", True),
+    ]
+    assert rows[0][2] == "Asked for the rate card, call back Thursday"
+    got = await client.get(f"/v1/leads/{lead_id}", headers=owner.headers)
+    assert got.json()["nextFollowUpOn"] == "2026-12-03"
+
+
 async def test_customer_and_lead_detail_load_with_their_activities(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

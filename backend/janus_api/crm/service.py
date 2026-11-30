@@ -2117,8 +2117,9 @@ async def add_note(
         tenant_id=tenant_id,
         details={"lead_id": lead.id, "next": str(data.nextFollowUpOn or "")},
     )
-    # Writing a follow-up means the rep did follow up: the open follow-up task this replaces is done,
-    # so tasks do not pile up and the lead's date always matches the Task Center.
+    # Writing a follow-up means the rep did follow up: the open follow-up task this replaces is
+    # done, and so are the calls and emails an automation or the AI planned to make contact, so
+    # tasks do not pile up and the lead's date is the one the rep chose. Hand-made tasks stay open.
     from janus_api.crm.activities import _sync_lead_follow_up
 
     open_follow_ups = (
@@ -2126,7 +2127,11 @@ async def add_note(
             select(Activity).where(
                 Activity.tenant_id == tenant_id,
                 Activity.lead_id == lead.id,
-                Activity.source == "follow_up",
+                or_(
+                    Activity.source == "follow_up",
+                    Activity.source.in_(("automation", "ai"))
+                    & Activity.kind.in_(("call", "email")),
+                ),
                 Activity.completed_at.is_(None),
                 Activity.deleted_at.is_(None),
             )
