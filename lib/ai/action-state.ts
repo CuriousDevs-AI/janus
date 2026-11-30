@@ -106,22 +106,28 @@ export function resultLine(action: ActionOut, view: CardView): string {
   }
 }
 
-/** The inputs' starting values: each editable field's value as text. */
-export function startValues(editable: ActionEditable[]): Record<string, string> {
-  return Object.fromEntries(editable.map((field) => [field.name, field.value === null || field.value === undefined ? "" : String(field.value)]));
+/** Turns a server value's text into an input's text (used for ISO → datetime-local). */
+export type ToInput = (field: ActionEditable, text: string) => string;
+const asIs: ToInput = (_field, text) => text;
+
+/** The inputs' starting values: each editable field's value as the text its input holds. */
+export function startValues(editable: ActionEditable[], toInput: ToInput = asIs): Record<string, string> {
+  return Object.fromEntries(editable.map((field) => [field.name, field.value === null || field.value === undefined || field.value === "" ? "" : toInput(field, String(field.value))]));
 }
 
 /**
  * The edited payload for approve: only the fields the person changed, each in the type the server
  * gave (numbers stay numbers; a cleared field is null). `toServer` turns an input's text into the
- * server's value (used for datetime-local → ISO in the company's zone). Empty when nothing changed.
+ * server's value (datetime-local → ISO in the company's zone); `toInput` is the way back, so an
+ * untouched field is never sent. Empty when nothing changed.
  */
 export function editedPayload(
   editable: ActionEditable[],
   values: Record<string, string>,
   toServer: (field: ActionEditable, text: string) => FieldValue = (_field, text) => text,
+  toInput: ToInput = asIs,
 ): Record<string, FieldValue> {
-  const start = startValues(editable);
+  const start = startValues(editable, toInput);
   const payload: Record<string, FieldValue> = {};
   for (const field of editable) {
     const text = (values[field.name] ?? "").trim();
