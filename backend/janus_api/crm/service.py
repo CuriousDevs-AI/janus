@@ -1265,6 +1265,7 @@ async def create_manual_lead(
     idempotency_key: str,
     crm_id: int | None = None,
     source: str = "manual",
+    source_label: str | None = None,
 ) -> tuple[LeadOut, bool]:
     """Creates a lead for the person who typed it in, once per key. Returns (lead, created)."""
     connection = await manual_connection(db, tenant_id)
@@ -1322,6 +1323,7 @@ async def create_manual_lead(
             source=source,
             actor_id=user_id,
             crm_id=crm_id,
+            source_label=source_label,
         )
     except ProcessingError as error:
         raise ApiError(

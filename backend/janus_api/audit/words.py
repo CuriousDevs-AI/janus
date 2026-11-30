@@ -129,6 +129,8 @@ WORDS: dict[str, str] = {
     "api_key.revoked": "Revoked an API key",
     "ai.credential_saved": "Saved an AI provider key",
     "ai.credential_deleted": "Removed an AI provider key",
+    "ai.action_approved": "Approved a change Janus Intelligence prepared",
+    "ai.action_rejected": "Cancelled a change Janus Intelligence prepared",
     "knowledge.review_setting": "Changed how knowledge is reviewed",
     # People and access
     "invitation.resent": "Resent an invitation",

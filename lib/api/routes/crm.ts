@@ -16,6 +16,8 @@ export const crmRoutes: RegExp[] = [
   /^deals\/(board|bulk)$/,
   /^contacts\/bulk-(assign|stage|tag)$/,
   /^crm\/views(\/\d+)?$/,
+  // Janus Intelligence proposals: list own, approve, cancel.
+  /^ai\/actions(\/\d{1,18}\/(approve|reject))?$/,
 ];
 
 /** CRM list exports, passed through to the browser as files rather than JSON. */
