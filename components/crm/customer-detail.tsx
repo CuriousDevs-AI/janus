@@ -1247,7 +1247,7 @@ export function CustomerDetailPanel({
                     ["Paid", account.data.paid ? formatCurrencyINR(Number(account.data.paid)) : "—", "Received", "bg-emerald-500"],
                     ["Credited", account.data.credited ? formatCurrencyINR(Number(account.data.credited)) : "—", "Credit notes", "bg-violet-500"],
                     ["Due", account.data.due ? formatCurrencyINR(Number(account.data.due)) : "—", "Outstanding", "bg-amber-500"],
-                  ] as const).map(([label, value, desc, dot]) => (
+                  ] as const).filter(([label]) => account.data?.full || label === "Invoices").map(([label, value, desc, dot]) => (
                     <div key={label} className="rounded-lg border border-border bg-surface px-4 py-3.5">
                       <div className="flex items-center gap-1.5">
                         <span className={cn("size-1.5 rounded-full", dot)} />
@@ -1258,6 +1258,9 @@ export function CustomerDetailPanel({
                     </div>
                   ))}
                 </div>
+                {!account.data.full && (
+                  <p className="text-xs text-muted-foreground">Amounts need Finance access, so they are not shown here. Ask Finance whether {name} has paid.</p>
+                )}
 
                 {/* Overdue alert */}
                 {account.data.overdueInvoices > 0 && (
