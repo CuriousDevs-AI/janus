@@ -263,3 +263,26 @@ async def test_one_company_never_sees_anothers_webhooks(
     assert await outbound.deliver_once(worker)
     assert len(receiver.calls) == 1
     assert json.loads(receiver.calls[0].content)["data"]["customer"]["phone"] == "+919811166602"
+
+
+async def test_a_refused_address_says_why_and_which_field(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """A 422 carries the validator's own sentence and the field, not a bare "Invalid request."."""
+    owner = await signup(client, mailbox)
+    refused = await client.post(
+        "/v1/developers/webhooks",
+        headers=owner.headers,
+        json={"url": "http://localhost:5555", "description": "", "events": ["lead.created"]},
+    )
+    assert refused.status_code == 422
+    error = refused.json()["error"]
+    assert error["code"] == "validation_error"
+    assert error["message"].startswith("Janus cannot call this address: ")
+    assert error["detail"] == {"field": "url"}
+    no_events = await client.post(
+        "/v1/developers/webhooks",
+        headers=owner.headers,
+        json={"url": "https://hooks.example.com/janus", "events": []},
+    )
+    assert no_events.json()["error"]["message"] == "Check events."

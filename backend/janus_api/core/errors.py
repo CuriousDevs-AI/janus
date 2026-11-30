@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -45,9 +46,7 @@ def install_errors(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
-        return JSONResponse(
-            {"error": {"code": "validation_error", "message": "Invalid request."}}, status_code=422
-        )
+        return JSONResponse({"error": _first_problem(error)}, status_code=422)
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, error: HTTPException) -> JSONResponse:
@@ -84,6 +83,27 @@ def install_errors(app: FastAPI) -> None:
             {"error": {"code": "internal_error", "message": "An unexpected error occurred."}},
             status_code=500,
         )
+
+
+def _first_problem(error: RequestValidationError) -> dict[str, object]:
+    """The first thing wrong with a request, in words the screen can show: a validator's own
+    sentence (a ValueError it raised), else which field to check. The input is never echoed."""
+    problems = error.errors()
+    if not problems:
+        return {"code": "validation_error", "message": "Check what you entered and try again."}
+    first = problems[0]
+    names = [str(part) for part in first.get("loc", ()) if isinstance(part, str)]
+    field = names[-1] if names and names[-1] not in ("body", "query", "path") else ""
+    if first.get("type") == "value_error":
+        message = str(first.get("msg", "")).removeprefix("Value error, ")
+    elif field:
+        message = f"Check {re.sub(r'(?<!^)(?=[A-Z])', ' ', field).replace('_', ' ').lower()}."
+    else:
+        message = "Check what you entered and try again."
+    body: dict[str, object] = {"code": "validation_error", "message": message}
+    if field:
+        body["detail"] = {"field": field}
+    return body
 
 
 class ProcessingError(Exception):
