@@ -14,7 +14,8 @@ import { StatTile, FilterChips, workspaceHref } from "@/components/shared/stat-t
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import type { CrmProduct } from "@/lib/api/types";
-import { CHECK_RATES, GST_RATES } from "@/lib/api/quotes-types";
+import { CHECK_RATES, GST_RATES, toPaise } from "@/lib/api/quotes-types";
+import { formatMoney, formatNumber } from "@/lib/format";
 import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -34,6 +35,17 @@ const UNITS = ["unit", "piece", "hour", "day", "month", "year", "kg", "litre", "
 const CATEGORIES = ["all", "in-house", "external", "service"] as const;
 type ProductCategory = (typeof CATEGORIES)[number];
 type ViewMode = "table" | "grid";
+
+/** A catalogue price exactly, to the paisa: ₹185.50, ₹1,20,000. */
+const price = (value: string | number) => formatMoney(value);
+
+/** The price with GST, worked in paise and rounded to the paisa, as the quote does (crm/gst.py). */
+function withTax(unitPrice: string, taxPct: string): number {
+  return Math.round(toPaise(unitPrice) * (1 + (Number(taxPct) || 0) / 100)) / 100;
+}
+
+/** A GST rate as people write it: 18%, 0.25%. */
+const rate = (taxPct: string) => `${formatNumber(Number(taxPct), { maximumFractionDigits: 2 })}%`;
 
 function inferCategory(p: CrmProduct): "in-house" | "external" | "service" {
   const d = `${p.name} ${p.description}`.toLowerCase();
@@ -303,7 +315,7 @@ function Products() {
               <TableBody>
                 {filtered.map((p) => {
                   const cat = inferCategory(p);
-                  const priceWithTax = Number(p.unitPrice) * (1 + Number(p.taxPct) / 100);
+                  const priceWithTax = withTax(p.unitPrice, p.taxPct);
                   return (
                     <TableRow key={p.id} className={cn("group", !p.active && "opacity-50", selectedIds.has(p.id) && "bg-accent-muted/30")}>
                       {canWrite && <TableCell><Checkbox checked={selectedIds.has(p.id)} onCheckedChange={() => toggleSelect(p.id)} /></TableCell>}
@@ -317,9 +329,9 @@ function Products() {
                       <TableCell>
                         {p.sku ? <span className="text-xs font-mono bg-surface-2 rounded px-1.5 py-0.5">{p.sku}</span> : <span className="text-xs text-muted-foreground/50">—</span>}
                       </TableCell>
-                      <TableCell className="text-right font-semibold tabular-nums">{formatCurrencyINR(Number(p.unitPrice))}</TableCell>
-                      <TableCell className="text-right tabular-nums text-muted-foreground">{p.taxPct}%</TableCell>
-                      <TableCell className="text-right tabular-nums text-xs text-muted-foreground">{formatCurrencyINR(priceWithTax)}</TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">{price(p.unitPrice)}</TableCell>
+                      <TableCell className="text-right tabular-nums text-muted-foreground">{rate(p.taxPct)}</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs text-muted-foreground">{price(priceWithTax)}</TableCell>
                       <TableCell><span className="capitalize text-xs text-muted-foreground">{p.unit}</span></TableCell>
                       <TableCell><Badge variant={p.active ? "success" : "neutral"}>{p.active ? "Active" : "Inactive"}</Badge></TableCell>
                       <TableCell>
@@ -342,7 +354,7 @@ function Products() {
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {filtered.map((p) => {
               const cat = inferCategory(p);
-              const priceWithTax = Number(p.unitPrice) * (1 + Number(p.taxPct) / 100);
+              const priceWithTax = withTax(p.unitPrice, p.taxPct);
               return (
                 <article key={p.id} className={cn("group flex flex-col rounded-xl border border-border bg-surface p-4 transition-all hover:shadow-md hover:border-border-strong", !p.active && "opacity-50")} onClick={() => setPreview(p)}>
                   <div className="flex items-start justify-between gap-2">
@@ -357,11 +369,11 @@ function Products() {
                   </div>
                   <div className="mt-3 pt-3 border-t border-border/50">
                     <div className="flex items-baseline gap-1">
-                      <span className="text-lg font-bold tabular-nums">{formatCurrencyINR(Number(p.unitPrice))}</span>
+                      <span className="text-lg font-bold tabular-nums">{price(p.unitPrice)}</span>
                       <span className="text-[10px] text-muted-foreground">/{p.unit}</span>
                     </div>
                     <div className="flex items-center gap-3 mt-1.5 text-[11px] text-muted-foreground">
-                      {Number(p.taxPct) > 0 && <span className="flex items-center gap-0.5"><Tag className="size-2.5" /> {p.taxPct}% tax → {formatCurrencyINR(priceWithTax)}</span>}
+                      {Number(p.taxPct) > 0 && <span className="flex items-center gap-0.5"><Tag className="size-2.5" /> {rate(p.taxPct)} tax → {price(priceWithTax)}</span>}
                       {p.sku && <span className="flex items-center gap-0.5"><Hash className="size-2.5" /> {p.sku}</span>}
                     </div>
                   </div>
@@ -407,13 +419,13 @@ function Products() {
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-lg border border-border bg-surface-2 p-3">
                   <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Unit Price</span>
-                  <span className="mt-1 block text-lg font-bold tabular-nums">{formatCurrencyINR(Number(preview.unitPrice))}</span>
+                  <span className="mt-1 block text-lg font-bold tabular-nums">{price(preview.unitPrice)}</span>
                   <span className="text-xs text-muted-foreground">per {preview.unit}</span>
                 </div>
                 <div className="rounded-lg border border-border bg-surface-2 p-3">
                   <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">With Tax</span>
-                  <span className="mt-1 block text-lg font-bold tabular-nums">{formatCurrencyINR(Number(preview.unitPrice) * (1 + Number(preview.taxPct) / 100))}</span>
-                  <span className="text-xs text-muted-foreground">{preview.taxPct}% GST</span>
+                  <span className="mt-1 block text-lg font-bold tabular-nums">{price(withTax(preview.unitPrice, preview.taxPct))}</span>
+                  <span className="text-xs text-muted-foreground">{rate(preview.taxPct)} GST</span>
                 </div>
               </div>
             </div>
@@ -487,7 +499,7 @@ function Products() {
               </div>
               {editing.unitPrice && Number(editing.unitPrice) > 0 && Number(editing.taxPct) > 0 && (
                 <div className="rounded-md bg-surface-2 px-3 py-2 text-xs text-muted-foreground">
-                  Price with tax: <span className="font-semibold text-foreground">{formatCurrencyINR(Number(editing.unitPrice) * (1 + Number(editing.taxPct) / 100))}</span>
+                  Price with tax: <span className="font-semibold text-foreground">{price(withTax(String(editing.unitPrice), String(editing.taxPct ?? 0)))}</span>
                 </div>
               )}
               <div>
