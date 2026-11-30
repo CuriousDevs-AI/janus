@@ -30,6 +30,7 @@ import { ActivityForm } from "./activity-form";
 import { TagsManager } from "./tags-manager";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
 import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
@@ -1003,6 +1004,7 @@ export function CustomerDetailPanel({
               </div>
             </div>
             <div className="mt-5"><CustomFieldsCard entity="contact" id={contactId} /></div>
+            <div className="mt-5 flex flex-col gap-4 empty:hidden"><RelatedRecords kind="customer" id={contactId} label={name} className="border border-border bg-surface p-4" /></div>
           </TabsContent>
 
           {/* ── Activity (merged: activities + follow-ups + notes) ── */}

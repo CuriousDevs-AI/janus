@@ -7,6 +7,7 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  Boxes,
   CalendarCheck,
   Bot,
   Building2,
@@ -25,6 +26,7 @@ import {
   Mail,
   Monitor,
   LayoutDashboard,
+  LayoutTemplate,
   LifeBuoy,
   MessageCircle,
   OctagonAlert,
@@ -124,6 +126,10 @@ export const crmNavSections: NavSection[] = [
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
       // How leads are scored and graded Hot, Warm or Cold: rules, a learned model, or both.
       { label: "Lead Scoring", href: "/lead-scoring", icon: Gauge, requiredPermission: "settings:manage" },
+      // The company's own record types (site visits, machines…); each lists under "Custom records".
+      { label: "Custom Objects", href: "/custom-objects", icon: Boxes, requiredPermission: "settings:manage" },
+      // Sections and order of the company's own fields on lead, deal, customer and custom pages.
+      { label: "Page Layouts", href: "/page-layouts", icon: LayoutTemplate, requiredPermission: "settings:manage" },
       // The product catalogue (/products) is opened from here: quotes and deals pick from it.
       { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage", alsoFor: ["/products"] },
     ],

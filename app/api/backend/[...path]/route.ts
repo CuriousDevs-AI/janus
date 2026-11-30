@@ -16,13 +16,15 @@ import { teamRoutes } from "@/lib/api/routes/team";
 import { emailTrackingRoutes } from "@/lib/api/routes/email-tracking";
 import { scoringRoutes } from "@/lib/api/routes/scoring";
 import { calendarRoutes, publicBookingRoute } from "@/lib/api/routes/calendar";
+import { customObjectRoutes, customObjectDownloads } from "@/lib/api/routes/custom-objects";
 import { sessionCookieNames } from "@/lib/session-cookies";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
 const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
   ...pluginsRoutes, ...importsRoutes, ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes,
-  ...crmRoutes, ...teamRoutes, ...emailTrackingRoutes, ...scoringRoutes, ...calendarRoutes];
+  ...crmRoutes, ...teamRoutes, ...emailTrackingRoutes, ...scoringRoutes, ...calendarRoutes,
+  ...customObjectRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
 const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification", "auth/two-step"]);
@@ -99,7 +101,7 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
     }
     // A CRM list export (CSV or Excel) streams through as the file the API built.
-    if (upstream.ok && request.method === "GET" && crmDownloads.some((pattern) => pattern.test(route))) {
+    if (upstream.ok && request.method === "GET" && [...crmDownloads, ...customObjectDownloads].some((pattern) => pattern.test(route))) {
       return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
     }
     if (streaming && upstream.ok) {

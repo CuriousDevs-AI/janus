@@ -18,6 +18,7 @@ import {
   appendWorkspace,
   getNavSectionsForWorkspace,
   type NavItem,
+  type NavSection,
 } from "@/lib/nav-config";
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
@@ -26,6 +27,7 @@ import { useCollapsed } from "@/lib/use-collapsed";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
+import { coIcon, type CustomObject } from "@/lib/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { managesBusiness, mayOpenWorkspace, PORTFOLIO_ROLES } from "@/lib/access";
 import { TeamChatSidebarList } from "@/components/team/chat-list";
@@ -83,7 +85,25 @@ export function SidebarNav({
   // instead (the server refuses its pages too); its records are kept.
   const switchedOff = OPERATIONAL_WORKSPACES.includes(workspaceId) && workspacesApi.data !== undefined && !workspacesApi.data.some((item) => item.status === "active" && item.type === workspaceId.replaceAll("-", "_"));
   const effectiveWorkspaceId = hasActiveWorkspace && !switchedOff ? workspaceId : "business";
-  const rawNavSections = getNavSectionsForWorkspace(effectiveWorkspaceId);
+  // CRM & Sales → Custom records: one item per custom object this person may see (the server
+  // lists only those their role may view), right under CRM & Sales.
+  const crmReader = effectiveWorkspaceId === "crm-sales" && (session.permissions.includes("*") || session.permissions.includes("leads:read_own"));
+  const customObjectsApi = useApi<CustomObject[]>(crmReader ? "/custom-objects" : null);
+  const reloadCustomObjects = customObjectsApi.reload;
+  React.useEffect(() => {
+    window.addEventListener("janus:custom-objects-changed", reloadCustomObjects);
+    return () => window.removeEventListener("janus:custom-objects-changed", reloadCustomObjects);
+  }, [reloadCustomObjects]);
+  const customObjects = crmReader ? customObjectsApi.data : undefined;
+  const rawNavSections = React.useMemo(() => {
+    const base = getNavSectionsForWorkspace(effectiveWorkspaceId);
+    if (effectiveWorkspaceId !== "crm-sales" || !customObjects?.length) return base;
+    const records: NavSection = {
+      title: "Custom records",
+      items: customObjects.map((o) => ({ label: o.plural, href: `/records/${o.key}`, icon: coIcon(o.icon), requiredPermission: "leads:read_own" })),
+    };
+    return [base[0], records, ...base.slice(1)];
+  }, [effectiveWorkspaceId, customObjects]);
   // Your own sidebar choices (Workspaces → My view), read again whenever they change.
   const [sidebarPrefs, setSidebarPrefs] = React.useState<Record<string, { hidden?: string[]; collapsed?: string[]; sectionOrder?: string[] }>>({});
   React.useEffect(() => {

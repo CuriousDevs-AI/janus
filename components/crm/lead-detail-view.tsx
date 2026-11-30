@@ -19,6 +19,7 @@ import { ActivityForm } from "@/components/crm/activity-form";
 import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
 import { lastActivity, trackingDetail, trackingLine, useTrackedEmails } from "@/components/crm/email-tracking";
 import { DealItemsEditor } from "@/components/crm/deal-items";
 import { FollowUpBox, followUpWords } from "@/components/crm/follow-up";
@@ -700,6 +701,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         {tagsCard}
         {documents}
         <CustomFieldsCard entity="lead" id={String(leadData.id)} />
+        <RelatedRecords kind="lead" id={String(leadData.id)} label={displayName} />
         {customer}
         {editDialog}
         {activityForm}
@@ -724,6 +726,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           {requirement}
           {documents}
           <CustomFieldsCard entity="lead" id={String(leadData.id)} />
+          <RelatedRecords kind="lead" id={String(leadData.id)} label={displayName} />
         </div>
         <aside className="flex min-w-0 flex-col gap-5">
           <AIRecordPanel kind="lead" id={String(leadData.id)} />
