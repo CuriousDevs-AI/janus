@@ -3,8 +3,8 @@
 import * as React from "react";
 import "@xyflow/react/dist/style.css";
 import "./workflow-flow.css";
-import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, MiniMap, Panel, Position, ReactFlow, ReactFlowProvider, getBezierPath, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from "@xyflow/react";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, Clock, Map as MapIcon, Maximize, MessageSquare, Minus, Pencil, Plus, Power, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, MiniMap, Panel, Position, ReactFlow, ReactFlowProvider, getBezierPath, useReactFlow, type Edge, type EdgeProps, type Node, type NodeChange, type NodeProps } from "@xyflow/react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Clock, LayoutGrid, Map as MapIcon, Maximize, MessageSquare, Minus, Pencil, Plus, Power, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { triggerWords } from "@/components/business/workflow-trigger-form";
 import { STEP_ICONS, stepSummary, type CanvasProps } from "@/components/business/workflow-canvas";
 import { pathKey, pathLabel, withAiVariables, type AutomationCatalog, type RunStep, type StepPath, type WorkflowStep } from "@/lib/api/automations-types";
@@ -23,7 +23,7 @@ const VGAP = 44;
 const ADD = 30;
 const JOIN = 12;
 const GLIDE_MS = 170;
-const READABLE = 0.7;
+const READABLE = 0.9;
 
 type Tone = "condition" | "pause" | "ai" | "plain";
 type ResultTone = "ok" | "fail" | "wait" | "skipped";
@@ -215,7 +215,7 @@ const TriggerNodeView = React.memo(function TriggerNodeView({ data, height }: No
       className={`flex size-full flex-col border border-l-4 bg-surface p-2.5 text-left outline-none transition-[border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-accent ${data.selected ? "border-accent border-l-accent ring-1 ring-accent" : "border-border border-l-accent hover:border-accent-border hover:border-l-accent"}`}>
       <span className="flex items-center gap-2">
         <span className="flex size-7 shrink-0 items-center justify-center bg-accent text-accent-foreground"><Zap className="size-4" aria-hidden /></span>
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-accent">Trigger · starts when</span>
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-accent">Trigger · starts when</span>
       </span>
       <span className="mt-1.5 line-clamp-2 text-sm font-medium leading-5">{data.text}</span>
       {data.result && <ResultLine result={data.result} />}
@@ -248,7 +248,7 @@ const StepNodeView = React.memo(function StepNodeView({ data, height }: NodeProp
       className={`flex size-full flex-col border bg-surface p-2.5 text-left outline-none transition-[border-color,box-shadow,opacity] focus-visible:ring-2 focus-visible:ring-accent ${data.selected ? "border-accent ring-1 ring-accent" : data.issue ? "border-warning/70 hover:border-warning" : "border-border hover:border-accent-border"} ${data.disabled || data.result?.tone === "skipped" ? "opacity-60" : ""}`}>
       <span className="flex items-center gap-2">
         <span className={`relative flex size-7 shrink-0 items-center justify-center ${TONES[data.tone]}`}><Icon className="size-4" aria-hidden />{data.ai && data.action !== "ai_classify" && <Sparkles className="absolute -right-1 -top-1 size-3 text-accent" aria-hidden />}</span>
-        <span className="min-w-0 flex-1 truncate text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{data.label}{data.ai ? " · AI" : ""}</span>
+        <span className="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{data.label}{data.ai ? " · AI" : ""}</span>
         {chip && <span className={`flex shrink-0 items-center gap-1 border px-1 text-[10px] font-medium leading-4 ${chip === "Off" ? "border-border text-muted-foreground" : "border-warning/50 bg-warning-muted text-warning"}`} title={data.issue ?? undefined}>{chip !== "Off" && <AlertTriangle className="size-2.5" aria-hidden />}{chip}</span>}
       </span>
       <span className="mt-1.5 truncate text-sm font-medium leading-5">{data.title}</span>
@@ -298,24 +298,51 @@ function ViewButton({ label, pressed, onClick, children }: { label: string; pres
   return <button type="button" aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} className={`flex size-8 items-center justify-center border-r border-border last:border-r-0 hover:bg-surface-2 hover:text-foreground ${pressed ? "text-accent" : "text-muted-foreground"}`}>{children}</button>;
 }
 
+function readMoved(key?: string): Record<string, { x: number; y: number }> {
+  if (!key) return {};
+  try { return JSON.parse(window.localStorage.getItem(key) ?? "{}") ?? {}; } catch { return {}; }
+}
+function writeMoved(key: string | undefined, value: Record<string, { x: number; y: number }>) {
+  if (!key) return;
+  try { if (Object.keys(value).length) window.localStorage.setItem(key, JSON.stringify(value)); else window.localStorage.removeItem(key); } catch { /* storage off: positions last this visit */ }
+}
+
 const nodeTypes = { step: StepNodeView, trigger: TriggerNodeView, add: AddNodeView, join: JoinNodeView };
 const edgeTypes = { flow: FlowEdgeView };
 
 const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
-export type FlowCanvasProps = CanvasProps & { onToggle: (path: StepPath) => void; onDeselect: () => void; onUndo?: () => void; onRedo?: () => void; overlay?: { title: string; note?: string; onClear: () => void } | null };
+export type FlowCanvasProps = CanvasProps & { layoutKey?: string; onToggle: (path: StepPath) => void; onDeselect: () => void; onUndo?: () => void; onRedo?: () => void; overlay?: { title: string; note?: string; onClear: () => void } | null };
 
 function Flow(props: FlowCanvasProps) {
   const { trigger, steps, selected, results, problems, overlay } = props;
   const catalog = React.useMemo(() => withAiVariables(props.catalog, steps), [props.catalog, steps]);
   const problemKey = problems.join("\n");
   const built = React.useMemo(() => build({ trigger, steps, catalog, selected, results, problems: problemKey ? problemKey.split("\n") : [] }), [trigger, steps, catalog, selected, results, problemKey]);
-  const stableNodes = useStable(built.nodes, sameNode);
+  // Cards people dragged keep their place (per workflow, in this browser); "Tidy up" clears it.
+  const [moved, setMoved] = React.useState<Record<string, { x: number; y: number }>>(() => readMoved(props.layoutKey));
+  const placed = React.useMemo(() => built.nodes.map((node) => moved[node.id] ? { ...node, position: moved[node.id] } : node), [built.nodes, moved]);
+  const stableNodes = useStable(placed, sameNode);
   const edges = useStable(built.edges, sameEdge);
-  const nodes = useGlide(stableNodes);
+  const glided = useGlide(stableNodes);
+  const [dragging, setDragging] = React.useState<Record<string, { x: number; y: number }>>({});
+  const nodes = React.useMemo(() => Object.keys(dragging).length ? glided.map((node) => dragging[node.id] ? { ...node, position: dragging[node.id] } : node) : glided, [glided, dragging]);
+  const onNodesChange = React.useCallback((changes: NodeChange<FlowNode>[]) => {
+    for (const change of changes) {
+      if (change.type !== "position" || !change.position) continue;
+      const { id, position } = change;
+      if (change.dragging) setDragging((now) => ({ ...now, [id]: position }));
+      else {
+        setDragging((now) => { const rest = { ...now }; delete rest[id]; return rest; });
+        setMoved((now) => { const next = { ...now, [id]: position }; writeMoved(props.layoutKey, next); return next; });
+      }
+    }
+  }, [props.layoutKey]);
+  const tidy = React.useCallback(() => { setMoved({}); writeMoved(props.layoutKey, {}); }, [props.layoutKey]);
   const flow = useReactFlow();
   const wrapper = React.useRef<HTMLDivElement>(null);
-  const [minimap, setMinimap] = React.useState(true);
+  // The map earns its space only on long workflows; it can be shown any time.
+  const [minimap, setMinimap] = React.useState(() => stableNodes.length > 10);
   const [ready, setReady] = React.useState(false);
 
   /** Fits the whole workflow on screen. On first open a long workflow is not shrunk past reading
@@ -400,7 +427,7 @@ function Flow(props: FlowCanvasProps) {
     <div ref={wrapper} className={`janus-flow relative size-full transition-opacity duration-150 ${ready ? "opacity-100" : "opacity-0"}`} onKeyDown={onKeyDown}>
       <ReactFlow<FlowNode, FlowEdge> nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         onInit={() => { fitScreen(true, 0); setReady(true); }} minZoom={0.1} maxZoom={1.75}
-        nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} disableKeyboardA11y
+        nodesDraggable onNodesChange={onNodesChange} nodeDragThreshold={4} nodesConnectable={false} elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} disableKeyboardA11y
         panOnDrag panOnScroll zoomOnScroll={false} zoomOnPinch zoomOnDoubleClick={false} deleteKeyCode={null} selectionKeyCode={null} multiSelectionKeyCode={null}
         onPaneClick={() => { if (latest.current.selected) latest.current.onDeselect(); }}
         attributionPosition="top-right" aria-label="Workflow canvas">
@@ -417,6 +444,7 @@ function Flow(props: FlowCanvasProps) {
             <ViewButton label="Zoom in" onClick={() => void flow.zoomIn({ duration: 160 })}><Plus className="size-4" /></ViewButton>
             <ViewButton label="Zoom out" onClick={() => void flow.zoomOut({ duration: 160 })}><Minus className="size-4" /></ViewButton>
             <ViewButton label="Fit to screen" onClick={() => fitScreen(false)}><Maximize className="size-4" /></ViewButton>
+            {Object.keys(moved).length > 0 && <ViewButton label="Tidy up: put every card back in its place" onClick={tidy}><LayoutGrid className="size-4" /></ViewButton>}
             <ViewButton label={minimap ? "Hide the map" : "Show the map"} pressed={minimap} onClick={() => setMinimap((on) => !on)}><MapIcon className="size-4" /></ViewButton>
           </div>
         </Panel>
