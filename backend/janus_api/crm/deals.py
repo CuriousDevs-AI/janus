@@ -18,7 +18,7 @@ from janus_api.core import paging
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
-from janus_api.crm.field_security import searchable
+from janus_api.crm.field_security import safe_sort, searchable
 from janus_api.crm.models import Activity, Contact, Deal, DealHistory, DealItem, DealSplit, Lead
 from janus_api.crm.service import set_lost, visible_owners
 
@@ -222,7 +222,9 @@ async def filtered(
 
 
 def _deal_sort(sort: str | None) -> list[paging.SortKey]:
-    """Recently changed first by default, so today's work is on the first page."""
+    """Recently changed first by default, so today's work is on the first page. By value only
+    when the asker may see it (field access): otherwise the order would tell it."""
+    sort = safe_sort(sort)
     if sort == "newest":
         return [paging.SortKey(Deal.id, descending=True)]
     if sort == "oldest":

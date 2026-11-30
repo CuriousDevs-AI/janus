@@ -22,7 +22,7 @@ from janus_api.core import paging
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, schemas
-from janus_api.crm.field_security import searchable
+from janus_api.crm.field_security import safe_sort, searchable
 from janus_api.crm.models import (
     Activity,
     Contact,
@@ -486,7 +486,9 @@ def _score_column() -> Any:
 
 
 def _lead_sort(sort: str | None) -> list[paging.SortKey]:
-    """The lead list's order; every option ends with the id so it is total."""
+    """The lead list's order; every option ends with the id so it is total. By score only when
+    the asker may see it (field access)."""
+    sort = safe_sort(sort)
     if sort == "follow_up":
         return [paging.SortKey(Lead.next_follow_up_on), paging.SortKey(Lead.id)]
     if sort == "last_activity":
@@ -1724,7 +1726,8 @@ async def list_customers(
         ],
         "follow_up": [paging.SortKey(sub.c.next_follow_up_on), paging.SortKey(sub.c.contact_id)],
     }.get(
-        sort or "",
+        # By value only when the asker may see deal value (field access).
+        safe_sort(sort) or "",
         [
             paging.SortKey(sub.c.last_activity_at, descending=True),
             paging.SortKey(sub.c.contact_id),

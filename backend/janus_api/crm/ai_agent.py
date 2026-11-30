@@ -322,6 +322,10 @@ async def list_records(db: AsyncSession, asker: acts.Asker, args: dict[str, Any]
         return {"error": "Give kind lead or deal."}
     sort = str(args.get("sort") or ("biggest" if kind == "deal" else "newest"))
     sort = sort if sort in SORTS else "newest"
+    # Deals by value only when the asker may see deal value: otherwise the order would tell it.
+    by_value_hidden = kind == "deal" and sort == "biggest" and not field_security.safe_sort(sort)
+    if by_value_hidden:
+        sort = "newest"
     open_only = args.get("open_only", True) is not False
     stage = str(args.get("stage") or "").strip().casefold().replace(" ", "_")
     owner = str(args.get("owner") or "any").strip().casefold()
@@ -427,6 +431,11 @@ async def list_records(db: AsyncSession, asker: acts.Asker, args: dict[str, Any]
     out: dict[str, Any] = {"total": int(total or 0), "shown": len(records), "records": records}
     if not records:
         out["note"] = "None in the salesperson's CRM match."
+    elif by_value_hidden:
+        out["note"] = (
+            "Deal value is hidden for the salesperson's role, so these are the newest deals, not"
+            " the biggest. Say so; do not guess which is biggest."
+        )
     cleaned: dict[str, Any] = _json(out)
     return cleaned
 

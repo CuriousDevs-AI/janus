@@ -780,6 +780,8 @@ async def sales_for(  # noqa: C901
         for row in found.rows:
             if row.href and row.href.startswith(("/leads", "/deals")):
                 row.href = link
+        if await deal_value_hidden(db, tenant_id, user_id):
+            found = without_deal_value(found)
     return found
 
 
@@ -790,3 +792,37 @@ def with_books(sales: Figures, company: Figures | None) -> Figures:
         return sales
     extra = [row for row in company.rows if row.label not in {r.label for r in sales.rows}]
     return sales.model_copy(update={"rows": [*sales.rows, *extra]})
+
+
+# ── Deal value hidden by the reader's CRM role (crm/field_security) ──
+HIDDEN = "Hidden for your role"
+# Rows whose figure is the CRM's deal value; the Finance rows beside them are the books, not deals.
+DEAL_VALUE_ROWS = frozenset({"Won value", "Open pipeline"})
+
+
+async def deal_value_hidden(db: AsyncSession, tenant_id: int, user_id: int) -> bool:
+    """Whether this person's role in this company hides deal value. Read in the company's own
+    context, so it works in the worker as on a page."""
+    from janus_api.core.tenancy import set_context
+    from janus_api.crm.field_security import hidden_for
+
+    await set_context(db, user_id=user_id, tenant_id=tenant_id)
+    return "amount" in await hidden_for(db, tenant_id, user_id)
+
+
+def without_deal_value(found: Figures | None) -> Figures | None:
+    """The figures with every deal-value figure replaced by "Hidden for your role"; counts stay."""
+    if found is None:
+        return None
+    rows = []
+    for row in found.rows:
+        if row.label in DEAL_VALUE_ROWS:
+            row = row.model_copy(update={"value": HIDDEN, "before": None, "change": None})
+        elif row.label == "Won, all time":
+            # "12 · ₹4.50 L": the count stays.
+            row = row.model_copy(update={"value": row.value.split(" · ")[0]})
+        elif row.value.endswith(" won") and "₹" in row.value:
+            # A rep's line in Rep performance: what they won, in rupees.
+            row = row.model_copy(update={"value": HIDDEN})
+        rows.append(row)
+    return found.model_copy(update={"rows": rows})

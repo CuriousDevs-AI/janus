@@ -118,7 +118,15 @@ async def send(db: AsyncSession, claim: Any) -> None:
             .limit(SHOWN)
         )
     ).all()
-    items = [(str(s), str(c or ""), d, bool(a)) for s, c, d, a in rows]
+    # A task's subject is free text ("Call 98765 43210 about the ₹4 L order"): what this
+    # person's role hides is taken out of it, as on their screen (crm/field_security).
+    from janus_api.crm import field_security
+
+    hidden = await field_security.hidden_for(db, claim.tenant_id, claim.user_id)
+    items = [
+        (field_security.scrub_text(str(s), hidden), str(c or ""), d, bool(a))
+        for s, c, d, a in rows
+    ]
     subject, body = compose(claim.name, overdue, due_today, items)
     try:
         await email.get_sender().send(claim.email, subject, body)

@@ -39,7 +39,7 @@ from janus_api.crm import (
 from janus_api.crm import (
     template_schemas as tpl_schemas,
 )
-from janus_api.crm.field_security import FieldSecureRoute
+from janus_api.crm.field_security import FieldSecureRoute, current, refuse_claim
 from janus_api.crm.models import ContactEntry, Lead
 from janus_api.crm.record_access import ensure_visible
 from janus_api.org.overview import CompanyCalendar, company_calendar
@@ -83,6 +83,9 @@ AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
 
 @router.post("/leads/{lead_id}/claim", response_model=schemas.LeadOut)
 async def claim_lead(lead_id: Identifier, actor: Writer, db: Db) -> schemas.LeadOut:
+    # Taking a lead sets its owner: not for a role that may not change who owns a lead.
+    if "owner" in current().locked:
+        raise refuse_claim()
     return await service.claim_lead(
         db, actor.session.tenant_id, actor.user.id, actor.permissions, lead_id
     )

@@ -107,8 +107,13 @@ async def build(
         f" compared with {day(period.previousStart)} to {day(period.previousEnd)}. Money owed,"
         f" late or due is as of {day(today.isoformat())}.",
     ]
+    from janus_api.business.report_figures import deal_value_hidden
+
     for company in week.companies:
-        lines += ["", company.name, *company_lines(company)]
+        # Deal value hidden by their CRM role in that company: no won value or pipeline in rupees.
+        shown = not await deal_value_hidden(db, int(company.id), user_id)
+        lines += ["", company.name, *company_lines(company, deal_value=shown)]
+    await set_context(db, user_id=user_id, tenant_id=current_tenant)
     frontend = get_settings().frontend_url.rstrip("/")
     lines += [
         "",
@@ -121,17 +126,25 @@ async def build(
     return schemas.DigestPreview(subject=subject, body="\n".join(lines))
 
 
-def company_lines(company: schemas.CompanySummary) -> list[str]:
+def company_lines(company: schemas.CompanySummary, deal_value: bool = True) -> list[str]:
     """One company in the email: what happened in the week, then what needs the owner now. Money
     lines only where the person's role includes money; a company that does not sell gets its cash
-    and filings, not leads and pipeline."""
+    and filings, not leads and pipeline. Without `deal_value` (hidden by their CRM role) deals are
+    counted, not valued."""
     current, before = company.period.current, company.period.previous
     sells = company.businessModel not in ("holding", "not_started") or (
         company.books is not None
         and (Decimal(company.books.current.netSales) or Decimal(company.books.previous.netSales))
     )
     lines: list[str] = []
-    if sells:
+    if sells and not deal_value:
+        lines += [
+            f"  Leads in: {current.leads} ({before.leads} the week before)",
+            f"  Deals won: {current.wonDeals} ({before.wonDeals} the week before); value hidden"
+            " for your role",
+            f"  Open deals: {company.crm.openDeals}",
+        ]
+    elif sells:
         lines += [
             f"  Leads in: {current.leads} ({before.leads} the week before)",
             f"  Deals won: {current.wonDeals}, worth {inr(current.wonValue)}"
