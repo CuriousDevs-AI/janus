@@ -471,7 +471,7 @@ FIELDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
     "deal": (
         ("name", "Name", "text"),
-        ("amount", "Value", "money"),
+        ("amount", "Amount", "money"),
         ("stage", "Stage", "choice"),
         ("owner", "Owner", "user"),
         ("expected_close", "Expected close", "date"),

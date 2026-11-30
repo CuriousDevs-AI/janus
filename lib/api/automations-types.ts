@@ -46,6 +46,10 @@ export type AutomationCatalog = {
   operators: { op: string; label: string; types: FieldType[] }[];
   waitUntil: { field: string; label: string }[];
   choices: Record<string, Choice[]>;
+  /** About the person asking, whom runs act as once they publish. */
+  you?: { wholeCompany: boolean; canApprove: boolean };
+  /** Who may approve runs (approvals:manage), by name. */
+  approvers?: string[];
 };
 
 export type Rule = { field: string; op: string; value?: string; valueLabel?: string };
@@ -134,7 +138,7 @@ export type WorkflowVersion = {
 };
 
 export type WorkflowStats = { workflowId: string; runs: number; completed: number; failed: number; waiting: number; lastRunAt: string | null; lastError: string | null };
-export type WorkflowNotice = { id: string; workflowId: string; workflowName: string; executionId: string | null; kind: "failed" | "paused"; message: string; createdAt: string };
+export type WorkflowNotice = { id: string; workflowId: string; workflowName: string; executionId: string | null; kind: "failed" | "paused" | "skipped" | "approval"; message: string; createdAt: string };
 export type RecordOption = { id: string; label: string; detail: string };
 export type TestResult = { status: "ok" | "would_fail" | "refused"; steps: RunStep[]; subject: string; actedAs?: string; problems: string[] };
 

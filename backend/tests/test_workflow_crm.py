@@ -814,11 +814,11 @@ def test_every_step_has_a_worker_test_and_the_helpers_say_things_plainly() -> No
     none, why = engine.wake_time({"mode": "until", "field": "quote.valid_until"}, found, start)
     assert none is None and why == "The quote has no valid until, so it carried on"
     big = {"match": "any", "rules": [{"field": "deal.amount", "op": "gte", "value": "500000"}]}
-    assert engine.evaluate(big, found) == (True, "Yes: Deal value is at least ₹5,00,000")
+    assert engine.evaluate(big, found) == (True, "Yes: Deal amount is at least ₹5,00,000")
     small = {"rules": [{"field": "deal.amount", "op": "lt", "value": "100000"}]}
     assert engine.evaluate(small, found) == (
         False,
-        "No: Deal value is less than ₹1,00,000 (it is ₹5,00,000)",
+        "No: Deal amount is less than ₹1,00,000 (it is ₹5,00,000)",
     )
     # Waits that add up to more than 90 days are refused.
     long = [_step(str(i), "wait", {"mode": "for", "amount": 50, "unit": "days"}) for i in range(2)]

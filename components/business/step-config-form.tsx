@@ -43,7 +43,7 @@ function FieldChips({ given, catalog, onInsert }: { given: string[]; catalog?: A
 export function StepConfigForm({ action, config, trigger, catalog, onChange }: { action: string; config: Record<string, unknown>; trigger: string; catalog?: AutomationCatalog | null; onChange: (config: Record<string, unknown>) => void }) {
   const channels = useApi<Channel[]>(action === "send_notification" ? "/team/channels" : null);
   const projects = useApi<Project[]>(action === "create_task" ? "/project-records" : null);
-  const members = useApi<Member[]>(action === "assign_owner" || action === "assign_chat" ? "/members/directory" : null);
+  const members = useApi<Member[]>(action === "assign_chat" ? "/members/directory" : null);
   const sequences = useApi<SequenceListItem[]>(action === "enroll_in_sequence" ? "/sequences" : null);
   const text = React.useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const given = givenRecords(trigger, catalog);
@@ -118,13 +118,20 @@ export function StepConfigForm({ action, config, trigger, catalog, onChange }: {
 
   if (action === "assign_owner") {
     const chosen = String(config.ownerId ?? "");
+    // Only the people the publisher (whom runs act as) may give leads to: their team, or everyone
+    // for owners and admins.
+    const people = catalog?.choices.assignableOwners ?? [];
+    const outside = chosen && chosen !== "round_robin" && catalog && !people.some((p) => p.value === chosen);
     return <div className="grid gap-4">
       <div><Label htmlFor="step-owner">Assign to</Label>
-        <select id="step-owner" className={`${select} mt-1`} value={chosen} onChange={(event) => set("ownerId", event.target.value)}>
+        <select id="step-owner" className={`${select} mt-1`} value={chosen} onChange={(event) => onChange({ ...config, ownerId: event.target.value, ownerName: event.target.value === "round_robin" ? "" : people.find((p) => p.value === event.target.value)?.label ?? "" })}>
           <option value="">Choose a team member</option>
-          {(members.data ?? []).map((m) => <option key={m.user_id} value={m.user_id}>{m.name}</option>)}
+          <option value="round_robin">Round robin (the CRM&apos;s next person in turn)</option>
+          {outside && <option value={chosen}>{String(config.ownerName || "Someone")} (not in your team)</option>}
+          {people.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
         </select>
-        <p className="mt-1 text-[11px] text-muted-foreground">{members.loading ? "Loading your team…" : "The lead becomes theirs. The person who publishes must be able to assign leads."}</p>
+        <p className="mt-1 text-[11px] text-muted-foreground">{!catalog ? "Loading your team…" : chosen === "round_robin" ? "Each lead goes to the next person in the round robin set in the CRM's settings. Runs can give leads only to people in your team." : catalog.you?.wholeCompany ? "The lead becomes theirs, and they are told." : "Only people in your team are listed: runs act as you and can give leads only to them. They are told when a lead becomes theirs."}</p>
+        {outside && <p className="mt-1 text-[11px] text-danger">This person is not in your team, so it cannot be published. Choose someone listed, or Round robin.</p>}
       </div>
     </div>;
   }
@@ -181,7 +188,7 @@ export function StepConfigForm({ action, config, trigger, catalog, onChange }: {
         {chips("name")}
       </div>
       <div className="grid grid-cols-2 gap-3">
-        <div><Label htmlFor="step-deal-amount">Value (₹)</Label><Input id="step-deal-amount" inputMode="decimal" value={String(config.amount ?? "")} onChange={(event) => set("amount", event.target.value.replace(/[^0-9.]/g, ""))} className="mt-1" placeholder="0" /></div>
+        <div><Label htmlFor="step-deal-amount">Amount (₹)</Label><Input id="step-deal-amount" inputMode="decimal" value={String(config.amount ?? "")} onChange={(event) => set("amount", event.target.value.replace(/[^0-9.]/g, ""))} className="mt-1" placeholder="0" /></div>
         <div><Label htmlFor="step-deal-stage">Stage</Label>
           <select id="step-deal-stage" className={`${select} mt-1`} value={String(config.stage ?? "")} onChange={(event) => set("stage", event.target.value)}>
             <option value="">First stage</option>
@@ -249,7 +256,13 @@ export function StepConfigForm({ action, config, trigger, catalog, onChange }: {
   }
 
   if (action === "approval") {
-    return <p className="text-sm text-muted-foreground">The run waits here until someone who approves workflows approves it (or turns it down) on the Workflows page. Nothing after this step happens before then.</p>;
+    const approvers = catalog?.approvers ?? [];
+    return <div className="grid gap-2 text-sm text-muted-foreground">
+      <p>The run waits here until someone who approves workflows approves it (or turns it down) on the Workflows page. They are told when a run is waiting. Nothing after this step happens before then.</p>
+      <p><span className="font-medium text-foreground">Who can approve:</span> {approvers.length ? approvers.join(", ") : "nobody yet. Give someone the “approve” permission in Settings → Roles first."}</p>
+      {catalog?.you && !catalog.you.canApprove && <p className="text-[11px]">You cannot approve runs yourself.</p>}
+      <p className="text-[11px]">Approving does not change who the run acts as: the steps after it still act as the person who published the workflow.</p>
+    </div>;
   }
 
   return <p className="text-sm text-muted-foreground">Janus does not carry out this step, so a workflow with it cannot be published. Remove it, or switch it off.</p>;
@@ -325,8 +338,8 @@ export function WaitForm({ config, given, catalog, onChange }: { config: Record<
       <label className={`flex items-center gap-2 ${dates.length ? "" : "opacity-50"}`}><input type="radio" name="wait-mode" disabled={!dates.length} checked={until} onChange={() => onChange({ mode: "until", field: dates[0]?.field ?? "", offsetDays: 0, at: "10:00" })} />Until a date on the record</label>
     </div>
     {!until ? <div className="grid grid-cols-2 gap-3">
-      <div><Label htmlFor="wait-amount">Wait</Label><Input id="wait-amount" type="number" min={1} max={2160} value={String(config.amount ?? "")} onChange={(event) => onChange({ ...config, mode: "for", amount: event.target.value === "" ? "" : Math.max(1, Math.round(Number(event.target.value))) })} className="mt-1" /></div>
-      <div><Label htmlFor="wait-unit">&nbsp;</Label><select id="wait-unit" className={`${select} mt-1`} value={String(config.unit ?? "days")} onChange={(event) => onChange({ ...config, mode: "for", unit: event.target.value })}><option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option></select></div>
+      <div><Label htmlFor="wait-amount">How long</Label><Input id="wait-amount" type="number" min={1} max={2160} value={String(config.amount ?? "")} onChange={(event) => onChange({ ...config, mode: "for", amount: event.target.value === "" ? "" : Math.max(1, Math.round(Number(event.target.value))) })} className="mt-1" /></div>
+      <div><Label htmlFor="wait-unit">Unit</Label><select id="wait-unit" className={`${select} mt-1`} value={String(config.unit ?? "days")} onChange={(event) => onChange({ ...config, mode: "for", unit: event.target.value })}><option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option></select></div>
     </div> : <div className="grid gap-3">
       <div><Label htmlFor="wait-field">Until</Label><select id="wait-field" className={`${select} mt-1`} value={String(config.field ?? "")} onChange={(event) => onChange({ ...config, field: event.target.value })}>{dates.map((d) => <option key={d.field} value={d.field}>{catalog?.records[d.field.split(".")[0]] ?? ""}: {d.label}</option>)}</select></div>
       <div className="grid grid-cols-2 gap-3">

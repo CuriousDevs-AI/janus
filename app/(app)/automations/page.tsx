@@ -105,6 +105,7 @@ function WorkflowsPage() {
     const next = on(item) ? "off" : "on";
     const run = async () => { await switchOne(item, next); reload(); };
     if (next === "on" && item.liveVersion === null) { setConfirm({ title: `Publish “${item.name}”?`, text: "It has never been published. Turning it on publishes the draft as v1, and runs act as you. Open it to test it first.", action: "Publish and turn on", run: () => void run() }); return; }
+    if (next === "on" && item.runAs && item.runAs.id !== session.user.id) { setConfirm({ title: `Turn on “${item.name}” as you?`, text: `${item.runAs.name} published it. Turning it on publishes the same steps as a new version whose runs act as you, with your permissions and your team's reach.${item.messagesCustomers ? " It can send WhatsApp or email messages to customers." : ""}`, action: "Turn on as me", run: () => void run() }); return; }
     if (next === "on" && item.messagesCustomers) { setConfirm({ title: "Turn on a workflow that messages customers?", text: `“${item.name}” can send WhatsApp or email messages to customers when it runs.`, action: "Turn on", run: () => void run() }); return; }
     void run();
   };
@@ -119,7 +120,7 @@ function WorkflowsPage() {
       setSelected([]); reload();
     };
     if (action === "archive") { setConfirm({ title: `Archive ${chosen.length} workflow${chosen.length === 1 ? "" : "s"}?`, text: "They stop, their unfinished runs are cancelled, and their history is kept.", action: "Archive", run: () => void run() }); return; }
-    if (action === "on" && chosen.some((item) => item.messagesCustomers || item.liveVersion === null)) { setConfirm({ title: "Turn these on?", text: "Some of them message customers, or have never been published (turning them on publishes the draft as v1, acting as you).", action: "Turn on", run: () => void run() }); return; }
+    if (action === "on" && chosen.some((item) => item.messagesCustomers || item.liveVersion === null || (item.runAs && item.runAs.id !== session.user.id))) { setConfirm({ title: "Turn these on?", text: "Some of them message customers, have never been published, or were published by someone else. Turning those on publishes them as a new version whose runs act as you.", action: "Turn on", run: () => void run() }); return; }
     void run();
   };
   const archive = (item: Workflow) => setConfirm({ title: `Archive “${item.name}”?`, text: "It stops, its unfinished runs are cancelled, and its history is kept.", action: "Archive", run: async () => { try { await api(`/business/automations/${item.id}`, { method: "DELETE" }); toast.success("Workflow archived"); reload(); } catch (error) { toast.error(message(error)); } } });
@@ -163,7 +164,7 @@ function WorkflowsPage() {
           <Tile label="Not finished" value={totals.waiting} note="waiting or for approval" tone={totals.waiting ? "text-warning" : ""} />
         </div>
         {shownNotices.length > 0 && <section aria-label="Workflow problems" className="mb-4 border border-danger/30 bg-danger/5 p-3 text-sm">
-          <div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden /><div className="min-w-0 flex-1"><p className="font-medium text-danger">{shownNotices.length === 1 ? "A workflow needs you" : `${shownNotices.length} workflow problems need you`}</p><ul className="mt-1 grid gap-1">{shownNotices.slice(0, 4).map((item) => <li key={item.id}><Link href={`/automations/${item.workflowId}?workspace=${workspaceId}&tab=runs`} className="hover:underline">{item.message}</Link> <span className="text-xs text-muted-foreground">· {when(item.createdAt)}</span></li>)}</ul></div><button type="button" aria-label="Dismiss these notices" onClick={() => void dismissNotices()}><X className="size-4" /></button></div>
+          <div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden /><div className="min-w-0 flex-1"><p className="font-medium text-danger">{shownNotices.length === 1 ? "A workflow needs you" : `${shownNotices.length} workflow notices need you`}</p><ul className="mt-1 grid gap-1">{shownNotices.slice(0, 4).map((item) => <li key={item.id}><Link href={`/automations/${item.workflowId}?workspace=${workspaceId}&tab=runs`} className="hover:underline">{item.message}</Link> <span className="text-xs text-muted-foreground">· {when(item.createdAt)}</span></li>)}</ul></div><button type="button" aria-label="Dismiss these notices" onClick={() => void dismissNotices()}><X className="size-4" /></button></div>
         </section>}
         <RunsWaiting runs={shownWaiting} names={names} canApprove={canApprove} onChanged={reload} />
         <div className="flex flex-wrap items-center gap-2 border-b border-border pb-4">
