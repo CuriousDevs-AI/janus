@@ -29,8 +29,11 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.core import reports as rp
 from janus_api.core.errors import ApiError
+from janus_api.core.reports import Report
 from janus_api.crm import analytics as engine
+from janus_api.crm import reports
 from janus_api.crm.models import Activity, Contact, Deal, Lead, LeadScore
 from janus_api.knowledge import retrieve
 from janus_api.knowledge import service as knowledge
@@ -53,6 +56,7 @@ Intent = Literal[
     "sources",
     "leads_in",
     "top_customers",
+    "trend",
 ]
 
 _SOURCE_NAMES = (
@@ -85,6 +89,7 @@ class Rule:
 
 # Words people use, in English and Hinglish.
 RULES: list[Rule] = [
+    Rule("trend", reports.BY_MONTH, 5),
     Rule(
         "not_contacted",
         re.compile(
@@ -161,14 +166,11 @@ RULES: list[Rule] = [
         re.compile(
             r"\b(pipeline|won|win|wins|revenue|target|sales|sold|booking\w*|kitna|kitni|kitne|bika"
             r"|bik\w*|bech\w*|jeet\w*|jeete|jita|jite|business|how much)\b"
+            r"|\b(compare|comparison|vs|versus)\b"
         ),
         2,
     ),
 ]
-# Asks it cannot meet in a chat yet, whatever else they name: answered plainly, never misread.
-NO_FILES = re.compile(
-    r"\b(chart|graph|plot|export|excel|xlsx|spreadsheet|download)\b|\bas (a )?(csv|pdf)\b"
-)
 QUIET_DAYS = 14
 MAX_ITEMS = 10
 
@@ -183,12 +185,9 @@ CAN_ANSWER = [
     "Where did this week's leads come from?",
     "Who are our top 5 customers?",
     "Why are we losing deals?",
+    "What have we won by month this financial year?",
 ]
 CANT_ANSWER = "I can't answer that from your CRM yet. I can answer: "
-NO_FILES_TEXT = (
-    "I can't draw charts or make files in this chat yet; Sales Analytics has the charts and"
-    " tables. Here I can answer: "
-)
 
 
 @dataclass
@@ -209,6 +208,10 @@ class Answer:
     # Why the rules answered although the company has an AI key: "rate_limited",
     # "provider_error" or "budget"; None when nothing fell back.
     fallback: str | None = None
+    # The table (and chart) under the answer, worked out by Janus (crm/reports).
+    report: Report | None = None
+    # Asked to download, draw or copy the report ("export this"): the page does it once.
+    report_action: rp.ReportAction | None = None
 
 
 def _q(question: str) -> str:
@@ -243,25 +246,21 @@ class Period:
     end: date
 
 
-def period_of(question: str, today: date) -> Period | None:
+def asked_period(
+    question: str, today: date, fiscal_year_start: str = "04-01"
+) -> rp.AskedPeriod | None:
+    """The period named in the question (core/reports), or None: this month so far."""
+    found = rp.period_in(question, today, fiscal_year_start)
+    return None if found is None or found.kind == "this_month" else found
+
+
+def period_of(question: str, today: date, fiscal_year_start: str = "04-01") -> Period | None:
     """The period named in the question, in the company's days; None: this month so far."""
-    q = _q(question)
-    monday = today - timedelta(days=today.weekday())
-    last_month_end = today.replace(day=1) - timedelta(days=1)
-    if re.search(r"\b(today|aaj)\b", q):
-        return Period("today", today, today)
-    if re.search(r"\byesterday\b", q):
-        return Period("yesterday", today - timedelta(days=1), today - timedelta(days=1))
-    if re.search(r"\b(last|previous) week\b|\bpichh?le (hafte|week)\b", q):
-        return Period("last week", monday - timedelta(days=7), monday - timedelta(days=1))
-    if re.search(r"\b(this|is) (week|hafte|hafta)\b|\bweek'?s\b", q):
-        return Period("this week", monday, today)
-    if re.search(r"\b(last|previous) month\b|\bpichh?le mahine\b", q):
-        return Period("last month", last_month_end.replace(day=1), last_month_end)
-    return None
+    found = asked_period(question, today, fiscal_year_start)
+    return Period(found.label, found.start, found.end) if found else None
 
 
-def _in(c: engine.Ctx, period: Period | None) -> engine.Ctx:
+def _in(c: engine.Ctx, period: Period | rp.AskedPeriod | None) -> engine.Ctx:
     return c.at(replace(c.f, start=period.start, end=period.end)) if period else c
 
 
@@ -401,8 +400,13 @@ async def _followups(db: AsyncSession, c: engine.Ctx, question: str, who: str | 
         )
         if c.scope.owners is not None and len(c.scope.owners) <= 1:
             text = "I can only show your own figures. " + text
+        report = await reports.followups_by_person(c, people, late_by, today_by, names)
         return Answer(
-            text, "followups", items[:MAX_ITEMS], [text, *(f"{i.label}: {i.detail}" for i in items)]
+            text,
+            "followups",
+            items[:MAX_ITEMS],
+            [text, *(f"{i.label}: {i.detail}" for i in items)],
+            report=report,
         )
     items = (
         await _rows(db, c, "activity", overdue, None)
@@ -425,10 +429,17 @@ async def _followups(db: AsyncSession, c: engine.Ctx, question: str, who: str | 
 
 
 async def _leads_by_source(
-    db: AsyncSession, c: engine.Ctx, question: str, intent: Intent, period: Period | None
+    db: AsyncSession, c: engine.Ctx, question: str, intent: Intent, period: rp.AskedPeriod | None
 ) -> Answer:
     when = period.label if period else "this month"
-    lines = [line for line in await engine.sources(db, c) if line.leads]
+    found = await engine.sources(db, c)
+    conversion = intent == "sources" and bool(
+        re.search(r"\b(conver\w*|win rate|won|closing rate)\b", _q(question))
+    )
+    report = await reports.by_source(
+        db, c, period, found, conversion=conversion, compare_on=rp.wants_compare(question)
+    )
+    lines = [line for line in found if line.leads]
     total = sum(line.leads for line in lines)
     items = [
         Item(
@@ -451,20 +462,21 @@ async def _leads_by_source(
         )
         if total and total != n:
             text += f" All {_n(total, 'lead')} {when}, by source:"
-        return Answer(text, intent, items, [text, *facts])
+        return Answer(text, intent, items, [text, *facts], report=report if total else None)
     if not total:
-        return Answer(f"No lead came in {when}.", intent, [], [])
+        return Answer(f"No lead came in {when}.", intent, [], [], report=report)
     if intent == "sources":
         text = f"{_n(total, 'lead')} came in {when}, by source, with how many were won:"
     else:
         text = f"{_n(total, 'lead')} came in {when}. By source:"
-    return Answer(text, intent, items, [text, *facts])
+    return Answer(text, intent, items, [text, *facts], report=report)
 
 
 async def _stages(db: AsyncSession, c: engine.Ctx, who: str | None) -> Answer:
     lines, slipped, undated = await engine.pipeline(db, c)
     if not lines:
         return Answer("There are no open deals in your view right now.", "stages", [], [])
+    report = await reports.pipeline_by_stage(c, lines, slipped, undated)
     deals = sum(line.deals for line in lines)
     value = sum((line.value for line in lines), Decimal(0))
     items = [
@@ -478,12 +490,17 @@ async def _stages(db: AsyncSession, c: engine.Ctx, who: str | None) -> Answer:
     subject = f"{who} has" if who else "You have"
     text = f"{subject} ₹{_inr(value)} open in {_n(deals, 'deal')}, by stage"
     text += f" ({slipped} past the expected close date):" if slipped else ":"
-    return Answer(text, "stages", items, [text, *(f"{i.label}: {i.detail}" for i in items)])
+    return Answer(
+        text, "stages", items, [text, *(f"{i.label}: {i.detail}" for i in items)], report=report
+    )
 
 
-async def _reps(db: AsyncSession, c: engine.Ctx, period: Period | None) -> Answer:
+async def _reps(
+    db: AsyncSession, c: engine.Ctx, period: rp.AskedPeriod | None, compare_on: bool = False
+) -> Answer:
     when = period.label if period else "this month"
     lines = await engine.reps(db, c)
+    report = await reports.sales_by_rep(db, c, period, lines, compare_on=compare_on)
     items = [
         Item(
             line.name,
@@ -503,7 +520,11 @@ async def _reps(db: AsyncSession, c: engine.Ctx, period: Period | None) -> Answe
     else:
         text = f"Sales by person, {when}: new leads, deals won and what is open now."
     return Answer(
-        text, "reps", items[:MAX_ITEMS], [text, *(f"{i.label}: {i.detail}" for i in items)]
+        text,
+        "reps",
+        items[:MAX_ITEMS],
+        [text, *(f"{i.label}: {i.detail}" for i in items)],
+        report=report if items else None,
     )
 
 
@@ -511,48 +532,31 @@ TOP_N = re.compile(r"\btop\s+(\d{1,2})\b")
 
 
 async def _top_customers(
-    db: AsyncSession, c: engine.Ctx, question: str, period: Period | None
+    db: AsyncSession, c: engine.Ctx, question: str, period: rp.AskedPeriod | None
 ) -> Answer:
     when = period.label if period else "this month"
     found = TOP_N.search(_q(question))
     limit = min(max(int(found.group(1)), 1), MAX_ITEMS) if found else 5
-    value = func.sum(engine.credited(c))
-    rows = (
-        await db.execute(
-            select(Lead.contact_id, value, func.count(Deal.id))
-            .select_from(engine._deals_from())
-            .where(Deal.id.in_(engine.deals_won_ids(c)))
-            .group_by(Lead.contact_id)
-            .order_by(value.desc(), Lead.contact_id)
-            .limit(limit)
-        )
-    ).all()
-    if not rows:
+    report, top = await reports.top_customers(
+        db, c, period, limit, compare_on=rp.wants_compare(question)
+    )
+    if not top:
         return Answer(
             f"No deal was won {when} in your view, so there are no top customers yet.",
             "top_customers",
         )
-    ids = [int(r[0]) for r in rows]
-    who = {
-        int(i): (company or name or "A customer")
-        for i, name, company in (
-            await db.execute(
-                select(Contact.id, Contact.name, Contact.company).where(
-                    Contact.tenant_id == c.tenant_id, Contact.id.in_(ids)
-                )
-            )
-        ).all()
-    }
     items = [
-        Item(
-            who.get(int(contact), "A customer"),
-            f"₹{_inr(Decimal(amount))} won · {_n(int(n), 'deal')}",
-            f"/customers/{int(contact)}",
-        )
-        for contact, amount, n in rows
+        Item(name, f"₹{_inr(amount)} won · {_n(n, 'deal')}", f"/customers/{contact}")
+        for contact, name, amount, n in top
     ]
     text = f"Your top {_n(len(items), 'customer')} {when}, by the value of deals won:"
-    return Answer(text, "top_customers", items, [text, *(f"{i.label}: {i.detail}" for i in items)])
+    return Answer(
+        text,
+        "top_customers",
+        items,
+        [text, *(f"{i.label}: {i.detail}" for i in items)],
+        report=report,
+    )
 
 
 async def _cold_leads(db: AsyncSession, c: engine.Ctx) -> Answer:
@@ -589,7 +593,18 @@ async def rules(
     who: str | None = None,
 ) -> Answer:
     """The answer from the records alone. `who`: the person asked about, when not the asker."""
-    period = period_of(question, c.today)
+    period = asked_period(question, c.today, c.clock.fiscal_year_start)
+    compare_on = rp.wants_compare(question)
+    if intent == "trend":
+        report = await reports.by_month(db, c, period, question)
+        values = [r["value"] for r in report.rows]
+        best = max(report.rows, key=lambda r: r["value"]) if any(values) else None
+        text = f"{report.title}:" + (
+            f" the best was {best['when']}." if best and len(report.rows) > 1 else ""
+        )
+        if not any(values):
+            text = f"{report.title}: nothing yet in your view."
+        return Answer(text, intent, [], [text], report=report)
     if intent == "followups":
         return await _followups(db, c, question, who)
     if intent in ("leads_in", "sources"):
@@ -597,7 +612,7 @@ async def rules(
     if intent == "stages":
         return await _stages(db, c, who)
     if intent == "reps":
-        return await _reps(db, _in(c, period), period)
+        return await _reps(db, _in(c, period), period, compare_on)
     if intent == "top_customers":
         return await _top_customers(db, _in(c, period), question, period)
     if intent == "cold_leads":
@@ -654,17 +669,20 @@ async def rules(
         )
         return Answer(text, intent, items, [text])
     if intent == "losses":
-        lines = await engine.losses(db, c)
+        lc = _in(c, period)
+        lines = await engine.losses(db, lc)
+        when = period.label if period else "this month"
+        report = await reports.losses(db, lc, period, lines, compare_on=compare_on)
         if not lines:
-            return Answer("Nothing was lost this month.", intent, [], [])
+            return Answer(f"Nothing was lost {when}.", intent, [], [], report=report)
         facts = [
             f"{line.label}: {line.deals} deals and {line.leads} leads lost,"
             f" {engine.money(line.value)} rupees"
             for line in lines[:5]
         ]
         top = lines[0]
-        text = f"Most losses this month are “{top.label}” ({top.deals + top.leads} of them)."
-        return Answer(text, intent, [], facts)
+        text = f"Most losses {when} are “{top.label}” ({top.deals + top.leads} of them)."
+        return Answer(text, intent, [], facts, report=report)
     when = period.label if period else "this month"
     summary = await engine.period_summary(db, _in(c, period))
     now = await engine.now_summary(db, c)
@@ -689,7 +707,23 @@ async def rules(
         + (f" against a target of ₹{_inr(goal)}" if goal else "")
         + f"; ₹{_inr(now.open_value)} is open in {_n(now.open_deals, 'deal')}."
     )
-    return Answer(text, "numbers", [], facts)
+    report = await reports.summary(
+        db,
+        _in(c, period),
+        period,
+        summary,
+        now,
+        target,
+        target_asked=bool(re.search(r"\btarget\b", _q(question))),
+        compare_on=compare_on,
+    )
+    if compare_on and report.compare:
+        won = next(r for r in report.compare.rows if r["_key"] == "won")
+        text += (
+            f" Against {report.compare.period.label}: {_n(won['prev_count'] or 0, 'deal')}"
+            f" won for ₹{_inr(Decimal(str(won['prev_amount'] or 0)))}."
+        )
+    return Answer(text, "numbers", [], facts, report=report)
 
 
 def _inr(value: Decimal | None) -> str:
@@ -798,6 +832,17 @@ async def _knowledge(db: AsyncSession, question: str, permissions: list[str]) ->
     return passages
 
 
+async def on_last_report(db: AsyncSession, c: engine.Ctx, action: rp.ReportAction) -> Answer:
+    """The newest report in the asker's own chat, to download, draw or copy again."""
+    from janus_api.ai import chats
+
+    turns = await chats.history(db, c.tenant_id, c.scope.user_id, "crm-sales")
+    last = rp.last_report(turns)
+    if last is None:
+        return Answer(rp.NO_REPORT_TEXT, "report_action")
+    return Answer(rp.acted(last, action), "report_action", report=last, report_action=action)
+
+
 async def ask(
     db: AsyncSession, c: engine.Ctx, question: str, actor: Actor | None = None
 ) -> tuple[Answer, str]:
@@ -806,19 +851,27 @@ async def ask(
     from janus_api.crm import action_rules, ai_agent
     from janus_api.crm import ai_actions as acts
 
+    action = rp.action_in(question)
     if actor is None:
-        if NO_FILES.search(_q(question)):
-            return Answer(NO_FILES_TEXT + " · ".join(CAN_ANSWER), None), "rules"
-        return (await _from_rules(db, c, question))[0], "rules"
+        if action and intent_of(question) is None:
+            return await on_last_report(db, c, action), "rules"
+        found = (await _from_rules(db, c, question))[0]
+        found.report_action = action if found.report else None
+        return found, "rules"
     asker = await acts.asker_for(db, actor, c.scope)
-    plan = await action_rules.plan(db, asker, question)
+    # A report or something to do with one ("won value by month", "export this") is a question,
+    # never a change to plan, whatever "won" or "export" would suggest to the planner.
+    reporting = action is not None or intent_of(question) == "trend"
+    plan = None if reporting else await action_rules.plan(db, asker, question)
     answer: Answer | None = None
     if plan is None:
-        if NO_FILES.search(_q(question)):
-            return Answer(NO_FILES_TEXT + " · ".join(CAN_ANSWER), None), "rules"
+        if action and intent_of(question) is None:
+            # "export this", "make a chart", "as Excel": the report already shown, no model call.
+            return await on_last_report(db, c, action), "rules"
         answer, final = await _from_rules(db, c, question)
         if final:
             return answer, "rules"
+        answer.report_action = action if answer.report else None
     provider = await knowledge.provider(db)
     if provider is None:
         if plan is not None:
@@ -875,4 +928,16 @@ async def ask(
         seen = {i.href for i in items}
         items += [i for i in answer.items if i.href not in seen or i.href == "/activities"]
     intent = found.drafts[0].kind if found.drafts else (answer.intent if answer else None)
-    return Answer(found.text, intent, items[:MAX_ITEMS], proposals=proposals), "ai"
+    # The model picks the report (by the question the rules read, or the figures it looked up);
+    # every number in it is Janus's own.
+    report = answer.report if answer is not None else None
+    if report is None and not found.drafts:
+        report = await reports.from_agent(db, c, found.looked)
+    return Answer(
+        found.text,
+        intent,
+        items[:MAX_ITEMS],
+        proposals=proposals,
+        report=report,
+        report_action=action if report is not None and answer is not None else None,
+    ), "ai"

@@ -17,6 +17,7 @@ from janus_api.auth.service import Actor
 from janus_api.core import calendar as cal
 from janus_api.core.deps import Db, require
 from janus_api.core.errors import ApiError
+from janus_api.core.reports import Report
 from janus_api.crm import analytics as engine
 from janus_api.crm.ai_actions import ActionOut
 from janus_api.crm.crm_access import crm_scope
@@ -691,6 +692,10 @@ class AssistantOut(BaseModel):
     # Set when the company has an AI key but Janus rules answered instead: the provider's rate
     # limit was reached, it failed, or this month's AI budget is used up. The answer says so too.
     fallback: Literal["rate_limited", "provider_error", "budget"] | None = None
+    # The table (and chart) under the answer, every figure worked out by Janus (crm/reports).
+    report: Report | None = None
+    # Asked to download, draw or copy the report ("export this"): the page does it once.
+    reportAction: Literal["csv", "excel", "chart", "copy"] | None = None
 
 
 @router.post("/assistant", response_model=AssistantOut)
@@ -720,6 +725,8 @@ async def assistant(data: AssistantIn, c: Context, db: Db, actor: Reader) -> Ass
         proposals=found.proposals,
         needs=needs,
         fallback=found.fallback,
+        report=found.report,
+        reportAction=found.report_action,
     )
     meta: dict[str, object] = {
         "mode": mode,
@@ -733,6 +740,9 @@ async def assistant(data: AssistantIn, c: Context, db: Db, actor: Reader) -> Ass
         meta["proposalIds"] = [p.id for p in out.proposals]
     if needs:
         meta["needs"] = needs.model_dump()
+    if found.report is not None:
+        # Kept with the answer, so the table and chart redraw after a reload.
+        meta["report"] = found.report.model_dump(mode="json")
     # Kept in the asker's own chat, which nobody else can read.
     await chats.save_turn(db, c.tenant_id, c.scope.user_id, "crm-sales", question, found.text, meta)
     return out
