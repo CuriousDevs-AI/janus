@@ -105,6 +105,7 @@ async def test_an_approved_run_carries_out_its_steps_and_records_each_one(
             _post("Follow up the new enquiry ({{workflow.name}})"),
             TASK,
         ],
+        requiresApproval=True,
     )
     run = await client.post(f"/v1/business/automations/{workflow}/run", headers=owner.headers)
     assert run.status_code == 202, run.text

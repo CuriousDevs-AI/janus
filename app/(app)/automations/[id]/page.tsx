@@ -123,6 +123,11 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
   const live = workflow?.status === "active";
   const outbound = draft ? messagesCustomers(draft.actions, catalog) || Boolean(workflow?.messagesCustomers) : false;
   const problems = workflow?.problems ?? [];
+  // The checks come from the saved draft: while a change is still being saved they may be a step
+  // behind, so the editor says so instead of showing them as if they were current.
+  const checking = saveState === "unsaved" || saveState === "saving";
+  // A manager's workflow acts only on records they could open: their team's and unassigned ones.
+  const teamOnly = Boolean(catalog?.you && !catalog.you.wholeCompany && gives.some((record) => ["lead", "deal", "quote"].includes(record)));
   const folderName = foldersApi.data?.find((item) => item.id === workflow?.folderId)?.name;
   const myNotices = (noticesApi.data ?? []).filter((item) => item.workflowId === id);
   const inCrm = workspaceId === "crm-sales";
@@ -163,9 +168,10 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
       try {
         const out = await api<Workflow>(`/business/automations/${id}/${next}`, { method: "POST" });
         setWorkflow(out);
-        toast.success(next === "on" ? `On: v${out.liveVersion} runs for each new event.` : "Off: no new runs start. Runs already started carry on.");
+        toast.success(next === "on" ? `On: v${out.liveVersion} runs for each new event, acting as ${out.runAs?.name ?? "you"}.` : "Off: no new runs start. Runs already started carry on.");
       } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
     };
+    if (next === "on" && workflow.runAs && workflow.runAs.id !== session.user.id) { setConfirm({ title: "Turn it on as you?", text: `${workflow.runAs.name} published it. Turning it on publishes the same steps as a new version whose runs act as you, ${session.user.name}, with your permissions and your team's reach.${workflow.messagesCustomers ? " It can send WhatsApp or email messages to customers." : ""}`, action: "Turn on as me", run: () => void run() }); return; }
     if (next === "on" && workflow.messagesCustomers) { setConfirm({ title: "Turn on a workflow that messages customers?", text: `v${workflow.liveVersion} can send WhatsApp or email messages to customers when it runs.`, action: "Turn on", run: () => void run() }); return; }
     void run();
   };
@@ -253,8 +259,8 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
 
     {tab === "editor" && <div className="grid gap-4 px-4 py-4 sm:px-6 lg:grid-cols-[minmax(0,1fr)_380px]">
       <div className="min-w-0 border border-border bg-surface-2/40 p-3 sm:p-5">
-        {problems.length > 0 && <div className="mx-auto mb-4 max-w-[760px] border border-warning/40 bg-warning-muted px-3 py-2 text-xs"><p className="font-medium">Before it can be published:</p><ul className="mt-1 list-disc pl-4">{problems.slice(0, 6).map((text) => <li key={text}>{text}</li>)}</ul>{problems.length > 6 && <p className="mt-1">And {problems.length - 6} more.</p>}</div>}
-        <WorkflowCanvas trigger={draft.trigger} steps={draft.actions} catalog={catalog} selected={selected} onSelect={select} onAdd={(listPath, at) => setPicker({ listPath, at })} onMove={(path, by) => change({ ...draft, actions: moveStep(draft.actions, path, by) })} onRemove={remove} results={testResult ? results : undefined} problems={problems} />
+        {problems.length > 0 && <div className={`mx-auto mb-4 max-w-[760px] border border-warning/40 bg-warning-muted px-3 py-2 text-xs ${checking ? "opacity-60" : ""}`} aria-busy={checking}><p className="font-medium">Before it can be published:{checking && <span className="ml-1 font-normal text-muted-foreground">checking your latest change…</span>}</p><ul className="mt-1 list-disc pl-4">{problems.slice(0, 6).map((text) => <li key={text}>{text}</li>)}</ul>{problems.length > 6 && <p className="mt-1">And {problems.length - 6} more.</p>}</div>}
+        <WorkflowCanvas trigger={draft.trigger} steps={draft.actions} catalog={catalog} selected={selected} onSelect={select} onAdd={(listPath, at) => setPicker({ listPath, at })} onMove={(path, by) => change({ ...draft, actions: moveStep(draft.actions, path, by) })} onRemove={remove} results={testResult ? results : undefined} problems={checking ? [] : problems} />
       </div>
       <aside className="hidden min-w-0 self-start border border-border bg-surface p-4 lg:sticky lg:top-36 lg:block lg:max-h-[calc(100vh-10rem)] lg:overflow-y-auto">
         <h2 className="mb-3 text-sm font-semibold">{panelTitle}</h2>
@@ -278,6 +284,7 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
         <DialogHeader><DialogTitle>Publish v{(workflow.liveVersion ?? 0) + 1}</DialogTitle><DialogDescription>{workflow.liveVersion ? `New runs use v${(workflow.liveVersion ?? 0) + 1}; runs already started finish on the version they started with.` : "Publishing switches it on: it runs for each new event from now on."}</DialogDescription></DialogHeader>
         {problems.length ? <div className="border border-warning/40 bg-warning-muted px-3 py-2 text-xs"><p className="font-medium">Finish these first:</p><ul className="mt-1 list-disc pl-4">{problems.map((text) => <li key={text}>{text}</li>)}</ul></div> : <div className="grid gap-3 text-sm">
           <p>Runs will act as you, <strong>{session.user.name}</strong>, with your permissions{workflow.runAs && workflow.runAs.id !== session.user.id ? ` (now ${workflow.runAs.name})` : ""}.</p>
+          {teamOnly && <p className="flex items-start gap-2 border border-warning/40 bg-warning-muted px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden /><span><strong>This workflow only acts on your team&apos;s leads.</strong> Runs on leads and deals owned by anyone outside your team (for example a web-form lead that lands on an admin) are skipped, and each shows in Runs with the reason. To act on every lead, ask an admin to publish it.</span></p>}
           {outbound && <p className="flex items-start gap-2 border border-warning/40 bg-warning-muted px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />This workflow messages customers on WhatsApp or email. Test it on a real chat first.</p>}
           {draft.requiresApproval && <p className="text-xs text-muted-foreground">Every run waits for approval before its first step.</p>}
           <div className="grid gap-1.5"><Label htmlFor="change-note">What changed (optional)</Label><Textarea id="change-note" value={changeNote} maxLength={500} onChange={(event) => setChangeNote(event.target.value)} placeholder="Give IndiaMART leads to the Pune team" /></div>
@@ -322,7 +329,7 @@ function SettingsTab({ workflow, draft, folders, onChange, onFolder, onArchive }
     <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={draft.requiresApproval} onChange={(event) => onChange({ ...draft, requiresApproval: event.target.checked })} /><span>Ask for approval before every run<span className="block text-xs text-muted-foreground">Someone who approves workflows approves or turns down each run on the Workflows page. To wait at one point only, add a “Wait for approval” step instead.</span></span></label>
     <div className="border border-border bg-surface p-3 text-sm">
       <p className="font-medium">Who runs act as</p>
-      <p className="mt-1 text-muted-foreground">{workflow.runAs ? `${workflow.runAs.name}, who published the live version. Each step can do only what they can do on the screen.` : "The person who publishes it. Each step can do only what they can do on the screen."} A run that is approved acts as the approver from then on.</p>
+      <p className="mt-1 text-muted-foreground">{workflow.runAs ? `${workflow.runAs.name}, who published the live version. Each step can do only what they can do on the screen.` : "The person who publishes it. Each step can do only what they can do on the screen."} Approving a run does not change who it acts as. Switching it on when someone else published it makes you the person runs act as.</p>
       <p className="mt-2 font-medium">When runs fail</p>
       <p className="mt-1 text-muted-foreground">The owner is told (at most once an hour). After 5 failed runs in a row it switches itself off and says why{workflow.failureStreak ? `; ${workflow.failureStreak} in a row now` : ""}.</p>
     </div>

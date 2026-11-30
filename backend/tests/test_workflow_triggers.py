@@ -39,6 +39,7 @@ async def test_a_captured_lead_and_an_opened_ticket_start_their_workflows(
         [_post("Ticket {{ticket.number}} ({{ticket.priority}}): {{ticket.subject}}")],
         name="Ticket alert",
         trigger={"type": "ticket_created"},
+        requiresApproval=True,
     )
     # A draft does not start on events; only switched-on workflows do.
     await _workflow(client, owner, [_post("Draft")], name="Draft", trigger={"type": "lead_created"})

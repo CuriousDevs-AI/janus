@@ -13,9 +13,11 @@ and records each step's outcome on the run. A Wait step puts the run back to sle
 Only the steps in `STEPS` are carried out. A run whose workflow has any other step is refused
 before anything happens, so a workflow never half-runs because a later step was only a plan.
 
-Steps act as a person, never as Janus itself: the person who approved the run, or else the person
-who started it (for a run started by an event, the person who published the workflow). Their
-current role decides what the step may do, exactly as it would if they did it on the screen.
+Steps act as a person, never as Janus itself: the person who started the run (for a run started by
+an event, the person who published the workflow). Approving a run never changes who it acts as:
+the approver is recorded on the run (`approved_by`), and the steps after the approval still act as
+the publisher, as the publish dialog promises. Their current role decides what the step may do,
+exactly as it would if they did it on the screen.
 """
 
 import json
@@ -280,13 +282,13 @@ STEPS: dict[str, dict[str, Any]] = {
     },
     "assign_owner": {
         "label": "Assign the lead",
-        "hint": "Make a team member the lead's owner.",
+        "hint": "Make a team member the lead's owner, or the next in the CRM's round robin.",
         "modules": CRM,
         "module": "crm_sales",
         "group": "Leads",
         "needs": "lead",
         "permissions": ("leads:assign",),
-        "required": (("ownerId", "choose the team member to assign"),),
+        "required": (("ownerId", "choose the team member to assign, or Round robin"),),
     },
     "create_activity": {
         "label": "Add a follow-up",
@@ -469,7 +471,7 @@ FIELDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
     "deal": (
         ("name", "Name", "text"),
-        ("amount", "Value", "money"),
+        ("amount", "Amount", "money"),
         ("stage", "Stage", "choice"),
         ("owner", "Owner", "user"),
         ("expected_close", "Expected close", "date"),
@@ -934,17 +936,19 @@ async def enqueue_event(
         status = (
             "refused" if refused else "pending_approval" if version.requires_approval else "queued"
         )
-        db.add(
-            AutomationExecution(
-                tenant_id=tenant_id,
-                workflow_id=workflow.id,
-                version=version.version,
-                status=status,
-                event={"trigger": event, **record_ref, "requested_by": version.run_as_user_id},
-                result=refused_result(version.actions or []) if refused else {},
-                completed_at=now() if refused else None,
-            )
+        run = AutomationExecution(
+            tenant_id=tenant_id,
+            workflow_id=workflow.id,
+            version=version.version,
+            status=status,
+            event={"trigger": event, **record_ref, "requested_by": version.run_as_user_id},
+            result=refused_result(version.actions or []) if refused else {},
+            completed_at=now() if refused else None,
         )
+        db.add(run)
+        if status == "pending_approval":
+            await db.flush()
+            await ask_approvers(db, run, workflow)
         started = True
     if started:
         await db.flush()
@@ -987,9 +991,15 @@ class Record:
     labels: dict[str, str] = field(default_factory=dict)
 
 
+# A same-day follow-up made this close to the end of the working day is due the next one.
+SAME_DAY_AT_LEAST = timedelta(hours=1)
+
+
 async def _working_due(db: AsyncSession, tenant_id: int, base: datetime, days: int) -> datetime:
     """`days` working days after `base`, inside the company's working hours: a task a workflow
-    adds at 11 pm is due the next working morning, not in the middle of the night."""
+    adds at 11 pm is due the next working morning, not in the middle of the night. "The same
+    day" (0 days) is the end of that working day, so it is not overdue the moment it is made;
+    with less than an hour of the day left, the end of the next working day."""
     from janus_api.crm import sequences_time as timing
     from janus_api.org.models import Tenant
 
@@ -997,7 +1007,16 @@ async def _working_due(db: AsyncSession, tenant_id: int, base: datetime, days: i
     settings = timing.defaults(
         tenant.timezone if tenant else None, (tenant.business_hours if tenant else None) or {}
     )
-    return timing.after_delay(base, days * 1440, settings)
+    due = timing.after_delay(base, days * 1440, settings)
+    if days:
+        return due
+    tz = timing.zone(settings)
+    closes = timing._clock(str(settings.get("windowEnd") or timing.DEFAULT_END))
+    end = datetime.combine(due.astimezone(tz).date(), closes, tz)
+    if end - due < SAME_DAY_AT_LEAST:
+        tomorrow = timing.next_window(end + timedelta(minutes=1), settings)
+        end = datetime.combine(tomorrow.astimezone(tz).date(), closes, tz)
+    return end
 
 
 async def _user_name(db: AsyncSession, user_id: int | None) -> str:
@@ -1409,9 +1428,10 @@ async def _runner(
     workflow: AutomationWorkflow,
     version: AutomationWorkflowVersion | None,
 ) -> Runner:
+    # Never the approver: approving lets the run carry on, it does not lend the approver's
+    # identity or reach to the steps after it (and a retry keeps acting as the same person).
     user_id = (
-        run.approved_by
-        or run.event.get("requested_by")
+        run.event.get("requested_by")
         or (version.run_as_user_id if version else None)
         or workflow.run_as_user_id
         or workflow.created_by
@@ -1614,29 +1634,24 @@ async def _update_lead_stage(db: AsyncSession, call: StepCall) -> dict[str, Any]
     }
 
 
+ROUND_ROBIN = "round_robin"
+
+
 async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
-    """Assign a team member as the lead's owner."""
-    from janus_api.crm.models import Lead
+    """Assign a team member as the lead's owner, or the next person in the CRM's round-robin.
+    The new owner is told, as when a lead is given by hand."""
+    from janus_api.crm import notifications
+    from janus_api.crm.models import Contact, Lead
+    from janus_api.crm.service import next_in_rotation, visible_owners
     from janus_api.org import overview as org
 
     if "leads:assign" not in call.who.permissions:
         raise StepError("forbidden", "The person this run acts for cannot assign leads.")
     lead_id = _lead_id(call)
-    owner_id_raw = call.config.get("ownerId")
-    if not owner_id_raw or not str(owner_id_raw).isdigit():
-        raise StepError("missing_config", "Set “ownerId” to the team member’s id.")
-    owner_id = int(owner_id_raw)
-    if await org.active_role(db, call.run.tenant_id, owner_id) is None:
-        raise StepError("invalid_owner", "The chosen owner is not an active member.")
-    from janus_api.crm.service import visible_owners
-
-    reach = await visible_owners(
-        db, call.run.tenant_id, call.who.user_id, sorted(call.who.permissions)
-    )
-    if reach is not None and owner_id not in reach:
-        raise StepError(
-            "outside_team", "The chosen owner is not in the team of the person this runs as."
-        )
+    owner_id_raw = str(call.config.get("ownerId") or "")
+    rotate = owner_id_raw == ROUND_ROBIN
+    if not rotate and not owner_id_raw.isdigit():
+        raise StepError("missing_config", "Choose the team member to assign, or Round robin.")
     lead = await db.scalar(
         select(Lead)
         .where(Lead.tenant_id == call.run.tenant_id, Lead.id == lead_id)
@@ -1644,11 +1659,35 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     )
     if lead is None:
         raise StepError("record_missing", "The lead no longer exists.")
+    if rotate:
+        # The CRM's own rotation, the same turn a new lead from a source takes. A test run's
+        # turn is rolled back with the rest of it.
+        turn = await next_in_rotation(db, call.run.tenant_id, lead.crm_id)
+        if turn is None:
+            raise StepError(
+                "no_rotation",
+                "Round robin is not on for this lead's CRM. Turn it on in the CRM's settings "
+                "(who takes turns), or choose a person.",
+            )
+        owner_id = int(turn)
+    else:
+        owner_id = int(owner_id_raw)
+    if await org.active_role(db, call.run.tenant_id, owner_id) is None:
+        raise StepError("invalid_owner", "The chosen owner is not an active member.")
+    reach = await visible_owners(
+        db, call.run.tenant_id, call.who.user_id, sorted(call.who.permissions)
+    )
     owner_name = await _user_name(db, owner_id)
+    if reach is not None and owner_id not in reach:
+        runs_as = call.who.name or "the person this runs as"
+        raise StepError(
+            "outside_team", f"{owner_name or 'The chosen owner'} is not in the team of {runs_as}."
+        )
     if lead.owner_id == owner_id:
         return {"detail": f"Already with {owner_name}", "output": {"leadId": lead_id}}
     if call.test:
-        return {"detail": f"Would assign the lead to {owner_name}", "output": {}}
+        how = " (next in the round robin)" if rotate else ""
+        return {"detail": f"Would assign the lead to {owner_name}{how}", "output": {}}
     lead.owner_id = owner_id
     await db.flush()
     record(
@@ -1658,8 +1697,25 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         tenant_id=call.run.tenant_id,
         details={"lead_id": lead_id, "owner_id": owner_id, "execution_id": call.run.id},
     )
+    customer = await db.scalar(
+        select(Contact.name).where(
+            Contact.tenant_id == call.run.tenant_id, Contact.id == lead.contact_id
+        )
+    )
+    # The same bell (and browser notification) as a lead given by hand.
+    await notifications.lead_given(
+        db,
+        call.run.tenant_id,
+        lead_id,
+        owner_id,
+        customer,
+        lead.source,
+        lead.requirement or "",
+        call.who.user_id,
+    )
+    how = " (round robin)" if rotate else ""
     return {
-        "detail": f"Assigned to {owner_name}",
+        "detail": f"Assigned to {owner_name}{how}",
         "output": {"leadId": lead_id, "ownerId": owner_id, "ownerName": owner_name},
     }
 
@@ -2045,6 +2101,8 @@ class Walk:
     satisfied: tuple[Path, str] | None = None
     count: int = 0
     stop: str | None = None
+    # Whether this walk stopped at an approval step, so the approvers are told.
+    approval_asked: bool = False
 
 
 def _key(run: AutomationExecution, path: Path) -> str:
@@ -2137,6 +2195,7 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
             return True
         st.steps.append({**entry, "status": "waiting", "detail": "Waiting for approval"})
         _pause(st, path, "pending_approval")
+        st.approval_asked = True
         return False
     if action == "wait":
         if satisfied:
@@ -2230,6 +2289,22 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
     return True
 
 
+def skip_reason(found: Record, who: Runner) -> str:
+    """Why a run did nothing: its record is outside the reach of the person it acts as."""
+    runs_as = who.name or "the person this workflow runs as"
+    kind = next((k for k in ("lead", "deal") if k in found.values), None)
+    owner = str(found.values.get(kind, {}).get("owner") or "") if kind else ""
+    if kind and owner and owner != "nobody":
+        whose = f"this {kind} belongs to {owner}, who is"
+    else:
+        whose = "this record is"
+    return (
+        f"Skipped: {whose} outside the team of {runs_as}. A workflow acts only on the records "
+        f"{runs_as} could open: their own, their team's and unassigned ones. To act on every "
+        "team's records, have an admin publish it."
+    )
+
+
 async def plan_of(
     db: AsyncSession, run: AutomationExecution, workflow: AutomationWorkflow
 ) -> tuple[dict[str, Any], list[Any], AutomationWorkflowVersion | None]:
@@ -2299,9 +2374,22 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
     await set_context(db, tenant_id=run.tenant_id, user_id=who.user_id)
     if not await in_reach(db, run.tenant_id, who, run.event):
         # Not a failure: the record belongs to another team. Nothing is done and nothing counts
-        # towards the workflow switching itself off.
-        runs_as = who.name or "the person it runs as"
-        reason = f"Skipped: this record is outside the team of {runs_as}."
+        # towards the workflow switching itself off, but the run says why and the workflow's
+        # owner is told (at most once an hour), so a workflow that never acts is noticed.
+        reason = skip_reason(found, who)
+        steps.append(
+            {
+                "index": 0,
+                "path": "",
+                "label": "Record",
+                "id": "reach",
+                "action": "reach",
+                "module": "logic",
+                "title": "Whose record it is",
+                "status": "skipped",
+                "detail": reason,
+            }
+        )
         finish("skipped", {"code": "outside_team", "message": reason})
         return
     found.values["workflow"] = {"name": workflow.name}
@@ -2327,6 +2415,60 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
         return
     result["steps"] = steps
     run.result, run.status = result, str(st.stop)
+    if st.approval_asked:
+        await ask_approvers(db, run, workflow, str(result.get("subject") or ""))
+
+
+async def approvers(db: AsyncSession, tenant_id: int, workspace_id: int | None) -> list[int]:
+    """Who may approve a run of a workflow in this workspace: active members whose role lets them
+    approve (`approvals:manage`) and who can open the workspace."""
+    from janus_api.business.service import ensure_workspace_access
+    from janus_api.org.models import Membership, Role
+    from janus_api.org.service import permissions_of
+
+    rows = (
+        await db.execute(
+            select(Membership, Role)
+            .join(Role, Role.id == Membership.role_id)
+            .where(Membership.tenant_id == tenant_id, Membership.status == "active")
+            .order_by(Membership.user_id)
+        )
+    ).all()
+    found: list[int] = []
+    for member, role in rows:
+        if "approvals:manage" not in permissions_of(member, role):
+            continue
+        try:
+            await ensure_workspace_access(db, tenant_id, int(member.user_id), workspace_id)
+        except ApiError:
+            continue
+        found.append(int(member.user_id))
+    return found
+
+
+async def ask_approvers(
+    db: AsyncSession, run: AutomationExecution, workflow: AutomationWorkflow, subject: str = ""
+) -> list[int]:
+    """Tell everyone who may approve it that a run is waiting for them, on the Workflows page's
+    notices. Returns who was told, for their browser notification."""
+    about = f" on {subject}" if subject else ""
+    message = f"A run of “{workflow.name}”{about} is waiting for your approval."
+    told = await approvers(db, run.tenant_id, workflow.workspace_id)
+    if run.id is None:
+        await db.flush()
+    for user_id in told:
+        db.add(
+            AutomationNotice(
+                tenant_id=run.tenant_id,
+                user_id=user_id,
+                workflow_id=workflow.id,
+                execution_id=run.id,
+                kind="approval",
+                message=message[:1000],
+            )
+        )
+    await db.flush()
+    return told
 
 
 async def test_run(
@@ -2391,7 +2533,7 @@ async def _after_run(
     """A failed run tells the workflow's owner (at most once an hour) and, after five failed runs
     in a row, pauses the workflow and says why. A completed run clears the count. Returns the
     browser notifications to send once the run is saved."""
-    if run.status not in ("failed", "completed"):
+    if run.status not in ("failed", "completed", "skipped"):
         return []
     row = (
         await db.execute(
@@ -2413,6 +2555,26 @@ async def _after_run(
                 text("UPDATE automation_workflows SET failure_streak = 0 WHERE id = :id"),
                 {"id": run.workflow_id},
             )
+        return []
+    if run.status == "skipped":
+        if row.last_alert_at is not None and row.last_alert_at >= now() - ALERT_EVERY:
+            return []
+        await db.execute(
+            text("UPDATE automation_workflows SET last_alert_at = now() WHERE id = :id"),
+            {"id": run.workflow_id},
+        )
+        why = str((run.result or {}).get("error", {}).get("message") or "")
+        db.add(
+            AutomationNotice(
+                tenant_id=run.tenant_id,
+                user_id=int(row.owner_id or row.created_by),
+                workflow_id=run.workflow_id,
+                execution_id=run.id,
+                kind="skipped",
+                message=f"“{row.name}” did nothing. {why}"[:1000],
+            )
+        )
+        await db.flush()
         return []
     streak = int(row.failure_streak or 0) + 1
     owner = int(row.owner_id or row.created_by)
@@ -2514,6 +2676,21 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         )
         await db.flush()
         pushes = await _after_run(db, run)
+        if run.status == "pending_approval":
+            workflow = await db.get(AutomationWorkflow, run.workflow_id)
+            subject = str((run.result or {}).get("subject") or "")
+            if workflow is not None:
+                pushes += [
+                    (
+                        user_id,
+                        {
+                            "title": f"Waiting for your approval: {workflow.name}",
+                            "body": subject[:180],
+                            "url": "/automations",
+                        },
+                    )
+                    for user_id in await approvers(db, run.tenant_id, workflow.workspace_id)
+                ]
     for user_id, message in pushes:
         # Browser notifications are best effort, sent once the run is saved.
         try:

@@ -181,7 +181,9 @@ class WorkflowCreate(BaseModel):
     # The workspace it is made in, by kind ("crm_sales", "hr_people"…): it belongs there.
     workspace: str | None = Field(default=None, max_length=40, pattern=r"^[a-z_]+$")
     folderId: int | None = None
-    requiresApproval: bool = True
+    # As the editor: a workflow runs by itself unless it asks for approval (or has a Wait for
+    # approval step).
+    requiresApproval: bool = False
     ownerId: int | None = None
 
 

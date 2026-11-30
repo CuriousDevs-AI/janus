@@ -50,7 +50,7 @@ export function stepSummary(step: WorkflowStep, catalog?: AutomationCatalog | nu
     case "send_notification": return c.channel ? `#${String(c.channel)}: ${readable(String(c.message ?? ""))}` : "Choose a channel";
     case "create_task": return c.project ? `${readable(String(c.title ?? ""))} in ${String(c.project)}` : "Choose a project";
     case "update_lead_stage": return c.stage ? `Move the lead to ${choice("leadStageTargets", c.stage)}` : "Choose a stage";
-    case "assign_owner": return c.ownerId ? "Assign the lead to a chosen person" : "Choose who gets the lead";
+    case "assign_owner": return c.ownerId === "round_robin" ? "To the next person in the CRM's round robin" : c.ownerId ? `Assign the lead to ${String(c.ownerName || catalog?.choices.assignableOwners?.find((p) => p.value === String(c.ownerId))?.label || "a chosen person")}` : "Choose who gets the lead";
     case "create_activity": return c.activityType ? `${String(c.activityType).replace(/^./, (s) => s.toUpperCase())}: ${readable(String(c.subject ?? ""))}` : "Choose the type";
     case "add_tag": return c.tagName ? `Tag “${String(c.tagName)}”` : "Name the tag";
     case "enroll_in_sequence": return c.sequenceId ? `Add the lead to “${String(c.sequenceName || "the chosen sequence")}”` : "Choose a sequence";
