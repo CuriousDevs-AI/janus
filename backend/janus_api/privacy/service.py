@@ -732,6 +732,7 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
     from janus_api.calendars.models import Booking
     from janus_api.callintel.models import CallRecording
     from janus_api.calls.models import CustomerCall
+    from janus_api.crm.custom_objects import CustomRecordLink
     from janus_api.crm.models import CrmAttachment
     from janus_api.crm.quote_models import CrmQuote
     from janus_api.finance.models import FinanceInvoice
@@ -904,6 +905,25 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             "delete",
         ),
         (
+            "custom_record_links",
+            "Links from custom records to the person, their leads and deals",
+            await _count(
+                db,
+                select(CustomRecordLink.id).where(
+                    CustomRecordLink.tenant_id == tenant_id,
+                    or_(
+                        (CustomRecordLink.target_type == "customer")
+                        & (CustomRecordLink.target_id == c.id),
+                        (CustomRecordLink.target_type == "lead")
+                        & CustomRecordLink.target_id.in_(leads0),
+                        (CustomRecordLink.target_type == "deal")
+                        & CustomRecordLink.target_id.in_(deal_ids or [0]),
+                    ),
+                ),
+            ),
+            "delete",
+        ),
+        (
             "lead_forms",
             "Original form submissions and imported rows",
             await _count(
@@ -969,6 +989,7 @@ async def erase(
     from janus_api.core import blobstore
     from janus_api.crm.ai_record import RecordBrief
     from janus_api.crm.attachments import UPLOAD_DIR
+    from janus_api.crm.custom_objects import unlink_targets
     from janus_api.crm.email_tracking import EmailTracking
     from janus_api.crm.models import CrmAttachment
     from janus_api.crm.quote_models import CrmQuote
@@ -1190,6 +1211,11 @@ async def erase(
             ),
         )
     )
+    # Custom records stop pointing at the person, their leads and deals; a record that needed
+    # that link is marked for someone to look at.
+    await unlink_targets(db, tenant_id, "customer", [c.id])
+    await unlink_targets(db, tenant_id, "lead", lead_ids)
+    await unlink_targets(db, tenant_id, "deal", deal_ids)
     await db.execute(
         update(EmailTracking)
         .where(EmailTracking.tenant_id == tenant_id, EmailTracking.contact_id == c.id)

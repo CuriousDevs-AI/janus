@@ -912,6 +912,9 @@ async def delete_lead(
             "This lead has a deal. Delete or close the deal before deleting the lead.",
             409,
         )
+    from janus_api.crm.custom_objects import unlink_targets
+
+    await unlink_targets(db, tenant_id, "lead", [lead_id])
     await db.delete(lead)
     record(
         db,
@@ -1191,6 +1194,9 @@ async def delete_contact(
             "This contact still has leads. Delete all leads first.",
             409,
         )
+    from janus_api.crm.custom_objects import unlink_targets
+
+    await unlink_targets(db, tenant_id, "customer", [contact_id])
     await db.delete(contact)
     record(
         db,
@@ -2554,14 +2560,20 @@ async def bulk_delete(
         query = query.where(Lead.owner_id.is_not(None))
     leads = (await db.scalars(query)).all()
     # Only delete leads without deals.
-    deleted = 0
+    from janus_api.crm.custom_objects import unlink_targets
+
+    gone: list[int] = []
     for lead in leads:
         has_deal = await db.scalar(
             select(Deal.id).where(Deal.tenant_id == tenant_id, Deal.lead_id == lead.id)
         )
         if has_deal is None:
+            gone.append(lead.id)
+    await unlink_targets(db, tenant_id, "lead", gone)
+    for lead in leads:
+        if lead.id in gone:
             await db.delete(lead)
-            deleted += 1
+    deleted = len(gone)
     await db.flush()
     record(
         db,

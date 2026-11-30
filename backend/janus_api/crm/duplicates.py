@@ -7,6 +7,7 @@ from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import schemas
+from janus_api.crm.custom_objects import repoint_targets
 from janus_api.crm.models import Contact, DuplicateGroup, Lead
 
 
@@ -358,6 +359,7 @@ async def merge_contacts(
             or 0
         )
         await _move_everything(db, tenant_id, loser_id, winner_id)
+        await repoint_targets(db, tenant_id, "customer", [loser_id], winner_id)
         # The kept customer takes what it lacks: a phone, an email, a company. Each is one per
         # customer, so the other record lets go first.
         phone, email = loser.phone_e164, loser.email
