@@ -148,6 +148,8 @@ FILE_COLUMNS = {
     "chat_media": "storage_key",
     "crm_attachments": "storage_key",
     "crm_quote_versions": "pdf_key",
+    "call_recordings": "storage_key",
+    "crm_quote_signatures": "signature_key",
 }
 # Public addresses that are unique across every company: a restored copy gets a new one.
 NEW_SLUG = {
