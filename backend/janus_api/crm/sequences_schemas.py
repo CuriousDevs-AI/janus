@@ -299,6 +299,13 @@ class ReportStep(BaseModel):
     skipped: int
     tasksCreated: int
     tasksDone: int
+    # Email steps with open and click tracking (crm/email_tracking.py): emails sent tracked,
+    # opened (any open, a machine's included), opened or clicked by a likely person, clicked.
+    tracked: int = 0
+    opened: int = 0
+    openedLikelyHuman: int = 0
+    clicked: int = 0
+    clickedLikelyHuman: int = 0
 
 
 class ChannelReport(BaseModel):

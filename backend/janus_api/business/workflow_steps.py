@@ -285,7 +285,11 @@ async def _email_customer(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             values=values,
             sender_id=call.who.user_id,
             client_key=call.key,
-            marks={"workflow_id": call.run.workflow_id, "workflow_name": f"Workflow: {name}"},
+            marks={
+                "workflow_id": call.run.workflow_id,
+                "workflow_name": f"Workflow: {name}",
+                "template_id": template.id if template is not None else None,
+            },
             label=f"Workflow “{name}”",
             first=True,
         )

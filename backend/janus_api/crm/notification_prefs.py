@@ -48,6 +48,9 @@ DEFAULTS: dict[str, dict[Channel, bool]] = {
     # A workflow's Notify a person step, and a workflow run waiting for your approval.
     "automation": {"in_app": True, "push": True, "email": False},
     "workflow_approval": {"in_app": True, "push": True, "email": False},
+    # A customer opened or clicked an email you sent (crm/email_tracking.py): the bell only, by
+    # default; a browser notification for every open would be noise.
+    "email_engaged": {"in_app": True, "push": False, "email": False},
 }
 KINDS = tuple(DEFAULTS)
 

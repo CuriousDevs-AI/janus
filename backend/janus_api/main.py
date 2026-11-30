@@ -33,6 +33,8 @@ from janus_api.core.errors import install_errors
 from janus_api.crm.ai_actions_router import router as crm_ai_actions_router
 from janus_api.crm.ai_record_router import router as crm_ai_record_router
 from janus_api.crm.analytics_router import router as crm_analytics_router
+from janus_api.crm.email_tracking_router import public as email_tracking_public_router
+from janus_api.crm.email_tracking_router import router as email_tracking_router
 from janus_api.crm.notifications import router as notifications_router
 from janus_api.crm.quotes_router import public as quotes_public_router
 from janus_api.crm.quotes_router import router as quotes_router
@@ -126,6 +128,9 @@ app.include_router(crm_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(sequences_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(quotes_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(quotes_public_router)
+app.include_router(email_tracking_router, dependencies=[workspace_on("crm_sales")])
+# The pixel and link redirect in customers' emails: no sign-in, a signed token.
+app.include_router(email_tracking_public_router)
 app.include_router(crm_analytics_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_actions_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_record_router, dependencies=[workspace_on("crm_sales")])

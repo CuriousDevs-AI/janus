@@ -259,6 +259,9 @@ def build(account: Account, payload: dict[str, Any], media: Upload | None) -> Em
                 continue
             message[name] = value
     message.set_content(str(payload.get("text") or ""))
+    # A tracked email (crm/email_tracking.py) also carries an HTML version of the same text.
+    if isinstance(payload.get("html"), str) and payload["html"]:
+        message.add_alternative(payload["html"], subtype="html")
     if media is not None:
         maintype, _, subtype = (media.mime or "application/octet-stream").partition("/")
         message.add_attachment(

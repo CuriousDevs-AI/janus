@@ -96,6 +96,11 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
                 message.status, message.error_code = "failed", "media_missing"
                 return True
             upload = (media.storage_key, media.mime_type, media.filename)
+        if message.kind == "email":
+            # Open and click tracking, when the company, the customer and the email allow it.
+            from janus_api.crm import email_tracking
+
+            await email_tracking.prepare(db, message, thread, account)
         message.status, message.started_at = "sending", now()
         message.attempts = (message.attempts or 0) + 1
         attempts = message.attempts

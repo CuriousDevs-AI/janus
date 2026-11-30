@@ -282,6 +282,8 @@ async def _carry_out(
         "enrollment_id": e.id,
         "step_index": step.position,
         "workflow_name": f"Sequence: {seq.name}",
+        # The template that went out, for its open and click figures (crm/email_tracking.py).
+        "template_id": template.id if template is not None else None,
     }
     label = f"Sequence “{seq.name}”"
     if step.kind == "whatsapp":

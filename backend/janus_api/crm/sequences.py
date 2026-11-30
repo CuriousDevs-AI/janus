@@ -1501,6 +1501,14 @@ async def report(
             ch.sent += n_sent
             ch.replied += n_replied
             ch.failed += n_failed
+    from janus_api.crm.email_tracking import sequence_step_counts
+
+    for index, tracked in (await sequence_step_counts(db, conds)).items():
+        if index in by_pos:
+            step = by_pos[index]
+            step.tracked, step.opened = tracked.tracked, tracked.opened
+            step.openedLikelyHuman = tracked.opened_likely_human
+            step.clicked, step.clickedLikelyHuman = tracked.clicked, tracked.clicked_likely_human
     for ch in channels.values():
         if ch.channel == "whatsapp":
             counts.whatsappSent = ch.sent

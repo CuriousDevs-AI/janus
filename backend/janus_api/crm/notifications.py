@@ -54,6 +54,7 @@ Kind = Literal[
     "quote_declined",
     "automation",
     "workflow_approval",
+    "email_engaged",
 ]
 WS = "workspace=crm-sales"
 # A browser notification about something that happened long ago (the worker was down) is noise.
@@ -752,6 +753,7 @@ def _changes(before: CompanyPrefsOut, after: CompanyPrefsOut) -> list[str]:
         "quote_accepted": "Quote accepted",
         "quote_declined": "Quote declined",
         "customer_waiting": "Customer waiting for a reply",
+        "email_engaged": "Email opened or clicked",
     }
     out: list[str] = []
     for old, new in zip(before.items, after.items, strict=True):

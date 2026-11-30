@@ -105,6 +105,10 @@ class Contact(Base):
     whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     do_not_contact: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The customer asked not to have their email opens and clicks tracked (migration 0330).
+    email_tracking_opt_out: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     account_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("crm_accounts.id"))
     consent_source: Mapped[str | None] = mapped_column(String(80))
     consent_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
