@@ -40,6 +40,7 @@ import { cn, formatCurrencyINR, formatDateTime, formatRelativeTime } from "@/lib
 import { companyDay, companyTimeToIso, formatDate } from "@/lib/format";
 import { notesCursor, useOlderNotes } from "@/lib/hooks/use-older-notes";
 import { LoadOlderNotes } from "@/components/crm/load-older-notes";
+import { formatPhone } from "@/lib/phone";
 
 /** Links inside CRM & Sales keep the workspace. */
 const IN_CRM = "workspace=crm-sales";
@@ -269,7 +270,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               {deal.company && ` · ${deal.company}`}
             </Link>
             {deal.ownerName && <span className="flex items-center gap-1"><User className="size-3.5" />{deal.ownerName}</span>}
-            {deal.phone && <span className="flex items-center gap-1 tabular-nums"><Phone className="size-3.5" />{deal.phone}</span>}
+            {deal.phone && <span className="flex items-center gap-1 tabular-nums"><Phone className="size-3.5" />{formatPhone(deal.phone)}</span>}
             {deal.leadId && (
               <Link href={`/leads/${deal.leadId}?${IN_CRM}`} className="flex items-center gap-1 hover:text-accent">
                 <ExternalLink className="size-3.5" /> Lead #{deal.leadId}

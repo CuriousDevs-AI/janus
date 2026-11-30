@@ -61,6 +61,8 @@ import { SavedViews } from "@/components/crm/saved-views";
 import { CustomerDetailPanel } from "@/components/crm/customer-detail";
 import type { PriceBook } from "@/lib/api/quotes-types";
 import { formatNumber } from "@/lib/format";
+import { SourceBadge } from "@/components/shared/source-badge";
+import { formatPhone } from "@/lib/phone";
 
 type Filter = "all" | "active" | "won" | "needs_attention";
 type TypeFilter = "all" | "leads_only" | "has_deals";
@@ -125,7 +127,7 @@ interface CustomerRow {
 }
 
 function displayName(row: CustomerRow) {
-  return row.name || row.phone || row.email || `Customer #${row.contactId}`;
+  return row.name || formatPhone(row.phone) || row.email || `Customer #${row.contactId}`;
 }
 
 function followUpStatus(dateStr: string | null): { label: string; cls: string } {
@@ -756,7 +758,7 @@ export default function CustomersPage() {
                 <button type="button" onClick={() => setSelectedContactId(row.contactId)} className="flex w-full items-start justify-between gap-3 py-3 text-left">
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">{name}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{[row.company, row.phone || row.email, row.priceBookName ? `${row.priceBookName} prices` : null].filter(Boolean).join(" · ") || "—"}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{[row.company, formatPhone(row.phone) || row.email, row.priceBookName ? `${row.priceBookName} prices` : null].filter(Boolean).join(" · ") || "—"}</span>
                     <span className="mt-1 block truncate text-[11px] text-muted-foreground">{(hasDeals && row.dealStage ? row.dealStage : row.stage).replaceAll("_", " ")}{ownerHidden ? "" : ` · ${row.ownerName || "Unassigned"}`}{row.nextFollowUpOn ? <> · <span className={fu.cls}>{fu.label}</span></> : null}</span>
                   </span>
                   {val > 0 && <span className="shrink-0 text-sm tabular-nums">{formatCurrencyINR(val)}</span>}
@@ -872,11 +874,7 @@ export default function CustomersPage() {
                             >
                               {name}
                             </button>
-                            {row.source && (
-                              <span className="hidden shrink-0 rounded bg-surface-2 px-1.5 py-px text-[9px] font-medium uppercase tracking-wide text-muted-foreground sm:inline">
-                                {row.source}
-                              </span>
-                            )}
+                            {row.source && <SourceBadge source={row.source} className="hidden shrink-0 sm:inline-flex" />}
                             {row.tags?.length > 0 && (
                               <span className="hidden shrink-0 items-center gap-0.5 sm:inline-flex">
                                 {row.tags.slice(0, 3).map((t) => (
@@ -891,7 +889,7 @@ export default function CustomersPage() {
                             )}
                           </div>
                           <p className="truncate text-[10px] text-muted-foreground">
-                            {[row.company, row.phone || row.email, row.priceBookName ? `${row.priceBookName} prices` : null].filter(Boolean).join(" · ") || "—"}
+                            {[row.company, formatPhone(row.phone) || row.email, row.priceBookName ? `${row.priceBookName} prices` : null].filter(Boolean).join(" · ") || "—"}
                           </p>
                         </div>
                       </div>

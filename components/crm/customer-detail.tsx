@@ -43,6 +43,8 @@ import { can } from "@/lib/permissions";
 import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { CallRecordings } from "@/components/calls/call-recordings";
 import { formatDate } from "@/lib/format";
+import { sourceLabel } from "@/lib/lead-sources";
+import { formatPhone } from "@/lib/phone";
 
 const ACTIVITY_ICON: Record<string, typeof Phone> = {
   call: Phone, meeting: Video, email: Mail, task: ClipboardList, note: StickyNote,
@@ -592,7 +594,7 @@ export function CustomerDetailPanel({
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
                 {c.phone && !arrange.off("phone") && (
                   <a href={`tel:${c.phone}`} className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground">
-                    <Phone className="size-3.5" /> {c.phone}
+                    <Phone className="size-3.5" /> {formatPhone(c.phone)}
                   </a>
                 )}
                 {c.email && !arrange.off("email") && (
@@ -772,7 +774,7 @@ export function CustomerDetailPanel({
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
                               <span className="text-sm font-semibold">Lead #{activeLead.id}</span>
-                              <span className="text-xs text-muted-foreground capitalize">{activeLead.source.replace("_", " ")}</span>
+                              <span className="text-xs text-muted-foreground">{sourceLabel(activeLead.source)}</span>
                             </div>
                             {activeLead.requirement && (
                               <p className="mt-0.5 truncate text-xs text-muted-foreground">{activeLead.requirement}</p>
@@ -811,7 +813,7 @@ export function CustomerDetailPanel({
                       )}
                       {latestLead?.source && (
                         <span className="text-[10px] text-muted-foreground">
-                          Source <strong className="font-semibold text-foreground capitalize">{latestLead.source.replace("_", " ")}</strong>
+                          Source <strong className="font-semibold text-foreground">{sourceLabel(latestLead.source)}</strong>
                         </span>
                       )}
                       {leads.length > 0 && (
@@ -894,7 +896,7 @@ export function CustomerDetailPanel({
                             <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-border">
                               <div className={cn("h-full rounded-full transition-all", rs.bar)} style={{ width: `${rs.progress}%` }} />
                             </div>
-                            <span className="text-[10px] text-muted-foreground capitalize">{l.source.replace("_", " ")}</span>
+                            <span className="text-[10px] text-muted-foreground">{sourceLabel(l.source)}</span>
                           </div>
                         </div>
                       );

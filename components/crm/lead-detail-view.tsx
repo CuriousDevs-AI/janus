@@ -47,6 +47,7 @@ import { cn, formatCurrencyINR, formatDateTime } from "@/lib/utils";
 import { formatDate, formatNumber } from "@/lib/format";
 import { notesCursor, useOlderNotes } from "@/lib/hooks/use-older-notes";
 import { LoadOlderNotes } from "@/components/crm/load-older-notes";
+import { formatPhone } from "@/lib/phone";
 
 /** Links inside CRM & Sales keep the workspace. */
 const IN_CRM = "workspace=crm-sales";
@@ -163,12 +164,12 @@ function FollowUpActions({ contact }: { contact: Contact }) {
           )}
           {phone && !contact.doNotContact && (
             <Button asChild size="sm" variant="secondary" className="w-full justify-start">
-              <a href={`tel:${phone}`}><Phone className="size-3.5" /> Call externally · {contact.phone}</a>
+              <a href={`tel:${phone}`}><Phone className="size-3.5" /> Call externally · {formatPhone(contact.phone)}</a>
             </Button>
           )}
           {phone && !contact.doNotContact && (
             <Button asChild size="sm" variant="secondary" className="w-full justify-start">
-              <a href={`sms:${phone}`}><MessageSquareText className="size-3.5" /> SMS externally · {contact.phone}</a>
+              <a href={`sms:${phone}`}><MessageSquareText className="size-3.5" /> SMS externally · {formatPhone(contact.phone)}</a>
             </Button>
           )}
           {!phone && !email && (
@@ -435,7 +436,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
             <h1 className={cn("mt-1 break-words font-semibold tracking-tight text-foreground", drawer ? "text-lg" : "text-xl sm:text-2xl")}>{displayName}</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               {contactData.company && !arrange.off("company") && <span className="inline-flex items-center gap-1"><Building2 className="size-3" />{contactData.company}</span>}
-              {contactData.phone && !arrange.off("phone") && <span className="inline-flex items-center gap-1"><Phone className="size-3" />{contactData.phone}</span>}
+              {contactData.phone && !arrange.off("phone") && <span className="inline-flex items-center gap-1"><Phone className="size-3" />{formatPhone(contactData.phone)}</span>}
               {contactData.email && !arrange.off("email") && <span className="inline-flex items-center gap-1 break-all"><Mail className="size-3" />{contactData.email}</span>}
             </div>
           </div>
@@ -549,7 +550,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         <div className="flex items-start justify-between gap-2"><span className="text-xs text-muted-foreground">Name</span><span className="text-right text-xs font-medium">{displayName}</span></div>
         {!fields.hidden("phone") && arrange.home("phone") && <div className="flex items-start justify-between gap-2">
           <span className="flex items-center gap-1 text-xs text-muted-foreground">Mobile{fields.readOnly("phone") && <FieldLock label="Phone number" />}</span>
-          {contactData.phone ? <a href={`tel:${contactData.phone.replace(/[^\d+]/g, "")}`} className="text-xs font-medium text-accent hover:underline">{contactData.phone}</a> : <span className="text-xs text-muted-foreground">—</span>}
+          {contactData.phone ? <a href={`tel:${contactData.phone.replace(/[^\d+]/g, "")}`} className="text-xs font-medium text-accent hover:underline">{formatPhone(contactData.phone)}</a> : <span className="text-xs text-muted-foreground">—</span>}
         </div>}
         {!fields.hidden("email") && arrange.home("email") && <div className="flex items-start justify-between gap-2">
           <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</span>
