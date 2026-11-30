@@ -241,7 +241,7 @@ async def test_free_providers_each_keep_their_own_key_and_fixed_address(
     company = listed["companies"][0]["id"]
     for provider, model in (
         ("openrouter", "meta-llama/llama-3.3-70b-instruct:free"),
-        ("groq", "llama-3.3-70b-versatile"),
+        ("groq", "openai/gpt-oss-120b"),
     ):
         saved = await client.put(
             f"/v1/portfolio/companies/{company}/ai/{provider}",
