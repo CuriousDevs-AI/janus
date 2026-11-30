@@ -172,6 +172,7 @@ WORDS: dict[str, str] = {
     "auth.email_change_requested": "Asked to change their email address",
     "auth.logout_all": "Signed out everywhere",
     "auth.session_revoked": "Signed out a device",
+    "auth.logout_others": "Signed out every other device",
     # Money
     "billing.refund": "Refunded a payment",
     "billing.member_archived": "Switched off a member for billing",

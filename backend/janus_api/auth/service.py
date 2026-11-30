@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -324,11 +324,15 @@ async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
     )
 
 
-async def revoke_sessions(db: AsyncSession, user_id: int, *, except_id: int | None = None) -> None:
-    statement = update(Session).where(Session.user_id == user_id, Session.revoked_at.is_(None))
+async def revoke_sessions(db: AsyncSession, user_id: int, *, except_id: int | None = None) -> int:
+    """Ends the person's live sessions (all but `except_id`) and says how many were live."""
+    statement = update(Session).where(
+        Session.user_id == user_id, Session.revoked_at.is_(None), Session.expires_at > now()
+    )
     if except_id is not None:
         statement = statement.where(Session.id != except_id)
-    await db.execute(statement.values(revoked_at=now()))
+    result = await db.execute(statement.values(revoked_at=now()))
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 async def logout(
@@ -349,20 +353,43 @@ async def logout(
     return schemas.Message(message="Logged out.")
 
 
-async def list_sessions(db: AsyncSession, actor: Actor) -> list[schemas.SessionOut]:
+async def sign_out_others(db: AsyncSession, actor: Actor, ip: str) -> schemas.Message:
+    """Signs out every other device in one go, however many there are (the list shows only the
+    most recent), and says how many it was."""
+    await active_user(db, actor.user.id, lock=True)
+    count = await revoke_sessions(db, actor.user.id, except_id=actor.session.id)
+    record(
+        db,
+        "auth.logout_others",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=ip,
+        details={"count": count},
+    )
+    devices = "device" if count == 1 else "devices"
+    return schemas.Message(message=f"Signed out of {count} other {devices}.")
+
+
+SESSIONS_SHOWN = 50
+
+
+async def list_sessions(db: AsyncSession, actor: Actor) -> schemas.Sessions:
+    live = and_(
+        Session.user_id == actor.user.id,
+        Session.revoked_at.is_(None),
+        Session.expires_at > now(),
+    )
+    total = await db.scalar(select(func.count(Session.id)).where(live))
+    # The current session first, so it is shown however many others were used since.
     sessions = (
         await db.scalars(
             select(Session)
-            .where(
-                Session.user_id == actor.user.id,
-                Session.revoked_at.is_(None),
-                Session.expires_at > now(),
-            )
-            .order_by(Session.last_used_at.desc())
-            .limit(50)
+            .where(live)
+            .order_by((Session.id == actor.session.id).desc(), Session.last_used_at.desc())
+            .limit(SESSIONS_SHOWN)
         )
     ).all()
-    return [
+    items = [
         schemas.SessionOut(
             id=str(s.id),
             tenant_id=str(s.tenant_id),
@@ -374,6 +401,7 @@ async def list_sessions(db: AsyncSession, actor: Actor) -> list[schemas.SessionO
         )
         for s in sessions
     ]
+    return schemas.Sessions(items=items, total=int(total or 0))
 
 
 async def revoke_device(
