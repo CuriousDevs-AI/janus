@@ -20,7 +20,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { QuoteEditor } from "./editor";
 import { SendDialog } from "./send-dialog";
-import { PriceBookPanel } from "./price-book-panel";
+import { PriceBookPanel } from "@/components/crm/price-book-panel";
 import { SignaturePanel } from "./signature-panel";
 
 const EVENT_LABEL: Record<string, string> = {

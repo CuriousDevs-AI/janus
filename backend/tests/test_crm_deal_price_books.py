@@ -221,6 +221,7 @@ async def test_selling_below_the_book_on_a_deal_needs_approval_above_the_role_li
     assert saved.status_code == 200, saved.text
 
     deal_id, _ = await _deal(client, rep, "dpb-lim")
+    assert (await _price(client, rep, deal_id, rack, "1"))["limitPct"] == "5.00"
     within = (await _line(client, rep, deal_id, rack, quantity="2", unitPrice="980")).json()
     assert within["bookDiscountPct"] == "2.00" and within["needsApproval"] is False
     assert within["limitPct"] == "5.00"

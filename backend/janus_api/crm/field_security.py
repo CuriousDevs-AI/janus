@@ -257,6 +257,7 @@ def _registry() -> dict[type, dict[str, str]]:
             "unitPrice": "amount",
             "listPrice": "amount",
             "catalogPrice": "amount",
+            "limitPct": "discount",
         },
         s.LeadScoreOut: {
             "score": "score",

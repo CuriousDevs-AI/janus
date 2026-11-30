@@ -190,10 +190,11 @@ async def price_for_deal(
 ) -> schemas.DealPriceOut:
     """The price a new line of this product and quantity starts at on this deal."""
     tenant_id = actor.session.tenant_id
-    await deals.get(db, actor, deal_id)
+    deal = (await deals.get(db, actor, deal_id))[0]
     product = await _product(db, tenant_id, product_id)
     chosen, note = await _pick(db, tenant_id, product.id, qty, await _books(db, tenant_id, deal_id))
     catalogue = gst.to_paise(product.unit_price)
+    limit = (await _context(db, deal, [])).limit
     return schemas.DealPriceOut(
         productId=str(product.id),
         quantity=price_books._qty(qty),
@@ -205,6 +206,7 @@ async def price_for_deal(
         source=chosen.source if chosen else "catalogue",
         minQty=price_books._qty(chosen.min_qty) if chosen else None,
         note=note,
+        limitPct=format(limit, ".2f") if limit is not None else None,
     )
 
 

@@ -964,6 +964,8 @@ class DealPriceOut(BaseModel):
     source: str
     minQty: str | None
     note: str | None = None
+    # The deal owner's discount limit: a line further below the book needs approval on the quote.
+    limitPct: str | None = None
 
 
 # ---------------------------------------------------------------------------

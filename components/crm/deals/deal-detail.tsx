@@ -19,6 +19,7 @@ import { FieldLock } from "@/components/crm/field-lock";
 import { useFieldAccess } from "@/lib/field-access";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
 import { DealItemsEditor } from "@/components/crm/deal-items";
+import { PriceBookPanel } from "@/components/crm/price-book-panel";
 import { ContactConversation } from "@/components/chat/contact-conversation";
 import { CustomerCalls } from "@/components/calls/customer-call";
 import { CallRecordings } from "@/components/calls/call-recordings";
@@ -546,16 +547,18 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
       )}
 
       {tab === "pricing" && !valueHidden && (
+        <div className="flex flex-col gap-4">
+        <PriceBookPanel dealId={deal.id} onChanged={() => dealItems.reload()} />
         <section className="border border-border bg-surface p-4">
           <div className="mb-4">
             <h2 className="text-sm font-semibold">Pricing</h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">What this deal is for, line by line: products, services, plans or fees.</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">What this deal is for, line by line: products, services, plans or fees. Catalogue lines start at the price book&apos;s price.</p>
           </div>
           {dealItems.error && <p className="text-sm text-danger">{dealItems.error}</p>}
           {!dealItems.data && !dealItems.error && <p className="text-sm text-muted-foreground">Loading…</p>}
           {dealItems.data && (
             <DealItemsEditor
-              key={dealItems.data.map((i) => `${i.id}:${i.lineTotal}:${i.hsn}:${i.gstRate}`).join("|")}
+              key={dealItems.data.map((i) => `${i.id}:${i.lineTotal}:${i.hsn}:${i.gstRate}:${i.priceBookId ?? ""}:${i.listPrice ?? ""}`).join("|")}
               dealId={deal.id}
               items={dealItems.data}
               onChanged={() => { dealItems.reload(); result.reload(); }}
@@ -564,6 +567,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             />
           )}
         </section>
+        </div>
       )}
 
       {tab === "quotes" && !valueHidden && (
