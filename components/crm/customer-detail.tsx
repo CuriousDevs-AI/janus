@@ -1243,10 +1243,10 @@ export function CustomerDetailPanel({
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                   {([
                     ["Invoices", String(account.data.invoices), "Total sent", "bg-accent"],
-                    ["Invoiced", account.data.invoiced ? formatCurrencyINR(Number(account.data.invoiced)) : "—", "Lifetime value", "bg-blue-500"],
-                    ["Paid", account.data.paid ? formatCurrencyINR(Number(account.data.paid)) : "—", "Received", "bg-emerald-500"],
-                    ["Credited", account.data.credited ? formatCurrencyINR(Number(account.data.credited)) : "—", "Credit notes", "bg-violet-500"],
-                    ["Due", account.data.due ? formatCurrencyINR(Number(account.data.due)) : "—", "Outstanding", "bg-amber-500"],
+                    ["Invoiced", account.data.invoiced ? formatCurrencyINR(Number(account.data.invoiced), false) : "—", "Lifetime value", "bg-blue-500"],
+                    ["Paid", account.data.paid ? formatCurrencyINR(Number(account.data.paid), false) : "—", "Received", "bg-emerald-500"],
+                    ["Credited", account.data.credited ? formatCurrencyINR(Number(account.data.credited), false) : "—", "Credit notes", "bg-violet-500"],
+                    ["Due", account.data.due ? formatCurrencyINR(Number(account.data.due), false) : "—", "Outstanding", "bg-amber-500"],
                   ] as const).filter(([label]) => account.data?.full || label === "Invoices").map(([label, value, desc, dot]) => (
                     <div key={label} className="rounded-lg border border-border bg-surface px-4 py-3.5">
                       <div className="flex items-center gap-1.5">
@@ -1273,7 +1273,7 @@ export function CustomerDetailPanel({
                       <span className="text-xs text-muted-foreground">· oldest {account.data.oldestOverdueDays} days ago</span>
                     </div>
                     {account.data.overdue && Number(account.data.overdue) > 0 && (
-                      <div className="mt-1 text-lg font-bold tabular-nums text-danger">{formatCurrencyINR(Number(account.data.overdue))} overdue</div>
+                      <div className="mt-1 text-lg font-bold tabular-nums text-danger">{formatCurrencyINR(Number(account.data.overdue), false)} overdue</div>
                     )}
                   </div>
                 )}
