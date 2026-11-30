@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from janus_api.core.ids import IdText
 from janus_api.crm import gst
 
 # ---------------------------------------------------------------------------
@@ -564,8 +565,8 @@ class AssignIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    leadIds: list[str] = Field(min_length=1, max_length=100)
-    ownerId: str | None = None
+    leadIds: list[IdText] = Field(min_length=1, max_length=100)
+    ownerId: IdText | None = None
 
 
 class AssignOut(BaseModel):
@@ -658,9 +659,9 @@ class ActivityIn(BaseModel):
     kind: ActivityKind
     subject: str = Field(max_length=500)
     description: str = Field(default="", max_length=5000)
-    leadId: str | None = None
-    dealId: str | None = None
-    contactId: str | None = None
+    leadId: IdText | None = None
+    dealId: IdText | None = None
+    contactId: IdText | None = None
     dueAt: datetime | None = None
     allDay: bool = False
     priority: ActivityPriority = "normal"
@@ -669,7 +670,7 @@ class ActivityIn(BaseModel):
     durationSeconds: int | None = Field(default=None, ge=0, le=86400)
     remindAt: datetime | None = None
     location: str = Field(default="", max_length=500)
-    crmId: str | None = None
+    crmId: IdText | None = None
     # It already happened (a call made, a meeting held): logged as done, not added as a to-do.
     # Notes are always logged.
     done: bool = False
@@ -690,7 +691,7 @@ class ActivityUpdate(BaseModel):
     durationSeconds: int | None = Field(default=None, ge=0, le=86400)
     remindAt: datetime | None = None
     location: str | None = Field(default=None, max_length=500)
-    contactId: str | None = None
+    contactId: IdText | None = None
 
 
 class ActivityCompleteIn(BaseModel):
@@ -711,7 +712,7 @@ class ActivityBulkIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ids: list[str] = Field(min_length=1, max_length=200)
     action: Literal["complete", "reassign", "reschedule", "delete"]
-    assigneeId: str | None = None
+    assigneeId: IdText | None = None
     dueAt: datetime | None = None
     allDay: bool = False
     outcome: ActivityOutcome | None = None
@@ -833,7 +834,7 @@ class TagOut(BaseModel):
 
 class TagAttach(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    tagId: str
+    tagId: IdText
 
 
 # ---------------------------------------------------------------------------
@@ -909,7 +910,7 @@ class ProductBulkActiveOut(BaseModel):
 
 class DealItemIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    productId: str | None = None
+    productId: IdText | None = None
     description: str = Field(default="", max_length=500)
     quantity: Decimal = Field(default=Decimal(1), gt=0, max_digits=10, decimal_places=2)
     unitPrice: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
@@ -953,7 +954,7 @@ class DealItemOut(BaseModel):
 
 class BulkStageIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    leadIds: list[str] = Field(min_length=1, max_length=100)
+    leadIds: list[IdText] = Field(min_length=1, max_length=100)
     stage: LeadStage
     lostCategory: LostCategory | None = None
     lostReason: LostNote = ""
@@ -968,12 +969,12 @@ class BulkStageIn(BaseModel):
 
 class BulkDeleteIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    leadIds: list[str] = Field(min_length=1, max_length=100)
+    leadIds: list[IdText] = Field(min_length=1, max_length=100)
 
 
 class ContactBulkStageIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    contactIds: list[str] = Field(min_length=1, max_length=100)
+    contactIds: list[IdText] = Field(min_length=1, max_length=100)
     stage: LeadStage
     lostCategory: LostCategory | None = None
     lostReason: LostNote = ""
@@ -988,8 +989,8 @@ class ContactBulkStageIn(BaseModel):
 
 class ContactBulkAssignIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    contactIds: list[str] = Field(min_length=1, max_length=100)
-    ownerId: str | None = None
+    contactIds: list[IdText] = Field(min_length=1, max_length=100)
+    ownerId: IdText | None = None
 
 
 class ContactBulkTagIn(BaseModel):
@@ -1130,7 +1131,7 @@ class BulkScoreResult(BaseModel):
 
 class TargetIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ownerId: str | None = None
+    ownerId: IdText | None = None
     period: str = Field(pattern=r"^\d{4}-\d{2}$")
     targetAmount: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
 
@@ -1402,7 +1403,7 @@ class DuplicateScanOut(BaseModel):
 
 class MergeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    winnerId: str
+    winnerId: IdText
 
 
 class MergeResult(BaseModel):
@@ -1491,7 +1492,7 @@ class AccountIn(BaseModel):
     creditLimit: int | None = Field(default=None, ge=0)
     industry: str | None = Field(default=None, max_length=80)
     website: str | None = Field(default=None, max_length=200)
-    ownerId: str | None = None
+    ownerId: IdText | None = None
 
     @field_validator("gstin")
     @classmethod
@@ -1535,4 +1536,4 @@ class AccountOut(AccountRow):
 
 class ContactAccountLink(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    accountId: str | None = None
+    accountId: IdText | None = None
