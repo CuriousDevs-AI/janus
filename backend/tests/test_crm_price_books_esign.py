@@ -86,8 +86,14 @@ async def _deal(client: httpx.AsyncClient, who: dict[str, str], key: str) -> tup
 
 
 async def _item(
-    client: httpx.AsyncClient, who: dict[str, str], deal_id: str, product: str, qty: str = "2"
+    client: httpx.AsyncClient,
+    who: dict[str, str],
+    deal_id: str,
+    product: str,
+    qty: str = "2",
+    price: str | None = "1000.00",
 ) -> None:
+    # Without a price, the deal's price book (else the catalogue) prices the line.
     made = await client.post(
         f"/v1/deals/{deal_id}/items",
         headers=who,
@@ -95,9 +101,9 @@ async def _item(
             "productId": product,
             "description": "Steel rack",
             "quantity": qty,
-            "unitPrice": "1000.00",
             "gstRate": 18,
             "hsn": "9403",
+            **({"unitPrice": price} if price is not None else {}),
         },
     )
     assert made.status_code == 201, made.text
@@ -199,11 +205,11 @@ async def test_price_follows_deal_then_customer_then_default_by_tier_and_date(
 
     deal_id, _ = await _deal(client, h, "pb-1")
     contact = await _contact_of(admin_engine, deal_id)
-    await _item(client, h, deal_id, rack)
+    await _item(client, h, deal_id, rack, price=None)
     quote = await client.post(f"/v1/deals/{deal_id}/quote", headers=h, json={"sameState": True})
     assert quote.status_code == 201, quote.text
     q = quote.json()
-    # A new quote takes the default book's price for its quantity, not the deal's typed price.
+    # The deal line took the default book's price for its quantity, and the quote keeps it.
     assert q["items"][0]["unitPrice"] == "950.00" and q["items"][0]["listPrice"] == "950.00"
 
     p = await _price(client, h, q["id"], rack, "1")
@@ -234,8 +240,11 @@ async def test_price_follows_deal_then_customer_then_default_by_tier_and_date(
     p = await _price(client, h, q["id"], rack, "1")
     assert (p["unitPrice"], p["source"], p["listPrice"]) == ("1000.00", "catalogue", None)
 
-    # Refreshing from the deal takes the price book price again; GST is worked out as before.
+    # The deal takes the book prices again, and refreshing the quote from the deal follows;
+    # GST is worked out as before.
     await _assign(client, h, "deal", deal_id, wholesale)
+    repriced = await client.post(f"/v1/deals/{deal_id}/items/book-prices", headers=h)
+    assert repriced.status_code == 200, repriced.text
     refreshed = (await client.post(f"/v1/quotes/{q['id']}/refresh", headers=h)).json()
     assert refreshed["items"][0]["unitPrice"] == "800.00"
     assert refreshed["taxable"] == "1600.00" and refreshed["cgst"] == "144.00"

@@ -28,7 +28,7 @@ export function PriceBookPanel({ dealId, onChanged }: { dealId: string; onChange
     setBusy(true);
     try {
       await api("/price-books/assign", { method: "PUT", body: JSON.stringify({ kind, recordId, priceBookId: priceBookId || null }) });
-      toast.success(priceBookId ? "Price book set. New lines and Take deal pricing use it." : "Price book taken off");
+      toast.success(priceBookId ? "Price book set. New lines take its prices." : "Price book taken off");
       applies.reload();
       onChanged?.();
     } catch (e) {

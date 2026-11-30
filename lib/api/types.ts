@@ -494,6 +494,15 @@ export interface DealItem {
   /** Taxable value: after discount, before GST. */
   lineTotal: string;
   createdAt: string;
+  /** The price book's price the line is measured against; null when no book priced it. */
+  listPrice?: string | null;
+  priceBookId?: string | null;
+  priceBookName?: string | null;
+  /** The line's discount from the book price (or its own discount without a book). */
+  bookDiscountPct?: string | null;
+  /** Above the deal owner's discount limit: the quote made from the deal needs approval. */
+  needsApproval?: boolean;
+  limitPct?: string | null;
 }
 
 export interface CrmQuote {

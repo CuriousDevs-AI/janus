@@ -346,6 +346,21 @@ export interface LinePrice {
   note: string | null;
 }
 
+/** A new deal pricing line's price, plus the deal owner's discount limit. */
+export interface DealLinePrice extends LinePrice { limitPct?: string | null }
+
+/** A customer's own price book, and which book prices their deals unless a deal has its own. */
+export interface CustomerPriceBook {
+  contactId: string;
+  customerBook: PriceBookLink | null;
+  defaultBookId: string | null;
+  defaultBookName: string | null;
+  effectiveBookId: string | null;
+  effectiveBookName: string | null;
+  source: "customer" | "default" | "none";
+  canAssign: boolean;
+}
+
 export interface DiscountLimits {
   companyPct: string | null;
   limits: { role: string; label: string; maxPct: string | null; canApprove: boolean }[];

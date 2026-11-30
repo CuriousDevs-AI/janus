@@ -15,5 +15,7 @@ export const quotesRoutes: RegExp[] = [
   /^price-books(\/(\d+|assign))?$/,
   /^quotes\/discount-limits$/,
   /^quotes\/\d+\/(price|signature|countersign)$/,
-  /^deals\/\d+\/price-book$/,
+  /^(deals|contacts)\/\d+\/price-book$/,
+  // Deal pricing lines priced from the books: a new line's price, and taking the book prices again.
+  /^deals\/\d+\/(line-price|items\/book-prices)$/,
 ];

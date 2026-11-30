@@ -16,7 +16,7 @@ each role may give before a quote needs approval.
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -209,9 +209,12 @@ async def price_for_quote(
     )
 
 
-async def apply_books(db: AsyncSession, quote: Any, rows: list[Any], *, reprice: bool) -> None:
+async def apply_books(
+    db: AsyncSession, quote: Any, rows: list[Any], *, reprice: bool, keep_booked: bool = False
+) -> None:
     """Sets each product line's list price from the books. With reprice, the unit price takes it
-    too (a new quote); otherwise the typed price stays and is measured against it."""
+    too (a new quote); otherwise the typed price stays and is measured against it. With
+    keep_booked, a line already priced from a book (a deal line) keeps its own price."""
     from janus_api.crm import quotes
 
     product_rows = [r for r in rows if r.product_id and r.kind == "item"]
@@ -223,6 +226,7 @@ async def apply_books(db: AsyncSession, quote: Any, rows: list[Any], *, reprice:
         return
     on = quotes.today()
     for r in product_rows:
+        booked = keep_booked and r.list_price_paise is not None
         chosen, _note = await pick(
             db, quote.tenant_id, r.product_id, r.quantity, books=books, on=on
         )
@@ -230,7 +234,7 @@ async def apply_books(db: AsyncSession, quote: Any, rows: list[Any], *, reprice:
             r.list_price_paise = r.price_book_id = None
             continue
         r.list_price_paise, r.price_book_id = chosen.price_paise, chosen.book_id
-        if reprice:
+        if reprice and not booked:
             r.unit_price_paise = chosen.price_paise
 
 
@@ -668,18 +672,15 @@ async def delete_book(db: AsyncSession, actor: Actor, book_id: int) -> None:
 
 
 async def set_link(db: AsyncSession, actor: Actor, data: ps.LinkIn) -> ps.LinkOut | None:
-    from janus_api.crm import deals
+    from janus_api.crm import deals, service
 
     tenant_id = actor.session.tenant_id
     record_id = int(data.recordId)
     if data.kind == "deal":
         await deals.get(db, actor, record_id)
     else:
-        exists = await db.scalar(
-            select(Contact.id).where(Contact.tenant_id == tenant_id, Contact.id == record_id)
-        )
-        if exists is None:
-            raise ApiError("not_found", "Customer not found.", 404)
+        # Only a customer this person may see (404 otherwise, as everywhere in the CRM).
+        await service.get_contact(db, tenant_id, actor.user.id, actor.permissions, record_id)
     row = await db.scalar(
         select(CrmPriceBookLink)
         .where(
@@ -768,5 +769,72 @@ async def applies_to_deal(db: AsyncSession, actor: Actor, deal_id: int) -> ps.Ap
         effectiveBookId=str(effective[0].id) if effective else None,
         effectiveBookName=effective[0].name if effective else None,
         source=effective[1] if effective else "none",
+        canAssign=can_assign(actor),
+    )
+
+
+async def books_for_contacts(
+    db: AsyncSession, tenant_id: int, contact_ids: list[int]
+) -> dict[int, str]:
+    """Each customer's own price book name, for the customer list."""
+    if not contact_ids:
+        return {}
+    return {
+        int(record_id): name
+        for record_id, name in await db.execute(
+            select(CrmPriceBookLink.record_id, CrmPriceBook.name)
+            .join(
+                CrmPriceBook,
+                (CrmPriceBook.id == CrmPriceBookLink.price_book_id)
+                & (CrmPriceBook.tenant_id == CrmPriceBookLink.tenant_id),
+            )
+            .where(
+                CrmPriceBookLink.tenant_id == tenant_id,
+                CrmPriceBookLink.record_kind == "contact",
+                CrmPriceBookLink.record_id.in_(contact_ids),
+            )
+        )
+    }
+
+
+async def applies_to_contact(db: AsyncSession, actor: Actor, contact_id: int) -> ps.CustomerBookOut:
+    """The customer's own book, the company's default, and which one prices their deals."""
+    from janus_api.crm import quotes, service
+
+    tenant_id = actor.session.tenant_id
+    await service.get_contact(db, tenant_id, actor.user.id, actor.permissions, contact_id)
+    link = await db.scalar(
+        select(CrmPriceBookLink).where(
+            CrmPriceBookLink.tenant_id == tenant_id,
+            CrmPriceBookLink.record_kind == "contact",
+            CrmPriceBookLink.record_id == contact_id,
+        )
+    )
+    own = (await _links_out(db, tenant_id, [link]))[0] if link is not None else None
+    default = await db.scalar(
+        select(CrmPriceBook).where(
+            CrmPriceBook.tenant_id == tenant_id, CrmPriceBook.is_default.is_(True)
+        )
+    )
+    today = quotes.today()
+    effective = next(
+        (
+            (b, s)
+            for b, s in await candidates(db, tenant_id, None, contact_id)
+            if _live(b, today) and b.currency == RUPEES
+        ),
+        None,
+    )
+    source: Literal["customer", "default", "none"] = "none"
+    if effective is not None:
+        source = "customer" if effective[1] == "customer" else "default"
+    return ps.CustomerBookOut(
+        contactId=str(contact_id),
+        customerBook=own,
+        defaultBookId=str(default.id) if default else None,
+        defaultBookName=default.name if default else None,
+        effectiveBookId=str(effective[0].id) if effective else None,
+        effectiveBookName=effective[0].name if effective else None,
+        source=source,
         canAssign=can_assign(actor),
     )

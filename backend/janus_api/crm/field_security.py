@@ -247,7 +247,17 @@ def _registry() -> dict[type, dict[str, str]]:
         s.DealItemOut: {
             "unitPrice": "amount",
             "lineTotal": "amount",
+            "listPrice": "amount",
             "discountPct": "discount",
+            "bookDiscountPct": "discount",
+            "needsApproval": "discount",
+            "limitPct": "discount",
+        },
+        s.DealPriceOut: {
+            "unitPrice": "amount",
+            "listPrice": "amount",
+            "catalogPrice": "amount",
+            "limitPct": "discount",
         },
         s.LeadScoreOut: {
             "score": "score",

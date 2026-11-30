@@ -31,6 +31,7 @@ import { TagsManager } from "./tags-manager";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { BILLING_KEYS, LayoutFormSections, customerBuiltins, usePageArrangement } from "@/components/crm/layout-details";
+import { CustomerPriceBook } from "@/components/crm/customer-price-book";
 import { FieldLock } from "@/components/crm/field-lock";
 import { useFieldAccess } from "@/lib/field-access";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
@@ -1012,6 +1013,7 @@ export function CustomerDetailPanel({
               </div>
             </div>
             <div className="mt-5"><CustomFieldsCard entity="contact" id={contactId} builtins={customerBuiltins(c)} /></div>
+            <CustomerPriceBook contactId={contactId} />
             <div className="mt-5 flex flex-col gap-4 empty:hidden"><RelatedRecords kind="customer" id={contactId} label={name} className="border border-border bg-surface p-4" /></div>
           </TabsContent>
 

@@ -1600,6 +1600,7 @@ async def list_customers(
     unassigned: bool = False,
     sort: str | None = None,
     count_only: bool = False,
+    price_book_id: int | None = None,
 ) -> Any:
     """Paged customer list with lead/deal summaries, respecting lead-owner visibility.
     With count_only, the number of customers matching instead (for "1–50 of 1,240")."""
@@ -1654,6 +1655,19 @@ async def list_customers(
                 ContactTag.tenant_id == Contact.tenant_id,
                 ContactTag.contact_id == Contact.id,
                 ContactTag.tag_id == tag_id,
+            )
+            .exists()
+        )
+    if price_book_id is not None:
+        from janus_api.crm.price_book_models import CrmPriceBookLink
+
+        base = base.where(
+            select(CrmPriceBookLink.id)
+            .where(
+                CrmPriceBookLink.tenant_id == Contact.tenant_id,
+                CrmPriceBookLink.record_kind == "contact",
+                CrmPriceBookLink.record_id == Contact.id,
+                CrmPriceBookLink.price_book_id == price_book_id,
             )
             .exists()
         )
@@ -1738,6 +1752,9 @@ async def list_customers(
     from janus_api.crm import tags as tag_svc
 
     tags_map = await tag_svc.tags_for_contacts(db, tenant_id, contact_ids)
+    from janus_api.crm import price_books
+
+    book_map = await price_books.books_for_contacts(db, tenant_id, contact_ids)
 
     owner_info: dict[int, tuple[str | None, str | None]] = {}
     if contact_ids:
@@ -1775,6 +1792,7 @@ async def list_customers(
             nextFollowUpOn=row.next_follow_up_on,
             source=row.lead_source,
             tags=tags_map.get(int(row.contact_id), []),
+            priceBookName=book_map.get(int(row.contact_id)),
         )
         for row in rows
     ]

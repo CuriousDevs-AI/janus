@@ -2,6 +2,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -437,6 +438,7 @@ class CustomerFilters:
     include_archived: bool
     tag_id: int | None
     has_deals: bool | None
+    price_book_id: int | None = None
 
 
 def customer_filters(
@@ -449,6 +451,7 @@ def customer_filters(
     include_archived: bool = False,
     tag_id: int | None = None,
     has_deals: bool | None = None,
+    price_book_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
 ) -> CustomerFilters:
     if owner == "me":
         owner_id = actor.user.id
@@ -463,6 +466,7 @@ def customer_filters(
         include_archived,
         tag_id,
         has_deals,
+        price_book_id,
     )
 
 
@@ -496,6 +500,7 @@ async def customer_rows(
         unassigned=f.unassigned,
         sort=sort,
         count_only=count_only,
+        price_book_id=f.price_book_id,
     )
 
 
@@ -1114,6 +1119,26 @@ async def add_deal_item(
     deal_id: Identifier, data: schemas.DealItemIn, actor: Writer, db: Db
 ) -> schemas.DealItemOut:
     return await deal_items.add_item(db, actor, deal_id, data)
+
+
+@router.get("/deals/{deal_id}/line-price", response_model=schemas.DealPriceOut)
+async def deal_line_price(
+    deal_id: Identifier,
+    actor: Reader,
+    db: Db,
+    product_id: Annotated[int, Query(alias="productId", gt=0, le=2**63 - 1)],
+    quantity: Annotated[Decimal, Query(gt=0, le=Decimal("1000000"))] = Decimal(1),
+) -> schemas.DealPriceOut:
+    """The price book price a new line of this product and quantity starts at on this deal."""
+    return await deal_items.price_for_deal(db, actor, deal_id, product_id, quantity)
+
+
+@router.post("/deals/{deal_id}/items/book-prices", response_model=list[schemas.DealItemOut])
+async def reprice_deal_items(
+    deal_id: Identifier, actor: Writer, db: Db
+) -> list[schemas.DealItemOut]:
+    """Every catalogue line takes the price book's price for its quantity again."""
+    return await deal_items.reprice(db, actor, deal_id)
 
 
 @router.put("/deals/{deal_id}/items/{item_id}", response_model=schemas.DealItemOut)

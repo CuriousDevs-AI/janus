@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   Archive,
   ArrowUpDown,
+  BookOpen,
   FileSpreadsheet,
   ArrowUp,
   ArrowDown,
@@ -58,6 +59,7 @@ import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-pag
 import { useCrmLabel } from "@/components/crm/crm-picker";
 import { SavedViews } from "@/components/crm/saved-views";
 import { CustomerDetailPanel } from "@/components/crm/customer-detail";
+import type { PriceBook } from "@/lib/api/quotes-types";
 import { formatNumber } from "@/lib/format";
 
 type Filter = "all" | "active" | "won" | "needs_attention";
@@ -117,6 +119,8 @@ interface CustomerRow {
   nextFollowUpOn: string | null;
   source: string | null;
   tags: CrmTag[];
+  /** The customer's own price book, if a manager gave them one. */
+  priceBookName?: string | null;
 }
 
 function displayName(row: CustomerRow) {
@@ -135,7 +139,7 @@ function followUpStatus(dateStr: string | null): { label: string; cls: string } 
 }
 
 // Every filter is in the page link: shareable, and Back returns to the filters before.
-const CUSTOMER_FILTERS = { q: "", filter: "all", deals: "all", tag: "all", owner: "all", archived: "", sort: "recent" };
+const CUSTOMER_FILTERS = { q: "", filter: "all", deals: "all", tag: "all", book: "all", owner: "all", archived: "", sort: "recent" };
 const SERVER_SORT: Partial<Record<SortKey, string>> = { name: "name", value: "value", followUp: "follow_up", lastActivity: "recent" };
 
 export default function CustomersPage() {
@@ -158,6 +162,7 @@ export default function CustomersPage() {
   const sortKey = (Object.entries(SERVER_SORT).find(([, v]) => v === filters.sort)?.[0] ?? "lastActivity") as SortKey;
   const setTypeFilterUrl = (deals: TypeFilter) => setFilters({ deals });
   const setTagFilterUrl = (tag: string) => setFilters({ tag });
+  const bookFilter = filters.book;
   const [query, setQuery] = useState(filters.q);
   const [linkQuery, setLinkQuery] = useState(filters.q);
   if (linkQuery !== filters.q) { setLinkQuery(filters.q); setQuery(filters.q); }
@@ -209,6 +214,9 @@ export default function CustomersPage() {
 
   const tags = useApi<CrmTag[]>("/tags");
   const tagList = useMemo(() => tags.data ?? [], [tags.data]);
+  // Price books, to filter customers by the book they buy from (Quotes → Price books).
+  const priceBooks = useApi<PriceBook[]>("/price-books");
+  const bookList = priceBooks.data ?? [];
 
   const [perPage, setPerPage] = useState<10 | 25 | 50 | 100>(() => {
     try {
@@ -231,6 +239,7 @@ export default function CustomersPage() {
     filter: filter !== "all" ? filter : null,
     has_deals: typeFilter === "has_deals" ? "true" : typeFilter === "leads_only" ? "false" : null,
     tag_id: tagFilter !== "all" ? tagFilter : null,
+    price_book_id: bookFilter !== "all" ? bookFilter : null,
     owner: filters.owner !== "all" ? filters.owner : null,
     include_archived: showArchived,
     crm_id: multiCrm && crmId ? crmId : null,
@@ -601,6 +610,34 @@ export default function CustomersPage() {
           </DropdownMenu>
         )}
 
+        {/* Price book filter */}
+        {bookList.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors",
+                  bookFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <BookOpen className="size-3" />
+                {bookFilter === "all" ? "Price book" : bookList.find((b) => b.id === bookFilter)?.name ?? "Price book"}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={() => setFilters({ book: "all" })} className={bookFilter === "all" ? "font-semibold" : ""}>
+                All customers
+              </DropdownMenuItem>
+              {bookList.map((b) => (
+                <DropdownMenuItem key={b.id} onSelect={() => setFilters({ book: b.id })} className={bookFilter === b.id ? "font-semibold" : ""}>
+                  {b.name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+
         {/* At risk shortcut */}
         <button
           type="button"
@@ -717,7 +754,7 @@ export default function CustomersPage() {
                 <button type="button" onClick={() => setSelectedContactId(row.contactId)} className="flex w-full items-start justify-between gap-3 py-3 text-left">
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">{name}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{[row.company, row.phone || row.email].filter(Boolean).join(" · ") || "—"}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{[row.company, row.phone || row.email, row.priceBookName ? `${row.priceBookName} prices` : null].filter(Boolean).join(" · ") || "—"}</span>
                     <span className="mt-1 block truncate text-[11px] text-muted-foreground">{(hasDeals && row.dealStage ? row.dealStage : row.stage).replaceAll("_", " ")}{ownerHidden ? "" : ` · ${row.ownerName || "Unassigned"}`}{row.nextFollowUpOn ? <> · <span className={fu.cls}>{fu.label}</span></> : null}</span>
                   </span>
                   {val > 0 && <span className="shrink-0 text-sm tabular-nums">{formatCurrencyINR(val)}</span>}
@@ -846,7 +883,7 @@ export default function CustomersPage() {
                             )}
                           </div>
                           <p className="truncate text-[10px] text-muted-foreground">
-                            {[row.company, row.phone || row.email].filter(Boolean).join(" · ") || "—"}
+                            {[row.company, row.phone || row.email, row.priceBookName ? `${row.priceBookName} prices` : null].filter(Boolean).join(" · ") || "—"}
                           </p>
                         </div>
                       </div>

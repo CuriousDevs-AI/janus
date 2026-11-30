@@ -415,6 +415,9 @@ def _rows_from_deal(quote: CrmQuote, items: list[Any]) -> list[CrmQuoteItem]:
             discount_kind="pct",
             discount_value=i.discount_pct,
             tax_pct=Decimal(i.gst_rate),
+            # A line the deal priced from a book keeps the deal's price (measured from the book).
+            list_price_paise=i.list_price_paise,
+            price_book_id=i.price_book_id,
         )
         for n, i in enumerate(items)
     ]
@@ -1054,7 +1057,7 @@ async def create_quote(
     db.add(quote)
     await db.flush()
     rows = _rows_from_deal(quote, items)
-    await price_books.apply_books(db, quote, rows, reprice=True)
+    await price_books.apply_books(db, quote, rows, reprice=True, keep_booked=True)
     price(quote, rows)
     refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     db.add_all(rows)
@@ -1193,7 +1196,7 @@ async def refresh_from_deal(db: AsyncSession, actor: Actor, quote_id: int) -> qs
         raise ApiError("quote_needs_items", "The deal has no pricing lines to quote.", 422)
     settings = await settings_of(db, quote.tenant_id)
     rows = _rows_from_deal(quote, items)
-    await price_books.apply_books(db, quote, rows, reprice=True)
+    await price_books.apply_books(db, quote, rows, reprice=True, keep_booked=True)
     price(quote, rows)
     refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     await _replace_rows(db, quote, rows)
