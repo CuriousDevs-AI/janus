@@ -92,6 +92,21 @@ async def test_rules_brief_without_a_key_and_its_next_step_is_only_a_proposal(
     done = await _approve(client, rep, card["id"])
     assert done["status"] == "done"
     assert await _activities(admin_engine) == before + 1
+    # Pressing "Create this task" again finds the open task instead of making a second one; a
+    # different time is a new task.
+    task = {"kind": step["taskKind"], "title": step["taskTitle"], "dueAt": step["dueAt"]}
+    twice = await client.post(f"{BASE}/lead/{lead['id']}/task", headers=rep, json=task)
+    second = await _approve(client, rep, twice.json()["id"])
+    assert second["status"] == "done" and "already on the list" in second["result"]["label"]
+    assert second["result"]["recordId"] == done["result"]["recordId"]
+    assert await _activities(admin_engine) == before + 1
+    later = {
+        **task,
+        "dueAt": (datetime.fromisoformat(step["dueAt"]) + timedelta(hours=2)).isoformat(),
+    }
+    other = await client.post(f"{BASE}/lead/{lead['id']}/task", headers=rep, json=later)
+    assert (await _approve(client, rep, other.json()["id"]))["status"] == "done"
+    assert await _activities(admin_engine) == before + 2
 
     # The task is now the next step: no "no next step" flag, and no second task offered.
     again = (await client.get(f"{BASE}/lead/{lead['id']}/brief", headers=rep)).json()
