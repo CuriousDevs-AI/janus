@@ -13,7 +13,7 @@ migration, such a value is what that person would get anyway, and it cannot be t
 "never touched": they keep getting exactly what they got, and from now on they follow the company.
 
 Revision ID: 0270
-Revises: 0250
+Revises: 0260
 """
 
 import json
@@ -24,7 +24,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0270"
-down_revision: str = "0250"
+down_revision: str = "0260"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
