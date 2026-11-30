@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   Package, Plus, Pencil, Archive, RotateCcw, RefreshCw, Loader2, Boxes,
-  LayoutGrid, List, Tag, Hash, MoreHorizontal, Eye, ChevronLeft, ChevronRight,
+  LayoutGrid, List, Tag, Hash, MoreHorizontal, Eye, ChevronLeft, ChevronRight, ArrowLeft,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiPage, message } from "@/lib/api/client";
@@ -205,6 +205,8 @@ function Products() {
 
   return (
     <div className="flex h-full flex-col">
+      {/* The catalogue lives under Quote Settings → Products & prices. */}
+      <div className="px-4 pt-4 sm:px-6"><Link href="/quotes/settings?workspace=crm-sales" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="size-3.5" /> Quote settings</Link></div>
       <PageHeader
         title="Products & Services"
         description="What you sell and quote: name, price, GST rate and HSN/SAC, picked on deals and quotes."

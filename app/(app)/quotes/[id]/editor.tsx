@@ -8,6 +8,7 @@ import { useApi } from "@/lib/api/use-api";
 import type { CrmProduct } from "@/lib/api/types";
 import type { Quote, QuoteParty, SupplyType } from "@/lib/api/quotes-types";
 import { CHECK_RATES, GST_RATES, SUPPLY_TYPES, UNITS, previewTotals, rupees } from "@/lib/api/quotes-types";
+import { CatalogueLink } from "@/components/crm/catalogue-link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -219,11 +220,13 @@ export function QuoteEditor({ quote, states, onSaved, sellerState }: { quote: Qu
       <section className="space-y-2">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold">Lines</h3>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {(products.data?.length ?? 0) > 0 && <CatalogueLink count={products.data?.length ?? 0} />}
             <Button size="sm" variant="secondary" className="gap-1" onClick={() => add("item")}><Plus className="size-3.5" /> Item</Button>
             <Button size="sm" variant="secondary" className="gap-1" onClick={() => add("charge")}><Plus className="size-3.5" /> Freight / charge</Button>
           </div>
         </div>
+        {products.data?.length === 0 && <CatalogueLink count={0} />}
         {lines.length === 0 && <p className="border border-dashed border-border p-4 text-center text-sm text-muted-foreground">Add at least one line.</p>}
         <ol className="space-y-2">
           {lines.map((l, i) => (
