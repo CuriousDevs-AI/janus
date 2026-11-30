@@ -112,10 +112,10 @@ export function CrmAssistant() {
 
   return (
     <AiPageShell page="assistant" title="Janus Intelligence"
-      description="Ask about your leads, deals and follow-ups in plain words, in English or Hinglish. Answers come from your own CRM (your team's, if you manage one), with the records to open.">
+      description="Ask about your leads, deals and follow-ups, or ask Janus to add a task, log a call, add a lead or move a deal, in English or Hinglish. Answers come from your own CRM (your team's, if you manage one); nothing changes until you approve it.">
       <AssistantChat
         name="Janus · CRM & Sales"
-        subtitle="Your leads, deals and follow-ups · answers only from your records"
+        subtitle="Answers from your records · changes only after you approve"
         welcome={{ title: "Ask about your sales", text: "Every answer lists the leads and deals behind it, ready to open, and says when the records cannot answer." }}
         suggestions={STARTERS}
         turns={chatTurns}
