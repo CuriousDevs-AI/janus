@@ -21,6 +21,17 @@ async def _lead(client: httpx.AsyncClient, headers: dict[str, str], name: str, p
     return created.json()
 
 
+def test_a_phone_is_found_as_people_type_it() -> None:
+    from janus_api.core.phones import phone_like
+
+    for typed in ("98765 41201", "+91 98765-41201", "098765 41201", "91 9876541201"):
+        assert phone_like(typed) == "%9876541201%", typed
+    assert phone_like("(98765) 412") == "%98765412%"
+    assert phone_like("+44 20 7946 0958") == "%442079460958%"
+    # Names and short text are matched as typed.
+    assert phone_like("Meera") == "%Meera%" and phone_like("12") == "%12%"
+
+
 async def test_lead_list_counts_filters_and_sorts_on_the_server(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
@@ -65,6 +76,19 @@ async def test_lead_list_counts_filters_and_sorts_on_the_server(
     ] == "4"
     searched = await client.get("/v1/leads?q=meera", headers=owner.headers)
     assert searched.headers["X-Total-Count"] == "1"
+    # A phone as Janus shows it or as people type it finds the lead; so does part of it.
+    for typed, found in (
+        ("98765 43202", "1"),
+        ("+91 98765-43202", "1"),
+        ("098765 43202", "1"),
+        ("98765 432", "5"),
+    ):
+        by_phone = await client.get("/v1/leads", params={"q": typed}, headers=owner.headers)
+        assert by_phone.headers["X-Total-Count"] == found, typed
+    customers = await client.get(
+        "/v1/customers", params={"q": "+91 98765 43202"}, headers=owner.headers
+    )
+    assert [c["name"] for c in customers.json()] == ["Meera"]
     assert (await client.get("/v1/leads?follow_up=bad", headers=owner.headers)).status_code == 422
 
     options = (await client.get("/v1/leads/filter-options", headers=owner.headers)).json()

@@ -41,6 +41,7 @@ from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.core.db import Base
 from janus_api.core.errors import ApiError
+from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm.custom_fields import EMAIL, _options
 from janus_api.crm.models import Contact, Deal, Lead
@@ -1364,7 +1365,7 @@ async def search_targets(
                 *scope.leads(),
                 or_(
                     Contact.name.ilike(like),
-                    Contact.phone_e164.ilike(like),
+                    Contact.phone_e164.ilike(phone_like(q)),
                     Contact.company.ilike(like),
                 ),
             )
@@ -1396,7 +1397,7 @@ async def search_targets(
                 visible.exists(),
                 or_(
                     Contact.name.ilike(like),
-                    Contact.phone_e164.ilike(like),
+                    Contact.phone_e164.ilike(phone_like(q)),
                     Contact.company.ilike(like),
                 ),
             )

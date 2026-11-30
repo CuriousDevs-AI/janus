@@ -16,6 +16,7 @@ from janus_api.auth.service import Actor
 from janus_api.core import blobstore, paging
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
+from janus_api.core.phones import phone_like
 from janus_api.core.security import cipher, digest, now, random_token
 from janus_api.core.tenancy import current_tenant
 from janus_api.crm.crm_access import crm_scope
@@ -425,11 +426,12 @@ async def conversations(
     if number_id is not None:
         query = query.where(Conversation.connection_id == number_id)
     if q.strip():
-        term = f"%{q.strip().replace('%', '').replace('_', '')}%"
+        typed = q.strip().replace("%", "").replace("_", "")
+        term = f"%{typed}%"
         query = query.where(
             or_(
                 Contact.name.ilike(term),
-                Contact.phone_e164.ilike(term),
+                Contact.phone_e164.ilike(phone_like(typed)),
                 Contact.company.ilike(term),
             )
         )

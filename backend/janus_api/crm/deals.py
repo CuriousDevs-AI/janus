@@ -16,6 +16,7 @@ from janus_api.auth.service import Actor
 from janus_api.business.service import enqueue_event
 from janus_api.core import paging
 from janus_api.core.errors import ApiError
+from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
 from janus_api.crm.field_security import safe_sort, searchable
@@ -203,7 +204,7 @@ def _deal_where(f: DealFilters, today: date, at: datetime) -> list[Any]:
             Deal.name.ilike(pattern)
             | Contact.name.ilike(pattern)
             | Contact.company.ilike(pattern)
-            | (Contact.phone_e164.ilike(pattern) if searchable("phone") else false())
+            | (Contact.phone_e164.ilike(phone_like(f.search)) if searchable("phone") else false())
             | (Contact.email.ilike(pattern) if searchable("email") else false())
         )
     return where

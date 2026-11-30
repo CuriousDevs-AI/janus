@@ -1,0 +1,25 @@
+"""Finding a phone number the way people type or read it."""
+
+import re
+
+# What a typed phone number is made of: digits and the marks people write between them.
+_PHONE_TEXT = re.compile(r"\+?[\d\s().\-]+")
+
+
+def phone_like(query: str) -> str:
+    """The LIKE pattern for a phone stored as E.164 (+919876541201), from a search as typed or
+    as Janus shows it: "98765 41201", "+91 98765-41201", "098765 41201", "(98765) 412". Text that
+    is not a phone number is matched as typed."""
+    text = query.strip()
+    digits = re.sub(r"\D", "", text)
+    if len(digits) < 3 or not _PHONE_TEXT.fullmatch(text):
+        return f"%{text}%"
+    # The country code (+91, or 91 before a full 10-digit number) and a trunk 0 are not part of
+    # the number as stored after "+91".
+    if text.startswith("+91") or (len(digits) > 10 and digits.startswith("91")):
+        digits = digits[2:]
+    elif text.startswith("+"):
+        return f"%{digits}%"
+    elif digits.startswith("0"):
+        digits = digits.lstrip("0")
+    return f"%{digits}%"

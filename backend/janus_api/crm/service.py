@@ -21,6 +21,7 @@ from janus_api.business.service import enqueue_event
 from janus_api.core import paging
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.money import inr_exact, rupees_to_paise
+from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, schemas
 from janus_api.crm.field_security import safe_sort, searchable
@@ -608,7 +609,7 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
         )
         where.append(
             Contact.name.ilike(pattern)
-            | (Contact.phone_e164.ilike(pattern) if searchable("phone") else false())
+            | (Contact.phone_e164.ilike(phone_like(f.search)) if searchable("phone") else false())
             | (Contact.email.ilike(pattern) if searchable("email") else false())
             | Contact.company.ilike(pattern)
             | Lead.requirement.ilike(pattern)
@@ -1696,7 +1697,7 @@ async def list_customers(
         pattern = f"%{query}%"
         base = base.where(
             Contact.name.ilike(pattern)
-            | (Contact.phone_e164.ilike(pattern) if searchable("phone") else false())
+            | (Contact.phone_e164.ilike(phone_like(query)) if searchable("phone") else false())
             | (Contact.email.ilike(pattern) if searchable("email") else false())
             | Contact.company.ilike(pattern)
         )
