@@ -173,6 +173,49 @@ def check_state(value: str | None) -> str | None:
     return gst.state_name(value) or value.strip()
 
 
+class CustomerIn(BaseModel):
+    """A customer added by hand: someone the team already deals with, not a new enquiry. A name
+    and a mobile number or an email; the GST profile and tags are optional."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=2, max_length=160)
+    phone: str | None = Field(default=None, max_length=64)
+    email: EmailStr | None = None
+    company: str = Field(default="", max_length=200)
+    # Someone else to look after them (a manager handing on); empty: the person adding them.
+    ownerId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
+    tagIds: list[Annotated[str, Field(pattern=r"^\d{1,18}$")]] = Field(
+        default_factory=list, max_length=20
+    )
+    gstin: str | None = Field(default=None, max_length=20)
+    placeOfSupply: str | None = Field(default=None, max_length=60)
+    paymentTerms: str | None = Field(default=None, max_length=30)
+    creditLimit: int | None = Field(default=None, ge=0)
+
+    @field_validator("phone", "email", "gstin", "placeOfSupply", "paymentTerms", mode="before")
+    @classmethod
+    def blank_is_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("name")
+    @classmethod
+    def trimmed_name(cls, value: str) -> str:
+        if len(value.strip()) < 2:
+            raise ValueError("name")
+        return value.strip()
+
+    @field_validator("gstin")
+    @classmethod
+    def gstin_format(cls, value: str | None) -> str | None:
+        return check_gstin(value)
+
+    @field_validator("placeOfSupply")
+    @classmethod
+    def state_from_list(cls, value: str | None) -> str | None:
+        return check_state(value)
+
+
 class ContactUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -1190,7 +1190,11 @@ async def _existing_active_leads(
 
 
 async def _refuse_others_customer(
-    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], data: ManualLeadIn
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    data: ManualLeadIn | schemas.CustomerIn,
 ) -> None:
     """Typing another rep's customer's phone or email does not join that customer: it would rename
     them and show their deals and notes. The person is told who has the customer instead."""
@@ -1230,6 +1234,28 @@ async def _refuse_others_customer(
     )
 
 
+async def _starting_owner(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    owner_id: str | None,
+    what: str,
+) -> int:
+    """Who a record typed in by hand belongs to: the person adding it, or someone in their team
+    when a manager hands it on."""
+    if not owner_id or int(owner_id) == user_id:
+        return user_id
+    if "leads:assign" not in permissions:
+        raise ApiError("forbidden", f"Only managers add {what} for someone else.", 403)
+    owners = await visible_owners(db, tenant_id, user_id, permissions)
+    if owners is not None and int(owner_id) not in owners:
+        raise ApiError("forbidden", "That person is not in your team.", 403)
+    if not await active_member(db, tenant_id, int(owner_id)):
+        raise ApiError("invalid_owner", "Choose someone who works in this company.", 422)
+    return int(owner_id)
+
+
 async def create_manual_lead(
     db: AsyncSession,
     tenant_id: int,
@@ -1243,16 +1269,7 @@ async def create_manual_lead(
     """Creates a lead for the person who typed it in, once per key. Returns (lead, created)."""
     connection = await manual_connection(db, tenant_id)
     fields = data.model_dump(mode="json", exclude={"skipDuplicateCheck", "ownerId"})
-    owner = user_id
-    if data.ownerId and int(data.ownerId) != user_id:
-        if "leads:assign" not in permissions:
-            raise ApiError("forbidden", "Only managers add a lead for someone else.", 403)
-        owners = await visible_owners(db, tenant_id, user_id, permissions)
-        if owners is not None and int(data.ownerId) not in owners:
-            raise ApiError("forbidden", "That person is not in your team.", 403)
-        if not await active_member(db, tenant_id, int(data.ownerId)):
-            raise ApiError("invalid_owner", "Choose someone who works in this company.", 422)
-        owner = int(data.ownerId)
+    owner = await _starting_owner(db, tenant_id, user_id, permissions, data.ownerId, "a lead")
     # Idempotency: an exact retry with the same key returns the earlier lead, no duplicate check.
     existing = await db.scalar(
         select(IngestReceipt).where(
@@ -1320,6 +1337,164 @@ _LEAD_PROBLEMS = {
     "invalid_phone": "Enter a mobile number with its country code, such as +91 98111 22334.",
     "invalid_email": "Enter a valid email address, such as name@company.com.",
 }
+
+
+_BILLING_FIELDS = {
+    "gstin": "gstin",
+    "placeOfSupply": "place_of_supply",
+    "paymentTerms": "payment_terms",
+    "creditLimit": "credit_limit",
+}
+
+
+async def create_customer(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    data: schemas.CustomerIn,
+    idempotency_key: str,
+    crm_id: int | None = None,
+) -> tuple[ContactOut, bool]:
+    """A customer added by hand, once per key. Returns (customer, created).
+
+    A customer in Janus is a person with a lead in a CRM: the lead says which CRM they are in and
+    who looks after them. So this adds the person and one lead for them (typed in, "qualified":
+    someone the team already deals with, not a fresh enquiry). A mobile number or email that is
+    already a customer's is never joined silently: the person is told and can open that one.
+    """
+    # A CRM this person may not use is "not found", the same as on every CRM list.
+    await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    connection = await manual_connection(db, tenant_id)
+    # The same manual-entry connection keeps typed-in leads' keys; a prefix keeps them apart.
+    key = f"customer:{idempotency_key}"
+    existing = await db.scalar(
+        select(IngestReceipt).where(
+            IngestReceipt.tenant_id == tenant_id,
+            IngestReceipt.connection_id == connection.id,
+            IngestReceipt.idempotency_key == key,
+        )
+    )
+    if existing is not None:
+        replayed = await db.scalar(
+            select(Lead.contact_id).where(
+                Lead.tenant_id == tenant_id, Lead.receipt_id == existing.id
+            )
+        )
+        if replayed is None:
+            raise ApiError("not_found", "Customer not found.", 404)
+        return await get_contact(db, tenant_id, user_id, permissions, replayed), False
+    owner = await _starting_owner(db, tenant_id, user_id, permissions, data.ownerId, "a customer")
+    try:
+        phone = normalize_phone(data.phone)
+    except ProcessingError as error:
+        raise ApiError("invalid_phone", _LEAD_PROBLEMS["invalid_phone"], 422) from error
+    email = str(data.email).casefold() if data.email else None
+    if not phone and not email:
+        raise ApiError(
+            "missing_contact_identity",
+            "Add a mobile number or an email, so the customer can be reached.",
+            422,
+        )
+    billing = {f: getattr(data, f) for f in _BILLING_FIELDS if getattr(data, f) is not None}
+    if billing:
+        from janus_api.crm.accounts import check_billing
+
+        check_billing(schemas.ContactUpdate(**billing))
+        if data.gstin and not data.company.strip():
+            raise ApiError(
+                "gstin_needs_company",
+                "A GSTIN belongs to a business. Add the company or trade name first, "
+                "then the GSTIN.",
+                422,
+            )
+    tag_ids = sorted({int(t) for t in data.tagIds})
+    if tag_ids:
+        from janus_api.crm.models import CrmTag
+
+        found = (
+            await db.scalars(
+                select(CrmTag.id).where(CrmTag.tenant_id == tenant_id, CrmTag.id.in_(tag_ids))
+            )
+        ).all()
+        if len(found) != len(tag_ids):
+            raise ApiError("not_found", "One of those tags no longer exists. Pick again.", 404)
+    # Another rep's customer: say who has them, never show or join their record.
+    await _refuse_others_customer(db, tenant_id, user_id, permissions, data)
+    same = [
+        *([Contact.phone_e164 == phone] if phone else []),
+        *([Contact.email == email] if email else []),
+    ]
+    has_lead = select(Lead.id).where(Lead.tenant_id == tenant_id, Lead.contact_id == Contact.id)
+    match = await db.scalar(
+        select(Contact)
+        .where(Contact.tenant_id == tenant_id, or_(*same), has_lead.exists())
+        .order_by(Contact.id)
+        .limit(1)
+    )
+    if match is not None:
+        how = "mobile number" if phone and match.phone_e164 == phone else "email"
+        label = match.name or match.phone_e164 or match.email or "A customer"
+        raise ApiError(
+            "customer_exists",
+            f"{label} already has this {how}. Open that customer instead of adding a copy.",
+            409,
+            detail={"contactId": str(match.id), "name": label},
+        )
+    fields = {"name": data.name, "phone": phone, "email": email, "company": data.company.strip()}
+    payload = json.dumps(fields, sort_keys=True).encode()
+    receipt = IngestReceipt(
+        tenant_id=tenant_id,
+        connection_id=connection.id,
+        idempotency_key=key,
+        payload_hash=hashlib.sha256(payload).hexdigest(),
+        received_day=now().date(),
+    )
+    db.add(receipt)
+    await db.flush()
+    try:
+        contact_id, _, _ = await capture(
+            db,
+            tenant_id,
+            receipt.id,
+            {k: v for k, v in fields.items() if v},
+            owner,
+            source="manual",
+            actor_id=user_id,
+            crm_id=crm_id,
+            stage="qualified",
+        )
+    except ProcessingError as error:
+        raise ApiError(
+            "invalid_customer",
+            _LEAD_PROBLEMS.get(error.code, "Check the customer's details and try again."),
+            422,
+        ) from error
+    contact = await db.get(Contact, contact_id)
+    if contact is None:
+        raise ApiError("not_found", "Customer not found.", 404)
+    if billing:
+        # One GST profile per customer: the company's when they joined one Janus already knows
+        # (whatever it already has is kept), else their own.
+        account = await _billing_account(db, contact)
+        target: Contact | CrmAccount = account if account is not None else contact
+        for field, value in billing.items():
+            column = _BILLING_FIELDS[field]
+            if getattr(target, column) is None:
+                setattr(target, column, value.upper() if field == "gstin" else value)
+        await db.flush()
+    from janus_api.crm import tags as tag_svc
+
+    for tag_id in tag_ids:
+        await tag_svc.tag_contact(db, tenant_id, user_id, contact_id, tag_id)
+    record(
+        db,
+        "contact.created",
+        user_id=user_id,
+        tenant_id=tenant_id,
+        details={"contact_id": contact_id, "owner_id": owner},
+    )
+    return await get_contact(db, tenant_id, user_id, permissions, contact_id), True
 
 
 # Stage ordering for the "furthest stage" aggregation in the customer list.
