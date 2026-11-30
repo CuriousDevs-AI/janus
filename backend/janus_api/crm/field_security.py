@@ -284,6 +284,7 @@ def _registry() -> dict[type, dict[str, str]]:
         s.CustomerListRow: {"phone": "phone", "email": "email", "dealValue": "amount", **owner},
         s.ContactLeadSummary: {"dealAmount": "amount"},
         s.ContactDetailOut: {"totalDealValue": "amount", "openDealValue": "amount"},
+        s.CustomerSummaryOut: {"openDealValue": "amount"},
         s.DealStageTotal: {"amount": "amount"},
         s.SplitOut: {"amount": "amount"},
         s.ForecastDeal: {"amount": "amount", "owner": "owner"},
@@ -374,7 +375,8 @@ EVENT_ACTIONS = {
 
 
 def _text_models() -> tuple[type, ...]:
-    """Answers written in words (AI and rules): hidden figures are taken out of their text."""
+    """Text written for people (AI, rules, timelines, task subjects): hidden figures are taken out
+    of their words."""
     from janus_api.crm import ai_record
     from janus_api.crm import schemas as s
 
@@ -383,6 +385,8 @@ def _text_models() -> tuple[type, ...]:
         ai_record.AskOut,
         ai_record.DraftOut,
         s.JourneyEvent,
+        # Task subjects written by automations and AI can carry the deal's value ("… (₹7,50,000)").
+        s.ActivityOut,
     ]
     try:
         from janus_api.crm.analytics_router import AssistantOut, DrillRowOut, HighlightOut

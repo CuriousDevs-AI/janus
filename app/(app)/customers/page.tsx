@@ -97,7 +97,8 @@ interface CustomerSummary {
   overdueFollowUps: number;
   dueToday: number;
   openDeals: number;
-  openDealValue: string;
+  /** Left out when the person's role hides Deal value. */
+  openDealValue?: string;
   needsAttention: number;
   unassigned: number;
 }
@@ -427,7 +428,7 @@ export default function CustomersPage() {
           </div>
           <div className="rounded-lg border border-border bg-surface px-3 py-2.5 sm:p-4">
             <p className="text-[10px] uppercase tracking-wide text-muted-foreground sm:text-[11px]">Pipeline value</p>
-            <p className="mt-0.5 text-xl font-semibold sm:mt-1 sm:text-2xl">{formatCurrencyINR(stats.totalRev)}</p>
+            {valueHidden ? <p className="mt-1 text-sm text-muted-foreground sm:mt-2">Hidden for your role</p> : <p className="mt-0.5 text-xl font-semibold sm:mt-1 sm:text-2xl">{formatCurrencyINR(stats.totalRev)}</p>}
             <p className="mt-0.5 text-[10px] text-muted-foreground sm:text-xs">
               {stats.totalDeals} deal{stats.totalDeals !== 1 ? "s" : ""} open
             </p>

@@ -4,7 +4,7 @@ import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -20,6 +20,7 @@ from janus_api.auth.models import User
 from janus_api.business.service import enqueue_event
 from janus_api.core import paging
 from janus_api.core.errors import ApiError, ProcessingError
+from janus_api.core.money import inr_exact, rupees_to_paise
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, schemas
 from janus_api.crm.field_security import safe_sort, searchable
@@ -1830,6 +1831,15 @@ _JOURNEY_ACTIONS = {
 }
 
 
+def _journey_money(value: object) -> str:
+    """A deal value from an audit row as people read it (₹85,000), so a role that cannot see
+    Deal value has it scrubbed from the journey like any other written figure."""
+    try:
+        return inr_exact(rupees_to_paise(Decimal(str(value))))
+    except (InvalidOperation, ValueError):
+        return "—"
+
+
 def _journey_detail(action: str, details: dict) -> str:
     if action == "lead.captured":
         return f"Source: {details.get('source', '—')}"
@@ -1850,13 +1860,13 @@ def _journey_detail(action: str, details: dict) -> str:
     if action == "deal.stage_changed":
         return f"{details.get('from', '—').replace('_', ' ').title()} → {details.get('to', '—').replace('_', ' ').title()}"
     if action == "deal.won":
-        return f"Amount: {details.get('amount', '—')}"
+        return f"Amount: {_journey_money(details.get('amount'))}"
     if action == "deal.lost":
         return details.get("reason", "")
     if action == "deal.reopened":
         return f"Reopened from {details.get('from', '—')}"
     if action == "deal.amount_changed":
-        return f"{details.get('from', '—')} → {details.get('to', '—')}"
+        return f"{_journey_money(details.get('from'))} → {_journey_money(details.get('to'))}"
     if action == "deal.close_date_changed":
         return f"{details.get('from', '—')} → {details.get('to', '—')}"
     if action == "lead.assigned":

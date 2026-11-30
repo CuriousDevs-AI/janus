@@ -112,6 +112,18 @@ async def test_hidden_and_read_only_fields_are_enforced_on_the_server(
     customers = (await client.get("/v1/customers", headers=rep)).json()
     assert customers and all("dealValue" not in row for row in customers)
     assert "45000" not in (await client.get("/v1/deals", headers=rep)).text
+    summary = (await client.get("/v1/customers/summary", headers=rep)).json()
+    assert "openDealValue" not in summary and summary["openDeals"] >= 1
+    # A task subject that carries the value (as automations write them) loses the figure.
+    task = await client.post(
+        "/v1/activities",
+        headers=rep,
+        json={"kind": "task", "subject": "Collect advance (₹45,000)", "leadId": lead["id"]},
+    )
+    assert task.status_code == 201, task.text
+    assert "45,000" not in task.text and "Collect advance" in task.json()["subject"]
+    assert "45,000" not in (await client.get("/v1/activities", headers=rep)).text
+    assert "₹45,000" in (await client.get("/v1/activities?scope=all", headers=owner.headers)).text
 
     # The export leaves the column out.
     exported = await client.get("/v1/crm/exports/deals?format=csv", headers=rep)
@@ -228,6 +240,19 @@ async def test_hidden_and_read_only_fields_are_enforced_on_the_server(
     owners = (await client.get("/v1/deals", headers=owner.headers)).json()
     assert {d["amount"] for d in owners} == {"45000.00", "75000.00"}
 
+    # Winning the deal writes "Deal won" on the customer's journey, without the value for this role.
+    won = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=rep,
+        json={"name": "Loom order (2 units)", "stage": "won", "version": 2},
+    )
+    assert won.status_code == 200, won.text
+    contact = customers[0]["contactId"]
+    journey = (await client.get(f"/v1/contacts/{contact}/journey", headers=rep)).json()
+    won_event = next(e for e in journey if e["action"] == "deal.won")
+    assert "45" not in won_event["detail"], won_event
+    seen = (await client.get(f"/v1/contacts/{contact}/journey", headers=owner.headers)).json()
+    assert next(e for e in seen if e["action"] == "deal.won")["detail"] == "Amount: ₹45,000"
     # Back to Edit: the value returns.
     await client.put(
         f"/v1/field-access/{agent_role}",
