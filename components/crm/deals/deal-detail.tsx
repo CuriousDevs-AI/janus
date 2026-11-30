@@ -87,10 +87,20 @@ function stageWord(stage: unknown) {
   return dealStageMeta[key]?.label ?? String(stage);
 }
 
+/** Why the server moved a deal's value by itself (deals.set_amount `reason`), in the words the History shows. */
+const VALUE_REASONS: Record<string, string> = { line_items: "the total of the pricing lines" };
+
+/** A value change the server made by itself, not an edit; an edit's change is on its deal.updated. */
+const setByServer = (event: DealEvent) => event.action === "deal.amount_changed" && Boolean(event.details.reason);
+
 function DealChanges({ event }: { event: DealEvent }) {
   const d = event.details;
   const lines: string[] = [];
   const day = (v: unknown) => (v ? formatDate(String(v), undefined, "none") : "none");
+  if (setByServer(event)) {
+    const why = VALUE_REASONS[String(d.reason)];
+    lines.push(`Value changed from ${formatCurrencyINR(Number(d.from), false)} to ${formatCurrencyINR(Number(d.to), false)}${why ? `: ${why}` : ""}`);
+  }
   if (d.from_stage && d.to_stage && d.from_stage !== d.to_stage) lines.push(`Stage changed from ${stageWord(d.from_stage)} to ${stageWord(d.to_stage)}`);
   if (d.from_name && d.to_name && d.from_name !== d.to_name) lines.push(`Name changed from "${d.from_name}" to "${d.to_name}"`);
   if (d.from_amount && d.to_amount && d.from_amount !== d.to_amount)
@@ -110,6 +120,7 @@ function DealChanges({ event }: { event: DealEvent }) {
 
 function eventTitle(event: DealEvent) {
   return event.action === "deal.created" ? "Deal created"
+    : setByServer(event) ? "Value changed"
     : event.details.from_stage !== event.details.to_stage ? `Stage: ${stageWord(event.details.from_stage)} → ${stageWord(event.details.to_stage)}`
     : "Deal updated";
 }
