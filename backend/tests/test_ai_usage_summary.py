@@ -82,3 +82,22 @@ async def test_quality_scores_every_feature_from_counts_and_feedback(
     crm = next(f for f in q["features"] if f["feature"] == "crm_assistant")
     assert (crm["calls"], crm["failed"], crm["helpful"], crm["notHelpful"]) == (10, 1, 2, 1)
     assert crm["medianMs"] == 500
+
+
+async def test_ai_dashboard_company_figures_need_ai_manage_but_own_answers_do_not(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """The AI Dashboard opens for everyone; only its company-wide figures are for ai:manage."""
+    from tests.helpers import accept_new, invite
+
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    for path in ("/v1/ai/quality", "/v1/ai/usage/summary", "/v1/ai/usage"):
+        assert (await client.get(path, headers=rep)).status_code == 403, path
+        assert (await client.get(path, headers=owner.headers)).status_code == 200, path
+    # The rep's own part: their saved answers and their Helpful? verdicts.
+    assert (await client.get("/v1/ai/chats/crm-sales", headers=rep)).status_code == 200
+    said = await client.post(
+        "/v1/ai/feedback", headers=rep, json={"feature": "crm_assistant", "helpful": True}
+    )
+    assert said.status_code == 204, said.text

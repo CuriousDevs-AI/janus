@@ -34,14 +34,16 @@ const ms = (value: number | null) => value === null ? "—" : value < 1000 ? `${
  * How the company's AI holds up, from what actually happened this month: for every AI feature, how
  * often it answered, how fast, and whether people found its answers helpful. Counts only: nobody's
  * questions are read here, since each person's chat is theirs alone. Below, the viewer's own model
- * answers, and whether each cites the records it was given.
+ * answers, and whether each cites the records it was given. Everyone who uses AI opens it (the menu
+ * is not gated); the company-wide part needs ai:manage, as /v1/ai/quality does on the server.
  */
 export default function AIDashboardPage() {
   const { workspaceId } = useWorkspace();
   const session = useSession();
   const manage = can(session, "ai:manage");
   const quality = useApi<Quality>(manage ? "/ai/quality" : null);
-  const history = useApi<PortfolioAsked[]>("/portfolio/intelligence/history");
+  // Janus Intelligence answers are kept by the Portfolio, which the server opens to portfolio:read.
+  const history = useApi<PortfolioAsked[]>(can(session, "portfolio:read") ? "/portfolio/intelligence/history" : null);
   const crmChat = useApi<SavedTurn[]>("/ai/chats/crm-sales");
   const features = quality.data?.features ?? [];
   const answers: Answer[] = [
@@ -58,7 +60,9 @@ export default function AIDashboardPage() {
 
   return (
     <AiPageShell page="dashboard" title="AI Dashboard"
-      description={`How the company's AI holds up this month: for every AI feature, how often it answered, how fast, and whether people found its answers helpful. Counts only: nobody's questions are shown, as each chat is private to its asker.`}>
+      description={manage
+        ? "How the company's AI holds up this month: for every AI feature, how often it answered, how fast, and whether people found its answers helpful. Counts only: nobody's questions are shown, as each chat is private to its asker."
+        : "The AI answers you were given, and whether each one cites your records. Only you see them."}>
       {manage ? <>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <MetricCard label="Helpful" value={percent(up, up + down)} detail={up + down ? `${up} of ${up + down} answers rated helpful` : "From the Helpful? buttons on AI answers"} icon={ThumbsUp} tone={tone(up, up + down, 0.8, 0.6)} />
