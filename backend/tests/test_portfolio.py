@@ -3036,3 +3036,15 @@ async def test_company_filings_are_refused_for_an_llp(
     body = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
     labels = {due["label"] for due in body["companies"][0]["compliance"]}
     assert not any(label.startswith(("AOC-4", "MGT-7")) for label in labels)
+
+
+def test_salaries_for_a_whole_month_are_one_months_payroll() -> None:
+    from decimal import Decimal
+
+    from janus_api.portfolio.periods import months_in
+
+    # November is one month of payroll (not 30 / 30.44 of it); part of a month is its share.
+    assert months_in(date(2026, 11, 1), date(2026, 11, 30)) == 1
+    assert months_in(date(2026, 2, 1), date(2026, 2, 28)) == 1
+    assert months_in(date(2026, 10, 1), date(2026, 11, 30)) == 2
+    assert months_in(date(2026, 11, 1), date(2026, 11, 15)) == Decimal(15) / 30

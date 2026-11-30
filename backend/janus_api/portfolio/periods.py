@@ -20,6 +20,20 @@ def today_ist() -> date:
     return cal.today_in(DEFAULT_TZ)
 
 
+def months_in(start: date, end: date) -> Decimal:
+    """How many calendar months the days come to, for scaling a monthly figure such as payroll: a
+    whole month is exactly 1 (November's salaries are one month's, not 30 / 30.44 of it), and
+    part of a month is its share of that month's days. Mirrored by monthsIn in companies.ts."""
+    total = Decimal(0)
+    day = start
+    while day <= end:
+        last_of_month = cal.month_end(day)
+        last = min(end, last_of_month)
+        total += Decimal((last - day).days + 1) / Decimal(last_of_month.day)
+        day = last + timedelta(days=1)
+    return total
+
+
 def _months_back(day: date, months: int) -> date:
     index = day.year * 12 + day.month - 1 - months
     return date(index // 12, index % 12 + 1, 1)

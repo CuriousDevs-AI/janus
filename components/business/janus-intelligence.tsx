@@ -54,7 +54,7 @@ export function JanusIntelligence({ requested }: { requested: string | null }) {
     {!allowed ? <p className="rounded-lg border border-border bg-surface px-4 py-3 text-sm text-muted-foreground">Janus Intelligence for the business answers from the company&apos;s figures, which your role does not include. Ask the Owner if you need them.</p>
       : summary.error && !summary.data ? <p role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">Janus could not read this company&apos;s records: {summary.error}</p>
       : !company ? <AiNoCompany loading={summary.loading} onRetry={summary.reload} />
-      : view === "ask" ? <Intelligence list={[company]} company={company} period={summary.data?.period} offset={290} />
+      : view === "ask" ? <Intelligence list={[company]} company={company} period={summary.data?.period} offset={290} workspace="business" />
       : view === "advisor" ? <Advisor company={company} />
       : view === "todo" ? <WorkInbox list={[company]} />
       : <KnowledgeCard list={[company]} bare />}

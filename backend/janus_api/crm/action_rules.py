@@ -85,6 +85,17 @@ ASSIGN = re.compile(
     r"\b(assign|reassign|hand(ed)?( it| this)? over|hand .* to|transfer|give .*\blead\b.* to)\b"
     r"|\bko (de do|dedo|de dena|assign kar\w*|de de)\b"
 )
+# Handing out many leads at once (round-robin, "all unassigned leads"): not something Janus does.
+BULK = re.compile(
+    r"\b(round[\s-]?robin|in bulk|bulk|evenly|equally|one by one|turn by turn)\b"
+    r"|\b(all|every|each)( the| my| our)?( unassigned| new| open)? leads?\b"
+    r"|\bunassigned leads\b|\b(sab|sabhi|saare|saari)( \w+)? leads?\b"
+)
+BULK_CANT = (
+    "I can't assign leads in bulk yet, round-robin or many at once. I can give one lead to"
+    " someone at a time (“Give lead #12 to Priya”), or use Leads, where you can pick several and"
+    " assign them together."
+)
 MOVE = re.compile(
     r"\b(move|mark|shift|push|put|change|set|update)\b|\b(mein|me|par)\s+(daal|dal|kar|move|shift)"
     r"|\b(jeet|jeeta|jeet liya|haar|haar gaye|won|lost)\b"
@@ -98,13 +109,22 @@ ACTION_LIKE = re.compile(
     rf"\b({CREATE}|log|record|move|mark|assign|give|hand|update|change|edit|remind|banao|kar do"
     r"|karo|daal|likh|de do|lagao|shift|tag)\b"
 )
+# A question, even without "?": "kitne deals haar gaye is mahine", "show Arjun's deals and how
+# much he won". It is a request only when it also asks for a change.
+READ = re.compile(
+    r"^(what|which|who|whose|how|why|when|where|show|list|tell me|kitne|kitna|kitni|kya|kaun"
+    r"|kis|kab|kahan|any|are|is|do|does|did)\b"
+)
+CHART = re.compile(r"\b(chart|graph|plot)\b")
 
 
 def kind_of(question: str) -> str | None:
     """The kind of change asked for, "cant" for a change Janus cannot make, or None (a question)."""
     q = _norm(question)
-    if q.endswith("?") and not ACTION_LIKE.search(q):
+    if (q.endswith("?") or READ.search(q)) and not ACTION_LIKE.search(q):
         return None
+    if CHART.search(q) and not TASK_EXPLICIT.search(q):
+        return None  # a chart of won deals is a report, not a deal to move (assistant.NO_FILES)
     if LOG.search(q):
         return "log_activity"
     if NEXT_FOLLOW.search(q) or UPDATE.search(q):
@@ -657,6 +677,8 @@ async def plan(db: AsyncSession, asker: acts.Asker, question: str) -> Plan | Non
     blocked = acts.may(asker, "assign_lead" if kind == "assign_lead" else "create_task")
     if blocked:
         return Plan(blocked, kind)
+    if kind == "assign_lead" and BULK.search(q):
+        return Plan(BULK_CANT, kind)
     if kind == "create_task":
         return await _task(db, asker, question, q)
     if kind == "log_activity":

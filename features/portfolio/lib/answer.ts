@@ -32,6 +32,13 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   if (/^\s*(hi|hello|hey|namaste|good (morning|afternoon|evening))\b[\s!.?]*$/.test(q)) {
     return { text: `Hello. Ask me about ${named ? named.name : "your companies"} in plain words, for example: what needs my attention, how is my sales team doing, what is our conversion this month, or how much do customers owe.` };
   }
+  // Handing out leads is a change too, and "unassigned" must not read it as a question about owners.
+  if (/^\s*(please\s+)?(assign|re-?assign|distribute|allocate|hand out|share out)\b/.test(q) || /^\s*(please\s+)?give\b.*\bleads?\b.*\bto\b/.test(q) || /\bround[\s-]?robin\b/.test(q)) {
+    return { text: "I can't assign leads from here, and Janus can't hand out leads in bulk (round-robin or many at once) yet. In CRM & Sales, Leads, pick the leads and assign them together. A manager can also ask Janus Intelligence in CRM & Sales to give one lead to someone, and approve it there." };
+  }
+  // Charts and files are not something these answers make: say so before "sales" matches a figure.
+  const gap = notYet(q);
+  if (gap) return gap;
   // Janus reads records; it never changes them. Say so before "invoices" matches a figure or a fact.
   if (/^\s*(please\s+)?(delete|remove|erase|wipe|cancel|void|edit|change|update|create|add|send|pay|approve|reject|mark|close)\b/.test(q)) {
     return { text: "I only read your records; I cannot change, send or delete anything. Do it in the workspace it belongs to, where it is checked and asked for approval where needed." };
@@ -76,14 +83,15 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
       rows,
     };
   }
-  // The day's calls: follow-ups due today and those whose day has passed.
+  // The day's calls: open calls, meetings and tasks due today and those whose day has passed, plus
+  // leads past their follow-up date with no task. The server counts them as CRM does (one definition).
   if (/follow.?ups?\b|call today|who (should|do|must) (i|we) call|calls? (are )?due/.test(q)) {
     const today = scope.reduce((sum, item) => sum + (item.crm.followUpsToday ?? 0), 0);
     const overdue = scope.reduce((sum, item) => sum + (item.crm.followUpsOverdue ?? 0), 0);
     const rows = scope.flatMap((item) => (item.crm.followUpList ?? []).map((lead): [string, string] => [lead.name, `${lead.on < todayIst() ? `overdue since ${day(lead.on)}` : "due today"}${scope.length > 1 ? ` · ${item.name}` : ""}`]));
     if (!today && !overdue) return { text: `No follow-up is due${named ? ` at ${named.name}` : ""} today, and none is overdue.` };
     const parts = [overdue ? `${overdue} follow-up${overdue === 1 ? " is" : "s are"} overdue` : "", today ? `${today} ${today === 1 ? "is" : "are"} due today` : ""].filter(Boolean);
-    return { text: `${parts.join(" and ")}${!today ? "; none is due today" : !overdue ? ", none overdue" : ""}${rows.length < today + overdue ? `. The earliest ${rows.length}` : ""}. Log each call on the lead with the next date.`, rows };
+    return { text: `${parts.join(" and ")}${!today ? "; none is due today" : !overdue ? ", none overdue" : ""}${rows.length < today + overdue ? `. The earliest ${rows.length}` : ""}. Mark each one done in CRM & Sales, Activities, and set the next date.`, rows };
   }
   // What each department asks most: answered before the broader rules below can take the words.
   if (/\bleads?\b/.test(q) && /attention|need|follow|quiet|stale|chase|call|untouched|waiting|pending|stuck|ignored|forgot/.test(q)) {
@@ -268,7 +276,20 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     return { text: unsupported + (named ? `${named.name} pays ${inr(Number(named.people?.monthlyPayroll ?? 0))} a month.` : `${best.name} has the heaviest payroll, ${inr(Number(best.people!.monthlyPayroll))} a month.`) + spanText, rows: scope.map((item): [string, string] => [item.name, Number(item.people?.monthlyPayroll ?? 0) > 0 ? `${inr(Number(item.people!.monthlyPayroll))} a month · ${item.people!.headcount} people` : "No salaries in HR yet"]) };
   }
   if (/people|headcount|staff|employee/.test(q)) return { text: `${scope.reduce((sum, item) => sum + (item.people?.headcount ?? 0), 0)} people${named ? ` at ${named.name}` : " across the companies"}.`, rows: scope.map((item) => [item.name, `${item.people?.headcount ?? 0} people · ${item.people?.onLeaveToday ?? 0} on leave today`]) };
-  if (/owe|receivable|overdue|collect|outstanding/.test(q)) {
+  // Money that came in is not money owed: "how much did we collect" answers the payments received.
+  if (/\bcollect(ed|ion|ions)?\b|\b(payments?|money) (received|came in|collected)\b|\bhow much (did we|have we) (get|got|receive)/.test(q)) {
+    const known = scope.filter((item) => item.period.current.collected !== null);
+    if (!known.length) return { text: "Money collected is not shared with your role." };
+    const collected = known.reduce((sum, item) => sum + Number(item.period.current.collected ?? 0), 0);
+    const before = known.reduce((sum, item) => sum + Number(item.period.previous.collected ?? 0), 0);
+    const owed = known.reduce((sum, item) => sum + Number(item.money?.receivable ?? 0), 0);
+    const when = period?.label ? ` in ${period.label}` : " this period";
+    return {
+      text: unsupported + `${collected ? `${inr(collected)} was collected` : "Nothing was collected"}${when}${named ? ` at ${named.name}` : ""}: payments received against invoices (${inr(before)} in the same days before).${known.some((item) => item.money) ? ` Customers still owe ${inr(owed)}.` : ""}`,
+      rows: known.map((item): [string, string] => [item.name, `${inr(Number(item.period.current.collected ?? 0))} collected · ${inr(Number(item.period.current.invoiced ?? 0))} invoiced${item.money ? ` · ${inr(Number(item.money.receivable))} still owed` : ""}`]),
+    };
+  }
+  if (/owe|receivable|overdue|outstanding/.test(q)) {
     const rows = scope.filter((item) => item.money).map((item): [string, string] => [item.name, `${inr(Number(item.money!.receivable))} owed · ${inr(Number(item.money!.overdue))} overdue`]);
     return rows.length ? { text: `Customers owe ${inr(scope.reduce((sum, item) => sum + Number(item.money?.receivable ?? 0), 0))} in all.`, rows } : { text: "Money is not shared with your role." };
   }
@@ -290,6 +311,33 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     const gap = untracked.length ? ` No filings are tracked for ${untracked.map((item) => item.name).join(", ")}.` : "";
     return { text: (rows.length ? "Filings past due or due this week." : "No tracked filing is past due or due this week.") + gap, rows };
   }
+  // Where leads came from: the period's count by source, as the summary has it.
+  const source = SOURCE_WORDS.exec(q)?.[0];
+  if (source || /\bsources?\b|\b(come|came) from\b|\bkahan se\b/.test(q)) {
+    const shorter = /\b(today|yesterday|this week|last week|aaj)\b/.exec(q)?.[0];
+    if (shorter) return { matched: false, text: `I have leads by source for ${period?.label ?? "the period chosen above"} only, not "${shorter}". Ask Janus Intelligence in CRM & Sales, which answers by source for today, this week or this month.` };
+    const counts = new Map<string, number>();
+    for (const item of scope) for (const line of item.leadSources ?? []) counts.set(line.source, (counts.get(line.source) ?? 0) + line.current);
+    const lines = [...counts].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+    const total = lines.reduce((sum, [, n]) => sum + n, 0);
+    const when = period?.label ? `in ${period.label}` : "this period";
+    const rows = lines.map(([key, n]): [string, string] => [sourceName(key), `${n} lead${n === 1 ? "" : "s"}`]);
+    const byConversion = /conver|win rate|won/.test(q) ? " Conversion by source is answered by Janus Intelligence in CRM & Sales." : "";
+    if (source) {
+      const key = sourceKey(source);
+      const n = counts.get(key) ?? 0;
+      return { text: unsupported + `${n ? `${n} lead${n === 1 ? "" : "s"} came from ${sourceName(key)}` : `No lead came from ${sourceName(key)}`} ${when}${named ? ` at ${named.name}` : ""}.${total && total !== n ? ` All ${total} by source:` : ""}${byConversion}`, rows: total !== n ? rows : [] };
+    }
+    return { text: unsupported + (total ? `${total} new lead${total === 1 ? "" : "s"} ${when}${named ? ` at ${named.name}` : ""}, by source.` : `No lead came in ${period?.label ?? "this period"}.`) + byConversion, rows };
+  }
+  // This period against the same days before it: the figures the summary already carries.
+  if (/\b(compare|comparison|vs\.?|versus|against|than)\b.*\b(last|previous|before)\b|\b(last|previous) (month|quarter|year)\b.*\b(vs\.?|versus|compared?)\b|\bmonth[\s-](on|over)[\s-]month\b/.test(q)) {
+    const figure = (item: PortfolioCompany, side: "current" | "previous") => { const f = item.period[side]; return `${f.leads} leads · ${f.wonDeals} won (${inr(Number(f.wonValue))})${f.invoiced !== null ? ` · ${inr(Number(f.invoiced))} invoiced` : ""}${f.collected !== null ? ` · ${inr(Number(f.collected))} collected` : ""}`; };
+    return {
+      text: `${period ? `${period.label} so far, against the same days before it (${day(period.previousStart)} to ${day(period.previousEnd)})` : "This period against the same days before it"}. To compare other periods, switch the period above.`,
+      rows: scope.flatMap((item): [string, string][] => [[`${scope.length > 1 ? `${item.name}: ` : ""}Now`, figure(item, "current")], [`↳ Before`, figure(item, "previous")]]),
+    };
+  }
   if (/win rate|conversion|close rate|convert/.test(q) || (/\bleads?\b/.test(q) && /\b(won|win|closed?)\b/.test(q))) {
     const funnels = scope.filter((item) => item.funnel?.current.leads);
     if (funnels.length && !/all time|ever/.test(q)) {
@@ -306,12 +354,43 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     const pick = /worst|lowest|weakest/.test(q) ? ranked[ranked.length - 1] : ranked[0];
     return { text: named ? `${named.name} wins ${winRateText(named)} of the deals it has closed, all time.` : pick ? `${pick.name} has the ${/worst|lowest|weakest/.test(q) ? "lowest" : "best"} win rate, ${winRate(pick)}% of ${pick.crm.wonDeals + pick.crm.lostDeals} closed deals, all time.` : `No company has ${RATE_MINIMUM} closed deals yet, so no win rate is ranked.`, rows: scope.map((item) => [item.name, `${winRateText(item)} · ${item.crm.wonDeals} won, ${item.crm.lostDeals} lost`]) };
   }
-  if (/lead|pipeline|deal|won|sales|revenue|best|compare/.test(q) && !/customer/.test(q)) {
+  // The pipeline and sales in all, only for a question about them: an ask the figures cannot meet
+  // ("leads by city", "deals closing next week") is said plainly below, not given this line.
+  if (/lead|pipeline|deal|won|sales|revenue|best|bika|bikri/.test(q) && !/customer/.test(q) && !NARROWER.test(q)) {
     const best = top((item) => item.crm, (item) => Number(item.crm.pipelineValue));
     return { text: named ? `${named.name} has ${inr(Number(named.crm.pipelineValue))} open in ${named.crm.openDeals} deal${named.crm.openDeals === 1 ? "" : "s"} and has won ${inr(Number(named.crm.wonValue))}.` : `${best?.name} holds the largest open pipeline, ${inr(Number(best?.crm.pipelineValue ?? 0))}.`, rows: scope.map((item) => [item.name, `${item.period.current.leads} leads this period · ${inr(Number(item.crm.pipelineValue))} open · ${inr(Number(item.crm.wonValue))} won`]) };
   }
-  if (one) return { matched: false, text: `I could not match that to ${named!.name}'s records, and I will not guess. I can answer about what needs you, sales and why they changed, leads and who owns them, conversion, profit, money owed, cash, supplier bills, approvals, workflows, people, leave, claims and payroll, stock, projects, support tickets, GST and filings.` };
-  return { matched: false, text: "I could not match that to your records, and I will not guess. I answer from the figures on the Portfolio: why sales or leads changed, which company performs best or worst, which needs you most, financial risks, profit, what needs you, approvals, workflows, money owed, people, leave, claims and payroll, stock, delivery, support tickets, supplier bills, cash, GST and filings. Name a company to narrow it." };
+  if (one) return { matched: false, text: `I can't answer that from ${whose(named!.name)} records yet, and I will not guess. I can answer about what needs you, sales and why they changed, leads, where they came from and who owns them, conversion, follow-ups due, this period against the days before, profit, money collected and owed, cash, supplier bills, approvals, workflows, people, leave, claims and payroll, stock, projects, support tickets, GST and filings.` };
+  return { matched: false, text: "I can't answer that from your records yet, and I will not guess. I answer from the figures on the Portfolio: why sales or leads changed, where leads came from, money collected, which company performs best or worst, which needs you most, financial risks, profit, what needs you, approvals, workflows, money owed, people, leave, claims and payroll, stock, delivery, support tickets, supplier bills, cash, GST and filings. Name a company to narrow it." };
+}
+
+/** Narrowing the pipeline line has no figure for: by a group, a list of records, a time span. */
+const NARROWER = /\bby (city|state|product|item|category|industry|week|day|month|stage|source|rep|person|owner)\b|\b(which|list|show)\b.*\b(leads|deals)\b|\b(next|last|this) week\b|\b(today|yesterday|tomorrow)\b|\b(closing|closes|close date|stuck|slipp\w*)\b/;
+
+const SOURCE_WORDS = /\b(indiamart|india mart|justdial|just dial|tradeindia|trade india|website|web form|whatsapp|facebook|instagram|referrals?|csv|webhook)\b/;
+/** A source as people write it, to its key in the records ("India Mart" → indiamart). */
+export function sourceKey(word: string) {
+  const w = word.toLowerCase().replace(/\s+/g, "");
+  return w === "facebook" ? "meta_lead_ads" : w === "instagram" ? "instagram_dm" : w === "csv" ? "csv_import" : w === "webform" ? "website" : w.replace(/s$/, "") === "referral" ? "referral" : w;
+}
+const SOURCE_NAMES: Record<string, string> = { indiamart: "IndiaMART", justdial: "JustDial", tradeindia: "TradeIndia", whatsapp: "WhatsApp", csv_import: "CSV import", meta_lead_ads: "Meta lead ads", instagram_dm: "Instagram", phone_call: "Phone call", api: "API" };
+export const sourceName = (key: string) => SOURCE_NAMES[key] ?? key.replaceAll("_", " ").replace(/^\w/, (c) => c.toUpperCase());
+
+/**
+ * Asks these answers cannot meet yet, said plainly with where to get them, instead of the nearest
+ * figure: charts and files, stuck deals and the pipeline by stage (CRM & Sales answers those).
+ */
+export function notYet(q: string): Answer | null {
+  if (/\b(chart|graph|plot|export|excel|xlsx|spreadsheet|download)\b|\bas (a )?(csv|pdf)\b/.test(q)) {
+    return { matched: false, text: "I can't draw charts or make files in this chat yet. Export thread saves this conversation as text, and the figures behind each answer are on the Business and Sales Analytics pages." };
+  }
+  if (/\bdeals?\b/.test(q) && /\b(stuck|stall\w*|slipp\w*|past (the )?close|overdue)\b/.test(q)) {
+    return { matched: false, text: "Stuck deals are not in these Business figures. Ask Janus Intelligence in CRM & Sales “Which deals are stuck?”: it lists open deals past their close date or with nothing done for 14 days." };
+  }
+  if (/\bstages?\b|\bstage[\s-]?wise\b/.test(q)) {
+    return { matched: false, text: "The pipeline by stage is not in these Business figures. Ask Janus Intelligence in CRM & Sales “What is the pipeline by stage?”: it gives deals and value at each stage." };
+  }
+  return null;
 }
 
 const STOP = new Set("a an and are as at be but by can do does did for from has have how i in is it its me my of on or our so that the their them there these they this to us was we what when where which who why will with you your".split(" "));

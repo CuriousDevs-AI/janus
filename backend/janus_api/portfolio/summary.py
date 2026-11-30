@@ -28,7 +28,7 @@ from janus_api.portfolio import attention, customers, documents, preferences, sc
 from janus_api.portfolio.access import readable_companies
 from janus_api.portfolio.compliance import plan as compliance_plan
 from janus_api.portfolio.compliance.plan import compliance_view
-from janus_api.portfolio.periods import period_for, rupees, today_ist
+from janus_api.portfolio.periods import months_in, period_for, rupees, today_ist
 from janus_api.portfolio.targets import targets_view
 from janus_api.projects import overview as projects
 from janus_api.support import overview as support
@@ -445,8 +445,7 @@ async def company_summary(
                 out.attention = attention.with_loss(out.attention, after, estimate=False)
                 out.health = attention.health(out.attention)
         elif staff.headcount and staff.monthly_payroll > 0:
-            days = (end_now - start_now).days + 1
-            salaries = staff.monthly_payroll * days / Decimal("30.44")
+            salaries = staff.monthly_payroll * months_in(start_now, end_now)
             after = Decimal(now_books.profitBeforePayroll) - salaries
             if after < 0:
                 out.attention = attention.with_loss(out.attention, after)
