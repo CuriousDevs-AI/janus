@@ -33,12 +33,13 @@ import { formatCurrencyINR } from "@/lib/utils";
 import { LiveBusinessOverview } from "@/components/business/business-overview";
 import { inr, usePortfolioApi, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
 import { LiveAccessReview, LiveDataExport } from "@/components/business/company-settings";
+import { NotificationDefaults } from "@/components/business/notification-defaults";
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 
 
 /** Business Settings, one tab each. The company's identity has one home: Company Profile. */
-const SETTINGS_SECTIONS = [["profile", "Company Profile"], ["structure", "Organization Structure"], ["security", "Access & Security"], ["data", "Export Your Data"]];
+const SETTINGS_SECTIONS = [["profile", "Company Profile"], ["structure", "Organization Structure"], ["security", "Access & Security"], ["notifications", "Notification Defaults"], ["data", "Export Your Data"]];
 
 export function WorkspaceSection() {
   const searchParams = useSearchParams();
@@ -65,6 +66,7 @@ export function WorkspaceSection() {
           {section === "profile" && <CompanyProfile />}
           {section === "structure" && <SectionCard title="Organization structure" description="The company's departments and who heads them, kept in HR & People."><RealStructure /></SectionCard>}
           {section === "security" && <SectionCard title="Who can get in" description="Everyone with access to this business, from its member list. Check it whenever someone leaves."><LiveAccessReview /></SectionCard>}
+          {section === "notifications" && <SectionCard title="CRM notification defaults" description="What everyone in this company hears about their leads, quotes and chats, and where, until they choose otherwise."><NotificationDefaults /></SectionCard>}
           {section === "data" && <SectionCard title="Export your records" description="Everything your business keeps in Janus, as spreadsheets you own."><LiveDataExport /></SectionCard>}
       </main>
     </div>

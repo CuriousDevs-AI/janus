@@ -12,9 +12,10 @@ Three kinds of thing reach a person's bell:
   already sends its own browser notification, so a copy would only go stale or arrive twice.
 - What needs you (/v1/crm/analytics/needs-you): overdue tasks, follow-ups and the rest.
 
-Each person chooses, per kind, whether it shows in the bell, as a browser notification, or by
-email (/v1/notifications/preferences, crm/notification_prefs.py). The bell leaves out kinds
-switched off for it; the worker skips browser and email for kinds switched off there.
+Whether each kind shows in the bell, as a browser notification, or by email is Janus's default,
+then the company's (/v1/notifications/company-defaults, the Owner and admins), then the person's
+own choice (/v1/notifications/preferences), resolved in crm/notification_prefs.py. The bell
+leaves out kinds switched off for it; the worker skips browser and email for kinds switched off.
 """
 
 import logging
@@ -22,7 +23,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import BigInteger, DateTime, ForeignKey, String, func, or_, select, update
 from sqlalchemy import text as sql
@@ -273,8 +274,8 @@ def _email(title: str, body: str, link: str) -> tuple[str, str]:
     lines += [
         f"Open it in Janus: {url}",
         "",
-        "You get this email because you switched it on in My account, Notifications."
-        " Switch it off there at any time.",
+        "You get this email because it is on for you in My account, Notifications, chosen by"
+        " you or by your company's defaults. Switch it off there at any time.",
     ]
     return title[:150], "\n".join(lines)
 
@@ -459,80 +460,294 @@ async def read_all(actor: Reader, db: Db) -> Response:
     return Response(status_code=204)
 
 
-class PrefOut(BaseModel):
-    kind: str
+ApiChannel = Literal["inApp", "push", "email"]
+API_KEY: dict[notification_prefs.Channel, ApiChannel] = {
+    "in_app": "inApp",
+    "push": "push",
+    "email": "email",
+}
+OF_API: dict[str, notification_prefs.Channel] = {v: k for k, v in API_KEY.items()}
+SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
+
+
+class ChannelsOut(BaseModel):
     inApp: bool
     push: bool
     # None: email is not offered for this kind.
     email: bool | None
 
 
+class PrefOut(BaseModel):
+    kind: str
+    # What reaches you: your own choice where you made one, else the company's default.
+    inApp: bool
+    push: bool
+    email: bool | None
+    # The company's default for each channel (Janus's own where the company set none).
+    companyDefault: ChannelsOut
+    # The channels you chose yourself; the others follow the company's default.
+    ownChoice: list[ApiChannel]
+    # The channels the company keeps on for everyone: you cannot switch them off.
+    locked: list[ApiChannel]
+
+
 class PrefsOut(BaseModel):
     items: list[PrefOut]
-    # False until this person saves their own choices: they get the defaults.
+    # False while every channel follows the company's defaults.
     saved: bool
 
 
 class PrefIn(BaseModel):
     kind: str
-    inApp: bool
-    push: bool
+    # Each channel given becomes your own choice; one left out keeps what it was.
+    inApp: bool | None = None
+    push: bool | None = None
     email: bool | None = None
+    # Channels to return to the company's default.
+    reset: list[ApiChannel] = []
 
 
 class PrefsIn(BaseModel):
     items: list[PrefIn]
 
 
-def _prefs_out(prefs: notification_prefs.Prefs, saved: bool) -> PrefsOut:
-    return PrefsOut(
-        items=[
+def _channels(values: dict[notification_prefs.Channel, bool]) -> ChannelsOut:
+    return ChannelsOut(inApp=values["in_app"], push=values["push"], email=values.get("email"))
+
+
+def _prefs_out(layers: notification_prefs.Layers) -> PrefsOut:
+    items = []
+    for kind, defaults in notification_prefs.DEFAULTS.items():
+        items.append(
             PrefOut(
                 kind=kind,
-                inApp=channels["in_app"],
-                push=channels["push"],
-                email=channels.get("email"),
+                inApp=layers.value(kind, "in_app"),
+                push=layers.value(kind, "push"),
+                email=layers.value(kind, "email") if "email" in defaults else None,
+                companyDefault=_channels({c: layers.company_value(kind, c) for c in defaults}),
+                ownChoice=[API_KEY[c] for c in defaults if layers.overridden(kind, c)],
+                locked=[API_KEY[c] for c in defaults if layers.is_locked(kind, c)],
             )
-            for kind, channels in prefs.items()
-        ],
-        saved=saved,
-    )
+        )
+    saved = any(item.ownChoice for item in items)
+    return PrefsOut(items=items, saved=saved)
 
 
-@router.get("/preferences", response_model=PrefsOut)
-async def get_preferences(actor: Reader, db: Db) -> PrefsOut:
-    """Your own choices of what reaches you, and where, in this company (defaults until saved)."""
-    row = await notification_prefs.stored(db, actor.session.tenant_id, actor.user.id)
-    return _prefs_out(notification_prefs.resolve(row), row is not None)
-
-
-@router.put("/preferences", response_model=PrefsOut)
-async def put_preferences(data: PrefsIn, actor: Reader, db: Db) -> PrefsOut:
-    """Saves your own choices. Kinds left out keep what they were; email is ignored where it is
-    not offered."""
-    from sqlalchemy.dialects.postgresql import insert
-
-    tenant_id, user_id = actor.session.tenant_id, actor.user.id
-    unknown = sorted({item.kind for item in data.items} - set(notification_prefs.KINDS))
+def _check_kinds(kinds: set[str]) -> None:
+    unknown = sorted(kinds - set(notification_prefs.KINDS))
     if unknown:
         raise ApiError(
             "unknown_notification", f"Unknown kind of notification: {', '.join(unknown)}.", 422
         )
-    prefs = notification_prefs.resolve(await notification_prefs.stored(db, tenant_id, user_id))
+
+
+def _given(item: "PrefIn | CompanyPrefIn") -> dict[notification_prefs.Channel, bool]:
+    """The channels this item sets, offered for its kind (email is ignored where it is not)."""
+    offered = notification_prefs.DEFAULTS[item.kind]
+    values = {"in_app": item.inApp, "push": item.push, "email": item.email}
+    return {c: v for c, v in values.items() if v is not None and c in offered}
+
+
+@router.get("/preferences", response_model=PrefsOut)
+async def get_preferences(actor: Reader, db: Db) -> PrefsOut:
+    """What reaches you, and where, in this company: your own choices over the company's
+    defaults, which are over Janus's."""
+    return _prefs_out(await notification_prefs.layers(db, actor.session.tenant_id, actor.user.id))
+
+
+@router.put("/preferences", response_model=PrefsOut)
+async def put_preferences(data: PrefsIn, actor: Reader, db: Db) -> PrefsOut:
+    """Saves your own choices: each channel given is yours from now on, each one in `reset`
+    follows the company's default again. Kinds and channels left out keep what they were. A
+    channel the company locked on cannot be switched off."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    tenant_id, user_id = actor.session.tenant_id, actor.user.id
+    _check_kinds({item.kind for item in data.items})
+    layers = await notification_prefs.layers(db, tenant_id, user_id)
+    own = {kind: dict(channels) for kind, channels in layers.own.items()}
     for item in data.items:
-        channels = prefs[item.kind]
-        channels["in_app"], channels["push"] = item.inApp, item.push
-        if "email" in channels and item.email is not None:
-            channels["email"] = item.email
-    stored = {kind: dict(channels) for kind, channels in prefs.items()}
+        channels = own.setdefault(item.kind, {})
+        for api_channel in item.reset:
+            channels.pop(OF_API[api_channel], None)
+        for channel, value in _given(item).items():
+            if layers.is_locked(item.kind, channel):
+                if not value:
+                    raise ApiError(
+                        "notification_locked",
+                        "Your company keeps this one on for everyone. Ask the Owner or an admin.",
+                        422,
+                    )
+                continue
+            channels[channel] = value
+    own = {kind: channels for kind, channels in own.items() if channels}
     await db.execute(
         insert(notification_prefs.UserNotificationPrefs)
-        .values(tenant_id=tenant_id, user_id=user_id, prefs=stored)
+        .values(tenant_id=tenant_id, user_id=user_id, prefs=own)
         .on_conflict_do_update(
-            index_elements=["tenant_id", "user_id"], set_={"prefs": stored, "updated_at": now()}
+            index_elements=["tenant_id", "user_id"], set_={"prefs": own, "updated_at": now()}
         )
     )
-    return _prefs_out(prefs, True)
+    layers.own = own
+    return _prefs_out(layers)
+
+
+# ── Company defaults, set by the Owner or an admin ──
+
+
+class CompanyPrefOut(BaseModel):
+    kind: str
+    # The company's default: what everyone gets unless they choose otherwise.
+    inApp: bool
+    push: bool
+    email: bool | None
+    # Janus's own default, used where the company set none.
+    janusDefault: ChannelsOut
+    # Kept on for everyone: nobody can switch these off.
+    locked: list[ApiChannel]
+    # The channels that can be locked for this kind (the bell and the browser, never email).
+    lockable: list[ApiChannel]
+
+
+class CompanyPrefsOut(BaseModel):
+    items: list[CompanyPrefOut]
+
+
+class CompanyPrefIn(BaseModel):
+    kind: str
+    inApp: bool | None = None
+    push: bool | None = None
+    email: bool | None = None
+    # The channels kept on for everyone; left out keeps the locks as they were.
+    locked: list[ApiChannel] | None = None
+
+
+class CompanyPrefsIn(BaseModel):
+    items: list[CompanyPrefIn]
+
+
+def _company_out(layers: notification_prefs.Layers) -> CompanyPrefsOut:
+    items = []
+    for kind, defaults in notification_prefs.DEFAULTS.items():
+        items.append(
+            CompanyPrefOut(
+                kind=kind,
+                inApp=layers.company_value(kind, "in_app"),
+                push=layers.company_value(kind, "push"),
+                email=layers.company_value(kind, "email") if "email" in defaults else None,
+                janusDefault=_channels(dict(defaults)),
+                locked=[API_KEY[c] for c in defaults if layers.is_locked(kind, c)],
+                lockable=[API_KEY[c] for c in notification_prefs.LOCKABLE if c in defaults],
+            )
+        )
+    return CompanyPrefsOut(items=items)
+
+
+@router.get("/company-defaults", response_model=CompanyPrefsOut)
+async def get_company_defaults(actor: SettingsManager, db: Db) -> CompanyPrefsOut:
+    """The company's notification defaults: what everyone gets unless they choose otherwise."""
+    return _company_out(await notification_prefs.company_layers(db, actor.session.tenant_id))
+
+
+@router.put("/company-defaults", response_model=CompanyPrefsOut)
+async def put_company_defaults(
+    data: CompanyPrefsIn, actor: SettingsManager, db: Db, request: Request
+) -> CompanyPrefsOut:
+    """Changes the company's defaults. It reaches everyone who has not chosen otherwise for that
+    channel; a channel locked on reaches everyone, whatever they chose."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    from janus_api.audit.service import record
+    from janus_api.core.deps import request_ip
+
+    tenant_id = actor.session.tenant_id
+    _check_kinds({item.kind for item in data.items})
+    layers = await notification_prefs.company_layers(db, tenant_id)
+    before = _company_out(layers)
+    company = {kind: dict(channels) for kind, channels in layers.company.items()}
+    locked = {kind: set(channels) for kind, channels in layers.locked.items()}
+    for item in data.items:
+        defaults = notification_prefs.DEFAULTS[item.kind]
+        given = _given(item)
+        if item.locked is not None:
+            wanted = {OF_API[c] for c in item.locked}
+            refused = sorted(
+                API_KEY[c]
+                for c in wanted
+                if c not in notification_prefs.LOCKABLE or c not in defaults
+            )
+            if refused:
+                raise ApiError(
+                    "notification_not_lockable",
+                    "Only the bell and the browser notification can be kept on for everyone.",
+                    422,
+                )
+            if any(given.get(c) is False for c in wanted):
+                raise ApiError(
+                    "notification_locked_off",
+                    "A channel kept on for everyone cannot be off by default.",
+                    422,
+                )
+            locked[item.kind] = wanted
+        channels = company.setdefault(item.kind, {})
+        for channel, value in given.items():
+            if channel in locked.get(item.kind, set()) and not value:
+                raise ApiError(
+                    "notification_locked_off",
+                    "A channel kept on for everyone cannot be off by default.",
+                    422,
+                )
+            # Only what differs from Janus's defaults is kept, so a later Janus default reaches
+            # every company that did not choose otherwise.
+            if value == defaults[channel]:
+                channels.pop(channel, None)
+            else:
+                channels[channel] = value
+    company = {kind: channels for kind, channels in company.items() if channels}
+    stored_locks = {kind: sorted(channels) for kind, channels in locked.items() if channels}
+    await db.execute(
+        insert(notification_prefs.CompanyNotificationDefaults)
+        .values(tenant_id=tenant_id, prefs=company, locked=stored_locks, updated_by=actor.user.id)
+        .on_conflict_do_update(
+            index_elements=["tenant_id"],
+            set_={
+                "prefs": company,
+                "locked": stored_locks,
+                "updated_by": actor.user.id,
+                "updated_at": now(),
+            },
+        )
+    )
+    after = _company_out(
+        notification_prefs.Layers(
+            company=company, locked=notification_prefs.clean_locks(stored_locks)
+        )
+    )
+    changes = _changes(before, after)
+    if changes:
+        record(
+            db,
+            "organization.notification_defaults_updated",
+            tenant_id=tenant_id,
+            user_id=actor.user.id,
+            ip=request_ip(request),
+            details={"changes": "; ".join(changes)[:1000]},
+        )
+    return after
+
+
+def _changes(before: CompanyPrefsOut, after: CompanyPrefsOut) -> list[str]:
+    """What changed, in words for the audit log: "lead_assigned email on", "… bell locked"."""
+    words = {"inApp": "bell", "push": "browser", "email": "email"}
+    out: list[str] = []
+    for old, new in zip(before.items, after.items, strict=True):
+        for key, word in words.items():
+            was, now_is = getattr(old, key), getattr(new, key)
+            if was is not None and was != now_is:
+                out.append(f"{new.kind} {word} {'on' if now_is else 'off'}")
+        for key in sorted(set(old.locked) ^ set(new.locked)):
+            out.append(f"{new.kind} {words[key]} {'locked' if key in new.locked else 'unlocked'}")
+    return out
 
 
 @router.post("/{event_id}/read", status_code=204)

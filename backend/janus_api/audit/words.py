@@ -37,6 +37,7 @@ WORDS: dict[str, str] = {
     "membership.updated": "Changed someone's role or access",
     "membership.workspace_access_set": "Changed someone's workspace access",
     "organization.profile_updated": "Updated the company profile",
+    "organization.notification_defaults_updated": "Changed the company's notification defaults",
     "business.settings_updated": "Changed business settings",
     "business.settings_general_updated": "Changed general settings",
     "business.settings_ai_updated": "Changed AI settings",

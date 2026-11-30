@@ -5,7 +5,7 @@
  */
 export const crmRoutes: RegExp[] = [
   // Notifications: the list, the bell's unread summary, mark one or all read.
-  /^notifications(\/(unread|read-all|preferences|\d{1,18}\/read))?$/,
+  /^notifications(\/(unread|read-all|preferences|company-defaults|\d{1,18}\/read))?$/,
   // Links on a lead, deal or customer (kept with its files), and a deal's notes from every record.
   /^attachments\/(customer|lead|deal|contact)\/\d+\/links$/,
   /^deals\/\d+\/notes$/,

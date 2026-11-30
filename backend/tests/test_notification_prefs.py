@@ -76,12 +76,9 @@ async def test_preferences_are_saved_per_person_and_private(
     )
     assert saved.status_code == 200, saved.text
     mine = _by_kind((await client.get(URL, headers=rep)).json())
-    assert mine["lead_assigned"] == {
-        "kind": "lead_assigned",
-        "inApp": True,
-        "push": False,
-        "email": True,
-    }
+    lead = mine["lead_assigned"]
+    assert (lead["inApp"], lead["push"], lead["email"]) == (True, False, True)
+    assert sorted(lead["ownChoice"]) == ["email", "inApp", "push"]
     # Email stays not offered where it is not; kinds left out keep their defaults.
     assert mine["customer_waiting"]["inApp"] is False and mine["customer_waiting"]["email"] is None
     assert mine["quote_accepted"]["inApp"] is True
