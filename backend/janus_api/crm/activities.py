@@ -9,7 +9,7 @@ leads.next_follow_up_on is derived from the earliest open activity, by the datab
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, case, func, literal_column, or_, select, text
+from sqlalchemy import and_, case, func, literal_column, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -1077,6 +1077,7 @@ async def close_follow_ups(
     lead_id: int | None,
     deal_id: int | None,
     why: str,
+    sources: tuple[str, ...] = SYSTEM_FOLLOW_UPS,
 ) -> int:
     """A deal won or lost, or a lead lost: its open follow-up reminders are withdrawn, so they
     leave the Task Center and nobody calls a customer about a decided deal. Returns how many."""
@@ -1090,7 +1091,7 @@ async def close_follow_ups(
             select(Activity).where(
                 Activity.tenant_id == tenant_id,
                 or_(*links),
-                Activity.source.in_(SYSTEM_FOLLOW_UPS),
+                Activity.source.in_(sources),
                 Activity.completed_at.is_(None),
                 Activity.deleted_at.is_(None),
             )
@@ -1102,6 +1103,31 @@ async def close_follow_ups(
         await db.flush()
         await _sync_lead_follow_up(db, tenant_id, lead_id)
     return len(found)
+
+
+async def lead_converted(db: AsyncSession, tenant_id: int, lead_id: int, deal_id: int) -> None:
+    """A lead became a deal. The reminders automations and the AI made to get it there are
+    withdrawn (the lead was worked), and every other open task moves onto the deal, where its
+    follow-ups now live, so the deal shows them and nothing stale stays on the lead."""
+    await close_follow_ups(
+        db,
+        tenant_id,
+        lead_id=lead_id,
+        deal_id=None,
+        why="Lead converted to a deal.",
+        sources=("automation", "ai"),
+    )
+    await db.execute(
+        update(Activity)
+        .where(
+            Activity.tenant_id == tenant_id,
+            Activity.lead_id == lead_id,
+            Activity.deal_id.is_(None),
+            Activity.completed_at.is_(None),
+            Activity.deleted_at.is_(None),
+        )
+        .values(deal_id=deal_id)
+    )
 
 
 async def _sync_lead_follow_up(db: AsyncSession, tenant_id: int, lead_id: int) -> None:

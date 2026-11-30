@@ -402,3 +402,54 @@ async def test_reassigning_a_lead_hands_over_every_task_of_the_previous_owner(
     assert await holders() == {"automation": ravi, "ai": ravi, "manual": meera}
     await assign(None)
     assert await holders() == {"automation": ravi, "ai": ravi, "manual": meera}
+
+
+async def test_converting_a_lead_moves_its_tasks_to_the_deal_and_withdraws_its_reminders(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "convert-1")
+    planned = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "kind": "meeting",
+            "subject": "Site visit",
+            "leadId": lead["id"],
+            "contactId": lead["customerId"],
+            "dueAt": _at(30),
+        },
+    )
+    assert planned.status_code == 201, planned.text
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "INSERT INTO crm_activities (tenant_id, kind, subject, lead_id, source)"
+                " SELECT tenant_id, 'task', 'Reminder: no activity yet', id, 'automation'"
+                " FROM leads WHERE id = :id"
+            ),
+            {"id": int(lead["id"])},
+        )
+    made = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Site order", "amount": "5000", "stage": "new"},
+    )
+    assert made.status_code == 200, made.text
+
+    on_deal = await client.get(
+        "/v1/activities",
+        params={"scope": "all", "deal_id": made.json()["id"]},
+        headers=owner.headers,
+    )
+    assert [a["subject"] for a in on_deal.json()] == ["Site visit"]
+    async with admin_engine.connect() as db:
+        reminder = (
+            await db.execute(
+                text(
+                    "SELECT deleted_at IS NOT NULL, outcome FROM crm_activities"
+                    " WHERE subject = 'Reminder: no activity yet'"
+                )
+            )
+        ).one()
+    assert tuple(reminder) == (True, "cancelled")
