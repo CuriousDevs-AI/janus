@@ -51,7 +51,7 @@ const rulesOnly: PortfolioModels = { options: [{ id: RULES, label: "Janus rules 
 export type DepartmentChat = { name: string; topic?: "sales" | "people" | "finance" | "stock" | "support" | "projects"; questions: [string, React.ComponentType<{ className?: string }>][]; placeholder: string };
 
 /** One turn: Janus rules answer on the page; a model answers on the server with the facts it cited. */
-type Turn = { id: string; q: string; rules?: Answer; ai?: PortfolioAsked; pending?: boolean; error?: string };
+type Turn = { id: string; q: string; rules?: Answer; ai?: PortfolioAsked; pending?: boolean; error?: string; savedModel?: string };
 
 /** This page load's conversation, per person, so moving to another Portfolio page and back keeps it. */
 const conversations = new Map<string, Turn[]>();
@@ -82,24 +82,26 @@ export function Intelligence({ list: all, period, company, department, offset, w
   React.useEffect(() => { const saved = readModel(who); if (saved) setChosenState(saved); }, [who]);
   const setChosen = (id: string) => { setChosenState(id); writeModel(who, id); };
   const model = available.options.find((option) => option.id === chosen) ?? available.options[0];
-  // Each department keeps its own conversation, apart from Janus Intelligence's.
-  const thread = `${who}:${department?.name ?? ""}`;
+  // Each department keeps its own conversation, apart from Janus Intelligence's, and a business's
+  // chat is apart from the Portfolio's.
+  const thread = `${who}:${workspace ?? ""}:${department?.name ?? ""}`;
   const [turns, setTurnsState] = React.useState<Turn[]>(() => conversations.get(thread) ?? []);
   const setTurns = (change: (current: Turn[]) => Turn[]) => setTurnsState((current) => { const next = change(current); conversations.set(thread, next); return next; });
-  // A department's chat is kept on the server for its asker alone (the Portfolio's own history
-  // keeps model answers the same way).
-  const store = useSavedChat(department && workspace && !previewRole ? workspace : null);
+  // A business's chat and a department's are kept on the server for the asker alone, like the CRM
+  // chat, so a reload brings them back (the Portfolio's own history keeps model answers the same way).
+  const saved = Boolean(workspace) && !previewRole;
+  const store = useSavedChat(saved ? workspace! : null);
   const hydrated = React.useRef(conversations.has(thread));
   React.useEffect(() => {
     if (hydrated.current || !store.turns) return;
     hydrated.current = true;
-    setTurns(() => store.turns!.slice(-20).map((turn) => ({ id: turn.id, q: turn.question, rules: { text: turn.answer, rows: (turn.meta.rows as [string, string][] | undefined) ?? undefined } })));
+    setTurns(() => store.turns!.slice(-20).map((turn) => ({ id: turn.id, q: turn.question, rules: { text: turn.answer, rows: (turn.meta.rows as [string, string][] | undefined) ?? undefined }, savedModel: typeof turn.meta.model === "string" ? turn.meta.model : undefined })));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.turns]);
   const [files, setFiles] = React.useState<{ name: string; text: string }[]>([]);
   const fileRef = React.useRef<HTMLInputElement>(null);
   const [cleared, setCleared] = React.useState(false);
-  const [fresh, setFresh] = React.useState(() => freshThreads.has(`${who}:${department?.name ?? ""}`));
+  const [fresh, setFresh] = React.useState(() => freshThreads.has(thread));
   const [panel, setPanel] = React.useState<"knowledge" | null>(null);
   const [settingUp, setSettingUp] = React.useState(false);
   const [focus, setFocus] = React.useState<string | null>(null);
@@ -108,7 +110,7 @@ export function Intelligence({ list: all, period, company, department, offset, w
   // Saved questions are the whole business's; a department chat starts from its own.
   // An answer asked on this page is also in the saved history once it is reloaded: show it once.
   const asked = new Set(turns.map((turn) => turn.ai?.id).filter(Boolean));
-  const earlier = cleared || fresh || department ? [] : (history.data ?? []).filter((item) => !asked.has(item.id));
+  const earlier = cleared || fresh || department || saved ? [] : (history.data ?? []).filter((item) => !asked.has(item.id));
   const preview = Boolean(previewRole);
   const shown: Turn[] = [...earlier.map((item) => ({ id: item.id, q: item.question, ai: item })), ...turns];
   const busy = turns.some((turn) => turn.pending);
@@ -181,7 +183,7 @@ export function Intelligence({ list: all, period, company, department, offset, w
 
   const chatTurns: ChatTurn[] = shown.map((turn) => ({
     id: turn.id, q: turn.q, pending: turn.pending, error: turn.error,
-    body: turn.rules ? <RulesAnswer answer={turn.rules} /> : turn.ai ? <ModelAnswer answer={turn.ai} /> : undefined,
+    body: turn.rules ? <RulesAnswer answer={turn.rules} model={turn.savedModel} /> : turn.ai ? <ModelAnswer answer={turn.ai} /> : undefined,
     feedback: turn.ai ? "portfolio_question" : undefined,
     copy: turn.ai ? turn.ai.answer : turn.rules ? [turn.rules.text, ...(turn.rules.rows ?? []).map(([label, value]) => `${label.replace(/^↳\s*/, "")}: ${value}`)].join("\n") : undefined,
   }));
@@ -217,11 +219,11 @@ export function Intelligence({ list: all, period, company, department, offset, w
         </div>
       </div>}
       {!preview && earlier.length > 0 && <ChatHistory items={earlier} onSelect={(text) => void ask(text)} />}
-      {!preview && department && <RecentQuestions turns={store.turns} onAsk={(text) => void ask(text)} disabled={busy} />}
+      {!preview && saved && <RecentQuestions turns={store.turns} onAsk={(text) => void ask(text)} disabled={busy} />}
     </>}
     sidebarFooter={preview ? undefined : <>
       <button type="button" className={sidebarLink} aria-expanded={panel === "knowledge"} onClick={() => setPanel(panel === "knowledge" ? null : "knowledge")}><BookOpen className="size-3.5 shrink-0" />{panel === "knowledge" ? "Hide knowledge" : "Knowledge"}</button>
-      {department ? <PrivateChatFooter hasSaved={Boolean(store.turns?.length)} onForget={() => void store.forget().then((done) => { if (done) setTurns(() => []); })} />
+      {saved ? <PrivateChatFooter hasSaved={Boolean(store.turns?.length)} onForget={() => void store.forget().then((done) => { if (done) setTurns(() => []); })} />
         : <>
           <p className="flex items-start gap-2 px-2.5 py-1.5 text-[11px] leading-snug text-muted-foreground"><Lock className="mt-0.5 size-3 shrink-0" aria-hidden />Only you can see your questions here.</p>
           {(history.data ?? []).length > 0 && !cleared && <button type="button" className={sidebarLink} onClick={forget}><Trash2 className="size-3.5 shrink-0" />Forget history</button>}
@@ -249,11 +251,12 @@ function Rows({ rows }: { rows: [string, string][] }) {
   return <dl className="mt-3 overflow-hidden rounded-lg border border-border bg-surface">{rows.map(([label, value], row) => <div key={row} className={`grid gap-x-4 gap-y-0.5 px-3 py-2 sm:grid-cols-[minmax(140px,0.35fr)_1fr] ${row ? "border-t border-border" : ""} ${label.startsWith("↳") ? "bg-surface-2/60 pl-6" : ""}`}><dt className="font-medium">{label.replace(/^↳\s*/, "")}</dt><dd className="text-muted-foreground">{value}</dd></div>)}</dl>;
 }
 
-function RulesAnswer({ answer }: { answer: Answer }) {
+/** A Janus rules answer, or a model's answer kept from an earlier visit (`model`: who wrote it). */
+function RulesAnswer({ answer, model }: { answer: Answer; model?: string }) {
   return <>
     <p className="leading-relaxed">{answer.text}</p>
     {answer.rows && answer.rows.length > 0 && <Rows rows={answer.rows} />}
-    <AnswerSource>Janus rules · free · {answer.knowledge ? "quoted from what you told Janus" : "from your records"}</AnswerSource>
+    <AnswerSource>{model ? `${model} · kept from earlier` : `Janus rules · free · ${answer.knowledge ? "quoted from what you told Janus" : "from your records"}`}</AnswerSource>
   </>;
 }
 
