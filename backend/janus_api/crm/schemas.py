@@ -709,6 +709,15 @@ class ActivityBulkIn(BaseModel):
     outcome: ActivityOutcome | None = None
 
 
+class ActivityRecording(BaseModel):
+    """The call's recording (callintel), when Janus has one: opens the call view."""
+
+    id: str
+    status: str
+    statusLabel: str
+    working: bool
+
+
 class ActivityOut(BaseModel):
     id: str
     kind: str
@@ -741,6 +750,7 @@ class ActivityOut(BaseModel):
     crmId: str | None = None
     location: str = ""
     createdAt: datetime
+    recording: ActivityRecording | None = None
 
 
 class ActivitySummaryOut(BaseModel):
