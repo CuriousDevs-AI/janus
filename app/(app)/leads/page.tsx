@@ -428,7 +428,7 @@ export default function LeadsPage() {
                 {can(session, "sources:manage") && (
                   <Button size="sm" variant="secondary" onClick={() => setImporting(true)}>
                     <FileSpreadsheet className="size-3.5" />
-                    Import CSV
+                    Import
                   </Button>
                 )}
               </>

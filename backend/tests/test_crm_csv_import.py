@@ -1,5 +1,8 @@
-"""Leads from a CSV through the source pipeline: one import connection per company, an owner named
-by email, round-robin only when no owner is named (docs/plans/crm-sales-readiness.md)."""
+"""Leads from a CSV through the source pipeline (a CSV connection made through the API): an owner
+named by email, round-robin only when no owner is named (docs/plans/crm-sales-readiness.md).
+
+The app's own Import buttons use the guided importer (/v1/imports, test_data_imports.py); the
+old "Leads CSV import" setup route the app alone called is gone."""
 
 import httpx
 from sqlalchemy import text
@@ -20,11 +23,13 @@ MAPPING = [
 async def _import(
     client: httpx.AsyncClient, headers: dict[str, str], body: str, key: str
 ) -> tuple[str, dict]:
-    setup = await client.put(
-        "/v1/sources/csv-import", headers=headers, json={"fieldMapping": MAPPING}
+    setup = await client.post(
+        "/v1/sources",
+        headers=headers,
+        json={"name": "Leads file", "connectionKind": "csv", "fieldMapping": MAPPING},
     )
-    assert setup.status_code == 200, setup.text
-    source_id = setup.json()["sourceId"]
+    assert setup.status_code == 201, setup.text
+    source_id = setup.json()["id"]
     made = await client.post(
         f"/v1/sources/{source_id}/imports?fileName=leads.csv",
         headers={**headers, "Content-Type": "text/csv", "Idempotency-Key": key},
@@ -34,35 +39,14 @@ async def _import(
     return source_id, made.json()
 
 
-async def test_mapping_needs_a_way_to_reach_each_lead(
+async def test_the_old_leads_import_setup_route_is_gone(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
     owner = await signup(client, mailbox)
-    no_contact = await client.put(
-        "/v1/sources/csv-import",
-        headers=owner.headers,
-        json={"fieldMapping": [{"rawField": "Name", "mapsTo": "name"}]},
-    )
-    assert no_contact.status_code == 422
-    twice = await client.put(
-        "/v1/sources/csv-import",
-        headers=owner.headers,
-        json={
-            "fieldMapping": [
-                {"rawField": "A", "mapsTo": "phone"},
-                {"rawField": "B", "mapsTo": "phone"},
-            ]
-        },
-    )
-    assert twice.status_code == 422
-    # The same connection is kept and reused, not one per upload.
-    first = await client.put(
+    gone = await client.put(
         "/v1/sources/csv-import", headers=owner.headers, json={"fieldMapping": MAPPING}
     )
-    again = await client.put(
-        "/v1/sources/csv-import", headers=owner.headers, json={"fieldMapping": MAPPING[:2]}
-    )
-    assert first.json()["sourceId"] == again.json()["sourceId"]
+    assert gone.status_code in (404, 405, 422)
 
 
 async def test_named_owner_gets_the_lead_and_skips_round_robin(
@@ -125,5 +109,9 @@ async def test_named_owner_gets_the_lead_and_skips_round_robin(
 async def test_only_source_managers_can_import(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
     owner = await signup(client, mailbox)
     rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
-    denied = await client.put("/v1/sources/csv-import", headers=rep, json={"fieldMapping": MAPPING})
+    denied = await client.post(
+        "/v1/sources",
+        headers=rep,
+        json={"name": "Leads file", "connectionKind": "csv", "fieldMapping": MAPPING},
+    )
     assert denied.status_code == 403

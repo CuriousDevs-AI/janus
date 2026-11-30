@@ -9,7 +9,7 @@ import type { APIKey, CrmWorkspace, WhatsAppConnection } from "@/lib/api/types";
 import type { Plugin, PluginConnection, PluginConnectionSecret, TestResult } from "@/lib/api/plugins-types";
 import { ConnectNumber } from "@/components/chat/connect-number";
 import { NumbersManager } from "@/components/chat/numbers-manager";
-import { ImportDialog } from "@/components/crm/import-dialog";
+import { GuidedImport } from "@/components/imports/guided-import";
 import { SecretValue } from "@/components/lead-sources/secret-value";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -238,7 +238,7 @@ function UploadForm({ crms, onDone }: { crms: CrmWorkspace[]; onDone: () => void
         </div>
       )}
       <Button className="self-start" onClick={() => setOpen(true)}>Import a file</Button>
-      <ImportDialog open={open} onOpenChange={setOpen} crmId={crmId || null} onDone={onDone} />
+      <GuidedImport open={open} onOpenChange={setOpen} object="leads" crmId={crmId || null} onDone={onDone} />
     </div>
   );
 }
@@ -380,7 +380,7 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           {endpoint?.kind === "csv" && (
             <>
               <Button size="sm" variant="secondary" className="self-start" onClick={() => setImporting(true)}>Import another file</Button>
-              <ImportDialog open={importing} onOpenChange={setImporting} crmId={connection.routes[0]?.crmId ?? null} onDone={onChanged} />
+              <GuidedImport open={importing} onOpenChange={setImporting} object="leads" crmId={connection.routes[0]?.crmId ?? null} onDone={onChanged} />
             </>
           )}
 
