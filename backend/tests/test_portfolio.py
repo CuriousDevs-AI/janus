@@ -489,6 +489,31 @@ async def test_the_period_counts_what_happened_in_it(
     assert figures["period"]["current"]["invoiced"] is None
     assert figures["period"]["current"]["leads"] == 1
 
+    # Group finance traces the figures to the documents behind them, and changes none of them.
+    await client.post(
+        "/v1/portfolio/access",
+        headers=owner.headers,
+        json={"email": "cfo@example.com", "role": "group_finance"},
+    )
+    finance = await _join(client, mailbox, "cfo@example.com")
+    company = f"/v1/portfolio/companies/{owner.tenant_id}"
+    invoices = await client.get(f"{company}/invoices?limit=10", headers=finance)
+    assert invoices.status_code == 200, invoices.text
+    assert [(row["number"], row["due_paise"]) for row in invoices.json()] == [
+        (invoice.json()["number"], 75000)
+    ]
+    assert (await client.get(f"{company}/invoices?after_id=1", headers=finance)).json() == []
+    bills = await client.get(f"{company}/bills", headers=finance)
+    assert bills.status_code == 200 and bills.json() == []
+    for path in ("invoices", "bills"):
+        assert (await client.get(f"{company}/{path}", headers=analyst)).status_code == 403
+    refused = await client.post(
+        f"/v1/finance/invoices/{invoice.json()['id']}/payments",
+        headers={**finance, "Idempotency-Key": "p-pay-cfo"},
+        json={"amount_paise": 100, "method": "UPI", "reference": "x", "paid_on": str(today)},
+    )
+    assert refused.status_code == 403
+
 
 def test_the_digest_goes_out_on_monday_morning_in_india() -> None:
     ist = ZoneInfo("Asia/Kolkata")

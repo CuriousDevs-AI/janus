@@ -92,6 +92,7 @@ export function Finance({ list, hidden, period, onChanged }: { list: WithMoney[]
 
 function ByCompany({ list, period }: { list: WithMoney[]; period: PortfolioPeriod }) {
   const { owns } = useRoles();
+  const [documents, setDocuments] = React.useState<string | null>(null);
   const rows: [React.ReactNode, (item: WithMoney) => string][] = [
     [<>Sales<Basis /></>, (item) => `${inr(n(item.books?.current.netSales))} (${inr(n(item.books?.previous.netSales))} before)`],
     [<>Costs<Basis /></>, (item) => inr(n(item.books?.current.costs))],
@@ -114,8 +115,54 @@ function ByCompany({ list, period }: { list: WithMoney[]; period: PortfolioPerio
   ];
   return <>
     <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-sm"><thead className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground"><tr><th className="py-2 pr-4">Measure</th>{list.map((item) => <th key={item.id} className="px-3 py-2">{item.name}</th>)}</tr></thead><tbody>{rows.map(([label, value], index) => <tr key={index} className="border-b border-border last:border-0"><td className="py-2.5 pr-4 font-medium">{label}</td>{list.map((item) => <td key={item.id} className="px-3 py-2.5 tabular-nums">{value(item)}</td>)}</tr>)}</tbody></table></div>
-    <div className="mt-3 flex flex-wrap gap-2">{list.filter(owns).map((item) => <Button key={item.id} size="sm" variant="outline" onClick={() => openIn(item, "/workspace/finance-accounting?workspace=finance-accounting")}>Open {item.name} Finance</Button>)}</div>
+    <div className="mt-3 flex flex-wrap gap-2">
+      {list.map((item) => <Button key={`documents-${item.id}`} size="sm" variant="ghost" aria-expanded={documents === item.id} onClick={() => setDocuments(documents === item.id ? null : item.id)}>{documents === item.id ? "Hide" : "See"} {item.name} invoices and bills</Button>)}
+      {list.filter(owns).map((item) => <Button key={item.id} size="sm" variant="outline" onClick={() => openIn(item, "/workspace/finance-accounting?workspace=finance-accounting")}>Open {item.name} Finance</Button>)}
+    </div>
+    {documents && <Registers key={documents} companyId={documents} />}
   </>;
+}
+
+type RegisterInvoice = { id: string; number: string; customer: string; customer_company: string; invoice_date: string; due_date: string; total_paise: number; due_paise: number; opening: boolean };
+type RegisterBill = { id: string; number: string; vendor: string; vendor_bill_no: string; bill_date: string; due_date: string; amount_paise: number; due_paise: number; opening: boolean };
+const REGISTER_PAGE = 50;
+const rupees = (paise: number) => formatMoney(paise / 100);
+
+/** A company's invoices or bills, newest first, so a figure above can be traced to its documents.
+ * Read only: anyone who sees the company's money may read them; changes stay in its Finance. */
+function Registers({ companyId }: { companyId: string }) {
+  const [kind, setKind] = React.useState<"invoices" | "bills">("invoices");
+  const [cursors, setCursors] = React.useState<string[]>([]);
+  const path = `/portfolio/companies/${companyId}/${kind}?limit=${REGISTER_PAGE}${cursors.length ? `&after_id=${cursors.at(-1)}` : ""}`;
+  const page = usePortfolioApi<(RegisterInvoice | RegisterBill)[]>(path);
+  const rows = page.data ?? [];
+  const show = (next: "invoices" | "bills") => { setKind(next); setCursors([]); };
+  const party = (row: RegisterInvoice | RegisterBill) => "vendor" in row ? `${row.vendor}${row.vendor_bill_no ? ` · their no. ${row.vendor_bill_no}` : ""}` : row.customer_company || row.customer;
+  return <div className="mt-3 rounded-md border border-border bg-surface-2 p-3 text-xs">
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <Button size="sm" variant={kind === "invoices" ? "default" : "outline"} aria-pressed={kind === "invoices"} onClick={() => show("invoices")}>Invoices</Button>
+      <Button size="sm" variant={kind === "bills" ? "default" : "outline"} aria-pressed={kind === "bills"} onClick={() => show("bills")}>Bills</Button>
+      <span className="text-muted-foreground">Newest first, with what is still owed. Read only.</span>
+    </div>
+    {page.error ? <p className="text-danger">{page.error}</p>
+      : !page.data ? <p className="text-muted-foreground" role="status">Loading {kind}…</p>
+      : rows.length === 0 ? <p className="text-muted-foreground">{cursors.length ? `No older ${kind}.` : `No ${kind} yet.`}</p>
+      : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left tabular-nums">
+        <thead><tr className="text-muted-foreground"><th className="py-1 pr-2 font-normal">Number</th><th className="pr-2 font-normal">{kind === "invoices" ? "Customer" : "Supplier"}</th><th className="pr-2 font-normal">Dated</th><th className="pr-2 font-normal">Due</th><th className="pr-2 text-right font-normal">{kind === "invoices" ? "Total" : "Amount"}</th><th className="text-right font-normal">Still owed</th></tr></thead>
+        <tbody>{rows.map((row) => <tr key={row.id} className="border-t border-border">
+          <td className="py-1 pr-2 font-medium">{row.number}{row.opening && <span className="ml-1 text-muted-foreground">(opening balance)</span>}</td>
+          <td className="pr-2">{party(row)}</td>
+          <td className="pr-2">{day("vendor" in row ? row.bill_date : row.invoice_date)}</td>
+          <td className="pr-2">{day(row.due_date)}</td>
+          <td className="pr-2 text-right">{rupees("vendor" in row ? row.amount_paise : row.total_paise)}</td>
+          <td className="text-right">{row.due_paise > 0 ? rupees(row.due_paise) : "Paid"}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    {(cursors.length > 0 || rows.length === REGISTER_PAGE) && <div className="mt-2 flex gap-2">
+      <Button size="sm" variant="ghost" disabled={cursors.length === 0} onClick={() => setCursors(cursors.slice(0, -1))}>Newer</Button>
+      <Button size="sm" variant="ghost" disabled={rows.length < REGISTER_PAGE} onClick={() => setCursors([...cursors, rows[rows.length - 1].id])}>Older</Button>
+    </div>}
+  </div>;
 }
 
 

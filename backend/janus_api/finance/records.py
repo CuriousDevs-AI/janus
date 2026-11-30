@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
@@ -332,8 +333,15 @@ async def list_invoices(
     limit: int = 200,
     after_id: int = 0,
 ) -> list[InvoiceOut]:
+    return await invoice_page(db, actor.session.tenant_id, limit, after_id)
+
+
+async def invoice_page(
+    db: AsyncSession, tenant_id: int, limit: int, after_id: int
+) -> list[InvoiceOut]:
+    """A page of the company's invoices, newest first, with their lines, payments and credit
+    notes. Also read by the Portfolio, for those who see a shared company's money."""
     limit = min(max(limit, 1), 500)
-    tenant_id = actor.session.tenant_id
     query = (
         select(FinanceInvoice)
         .where(FinanceInvoice.tenant_id == tenant_id)

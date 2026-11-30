@@ -13,6 +13,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
@@ -179,8 +180,13 @@ async def list_bills(
     limit: int = 200,
     after_id: int = 0,
 ) -> list[BillOut]:
+    return await bill_page(db, actor.session.tenant_id, limit, after_id)
+
+
+async def bill_page(db: AsyncSession, tenant_id: int, limit: int, after_id: int) -> list[BillOut]:
+    """A page of the company's bills, newest first, with their payments. Also read by the
+    Portfolio, for those who see a shared company's money."""
     limit = min(max(limit, 1), 500)
-    tenant_id = actor.session.tenant_id
     query = (
         select(FinanceBill)
         .where(FinanceBill.tenant_id == tenant_id)
