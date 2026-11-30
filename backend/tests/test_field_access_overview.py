@@ -198,3 +198,46 @@ async def test_best_leads_fall_back_to_follow_up_order_when_score_is_hidden(
     answer, order = await best(owner.headers)
     assert "by lead score" in answer
     assert [name for name in order if name in plan] == ["Asha", "Chetan", "Bina"]
+
+
+async def test_portfolio_ai_reports_count_deals_without_value_when_it_is_hidden(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    asha = await _lead(client, owner.headers, "Asha", "9876543210")
+    await _deal(client, owner.headers, asha, "45000.00", "won")
+    bina = await _lead(client, owner.headers, "Bina", "9876501234")
+    await _deal(client, owner.headers, bina, "9000.00", "proposal")
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "ops@example.com", "operations_manager")
+    )
+    await _set(client, owner, "operations_manager", {"amount": "hidden"})
+
+    async def ask(who: H, question: str) -> dict[str, Any]:
+        got = await client.post(
+            "/v1/portfolio/intelligence/report", headers=who, json={"question": question}
+        )
+        assert got.status_code == 200, got.text
+        return dict(got.json())
+
+    # Sales by workspace: deals counted, no won or open value, and it says why.
+    spaces = await ask(manager, "sales by workspace this month")
+    report = spaces["report"]
+    assert report["kind"] == "sales_by_workspace"
+    keys = {c["key"] for c in report["columns"]}
+    assert "won_value" not in keys and "open_value" not in keys and "won" in keys
+    assert sum(r["won"] for r in report["rows"]) == 1
+    assert report["chart"] is None or report["chart"]["y"] != "won_value"
+    assert "hidden for your role" in spaces["text"]
+    _no_money(str(spaces))
+
+    # Pipeline by stage from the CRM: open deals counted, not valued.
+    stages = await ask(manager, "pipeline by stage")
+    assert all(c["type"] != "money" for c in stages["report"]["columns"])
+    assert "hidden for your role" in stages["text"]
+    _no_money(str(stages))
+
+    # The Owner still gets the money.
+    mine = await ask(owner.headers, "sales by workspace this month")
+    assert "won_value" in {c["key"] for c in mine["report"]["columns"]}
+    assert sum(r["won_value"] or 0 for r in mine["report"]["rows"]) == 45000
