@@ -686,8 +686,70 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             ["channel", "reason", "created_at"],
         ),
         "consentHistory": await consent_log.history(db, tenant_id, c.id),
+        "callRecordings": await _call_recordings(db, tenant_id, c.id, lead_ids),
     }
     return data
+
+
+AUDIO_NOTE = (
+    "The audio of these calls is not in this file. Ask us and we will send the recordings "
+    "we still hold."
+)
+
+
+async def _call_recordings(
+    db: AsyncSession, tenant_id: int, contact_id: int, lead_ids: list[int]
+) -> dict[str, Any]:
+    """The person's recorded calls (callintel): when, how long, the transcript and the summary.
+    The same calls erasure deletes (erasure_plan: call_recordings)."""
+    from janus_api.callintel.models import CallRecording
+
+    rows = (
+        await db.scalars(
+            select(CallRecording)
+            .where(
+                CallRecording.tenant_id == tenant_id,
+                or_(
+                    CallRecording.contact_id == contact_id,
+                    CallRecording.lead_id.in_(lead_ids or [0]),
+                ),
+            )
+            .order_by(CallRecording.id)
+        )
+    ).all()
+    speakers = {"agent": "Agent", "customer": "Customer", "S1": "Speaker 1", "S2": "Speaker 2"}
+    calls = []
+    for r in rows:
+        said = dict(r.summary or {})
+        said.pop("provider", None)
+        calls.append(
+            {
+                "id": str(r.id),
+                "recordedAt": _iso(r.created_at),
+                "provider": r.provider or ("browser" if r.source == "browser" else ""),
+                "direction": r.direction,
+                "answered": r.answered,
+                "callSeconds": r.call_seconds,
+                "status": r.status,
+                "language": r.language,
+                "audio": "held"
+                if r.storage_key
+                else "deleted"
+                if r.audio_deleted_at
+                else "not held",
+                "transcript": [
+                    {
+                        "start": s.get("start"),
+                        "end": s.get("end"),
+                        "speaker": speakers.get(str(s.get("speaker"))),
+                        "text": s.get("text"),
+                    }
+                    for s in r.segments or []
+                ],
+                "summary": said or None,
+            }
+        )
+    return {"note": AUDIO_NOTE if calls else None, "calls": calls}
 
 
 async def export_request(
