@@ -234,7 +234,11 @@ async def push_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     try:
         async with factory() as db, db.begin():
             prefs = await notification_prefs.for_person(db, claim.tenant_id, claim.user_id)
-            address = await db.scalar(select(User.email).where(User.id == claim.user_id))
+            address = await db.scalar(
+                select(User.email).where(
+                    User.id == claim.user_id, User.email_verified_at.is_not(None)
+                )
+            )
     except Exception as error:  # Unreadable preferences: send nothing rather than the wrong way.
         log.warning('{"event": "notification_prefs_failed", "type": "%s"}', type(error).__name__)
         return True

@@ -58,10 +58,13 @@ def upgrade() -> None:
     op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON user_notification_prefs TO janus_app")
     # The worker only reads them, with the recipient's context set, before pushing or emailing.
     op.execute("GRANT SELECT ON user_notification_prefs TO janus_worker")
+    # The worker emails only a verified sign-in address.
+    op.execute("GRANT SELECT (email_verified_at) ON users TO janus_worker")
     op.execute("GRANT USAGE, SELECT ON SEQUENCE user_notification_prefs_id_seq TO janus_app")
 
 
 def downgrade() -> None:
+    op.execute("REVOKE SELECT (email_verified_at) ON users FROM janus_worker")
     op.execute("REVOKE USAGE, SELECT ON SEQUENCE user_notification_prefs_id_seq FROM janus_app")
     op.execute("REVOKE SELECT ON user_notification_prefs FROM janus_worker")
     op.execute("REVOKE SELECT, INSERT, UPDATE, DELETE ON user_notification_prefs FROM janus_app")
