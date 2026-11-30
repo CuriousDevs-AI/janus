@@ -1,6 +1,7 @@
 import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -322,6 +323,18 @@ async def guest_join(db: AsyncSession, token: str, data: schemas.GuestJoinIn) ->
     # A fresh join, such as after a reload, starts the connection again from nothing.
     await db.execute(delete(CustomerCallSignal).where(CustomerCallSignal.call_id == call.id))
     await db.flush()
+
+
+async def guest_recording(
+    db: AsyncSession, token: str, answer: Literal["agreed", "declined"]
+) -> None:
+    call = await guest_call(db, token, lock=True)
+    _open(call)
+    if not call.recording_asked:
+        raise ApiError("recording_off", "This call is not recorded.", 409)
+    if call.status != "live":
+        raise ApiError("not_joined", "Join the call first.", 409)
+    await recording.set_consent(db, call, answer)
 
 
 async def guest_signal(db: AsyncSession, token: str, data: schemas.SignalIn) -> None:

@@ -98,6 +98,11 @@ class GuestJoinIn(BaseModel):
     recording: Literal["agreed", "declined"] | None = None
 
 
+class GuestRecordingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recording: Literal["agreed", "declined"]
+
+
 class RecordingSavedOut(BaseModel):
     recordingId: str
     activityId: str

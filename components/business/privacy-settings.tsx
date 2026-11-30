@@ -54,7 +54,7 @@ const STATUS_TONE: Record<Status, "neutral" | "accent" | "success" | "warning" |
 const VERIFIED: Record<PrivacyRequest["verification"], string> = {
   unverified: "Not verified", email_verified: "Email confirmed", manually_verified: "Verified by the team",
 };
-const PURPOSES = [["marketing_email", "Marketing email"], ["whatsapp", "WhatsApp messages"], ["calls", "Phone calls"], ["sms", "SMS"]] as const;
+const PURPOSES = [["marketing_email", "Marketing email"], ["whatsapp", "WhatsApp messages"], ["calls", "Phone calls"], ["sms", "SMS"], ["call_recording", "Call recording"]] as const;
 const ACTION_WORD = { anonymise: "Replaced with blanks", delete: "Deleted", retain: "Kept" } as const;
 
 /**

@@ -187,6 +187,14 @@ async def guest_join(
     return Response(status_code=204)
 
 
+@public.post("/{token}/recording", status_code=204)
+async def guest_recording(token: str, data: schemas.GuestRecordingIn, db: Db) -> Response:
+    """The customer changes their answer during the call: "declined" stops the recording and
+    nothing of it is kept."""
+    await service.guest_recording(db, token, data.recording)
+    return Response(status_code=204)
+
+
 @public.post("/{token}/signal", status_code=204)
 async def guest_signal(token: str, data: schemas.SignalIn, db: Db) -> Response:
     await service.guest_signal(db, token, data)

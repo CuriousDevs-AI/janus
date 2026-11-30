@@ -125,6 +125,23 @@ async def test_recording_needs_the_setting_and_the_customers_yes(
     assert log == [("call_recording", "withdrawn", "browser_call", recording.NOTICE_VERSION)]
     await client.post(f"/v1/calls/{call['id']}/end", headers=world.rep)
 
+    # Agreed, then taken back during the call: nothing can be uploaded, and the log shows both.
+    call, token = await _call(client, world.rep, contact)
+    await client.post(f"/v1/public/calls/{token}/join", json={"recording": "agreed"})
+    back = await client.post(f"/v1/public/calls/{token}/recording", json={"recording": "declined"})
+    assert back.status_code == 204
+    stopped = await _upload(client, world.rep, call["id"], WEBM)
+    assert stopped.status_code == 409
+    actions = await _rows(
+        admin_engine,
+        "SELECT action FROM crm_consent_events WHERE contact_id = :c ORDER BY id",
+        c=int(contact),
+    )
+    assert [a for (a,) in actions] == ["withdrawn", "granted", "withdrawn"]
+    await client.post(f"/v1/calls/{call['id']}/end", headers=world.rep)
+    after = await client.post(f"/v1/public/calls/{token}/recording", json={"recording": "agreed"})
+    assert after.status_code == 404  # the link has ended
+
 
 async def test_an_agreed_call_is_uploaded_and_transcribed(
     client: httpx.AsyncClient,

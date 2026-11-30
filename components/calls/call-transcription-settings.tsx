@@ -10,7 +10,6 @@ import { can } from "@/lib/permissions";
 import { formatDateTime } from "@/lib/format";
 import { useSession } from "@/components/auth/session-provider";
 import { EmptyState } from "@/components/shared/empty-state";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -18,8 +17,9 @@ import { Switch } from "@/components/ui/switch";
 
 /**
  * CRM Management → Call Transcription (/v1/call-intel/settings, settings:manage): switch it on,
- * which calls, the spoken language, the summary language, how long audio is kept, and trackers.
- * Recording in-app browser calls is shown as coming: Janus does not record them yet.
+ * which calls, the spoken language, the summary language, how long audio is kept, trackers, and
+ * whether in-app browser calls are recorded (always with the customer's consent, asked on the call
+ * page; see backend/janus_api/calls/recording.py).
  */
 
 interface Tracker { name: string; phrases: string[] }
@@ -92,7 +92,7 @@ export function CallTranscriptionSettings() {
         method: "PUT",
         body: JSON.stringify({
           enabled: draft.enabled, whichCalls: draft.whichCalls, minSeconds: draft.minSeconds, language: draft.language,
-          summaryLanguage: draft.summaryLanguage, keepAudioDays: draft.keepAudioDays, recordBrowserCalls: false, trackers,
+          summaryLanguage: draft.summaryLanguage, keepAudioDays: draft.keepAudioDays, recordBrowserCalls: draft.recordBrowserCalls, trackers,
         }),
       });
       setDraft(toDraft(saved));
@@ -180,10 +180,13 @@ export function CallTranscriptionSettings() {
             </SelectContent>
           </Select>
         </Row>
-        <Row title="Record in-app browser calls" hint="Calls your team makes from Janus in the browser.">
+        <Row title="Record in-app browser calls" hint="Calls your team makes from Janus in the browser (Call → Call in the browser).">
           <div className="flex items-start gap-2">
-            <Switch checked={false} disabled aria-label="Record in-app browser calls (coming)" />
-            <p className="text-[11px] text-muted-foreground"><Badge variant="neutral" className="mr-1 text-[10px]">Coming</Badge>Janus does not record browser calls yet. When it does, both sides will be told the call is recorded and the customer will be asked first.</p>
+            <Switch checked={draft.recordBrowserCalls} onCheckedChange={(v) => set({ recordBrowserCalls: v })} aria-label="Record in-app browser calls" />
+            <p className="text-[11px] text-muted-foreground">
+              Both sides are told. Your rep sees &ldquo;This call will be recorded&rdquo;; the customer reads a notice and must tick &ldquo;I agree&rdquo; before joining, or joins without recording. Their answer goes in the consent log.
+              {draft.recordBrowserCalls && !draft.enabled ? " Recordings are kept but transcribed only while transcription is on." : ""}
+            </p>
           </div>
         </Row>
       </section>
