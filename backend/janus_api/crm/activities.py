@@ -320,10 +320,43 @@ async def list_activities(
                 )
 
     rows = (await db.execute(q_base.limit(limit))).all()
-    return [
+    out = [
         _out(a, oname, cname, cphone, lname, dname, aname)
         for a, oname, cname, cphone, lname, dname, aname in rows
     ]
+    return await _with_recordings(db, tenant_id, out)
+
+
+async def _with_recordings(
+    db: AsyncSession, tenant_id: int, items: list[schemas.ActivityOut]
+) -> list[schemas.ActivityOut]:
+    """Call activities with a recording carry its status (callintel), for the chip and the view."""
+    from janus_api.callintel.models import WORKING, CallRecording
+    from janus_api.callintel.service import STATUS_WORDS
+
+    calls = [int(i.id) for i in items if i.kind == "call"]
+    if not calls:
+        return items
+    found = {
+        int(activity): (int(rid), str(status))
+        for activity, rid, status in (
+            await db.execute(
+                select(CallRecording.activity_id, CallRecording.id, CallRecording.status).where(
+                    CallRecording.tenant_id == tenant_id, CallRecording.activity_id.in_(calls)
+                )
+            )
+        ).all()
+    }
+    for item in items:
+        if int(item.id) in found:
+            rid, status = found[int(item.id)]
+            item.recording = schemas.ActivityRecording(
+                id=str(rid),
+                status=status,
+                statusLabel=STATUS_WORDS.get(status, status),
+                working=status in WORKING,
+            )
+    return items
 
 
 def _parse_cursor(cursor: str) -> tuple[datetime | None, int]:
@@ -646,7 +679,7 @@ async def _enrich(db: AsyncSession, a: Activity) -> schemas.ActivityOut:
     deal = await db.scalar(
         select(Deal).where(Deal.id == a.deal_id, Deal.tenant_id == a.tenant_id)
     ) if a.deal_id else None
-    return _out(
+    out = _out(
         a,
         owner_name=owner.name if owner else None,
         contact_name=contact.name if contact else None,
@@ -655,6 +688,7 @@ async def _enrich(db: AsyncSession, a: Activity) -> schemas.ActivityOut:
         deal_name=deal.name if deal else None,
         assignee_name=assignee.name if assignee else None,
     )
+    return (await _with_recordings(db, a.tenant_id, [out]))[0]
 
 
 async def create_activity(

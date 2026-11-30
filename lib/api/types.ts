@@ -418,6 +418,8 @@ export interface Activity {
   crmId: string | null;
   location: string;
   createdAt: string;
+  /** The call's recording (call transcription), when Janus has one. */
+  recording?: { id: string; status: string; statusLabel: string; working: boolean } | null;
 }
 export interface ActivitySummary {
   overdue: number;
