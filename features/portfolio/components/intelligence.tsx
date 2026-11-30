@@ -8,7 +8,9 @@ import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { toast } from "sonner";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSession } from "@/components/auth/session-provider";
-import { api, message } from "@/lib/api/client";
+import { APIError, api, message } from "@/lib/api/client";
+import { Markdown } from "@/components/ai/markdown";
+import { markdownToPlain } from "@/lib/ai/markdown";
 import { answerFromKnowledge, answerLive, type Answer } from "@/features/portfolio/lib/answer";
 import { isAdviceQuestion, type AdvisorOut } from "@/features/portfolio/lib/advisor";
 import { PreviewRole } from "@/features/portfolio/lib/companies";
@@ -50,8 +52,13 @@ const rulesOnly: PortfolioModels = { options: [{ id: RULES, label: "Janus rules 
  * model should lead with. */
 export type DepartmentChat = { name: string; topic?: "sales" | "people" | "finance" | "stock" | "support" | "projects"; questions: [string, React.ComponentType<{ className?: string }>][]; placeholder: string };
 
-/** One turn: Janus rules answer on the page; a model answers on the server with the facts it cited. */
-type Turn = { id: string; q: string; rules?: Answer; ai?: PortfolioAsked; pending?: boolean; error?: string; savedModel?: string };
+/** One turn: Janus rules answer on the page; a model answers on the server with the facts it cited.
+ * `busy`: the model was busy or failed, so Janus rules answered instead, and the turn says so. */
+type Turn = { id: string; q: string; rules?: Answer; ai?: PortfolioAsked; pending?: boolean; error?: string; savedModel?: string; busy?: boolean };
+
+/** The provider could not answer just now (limits, load, a failed call): Janus rules answer
+ * instead. A wrong key or model, or Janus's own limits, still show as errors to fix. */
+const PROVIDER_BUSY = new Set(["ai_rate_limited", "ai_busy", "ai_timeout", "ai_unreachable", "ai_empty_response", "ai_invalid_response", "ai_provider_error"]);
 
 /** This page load's conversation, per person, so moving to another Portfolio page and back keeps it. */
 const conversations = new Map<string, Turn[]>();
@@ -61,6 +68,8 @@ const freshThreads = new Set<string>();
 const modelKey = (who: string) => `janus.ai-model.${who}`;
 function readModel(who: string) { try { return window.localStorage.getItem(modelKey(who)); } catch { return null; } }
 function writeModel(who: string, id: string) { try { window.localStorage.setItem(modelKey(who), id); } catch { /* storage blocked: kept for this page only */ } }
+/** A pick made in another tab shows here too. */
+function onStorage(change: () => void) { window.addEventListener("storage", change); return () => window.removeEventListener("storage", change); }
 
 /**
  * Janus answers questions from the Portfolio's figures and what it was told. Given one `company`
@@ -77,11 +86,17 @@ export function Intelligence({ list: all, period, company, department, offset, w
   const knowledge = usePortfolioApi<PortfolioKnowledgeItem[]>(previewRole ? null : "/portfolio/knowledge");
   const reloadKnowledge = knowledge.reload;
   React.useEffect(() => { window.addEventListener(knowledgeChanged, reloadKnowledge); return () => window.removeEventListener(knowledgeChanged, reloadKnowledge); }, [reloadKnowledge]);
-  const [chosen, setChosenState] = React.useState(RULES);
-  // After the first paint, so the server and the browser draw the same page first.
-  React.useEffect(() => { const saved = readModel(who); if (saved) setChosenState(saved); }, [who]);
-  const setChosen = (id: string) => { setChosenState(id); writeModel(who, id); };
-  const model = available.options.find((option) => option.id === chosen) ?? available.options[0];
+  // The person's own pick, kept per person; null until they pick one.
+  // The server draws no pick (null), the browser then reads the saved one, so both draw the same first.
+  const savedPick = React.useSyncExternalStore(onStorage, () => readModel(who), () => null);
+  const [pickedNow, setPickedNow] = React.useState<string | null>(null);
+  const chosen = pickedNow ?? savedPick;
+  const setChosen = (id: string) => { setPickedNow(id); writeModel(who, id); };
+  // With no pick of their own, a business's chat answers with that company's saved key, not rules.
+  const companyKey = company ? available.options.find((option) => option.id.startsWith(`${company.id}:`))?.id : undefined;
+  // A pick whose model has since gone falls back to the default too (once the list has loaded).
+  const picked = chosen && (!models.data || available.options.some((option) => option.id === chosen)) ? chosen : companyKey ?? RULES;
+  const model = available.options.find((option) => option.id === picked) ?? available.options[0];
   // Each department keeps its own conversation, apart from Janus Intelligence's, and a business's
   // chat is apart from the Portfolio's.
   const thread = `${who}:${workspace ?? ""}:${department?.name ?? ""}`;
@@ -135,44 +150,52 @@ export function Intelligence({ list: all, period, company, department, offset, w
     if (!clean || busy) return;
     const attached = files;
     setFiles([]);
-    // Use `chosen` (the user's selection) for routing, not `model.id` which falls back to RULES
-    // while the models API is still loading.
+    // Route by `picked` (the person's choice, or the company's key), not `model.id`, which falls
+    // back to RULES while the models API is still loading.
     const turnId = crypto.randomUUID();
-    const useRules = chosen === RULES;
-    if (useRules && company && isAdviceQuestion(clean)) {
-      setTurns((current) => [...current, { id: turnId, q: clean, pending: true }]);
-      try {
+    const useRules = picked === RULES;
+    /** Janus rules' answer: Advisor's findings for "how can I improve", else the page's figures. */
+    const fromRules = async (): Promise<Answer> => {
+      if (company && isAdviceQuestion(clean)) {
         const advice = await api<AdvisorOut>("/business/advisor");
         const top = advice.findings.slice(0, 3);
-        const rules: Answer = top.length
+        return top.length
           ? { text: `${top.length === 1 ? "One thing" : `${top.length} things`} would help ${advice.company} most now, most serious first. Open Advisor to add them to your plan; I check each against your figures.`, rows: top.map((item): [string, string] => [item.title, `${item.sees} This week: ${item.action}`]) }
           : { text: `Nothing in ${advice.company}'s figures needs fixing right now. Keep the records current and I will say when something does.` };
-        setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, rules, pending: false } : turn));
+      }
+      const fromRecords = answerLive(clean, list, period);
+      const mine = (knowledge.data ?? []).filter((item) => list.some((entry) => entry.id === item.companyId));
+      return fromRecords.matched === false ? answerFromKnowledge(clean, mine, fromRecords) : fromRecords;
+    };
+    setTurns((current) => [...current, { id: turnId, q: clean, pending: true }]);
+    const settle = (done: Partial<Turn>) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, ...done, pending: false } : turn));
+    if (useRules) {
+      try {
+        const rules = await fromRules();
+        settle({ rules });
         void store.keep(clean, rules.text, { rows: rules.rows ?? [] });
       } catch (error) {
-        setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, error: message(error), pending: false } : turn));
+        settle({ error: message(error) });
       }
       return;
     }
-    if (useRules) {
-      const fromRecords = answerLive(clean, list, period);
-      const mine = (knowledge.data ?? []).filter((item) => list.some((entry) => entry.id === item.companyId));
-      const rules = fromRecords.matched === false ? answerFromKnowledge(clean, mine, fromRecords) : fromRecords;
-      setTurns((current) => [...current, { id: turnId, q: clean, rules }]);
-      void store.keep(clean, rules.text, { rows: rules.rows ?? [] });
-      return;
-    }
-    setTurns((current) => [...current, { id: turnId, q: clean, pending: true }]);
-    const settle = (done: Partial<Turn>) => setTurns((current) => current.map((turn) => turn.id === turnId ? { ...turn, ...done, pending: false } : turn));
     try {
-      const modelId = model.id !== RULES ? model.id : chosen;
+      const modelId = picked;
       const withFiles = attached.length ? `${attached.map((f) => `[File: ${f.name}]\n${f.text}`).join("\n\n")}\n\n${clean}` : clean;
       const question = withFiles.slice(0, 2000);
       const answer = await api<PortfolioAsked>("/portfolio/intelligence/ask", { method: "POST", body: JSON.stringify({ question, model: modelId, period: period?.key ?? "month", ...(company ? { companyId: company.id } : {}), ...(department?.topic ? { topic: department.topic } : {}) }) });
       settle({ ai: answer });
       void store.keep(clean, answer.answer, { model: answer.model });
     } catch (error) {
-      settle({ error: message(error) });
+      if (!(error instanceof APIError && PROVIDER_BUSY.has(error.code))) { settle({ error: message(error) }); return; }
+      // The AI could not answer just now: Janus rules answer, and the turn says why.
+      try {
+        const rules = await fromRules();
+        settle({ rules, busy: true });
+        void store.keep(clean, rules.text, { rows: rules.rows ?? [] });
+      } catch {
+        settle({ error: message(error) });
+      }
     }
   };
 
@@ -183,9 +206,9 @@ export function Intelligence({ list: all, period, company, department, offset, w
 
   const chatTurns: ChatTurn[] = shown.map((turn) => ({
     id: turn.id, q: turn.q, pending: turn.pending, error: turn.error,
-    body: turn.rules ? <RulesAnswer answer={turn.rules} model={turn.savedModel} /> : turn.ai ? <ModelAnswer answer={turn.ai} /> : undefined,
+    body: turn.rules ? <RulesAnswer answer={turn.rules} model={turn.savedModel} busy={turn.busy} /> : turn.ai ? <ModelAnswer answer={turn.ai} /> : undefined,
     feedback: turn.ai ? "portfolio_question" : undefined,
-    copy: turn.ai ? turn.ai.answer : turn.rules ? [turn.rules.text, ...(turn.rules.rows ?? []).map(([label, value]) => `${label.replace(/^↳\s*/, "")}: ${value}`)].join("\n") : undefined,
+    copy: turn.ai ? markdownToPlain(turn.ai.answer) : turn.rules ? [markdownToPlain(turn.rules.text), ...(turn.rules.rows ?? []).map(([label, value]) => `${label.replace(/^↳\s*/, "")}: ${value}`)].join("\n") : undefined,
   }));
   const offered: Suggestion[] = department ? department.questions.map(([text, icon]) => ({ text, icon }))
     : company ? ownSuggestions.map(([text, , icon]) => ({ text, icon }))
@@ -251,10 +274,12 @@ function Rows({ rows }: { rows: [string, string][] }) {
   return <dl className="mt-3 overflow-hidden rounded-lg border border-border bg-surface">{rows.map(([label, value], row) => <div key={row} className={`grid gap-x-4 gap-y-0.5 px-3 py-2 sm:grid-cols-[minmax(140px,0.35fr)_1fr] ${row ? "border-t border-border" : ""} ${label.startsWith("↳") ? "bg-surface-2/60 pl-6" : ""}`}><dt className="font-medium">{label.replace(/^↳\s*/, "")}</dt><dd className="text-muted-foreground">{value}</dd></div>)}</dl>;
 }
 
-/** A Janus rules answer, or a model's answer kept from an earlier visit (`model`: who wrote it). */
-function RulesAnswer({ answer, model }: { answer: Answer; model?: string }) {
+/** A Janus rules answer, or a model's answer kept from an earlier visit (`model`: who wrote it).
+ * `busy`: the model could not answer just now, so Janus rules did. */
+function RulesAnswer({ answer, model, busy }: { answer: Answer; model?: string; busy?: boolean }) {
   return <>
-    <p className="leading-relaxed">{answer.text}</p>
+    {busy && <p className="mb-2 flex items-center gap-1.5 text-xs text-warning"><AlertTriangle className="size-3.5 shrink-0" aria-hidden />The AI was busy, so this answer comes from Janus rules. Ask again in a minute for a written answer.</p>}
+    {model ? <Markdown text={answer.text} /> : <p className="whitespace-pre-line leading-relaxed">{answer.text}</p>}
     {answer.rows && answer.rows.length > 0 && <Rows rows={answer.rows} />}
     <AnswerSource>{model ? `${model} · kept from earlier` : `Janus rules · free · ${answer.knowledge ? "quoted from what you told Janus" : "from your records"}`}</AnswerSource>
   </>;
@@ -264,7 +289,7 @@ const kindWord: Record<PortfolioSource["kind"], string> = { figure: "Portfolio f
 
 function ModelAnswer({ answer }: { answer: PortfolioAsked }) {
   return <>
-    <p className="whitespace-pre-line leading-relaxed">{answer.answer}</p>
+    <Markdown text={answer.answer} />
     {!answer.grounded && <p className="mt-2 flex items-center gap-1.5 text-xs text-warning"><AlertTriangle className="size-3.5" aria-hidden />This answer cites none of your figures. Check it before relying on it.</p>}
     {answer.sources.length > 0 && <details className="mt-3 rounded-lg border border-border bg-surface px-3 py-2">
       <summary className="cursor-pointer text-xs font-medium text-muted-foreground">Sources ({answer.sources.length})</summary>
