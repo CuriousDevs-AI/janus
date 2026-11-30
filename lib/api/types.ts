@@ -687,6 +687,8 @@ export interface SalesTarget {
 export interface ForecastData {
   period: string;
   targetAmount: string;
+  /** Where the target came from: "person", "workspace", "company", "people" (sum of the goals of the people in view) or "" when none is set. */
+  targetOf?: string;
   wonToDate: string;
   weightedPipeline: string;
   gap: string;

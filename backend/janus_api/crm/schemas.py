@@ -1141,6 +1141,9 @@ class ForecastBucket(BaseModel):
 class ForecastOut(BaseModel):
     period: str
     targetAmount: str
+    # Where the target came from: "person", "workspace", "company", "people" (the sum of the goals
+    # of the people in view) or "" when none is set.
+    targetOf: str = ""
     weightedPipeline: str
     wonToDate: str
     gap: str
