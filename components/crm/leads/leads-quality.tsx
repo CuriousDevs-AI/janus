@@ -11,7 +11,7 @@ import { formatNumber } from "@/lib/format";
 /** /leads/summary: header counts over every lead in view, not one page. */
 export interface LeadSummary {
   total: number; new: number; active: number; qualified: number; converted: number; lost: number;
-  overdue: number; dueToday: number; dueSoon: number; unassigned: number;
+  overdue: number; dueToday: number; unassigned: number;
   qualifyRate: number; conversionRate: number;
 }
 

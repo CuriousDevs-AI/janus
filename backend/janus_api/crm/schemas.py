@@ -1493,7 +1493,6 @@ class LeadSummaryOut(BaseModel):
     lost: int
     overdue: int
     dueToday: int
-    dueSoon: int
     unassigned: int
     qualifyRate: int
     conversionRate: int

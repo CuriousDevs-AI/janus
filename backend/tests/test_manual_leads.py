@@ -127,6 +127,35 @@ async def test_a_typed_lead_that_renames_the_customer_records_it_and_moves_the_c
     assert account == "Verma Silks"
 
 
+async def test_follow_up_counts_equal_what_their_filters_list(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    for index, days in enumerate((-2, 0, 1)):
+        created = await client.post(
+            "/v1/leads",
+            headers={**owner.headers, **_key(f"due-{index}")},
+            json={"name": f"Due {index}", "phone": f"900000002{index}"},
+        )
+        assert created.status_code == 201, created.text
+        async with admin_engine.begin() as db:
+            await db.execute(
+                text(
+                    "UPDATE leads SET next_follow_up_on = (now() AT TIME ZONE 'Asia/Kolkata')::date"
+                    " + CAST(:days AS integer) WHERE id = :id"
+                ),
+                {"days": days, "id": int(created.json()["id"])},
+            )
+    summary = (await client.get("/v1/leads/summary", headers=owner.headers)).json()
+    for follow_up, count in (
+        ("overdue", summary["overdue"]),
+        ("due", summary["overdue"] + summary["dueToday"]),
+    ):
+        listed = await client.get(f"/v1/leads?follow_up={follow_up}", headers=owner.headers)
+        assert len(listed.json()) == count == int(listed.headers["X-Total-Count"])
+    assert (summary["overdue"], summary["dueToday"]) == (1, 1)
+
+
 async def test_the_sources_list_leaves_out_the_manual_entry_connection(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

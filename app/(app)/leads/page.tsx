@@ -415,7 +415,9 @@ export default function LeadsPage() {
 
   const resetFilters = () => { setQuery(""); clearFilters(); };
   // Counted on the server over every lead in view, not just this page.
-  const dueCount = leadSummary.data?.dueSoon ?? 0;
+  // Each count is what its filter lists, over every lead in view (the server's summary, not the page).
+  const overdueCount = leadSummary.data?.overdue ?? 0;
+  const dueCount = overdueCount + (leadSummary.data?.dueToday ?? 0);
 
   return (
     <div className={cn("mx-auto flex flex-col", view === "board" ? "board-shell h-full" : "max-w-[1500px]")}>
@@ -505,8 +507,8 @@ export default function LeadsPage() {
           <DropdownMenuContent align="start">
             <DropdownMenuItem onSelect={() => setFollowUpFilter("all")} className={followUpFilter === "all" ? "font-semibold" : ""}>All</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setFollowUpFilter("has")} className={followUpFilter === "has" ? "font-semibold" : ""}>Has follow-up</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setFollowUpFilter("overdue")} className={cn(followUpFilter === "overdue" ? "font-semibold" : "", "text-warning")}>Overdue{dueCount > 0 && <span className="ml-auto text-[10px] tabular-nums">{dueCount}</span>}</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setFollowUpFilter("due")} className={followUpFilter === "due" ? "font-semibold" : ""}>Due today or overdue</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFollowUpFilter("overdue")} className={cn(followUpFilter === "overdue" ? "font-semibold" : "", "text-warning")}>Overdue{overdueCount > 0 && <span className="ml-auto text-[10px] tabular-nums">{overdueCount}</span>}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFollowUpFilter("due")} className={followUpFilter === "due" ? "font-semibold" : ""}>Due today or overdue{dueCount > 0 && <span className="ml-auto text-[10px] tabular-nums">{dueCount}</span>}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setFollowUpFilter("none")} className={followUpFilter === "none" ? "font-semibold" : ""}>No follow-up</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

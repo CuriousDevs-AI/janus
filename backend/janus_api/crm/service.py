@@ -2637,14 +2637,11 @@ async def lead_summary(
                 func.count(Lead.id).filter(Lead.stage == "lost"),
                 func.count(Lead.id).filter(active, Lead.next_follow_up_on < today),
                 func.count(Lead.id).filter(active, Lead.next_follow_up_on == today),
-                func.count(Lead.id).filter(
-                    active, Lead.next_follow_up_on <= today + timedelta(days=1)
-                ),
                 func.count(Lead.id).filter(active, Lead.owner_id.is_(None)),
             ).where(*scope.leads())
         )
     ).one()
-    total, new, act, qualified, converted, lost, overdue, due_today, due_soon, unassigned = (
+    total, new, act, qualified, converted, lost, overdue, due_today, unassigned = (
         int(v or 0) for v in row
     )
     return schemas.LeadSummaryOut(
@@ -2656,7 +2653,6 @@ async def lead_summary(
         lost=lost,
         overdue=overdue,
         dueToday=due_today,
-        dueSoon=due_soon,
         unassigned=unassigned,
         qualifyRate=round(qualified / total * 100) if total else 0,
         conversionRate=round(converted / total * 100) if total else 0,
