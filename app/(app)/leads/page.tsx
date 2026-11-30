@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
+  Flame,
   GripVertical,
   Inbox,
   LayoutGrid,
@@ -29,7 +30,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
-import type { Lead } from "@/lib/api/types";
+import type { Lead, LeadGrade } from "@/lib/api/types";
+import { GRADE_LABELS } from "@/components/crm/leads/lead-score-badge";
 import { useSession } from "@/components/auth/session-provider";
 import { AddLeadDialog } from "@/components/leads/add-lead-dialog";
 import { AddToSequenceDialog } from "@/components/sequences/add-to-sequence-dialog";
@@ -97,6 +99,7 @@ const LEAD_FILTERS = {
   followUp: "all",
   tag: "",
   notContacted: "",
+  grade: "all",
   sort: "newest",
   new: "",
 };
@@ -167,6 +170,7 @@ export default function LeadsPage() {
     not_contacted: filters.notContacted === "1",
     tag_id: filters.tag || null,
     crm_id: multiCrm && crmId ? crmId : null,
+    grade: filters.grade !== "all" ? filters.grade : null,
   });
   const listKey = `${apiFilters}|${sortBy}|${perPage}`;
   const pages = useCursorPages(listKey);
@@ -512,6 +516,17 @@ export default function LeadsPage() {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.grade !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
+              <Flame className="size-3" />{filters.grade === "all" ? "Grade" : GRADE_LABELS[filters.grade as LeadGrade] ?? "Grade"}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuItem onSelect={() => setFilters({ grade: "all" })} className={filters.grade === "all" ? "font-semibold" : ""}>Any grade</DropdownMenuItem>
+            {(["hot", "warm", "cold"] as const).map((g) => <DropdownMenuItem key={g} onSelect={() => setFilters({ grade: g })} className={filters.grade === g ? "font-semibold" : ""}>{GRADE_LABELS[g]}</DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>
         {filters.notContacted === "1" && (
           <button type="button" onClick={() => setFilters({ notContacted: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
             Nobody has contacted <X className="size-3" />
@@ -529,11 +544,11 @@ export default function LeadsPage() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
-                <ArrowUpDown className="size-3" />{sortBy === "newest" ? "Newest" : sortBy === "oldest" ? "Oldest" : sortBy === "last_activity" ? "Activity" : sortBy === "name" ? "Name" : "Follow-up"}
+                <ArrowUpDown className="size-3" />{sortBy === "newest" ? "Newest" : sortBy === "oldest" ? "Oldest" : sortBy === "last_activity" ? "Activity" : sortBy === "name" ? "Name" : sortBy === "score" ? "Score" : "Follow-up"}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {([["newest", "Newest first"], ["oldest", "Oldest first"], ["last_activity", "Last activity"], ["follow_up", "Next follow-up"], ["name", "Name A–Z"]] as const).map(([k, l]) => (
+              {([["newest", "Newest first"], ["oldest", "Oldest first"], ["last_activity", "Last activity"], ["follow_up", "Next follow-up"], ["name", "Name A–Z"], ["score", "Highest score"]] as const).map(([k, l]) => (
                 <DropdownMenuItem key={k} onSelect={() => setSortBy(k)} className={sortBy === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
               ))}
             </DropdownMenuContent>

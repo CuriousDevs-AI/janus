@@ -1,16 +1,107 @@
 "use client";
 
+import { useState } from "react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useApi } from "@/lib/api/use-api";
+import type { LeadGrade, LeadScore, ScoreReason } from "@/lib/api/types";
+import { cn } from "@/lib/utils";
 
-export function LeadScoreBadge({ leadId }: { leadId: string }) {
-  const { data } = useApi<{ score: number }>(`/leads/${leadId}/score`);
-  if (!data) return <span className="text-xs text-muted-foreground">—</span>;
-  const s = data.score;
-  const color = s >= 80 ? "text-success" : s >= 50 ? "text-warning" : "text-muted-foreground";
+export const GRADE_LABELS: Record<LeadGrade, string> = { hot: "Hot", warm: "Warm", cold: "Cold" };
+
+const GRADE_TONE: Record<LeadGrade, { dot: string; text: string; badge: string }> = {
+  hot: { dot: "bg-danger", text: "text-danger", badge: "border-danger/30 bg-danger-muted text-danger" },
+  warm: { dot: "bg-warning", text: "text-warning", badge: "border-warning/30 bg-warning-muted text-warning" },
+  cold: { dot: "bg-info", text: "text-info", badge: "border-info/30 bg-info-muted text-info" },
+};
+
+const METHOD_WORDS: Record<LeadScore["method"], string> = {
+  rules: "Scored by your rules",
+  learned: "Scored by the model learned from your won and lost leads",
+  blend: "Scored by your rules blended with the learned model",
+};
+
+function points(value: number) {
+  const rounded = Math.round(value * 10) / 10;
+  return `${rounded > 0 ? "+" : rounded < 0 ? "−" : ""}${Math.abs(rounded)}`;
+}
+
+/** "Why this score": the three biggest pushes up or down, largest first. */
+export function ScoreReasons({ reasons, className }: { reasons: ScoreReason[]; className?: string }) {
+  if (!reasons.length) return <p className={cn("text-xs text-muted-foreground", className)}>Nothing about this lead adds or takes points yet.</p>;
   return (
-    <span className={`inline-flex items-center gap-1 text-xs font-semibold ${color}`}>
-      <span className={`size-1.5 rounded-full ${s >= 80 ? "bg-success" : s >= 50 ? "bg-warning" : "bg-muted-foreground"}`} />
-      {s}
-    </span>
+    <ul className={cn("space-y-1", className)}>
+      {reasons.map((reason) => (
+        <li key={reason.key} className="flex items-baseline justify-between gap-3 text-xs">
+          <span className="min-w-0 break-words text-foreground">{reason.label}</span>
+          <span className={cn("shrink-0 font-semibold tabular-nums", reason.points > 0 ? "text-success" : reason.points < 0 ? "text-danger" : "text-muted-foreground")}>{points(reason.points)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ScoreDetail({ leadId, known }: { leadId: string; known?: LeadScore }) {
+  const fetched = useApi<LeadScore>(known ? null : `/leads/${leadId}/score`);
+  const data = known ?? fetched.data;
+  if (!data) return <p className="text-xs text-muted-foreground">{fetched.error ? `The score could not be read: ${fetched.error}` : "Reading the score…"}</p>;
+  return (
+    <div className="space-y-2.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="text-sm font-semibold">Lead score {data.score}<span className="font-normal text-muted-foreground"> / 100</span></p>
+        {data.grade && <span className={cn("text-xs font-semibold", GRADE_TONE[data.grade].text)}>{GRADE_LABELS[data.grade]}</span>}
+      </div>
+      <div>
+        <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Why this score</p>
+        <ScoreReasons reasons={data.reasons} />
+      </div>
+      <p className="border-t border-border pt-2 text-[11px] text-muted-foreground">
+        {METHOD_WORDS[data.method]}{data.method === "blend" && data.rulesScore !== null && data.learnedScore !== null ? ` (rules ${data.rulesScore}, learned ${data.learnedScore})` : ""}.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * A lead's score and grade. With `score` and `grade` from the list it reads nothing until opened;
+ * opening it shows why. `detail` (the lead page's own GET /score) is shown as it is.
+ */
+export function LeadScoreBadge({
+  leadId,
+  score,
+  grade,
+  detail,
+  variant = "inline",
+}: {
+  leadId: string;
+  score?: number | null;
+  grade?: LeadGrade | null;
+  detail?: LeadScore;
+  variant?: "inline" | "badge";
+}) {
+  const [open, setOpen] = useState(false);
+  const value = detail?.score ?? score;
+  const shownGrade = detail?.grade ?? grade ?? null;
+  if (value === undefined || value === null) return <span className="text-xs text-muted-foreground" title="Not scored yet">—</span>;
+  const tone = shownGrade ? GRADE_TONE[shownGrade] : null;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          onClick={(event) => event.stopPropagation()}
+          title="Why this score"
+          className={cn(
+            "inline-flex items-center gap-1 text-xs font-semibold tabular-nums",
+            variant === "badge" ? cn("border px-1.5 py-0.5 text-[10px]", tone?.badge ?? "border-border bg-surface-3 text-muted-foreground") : tone?.text ?? "text-muted-foreground",
+          )}
+        >
+          {variant === "inline" && <span className={cn("size-1.5", tone?.dot ?? "bg-muted-foreground")} />}
+          {shownGrade ? `${GRADE_LABELS[shownGrade]} · ${value}` : `Score ${value}`}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 bg-surface p-3" onClick={(event) => event.stopPropagation()}>
+        {open && <ScoreDetail leadId={leadId} known={detail} />}
+      </PopoverContent>
+    </Popover>
   );
 }

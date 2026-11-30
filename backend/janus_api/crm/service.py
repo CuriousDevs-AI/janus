@@ -464,7 +464,19 @@ async def _hand_over(
         )
 
 
-LEAD_SORTS = ("newest", "oldest", "follow_up", "last_activity", "name")
+LEAD_SORTS = ("newest", "oldest", "follow_up", "last_activity", "name", "score")
+
+
+def _score_column() -> Any:
+    """The lead's stored score (crm/scoring.py), for sorting; unscored leads sort last."""
+    from janus_api.crm.models import LeadScore
+
+    return (
+        select(LeadScore.score)
+        .where(LeadScore.tenant_id == Lead.tenant_id, LeadScore.lead_id == Lead.id)
+        .correlate(Lead)
+        .scalar_subquery()
+    )
 
 
 def _lead_sort(sort: str | None) -> list[paging.SortKey]:
@@ -480,6 +492,11 @@ def _lead_sort(sort: str | None) -> list[paging.SortKey]:
         return [paging.SortKey(func.lower(Contact.name)), paging.SortKey(Lead.id)]
     if sort == "oldest":
         return [paging.SortKey(Lead.id)]
+    if sort == "score":
+        return [
+            paging.SortKey(_score_column(), descending=True),
+            paging.SortKey(Lead.id, descending=True),
+        ]
     return [paging.SortKey(Lead.id, descending=True)]
 
 
@@ -498,6 +515,8 @@ class LeadFilters:
     follow_up: str | None = None
     # Still new and nobody has called, messaged or written a note yet.
     not_contacted: bool = False
+    # hot | warm | cold: the stored lead score's grade (crm/scoring.py).
+    grade: str | None = None
 
 
 def _lead_where(f: LeadFilters, today: date) -> list[Any]:
@@ -524,6 +543,18 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
     if f.not_contacted:
         where.append(Lead.stage == "new")
         where.append(text("leads.first_touched_at IS NULL"))
+    if f.grade is not None:
+        from janus_api.crm.models import LeadScore
+
+        where.append(
+            select(LeadScore.id)
+            .where(
+                LeadScore.tenant_id == Lead.tenant_id,
+                LeadScore.lead_id == Lead.id,
+                LeadScore.grade == f.grade,
+            )
+            .exists()
+        )
     if f.tag_id is not None:
         from janus_api.crm.models import LeadTag
 
@@ -649,9 +680,16 @@ async def _lead_rows(db: AsyncSession, tenant_id: int, rows: Any) -> list[LeadOu
             )
         ).all()
     }
+    from janus_api.crm.scoring import stored_scores
+
+    scores = await stored_scores(db, tenant_id, [lead.id for lead in leads])
     return [
         lead_out(lead, contacts[lead.id], owners_by_lead[lead.id]).model_copy(
-            update={"dealId": str(deals[lead.id]) if lead.id in deals else None}
+            update={
+                "dealId": str(deals[lead.id]) if lead.id in deals else None,
+                "score": scores[lead.id][0] if lead.id in scores else None,
+                "grade": scores[lead.id][1] if lead.id in scores else None,
+            }
         )
         for lead in leads
     ]

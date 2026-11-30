@@ -12,6 +12,7 @@ import { api, message } from "@/lib/api/client";
 import { can } from "@/lib/permissions";
 import { useApi } from "@/lib/api/use-api";
 import { rememberOpenedLead } from "@/lib/offline/sync";
+import { LeadScoreBadge } from "@/components/crm/leads/lead-score-badge";
 import type { Activity, Contact, CrmTag, Deal, DealEvent, DealItem, Lead, LeadEvent, LeadNote, LeadScore } from "@/lib/api/types";
 import { useSession } from "@/components/auth/session-provider";
 import { ActivityForm } from "@/components/crm/activity-form";
@@ -412,11 +413,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Lead #{leadData.id}</p>
               <Badge variant={stageVariant(leadData.stage)} className="text-[10px]">{label(leadData.stage)}</Badge>
-              {scoreValue !== undefined && (
-                <Badge variant={scoreValue >= 80 ? "success" : scoreValue >= 50 ? "warning" : "neutral"} className="text-[10px]" title="Lead score out of 100">
-                  Score {scoreValue}
-                </Badge>
-              )}
+              {scoreValue !== undefined && score.data && <LeadScoreBadge leadId={leadData.id} detail={score.data} variant="badge" />}
               {drawer && (
                 <Link href={`/leads/${leadData.id}?${IN_CRM}`} className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline">
                   <ExternalLink className="size-3" /> Full page

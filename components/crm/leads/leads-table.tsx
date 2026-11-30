@@ -206,7 +206,7 @@ export function LeadsTable({
                           : "Unassigned"}
                     </td>
                   );
-                  if (key === "score") return <td key={key} className="whitespace-nowrap px-3 py-2"><LeadScoreBadge leadId={lead.id} /></td>;
+                  if (key === "score") return <td key={key} className="whitespace-nowrap px-3 py-2"><LeadScoreBadge leadId={lead.id} score={lead.score} grade={lead.grade} /></td>;
                   return <td key={key} className="whitespace-nowrap px-3 py-2 text-muted-foreground">{formatDateTime(lead.createdAt)}</td>;
                 })}
                 <td className="sticky right-0 z-30 w-9 border-l border-border bg-surface px-0 py-2 text-center group-hover:bg-surface-2/40" onClick={(e) => e.stopPropagation()}>

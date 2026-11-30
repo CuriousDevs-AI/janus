@@ -461,6 +461,13 @@ class LeadScore(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Configurable scoring (migration 0350): grade, top reasons, how and with which version.
+    grade: Mapped[str | None] = mapped_column(String(8))
+    reasons: Mapped[list[dict[str, object]]] = mapped_column(JSONB, server_default="[]")
+    method: Mapped[str] = mapped_column(String(10), server_default="rules")
+    model_version: Mapped[int] = mapped_column(Integer, server_default="0")
+    rules_score: Mapped[int | None] = mapped_column(Integer)
+    learned_score: Mapped[int | None] = mapped_column(Integer)
 
 
 class SalesTarget(Base):

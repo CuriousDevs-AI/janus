@@ -18,7 +18,7 @@ export type EditForm = {
 export type OptionalColumn = "followUp" | "email" | "company" | "source" | "owner" | "created" | "score" | "crm";
 
 /** The orders the server sorts the whole list by (GET /leads?sort=). */
-export type SortKey = "newest" | "oldest" | "follow_up" | "last_activity" | "name";
+export type SortKey = "newest" | "oldest" | "follow_up" | "last_activity" | "name" | "score";
 
 export const optionalColumns: { key: OptionalColumn; label: string }[] = [
   { key: "crm", label: "CRM" },

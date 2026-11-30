@@ -302,6 +302,9 @@ class LeadOut(BaseModel):
     lostCategory: str | None = None
     lostReason: str = ""
     lostAt: datetime | None = None
+    # The stored lead score and grade (crm/scoring.py); None until the worker has scored it.
+    score: int | None = None
+    grade: Literal["hot", "warm", "cold"] | None = None
 
 
 LeadStage = Literal[
@@ -1086,11 +1089,28 @@ _SOURCE_LABELS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 
+class ScoreReason(BaseModel):
+    """One push up or down: "Came from IndiaMART" +10, "Quiet for 40 days" -12."""
+
+    key: str
+    label: str
+    points: float
+
+
 class LeadScoreOut(BaseModel):
     leadId: str
     score: int
     factors: dict[str, int | float]
     calculatedAt: datetime
+    # Hot, warm or cold by the model's thresholds; None until scored with a model (old rows).
+    grade: Literal["hot", "warm", "cold"] | None = None
+    # Why this score: the three biggest pushes, largest first.
+    reasons: list[ScoreReason] = []
+    # rules, learned or blend: how it was really made (learned falls back to rules without one).
+    method: str = "rules"
+    rulesScore: int | None = None
+    learnedScore: int | None = None
+    modelVersion: int = 0
 
 
 class BulkScoreResult(BaseModel):
