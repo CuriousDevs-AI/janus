@@ -103,6 +103,8 @@ export const crmNavSections: NavSection[] = [
       { label: "Deals", href: "/deals", icon: Handshake, requiredPermission: "leads:read_own", essential: true },
       { label: "Customers", href: "/customers", icon: Users, requiredPermission: "leads:read_own", essential: true },
       { label: "Activities", href: "/activities", icon: CalendarCheck, requiredPermission: "leads:read_own" },
+      // Public pages where customers pick a time; bookings land in Activities (calendars/booking.py).
+      { label: "Booking Links", href: "/booking-links", icon: CalendarClock, requiredPermission: "leads:read_own" },
       { label: "Forecast", href: "/forecast", icon: TrendingUp, requiredPermission: "forecast:submit" },
       { label: "Templates", href: "/templates", icon: FileText, requiredPermission: "templates:manage" },
       { label: "Sequences", href: "/sequences", icon: Mail, requiredPermission: "leads:read_own" },

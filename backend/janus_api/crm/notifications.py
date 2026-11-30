@@ -55,6 +55,7 @@ Kind = Literal[
     "automation",
     "workflow_approval",
     "email_engaged",
+    "booking",
 ]
 WS = "workspace=crm-sales"
 # A browser notification about something that happened long ago (the worker was down) is noise.

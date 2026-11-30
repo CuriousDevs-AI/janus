@@ -125,7 +125,8 @@ export type LeadSource =
   | "instagram_dm"
   | "indiamart"
   | "manual"
-  | "referral";
+  | "referral"
+  | "booking_link";
 
 export type LeadStage =
   | "new"

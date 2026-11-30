@@ -1,6 +1,6 @@
 import {
   Globe, MessageCircle, Phone, Zap, Code2, FileSpreadsheet,
-  Megaphone, Pencil, Users, Building2, Mail, type LucideIcon,
+  Megaphone, Pencil, Users, Building2, Mail, CalendarClock, type LucideIcon,
 } from "lucide-react";
 
 export type LeadSource =
@@ -16,7 +16,8 @@ export type LeadSource =
   | "instagram_dm"
   | "indiamart"
   | "manual"
-  | "referral";
+  | "referral"
+  | "booking_link";
 
 export const LEAD_SOURCES: LeadSource[] = [
   "manual",
@@ -32,6 +33,7 @@ export const LEAD_SOURCES: LeadSource[] = [
   "instagram_dm",
   "indiamart",
   "referral",
+  "booking_link",
 ];
 
 interface SourceMeta {
@@ -55,6 +57,7 @@ const META: Record<LeadSource, SourceMeta> = {
   indiamart: { label: "IndiaMart", icon: Building2, color: "text-warning", bg: "bg-warning/10" },
   manual: { label: "Manual", icon: Pencil, color: "text-muted-foreground", bg: "bg-surface-2" },
   referral: { label: "Referral", icon: Users, color: "text-success", bg: "bg-success/10" },
+  booking_link: { label: "Booking link", icon: CalendarClock, color: "text-accent", bg: "bg-accent/10" },
 };
 
 export function sourceMeta(source: string): SourceMeta {
@@ -79,6 +82,7 @@ const CHART_COLORS: Record<LeadSource, string> = {
   indiamart: "#f97316",
   manual: "#94a3b8",
   referral: "#10b981",
+  booking_link: "#6366f1",
 };
 
 export function sourceChartColor(source: string): string {

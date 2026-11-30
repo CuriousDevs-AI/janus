@@ -16,6 +16,8 @@ from janus_api.business.engine import run_once as run_workflow_once
 from janus_api.business.export_jobs import expire_once as export_expire_once
 from janus_api.business.export_jobs import run_once as export_once
 from janus_api.business.report_mail import run_once as report_once
+from janus_api.calendars.sync import push_once as calendar_push_once
+from janus_api.calendars.sync import sync_once as calendar_sync_once
 from janus_api.core import redact
 from janus_api.core.db import check_database_role, session_factory
 from janus_api.crm.background import run_once as crm_jobs_once
@@ -97,6 +99,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     # Lead scores and duplicate checks, asked for by the API and done here (crm/background.py).
     # Learned lead scoring models retrained weekly or when asked (crm/scoring_config.py).
     "crm": [("crm_jobs", crm_jobs_once), ("lead_scoring_learn", lead_scoring_learn_once)],
+    # Personal calendars: Janus meetings and calls pushed in, busy times read back (calendars/).
+    "calendars": [("calendar_push", calendar_push_once), ("calendar_sync", calendar_sync_once)],
 }
 
 

@@ -360,6 +360,7 @@ def canonical_source(value: str) -> LeadSource:
         "indiamart",
         "manual",
         "referral",
+        "booking_link",
     }:
         return cast(LeadSource, value)
     return "manual"

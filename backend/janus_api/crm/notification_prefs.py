@@ -51,6 +51,8 @@ DEFAULTS: dict[str, dict[Channel, bool]] = {
     # A customer opened or clicked an email you sent (crm/email_tracking.py): the bell only, by
     # default; a browser notification for every open would be noise.
     "email_engaged": {"in_app": True, "push": False, "email": False},
+    # A customer booked, moved or cancelled a meeting through your booking link.
+    "booking": {"in_app": True, "push": True, "email": False},
 }
 KINDS = tuple(DEFAULTS)
 

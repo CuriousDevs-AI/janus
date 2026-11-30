@@ -269,6 +269,7 @@ LeadSource = Literal[
     "indiamart",
     "manual",
     "referral",
+    "booking_link",
 ]
 
 
@@ -1081,6 +1082,7 @@ _SOURCE_LABELS: dict[str, str] = {
     "indiamart": "IndiaMart",
     "manual": "Manual",
     "referral": "Referral",
+    "booking_link": "Booking link",
 }
 
 
