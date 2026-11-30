@@ -1887,8 +1887,31 @@ def _journey_detail(action: str, details: dict) -> str:
     if action == "activity.created":
         kind = details.get("kind", "activity").title()
         subj = details.get("subject", "")
-        return f"{kind}: {subj}" if subj else kind
+        what = f"{kind}: {subj}" if subj else kind
+        return f"{what} (for {details['for']})" if details.get("for") else what
     return ""
+
+
+def _journey_title(action: str, details: dict[str, Any]) -> str:
+    if action == "activity.created":
+        # Older rows carry no "done": an automation then logged only notes, a person logged it.
+        done = details.get(
+            "done", details.get("source") != "automation" or details.get("kind") == "note"
+        )
+        if details.get("source") == "automation":
+            return "Logged by automation" if done else "Task scheduled by automation"
+        if not done:
+            return "Task scheduled"
+    return _JOURNEY_ACTIONS.get(action, action)
+
+
+def _journey_by(
+    action: str, details: dict[str, Any], user_id: int | None, user_name: str | None
+) -> tuple[str | None, str | None]:
+    """Who the journey credits: an automation's work is its own, not the person it runs as."""
+    if action == "activity.created" and details.get("source") == "automation":
+        return None, details.get("workflow") or "An automation"
+    return (str(user_id) if user_id else None), user_name
 
 
 async def contact_journey(
@@ -1932,18 +1955,21 @@ async def contact_journey(
             .limit(limit)
         )
     ).all()
-    return [
-        schemas.JourneyEvent(
-            id=str(row.id),
-            action=row.action,
-            title=_JOURNEY_ACTIONS.get(row.action, row.action),
-            detail=_journey_detail(row.action, row.details),
-            userId=str(row.user_id) if row.user_id else None,
-            userName=user_name,
-            createdAt=row.created_at,
+    events = []
+    for row, user_name in rows:
+        by_id, by_name = _journey_by(row.action, row.details, row.user_id, user_name)
+        events.append(
+            schemas.JourneyEvent(
+                id=str(row.id),
+                action=row.action,
+                title=_journey_title(row.action, row.details),
+                detail=_journey_detail(row.action, row.details),
+                userId=by_id,
+                userName=by_name,
+                createdAt=row.created_at,
+            )
         )
-        for row, user_name in rows
-    ]
+    return events
 
 
 async def contact_bulk_assign(

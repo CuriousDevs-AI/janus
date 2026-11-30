@@ -773,7 +773,7 @@ async def create_activity(
         details={
             "activity_id": a.id, "kind": a.kind,
             "subject": a.subject, "contact_id": contact_id,
-            "assigned_to": assigned_to,
+            "assigned_to": assigned_to, "done": done,
         },
     )
     if a.lead_id:

@@ -176,7 +176,9 @@ async def test_an_automation_task_is_made_once_and_is_on_someones_list(
 ) -> None:
     owner = await signup(client, mailbox)
     lead = await _lead(client, owner, "auto-1")
-    run = SimpleNamespace(id=777, tenant_id=owner.tenant_id, event={"lead_id": int(lead["id"])})
+    run = SimpleNamespace(
+        id=777, tenant_id=owner.tenant_id, workflow_id=None, event={"lead_id": int(lead["id"])}
+    )
     who = Runner(owner.user_id, {"leads:write"})
     config = {"activityType": "call", "subject": "Welcome call", "dueInDays": 1}
     for _ in range(2):

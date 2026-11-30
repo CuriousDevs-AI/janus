@@ -2223,17 +2223,27 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         db.add(activity)
         lead.last_activity_at = ts
         await db.flush()
+        workflow = await db.scalar(
+            select(AutomationWorkflow.name).where(
+                AutomationWorkflow.tenant_id == call.run.tenant_id,
+                AutomationWorkflow.id == call.run.workflow_id,
+            )
+        )
         record(
             db,
             "activity.created",
             user_id=call.who.user_id,
             tenant_id=call.run.tenant_id,
+            # The journey credits the automation, not the person it runs as.
             details={
                 "activity_id": activity.id,
                 "kind": kind,
                 "subject": subject,
                 "lead_id": lead_id,
                 "source": "automation",
+                "workflow": workflow or "",
+                "for": for_whom,
+                "done": logged,
             },
         )
     return {
