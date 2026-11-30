@@ -50,3 +50,28 @@ async def test_people_are_added_by_user_id_from_the_directory(
         f"/v1/crm-workspaces/{crm}/members", headers=owner.headers, json={"userId": "abc"}
     )
     assert bad.status_code == 422
+
+
+async def test_a_crm_with_no_members_counts_everyone_with_crm_access(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """A CRM nobody was added to is open to everyone with CRM access, so it says how many people
+    that is instead of "0 members"; once it has members, it counts them."""
+    owner = await signup(client, mailbox)
+    await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    crms = (await client.get("/v1/crm-workspaces", headers=owner.headers)).json()
+    default = next(c for c in crms if c["isDefault"])
+    assert (default["memberCount"], default["membersOpen"]) == (2, True)
+    one = (await client.get(f"/v1/crm-workspaces/{default['id']}", headers=owner.headers)).json()
+    assert (one["memberCount"], one["membersOpen"]) == (2, True)
+
+    directory = (await client.get("/v1/members/directory", headers=owner.headers)).json()
+    rep = next(p for p in directory if int(p["user_id"]) != owner.user_id)
+    added = await client.post(
+        f"/v1/crm-workspaces/{default['id']}/members",
+        headers=owner.headers,
+        json={"userId": rep["user_id"]},
+    )
+    assert added.status_code == 201, added.text
+    one = (await client.get(f"/v1/crm-workspaces/{default['id']}", headers=owner.headers)).json()
+    assert (one["memberCount"], one["membersOpen"]) == (1, False)

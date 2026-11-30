@@ -77,6 +77,31 @@ def _slugify(name: str) -> str:
     return slug[:60] or "crm"
 
 
+async def crm_users(db: AsyncSession, tenant_id: int) -> int:
+    """Active people with CRM access: who uses a CRM that has no members (crm_access rule)."""
+    from janus_api.org.models import Role
+    from janus_api.org.service import permissions_of
+
+    rows = (
+        await db.execute(
+            select(Membership, Role)
+            .join(Role, Role.id == Membership.role_id)
+            .where(Membership.tenant_id == tenant_id, Membership.status == "active")
+        )
+    ).all()
+    return sum(
+        1
+        for member, role in rows
+        if {"*", "leads:read_own"} & set(permissions_of(member, role))
+    )
+
+
+def _users(o: schemas.CrmWorkspaceOut, members: int, everyone: int) -> None:
+    """Members when the CRM has them; otherwise everyone with CRM access, and says so."""
+    o.memberCount = members or everyone
+    o.membersOpen = members == 0
+
+
 def _out(ws: CrmWorkspace) -> schemas.CrmWorkspaceOut:
     return schemas.CrmWorkspaceOut(
         id=str(ws.id),
@@ -172,12 +197,13 @@ async def list_crms(
         q = q.where(CrmWorkspace.id.in_(crm_ids))
     q = q.order_by(CrmWorkspace.is_default.desc(), CrmWorkspace.name)
     rows = (await db.execute(q)).all()
+    everyone = await crm_users(db, tenant_id) if any(not row.mc for row in rows) else 0
     out = []
     for row in rows:
         o = _out(row.CrmWorkspace)
         o.leadCount = row.lc
         o.dealCount = row.dc
-        o.memberCount = row.mc
+        _users(o, row.mc, everyone)
         o.createdByName = row.creator_name
         out.append(o)
     return out
@@ -253,7 +279,7 @@ async def get_crm(
     o.createdByName = row.creator_name
     o.leadCount = row.lc
     o.dealCount = row.dc
-    o.memberCount = row.mc
+    _users(o, row.mc, await crm_users(db, tenant_id) if not row.mc else 0)
     return o
 
 

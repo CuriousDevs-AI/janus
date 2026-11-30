@@ -263,7 +263,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
                 Access &amp; Permissions
               </h2>
               <p className="mt-0.5 text-[10px] text-muted-foreground">
-                {ml.length === 0 ? "Open to all team members" : `${ml.length} member${ml.length > 1 ? "s" : ""} with restricted access`}
+                {ml.length === 0 ? `Open to everyone with CRM access${crm.data?.membersOpen ? ` (${crm.data.memberCount} ${crm.data.memberCount === 1 ? "person" : "people"})` : ""}` : `${ml.length} member${ml.length > 1 ? "s" : ""} with restricted access`}
               </p>
             </div>
             {canManage && (
@@ -323,7 +323,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
               </div>
               <p className="mt-3 text-xs font-medium">No restrictions</p>
               <p className="mt-1 max-w-[260px] mx-auto text-[10px] leading-relaxed text-muted-foreground">
-                Everyone on the team can access this CRM. Add members to restrict it to specific people.
+                Everyone with CRM access can use this CRM{crm.data?.membersOpen ? ` (${crm.data.memberCount} ${crm.data.memberCount === 1 ? "person" : "people"} today)` : ""}. Add members to restrict it to specific people.
               </p>
               {canManage && (
                 <Button size="sm" variant="outline" className="mt-3 h-7 text-[11px] gap-1" onClick={() => setAddingMember(true)}>

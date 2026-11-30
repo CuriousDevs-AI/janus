@@ -74,7 +74,10 @@ class CrmWorkspaceOut(BaseModel):
     assignmentMembers: list[str] = []
     leadCount: int = 0
     dealCount: int = 0
+    # Who uses this CRM: its members, or, when it has none (open to everyone with CRM access), the
+    # active people with CRM access. membersOpen says which.
     memberCount: int = 0
+    membersOpen: bool = False
     createdByName: str | None = None
     createdAt: datetime
     updatedAt: datetime
