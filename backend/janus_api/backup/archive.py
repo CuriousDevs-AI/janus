@@ -5,7 +5,8 @@
     tables/<table>.jsonl     first line the column names, then one JSON list per row
     reference/members.json   [membership id, user id] pairs, so a restore can match people
     reference/roles.json     the company's own roles (name and permissions)
-    files/<n>                each stored file (attachments, chat media, quote PDFs)
+    files/<n>                each stored file once (attachments, chat media, quote PDFs and
+                             signed copies, signatures, call recordings)
 
 Secrets (plan.SECRET) are never written. The ZIP is encrypted afterwards (crypto.py) before it is
 stored; a sandbox copy uses it straight from a temporary file and never stores it.
@@ -59,7 +60,8 @@ Made {when} for {company}. Open it only in Janus (Business -> Backups & sandbox 
 
 manifest.json lists every table in it with its row count, and what was left out on purpose.
 tables/ holds one file per table: the first line is the column names, then one row per line.
-files/ holds the stored files (attachments, chat media, quote PDFs).
+files/ holds the stored files (attachments, chat media, quote PDFs, signatures, signed quotes and
+call recordings), each once.
 
 Not included: passwords, sign-in and API keys, channel and plugin tokens, bank account numbers,
 members and invitations, logs, each person's own AI chats and views, and Team Chat.
@@ -183,7 +185,7 @@ async def build(
         for done, table in enumerate(tables):
             columns = [column for column in table.columns]
             secret = {column.name for column in columns if plan.SECRET.search(column.name)}
-            file_column = plan.FILE_COLUMNS.get(table.name)
+            file_columns = plan.FILE_COLUMNS.get(table.name, ())
             query = select(*columns).where(table.c.tenant_id == tenant_id)
             conditions = _sample_filter(table, chosen) if sample else []
             if conditions:
@@ -200,7 +202,7 @@ async def build(
                     lines = []
                     for row in part:
                         values = [None if name in secret else row._mapping[name] for name in header]
-                        if file_column:
+                        for file_column in file_columns:
                             key = row._mapping[file_column]
                             if key:
                                 file_keys.append(str(key))
