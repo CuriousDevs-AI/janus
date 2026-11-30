@@ -88,6 +88,8 @@ class LinkOut(BaseModel):
 class AppliesOut(BaseModel):
     """Which book prices a deal's quotes, and why."""
 
+    # The deal's customer (contact), to give them a book from the quote.
+    contactId: str | None
     dealBook: LinkOut | None
     customerBook: LinkOut | None
     defaultBookId: str | None

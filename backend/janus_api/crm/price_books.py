@@ -760,6 +760,7 @@ async def applies_to_deal(db: AsyncSession, actor: Actor, deal_id: int) -> ps.Ap
         None,
     )
     return ps.AppliesOut(
+        contactId=str(contact_id) if contact_id else None,
         dealBook=deal_book,
         customerBook=customer_book,
         defaultBookId=str(default.id) if default else None,

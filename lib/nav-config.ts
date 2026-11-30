@@ -125,7 +125,7 @@ export const crmNavSections: NavSection[] = [
       // How leads are scored and graded Hot, Warm or Cold: rules, a learned model, or both.
       { label: "Lead Scoring", href: "/lead-scoring", icon: Gauge, requiredPermission: "settings:manage" },
       // The product catalogue (/products) is opened from here: quotes and deals pick from it.
-      { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage", alsoFor: ["/products"] },
+      { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage", alsoFor: ["/products", "/quotes/price-books"] },
     ],
   },
 ];
