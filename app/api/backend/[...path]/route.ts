@@ -16,13 +16,14 @@ import { teamRoutes } from "@/lib/api/routes/team";
 import { emailTrackingRoutes } from "@/lib/api/routes/email-tracking";
 import { scoringRoutes } from "@/lib/api/routes/scoring";
 import { calendarRoutes, publicBookingRoute } from "@/lib/api/routes/calendar";
+import { privacyRoutes, publicPrivacyRoute } from "@/lib/api/routes/privacy";
 import { sessionCookieNames } from "@/lib/session-cookies";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
 const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
   ...pluginsRoutes, ...importsRoutes, ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes,
-  ...crmRoutes, ...teamRoutes, ...emailTrackingRoutes, ...scoringRoutes, ...calendarRoutes];
+  ...crmRoutes, ...teamRoutes, ...emailTrackingRoutes, ...scoringRoutes, ...calendarRoutes, ...privacyRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
 const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification", "auth/two-step"]);
@@ -47,7 +48,7 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
   const { accessCookie, refreshCookie } = sessionCookieNames(request.url);
   const access = request.cookies.get(accessCookie)?.value;
   // A customer on a browser call link has no account: the link's token is the key.
-  const publicRoute = publicAuth.has(route) || route.startsWith("invitations/") || route.startsWith("public/calls/") || publicBookingRoute(route);
+  const publicRoute = publicAuth.has(route) || route.startsWith("invitations/") || route.startsWith("public/calls/") || publicBookingRoute(route) || publicPrivacyRoute(route);
   if (!access && !publicRoute && route !== "auth/refresh") return error("unauthorized", "Sign in to continue.", 401);
   try {
     const origin = process.env.JANUS_API_URL || "http://127.0.0.1:8000";
