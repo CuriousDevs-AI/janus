@@ -12,8 +12,10 @@ fills the memory.
 
 import asyncio
 import csv
+import importlib
 import io
 import json
+import pkgutil
 import re
 import zipfile
 from collections.abc import Awaitable, Callable
@@ -25,6 +27,7 @@ from typing import Any, BinaryIO
 from sqlalchemy import Select, Table, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import janus_api
 from janus_api.auth.models import User
 from janus_api.core.db import Base
 from janus_api.core.errors import ApiError
@@ -212,7 +215,20 @@ class _Writer:
         await self.progress(self.done, self.total, self.rows)
 
 
+def _load_models() -> None:
+    """The worker imports only what its jobs use, so tables such as hr_records would be missing
+    from the metadata there; load every area's models before planning the sheets."""
+    for area in pkgutil.iter_modules(janus_api.__path__):
+        name = f"janus_api.{area.name}.models"
+        try:
+            importlib.import_module(name)
+        except ModuleNotFoundError as error:
+            if error.name != name:
+                raise
+
+
 def _plan() -> list[tuple[str, Table]]:
+    _load_models()
     tables = Base.metadata.tables
     return [
         (folder, tables[name])
