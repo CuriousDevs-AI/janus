@@ -40,7 +40,8 @@ class ReportColumn(BaseModel):
 class ReportChart(BaseModel):
     """`x`: the column along the axis; `y`: the measure; `series`: more measures drawn beside it."""
 
-    type: Literal["bar", "line", "pie"]
+    # "funnel": deal or lead stages in pipeline order (the report builder).
+    type: Literal["bar", "line", "pie", "funnel"]
     x: str
     y: str
     series: list[str] | None = None
