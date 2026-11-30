@@ -23,6 +23,9 @@ from janus_api.billing.router import router as billing_router
 from janus_api.business.access import on as workspace_on
 from janus_api.business.reports import router as reports_router
 from janus_api.business.router import router as business_router
+from janus_api.calendars.router import pages_router as booking_pages_router
+from janus_api.calendars.router import public as booking_public_router
+from janus_api.calendars.router import router as calendar_router
 from janus_api.calls.router import public as calls_public_router
 from janus_api.calls.router import router as calls_router
 from janus_api.channels.router import router as channels_router
@@ -126,6 +129,9 @@ app.include_router(crm_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(sequences_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(quotes_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(quotes_public_router)
+app.include_router(calendar_router)
+app.include_router(booking_pages_router, dependencies=[workspace_on("crm_sales")])
+app.include_router(booking_public_router)
 app.include_router(crm_analytics_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_actions_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_record_router, dependencies=[workspace_on("crm_sales")])

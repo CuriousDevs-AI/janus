@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     # Gmail also needs Google's restricted-scope verification and the yearly CASA assessment:
     # gmail_approved stays off until both are done.
     gmail_approved: bool = False
+    # Google Calendar sync (My account → Calendar) uses the sensitive calendar.events.owned scope:
+    # it shows "waiting for Google approval" until Google has verified the app and this is on.
+    # Redirect URI to register: {frontend_url}/account/calendar/oauth/google (and .../microsoft).
+    google_calendar_approved: bool = False
     # Typeform plugin: an app registered in Typeform's developer area.
     typeform_client_id: SecretStr = SecretStr("")
     typeform_client_secret: SecretStr = SecretStr("")

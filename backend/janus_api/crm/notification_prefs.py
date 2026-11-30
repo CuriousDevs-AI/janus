@@ -48,6 +48,8 @@ DEFAULTS: dict[str, dict[Channel, bool]] = {
     # A workflow's Notify a person step, and a workflow run waiting for your approval.
     "automation": {"in_app": True, "push": True, "email": False},
     "workflow_approval": {"in_app": True, "push": True, "email": False},
+    # A customer booked, moved or cancelled a meeting through your booking link.
+    "booking": {"in_app": True, "push": True, "email": False},
 }
 KINDS = tuple(DEFAULTS)
 

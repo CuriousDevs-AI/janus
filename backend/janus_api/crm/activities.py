@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
+from janus_api.calendars.service import activity_changed as calendar_changed
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, schemas
@@ -739,6 +740,7 @@ async def create_activity(
     )
     if a.lead_id:
         await background.rescore_later(db, tenant_id, a.lead_id)
+    await calendar_changed(db, tenant_id, a.id)
     return await _enrich(db, a)
 
 
@@ -794,6 +796,7 @@ async def update_activity(
         db, "activity.updated", user_id=user_id, tenant_id=tenant_id,
         details={"activity_id": a.id, "fields": list(fields)},
     )
+    await calendar_changed(db, tenant_id, a.id)
 
     if a.lead_id and a.source == "follow_up":
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
@@ -857,6 +860,7 @@ async def complete_activity(
             db, "activity.created", user_id=user_id, tenant_id=tenant_id,
             details={"activity_id": next_a.id, "kind": next_a.kind, "from_complete": a.id},
         )
+        await calendar_changed(db, tenant_id, next_a.id)
 
     await db.flush()
     record(
@@ -904,6 +908,7 @@ async def reschedule_activity(
             "count": a.reschedule_count,
         },
     )
+    await calendar_changed(db, tenant_id, a.id)
 
     if a.lead_id and a.source == "follow_up":
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
@@ -954,6 +959,7 @@ async def delete_activity(
         db, "activity.deleted", user_id=user_id, tenant_id=tenant_id,
         details={"activity_id": activity_id},
     )
+    await calendar_changed(db, tenant_id, activity_id)
 
     if a.lead_id:
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
@@ -1008,6 +1014,8 @@ async def bulk_action(
         db, f"activity.bulk_{data.action}", user_id=user_id, tenant_id=tenant_id,
         details={"ids": ids, "done": done},
     )
+    if data.action in ("reassign", "reschedule", "delete"):
+        await calendar_changed(db, tenant_id, [a.id for a in activities])
     return {"done": done, "total": len(ids)}
 
 
