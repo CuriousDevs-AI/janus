@@ -144,12 +144,31 @@ class HitOut(BaseModel):
     area: Area
     text: str
     score: float
+    # How it matched: by its words (or a close spelling), by meaning (embeddings), or both.
+    match: Literal["words", "meaning", "both"] = "words"
 
 
 class SearchOut(BaseModel):
     q: str
     words: list[str]
     hits: list[HitOut]
+    # Whether search by meaning took part (an embedding-capable key, passages embedded).
+    semantic: bool = False
+
+
+class SemanticOut(BaseModel):
+    """Search by meaning in Knowledge settings: on with which model, how far embedding has got,
+    or what it needs."""
+
+    on: bool
+    provider: str | None
+    model: str | None
+    embedded: int
+    total: int
+    failed: int
+    error: str | None
+    # The providers whose keys give embeddings, when none of the company's does.
+    providers: list[str]
 
 
 class Citation(BaseModel):

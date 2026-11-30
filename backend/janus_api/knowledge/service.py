@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.ai import catalog as ai_catalog
 from janus_api.ai import service as ai
 from janus_api.ai.models import (
     AIUsage,
@@ -309,6 +310,9 @@ def _audit(db: AsyncSession, who: Who, action: str, row: KnowledgeSource, ip: st
 def _ready(row: KnowledgeSource, found: list[Passage], text: str) -> None:
     row.status = "needs_review" if row.review else "ready"
     row.error, row.claimed_at, row.attempts = None, None, 0
+    # New passages: the worker embeds them for search by meaning (knowledge/embed.py).
+    row.embed_state, row.embedding_model, row.embed_error = "pending", None, None
+    row.embed_claimed_at, row.embed_attempts = None, 0
     row.chunk_count = len(found)
     row.refreshed_at = now()
     row.updated_at = now()
@@ -610,6 +614,7 @@ def hit_out(hit: retrieve.Hit) -> schemas.HitOut:
         area=hit.area,
         text=hit.text,
         score=round(hit.score, 4),
+        match=hit.match,
     )
 
 
@@ -618,7 +623,56 @@ async def search(
 ) -> schemas.SearchOut:
     hide = areas.hidden_internal(permissions) if permissions is not None else []
     found = await retrieve.search(db, q, limit=8, areas=covered, hide_internal=hide)
-    return schemas.SearchOut(q=q, words=found.words, hits=[hit_out(h) for h in found.hits])
+    return schemas.SearchOut(
+        q=q, words=found.words, hits=[hit_out(h) for h in found.hits], semantic=found.semantic
+    )
+
+
+async def semantic(db: AsyncSession) -> schemas.SemanticOut:
+    """How search by meaning stands for this company: needs an embedding-capable key, then the
+    worker embeds every ready passage with it."""
+    choice = await ai.embedding_choice(db)
+    if choice is None:
+        return schemas.SemanticOut(
+            on=False,
+            provider=None,
+            model=None,
+            embedded=0,
+            total=0,
+            failed=0,
+            error=None,
+            providers=list(ai_catalog.EMBEDDING_PROVIDERS),
+        )
+    ready = KnowledgeSource.status.in_(("ready", "needs_review"))
+    total, embedded = (
+        await db.execute(
+            select(
+                func.count(KnowledgeChunk.id),
+                func.count(KnowledgeChunk.id).filter(KnowledgeChunk.embedding_model == choice.tag),
+            )
+            .join(KnowledgeSource, KnowledgeSource.id == KnowledgeChunk.source_id)
+            .where(ready)
+        )
+    ).one()
+    failed = await db.scalar(
+        select(func.count(KnowledgeSource.id)).where(ready, KnowledgeSource.embed_state == "failed")
+    )
+    error = await db.scalar(
+        select(KnowledgeSource.embed_error)
+        .where(ready, KnowledgeSource.embed_error.is_not(None))
+        .order_by(KnowledgeSource.updated_at.desc())
+        .limit(1)
+    )
+    return schemas.SemanticOut(
+        on=True,
+        provider=choice.credential.provider,
+        model=choice.model,
+        embedded=int(embedded or 0),
+        total=int(total or 0),
+        failed=int(failed or 0),
+        error=error,
+        providers=[],
+    )
 
 
 ASK_SYSTEM = """You answer a question from someone who works at an Indian business, using ONLY the

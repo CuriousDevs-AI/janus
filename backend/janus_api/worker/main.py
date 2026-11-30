@@ -27,6 +27,7 @@ from janus_api.crm.reminders import run_once as remind_once
 from janus_api.crm.sequences_runner import run_once as sequence_once
 from janus_api.crm.sequences_runner import sweep_once as sequence_sweep
 from janus_api.imports.worker import run_once as imports_once
+from janus_api.knowledge.embed import embed_once as knowledge_embed_once
 from janus_api.knowledge.worker import index_once as knowledge_once
 from janus_api.plugins.marketplaces.poller import poll_once as marketplace_poll_once
 from janus_api.plugins.providers.forms_family import run_once as forms_family_once
@@ -82,7 +83,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     # files removed after 7 days. Give it its own worker for very large companies.
     "exports": [("business_export", export_once), ("business_export_expiry", export_expire_once)],
     "quotes": [("quote_expiry", quote_expire_once), ("quote_reminders", quote_remind_once)],
-    "knowledge": [("knowledge_index", knowledge_once)],
+    # Reading sources, then embedding their passages for search by meaning (knowledge/embed.py).
+    "knowledge": [("knowledge_index", knowledge_once), ("knowledge_embed", knowledge_embed_once)],
     # IndiaMART and TradeIndia pull keys: one rate-limited provider call per run.
     "marketplaces": [("marketplace_pull", marketplace_poll_once)],
     # Plugins that Janus polls or keeps signed in: Google Sheets / Forms reads, Typeform renewals.

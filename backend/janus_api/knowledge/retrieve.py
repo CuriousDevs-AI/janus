@@ -4,50 +4,104 @@ Runs under the caller's company context: row-level security keeps every company 
 sources. Only ready sources are searched. Full-text search first (every word, or a synonym of
 it, then any word), title words weigh most; when that finds too little, trigram similarity
 catches typos ("warrenty"). No model, no cost.
+
+Search by meaning joins in when the company's AI key gives embeddings (OpenAI, Gemini, Mistral, a
+custom server; not Groq, Cerebras or OpenRouter's free tier) and its passages are embedded
+(knowledge/embed.py): the question is embedded (one small call, in AI usage as
+knowledge_search) and the passages closest in meaning are ranked with the word matches by
+reciprocal rank fusion. The same access rule (ACCESS) filters both. With pgvector installed,
+Postgres ranks the vectors; otherwise Janus ranks them here, which suits one company's few
+thousand passages (VECTOR_CAP). Any failure to embed the question leaves the word search alone.
 """
 
+import asyncio
+import logging
 from dataclasses import dataclass, field
 from decimal import Decimal
 from difflib import SequenceMatcher
+from operator import mul
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.ai import service as ai
 from janus_api.ai.models import KnowledgeHit
 from janus_api.knowledge.text import expanded, terms, tsquery, words
 
+log = logging.getLogger("janus")
+
 FUZZY = 0.45
 
-FULL_TEXT = """
+# Who may see which passage: one rule for words, typos and meaning alike. Ready sources only;
+# `everyone` leaves out internal sources (anything quoted to a customer); `areas` keeps to the
+# workspaces asked for; `hide` leaves out the internal sources of those areas (HR & People's
+# internal knowledge for anyone outside the HR team, knowledge/areas.hidden_internal).
+ACCESS = """s.status = 'ready'
+   AND (:everyone = false OR s.access_scope = 'everyone')
+   AND (cardinality(CAST(:types AS text[])) = 0 OR s.type = ANY(CAST(:types AS text[])))
+   AND (CAST(:areas AS text[]) IS NULL OR s.area = ANY(CAST(:areas AS text[])))
+   AND NOT (s.access_scope = 'internal' AND s.area = ANY(CAST(:hide AS text[])))"""
+
+FULL_TEXT = f"""
 SELECT c.id, c.tenant_id, c.source_id, c.content, c.location, s.name, s.type, s.url,
        s.access_scope, s.area, ts_rank_cd(c.search, r, 1) AS score
   FROM knowledge_chunks c
   JOIN knowledge_sources s ON s.id = c.source_id,
        to_tsquery('simple', :q) AS q, to_tsquery('simple', :rank) AS r
- WHERE s.status = 'ready' AND c.search @@ q
-   AND (:everyone = false OR s.access_scope = 'everyone')
-   AND (cardinality(CAST(:types AS text[])) = 0 OR s.type = ANY(CAST(:types AS text[])))
-   AND (CAST(:areas AS text[]) IS NULL OR s.area = ANY(CAST(:areas AS text[])))
-   AND NOT (s.access_scope = 'internal' AND s.area = ANY(CAST(:hide AS text[])))
+ WHERE {ACCESS} AND c.search @@ q
  ORDER BY score DESC, c.id
  LIMIT :n
 """
 
-TRIGRAM = """
+TRIGRAM = f"""
 SELECT c.id, c.tenant_id, c.source_id, c.content, c.location, s.name, s.type, s.url,
        s.access_scope, s.area, max(word_similarity(t, c.content)) * 0.1 AS score
   FROM knowledge_chunks c
   JOIN knowledge_sources s ON s.id = c.source_id,
        unnest(CAST(:words AS text[])) AS t
- WHERE s.status = 'ready' AND t <% c.content
-   AND (:everyone = false OR s.access_scope = 'everyone')
-   AND (cardinality(CAST(:types AS text[])) = 0 OR s.type = ANY(CAST(:types AS text[])))
-   AND (CAST(:areas AS text[]) IS NULL OR s.area = ANY(CAST(:areas AS text[])))
-   AND NOT (s.access_scope = 'internal' AND s.area = ANY(CAST(:hide AS text[])))
+ WHERE {ACCESS} AND t <% c.content
  GROUP BY c.id, s.id
  ORDER BY score DESC, c.id
  LIMIT :n
 """
+
+# Passages embedded with the company's current model, within the same access rule.
+VECTORS = f"""
+SELECT c.id, c.embedding
+  FROM knowledge_chunks c
+  JOIN knowledge_sources s ON s.id = c.source_id
+ WHERE {ACCESS} AND c.embedding_model = :tag AND c.embedding IS NOT NULL
+ ORDER BY c.id
+ LIMIT :cap
+"""
+
+# The same, ranked by Postgres when the pgvector extension is installed (unit vectors: the
+# cosine distance is 1 - similarity).
+VECTORS_PG = f"""
+SELECT c.id, 1 - (CAST(c.embedding AS vector) <=> CAST(:qv AS vector)) AS similarity
+  FROM knowledge_chunks c
+  JOIN knowledge_sources s ON s.id = c.source_id
+ WHERE {ACCESS} AND c.embedding_model = :tag AND c.embedding IS NOT NULL
+ ORDER BY CAST(c.embedding AS vector) <=> CAST(:qv AS vector), c.id
+ LIMIT :n
+"""
+
+BY_ID = f"""
+SELECT c.id, c.tenant_id, c.source_id, c.content, c.location, s.name, s.type, s.url,
+       s.access_scope, s.area, 0 AS score
+  FROM knowledge_chunks c
+  JOIN knowledge_sources s ON s.id = c.source_id
+ WHERE {ACCESS} AND c.id = ANY(CAST(:ids AS bigint[]))
+"""
+
+EMBEDDED = "SELECT EXISTS (SELECT 1 FROM knowledge_chunks WHERE embedding_model = :tag)"
+
+# Python ranking reads at most this many passages; beyond it, install pgvector.
+VECTOR_CAP = 5000
+# Reciprocal rank fusion's constant: rank 1 counts 1/61, rank 10 1/70.
+RRF_K = 60
+QUERY_EMBED_SECONDS = 8
+_pgvector: bool | None = None
 
 PRODUCTS = """
 SELECT p.id, p.name, p.sku, p.unit_price, p.unit, p.tax_pct, p.hsn, p.description,
@@ -74,6 +128,8 @@ class Hit:
     internal: bool
     area: str
     score: float
+    # How it matched: "words" (full text or a typo), "meaning" (embeddings) or "both".
+    match: str = "words"
 
 
 @dataclass
@@ -93,6 +149,8 @@ class Found:
     hits: list[Hit]
     # The words searched for, with synonyms, for highlighting.
     words: list[str] = field(default_factory=list)
+    # Whether search by meaning took part.
+    semantic: bool = False
 
 
 def _hit(row: object, bonus: float) -> Hit:
@@ -149,6 +207,7 @@ async def search(
     types: tuple[str, ...] = (),
     areas: list[str] | None = None,
     hide_internal: list[str] | None = None,
+    semantic: bool = True,
 ) -> Found:
     """The passages that best answer a question. `customer_facing` leaves out internal-only
     sources (for anything that may be quoted to a customer); `areas` keeps to those workspaces'
@@ -182,8 +241,91 @@ async def search(
             hit = _hit(row, 0.0)
             if _misspelt(fuzzy, hit.text):
                 hits.setdefault(hit.chunk_id, hit)
-    ranked = sorted(hits.values(), key=lambda h: (-h.score, h.chunk_id))[:limit]
-    return Found(ranked, expanded(found))
+    ranked = sorted(hits.values(), key=lambda h: (-h.score, h.chunk_id))
+    by_meaning = await _by_meaning(db, query, params, max(limit * 2, 12)) if semantic else None
+    if by_meaning is None:
+        return Found(ranked[:limit], expanded(found))
+    return Found(await _fuse(db, ranked, by_meaning, params, limit), expanded(found), True)
+
+
+async def _has_pgvector(db: AsyncSession) -> bool:
+    global _pgvector
+    if _pgvector is None:
+        _pgvector = bool(
+            await db.scalar(
+                text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
+            )
+        )
+    return _pgvector
+
+
+async def _by_meaning(
+    db: AsyncSession, query: str, params: dict[str, object], n: int
+) -> list[tuple[int, float]] | None:
+    """The passages closest in meaning to the question, best first, as (chunk id, similarity);
+    None when the company has no embedding key or nothing is embedded with it yet."""
+    choice = await ai.embedding_choice(db)
+    if choice is None or not await db.scalar(text(EMBEDDED), {"tag": choice.tag}):
+        return None
+    try:
+        async with asyncio.timeout(QUERY_EMBED_SECONDS):
+            [vector] = await ai.embed(choice, [query], feature="knowledge_search")
+    except Exception as error:  # A slow or failing provider never breaks the word search.
+        log.info('{"event": "knowledge_query_embed_failed", "error": "%s"}', type(error).__name__)
+        return None
+    scope = {k: v for k, v in params.items() if k != "n"} | {"tag": choice.tag}
+    if await _has_pgvector(db):
+        rows = await db.execute(
+            text(VECTORS_PG), scope | {"qv": "[" + ",".join(map(str, vector)) + "]", "n": n}
+        )
+        found = [(int(r.id), float(r.similarity)) for r in rows]
+    else:
+        rows = await db.execute(text(VECTORS), scope | {"cap": VECTOR_CAP})
+        found = [
+            (int(r.id), sum(map(mul, vector, r.embedding)))
+            for r in rows
+            if r.embedding and len(r.embedding) == len(vector)
+        ]
+        found.sort(key=lambda item: (-item[1], item[0]))
+    return [item for item in found if item[1] >= choice.min_similarity][:n]
+
+
+async def _fuse(
+    db: AsyncSession,
+    by_words: list[Hit],
+    by_meaning: list[tuple[int, float]],
+    params: dict[str, object],
+    limit: int,
+) -> list[Hit]:
+    """Reciprocal rank fusion: each passage scores 1/(60 + rank) in each list it is in."""
+    fused: dict[int, float] = {}
+    for rank, hit in enumerate(by_words, start=1):
+        fused[hit.chunk_id] = fused.get(hit.chunk_id, 0.0) + 1 / (RRF_K + rank)
+    for rank, (chunk_id, _) in enumerate(by_meaning, start=1):
+        fused[chunk_id] = fused.get(chunk_id, 0.0) + 1 / (RRF_K + rank)
+    best = sorted(fused, key=lambda chunk_id: (-fused[chunk_id], chunk_id))[:limit]
+    known = {hit.chunk_id: hit for hit in by_words}
+    missing = [chunk_id for chunk_id in best if chunk_id not in known]
+    if missing:
+        scope = {k: v for k, v in params.items() if k != "n"} | {"ids": missing}
+        for row in await db.execute(text(BY_ID), scope):
+            hit = _hit(row, 0.0)
+            known[hit.chunk_id] = hit
+    meaning = {chunk_id for chunk_id, _ in by_meaning}
+    words_ = {hit.chunk_id for hit in by_words}
+    out = []
+    for chunk_id in best:
+        if chunk_id not in known:
+            continue  # Gone, or no longer visible, since it was ranked.
+        hit = known[chunk_id]
+        hit.match = (
+            "both"
+            if chunk_id in meaning and chunk_id in words_
+            else ("meaning" if chunk_id in meaning else "words")
+        )
+        hit.score = round(fused[chunk_id] * RRF_K, 4)
+        out.append(hit)
+    return out
 
 
 async def products(db: AsyncSession, query: str, *, limit: int = 5) -> list[Product]:

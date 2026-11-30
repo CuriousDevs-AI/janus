@@ -4,6 +4,6 @@
  * line. Each pattern is matched against the whole path after /api/backend/ (no leading slash).
  */
 export const knowledgeRoutes: RegExp[] = [
-  /^knowledge\/(sources(\/(text|fact|url|file|\d+(\/(file|reindex|approve))?))?|settings|search|ask)$/,
+  /^knowledge\/(sources(\/(text|fact|url|file|\d+(\/(file|reindex|approve))?))?|settings|search|ask|semantic)$/,
   /^knowledge\/chats\/\d+\/suggest$/,
 ];

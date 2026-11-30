@@ -19,7 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from janus_api.core.db import Base
@@ -137,6 +137,10 @@ class KnowledgeSource(Base):
         CheckConstraint(
             "access_scope IN ('everyone', 'internal')", name="knowledge_sources_scope_check"
         ),
+        CheckConstraint(
+            "embed_state IN ('pending', 'done', 'skipped', 'failed')",
+            name="knowledge_sources_embed_state_check",
+        ),
     )
     tenant_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("tenants.id", ondelete="CASCADE"), index=True
@@ -159,7 +163,16 @@ class KnowledgeSource(Base):
     access_scope: Mapped[str] = mapped_column(String(200), default="everyone")
     # The workspace whose AI may use it (knowledge/areas.py), or "company" for every workspace.
     area: Mapped[str] = mapped_column(String(30), default="company", server_default="company")
-    embedding_model: Mapped[str | None] = mapped_column(String(60))
+    # "provider:model:size" every passage is embedded with, once all are (semantic search).
+    embedding_model: Mapped[str | None] = mapped_column(String(120))
+    # The worker's knowledge lane embeds what is pending (knowledge/embed.py); "skipped": the
+    # company has no embedding-capable key.
+    embed_state: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default="pending"
+    )
+    embed_attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    embed_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    embed_error: Mapped[str | None] = mapped_column(String(300))
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     content_hash: Mapped[str | None] = mapped_column(String(64))
     refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -199,6 +212,9 @@ class KnowledgeChunk(Base):
         ),
         deferred=True,
     )
+    # The passage's meaning as numbers, from the company's embedding model (knowledge/embed.py).
+    embedding: Mapped[list[float] | None] = mapped_column(ARRAY(REAL), deferred=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

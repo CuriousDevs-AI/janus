@@ -1,6 +1,6 @@
 "use client";
 
-import { CompanyKeyButton } from "@/components/ai/company-key-button";
+import { TurnOnAiCard } from "@/components/ai/ai-setup";
 import * as React from "react";
 import Link from "next/link";
 import { Search, Sparkles } from "lucide-react";
@@ -75,7 +75,7 @@ export function TestBox({ workspace, area, asker, examples, aiConfigured, empty 
             <BasedOn sources={answer.sources} workspace={workspace} empty="The answer cites none of the passages: check it before you trust it." />
           </>
           : answer.reason === "ai_not_configured"
-            ? <p className="text-sm">An AI answer needs your company&apos;s AI key: <CompanyKeyButton>add it</CompanyKeyButton>. The passages below are what AI would answer from.</p>
+            ? <><TurnOnAiCard feature="answers from your knowledge" compact /><p className="text-xs text-muted-foreground">The passages below are what AI would answer from.</p></>
             : <p className="text-sm">Not in your knowledge yet, so AI would say it will check instead of guessing. Add a fact or a document that answers it.</p>}
       </div>}
 
@@ -93,6 +93,7 @@ export function TestBox({ workspace, area, asker, examples, aiConfigured, empty 
                     <Link href={sourceHref(hit.sourceId, workspace, hit.passageId)} className="font-medium hover:underline">{hit.sourceName}</Link>
                     {hit.where && <span className="text-muted-foreground">{hit.where}</span>}
                     {hit.internal && <InternalBadge />}
+                    {hit.match === "meaning" && <span className="border border-border px-1.5 text-[10px] text-muted-foreground" title="Found by meaning: it shares no words with the question">by meaning</span>}
                   </div>
                   <p className="line-clamp-4 whitespace-pre-line break-words text-[13px] leading-5"><Highlight text={hit.text} words={found.words} /></p>
                 </li>

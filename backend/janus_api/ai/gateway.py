@@ -208,7 +208,10 @@ def provider_error(error: Exception) -> ApiError:
     ):
         return ApiError(
             "ai_model_not_found",
-            "The provider has no model by that name. Pick one from its list."
+            # Providers retire models often (Groq's Llama models, Aug 2026): the person is told
+            # to pick another, and Settings → AI offers a one-click switch (ai.service.setup).
+            "This model is not offered by the provider any more (it was retired or renamed)."
+            " Pick another model in Settings → AI; Janus can switch to a working one for you."
             + (f" It said: {reason}" if reason else ""),
             502,
         )
@@ -405,3 +408,102 @@ async def complete_with_tools(
         row.finished_at = now()
         await asyncio.shield(finish_usage(row))
     return ToolTurn(text=text, calls=calls, usage=usage_out(row))
+
+
+EMBED_BATCH = 64
+EMBED_CHARS = 8000
+
+
+def _field(item: Any, name: str) -> Any:
+    """A field of one embedding: a dict from some providers, an object from others."""
+    return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+
+def _unit(vector: list[float]) -> list[float]:
+    """The vector scaled to length 1, so a dot product is the cosine similarity."""
+    size = sum(v * v for v in vector) ** 0.5
+    return [v / size for v in vector] if size else vector
+
+
+async def embed(
+    credential: AICredential,
+    key: str,
+    model: str,
+    texts: list[str],
+    *,
+    feature: str,
+    dimensions: int | None = None,
+) -> list[list[float]]:
+    """Embeds up to EMBED_BATCH texts in one provider call, recorded in AI usage like a chat call
+    (feature knowledge_embed or knowledge_search). Vectors come back scaled to length 1."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", feature) or not 1 <= len(texts) <= EMBED_BATCH:
+        raise ApiError("invalid_ai_request", "Invalid AI request limits or feature.", 422)
+    provider = "gemini" if credential.provider == "gemini" else "openai"
+    base_url = (
+        None
+        if provider == "gemini"
+        else credential.base_url
+        or catalog.COMPATIBLE.get(credential.provider)
+        or BASE_URLS[credential.provider]
+    )
+    row = AIUsage(
+        tenant_id=credential.tenant_id, provider=credential.provider, model=model, feature=feature
+    )
+    async with session_factory()() as db, db.begin():
+        await set_context(db, tenant_id=row.tenant_id)
+        db.add(row)
+        await db.flush()
+    started = monotonic()
+    extra: dict[str, Any] = {}
+    if provider == "openai":
+        # As for chat calls: no proxy from the environment, no redirects, no SDK retries.
+        extra["client"] = AsyncOpenAI(
+            api_key=key,
+            base_url=base_url,
+            max_retries=0,
+            http_client=httpx.AsyncClient(follow_redirects=False, trust_env=False),
+        )
+    try:
+        async with asyncio.timeout(35):
+            response = await litellm.aembedding(
+                model=f"{provider}/{model}",
+                custom_llm_provider=provider,
+                input=[t[:EMBED_CHARS] or " " for t in texts],
+                api_key=key,
+                api_base=base_url,
+                dimensions=dimensions,
+                timeout=30,
+                num_retries=0,
+                caching=False,
+                **extra,
+            )
+        data = sorted(response.data, key=lambda item: _field(item, "index") or 0)
+        vectors = [_unit([float(v) for v in _field(item, "embedding") or []]) for item in data]
+        if len(vectors) != len(texts) or any(not v for v in vectors):
+            raise ApiError("ai_invalid_response", "The provider returned no embeddings.", 502)
+        usage = getattr(response, "usage", None)
+        used = getattr(usage, "prompt_tokens", None) or getattr(usage, "total_tokens", None)
+        if type(used) is int and 0 <= used < 2**63:
+            row.input_tokens, row.output_tokens, row.total_tokens = used, 0, used
+        if credential.provider in BASE_URLS:
+            try:
+                cost = Decimal(
+                    str(litellm.completion_cost(completion_response=response, model=model))
+                )
+                if cost.is_finite() and 0 <= cost < 10**10:
+                    row.cost_usd = cost.quantize(Decimal("0.0000000001"))
+            except Exception:
+                pass  # Unknown prices stay NULL.
+        row.status = "succeeded"
+    except asyncio.CancelledError:
+        row.status, row.error_code = "failed", "request_cancelled"
+        raise
+    except Exception as error:
+        raise _failed(row, error) from None
+    finally:
+        if "client" in extra:
+            await extra["client"].close()
+        row.latency_ms = round((monotonic() - started) * 1000)
+        row.finished_at = now()
+        await asyncio.shield(finish_usage(row))
+    return vectors

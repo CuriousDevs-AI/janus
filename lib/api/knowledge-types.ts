@@ -70,9 +70,14 @@ export type KnowledgeHit = {
   area: KnowledgeArea;
   text: string;
   score: number;
+  /** By its words (or a close spelling), by meaning (embeddings), or both. */
+  match?: "words" | "meaning" | "both";
 };
 
-export type KnowledgeSearch = { q: string; words: string[]; hits: KnowledgeHit[] };
+export type KnowledgeSearch = { q: string; words: string[]; hits: KnowledgeHit[]; semantic?: boolean };
+
+/** Search by meaning (GET /knowledge/semantic): on with which embedding model, or what it needs. */
+export type KnowledgeSemantic = { on: boolean; provider: string | null; model: string | null; embedded: number; total: number; failed: number; error: string | null; providers: string[] };
 
 /** S1, S2 … for knowledge passages; P1 … for catalogue products. */
 export type KnowledgeCitation = {

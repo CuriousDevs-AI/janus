@@ -34,6 +34,8 @@ FEATURES = {
     "portfolio_question": "Janus Intelligence (Portfolio and departments)",
     "workflow": "Workflow AI steps",
     "connection_test": "Key tests",
+    "knowledge_embed": "Knowledge embeddings (semantic search)",
+    "knowledge_search": "Knowledge search by meaning",
 }
 
 
@@ -241,7 +243,9 @@ async def quality(db: AsyncSession, month: str | None) -> Quality:
     return Quality(month=label, features=ordered)
 
 
-FEEDBACK_FEATURES = tuple(f for f in FEATURES if f != "connection_test")
+FEEDBACK_FEATURES = tuple(
+    f for f in FEATURES if f not in ("connection_test", "knowledge_embed", "knowledge_search")
+)
 
 
 async def feedback(
