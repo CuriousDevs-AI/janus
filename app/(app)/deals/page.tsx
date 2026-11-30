@@ -251,13 +251,17 @@ export default function DealsPage() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
-                <ArrowUpDown className="size-3" />{SORTS.find(([k]) => k === filters.sort)?.[1] ?? "Recently changed"}
+                <ArrowUpDown className="size-3" />{valueHidden && filters.sort === "amount"
+                  // The server lists these in the usual order: by value would tell what the role hides.
+                  ? "Recently changed · deal value hidden for your role"
+                  : SORTS.find(([k]) => k === filters.sort)?.[1] ?? "Recently changed"}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {SORTS.filter(([k]) => !valueHidden || k !== "amount").map(([k, l]) => (
                 <DropdownMenuItem key={k} onSelect={() => setFilters({ sort: k })} className={filters.sort === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
               ))}
+              {valueHidden && <p className="max-w-[220px] px-2 py-1.5 text-[11px] text-muted-foreground">Sorting by deal value is not offered: deal value is hidden for your role.</p>}
             </DropdownMenuContent>
           </DropdownMenu>
           <div className="hidden h-4 w-px bg-border sm:block" />

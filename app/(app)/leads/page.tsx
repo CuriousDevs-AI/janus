@@ -551,11 +551,12 @@ export default function LeadsPage() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
-                <ArrowUpDown className="size-3" />{sortBy === "newest" ? "Newest" : sortBy === "oldest" ? "Oldest" : sortBy === "last_activity" ? "Activity" : sortBy === "name" ? "Name" : sortBy === "score" ? "Score" : "Follow-up"}
+                {/* A score the role hides is not a sort either: the server lists newest first instead. */}
+                <ArrowUpDown className="size-3" />{sortBy === "newest" ? "Newest" : sortBy === "oldest" ? "Oldest" : sortBy === "last_activity" ? "Activity" : sortBy === "name" ? "Name" : sortBy === "score" ? (fieldAccess.hidden("score") ? "Newest · score hidden for your role" : "Score") : "Follow-up"}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {([["newest", "Newest first"], ["oldest", "Oldest first"], ["last_activity", "Last activity"], ["follow_up", "Next follow-up"], ["name", "Name A–Z"], ["score", "Highest score"]] as const).map(([k, l]) => (
+              {([["newest", "Newest first"], ["oldest", "Oldest first"], ["last_activity", "Last activity"], ["follow_up", "Next follow-up"], ["name", "Name A–Z"], ["score", "Highest score"]] as const).filter(([k]) => k !== "score" || !fieldAccess.hidden("score")).map(([k, l]) => (
                 <DropdownMenuItem key={k} onSelect={() => setSortBy(k)} className={sortBy === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -647,7 +648,7 @@ export default function LeadsPage() {
           setConvertingLead={setConvertingLead}
           setDeleting={canAssign ? setDeleting : undefined}
           setActionError={setActionError}
-          claim={canWrite ? (lead) => void claimLead(lead) : undefined}
+          claim={canWrite && mayChange("owner") ? (lead) => void claimLead(lead) : undefined}
         />
       )}
 

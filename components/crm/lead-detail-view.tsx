@@ -564,7 +564,8 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           <dd>
             {!can(session, "leads:assign") || fields.readOnly("owner") ? (
               leadData.ownerId ? <span className="font-medium">{owner}</span>
-                : writable ? <button type="button" disabled={busy} onClick={() => void claim()} className="border border-accent/40 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-50">Claim</button>
+                // Claiming sets the owner: not offered when the role may not change it (server refuses too).
+                : writable && !fields.readOnly("owner") ? <button type="button" disabled={busy} onClick={() => void claim()} className="border border-accent/40 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-50">Claim</button>
                 : <span className="text-muted-foreground">Unassigned</span>
             ) : (
               <Select value={leadData.ownerId ?? "unassigned"} onValueChange={(v) => void assignOwner(v === "unassigned" ? null : v)} disabled={busy}>

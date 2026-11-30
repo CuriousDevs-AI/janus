@@ -2,6 +2,8 @@ import { currencySymbol, formatMoney, formatNumber, formatSettings } from "@/lib
 /** How Sales Analytics writes numbers: the company's grouping (lakh and crore for en-IN), rupees, minutes as h/m, honest dashes. */
 
 export const DASH = "—";
+/** Where a money figure is left out because the person's role hides Deal value (field access). */
+export const HIDDEN_FOR_ROLE = "Hidden for your role";
 
 export function inr(value: string | number | null | undefined, compact = false): string {
   if (value === null || value === undefined || value === "") return DASH;

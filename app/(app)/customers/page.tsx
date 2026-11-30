@@ -372,6 +372,7 @@ export default function CustomersPage() {
               Import
             </Button>
           )}
+          {valueHidden && filters.sort === "value" && <span className="text-[11px] text-muted-foreground">Sorted by recent activity: deal value is hidden for your role.</span>}
           <ExportMenu kind="customers" query={`${apiFilters}${sortParam}`} total={loadedPage?.total} />
           <Button
             size="sm"
