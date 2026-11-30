@@ -32,6 +32,7 @@ import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
+import { formatDate } from "@/lib/format";
 
 const ACTIVITY_ICON: Record<string, typeof Phone> = {
   call: Phone, meeting: Video, email: Mail, task: ClipboardList, note: StickyNote,
@@ -120,7 +121,7 @@ function TimeAgo({ at }: { at: string | null }) {
 }
 
 function formatFullDate(iso: string) {
-  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return formatDate(iso);
 }
 
 function daysBetween(a: string, b: string) {
@@ -772,7 +773,7 @@ export function CustomerDetailPanel({
                       )}>
                         <CalendarClock className={cn("size-3.5 shrink-0", fuStatus === "overdue" ? "text-danger" : fuStatus === "today" ? "text-warning" : "text-muted-foreground")} />
                         <span className={cn("text-xs font-semibold", fuStatus === "overdue" ? "text-danger" : fuStatus === "today" ? "text-warning" : "")}>
-                          {fuStatus === "today" ? "Follow-up today" : fuStatus === "overdue" ? `Follow-up overdue by ${-fuDiff}d` : `Follow-up ${new Date(fuDate! + "T12:00:00+05:30").toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}
+                          {fuStatus === "today" ? "Follow-up today" : fuStatus === "overdue" ? `Follow-up overdue by ${-fuDiff}d` : `Follow-up ${formatDate(fuDate!, { day: "numeric", month: "short" })}`}
                         </span>
                         {nextFollowUp.body && (
                           <span className="min-w-0 truncate text-xs text-muted-foreground">— {nextFollowUp.body}</span>
@@ -865,7 +866,7 @@ export function CustomerDetailPanel({
                               </div>
                             </div>
                             <span className="shrink-0 text-[10px] text-muted-foreground">
-                              {new Date(l.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+                              {formatDate(l.createdAt)}
                             </span>
                           </div>
                           {/* Progress bar */}
@@ -1121,7 +1122,7 @@ export function CustomerDetailPanel({
                                     )}
                                     {ln.nextFollowUpOn && (
                                       <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-900 dark:text-violet-300">
-                                        <CalendarClock className="size-2.5" /> Next: {new Date(`${ln.nextFollowUpOn}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                                        <CalendarClock className="size-2.5" /> Next: {formatDate(ln.nextFollowUpOn, { day: "numeric", month: "short" })}
                                       </span>
                                     )}
                                   </div>

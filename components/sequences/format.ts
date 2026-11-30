@@ -1,5 +1,6 @@
 import { CheckSquare, Mail, MessageCircle, Phone, type LucideIcon } from "lucide-react";
 import type { EnrollmentStatus, SequenceStatus, SequenceStep, StepConfig, StepDraft, StepKind } from "@/lib/api/sequences-types";
+import { companyDay, formatDate, formatTime } from "@/lib/format";
 
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
 
@@ -37,16 +38,14 @@ export const PAUSE_WORDS: Record<string, string> = {
 
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-export const IST_ZONE = "Asia/Kolkata";
-
+/** A send time on the company's clock: "Today 4:05 pm", or "Mon, 30 Nov, 4:05 pm". */
 export function formatWhen(iso: string | null | undefined): string {
   if (!iso) return "—";
   const date = new Date(iso);
-  const today = new Date();
-  const fmt = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-IN", { timeZone: IST_ZONE, ...options }).format(date);
-  const sameDay = fmt({ year: "numeric", month: "2-digit", day: "2-digit" }) === new Intl.DateTimeFormat("en-IN", { timeZone: IST_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(today);
-  const time = fmt({ hour: "numeric", minute: "2-digit", hour12: true });
-  return sameDay ? `Today ${time}` : `${fmt({ weekday: "short", day: "numeric", month: "short" })}, ${time}`;
+  if (Number.isNaN(date.getTime())) return "—";
+  const sameDay = companyDay(date) === companyDay();
+  const time = formatTime(date, { hour: "numeric", minute: "2-digit", hour12: true });
+  return sameDay ? `Today ${time}` : `${formatDate(date, { weekday: "short", day: "numeric", month: "short" })}, ${time}`;
 }
 
 export function splitDelay(minutes: number): { days: number; hours: number } {

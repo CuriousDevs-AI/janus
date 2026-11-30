@@ -53,6 +53,7 @@ import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-pag
 import { useCrmLabel } from "@/components/crm/crm-picker";
 import { SavedViews } from "@/components/crm/saved-views";
 import { CustomerDetailPanel } from "@/components/crm/customer-detail";
+import { formatNumber } from "@/lib/format";
 
 type Filter = "all" | "active" | "won" | "needs_attention";
 type TypeFilter = "all" | "leads_only" | "has_deals";
@@ -628,7 +629,7 @@ export default function CustomersPage() {
         <div className="ml-auto flex items-center gap-1">
           {customers.data && (
             <span className="hidden text-[11px] tabular-nums text-muted-foreground sm:inline">
-              {(loadedPage?.total ?? sorted.length).toLocaleString("en-IN")} customer{(loadedPage?.total ?? sorted.length) === 1 ? "" : "s"}
+              {formatNumber(loadedPage?.total ?? sorted.length)} customer{(loadedPage?.total ?? sorted.length) === 1 ? "" : "s"}
             </span>
           )}
         </div>

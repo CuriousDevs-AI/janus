@@ -7,6 +7,7 @@ import { api, message } from "@/lib/api/client";
 import type { Activity } from "@/lib/api/types";
 import { parseQuickAdd, quickDueIso } from "@/lib/quick-add";
 import { Button } from "@/components/ui/button";
+import { formatDate } from "@/lib/format";
 
 interface CustomerHit { contactId: string; name: string; phone: string | null }
 
@@ -14,7 +15,7 @@ const KIND_WORD = { call: "Call", meeting: "Meeting", email: "Email", task: "Tas
 
 function whenWords(day: string | null, time: string | null): string {
   if (!day) return "no date";
-  const label = new Date(`${day}T12:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+  const label = formatDate(day, { weekday: "short", day: "numeric", month: "short" });
   if (!time) return label;
   const [h, m] = time.split(":").map(Number);
   return `${label}, ${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;

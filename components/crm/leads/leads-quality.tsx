@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { LEAD_STAGES as stages, stageLabel as label } from "@/lib/lead-stages";
 import { sourceMeta } from "@/lib/lead-sources";
 import { SourceBadge } from "@/components/shared/source-badge";
+import { formatNumber } from "@/lib/format";
 
 /** /leads/summary: header counts over every lead in view, not one page. */
 export interface LeadSummary {
@@ -48,7 +49,7 @@ export function LeadQualityAnalysis({
   const stageRows = stages.map((s) => ({ stage: s, count: stageCounts[s] ?? 0 }));
   const maxStage = Math.max(...stageRows.map((s) => s.count), 1);
   const sourceRows = Object.entries(sourceCounts).sort((a, b) => b[1] - a[1]);
-  const n = (value: number) => value.toLocaleString("en-IN");
+  const n = (value: number) => formatNumber(value);
 
   return (
     <div className="flex-1 space-y-6 overflow-auto p-4 sm:p-6">

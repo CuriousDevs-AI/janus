@@ -12,10 +12,11 @@ import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { PORTFOLIO_ROLES } from "@/lib/access";
 import { enablePush } from "@/lib/push";
+import { formatDateTime } from "@/lib/format";
 
 type Digest = { enabled: boolean; eligible: boolean; nextDueAt: string | null; lastSentAt: string | null };
 type Alerts = { enabled: boolean };
-const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+const when = (iso: string) => formatDateTime(iso, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 function Row({ icon: Icon, title, text, children }: { icon: React.ComponentType<{ className?: string }>; title: string; text: React.ReactNode; children?: React.ReactNode }) {
   return <div className="flex flex-wrap items-start gap-3 py-4 first:pt-0 last:pb-0">

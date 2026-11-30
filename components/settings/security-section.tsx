@@ -13,12 +13,13 @@ import { useSession } from "@/components/auth/session-provider";
 import { deviceLabel, timeAgo, isPhone } from "@/lib/stores/session-store";
 import { useAuditLog } from "@/lib/stores/audit-log-store";
 import { TwoStepCard } from "@/components/settings/two-step-card";
+import { formatDateTime } from "@/lib/format";
 
 type Device = { id: string; device: string; ip: string; last_used_at: string; created_at: string; current: boolean };
 
 const fmtSignedIn = (iso: string) => {
   try {
-    return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) + ", " + new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+    return formatDateTime(iso, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }, iso);
   } catch { return iso; }
 };
 

@@ -14,6 +14,7 @@ import type { CrmWorkspace } from "@/lib/api/types";
 import type { Plugin, PluginCategory, PluginConnection } from "@/lib/api/plugins-types";
 import { can } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
+import { formatNumber } from "@/lib/format";
 
 type Show = "all" | "connected" | "attention" | "india";
 
@@ -83,8 +84,8 @@ export default function PluginsPage() {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <StatTile label="Connected accounts" value={String(live.length)} />
             <StatTile label="Need attention" value={String(attention.length)} tone={attention.length ? "warning" : undefined} onSelect={() => setShow(show === "attention" ? "all" : "attention")} active={show === "attention"} />
-            <StatTile label="Received, 7 days" value={live.reduce((n, c) => n + c.received7d, 0).toLocaleString("en-IN")} />
-            <StatTile label="Failed, 7 days" value={live.reduce((n, c) => n + c.failed7d, 0).toLocaleString("en-IN")} tone={live.some((c) => c.failed7d) ? "warning" : undefined} />
+            <StatTile label="Received, 7 days" value={formatNumber(live.reduce((n, c) => n + c.received7d, 0))} />
+            <StatTile label="Failed, 7 days" value={formatNumber(live.reduce((n, c) => n + c.failed7d, 0))} tone={live.some((c) => c.failed7d) ? "warning" : undefined} />
           </div>
         )}
         <div className="flex flex-wrap items-center gap-3">

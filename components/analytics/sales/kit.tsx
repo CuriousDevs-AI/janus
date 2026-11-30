@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { DASH, change, count, inr, minutes } from "./format";
 import { rangeLabel, type AnalyticsFilters } from "./filters";
+import { formatDateTime, formatSettings } from "@/lib/format";
 
 export interface DrillTarget {
   metric: string;
@@ -232,11 +233,13 @@ export function CsvButton({ name, header, rows, disabled }: { name: string; head
   );
 }
 
-/** An IST time a reader can check ("29 Nov 2026, 4:05 pm"). */
+/** A time on the company's clock a reader can check ("29 Nov 2026, 4:05 pm"). */
 export function istTime(at: string | null): string {
-  if (!at) return "";
-  return new Date(at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+  return formatDateTime(at, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
+
+/** The company's timezone as a CSV column says it: "IST" for India time. */
+const zoneWord = () => (formatSettings().timeZone === "Asia/Kolkata" ? "IST" : formatSettings().timeZone);
 
 // ── Drill-down ──
 const KIND_WORDS: Record<DrillRow["kind"], [string, string]> = { lead: ["lead", "leads"], deal: ["deal", "deals"], activity: ["activity", "activities"], chat: ["wait", "waits"] };
@@ -297,7 +300,7 @@ function DrillSheet({ target, onClose }: { target: DrillTarget | null; onClose: 
         if (!after) break;
       }
       const range = target.range ?? filters;
-      downloadCsv(`${target.title}-${range.from}-to-${range.to}`, ["Kind", "Id", "Name", "Details", "Person", "Stage", "Amount (₹, before GST)", "Minutes", "When (IST)"],
+      downloadCsv(`${target.title}-${range.from}-to-${range.to}`, ["Kind", "Id", "Name", "Details", "Person", "Stage", "Amount (₹, before GST)", "Minutes", `When (${zoneWord()})`],
         all.map((r) => [r.kind, r.id, r.title, r.detail, r.owner ?? "", r.stage ?? "", r.amount ?? "", r.minutes ?? "", istTime(r.at)]));
     } catch (error) { setState((s) => ({ ...s, error: message(error) })); }
     setExporting(false);

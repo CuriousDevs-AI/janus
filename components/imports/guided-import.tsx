@@ -19,9 +19,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
+import { formatDate, formatNumber } from "@/lib/format";
 
 const selectClass = "h-8 w-full border border-border bg-surface px-2 text-xs text-foreground focus:border-accent focus:outline-none";
-const n = (value: number) => value.toLocaleString("en-IN");
+const n = (value: number) => formatNumber(value);
 
 /** Saves the error report the API made (rows that failed or were skipped, with their cells). */
 export async function downloadReport(importId: string) {
@@ -562,7 +563,7 @@ function Result({ detail, onChanged, setError }: { detail: DataImportDetail; onC
           </div>
         </div>
       )}
-      {detail.undoUntil && detail.canUndo && <p className="text-[11px] text-muted-foreground">It can be undone until {new Date(detail.undoUntil).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}.</p>}
+      {detail.undoUntil && detail.canUndo && <p className="text-[11px] text-muted-foreground">It can be undone until {formatDate(detail.undoUntil, { day: "numeric", month: "short" })}.</p>}
     </div>
   );
 }

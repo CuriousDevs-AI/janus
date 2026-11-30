@@ -6,6 +6,7 @@ import { cn, formatCurrencyINR, formatRelativeTime } from "@/lib/utils";
 import type { Deal } from "@/lib/api/types";
 import type { PipelineStage } from "@/lib/hooks/use-pipeline-config";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { formatDate } from "@/lib/format";
 
 export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUserName, stageColor, stages, onEdit, onMove, onDragStart, onDragEnd }: {
   deal: Deal; writable: boolean; busy: boolean; today: string;
@@ -74,7 +75,7 @@ export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUs
         <div className={cn("flex items-center gap-1.5 text-[11px]", overdue ? "font-semibold text-danger" : "text-foreground/80")}>
           <CalendarClock className={cn("size-3 shrink-0", !overdue && "text-info")} />
           <span>
-            Close {new Date(`${deal.expectedCloseAt}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+            Close {formatDate(deal.expectedCloseAt, { day: "numeric", month: "short" })}
             {overdue && " · overdue"}
           </span>
         </div>

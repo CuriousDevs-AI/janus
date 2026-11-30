@@ -23,6 +23,7 @@ import { filterQuery, presetRange, rangeLabel, type AnalyticsFilters } from "@/c
 import { count, inr, minutes, pct } from "@/components/analytics/sales/format";
 import { AnalyticsProvider, Card, Definition, DrillLink, Kpi, type DrillTarget } from "@/components/analytics/sales/kit";
 import { FunnelCard, LossesCard, RepsCard } from "@/components/analytics/sales/sales-analytics";
+import { companyDay } from "@/lib/format";
 
 /** The same days of last month as this month so far (1st to today, or to last month's end). */
 function sameDaysLastMonth(from: string, to: string): [string, string] {
@@ -38,7 +39,7 @@ export default function DashboardPage() {
   const session = useSession();
   const crm = useCrmContext();
   const meta = useApi<AnalyticsMeta>("/crm/analytics/meta");
-  const today = meta.data?.today ?? new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const today = meta.data?.today ?? companyDay();
   const [from, to] = presetRange("this_month", today);
   const filters: AnalyticsFilters = React.useMemo(() => ({ from, to, cmp: "none", owner: [], source: [], channel: [] }), [from, to]);
   const crmId = crm.multiCrm ? crm.selectedId : null;

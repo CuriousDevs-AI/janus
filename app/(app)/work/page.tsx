@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { formatDate } from "@/lib/format";
 
 type TabId = "mynotes" | "quick" | "reminders";
 
@@ -863,8 +864,8 @@ function dateLabel(iso: string): string {
   const diff = Math.floor((now.getTime() - d.getTime()) / 86400000);
   if (diff === 0) return "Today";
   if (diff === 1) return "Yesterday";
-  if (diff < 7) return d.toLocaleDateString("en-IN", { weekday: "long" });
-  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  if (diff < 7) return formatDate(d, { weekday: "long" });
+  return formatDate(d, { day: "numeric", month: "short" });
 }
 
 function formatDue(date: string, today: string): string {
@@ -875,7 +876,7 @@ function formatDue(date: string, today: string): string {
   if (diff === -1) return "Yesterday";
   if (diff < 0) return `${Math.abs(diff)}d overdue`;
   if (diff <= 7) return `In ${diff}d`;
-  return new Date(date + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  return formatDate(date, { day: "numeric", month: "short" });
 }
 
 function timeAgo(iso: string): string {
@@ -888,5 +889,5 @@ function timeAgo(iso: string): string {
   const days = Math.floor(hrs / 24);
   if (days === 1) return "yesterday";
   if (days < 7) return `${days}d ago`;
-  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  return formatDate(iso, { day: "numeric", month: "short" });
 }

@@ -37,6 +37,7 @@ import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
 import { ExportMenu } from "@/components/crm/list-paging";
 import { useCrmLabel } from "@/components/crm/crm-picker";
 import { can } from "@/lib/permissions";
+import { companyClock, companyDay, companyTimeValue, formatDate, formatTime } from "@/lib/format";
 
 const KIND_META: Record<ActivityKind, { label: string; icon: typeof Phone; color: string }> = {
   call: { label: "Call", icon: Phone, color: "text-emerald-600 dark:text-emerald-400" },
@@ -103,18 +104,17 @@ function formatDue(dueAt: string | null, allDay: boolean): string {
   if (!dueAt) return "No date";
   const d = new Date(dueAt);
   const now = new Date();
-  const istOpts: Intl.DateTimeFormatOptions = { timeZone: "Asia/Kolkata" };
-  const dueDate = d.toLocaleDateString("en-CA", istOpts);
-  const todayDate = now.toLocaleDateString("en-CA", istOpts);
-  const tomorrowDate = new Date(now.getTime() + 86400000).toLocaleDateString("en-CA", istOpts);
+  const dueDate = companyDay(d);
+  const todayDate = companyDay(now);
+  const tomorrowDate = companyDay(new Date(now.getTime() + 86400000));
 
   let dateStr: string;
   if (dueDate === todayDate) dateStr = "Today";
   else if (dueDate === tomorrowDate) dateStr = "Tomorrow";
-  else dateStr = d.toLocaleDateString("en-IN", { ...istOpts, day: "numeric", month: "short" });
+  else dateStr = formatDate(d, { day: "numeric", month: "short" });
 
   if (allDay) return dateStr;
-  const time = d.toLocaleTimeString("en-IN", { ...istOpts, hour: "numeric", minute: "2-digit", hour12: true });
+  const time = formatTime(d, { hour: "numeric", minute: "2-digit", hour12: true });
   return `${dateStr} ${time}`;
 }
 
@@ -700,10 +700,10 @@ function readDrag(e: React.DragEvent): Moving | null {
   }
 }
 
-/** The India time of day an activity is set for ("16:30"), or null when it is all day / undated. */
+/** The company's time of day an activity is set for ("16:30"), or null when it is all day / undated. */
 function timeOfDay(m: Moving): string | null {
   if (!m.dueAt || m.allDay) return null;
-  return new Date(m.dueAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" });
+  return companyTimeValue(new Date(m.dueAt));
 }
 
 /** Give it a new day (keeping its time) or a new day and time; null clears the date. */
@@ -1164,11 +1164,11 @@ function ymd(d: Date): string {
 }
 
 function istDay(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  return companyDay(new Date(iso));
 }
 
 function istTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true });
+  return formatTime(iso, { hour: "numeric", minute: "2-digit", hour12: true });
 }
 
 /** Monday-first days covering the anchor's month (6 rows at most) or its week. */
@@ -1232,7 +1232,7 @@ function CalendarView({
   const from = ymd(days[0]);
   const to = ymd(days[days.length - 1]);
   const result = useRangeActivities(query, from, to, refreshKey);
-  const todayKey = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const todayKey = companyDay();
 
   const byDay = useMemo(() => {
     const map: Record<string, Activity[]> = {};
@@ -1271,8 +1271,8 @@ function CalendarView({
   }
 
   const title = mode === "month"
-    ? anchor.toLocaleDateString("en-IN", { month: "long", year: "numeric" })
-    : `${days[0].toLocaleDateString("en-IN", { day: "numeric", month: "short" })} – ${days[6].toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`;
+    ? formatDate(ymd(anchor), { month: "long", year: "numeric" })
+    : `${formatDate(ymd(days[0]), { day: "numeric", month: "short" })} – ${formatDate(ymd(days[6]), { day: "numeric", month: "short", year: "numeric" })}`;
 
   return (
     <div className="px-4 py-4 md:px-6">
@@ -1305,7 +1305,7 @@ function CalendarView({
         {days.filter((d) => (byDay[ymd(d)] ?? []).length > 0).map((d) => (
           <section key={ymd(d)}>
             <h4 className={cn("mb-1 text-xs font-semibold", ymd(d) === todayKey ? "text-accent" : "text-muted-foreground")}>
-              {d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}
+              {formatDate(ymd(d), { weekday: "short", day: "numeric", month: "short" })}
             </h4>
             <div className="space-y-1">
               {(byDay[ymd(d)] ?? []).map((a) => <CalendarItem key={a.id} activity={a} onOpen={onOpen} />)}
@@ -1358,7 +1358,7 @@ function CalendarView({
                       <button type="button" className="text-left text-[11px] font-medium text-accent hover:underline">+{items.length - limit} more</button>
                     </PopoverTrigger>
                     <PopoverContent className="w-72 p-2" align="start">
-                      <p className="mb-1.5 text-xs font-semibold">{d.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</p>
+                      <p className="mb-1.5 text-xs font-semibold">{formatDate(ymd(d), { weekday: "long", day: "numeric", month: "long" })}</p>
                       <div className="max-h-72 space-y-1 overflow-y-auto">
                         {items.map((a) => <CalendarItem key={a.id} activity={a} onOpen={onOpen} />)}
                       </div>
@@ -1377,7 +1377,7 @@ function CalendarView({
 const HOURS = Array.from({ length: 15 }, (_, i) => i + 7); // 7 AM to 9 PM
 
 function hourOf(a: Activity): number {
-  const h = Number(new Date(a.dueAt!).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", hour12: false }));
+  const h = companyClock(new Date(a.dueAt!)).hour;
   return Math.min(Math.max(h, HOURS[0]), HOURS[HOURS.length - 1]);
 }
 
@@ -1400,7 +1400,7 @@ function WeekGrid({
         <div />
         {days.map((d) => (
           <div key={ymd(d)} className={cn("px-2 py-1.5 text-center text-[11px] font-semibold", ymd(d) === todayKey ? "text-accent" : "text-muted-foreground")}>
-            {d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric" })}
+            {formatDate(ymd(d), { weekday: "short", day: "numeric" })}
           </div>
         ))}
       </div>
@@ -1822,7 +1822,7 @@ function BulkBar({ ids, canAssign, onClear, onDone }: { ids: string[]; canAssign
     setBusy(true);
     try {
       const body: Record<string, unknown> = { ids, action };
-      if (action === "reschedule") { body.dueAt = new Date(`${value}T10:00:00+05:30`).toISOString(); body.allDay = true; }
+      if (action === "reschedule") { body.dueAt = istToIso(value, "10:00"); body.allDay = true; }
       if (action === "reassign") body.assigneeId = value;
       const done = await api<{ done?: number; affected?: number }>("/activities/bulk", { method: "POST", body: JSON.stringify(body) });
       const n = done.done ?? done.affected ?? ids.length;
@@ -1843,7 +1843,7 @@ function BulkBar({ ids, canAssign, onClear, onDone }: { ids: string[]; canAssign
       <div className="fixed inset-x-2 bottom-4 z-50 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-wrap items-center gap-1 border border-border bg-surface px-3 py-1.5 shadow-xl">
         <span className="pr-2 text-xs"><span className="font-semibold text-accent">{ids.length}</span> selected</span>
         <button type="button" disabled={busy} onClick={() => void send("complete")} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><CheckCircle2 className="size-3" />Mark done</button>
-        <button type="button" disabled={busy} onClick={() => { setMode("reschedule"); setValue(new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><CalendarDays className="size-3" />Reschedule</button>
+        <button type="button" disabled={busy} onClick={() => { setMode("reschedule"); setValue(companyDay()); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><CalendarDays className="size-3" />Reschedule</button>
         {canAssign && <button type="button" disabled={busy} onClick={() => { setMode("reassign"); setValue(""); }} className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"><Users className="size-3" />Reassign</button>}
         <button type="button" aria-label="Clear selection" onClick={onClear} className="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-surface-2 hover:text-foreground"><X className="size-3.5" /></button>
       </div>

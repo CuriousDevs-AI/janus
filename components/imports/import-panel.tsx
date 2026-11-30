@@ -15,9 +15,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn, formatDateTime } from "@/lib/utils";
 import { GuidedImport, downloadReport } from "./guided-import";
+import { formatNumber } from "@/lib/format";
 
 const selectClass = "h-8 w-full border border-border bg-surface px-2 text-xs text-foreground focus:border-accent focus:outline-none";
-const n = (value: number) => value.toLocaleString("en-IN");
+const n = (value: number) => formatNumber(value);
 
 const ZOHO_DCS: [string, string][] = [
   ["in", "India (zoho.in)"],

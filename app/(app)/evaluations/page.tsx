@@ -12,6 +12,7 @@ import { can } from "@/lib/permissions";
 import { Badge } from "@/components/ui/badge";
 import type { PortfolioAsked } from "@/features/portfolio";
 import type { SavedTurn } from "@/components/ai/saved-chat";
+import { formatNumber } from "@/lib/format";
 
 type Feature = { feature: string; name: string; calls: number; failed: number; medianMs: number | null; slowestMs: number | null; helpful: number; notHelpful: number };
 type Quality = { month: string; features: Feature[] };
@@ -79,7 +80,7 @@ export default function AIDashboardPage() {
               <thead><tr className="border-b border-border text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2 font-medium">Feature</th><th className="px-3 py-2 text-right font-medium">Calls</th><th className="px-3 py-2 text-right font-medium">Answered</th><th className="px-3 py-2 text-right font-medium">Typical reply</th><th className="px-3 py-2 text-right font-medium">Slowest</th><th className="px-4 py-2 text-right font-medium">Helpful</th></tr></thead>
               <tbody className="divide-y divide-border">{features.map((f) => <tr key={f.feature}>
                 <td className="px-4 py-2.5 font-medium">{f.name}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{f.calls.toLocaleString("en-IN")}</td>
+                <td className="px-3 py-2.5 text-right tabular-nums">{formatNumber(f.calls)}</td>
                 <td className={`px-3 py-2.5 text-right tabular-nums ${f.failed ? "text-warning" : ""}`}>{percent(f.calls - f.failed, f.calls)}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{ms(f.medianMs)}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{ms(f.slowestMs)}</td>
