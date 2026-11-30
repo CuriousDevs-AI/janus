@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 /**
  * The customer's link talks to the API from the web server, outside the signed-in bridge. The
@@ -12,6 +13,8 @@ export async function upstream(path: string, init: RequestInit = {}) {
   const out = new Headers(init.headers);
   out.set("User-Agent", (incoming.get("user-agent") || "Unknown browser").slice(0, 512));
   if (forwarded) out.set("X-Forwarded-For", forwarded);
+  const ip = clientIp((name) => incoming.get(name));
+  if (ip) out.set(CLIENT_IP_HEADER, ip);
   const origin = process.env.JANUS_API_URL || "http://127.0.0.1:8000";
   return fetch(`${origin}/v1/public/quotes/${path}`, { ...init, headers: out, cache: "no-store", signal: AbortSignal.timeout(30000) });
 }

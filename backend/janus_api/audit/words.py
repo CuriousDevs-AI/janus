@@ -332,6 +332,9 @@ WORDS: dict[str, str] = {
     "auth.member_session_ended": "Signed out someone's device",
     "auth.member_signed_out": "Signed someone out of every device",
     "organization.security_policy_updated": "Changed the sign-in policy",
+    "organization.network_rules_updated": "Changed the approved networks for sign-in",
+    "auth.sign_in_blocked_network": "Was stopped signing in from outside the approved networks",
+    "auth.request_blocked_network": "Was stopped using Janus from outside the approved networks",
     # Roles
     "role.created": "Created a role",
     "role.updated": "Changed a role",

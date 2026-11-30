@@ -13,6 +13,7 @@ import { quotesRoutes } from "@/lib/api/routes/quotes";
 import { sequencesRoutes } from "@/lib/api/routes/sequences";
 import { crmRoutes, crmDownloads } from "@/lib/api/routes/crm";
 import { sessionCookieNames } from "@/lib/session-cookies";
+import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
 const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
@@ -49,6 +50,8 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
     const target = new URL(`/v1/${route}${new URL(request.url).search}`, origin);
     const headers = new Headers({ "User-Agent": (request.headers.get("user-agent") || "Janus web").slice(0, 512) });
     if (access) headers.set("Authorization", `Bearer ${access}`);
+    const ip = clientIp((name) => request.headers.get(name));
+    if (ip) headers.set(CLIENT_IP_HEADER, ip);
     for (const name of ["content-type", "idempotency-key", "last-event-id"]) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);

@@ -3,11 +3,12 @@
 import * as React from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { Laptop, Loader2, LogOut, ShieldCheck, Smartphone } from "lucide-react";
+import { Laptop, Loader2, LogOut, Plus, ShieldCheck, Smartphone, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { SectionCard, SettingRow } from "@/components/settings/section-ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSession } from "@/components/auth/session-provider";
@@ -22,6 +23,8 @@ type Policy = {
   withoutTwoStep: { name: string; email: string }[];
   canRequireTwoStep: boolean;
 };
+type NetworkEntry = { cidr: string; label: string };
+type NetworkRules = { enabled: boolean; entries: NetworkEntry[]; currentIp: string; currentIpAllowed: boolean; addressSeenByServer: boolean; canEdit: boolean; maxEntries: number };
 type CompanySession = { id: string; userId: string; name: string; email: string; twoStep: boolean; device: string; ip: string; createdAt: string; lastUsedAt: string; current: boolean };
 type SessionsPage = { items: CompanySession[]; nextBefore: string | null };
 
@@ -50,6 +53,7 @@ export function SecuritySettings() {
     <div className="flex flex-col gap-4 px-4 pb-10 sm:px-6">
       {!canPolicy && !canPeople ? <SectionCard><p className="text-sm text-muted-foreground">Only the Owner and admins can see this company&apos;s sign-in rules.</p></SectionCard> : <>
         <PolicyCard canEdit={canPolicy} />
+        <NetworksCard />
         {canPeople ? <CompanySessions /> : <SectionCard title="Signed-in devices"><p className="text-sm text-muted-foreground">Only people who manage members can see and sign out others&apos; devices.</p></SectionCard>}
         <p className="text-xs text-muted-foreground">Your own password, two-step sign-in and devices are in <Link href="/account?tab=security&workspace=business" className="text-accent hover:underline">My account → Security &amp; sessions</Link>.</p>
       </>}
@@ -96,6 +100,71 @@ function PolicyCard({ canEdit }: { canEdit: boolean }) {
         {policy.withoutTwoStepCount > policy.withoutTwoStep.length && <p className="mt-1 text-xs text-muted-foreground">and {policy.withoutTwoStepCount - policy.withoutTwoStep.length} more.</p>}
       </>}
     </div>
+  </SectionCard>;
+}
+
+// Loopback and private ranges: what the API sees when the web app in front of it does not pass on
+// the browser's address.
+const PRIVATE_IP = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd][0-9a-f]{2}:)/i;
+
+/**
+ * Approved networks: the Owner may allow sign-in to this company only from listed addresses and
+ * ranges. The API refuses switching it on (or an edit while on) that would leave the Owner's own
+ * address outside, so the page offers to add it.
+ */
+function NetworksCard() {
+  const live = useApi<NetworkRules>("/security/networks");
+  const rules = live.data;
+  const [draft, setDraft] = React.useState<NetworkEntry[] | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const entries = draft ?? rules?.entries ?? [];
+  const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(rules?.entries ?? []);
+
+  async function save(body: { enabled?: boolean; entries?: NetworkEntry[] }, done: string) {
+    setSaving(true);
+    try {
+      await api<NetworkRules>("/security/networks", { method: "PUT", body: JSON.stringify(body) });
+      setDraft(null);
+      live.reload();
+      toast.success(done);
+    } catch (error) { toast.error(message(error)); } finally { setSaving(false); }
+  }
+  const edit = (index: number, patch: Partial<NetworkEntry>) => setDraft(entries.map((item, at) => at === index ? { ...item, ...patch } : item));
+  const cleaned = () => entries.filter((item) => item.cidr.trim()).map((item) => ({ cidr: item.cidr.trim(), label: item.label.trim() }));
+
+  if (live.loading) return <SectionCard title="Approved networks"><p className="text-sm text-muted-foreground">Loading…</p></SectionCard>;
+  if (live.error || !rules) return <SectionCard title="Approved networks"><p className="text-sm text-danger">{live.error ?? "Could not load the approved networks."}</p></SectionCard>;
+  const listed = entries.some((item) => item.cidr.trim() === rules.currentIp || item.cidr.trim() === `${rules.currentIp}/${rules.currentIp.includes(":") ? 128 : 32}`);
+  const full = entries.length >= rules.maxEntries;
+
+  return <SectionCard title="Approved networks" description="Allow sign-in to this company only from your office, VPN or other listed addresses. It applies to everyone, the Owner included. Webhooks, form links and lead sources keep working from anywhere.">
+    <SettingRow label="Only allow sign-in from these networks" description={rules.canEdit ? "Someone elsewhere is stopped at sign-in and on their next click, and told the address they are on. Your own address must be in the list first." : "Only the Owner can change this."}>
+      <Switch checked={rules.enabled} disabled={!rules.canEdit || saving} onCheckedChange={(checked) => {
+        if (checked && !window.confirm(`Allow sign-in only from the ${cleaned().length} listed ${cleaned().length === 1 ? "network" : "networks"}? Anyone signed in from elsewhere is stopped straight away.`)) return;
+        void save(checked ? { enabled: true, entries: cleaned() } : { enabled: false }, checked ? "Sign-in is now limited to the approved networks." : "Sign-in is allowed from any network again.");
+      }} />
+    </SettingRow>
+    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3 text-sm">
+      <span>You are on <span className="font-mono">{rules.currentIp}</span></span>
+      {rules.currentIpAllowed ? <Badge variant="success">In the saved list</Badge> : <Badge variant="neutral">Not in the saved list</Badge>}
+      {rules.canEdit && !listed && <Button size="sm" variant="secondary" disabled={saving || full} onClick={() => setDraft([...entries, { cidr: rules.currentIp, label: "Added from this device" }])}><Plus className="size-3.5" />Add my current IP</Button>}
+    </div>
+    {rules.addressSeenByServer && PRIVATE_IP.test(rules.currentIp) && <p className="mt-2 text-xs text-warning">This is a private address, most likely Janus&apos;s own web server rather than your network. Until whoever runs Janus sets JANUS_TRUSTED_PROXIES and JANUS_CLIENT_IP_FROM, every request looks as if it comes from here, so this list cannot tell networks apart.</p>}
+    <div className="mt-3 flex flex-col gap-2">
+      {entries.length === 0 ? <p className="text-sm text-muted-foreground">No networks listed yet. Add an address like 203.0.113.7, a range like 203.0.113.0/24, or an IPv6 range like 2001:db8::/48.</p> : entries.map((item, index) => <div key={index} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+        <Input aria-label="Address or range" placeholder="203.0.113.0/24" className="font-mono sm:w-64" value={item.cidr} disabled={!rules.canEdit || saving} maxLength={64} onChange={(event) => edit(index, { cidr: event.target.value })} />
+        <Input aria-label="Label" placeholder="Head office, VPN…" className="min-w-0 flex-1" value={item.label} disabled={!rules.canEdit || saving} maxLength={60} onChange={(event) => edit(index, { label: event.target.value })} />
+        {rules.canEdit && <Button size="sm" variant="ghost" aria-label={`Remove ${item.cidr || "this row"}`} disabled={saving} onClick={() => setDraft(entries.filter((_, at) => at !== index))}><Trash2 className="size-3.5" /></Button>}
+      </div>)}
+    </div>
+    {rules.canEdit && <div className="mt-3 flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="ghost" disabled={saving || full} onClick={() => setDraft([...entries, { cidr: "", label: "" }])}><Plus className="size-3.5" />Add an address</Button>
+      <span className="text-xs text-muted-foreground">{entries.length} of {rules.maxEntries}</span>
+      {dirty && <>
+        <Button size="sm" disabled={saving} onClick={() => void save({ entries: cleaned() }, "The approved networks are saved.")}>{saving ? <Loader2 className="size-3.5 animate-spin" /> : null}Save list</Button>
+        <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(null)}>Cancel</Button>
+      </>}
+    </div>}
   </SectionCard>;
 }
 

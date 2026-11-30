@@ -5,7 +5,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
-from janus_api.auth import schemas, two_step
+from janus_api.auth import ip_allowlist, schemas, two_step
 from janus_api.auth.models import (
     EmailChange,
     EmailVerification,
@@ -146,6 +146,9 @@ async def issue_session(
 ) -> schemas.TokenPair:
     await set_context(db, user_id=user.id, tenant_id=tenant_id)
     await org.membership(db, user.id, tenant_id)
+    # Every way in to a company (password, two-step code, switching company, an invitation)
+    # comes through here, so its approved networks are checked once, here.
+    await ip_allowlist.check_sign_in(db, tenant_id, user.id, ip)
     refresh = random_token()
     session = Session(
         user_id=user.id,
@@ -234,7 +237,9 @@ async def login(
     return pair
 
 
-async def authenticate(db: AsyncSession, token: str) -> Actor:
+async def authenticate(db: AsyncSession, token: str, ip: str | None = None) -> Actor:
+    """The signed-in person for an access token. With `ip`, the company's approved networks are
+    checked too (core/deps.current_actor passes it for every signed-in request)."""
     user_id, tenant_id, session_id = decode_access(token)
     await set_context(db, user_id=user_id, tenant_id=tenant_id)
     # Lock account before session writes, including concurrent revoke/refresh requests.
@@ -251,7 +256,7 @@ async def authenticate(db: AsyncSession, token: str) -> Actor:
     if session is None:
         raise ApiError("unauthorized", "Invalid or expired session.", 401)
     member, role = await org.membership(db, user_id, tenant_id)
-    missing = await two_step.enforce_policy(db, session, user)
+    missing = await two_step.enforce_policy(db, session, user, ip)
     session.last_used_at = now()
     return Actor(user, session, role.name, org.permissions_of(member, role), missing)
 
@@ -277,7 +282,7 @@ async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
         raise ApiError("unauthorized", "Invalid or expired refresh token.", 401)
     await set_context(db, user_id=user.id, tenant_id=session.tenant_id)
     await org.membership(db, user.id, session.tenant_id)
-    await two_step.enforce_policy(db, session, user)
+    await two_step.enforce_policy(db, session, user, ip)
     new_refresh = random_token()
     session.refresh_hash, session.last_used_at = digest(new_refresh), now()
     record(db, "auth.refresh", user_id=user.id, tenant_id=session.tenant_id, ip=ip)
@@ -512,8 +517,7 @@ async def me(db: AsyncSession, actor: Actor) -> schemas.Me:
 
     crm_rows = await list_crms_brief(db, actor.session.tenant_id)
     crms = [
-        schemas.CrmBrief(id=c.id, name=c.name, slug=c.slug, isDefault=c.isDefault)
-        for c in crm_rows
+        schemas.CrmBrief(id=c.id, name=c.name, slug=c.slug, isDefault=c.isDefault) for c in crm_rows
     ]
     return schemas.Me(
         user=user_out(actor.user),

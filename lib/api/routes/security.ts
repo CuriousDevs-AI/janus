@@ -7,5 +7,5 @@ export const securityRoutes: RegExp[] = [
   // The second step of signing in (public: it carries the challenge from auth/login).
   /^auth\/two-step$/,
   /^me\/two-step(\/(setup|confirm|disable|recovery-codes))?$/,
-  /^security\/(policy|sessions(\/\d+)?|members\/\d+\/sign-out)$/,
+  /^security\/(policy|networks|sessions(\/\d+)?|members\/\d+\/sign-out)$/,
 ];

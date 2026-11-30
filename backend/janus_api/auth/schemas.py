@@ -237,6 +237,31 @@ class SecurityPolicyUpdate(BaseModel):
     idleTimeoutMinutes: int | None = None
 
 
+class NetworkEntry(BaseModel):
+    # An IPv4 or IPv6 address, or a CIDR range; checked in auth/ip_allowlist.py.
+    cidr: str = Field(min_length=1, max_length=64)
+    label: str = Field(default="", max_length=60)
+
+
+class NetworkRules(BaseModel):
+    enabled: bool
+    entries: list[NetworkEntry]
+    # The address this request came from, as the API sees it.
+    currentIp: str
+    currentIpAllowed: bool
+    # True when no trusted proxy named the browser's address: the address is the direct peer's,
+    # which behind the web app is the web server's own.
+    addressSeenByServer: bool
+    canEdit: bool
+    maxEntries: int
+
+
+class NetworkRulesUpdate(BaseModel):
+    enabled: bool | None = None
+    # The whole list, replacing the old one; leave out to keep it.
+    entries: list[NetworkEntry] | None = Field(default=None, max_length=200)
+
+
 class CompanySessionOut(BaseModel):
     id: str
     userId: str

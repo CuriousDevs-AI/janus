@@ -4,9 +4,17 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from janus_api.auth import schemas, two_step
+from janus_api.auth import ip_allowlist, schemas, two_step
 from janus_api.auth.service import Actor, active_user
-from janus_api.core.deps import CurrentActor, Db, request_device, request_ip, require, require_any
+from janus_api.core.deps import (
+    CurrentActor,
+    Db,
+    client_address,
+    request_device,
+    request_ip,
+    require,
+    require_any,
+)
 
 router = APIRouter(prefix="/v1", tags=["Security"])
 MemberManager = Annotated[Actor, Depends(require("members:manage"))]
@@ -72,6 +80,25 @@ async def update_security_policy(
     """The idle sign-out time (admins) and two-step sign-in for everyone (the Owner)."""
     return await two_step.set_policy(
         db, actor.user, actor.session.tenant_id, actor.role, data, request_ip(request)
+    )
+
+
+@router.get("/security/networks", response_model=schemas.NetworkRules)
+async def network_rules(actor: PolicyReader, db: Db, request: Request) -> schemas.NetworkRules:
+    """The approved networks, and the address this request came from."""
+    ip, via_proxy = client_address(request)
+    return await ip_allowlist.rules(db, actor.session.tenant_id, actor.role, ip, via_proxy)
+
+
+@router.put("/security/networks", response_model=schemas.NetworkRules)
+async def update_network_rules(
+    data: schemas.NetworkRulesUpdate, actor: SettingsManager, db: Db, request: Request
+) -> schemas.NetworkRules:
+    """The Owner switches the approved networks on or off and replaces the list. Switching on,
+    or editing while on, is refused unless the Owner's own address stays in the list."""
+    ip, via_proxy = client_address(request)
+    return await ip_allowlist.set_rules(
+        db, actor.user, actor.session.tenant_id, actor.role, data, ip, via_proxy
     )
 
 
