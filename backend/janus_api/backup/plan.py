@@ -42,6 +42,7 @@ LEFT_OUT: dict[str, tuple[str, tuple[str, ...]]] = {
             "vendor_bank_accounts",
             "developer_keys",
             "developer_key_windows",
+            "developer_idempotency",
             "webhook_endpoints",
             "scim_tokens",
         ),

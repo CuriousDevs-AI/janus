@@ -1,5 +1,5 @@
 """Tables of migration 0370: developer keys, their rate-limit windows, webhook endpoints and
-deliveries."""
+deliveries; and of 0500: what a key's idempotent writes answered."""
 
 from datetime import datetime
 from typing import Any
@@ -42,6 +42,20 @@ class DeveloperKeyWindow(Base):
     key_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("developer_keys.id"), unique=True)
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class DeveloperIdempotency(Base):
+    """What one key's write answered the first time, per Idempotency-Key (migration 0500)."""
+
+    __tablename__ = "developer_idempotency"
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    key_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("developer_keys.id"))
+    action: Mapped[str] = mapped_column(String(40))
+    idempotency_key: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status_code: Mapped[int | None] = mapped_column(SmallInteger)
+    response: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class WebhookEndpoint(Base):

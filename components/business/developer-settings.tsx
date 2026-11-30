@@ -24,7 +24,7 @@ type Delivery = { id: string; eventId: string; event: string; test: boolean; sta
 type DeliveryPage = { items: Delivery[]; nextBefore: string | null };
 
 const has = (permissions: string[], permission: string) => permissions.includes("*") || permissions.includes(permission);
-const AREAS = [["leads", "Leads"], ["deals", "Deals"], ["customers", "Customers"]] as const;
+const AREAS = [["leads", "Leads"], ["deals", "Deals"], ["customers", "Customers"], ["tasks", "Tasks and activities"], ["quotes", "Quotes"]] as const;
 const EXPIRY = [["never", "Never"], ["30", "In 30 days"], ["90", "In 90 days"], ["365", "In 1 year"]] as const;
 const when = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 
@@ -122,7 +122,7 @@ function KeysCard({ overview }: { overview?: DevelopersOverview }) {
   const keys = live.data ?? [];
   return <SectionCard
     title="API keys"
-    description={`Each key can read or change only the areas you tick, with no more reach than the person who made it. It stops working if that person leaves. Up to ${overview?.ratePerMinute ?? 120} requests a minute per key.`}
+    description={`Each key can read or change only the areas you tick, with no more reach than the person who made it: fields their role hides stay hidden from the key too. It stops working if that person leaves. Up to ${overview?.ratePerMinute ?? 120} requests a minute per key.`}
     action={!adding ? <Button size="sm" onClick={() => setAdding(true)}><Plus />New key</Button> : null}
   >
     {secret && <SecretOnce title="Your new API key" value={secret} onDone={() => setSecret(null)} />}
