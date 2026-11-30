@@ -107,7 +107,7 @@ async def build(
         f" compared with {day(period.previousStart)} to {day(period.previousEnd)}. Money owed,"
         f" late or due is as of {day(today.isoformat())}.",
     ]
-    from janus_api.business.report_figures import deal_value_hidden
+    from janus_api.business.service import deal_value_hidden
 
     for company in week.companies:
         # Deal value hidden by their CRM role in that company: no won value or pipeline in rupees.
