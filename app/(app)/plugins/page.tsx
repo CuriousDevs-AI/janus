@@ -7,7 +7,8 @@ import { PageHeader } from "@/components/shared/page-header";
 import { FilterChips, StatTile } from "@/components/shared/stat-tile";
 import { PluginPanel } from "@/components/plugins/plugin-panel";
 import { ImportPanel } from "@/components/imports/import-panel";
-import { AVAILABILITY_LABEL, HealthDot, IndiaBadge, pluginIcon } from "@/components/plugins/plugin-meta";
+import { AVAILABILITY_LABEL, HealthDot, IndiaBadge } from "@/components/plugins/plugin-meta";
+import { PluginLogo } from "@/components/plugins/plugin-logo";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useApi } from "@/lib/api/use-api";
 import type { CrmWorkspace } from "@/lib/api/types";
@@ -125,7 +126,6 @@ export default function PluginsPage() {
               <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
                 {plugins.map((plugin) => {
                   const mine = byPlugin.get(plugin.key) ?? [];
-                  const Icon = pluginIcon(plugin.key, plugin.category);
                   const worst = mine.some((c) => c.health === "needs_attention") ? "needs_attention" : mine.some((c) => c.health === "connected") ? "connected" : null;
                   const muted = plugin.availability === "coming_next" || plugin.availability === "later";
                   return (
@@ -135,9 +135,7 @@ export default function PluginsPage() {
                       onClick={() => open(plugin.key)}
                       className={cn("flex items-start gap-3 border border-border bg-surface p-3 text-left transition-colors hover:border-accent hover:bg-surface-2", muted && "border-dashed")}
                     >
-                      <span className={cn("flex size-9 shrink-0 items-center justify-center", muted ? "bg-surface-2 text-muted-foreground" : "bg-accent-muted text-accent")}>
-                        <Icon className="size-4" />
-                      </span>
+                      <PluginLogo plugin={plugin.key} category={plugin.category} />
                       <span className="min-w-0 flex-1">
                         <span className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm font-medium">{plugin.name}</span>
@@ -165,7 +163,7 @@ export default function PluginsPage() {
           {current && (
             <>
               <SheetHeader>
-                <SheetTitle>{current.name}</SheetTitle>
+                <SheetTitle className="flex items-center gap-2.5"><PluginLogo plugin={current.key} category={current.category} size="lg" />{current.name}</SheetTitle>
                 <SheetDescription>{current.plugAndPlay}</SheetDescription>
               </SheetHeader>
               <SheetBody>

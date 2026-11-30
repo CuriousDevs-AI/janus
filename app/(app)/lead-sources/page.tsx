@@ -1,5 +1,5 @@
 "use client";
-import { createElement, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { ArrowRight, ClipboardList, Plug, RefreshCw, Settings2 } from "lucide-react";
@@ -7,7 +7,8 @@ import { useSession } from "@/components/auth/session-provider";
 import { WebFormsSection } from "@/components/crm/web-forms-section";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PageHeader } from "@/components/shared/page-header";
-import { HEALTH_LABEL, HealthDot, IndiaBadge, pluginIcon } from "@/components/plugins/plugin-meta";
+import { HEALTH_LABEL, HealthDot, IndiaBadge } from "@/components/plugins/plugin-meta";
+import { PluginLogo } from "@/components/plugins/plugin-logo";
 import { RouteSettings } from "@/components/plugins/route-settings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -229,12 +230,11 @@ export default function LeadSourcesPage() {
                   <ul className="flex flex-col border border-border">
                     {notOn.map((connection) => {
                       const route = routeFor(connection);
-                      const Icon = pluginIcon(connection.plugin, connection.category);
                       const disconnected = connection.status === "disconnected";
                       const elsewhere = connection.routes.filter((r) => r.enabled && !here(r.crmId)).map((r) => r.crmName);
                       return (
                         <li key={connection.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border p-3 last:border-b-0">
-                          <span className="flex size-9 shrink-0 items-center justify-center border border-border bg-surface-2 text-muted-foreground"><Icon className="size-4" /></span>
+                          <PluginLogo plugin={connection.plugin} category={connection.category} />
                           <div className="min-w-0 flex-1 basis-48">
                             <p className="truncate text-sm font-medium">{connection.label} <span className="text-xs font-normal text-muted-foreground">· {connection.pluginName}</span></p>
                             <p className="text-xs text-muted-foreground">
@@ -292,10 +292,9 @@ export default function LeadSourcesPage() {
                   <h3 className="text-xs font-medium text-muted-foreground">Coming soon</h3>
                   <ul className="flex flex-wrap gap-2">
                     {waiting.map((plugin) => {
-                      const Icon = pluginIcon(plugin.key, plugin.category);
                       return (
                         <li key={plugin.key} className="flex items-center gap-2 border border-border px-2.5 py-1.5 text-xs">
-                          <Icon className="size-3.5 text-muted-foreground" />
+                          <PluginLogo plugin={plugin.key} category={plugin.category} size="xs" />
                           <span className="font-medium">{plugin.name}</span>
                           <Badge variant="neutral">{waitingLabel(plugin)}</Badge>
                         </li>
@@ -333,7 +332,7 @@ function OnRow({ summary: s, children }: { summary: RouteSummary; children?: Rea
   const healthy = s.connectionHealth === "connected";
   return (
     <li className="flex flex-wrap items-start gap-x-3 gap-y-2 border-b border-border p-3 last:border-b-0">
-      <span className="flex size-9 shrink-0 items-center justify-center border border-border bg-surface-2 text-muted-foreground"><SourceIcon plugin={s.plugin} category={s.category} /></span>
+      <PluginLogo plugin={s.plugin} category={s.category} />
       <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
         <p className="truncate text-sm font-medium">{s.connectionLabel} <span className="text-xs font-normal text-muted-foreground">· {s.pluginName}</span></p>
         <p className={cn("flex items-start gap-1.5 text-xs", healthy ? "text-muted-foreground" : "text-warning")}>
@@ -363,15 +362,11 @@ function OnRow({ summary: s, children }: { summary: RouteSummary; children?: Rea
   );
 }
 
-function SourceIcon({ plugin, category }: { plugin: string; category: string }) {
-  return createElement(pluginIcon(plugin, category), { className: "size-4", "aria-hidden": true });
-}
-
 /** One source that can be connected: logo, name, one line of what it brings. */
 function Tile({ plugin, href }: { plugin: Plugin; href: string | null }) {
   const body = (
     <>
-      <span className="flex size-8 shrink-0 items-center justify-center border border-border bg-surface-2 text-muted-foreground"><SourceIcon plugin={plugin.key} category={plugin.category} /></span>
+      <PluginLogo plugin={plugin.key} category={plugin.category} size="sm" />
       <span className="flex min-w-0 flex-col gap-0.5">
         <span className="flex items-center gap-1.5 text-sm font-medium">{plugin.name}{plugin.india && <IndiaBadge />}</span>
         <span className="line-clamp-2 text-xs text-muted-foreground">{plugin.summary}</span>
