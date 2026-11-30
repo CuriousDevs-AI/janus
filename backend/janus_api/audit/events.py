@@ -246,12 +246,19 @@ async def _people(db: AsyncSession, rows: list[AuditLog]) -> dict[int, Any]:
     return await user_directory(db, sorted({row.user_id for row in rows if row.user_id}))
 
 
-def _event(row: AuditLog, people: dict[int, Any]) -> AuditEvent:
+async def _sentences(db: AsyncSession, tenant_id: int, rows: list[AuditLog]) -> dict[int, str]:
+    """Access events (invitations, roles, extra access, teams) worded with the names involved."""
+    from janus_api.org.access_log import access_words
+
+    return await access_words(db, tenant_id, rows)
+
+
+def _event(row: AuditLog, people: dict[int, Any], said: dict[int, str] | None = None) -> AuditEvent:
     return AuditEvent(
         id=str(row.id),
         at=row.created_at.isoformat(),
         area=_area(row.action),
-        what=_words(row.action),
+        what=(said or {}).get(row.id) or _words(row.action),
         action=row.action,
         who=people[row.user_id].name if row.user_id in people else None,
         whoId=str(row.user_id) if row.user_id else None,
@@ -270,8 +277,9 @@ async def events(
     more = len(rows) > limit
     rows = rows[:limit]
     people = await _people(db, rows)
+    said = await _sentences(db, tenant_id, rows)
     return AuditPage(
-        events=[_event(row, people) for row in rows],
+        events=[_event(row, people, said) for row in rows],
         next=str(rows[-1].id) if more and rows else None,
     )
 
@@ -288,11 +296,12 @@ async def export_csv(db: AsyncSession, tenant_id: int, filters: Filters) -> tupl
     truncated = len(rows) > EXPORT_LIMIT
     rows = rows[:EXPORT_LIMIT]
     people = await _people(db, rows)
+    said = await _sentences(db, tenant_id, rows)
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(["When (India time)", "Who", "Email", "What", "Area", "From", "Details"])
     for row in rows:
-        event = _event(row, people)
+        event = _event(row, people, said)
         person = people.get(row.user_id) if row.user_id else None
         writer.writerow(
             [

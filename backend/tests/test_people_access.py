@@ -37,17 +37,40 @@ async def test_people_show_when_they_were_last_active_and_access_changes_read_in
     )
     assert added.status_code == 204, added.text
 
-    log = await client.get("/v1/access-log", headers=owner.headers)
+    # Access history is the audit log's People & access area, worded with names.
+    log = await client.get("/v1/audit/events?area=people", headers=owner.headers)
     assert log.status_code == 200, log.text
-    lines = [f"{item['actor']} {item['text']}" for item in log.json()]
+    lines = [f"{item['who']} {item['what']}" for item in log.json()["events"]]
     name = by_email["owner@example.com"]["name"]
     assert lines[:4] == [
-        f"{name} added Member to the Dispatch team",
-        f"{name} created the Dispatch team",
-        f"{name} gave Member access to Stock",
-        f"{name} set Member's role to Manager",
+        f"{name} Added Member to the Dispatch team",
+        f"{name} Created the Dispatch team",
+        f"{name} Gave Member access to Stock",
+        f"{name} Set Member's role to Manager",
     ]
-    assert f"{name} invited late@example.com as Agent" in lines
-    assert "Member accepted an invitation and joined" in lines
+    assert f"{name} Invited late@example.com as Agent" in lines
+    joined = await client.get("/v1/audit/events?area=sign-in", headers=owner.headers)
+    assert "Accepted an invitation and joined" in [e["what"] for e in joined.json()["events"]]
+    # The CSV says the same.
+    csv = (await client.get("/v1/audit/export?area=people", headers=owner.headers)).json()["csv"]
+    assert "Set Member's role to Manager" in csv
+    # The old second list is gone.
+    assert (await client.get("/v1/access-log", headers=owner.headers)).status_code == 404
+
+    # Someone who manages members but not settings reads the access areas, and nothing else.
+    custom = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "People admin", "permissions": ["members:manage"]},
+    )
+    assert custom.status_code == 201, custom.text
+    keeper = await accept_new(
+        client, await invite(client, mailbox, owner, "keeper@example.com", custom.json()["name"])
+    )
+    assert (await client.get("/v1/audit/events?area=people", headers=keeper)).status_code == 200
+    assert (await client.get("/v1/audit/events?area=sign-in", headers=keeper)).status_code == 200
+    assert (await client.get("/v1/audit/export?area=people", headers=keeper)).status_code == 200
+    assert (await client.get("/v1/audit/events", headers=keeper)).status_code == 403
+    assert (await client.get("/v1/audit/events?area=money", headers=keeper)).status_code == 403
     agent = await accept_new(client, await invite(client, mailbox, owner, "agent@example.com"))
-    assert (await client.get("/v1/access-log", headers=agent)).status_code == 403
+    assert (await client.get("/v1/audit/events?area=people", headers=agent)).status_code == 403

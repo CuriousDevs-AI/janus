@@ -15,7 +15,7 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { formatDateTime, formatNumber } from "@/lib/format";
 
-type Area = "sign-in" | "sales" | "chats" | "money" | "people" | "hr" | "workflows" | "settings" | "support" | "operations" | "projects" | "it" | "other";
+export type Area = "sign-in" | "sales" | "chats" | "money" | "people" | "hr" | "workflows" | "settings" | "support" | "operations" | "projects" | "it" | "other";
 type Detail = { label: string; value: string };
 type AuditEvent = { id: string; at: string; area: Area; what: string; action: string; who: string | null; whoId: string | null; ip: string | null; details: Detail[] };
 type AuditPage = { events: AuditEvent[]; next: string | null };
@@ -46,11 +46,18 @@ const KEEP = [
   { value: "7", label: "7 years (recommended)" },
 ];
 
-/** Who changed what in this company, from its own audit trail, newest first. */
-export function LiveAuditLog() {
+/**
+ * Who changed what in this company, from its own audit trail, newest first. Business Management →
+ * Audit Logs shows all of it. With `only`, the same log is shown inside another page, held to
+ * those areas (People & Access → Access history: people and sign-ins), without the page header
+ * or the retention setting.
+ */
+export function LiveAuditLog({ only }: { only?: Area[] } = {}) {
   // A link may open it on one area (/audit?area=settings, as the Workspaces page does).
   const asked = useSearchParams().get("area");
-  const [area, setArea] = React.useState<Area | "all">(() => areas.find((item) => item.value === asked)?.value ?? "all");
+  const choices = only ? areas.filter((item) => item.value !== "all" && only.includes(item.value)) : areas;
+  const first = choices.find((item) => item.value === asked)?.value ?? (only ? only[0] : "all");
+  const [area, setArea] = React.useState<Area | "all">(first);
   const [person, setPerson] = React.useState("all");
   const [from, setFrom] = React.useState("");
   const [to, setTo] = React.useState("");
@@ -73,7 +80,7 @@ export function LiveAuditLog() {
   const people = useApi<Person[]>("/members/directory");
   const rows = page.data?.events ?? [];
   const failed = rows.filter((row) => row.action === "auth.login_failed").length;
-  const filtered = area !== "all" || person !== "all" || Boolean(from || to);
+  const filtered = (only ? false : area !== "all") || person !== "all" || Boolean(from || to);
 
   function change<T>(set: (value: T) => void) {
     return (value: T) => { set(value); setBefore([]); setOpen(new Set()); };
@@ -94,14 +101,18 @@ export function LiveAuditLog() {
     } catch (error) { toast.error(message(error)); } finally { setDownloading(false); }
   }
 
-  return <div className="mx-auto flex max-w-[1200px] flex-col pb-10">
-    <PageHeader
+  const downloadButton = <Button size="sm" variant="secondary" disabled={downloading || backwards} onClick={() => void download()}>{downloading ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}Download CSV</Button>;
+  return <div className={only ? "flex flex-col" : "mx-auto flex max-w-[1200px] flex-col pb-10"}>
+    {!only && <PageHeader
       title="Audit Logs"
       description="Who changed what in this company, newest first: sign-ins, people and access, business settings, workflows and every workspace. Page views and session refreshes are left out."
-      actions={<Button size="sm" variant="secondary" disabled={downloading || backwards} onClick={() => void download()}>{downloading ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}Download CSV</Button>}
-    />
-    <div className="flex flex-col gap-4 px-4 sm:px-6">
-      <FilterChips<Area | "all"> label="Area" value={area} options={areas} onChange={change(setArea)} />
+      actions={downloadButton}
+    />}
+    <div className={only ? "flex flex-col gap-4" : "flex flex-col gap-4 px-4 sm:px-6"}>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <FilterChips<Area | "all"> label="Area" value={area} options={choices} onChange={change(setArea)} />
+        {only && downloadButton}
+      </div>
       <div className="grid gap-3 sm:grid-cols-[minmax(0,240px)_minmax(0,180px)_minmax(0,180px)_auto] sm:items-end">
         <label className="flex flex-col gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Person
           <Select value={person} onValueChange={change(setPerson)}>
@@ -118,7 +129,7 @@ export function LiveAuditLog() {
         <label className="flex flex-col gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">To
           <Input type="date" value={to} min={from || undefined} onChange={(event) => change(setTo)(event.target.value)} />
         </label>
-        {filtered && <Button size="sm" variant="ghost" onClick={() => { setArea("all"); setPerson("all"); setFrom(""); setTo(""); setBefore([]); setOpen(new Set()); }}>Clear filters</Button>}
+        {filtered && <Button size="sm" variant="ghost" onClick={() => { if (!only) setArea("all"); setPerson("all"); setFrom(""); setTo(""); setBefore([]); setOpen(new Set()); }}>Clear filters</Button>}
       </div>
       {backwards && <p role="alert" className="text-sm text-danger">The start date is after the end date.</p>}
       {failed > 0 && <p className="border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm">{failed} failed sign-in{failed === 1 ? "" : "s"} on this page. If you do not recognise them, change your password and sign out other devices in My account.</p>}
@@ -152,7 +163,7 @@ export function LiveAuditLog() {
         {page.data?.next && <Button size="sm" variant="secondary" onClick={() => { const next = page.data?.next; if (next) setBefore((list) => [...list, next]); setOpen(new Set()); }}>Older</Button>}
       </div>
 
-      <AuditRetention />
+      {!only && <AuditRetention />}
     </div>
   </div>;
 }

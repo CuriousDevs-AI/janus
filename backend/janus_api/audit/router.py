@@ -8,12 +8,29 @@ from janus_api.audit import events as trail
 from janus_api.audit.events import Area, AuditPage, Filters
 from janus_api.audit.service import record
 from janus_api.auth.service import Actor
-from janus_api.core.deps import Db, request_ip, require
+from janus_api.core.deps import Db, request_ip, require, require_any
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 
 router = APIRouter(prefix="/v1", tags=["Audit"])
 SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
+# People & Access → Access history is this log, filtered: whoever manages members reads its
+# access areas (people and sign-ins); everything else stays with settings:manage.
+AuditReader = Annotated[Actor, Depends(require_any("settings:manage", "members:manage"))]
+ACCESS_AREAS = ("people", "sign-in")
+
+
+def readable(actor: Actor, chosen: Filters) -> None:
+    if "settings:manage" in actor.permissions:
+        return
+    if not actor.user.email_verified_at:
+        raise ApiError("email_unverified", "Verify your email before this action.", 403)
+    if chosen.area not in ACCESS_AREAS:
+        raise ApiError(
+            "forbidden",
+            "Managing members shows the People & access and Sign-ins parts of the audit log only.",
+            403,
+        )
 
 
 def filters(
@@ -32,7 +49,7 @@ Filtered = Annotated[Filters, Depends(filters)]
 
 @router.get("/audit/events", response_model=AuditPage)
 async def audit_events(
-    actor: SettingsManager,
+    actor: AuditReader,
     db: Db,
     chosen: Filtered,
     before: Annotated[int | None, Query(ge=1)] = None,
@@ -40,7 +57,9 @@ async def audit_events(
 ) -> AuditPage:
     """Who changed what in this company, newest first, without page reads and token refreshes.
     Filter by area, person (user id) and dates (India days, inclusive); `next` starts the page
-    after this one."""
+    after this one. Someone who manages members but not settings reads the people and sign-in
+    areas only."""
+    readable(actor, chosen)
     return await trail.events(db, actor.session.tenant_id, chosen, before, limit)
 
 
@@ -53,9 +72,10 @@ class AuditExport(BaseModel):
 
 @router.get("/audit/export", response_model=AuditExport)
 async def audit_export(
-    actor: SettingsManager, db: Db, chosen: Filtered, request: Request
+    actor: AuditReader, db: Db, chosen: Filtered, request: Request
 ) -> AuditExport:
     """The same filtered trail as a CSV file (up to 50,000 events, newest first). Audited."""
+    readable(actor, chosen)
     body, rows, truncated = await trail.export_csv(db, actor.session.tenant_id, chosen)
     details: dict[str, str | int | bool] = {"rows": rows}
     if chosen.area:
