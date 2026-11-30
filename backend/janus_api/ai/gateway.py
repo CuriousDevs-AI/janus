@@ -527,18 +527,45 @@ class Transcript:
     segments: list[dict[str, Any]]
 
 
-def _segments(raw: Any, text: str, duration: float | None) -> list[dict[str, Any]]:
+def _field(item: Any, key: str) -> Any:
+    return item.get(key) if isinstance(item, dict) else getattr(item, key, None)
+
+
+def _segments(
+    raw: Any, text: str, duration: float | None, words: Any = None
+) -> list[dict[str, Any]]:
+    """Segments with times. Where the model gives word times, each segment is tightened to its
+    first and last word, so silence on one side of a two-channel call is not counted as talk.
+    A segment Whisper itself thinks is silence, or one with no words in it, is a made-up line
+    (Whisper's "the" or "thank you" in silence) and is left out."""
+    timed: list[tuple[float, float]] = []
+    for w in words or []:
+        ws, we = _field(w, "start"), _field(w, "end")
+        if isinstance(ws, (int, float)) and isinstance(we, (int, float)):
+            timed.append((float(ws), float(we)))
     out: list[dict[str, Any]] = []
     for item in raw or []:
-        if not isinstance(item, dict):
-            item = {k: getattr(item, k, None) for k in ("start", "end", "text")}
-        words, start, end = item.get("text"), item.get("start"), item.get("end")
-        if not isinstance(words, str) or not words.strip():
+        said, start, end = _field(item, "text"), _field(item, "start"), _field(item, "end")
+        if not isinstance(said, str) or not said.strip():
             continue
         if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
             continue
-        out.append({"start": float(start), "end": float(max(end, start)), "text": words.strip()})
-    if not out and text.strip():
+        start, end = float(start), float(max(end, start))
+        silent = _field(item, "no_speech_prob")
+        unsure = _field(item, "avg_logprob")
+        if (
+            isinstance(silent, (int, float))
+            and silent >= 0.6
+            and (not isinstance(unsure, (int, float)) or unsure <= -0.5)
+        ):
+            continue
+        if timed:
+            inside = [(ws, we) for ws, we in timed if ws >= start - 0.1 and we <= end + 0.1]
+            if not inside:
+                continue
+            start, end = inside[0][0], max(inside[-1][1], inside[0][0])
+        out.append({"start": start, "end": end, "text": said.strip()})
+    if not out and not timed and text.strip():
         # A model without timestamps: the whole text as one passage.
         out.append({"start": 0.0, "end": float(duration or 0), "text": text.strip()})
     return out
@@ -597,7 +624,7 @@ async def transcribe(
                 language=language,
                 prompt=prompt,
                 response_format="verbose_json" if verbose else "json",
-                timestamp_granularities=["segment"] if verbose else None,
+                timestamp_granularities=["segment", "word"] if verbose else None,
                 timeout=180,
                 max_retries=0,
             )
@@ -626,5 +653,5 @@ async def transcribe(
         text=text or "",
         language=language_found if isinstance(language_found, str) else None,
         duration=duration,
-        segments=_segments(data.get("segments"), text or "", duration),
+        segments=_segments(data.get("segments"), text or "", duration, data.get("words")),
     )

@@ -13,7 +13,7 @@ company chose it. The transcript itself is never translated.
 import json
 import os
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -56,6 +56,15 @@ async def check_budget(db: AsyncSession) -> None:
             "starts again on the 1st.",
             429,
         )
+
+
+def today_words(today: date) -> str:
+    """Today with its weekday and the next seven days spelled out, so "Friday" or "next week"
+    in a call becomes the right date (models get weekdays wrong from a bare date)."""
+    ahead = ", ".join(
+        f"{d:%A} {d.isoformat()}" for d in (today + timedelta(days=n) for n in range(1, 8))
+    )
+    return f"{today:%A} {today.isoformat()}. The next seven days: {ahead}"
 
 
 def clock(seconds: float) -> str:
@@ -212,7 +221,7 @@ async def write(
     by_channel = any(s.get("speaker") in ("S1", "S2") for s in segments)
     lines = transcript_lines(segments)
     system = SYSTEM.format(
-        today=today.isoformat(),
+        today=today_words(today),
         speaker_task=CHANNEL_TASK if by_channel else LINE_TASK,
         speaker_keys=CHANNEL_KEYS if by_channel else LINE_KEYS,
         language=LANGUAGES.get(language, LANGUAGES["en"]),

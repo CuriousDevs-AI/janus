@@ -38,8 +38,7 @@ NO_SPEECH = (
     "Settings → AI, then transcribe again."
 )
 NO_KEY = (
-    "No AI key yet. Add a Groq key (free) or an OpenAI key in Settings → AI, then "
-    "transcribe again."
+    "No AI key yet. Add a Groq key (free) or an OpenAI key in Settings → AI, then transcribe again."
 )
 
 
@@ -150,6 +149,75 @@ async def pieces(path: str, workdir: str, channel: int | None) -> list[tuple[flo
     return out
 
 
+async def voiced(path: str, channel: int) -> list[tuple[float, float]] | None:
+    """Where one channel of a call has sound, from ffmpeg's silence detector. On a two-channel
+    call each side is silent while the other talks; Whisper's times run across that silence
+    (worse in Hindi), so segments are cut to these stretches before talk time is counted."""
+    if not FFMPEG:
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        FFMPEG,
+        "-nostdin",
+        "-v",
+        "info",
+        "-i",
+        path,
+        "-af",
+        f"pan=mono|c0=c{channel},silencedetect=noise=-35dB:d=0.35",
+        "-f",
+        "null",
+        "-",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=300)
+    except TimeoutError:
+        proc.kill()
+        return None
+    if proc.returncode:
+        return None
+    seconds, _ = await probe(path)
+    quiet: list[tuple[float, float]] = []
+    began: float | None = None
+    for line in err.decode(errors="ignore").splitlines():
+        if "silence_start:" in line:
+            try:
+                began = float(line.split("silence_start:")[1].split()[0])
+            except (ValueError, IndexError):
+                began = None
+        elif "silence_end:" in line and began is not None:
+            try:
+                quiet.append((began, float(line.split("silence_end:")[1].split()[0])))
+            except (ValueError, IndexError):
+                pass
+            began = None
+    end = seconds or (quiet[-1][1] if quiet else 0.0)
+    if began is not None:
+        quiet.append((began, end))
+    sound: list[tuple[float, float]] = []
+    at = 0.0
+    for q_start, q_end in quiet:
+        if q_start > at:
+            sound.append((at, q_start))
+        at = max(at, q_end)
+    if end > at:
+        sound.append((at, end))
+    return sound
+
+
+def fit(segments: list[dict[str, Any]], sound: list[tuple[float, float]] | None) -> None:
+    """Cut each segment to the sound inside it (in place). A segment with no sound at all keeps
+    its times: the detector may have missed quiet speech, and dropping words is worse."""
+    if not sound:
+        return
+    for seg in segments:
+        inside = [(max(a, seg["start"]), min(b, seg["end"])) for a, b in sound]
+        inside = [(a, b) for a, b in inside if b - a > 0.05]
+        if inside:
+            seg["start"], seg["end"] = round(inside[0][0], 2), round(inside[-1][1], 2)
+
+
 def _same_words(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
     """Whether two channels carry the same speech (a provider that copies mono to stereo)."""
     left = " ".join(s["text"] for s in a)[:4000]
@@ -230,6 +298,8 @@ async def hear(
             second, other = await _transcribe(
                 choice, await pieces(source, workdir, 1), language, prompt, "S2", "call.mp3"
             )
+            fit(first, await voiced(source, 0))
+            fit(second, await voiced(source, 1))
             if not _same_words(first, second):
                 both = sorted(first + second, key=lambda s: (s["start"], s["end"]))
                 return Heard(both, spoken or other, 2, seconds, "channels")

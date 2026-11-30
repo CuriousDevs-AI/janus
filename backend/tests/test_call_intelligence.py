@@ -639,3 +639,34 @@ async def test_two_channel_recordings_know_the_speakers(
     ]
     assert row[4]["agentQuestions"] == 0 and row[4]["customerQuestions"] == 1
     assert "S1" in world.chat[0]["messages"][1]["content"]
+
+
+def test_segment_times_follow_words_and_sound_and_made_up_lines_go() -> None:
+    from datetime import date
+
+    from janus_api.ai.gateway import _segments
+    from janus_api.callintel.speech import fit
+    from janus_api.callintel.summary import today_words
+
+    raw = [
+        {"start": 0, "end": 16, "text": "haan ji", "no_speech_prob": 0.01, "avg_logprob": -0.2},
+        {"start": 29, "end": 32, "text": "the", "no_speech_prob": 0.9, "avg_logprob": -1.2},
+    ]
+    words = [
+        {"word": "haan", "start": 9.8, "end": 10.1},
+        {"word": "ji", "start": 10.1, "end": 10.4},
+    ]
+    assert _segments(raw, "", 32, words) == [{"start": 9.8, "end": 10.4, "text": "haan ji"}]
+    # Without word times the silent "the" still goes; the real line keeps its own times.
+    assert _segments(raw, "x", 32, None) == [{"start": 0.0, "end": 16.0, "text": "haan ji"}]
+
+    # Whisper's times run across the other side's turn on a two-channel call: cut to the sound.
+    segs = [{"start": 0.0, "end": 16.0, "text": "a"}, {"start": 17.0, "end": 31.0, "text": "b"}]
+    fit(segs, [(9.8, 16.4), (25.3, 30.8)])
+    assert [(s["start"], s["end"]) for s in segs] == [(9.8, 16.0), (25.3, 30.8)]
+
+    # "Friday" said on Monday 30 Nov 2026 is 4 Dec: the model is given the week spelled out.
+    words_for_today = today_words(date(2026, 11, 30))
+    assert (
+        words_for_today.startswith("Monday 2026-11-30") and "Friday 2026-12-04" in words_for_today
+    )
