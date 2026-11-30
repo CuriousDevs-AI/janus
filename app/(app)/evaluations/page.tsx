@@ -1,5 +1,6 @@
 "use client";
 
+import { markdownToPlain } from "@/lib/ai/markdown";
 import * as React from "react";
 import Link from "next/link";
 import { Lock, ShieldCheck, ThumbsUp, TriangleAlert, Zap } from "lucide-react";
@@ -102,7 +103,7 @@ export default function AIDashboardPage() {
         {(history.loading || crmChat.loading) && !answers.length ? <p className="px-4 py-3 text-sm text-muted-foreground" role="status">Reading your answers…</p>
           : !answers.length ? <p className="px-4 py-4 text-sm text-muted-foreground">None yet. Ask in <Link href={assistant} className="text-accent hover:underline">Janus Intelligence</Link> or the <Link href="/ai?workspace=crm-sales" className="text-accent hover:underline">CRM assistant</Link>; each answer shows here with whether it cited your records.</p>
           : <ul className="divide-y divide-border">{answers.slice(0, 20).map((item) => <li key={item.id} className="flex flex-col gap-1 px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-            <div className="min-w-0"><p className="font-medium">{item.question}</p><p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{item.answer}</p></div>
+            <div className="min-w-0"><p className="font-medium">{item.question}</p><p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{markdownToPlain(item.answer)}</p></div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <Badge variant={item.grounded ? "success" : "warning"}>{item.cites ? `Cites ${item.cites}` : item.grounded ? "From your figures" : "Cites nothing"}</Badge>
               <span>{item.where}</span>

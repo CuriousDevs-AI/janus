@@ -94,6 +94,8 @@ class UsageOut(BaseModel):
     costEstimated: bool
     errorCode: str | None
     errorDetail: str | None = None
+    # What the call was for, in words ("Workflow AI: classify"), as on the usage page's lines.
+    featureLabel: str | None = None
     latencyMs: int | None
     finishedAt: datetime | None
 

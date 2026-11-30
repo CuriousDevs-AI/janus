@@ -156,7 +156,10 @@ async def summary(db: AsyncSession, month: str | None) -> UsageSummary:
         byModel=by_model,
         byFeature=by_feature,
         budgets=budgets,
-        recent=[gateway.usage_out(row) for row in recent],
+        recent=[
+            gateway.usage_out(row).model_copy(update={"featureLabel": feature_name(row.feature)})
+            for row in recent
+        ],
     )
 
 

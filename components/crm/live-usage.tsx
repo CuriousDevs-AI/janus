@@ -8,7 +8,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { CompanyKeyButton } from "@/components/ai/company-key-button";
 import { companyDay, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 
-type Usage = { id: string; date: string; provider: string; model: string; feature: string; status: "pending" | "succeeded" | "failed"; inputTokens: number | null; outputTokens: number | null; costUsd: string | null; errorCode: string | null };
+type Usage = { id: string; date: string; provider: string; model: string; feature: string; status: "pending" | "succeeded" | "failed"; inputTokens: number | null; outputTokens: number | null; costUsd: string | null; errorCode: string | null; featureLabel?: string | null };
 type Line = { name: string; calls: number; costUsd: string };
 type Budget = { name: string; covers: string; spentUsd: string; capUsd: string };
 type Summary = { month: string; calls: number; failed: number; tokens: number; costUsd: string; costEstimated: boolean; byModel: Line[]; byFeature: Line[]; budgets: Budget[]; recent: Usage[] };
@@ -74,7 +74,7 @@ export function LiveUsage() {
                 <h2 className="text-sm font-semibold">Latest calls</h2>
                 <ul className="mt-2 divide-y divide-border">{s.recent.map((row) => <li key={row.id} className="grid gap-x-4 gap-y-0.5 py-2 text-sm sm:grid-cols-[120px_minmax(0,1fr)_auto]">
                   <span className="text-xs text-muted-foreground">{when(row.date)}</span>
-                  <span className="min-w-0 truncate">{words(row.feature)} · {row.model}{row.status === "failed" ? <span className="text-danger"> · failed{row.errorCode ? ` (${row.errorCode})` : ""}</span> : null}</span>
+                  <span className="min-w-0 truncate">{row.featureLabel || words(row.feature)} · {row.model}{row.status === "failed" ? <span className="text-danger"> · failed{row.errorCode ? ` (${row.errorCode})` : ""}</span> : null}</span>
                   <span className="tabular-nums text-muted-foreground">{usd(Number(row.costUsd ?? 0))}</span>
                 </li>)}</ul>
               </section>
