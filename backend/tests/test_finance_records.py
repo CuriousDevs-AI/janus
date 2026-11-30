@@ -88,6 +88,27 @@ async def test_other_state_invoices_charge_igst(
     assert created.json()["cgst_paise"] == 0 and created.json()["sgst_paise"] == 0
 
 
+async def test_the_invoices_of_given_deals_are_listed_for_the_new_invoice_dialog(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    await _invoice(client, owner, "no-deal")
+    billed = await client.post(
+        "/v1/finance/invoices",
+        headers={**owner.headers, **_key("deal-7")},
+        json={**INVOICE, "deal_ref": "7"},
+    )
+    assert billed.status_code == 201, billed.text
+    listed = (await client.get("/v1/finance/invoices?deals=7,8", headers=owner.headers)).json()
+    assert [(i["number"], i["deal_ref"], i["due_paise"]) for i in listed] == [
+        (billed.json()["number"], "7", TOTAL)
+    ]
+    assert (await client.get("/v1/finance/invoices?deals=8", headers=owner.headers)).json() == []
+    assert len((await client.get("/v1/finance/invoices", headers=owner.headers)).json()) == 2
+    bad = await client.get("/v1/finance/invoices?deals=7;drop", headers=owner.headers)
+    assert bad.status_code == 422
+
+
 async def test_payments_reduce_what_is_due_and_a_retry_books_once(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

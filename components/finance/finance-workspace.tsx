@@ -3342,6 +3342,9 @@ function InvoicesView({ me }: { me: string }) {
   );
 }
 
+/** An invoice already raised against a CRM deal, as the New invoice dialog shows it. */
+interface DealInvoice { id: string; number: string; deal_ref: string | null; total_paise: number; due_paise: number }
+
 /** An invoice line being typed: a deal with no priced lines leaves the GST rate for the user to choose. */
 type DraftLine = Omit<InvoiceLine, "gstRate"> & { gstRate: number | null };
 
@@ -3370,7 +3373,13 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   const [error, setError] = React.useState("");
   // The company's deals with their figures, won first: choosing one fills in who and what is invoiced.
   const crmDeals = useApi<ApiDeal[]>("/deals?limit=100&after_id=0");
-  const dealChoices = [...(crmDeals.data ?? [])].sort((a, b) => Number(b.stage === "won") - Number(a.stage === "won")).map((d) => ({ id: d.id, label: `${d.name} · ${d.customerName}${d.stage === "won" ? " · won" : ` · ${d.stage}`}` }));
+  // The invoices already raised against these deals, so a deal is not billed twice by accident.
+  const dealIds = (crmDeals.data ?? []).map((d) => d.id).join(",");
+  const billed = useApi<DealInvoice[]>(canCreate && dealIds ? `/finance/invoices?deals=${dealIds}&limit=500` : null);
+  const billedFor = (id: string) => (billed.data ?? []).filter((invoice) => invoice.deal_ref === id);
+  const dealChoices = [...(crmDeals.data ?? [])].sort((a, b) => Number(b.stage === "won") - Number(a.stage === "won")).map((d) => ({ id: d.id, label: `${d.name} · ${d.customerName}${d.stage === "won" ? " · won" : ` · ${d.stage}`}${billedFor(d.id).length ? " · invoiced" : ""}` }));
+  const dealInvoices = dealId ? billedFor(dealId) : [];
+  const [againFor, setAgainFor] = React.useState("");
   const chooseDeal = React.useCallback((id: string) => {
     setDealId(id);
     const deal = crmDeals.data?.find((item) => item.id === id);
@@ -3400,6 +3409,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   async function save() {
     if (customer.trim().length < 2) return setError("Enter the customer name.");
     if (lines.some((line) => line.item.trim().length < 2 || !/^\d{4,8}$/.test(line.hsn.trim()) || line.qty <= 0 || line.rate <= 0)) return setError("Each line needs an item, an HSN code (4 to 8 digits), a quantity and a rate above zero.");
+    if (dealInvoices.length && againFor !== dealId) return setError("This deal is already invoiced. Tick \"Raise another invoice for this deal\" if this bills a further part of it.");
     const priced: InvoiceLine[] = [];
     for (const line of lines) {
       if (line.gstRate === null) return setError("Choose the GST rate for each line.");
@@ -3424,6 +3434,12 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-supply">Place of supply</Label><select id="inv-supply" className={selectClass} value={sameState ? "same" : "other"} onChange={(e) => setSameState(e.target.value === "same")}><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-due">Payment due in (days)</Label><Input id="inv-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} /></div>
         </div>
+        {dealInvoices.length ? (
+          <div role="status" className="rounded-md border border-warning-border bg-warning-muted p-3 text-sm">
+            <p>This deal already has {dealInvoices.map((invoice) => `${invoice.number} (${money(invoice.total_paise / 100)}, ${money(invoice.due_paise / 100)} due)`).join(", ")}.</p>
+            <label className="mt-2 flex items-center gap-1.5 text-xs"><input type="checkbox" checked={againFor === dealId} onChange={(e) => setAgainFor(e.target.checked ? dealId : "")} />Raise another invoice for this deal (a further part or milestone)</label>
+          </div>
+        ) : null}
         <div className="flex flex-col gap-2">
           {lines.map((line, index) => (
             <div key={index} className="grid gap-2 sm:grid-cols-[2fr_1fr_0.8fr_1fr_1fr_auto]">

@@ -11,7 +11,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -332,12 +332,20 @@ async def list_invoices(
     db: Db,
     limit: int = 200,
     after_id: int = 0,
+    deals: Annotated[str, Query(max_length=2000, pattern=r"^[0-9,]*$")] = "",
 ) -> list[InvoiceOut]:
-    return await invoice_page(db, actor.session.tenant_id, limit, after_id)
+    """`deals` (comma-separated CRM deal ids) keeps only the invoices raised against them, so the
+    New invoice dialog can say which deals are already billed."""
+    deal_refs = [ref for ref in deals.split(",") if ref]
+    return await invoice_page(db, actor.session.tenant_id, limit, after_id, deal_refs)
 
 
 async def invoice_page(
-    db: AsyncSession, tenant_id: int, limit: int, after_id: int
+    db: AsyncSession,
+    tenant_id: int,
+    limit: int,
+    after_id: int,
+    deal_refs: list[str] | None = None,
 ) -> list[InvoiceOut]:
     """A page of the company's invoices, newest first, with their lines, payments and credit
     notes. Also read by the Portfolio, for those who see a shared company's money."""
@@ -350,6 +358,8 @@ async def invoice_page(
     )
     if after_id:
         query = query.where(FinanceInvoice.id < after_id)
+    if deal_refs:
+        query = query.where(FinanceInvoice.deal_ref.in_(deal_refs))
     rows = list((await db.scalars(query)).all())
     if not rows:
         return []

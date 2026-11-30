@@ -8,6 +8,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -72,6 +73,7 @@ class FinanceInvoice(Base):
         UniqueConstraint("tenant_id", "number"),
         UniqueConstraint("tenant_id", "idempotency_key"),
         CheckConstraint("taxable_paise >= 0 AND total_paise >= 0", name="ck_invoices_amounts"),
+        Index("ix_finance_invoices_deal_ref", "tenant_id", "deal_ref"),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
     number: Mapped[str] = mapped_column(String(20))
