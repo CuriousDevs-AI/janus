@@ -31,6 +31,7 @@ from janus_api.core.security import now
 from janus_api.crm import field_security
 from janus_api.crm.crm_access import CrmScope, crm_scope
 from janus_api.crm.models import Activity, Deal
+from janus_api.knowledge import service as knowledge_service
 from janus_api.org.service import lock_workspace
 from janus_api.plugins.calls import PROVIDER_NAMES
 
@@ -470,7 +471,11 @@ async def ask(db: AsyncSession, actor: Actor, recording_id: int, question: str) 
             provider,  # type: ignore[arg-type]
             [
                 Message(role="system", content=ASK_SYSTEM),
-                Message(role="user", content=f"<call>\n{body}\n</call>\n\nQuestion: {question}"),
+                Message(
+                    role="user",
+                    content=f"<call>\n{body}\n</call>\n\nQuestion: {question}"
+                    + knowledge_service.script_hint(question),
+                ),
             ],
             feature=summary.ASK_FEATURE,
             max_tokens=500,

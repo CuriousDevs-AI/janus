@@ -119,7 +119,7 @@ export function CallInsights() {
                   <li key={w.week} className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2">
                     <span className="text-muted-foreground">{formatDate(w.week, { day: "numeric", month: "short" })}</span>
                     <span className="h-2 bg-surface-3" aria-hidden><span className="block h-2 bg-accent" style={{ width: `${(100 * w.calls) / maxWeek}%` }} /></span>
-                    <span className="tabular-nums">{w.calls} calls · {w.connectRate === null ? "—" : `${w.connectRate}%`} connected</span>
+                    <span className="tabular-nums">{w.calls} {w.calls === 1 ? "call" : "calls"} · {w.connectRate === null ? "—" : `${w.connectRate}%`} connected</span>
                   </li>
                 ))}
               </ul>
