@@ -28,6 +28,8 @@ FEATURES = {
     "chat_summary": "Chat summaries",
     "knowledge_test": "Knowledge test answers",
     "crm_assistant": "Janus Intelligence (CRM)",
+    "crm_record_brief": "Record briefs (CRM)",
+    "crm_record_draft": "Message drafts on records (CRM)",
     "sales_agent": "Sales Morning Agent briefs",
     "portfolio_question": "Janus Intelligence (Portfolio and departments)",
     "workflow": "Workflow AI steps",
