@@ -490,6 +490,7 @@ export interface DealItem {
   unitPrice: string;
   discountPct: string;
   hsn?: string | null;
+  unit?: string | null;
   gstRate?: GstSlab;
   /** Taxable value: after discount, before GST. */
   lineTotal: string;

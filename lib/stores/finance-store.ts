@@ -25,7 +25,8 @@ export const GST_RATES = [0, 5, 12, 18, 28] as const;
 /** Fund requests above this amount need a second approval from finance. */
 export const FUND_OWNER_LIMIT = 50000;
 
-export interface InvoiceLine { item: string; hsn: string; qty: number; rate: number; gstRate: number }
+/** `discount` is rupees off the line before GST (a deal or quote line's discount). */
+export interface InvoiceLine { item: string; hsn: string; qty: number; rate: number; gstRate: number; discount?: number; unit?: string }
 export interface Payment { id: string; amount: number; method: "UPI" | "Bank transfer" | "Cash" | "Cheque"; reference: string; date: string }
 export interface Invoice {
   id: string; number: string; customer: string; customerCompany: string; date: string; dueDate: string;
@@ -87,7 +88,7 @@ export function fiscalPeriod(date: string): { fiscalYear: string; quarter: 1 | 2
 export interface Bill { id: string; number: string; vendor: string; vendorBillNo: string; date: string; dueDate: string; amount: number; payments: Payment[]; createdBy: string; poId?: string; gst?: number; itcBlocked?: boolean; tds?: number; tdsSection?: string }
 
 export const lineTotals = (line: InvoiceLine) => {
-  const taxable = Math.round(line.qty * line.rate * 100) / 100;
+  const taxable = Math.round((line.qty * line.rate - (line.discount ?? 0)) * 100) / 100;
   const tax = Math.round(taxable * line.gstRate) / 100;
   return { taxable, tax };
 };

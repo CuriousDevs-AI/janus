@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { Deal as ApiDeal } from "@/lib/api/types";
+import type { Deal as ApiDeal, DealItem } from "@/lib/api/types";
 import { can } from "@/lib/permissions";
 import * as books from "@/lib/finance-books-records";
 import { PageHeader } from "@/components/shared/page-header";
@@ -3342,6 +3342,21 @@ function InvoicesView({ me }: { me: string }) {
   );
 }
 
+/** An invoice line being typed: a deal with no priced lines leaves the GST rate for the user to choose. */
+type DraftLine = Omit<InvoiceLine, "gstRate"> & { gstRate: number | null };
+
+/** What a deal sold, as invoice lines: one per priced deal line with its HSN, unit, GST and discount;
+ * a deal without lines is one line at its value. */
+function dealInvoiceLines(deal: ApiDeal, items: DealItem[]): DraftLine[] {
+  const priced = items.filter((item) => Number(item.unitPrice) > 0);
+  if (!priced.length) return [{ item: deal.name, hsn: "", qty: 1, rate: Number(deal.amount), gstRate: null }];
+  return priced.map((item) => {
+    const qty = Number(item.quantity), rate = Number(item.unitPrice);
+    const discountPaise = Math.round(qty * rate * 100) - Math.round(Number(item.lineTotal) * 100);
+    return { item: item.description.trim() || item.productName || deal.name, hsn: item.hsn ?? "", qty, rate, gstRate: Number(item.gstRate ?? 18), discount: discountPaise > 0 ? discountPaise / 100 : undefined, unit: item.unit ?? undefined };
+  });
+}
+
 function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initialDeal?: string; onClose: () => void }) {
   const session = useSession();
   const canCreate = can(session, "billing:manage");
@@ -3351,7 +3366,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   const links = useCrmLinkOptions();
   const [sameState, setSameState] = React.useState(true);
   const [dueDays, setDueDays] = React.useState("30");
-  const [lines, setLines] = React.useState<InvoiceLine[]>([{ item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }]);
+  const [lines, setLines] = React.useState<DraftLine[]>([{ item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }]);
   const [error, setError] = React.useState("");
   // The company's deals with their figures, won first: choosing one fills in who and what is invoiced.
   const crmDeals = useApi<ApiDeal[]>("/deals?limit=100&after_id=0");
@@ -3362,23 +3377,37 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
     if (!deal) return;
     setCustomer(deal.customerName);
     setCustomerCompany(deal.company ?? "");
-    setLines((current) => current.length === 1 && !current[0].item.trim() && !current[0].rate ? [{ ...current[0], item: deal.name, qty: 1, rate: Number(deal.amount) }] : current);
   }, [crmDeals.data]);
   const [chosenInitial, setChosenInitial] = React.useState(false);
   if (initialDeal && !chosenInitial && crmDeals.data) { setChosenInitial(true); chooseDeal(initialDeal); }
+  // The chosen deal's lines replace the lines only while they are blank or still the last deal's.
+  const dealItems = useApi<DealItem[]>(dealId ? `/deals/${encodeURIComponent(dealId)}/items` : null);
+  const [filled, setFilled] = React.useState<{ dealId: string; lines: DraftLine[] | null }>({ dealId: "", lines: null });
+  if (dealId && dealId !== filled.dealId && dealItems.data) {
+    const deal = crmDeals.data?.find((item) => item.id === dealId);
+    const untouched = lines === filled.lines || (lines.length === 1 && !lines[0].item.trim() && !lines[0].rate);
+    const next = deal && untouched ? dealInvoiceLines(deal, dealItems.data) : null;
+    setFilled({ dealId, lines: next });
+    if (next) setLines(next);
+  }
   const today = todayIso();
   const due = new Date(Date.parse(today) + Number(dueDays || 0) * 86400000).toISOString().slice(0, 10);
-  const preview = invoiceTotals({ sameState, lines, id: "", number: "", customer, customerCompany, date: today, dueDate: due, payments: [], createdBy: me });
+  const preview = invoiceTotals({ sameState, lines: lines.map((line) => ({ ...line, gstRate: line.gstRate ?? 0 })), id: "", number: "", customer, customerCompany, date: today, dueDate: due, payments: [], createdBy: me });
 
-  function update(index: number, patch: Partial<InvoiceLine>) {
+  function update(index: number, patch: Partial<DraftLine>) {
     setLines((current) => current.map((line, i) => i === index ? { ...line, ...patch } : line));
   }
   async function save() {
     if (customer.trim().length < 2) return setError("Enter the customer name.");
     if (lines.some((line) => line.item.trim().length < 2 || !/^\d{4,8}$/.test(line.hsn.trim()) || line.qty <= 0 || line.rate <= 0)) return setError("Each line needs an item, an HSN code (4 to 8 digits), a quantity and a rate above zero.");
+    const priced: InvoiceLine[] = [];
+    for (const line of lines) {
+      if (line.gstRate === null) return setError("Choose the GST rate for each line.");
+      priced.push({ ...line, gstRate: line.gstRate, item: line.item.trim(), hsn: line.hsn.trim() });
+    }
     const locked = periodLockProblem(today);
     if (locked) return setError(locked);
-    const created = await createInvoice({ customer: customer.trim(), customerCompany: customerCompany.trim(), dealId: dealId || undefined, date: today, dueDate: due, sameState, lines: lines.map((line) => ({ ...line, item: line.item.trim(), hsn: line.hsn.trim() })) }, me);
+    const created = await createInvoice({ customer: customer.trim(), customerCompany: customerCompany.trim(), dealId: dealId || undefined, date: today, dueDate: due, sameState, lines: priced }, me);
     if (created.error) return setError(created.error);
     toast.success(`Invoice ${created.number} created`);
     onClose();
@@ -3402,8 +3431,9 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
               <Input aria-label={`HSN ${index + 1}`} placeholder="HSN" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} />
               <Input aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => update(index, { qty: Number(e.target.value) })} />
               <Input aria-label={`Rate ${index + 1}`} type="number" min={0} value={line.rate} onChange={(e) => update(index, { rate: Number(e.target.value) })} />
-              <select aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select>
+              <select aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select>
               <Button variant="ghost" size="sm" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
+              {line.discount ? <p className="text-xs text-muted-foreground sm:col-span-6">Less {money(line.discount)} discount, before GST</p> : null}
             </div>
           ))}
           <Button variant="secondary" size="sm" className="w-fit" onClick={() => setLines((current) => [...current, { item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }])}>Add line</Button>

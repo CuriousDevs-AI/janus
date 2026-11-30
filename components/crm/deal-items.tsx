@@ -59,7 +59,7 @@ function fromItem(i: DealItem): LineItem {
     unitPrice: i.unitPrice,
     discountPct: i.discountPct,
     hsn: i.hsn ?? "",
-    unit: (i as DealItem & { unit?: string | null }).unit ?? "",
+    unit: i.unit ?? "",
     gstRate: String(Number(i.gstRate ?? 18)),
     listPrice: i.listPrice ?? null,
     priceBookName: i.priceBookName ?? null,

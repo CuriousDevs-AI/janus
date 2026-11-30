@@ -40,6 +40,19 @@ test.describe("A customer's order moves from Sales to Operations to Finance", ()
     expect(deal.stage).toBe("won");
   });
 
+  test("An invoice opened from the won deal carries the deal's lines, HSN and GST", async ({ browser }) => {
+    const deal = (await api("arjun", "GET", "/deals")).find((item: { name: string }) => item.name === "Agarwal monthly fabric");
+    await api("arjun", "POST", `/deals/${deal.id}/items`, { description: "Cotton fabric", quantity: "500", unitPrice: "170", hsn: "5208", gstRate: 5 });
+    const vikram = await signIn(browser, "vikram");
+    await open(vikram.page, `${workspaceUrl(FIN, "invoices")}&deal=${deal.id}`);
+    const dialog = vikram.page.getByRole("dialog");
+    await expect(field(dialog, "HSN 1")).toHaveValue("5208");
+    await expect(dialog).toContainText("₹89,250");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expectNoProblems(vikram);
+    await vikram.context.close();
+  });
+
   test("Vikram adds a warehouse and a branch", async ({ browser }) => {
     const vikram = await signIn(browser, "vikram");
     for (const [name, kind, address] of [["Bhiwandi warehouse", "Warehouse", "Plot 12, MIDC, Bhiwandi"], ["Surat branch", "Branch", "Ring Road, Surat"]]) {
