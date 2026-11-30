@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, EmailStr, Field, StringConstraints
 
+from janus_api.core.reports import Report
+
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=160)]
 Industry = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]
 
@@ -856,6 +858,25 @@ class AskOut(BaseModel):
     # Facts Janus suggested remembering; they wait for the owner's approval.
     suggested: list[str]
     createdAt: str
+    # The table under the answer for a report question, worked out by Janus (portfolio/reports).
+    report: Report | None = None
+
+
+class ReportIn(BaseModel):
+    """A question Janus rules answer on the page, asked for its report (if it is one)."""
+
+    question: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+    period: PeriodKey = "month"
+    companyId: Annotated[str, StringConstraints(max_length=20)] | None = None
+
+
+class ReportOut(BaseModel):
+    """The sentence and the report; both null when the question asks for no report."""
+
+    text: str | None
+    report: Report | None
 
 
 class KnowledgeItem(BaseModel):

@@ -346,6 +346,18 @@ async def closed(
     )
 
 
+async def workspaces(db: AsyncSession, tenant_id: int) -> list[tuple[int, str]]:
+    """The company's active CRM workspaces (id, name), the default first."""
+    from janus_api.crm.models import CrmWorkspace
+
+    rows = await db.execute(
+        select(CrmWorkspace.id, CrmWorkspace.name)
+        .where(CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.active.is_(True))
+        .order_by(CrmWorkspace.is_default.desc(), CrmWorkspace.name)
+    )
+    return [(int(i), str(n)) for i, n in rows.all()]
+
+
 async def deal_customer(db: AsyncSession, tenant_id: int, deal_id: int) -> int | None:
     """The customer (contact id) a deal belongs to, for other modules such as Finance."""
     found = await db.scalar(

@@ -384,3 +384,134 @@ async def test_compare_export_history_and_the_models_report(
     again = await _ask(client, boss, "download this as csv")
     assert len(sent) == calls and again["reportAction"] == "csv"
     assert again["report"]["kind"] == "sales_by_rep"
+
+
+# ── The Business chat ──
+async def _biz(client: httpx.AsyncClient, who: H, question: str, **extra: Any) -> dict[str, Any]:
+    got = await client.post(
+        "/v1/portfolio/intelligence/report", headers=who, json={"question": question, **extra}
+    )
+    assert got.status_code == 200, got.text
+    return dict(got.json())
+
+
+async def test_business_reports_match_the_portfolio_figures(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from janus_api.portfolio.periods import today_ist
+
+    owner, rahul, _priya, _ = await _world(client, mailbox, admin_engine)
+    boss = owner.headers
+    today = today_ist()
+    line = {"item": "Silk", "hsn": "1904", "qty": 1, "gst_rate": 0}
+    for key, customer, rate in (
+        ("i-1", "Kavya Silks", 150000_00),
+        ("i-2", "Rao Textiles", 50000_00),
+    ):
+        made = await client.post(
+            "/v1/finance/invoices",
+            headers={**boss, "Idempotency-Key": key},
+            json={
+                "customer": customer,
+                "invoice_date": today.isoformat(),
+                "due_date": (today + timedelta(days=15)).isoformat(),
+                "same_state": True,
+                "lines": [{**line, "rate_paise": rate}],
+            },
+        )
+        assert made.status_code == 201, made.text
+        if key == "i-1":
+            paid = await client.post(
+                f"/v1/finance/invoices/{made.json()['id']}/payments",
+                headers={**boss, "Idempotency-Key": "pay-1"},
+                json={
+                    "amount_paise": 40000_00,
+                    "method": "UPI",
+                    "reference": "UPI-1",
+                    "paid_on": today.isoformat(),
+                },
+            )
+            assert paid.status_code == 201, paid.text
+    summary = await client.get("/v1/portfolio/summary", headers=boss)
+    assert summary.status_code == 200, summary.text
+    company = next(c for c in summary.json()["companies"] if c["current"])
+    one = {"companyId": company["id"]}
+
+    # Top customers by sales before GST: ranked, with each one's share; the total is the period's.
+    top = await _biz(client, boss, "top 5 customers this month", **one)
+    rows = top["report"]["rows"]
+    assert [(r["customer"], r["sales"], r["share"]) for r in rows] == [
+        ("Kavya Silks", 150000, 75.0),
+        ("Rao Textiles", 50000, 25.0),
+    ]
+    assert top["report"]["totals"]["sales"] == float(company["period"]["current"]["invoiced"])
+    assert top["text"].startswith(
+        "Your top 2 customers this month, by sales before GST: Kavya Silks"
+    )
+    assert top["report"]["compare"]["rows"][0]["prev_sales"] == 0
+
+    # Invoiced, collected and owed by month: this month's row is the period's, and owed today is
+    # what customers owe now.
+    money = await _biz(client, boss, "collected vs owed by month", **one)
+    report = money["report"]
+    assert report["kind"] == "collections_by_month" and len(report["rows"]) == 6
+    now = report["rows"][-1]
+    assert now["invoiced"] == float(company["period"]["current"]["invoiced"]) == 200000
+    assert now["collected"] == float(company["period"]["current"]["collected"]) == 40000
+    assert now["owed"] == float(company["money"]["receivable"]) == 160000
+    assert report["chart"]["series"] == ["invoiced", "collected", "owed"]
+    fy = await _biz(client, boss, "sales and collections by month this financial year", **one)
+    assert (
+        fy["report"]["period"]["start"]
+        == date(today.year if today.month >= 4 else today.year - 1, 4, 1).isoformat()
+    )
+
+    # Sales by workspace: the workspaces add up to the company's won value.
+    spaces = await _biz(client, boss, "sales by workspace this month", **one)
+    assert spaces["report"]["kind"] == "sales_by_workspace"
+    won = sum(r["won_value"] or 0 for r in spaces["report"]["rows"])
+    assert won == float(company["period"]["current"]["wonValue"]) == 50000
+
+    # The CRM's reports, company-wide: the same as Sales Analytics for the owner.
+    stages = await _biz(client, boss, "pipeline by stage", **one)
+    pipe = await _get(client, boss, "pipeline")
+    assert [r["value"] for r in stages["report"]["rows"]] == [
+        _money(s["value"]) for s in pipe["stages"]
+    ]
+
+    # Not a report: nothing, and Janus rules answer on the page as before.
+    assert await _biz(client, boss, "how much profit did we make?", **one) == {
+        "text": None,
+        "report": None,
+    }
+    # Someone without the Portfolio gets nothing at all.
+    denied = await client.post(
+        "/v1/portfolio/intelligence/report", headers=rahul, json={"question": "top 5 customers"}
+    )
+    assert denied.status_code == 403
+
+    # A model's answer carries the same report, and is given its rows to quote.
+    saved = await client.put(
+        f"/v1/portfolio/companies/{company['id']}/ai/openai",
+        headers=boss,
+        json={"model": "gpt-4o-mini", "apiKey": "sk-test-key-1234"},
+    )
+    assert saved.status_code == 200, saved.text
+    sent: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return _said("Kavya Silks is the biggest customer.")
+
+    provider_transport(monkeypatch, respond)
+    asked = await client.post(
+        "/v1/portfolio/intelligence/ask",
+        headers=boss,
+        json={"question": "top 5 customers this month", "model": f"{company['id']}:openai", **one},
+    )
+    assert asked.status_code == 200, asked.text
+    assert asked.json()["report"]["rows"] == rows and asked.json()["report"]["source"] == "ai"
+    assert "Report “Top 2 customers by sales, this month”" in sent[0]["messages"][0]["content"]
