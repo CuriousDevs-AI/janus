@@ -5,6 +5,8 @@ export class APIError extends Error {
     message: string,
     public status: number,
     public code: string,
+    /** What the screen needs to act on the error, e.g. the existing record to open instead. */
+    public detail?: Record<string, string>,
   ) {
     super(message);
   }
@@ -54,6 +56,7 @@ async function responseError(response: Response) {
     data?.error?.message || "Request failed. Please try again.",
     response.status,
     data?.error?.code || "request_failed",
+    data?.error?.detail && typeof data.error.detail === "object" ? data.error.detail : undefined,
   );
 }
 

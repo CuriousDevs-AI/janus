@@ -16,9 +16,11 @@ import {
   Tag,
   MessageCircle,
   User,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
+import { AddCustomerDialog } from "@/components/crm/add-customer-dialog";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
@@ -157,6 +159,7 @@ export default function CustomersPage() {
     null,
   );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [adding, setAdding] = useState(false);
   const [bulkUpdating, setBulkUpdating] = useState(false);
 
   const DRAWER_MIN = 420;
@@ -348,6 +351,12 @@ export default function CustomersPage() {
         description={crmLabel ? `Every customer in ${crmLabel}.` : "Every customer across your pipeline."}
         actions={
           <>
+          {canWrite && (
+            <Button size="sm" onClick={() => setAdding(true)}>
+              <UserPlus className="size-3.5" />
+              Add customer
+            </Button>
+          )}
           <ExportMenu kind="customers" query={`${apiFilters}${sortParam}`} total={loadedPage?.total} />
           <Button
             size="sm"
@@ -1008,6 +1017,15 @@ export default function CustomersPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {canWrite && (
+        <AddCustomerDialog
+          open={adding}
+          onOpenChange={setAdding}
+          onAdded={(id) => { pages.first(); reload(); setSelectedContactId(id); }}
+          onOpenExisting={(id) => setSelectedContactId(id)}
+        />
+      )}
 
       {/* ── Detail drawer (resizable) ── */}
       <Sheet open={!!selectedContactId} onOpenChange={(open) => !open && setSelectedContactId(null)}>
