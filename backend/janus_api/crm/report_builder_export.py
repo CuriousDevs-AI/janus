@@ -5,8 +5,9 @@ same rows, the same totals, and a line naming any column their role hides. The p
 buttons and the scheduled emails (crm/report_builder_mail.py) use the same two functions, so a
 file never holds more than the person it is made for may see.
 
-The PDF is drawn with fpdf2 like quotations (crm/quotes_doc.py); its core fonts are Latin-1, so
-rupees read "Rs" and other scripts are replaced (the CSV keeps them as typed).
+The PDF is drawn with fpdf2 like quotations (crm/quotes_doc.py), in Noto Sans with Noto Sans
+Devanagari (core/pdf_fonts), so Hindi and the rupee sign print as typed; without those fonts it
+falls back to the Latin-1 core fonts ("Rs.", other scripts replaced).
 """
 
 import csv
@@ -19,6 +20,7 @@ from fpdf import FPDF
 from fpdf.fonts import FontFace
 
 from janus_api.core import calendar as cal
+from janus_api.core import pdf_fonts
 from janus_api.core.reports import Report, ReportColumn
 from janus_api.crm import report_builder as rb
 from janus_api.crm.quotes_doc import _t
@@ -42,11 +44,12 @@ def indian(value: float) -> str:
 
 
 def cell(value: Any, kind: str) -> str:
-    """A value as the report page shows it: Rs 1,25,000, 12%, 3.5."""
+    """A value as the report page shows it: ₹1,25,000, 12%, 3.5."""
     if value is None or value == "":
         return "-"
     if kind == "money" and isinstance(value, (int, float)):
-        return "Rs " + indian(value)
+        # Rs without the Unicode PDF fonts (core/pdf_fonts), as files were before them.
+        return ("₹" if pdf_fonts.unicode() else "Rs ") + indian(value)
     if kind == "percent":
         return f"{value}%"
     if isinstance(value, float):
@@ -139,13 +142,14 @@ class _Pdf(FPDF):
     def __init__(self, title: str, stamp: str, landscape: bool) -> None:
         super().__init__(orientation="L" if landscape else "P", format="A4", unit="mm")
         self.report_title, self.stamp = title, stamp
+        self.janus_font = pdf_fonts.setup(self)
         self.set_auto_page_break(auto=True, margin=16)
         self.set_margins(10, 10, 10)
         self.alias_nb_pages()
 
     def footer(self) -> None:
         self.set_y(-11)
-        self.set_font("Helvetica", "", 7)
+        self.set_font(self.janus_font, "", 7)
         self.set_text_color(110)
         self.cell(
             0, 4,
@@ -167,26 +171,26 @@ def to_pdf(out: rb.RunOut, company: str = "") -> bytes:
     pdf.add_page()
     width = pdf.epw
     if company:
-        pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_font(pdf.janus_font, "", 8.5)
         pdf.set_text_color(90)
         pdf.cell(width, 4.5, _t(company), new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(0)
-    pdf.set_font("Helvetica", "B", 14)
+    pdf.set_font(pdf.janus_font, "B", 14)
     pdf.multi_cell(width, 7, _t(report.title), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(1)
     for label, value in about(out)[1:]:
-        pdf.set_font("Helvetica", "B", 8.5)
+        pdf.set_font(pdf.janus_font, "B", 8.5)
         pdf.cell(22, 4.5, _t(label))
-        pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_font(pdf.janus_font, "", 8.5)
         pdf.multi_cell(width - 22, 4.5, _t(value), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
 
     if not columns or not report.rows:
-        pdf.set_font("Helvetica", "I", 9)
+        pdf.set_font(pdf.janus_font, "I", 9)
         pdf.cell(width, 6, "Nothing matches this report.", new_x="LMARGIN", new_y="NEXT")
     else:
         size = 8 if len(columns) <= 8 else 6.5
-        pdf.set_font("Helvetica", "", size)
+        pdf.set_font(pdf.janus_font, "", size)
         numeric = [c.type in ("money", "number", "percent") for c in columns]
         align = tuple("RIGHT" if n else "LEFT" for n in numeric)
         # The first column (a name or a group) gets a little more room.
@@ -214,7 +218,7 @@ def to_pdf(out: rb.RunOut, company: str = "") -> bytes:
                     line.cell(_t(value if i == 0 else cell(value, c.type)), style=bold)
     if report.note:
         pdf.ln(3)
-        pdf.set_font("Helvetica", "I", 7.5)
+        pdf.set_font(pdf.janus_font, "I", 7.5)
         pdf.set_text_color(90)
         pdf.multi_cell(width, 4, _t(report.note), new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(0)

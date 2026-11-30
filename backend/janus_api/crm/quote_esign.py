@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
-from janus_api.core import blobstore, email
+from janus_api.core import blobstore, email, pdf_fonts
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
@@ -155,12 +155,13 @@ def certificate_pdf(
     events: list[CrmQuoteEvent],
 ) -> bytes:
     pdf = FPDF(format="A4", unit="mm")
+    font = pdf_fonts.setup(pdf)
     pdf.set_margins(14, 14, 14)
     pdf.set_auto_page_break(auto=True, margin=16)
     pdf.add_page()
-    pdf.set_font("Helvetica", "B", 13)
+    pdf.set_font(font, "B", 13)
     pdf.cell(0, 7, "Signature page and audit certificate", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 8.5)
+    pdf.set_font(font, "", 8.5)
     seller = (document.get("seller") or {}).get("name") or ""
     pdf.multi_cell(
         0,
@@ -177,7 +178,7 @@ def certificate_pdf(
     pdf.multi_cell(0, 4.5, _t(KIND), fill=True, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
     for sig, png in signatures:
-        pdf.set_font("Helvetica", "B", 10)
+        pdf.set_font(font, "B", 10)
         title = "Signed by the customer" if sig.party == "customer" else "Countersigned for "
         if sig.party == "company":
             title += seller or "the company"
@@ -187,7 +188,7 @@ def certificate_pdf(
         pdf.set_draw_color(180)
         pdf.line(pdf.l_margin, top + 23, pdf.l_margin + 55, top + 23)
         pdf.set_xy(pdf.l_margin + 60, top)
-        pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_font(font, "", 8.5)
         rows = [
             ("Name", sig.signer_name + (f", {sig.signer_title}" if sig.signer_title else "")),
             ("Email", sig.signer_email or "-"),
@@ -204,16 +205,16 @@ def certificate_pdf(
         ]
         for label, value in rows:
             pdf.set_x(pdf.l_margin + 60)
-            pdf.set_font("Helvetica", "B", 7.5)
-            pdf.cell(32, 4, _t(label))
-            pdf.set_font("Helvetica", "", 7.5)
+            pdf.set_font(font, "B", 7.5)
+            pdf.cell(36, 4, _t(label))
+            pdf.set_font(font, "", 7.5)
             pdf.multi_cell(0, 4, _t(value), new_x="LMARGIN", new_y="NEXT")
         pdf.set_y(max(pdf.get_y(), top + 26))
         if sig.party == "customer" and sig.consent:
-            pdf.set_font("Helvetica", "I", 7.5)
+            pdf.set_font(font, "I", 7.5)
             pdf.multi_cell(0, 4, _t(f'They agreed: "{sig.consent}"'), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(3)
-    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_font(font, "B", 10)
     pdf.cell(0, 6, "Document fingerprints", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Courier", "", 7.5)
     pdf.multi_cell(
@@ -227,7 +228,7 @@ def certificate_pdf(
         new_x="LMARGIN",
         new_y="NEXT",
     )
-    pdf.set_font("Helvetica", "", 7.5)
+    pdf.set_font(font, "", 7.5)
     pdf.multi_cell(
         0,
         4,
@@ -237,9 +238,9 @@ def certificate_pdf(
         new_y="NEXT",
     )
     pdf.ln(2)
-    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_font(font, "B", 10)
     pdf.cell(0, 6, "Audit trail", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 7.5)
+    pdf.set_font(font, "", 7.5)
     for ev in events:
         label = EVENT_LABELS.get(ev.kind, ev.kind.replace("_", " ").capitalize())
         who = f" - {ev.actor_label}" if ev.actor_label else ""

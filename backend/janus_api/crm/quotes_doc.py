@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
-from janus_api.core import blobstore, gst
+from janus_api.core import blobstore, gst, pdf_fonts
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import quote_schemas as qs
@@ -339,42 +339,27 @@ async def pdf_of(db: AsyncSession, quote: CrmQuote, version: int | None) -> tupl
 
 
 # ---------------------------------------------------------------------------------------------
-# PDF (fpdf2, A4). The core fonts are Latin-1, so amounts read "Rs." and other scripts are
-# replaced; the on-screen document shows them as typed.
+# PDF (fpdf2, A4). Noto Sans with Noto Sans Devanagari (core/pdf_fonts): Hindi and the rupee
+# sign print as typed. Without those fonts, the Latin-1 core fonts as before ("Rs.").
 # ---------------------------------------------------------------------------------------------
-
-_SUBS = {
-    "₹": "Rs.",
-    "–": "-",
-    "—": "-",
-    "‘": "'",
-    "’": "'",
-    "“": '"',
-    "”": '"',
-    "…": "...",
-    "•": "-",
-    "×": "x",
-}
 
 
 def _t(value: Any) -> str:
-    text = str(value or "")
-    for a, b in _SUBS.items():
-        text = text.replace(a, b)
-    return text.encode("latin-1", "replace").decode("latin-1")
+    return pdf_fonts.text(value)
 
 
 class _Pdf(FPDF):
     def __init__(self, number: str, sha: str | None) -> None:
         super().__init__(format="A4", unit="mm")
         self.number, self.sha = number, sha
+        self.janus_font = pdf_fonts.setup(self)
         self.set_auto_page_break(auto=True, margin=18)
         self.set_margins(12, 12, 12)
         self.alias_nb_pages()
 
     def footer(self) -> None:
         self.set_y(-13)
-        self.set_font("Helvetica", "", 7)
+        self.set_font(self.janus_font, "", 7)
         self.set_text_color(110)
         ref = f" | Document {self.sha[:12]}" if self.sha else " | DRAFT - not sent"
         self.cell(
@@ -432,11 +417,11 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
             pdf.set_y(top + 18)
         except Exception:  # noqa: BLE001 - a bad logo must not stop the quote
             pdf.set_y(top)
-    pdf.set_font("Helvetica", "B", 13)
+    pdf.set_font(pdf.janus_font, "B", 13)
     pdf.cell(width * 0.6, 6, _t(seller.get("name") or "Company name not recorded"))
-    pdf.set_font("Helvetica", "B", 16)
+    pdf.set_font(pdf.janus_font, "B", 16)
     pdf.cell(width * 0.4, 6, "QUOTATION", align="R", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 8.5)
+    pdf.set_font(pdf.janus_font, "", 8.5)
     meta = [
         f"No. {doc['number']}" + (f"  (Revision {doc['version']})" if doc["version"] > 1 else ""),
         f"Date: {_date(issued) if issued else 'Draft, not yet sent'}",
@@ -451,7 +436,7 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
     pdf.multi_cell(width * 0.45, 4.2, _t("\n".join(meta)), align="R")
     pdf.set_y(y + 1)
     if doc.get("title"):
-        pdf.set_font("Helvetica", "I", 9)
+        pdf.set_font(pdf.janus_font, "I", 9)
         pdf.multi_cell(width * 0.55, 4.5, _t(doc["title"]))
     pdf.set_y(max(pdf.get_y(), y + 4.2 * len(meta)) + 3)
     pdf.set_draw_color(160)
@@ -466,16 +451,16 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
     bottom = y
     for i, (title, lines) in enumerate(blocks):
         pdf.set_xy(pdf.l_margin + i * col, y)
-        pdf.set_font("Helvetica", "B", 7.5)
+        pdf.set_font(pdf.janus_font, "B", 7.5)
         pdf.set_text_color(90)
         pdf.cell(col - 3, 4, title.upper(), new_x="LEFT", new_y="NEXT")
         pdf.set_text_color(0)
-        pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_font(pdf.janus_font, "", 8.5)
         pdf.multi_cell(col - 3, 4, _t("\n".join(lines)), new_x="LEFT", new_y="NEXT")
         bottom = max(bottom, pdf.get_y())
     pdf.set_y(bottom + 3)
 
-    pdf.set_font("Helvetica", "", 8)
+    pdf.set_font(pdf.janus_font, "", 8)
     inter = doc["mode"] == "inter"
     headings = ["#", "Description", "HSN/SAC", "Qty", "Rate", "Disc.", "Taxable", "GST %"]
     widths = (6, 64, 18, 16, 22, 16, 26, 18)
@@ -505,9 +490,9 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
     pdf.ln(2)
 
     # Rate-wise tax summary.
-    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.set_font(pdf.janus_font, "B", 8.5)
     pdf.cell(0, 5, "Tax summary", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 8)
+    pdf.set_font(pdf.janus_font, "", 8)
     tax_heads = (
         ["GST rate", "Taxable value", "IGST"]
         if inter
@@ -541,13 +526,13 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
         rows.append(("IGST", totals["igst"]))
     elif doc["mode"] == "intra":
         rows += [("CGST", totals["cgst"]), ("SGST", totals["sgst"])]
-    rows.append(("Total (Rs.)", totals["total"]))
+    rows.append(("Total (₹)", totals["total"]))
     x = pdf.l_margin + width - 75
     for label, value in rows:
         last = label.startswith("Total")
         pdf.set_x(x)
-        pdf.set_font("Helvetica", "B" if last else "", 9.5 if last else 8.5)
-        pdf.cell(40, 5, label)
+        pdf.set_font(pdf.janus_font, "B" if last else "", 9.5 if last else 8.5)
+        pdf.cell(40, 5, _t(label))
         pdf.cell(
             35,
             5,
@@ -556,12 +541,12 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
             new_x="LMARGIN",
             new_y="NEXT",
         )
-    pdf.set_font("Helvetica", "I", 8.5)
+    pdf.set_font(pdf.janus_font, "I", 8.5)
     pdf.multi_cell(0, 4.5, _t(doc["amountInWords"]), new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 8)
+    pdf.set_font(pdf.janus_font, "", 8)
     pdf.multi_cell(0, 4, _t(doc["gstBasis"]), new_x="LMARGIN", new_y="NEXT")
     if doc.get("legend"):
-        pdf.set_font("Helvetica", "B", 8)
+        pdf.set_font(pdf.janus_font, "B", 8)
         pdf.multi_cell(0, 4, _t(doc["legend"]), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
 
@@ -572,16 +557,16 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
         ("Notes", "notes"),
     ):
         if doc.get(key):
-            pdf.set_font("Helvetica", "B", 8.5)
+            pdf.set_font(pdf.janus_font, "B", 8.5)
             pdf.cell(0, 5, title, new_x="LMARGIN", new_y="NEXT")
-            pdf.set_font("Helvetica", "", 8)
+            pdf.set_font(pdf.janus_font, "", 8)
             pdf.multi_cell(0, 4, _t(doc[key]), new_x="LMARGIN", new_y="NEXT")
             pdf.ln(1)
     bank = doc.get("bank")
     if bank:
-        pdf.set_font("Helvetica", "B", 8.5)
+        pdf.set_font(pdf.janus_font, "B", 8.5)
         pdf.cell(0, 5, "Bank details", new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("Helvetica", "", 8)
+        pdf.set_font(pdf.janus_font, "", 8)
         parts = [
             ("Bank", bank.get("bankName")),
             ("Account name", bank.get("accountName")),
@@ -595,11 +580,11 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
         )
         pdf.ln(1)
     if doc.get("supersedes"):
-        pdf.set_font("Helvetica", "I", 8)
+        pdf.set_font(pdf.janus_font, "I", 8)
         pdf.multi_cell(0, 4, _t(doc["supersedes"]), new_x="LMARGIN", new_y="NEXT")
     sign = doc.get("signatory") or {}
     pdf.ln(6)
-    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.set_font(pdf.janus_font, "B", 8.5)
     pdf.cell(
         0,
         5,
@@ -609,7 +594,7 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
         new_y="NEXT",
     )
     pdf.ln(8)
-    pdf.set_font("Helvetica", "", 8)
+    pdf.set_font(pdf.janus_font, "", 8)
     who = " - ".join(p for p in (sign.get("name"), sign.get("title")) if p)
     pdf.cell(0, 4, _t(who or "Authorised Signatory"), align="R", new_x="LMARGIN", new_y="NEXT")
     if who:
