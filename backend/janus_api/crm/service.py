@@ -551,7 +551,8 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
     if f.not_contacted:
         where.append(Lead.stage == "new")
         where.append(text("leads.first_touched_at IS NULL"))
-    if f.grade is not None:
+    # A grade filter would tell a lead score hidden from the asker (field access): it is ignored.
+    if f.grade is not None and searchable("score"):
         from janus_api.crm.models import LeadScore
 
         where.append(
