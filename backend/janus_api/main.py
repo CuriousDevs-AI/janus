@@ -45,6 +45,8 @@ from janus_api.crm.router import router as crm_router
 from janus_api.crm.scoring_router import router as crm_lead_scoring_router
 from janus_api.crm.sequences_router import router as sequences_router
 from janus_api.crm.views import router as crm_views_router
+from janus_api.developers.public import app as public_api
+from janus_api.developers.router import router as developers_router
 from janus_api.finance.bills import router as finance_bills_router
 from janus_api.finance.books import router as finance_books_router
 from janus_api.finance.funds import router as finance_funds_router
@@ -174,6 +176,10 @@ app.include_router(support_router, dependencies=[workspace_on("customer_support"
 app.include_router(operations_router, dependencies=[workspace_on("operations_inventory")])
 app.include_router(team_router)
 app.include_router(knowledge_router)
+# Business → Developers (keys and webhooks), and the public API those keys call, with its own
+# OpenAPI document at /public/v1/openapi.json and docs at /public/v1/docs.
+app.include_router(developers_router)
+app.mount("/public/v1", public_api)
 
 
 @app.get("/health")

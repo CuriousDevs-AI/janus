@@ -57,6 +57,7 @@ PREFIXES: dict[str, tuple[str, ...]] = {
         "csv",
         "account",
         "source",
+        "api",
     ),
     "chats": ("whatsapp", "channel", "chat"),
     "money": ("finance", "billing", "vendor_bank"),
@@ -73,6 +74,8 @@ PREFIXES: dict[str, tuple[str, ...]] = {
         "knowledge",
         "company",
         "api_key",
+        "developer_key",
+        "webhook",
     ),
     "support": ("support",),
     "operations": ("operations",),
@@ -260,7 +263,10 @@ def _event(row: AuditLog, people: dict[int, Any], said: dict[int, str] | None = 
         area=_area(row.action),
         what=(said or {}).get(row.id) or _words(row.action),
         action=row.action,
-        who=people[row.user_id].name if row.user_id in people else None,
+        # A write made with a company API key (developers/keys.py) shows the key as who did it.
+        who=f"API key {row.details['api_key']}"
+        if (row.details or {}).get("api_key")
+        else (people[row.user_id].name if row.user_id in people else None),
         whoId=str(row.user_id) if row.user_id else None,
         ip=row.ip,
         details=details_out(row.details),
