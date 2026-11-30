@@ -1185,7 +1185,12 @@ async def list_routes(
 
 async def route_summaries(db: AsyncSession, tenant_id: int) -> list[schemas.RouteSummaryOut]:
     """The routes switched on in CRM & Sales, readable by anyone who works leads."""
-    routes = [r for r in await list_routes(db, tenant_id) if r.enabled]
+    def shown(route: schemas.RouteOut) -> bool:
+        # Importers and sources outside CRM & Sales are not switched on per CRM: not listed.
+        spec = registry.PLUGINS.get(route.plugin)
+        return spec is not None and spec.routable and "crm_sales" in spec.workspaces
+
+    routes = [r for r in await list_routes(db, tenant_id) if r.enabled and shown(r)]
     if not routes:
         return []
     connections = {c.id: c for c in await _connection_rows(db, tenant_id)}
