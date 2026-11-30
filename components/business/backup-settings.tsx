@@ -134,8 +134,8 @@ function BackupsCard({ data, onChange }: { data: Overview; onChange: () => void 
         {item.status === "failed" && <Button size="icon" variant="ghost" aria-label="Delete backup" onClick={() => void remove(item)}><Trash2 /></Button>}
       </li>)}</ul>}
     <p className="mt-3 text-[11px] text-muted-foreground">Making, downloading, restoring and deleting a backup are all recorded in the audit log with who did it. Downloading asks for your password again (and your 2-step code if you use one).</p>
-    <DownloadDialog key={download?.id ?? "none"} backup={download} onClose={() => { setDownload(null); onChange(); }} />
-    <RestoreDialog key={restore?.id ?? "none"} backup={restore} onClose={() => { setRestore(null); onChange(); }} />
+    <DownloadDialog key={`download-${download?.id ?? "none"}`} backup={download} onClose={() => { setDownload(null); onChange(); }} />
+    <RestoreDialog key={`restore-${restore?.id ?? "none"}`} backup={restore} onClose={() => { setRestore(null); onChange(); }} />
   </SectionCard>;
 }
 
