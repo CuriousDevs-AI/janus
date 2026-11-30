@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated, Literal, Self, get_args
+from typing import Annotated, Any, Literal, Self, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -58,6 +58,13 @@ class BusinessHours(BaseModel):
         if self.start == self.end:
             raise ValueError("Start and end must differ; overnight hours are allowed")
         return self
+
+
+def business_hours_of(stored: dict[str, Any] | None) -> BusinessHours:
+    """The tenant's business_hours JSON also keeps the setup wizard's finished steps; read only
+    the hours from it."""
+    stored = stored or {}
+    return BusinessHours(start=stored.get("start", "09:00"), end=stored.get("end", "18:00"))
 
 
 class WorkspaceOut(BaseModel):

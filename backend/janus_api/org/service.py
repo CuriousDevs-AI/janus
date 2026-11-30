@@ -528,7 +528,7 @@ def workspace_out(tenant: Tenant) -> schemas.WorkspaceOut:
         industry=tenant.industry,
         companySize=tenant.company_size,
         timezone=tenant.timezone,
-        businessHours=schemas.BusinessHours(**tenant.business_hours),
+        businessHours=schemas.business_hours_of(tenant.business_hours),
         defaultChannel=tenant.default_channel,
     )
 

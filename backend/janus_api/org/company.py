@@ -39,6 +39,9 @@ from janus_api.org.schemas import (
     date_format,
     number_locale,
 )
+from janus_api.org.schemas import (
+    business_hours_of as _hours,
+)
 from janus_api.org.service import membership
 from janus_api.portfolio import schemas as portfolio
 from janus_api.portfolio.compliance import plan as compliance
@@ -188,7 +191,7 @@ async def read_profile(db: AsyncSession, actor: Actor) -> CompanyProfileOut:
         country=tenant.country or "India",
         timezone=tenant.timezone,
         fiscalYearStart=tenant.fiscal_year_start or "04-01",
-        businessHours=BusinessHours(**tenant.business_hours),
+        businessHours=_hours(tenant.business_hours),
         dateFormat=date_format(tenant.date_format),
         defaultLanguage=number_locale(tenant.default_language),
         currency=tenant.currency or "INR",
@@ -231,7 +234,7 @@ async def update_profile(
         if key in sent and sent[key] is not None and getattr(tenant, column) != sent[key]:
             setattr(tenant, column, sent[key])
             changed.append(key)
-    if data.businessHours is not None and data.businessHours.model_dump() != tenant.business_hours:
+    if data.businessHours is not None and data.businessHours != _hours(tenant.business_hours):
         tenant.business_hours = {**(tenant.business_hours or {}), **data.businessHours.model_dump()}
         changed.append("businessHours")
     if data.registration is not None:
