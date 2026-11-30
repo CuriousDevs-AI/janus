@@ -43,10 +43,25 @@ export interface CoRecord {
   title: string;
   values: Record<string, unknown>;
   links: Record<string, CoLink>;
+  /** Why the record needs someone to look at it, e.g. a required link whose record was deleted. */
+  attention: string | null;
   createdBy: string | null;
   updatedBy: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** A record type an admin removed: hidden from everyone, its records kept until restored or deleted for good. */
+export interface RemovedObject {
+  key: string;
+  name: string;
+  plural: string;
+  icon: string;
+  description: string;
+  records: number;
+  removedAt: string;
+  /** Other record types whose lookup fields point at this one; while any do, it cannot be deleted for good. */
+  linkedBy: string[];
 }
 
 export interface CoRecordPage { items: CoRecord[]; total: number; page: number; size: number }

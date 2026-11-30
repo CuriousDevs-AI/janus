@@ -17,8 +17,9 @@ import { CoIcon } from "@/components/crm/custom-objects/co-icon";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   CO_FIELD_TYPES, CO_ICONS, LOOKUP_TARGETS, fieldKey,
-  type CoAction, type CoField, type CoFieldType, type CoLookupTarget, type CustomObject,
+  type CoAction, type CoField, type CoFieldType, type CoLookupTarget, type CustomObject, type RemovedObject,
 } from "@/lib/custom-objects";
+import { formatDate } from "@/lib/format";
 
 const selectClass = "h-8 w-full border border-input bg-surface px-2 text-sm text-foreground";
 const ACTIONS: { value: CoAction; label: string }[] = [
@@ -81,6 +82,7 @@ export function CustomObjectsSettings() {
   const allowed = can(session, "settings:manage");
   const objects = useApi<CustomObject[]>(allowed ? "/custom-objects/manage" : null);
   const roles = useApi<RoleRow[]>(allowed ? "/roles" : null);
+  const removed = useApi<RemovedObject[]>(allowed ? "/custom-objects/manage/removed" : null);
   const [draft, setDraft] = React.useState<ObjectDraft | null>(null);
 
   if (!allowed) return <p className="py-8 text-sm text-muted-foreground">Only people who manage the company&apos;s settings can set up custom objects.</p>;
@@ -88,11 +90,12 @@ export function CustomObjectsSettings() {
   const crmRoles = (roles.data ?? []).filter((r) => r.permissions.includes("leads:read_own"));
 
   async function remove(obj: CustomObject) {
-    if (!window.confirm(`Remove ${obj.plural}? Its list leaves the menu for everyone and its ${obj.records ?? 0} records are no longer shown anywhere.`)) return;
+    if (!window.confirm(`Remove ${obj.plural}? Its list leaves the menu for everyone and its ${obj.records ?? 0} records are no longer shown anywhere. The records are kept: you can restore it from Removed record types below.`)) return;
     try {
       await api(`/custom-objects/${obj.key}`, { method: "DELETE" });
       toast.success(`${obj.plural} removed`);
       objects.reload();
+      removed.reload();
       window.dispatchEvent(new Event("janus:custom-objects-changed"));
     } catch (e) {
       toast.error(message(e));
@@ -146,6 +149,11 @@ export function CustomObjectsSettings() {
           </Table>
         </div>
       )}
+      <RemovedTypes
+        rows={removed.data ?? []}
+        error={removed.error}
+        onChanged={() => { objects.reload(); removed.reload(); window.dispatchEvent(new Event("janus:custom-objects-changed")); }}
+      />
       {draft && (
         <ObjectDialog
           draft={draft}
@@ -156,6 +164,106 @@ export function CustomObjectsSettings() {
         />
       )}
     </div>
+  );
+}
+
+/** Record types an admin removed: hidden from everyone with their records kept. Restore brings
+ * one back as it was; Delete for good removes it and its records once nothing links to it. */
+function RemovedTypes({ rows, error, onChanged }: { rows: RemovedObject[]; error?: string | null; onChanged: () => void }) {
+  const [busy, setBusy] = React.useState<string | null>(null);
+  const [purging, setPurging] = React.useState<RemovedObject | null>(null);
+  const [typed, setTyped] = React.useState("");
+  if (!rows.length && !error) return null;
+
+  async function restore(obj: RemovedObject) {
+    setBusy(obj.key);
+    try {
+      await api(`/custom-objects/${obj.key}/restore`, { method: "POST" });
+      toast.success(`${obj.plural} restored with ${obj.records} record${obj.records === 1 ? "" : "s"}`);
+      onChanged();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function purge() {
+    if (!purging) return;
+    setBusy(purging.key);
+    try {
+      await api(`/custom-objects/${purging.key}/purge`, { method: "POST", body: JSON.stringify({ confirm: typed }) });
+      toast.success(`${purging.plural} and its records deleted for good`);
+      setPurging(null);
+      onChanged();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const matches = purging != null && typed.trim().replace(/\s+/g, " ").toLowerCase() === purging.plural.toLowerCase();
+  return (
+    <section className="mt-6 flex flex-col gap-2 border-t border-border pt-4">
+      <h3 className="text-sm font-semibold">Removed record types</h3>
+      <p className="text-xs text-muted-foreground">Hidden from everyone, with their records kept. Restore one to bring back its list and records as they were, or delete it for good.</p>
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      <div className="overflow-x-auto">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Record type</TableHead>
+              <TableHead>Records</TableHead>
+              <TableHead className="hidden sm:table-cell">Removed</TableHead>
+              <TableHead className="w-48">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((obj) => (
+              <TableRow key={obj.key}>
+                <TableCell>
+                  <span className="inline-flex items-center gap-2 font-medium text-muted-foreground"><CoIcon name={obj.icon} className="size-4" />{obj.plural}</span>
+                  {obj.linkedBy.length > 0 && <p className="mt-0.5 text-[11px] text-muted-foreground">Linked from {obj.linkedBy.join(", ")}</p>}
+                </TableCell>
+                <TableCell className="text-xs">{obj.records}</TableCell>
+                <TableCell className="hidden text-xs text-muted-foreground sm:table-cell">{formatDate(obj.removedAt)}</TableCell>
+                <TableCell>
+                  <div className="flex flex-wrap gap-1">
+                    <Button size="sm" variant="secondary" disabled={busy === obj.key} onClick={() => void restore(obj)}>Restore</Button>
+                    <Button size="sm" variant="ghost" className="text-danger" disabled={busy === obj.key || obj.linkedBy.length > 0}
+                      title={obj.linkedBy.length ? `Remove the link field in ${obj.linkedBy.join(", ")} first` : undefined}
+                      onClick={() => { setTyped(""); setPurging(obj); }}>Delete for good</Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      {purging && (
+        <Dialog open onOpenChange={(open) => { if (!open) setPurging(null); }}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Delete {purging.plural} for good?</DialogTitle>
+              <DialogDescription>
+                This deletes the record type and all {purging.records} of its record{purging.records === 1 ? "" : "s"}, with their links to leads, deals and customers. It cannot be undone.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="co-purge">Type <strong>{purging.plural}</strong> to confirm</Label>
+              <Input id="co-purge" autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />
+            </div>
+            <DialogFooter>
+              <Button variant="secondary" onClick={() => setPurging(null)}>Cancel</Button>
+              <Button variant="destructive" disabled={!matches || busy === purging.key} onClick={() => void purge()}>
+                {busy === purging.key ? "Deleting…" : "Delete for good"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </section>
   );
 }
 
