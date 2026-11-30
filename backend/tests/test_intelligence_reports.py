@@ -18,6 +18,11 @@ from tests.helpers import accept_new, invite, signup
 from tests.test_ai import provider_transport
 from tests.test_ai_actions import _said, _tool_call
 
+LAST_MONTH = (
+    "((date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') - interval '1 month')"
+    " + interval '12 hours') AT TIME ZONE 'Asia/Kolkata'"
+)
+
 H = dict[str, str]
 
 
@@ -163,17 +168,16 @@ async def _world(
     lost_lead = await _lead(client, owner.headers, "Qureshi Rayon", "9811100005", "manual")
     lost = await _deal(client, owner.headers, lost_lead, "15000", "proposal")
     await _lead(client, priya, "Das Traders", "9811100003", "website")
-    # Last month's win, and the lost deal.
+    # Last month's win, and the lost deal. Noon on the 1st of last month (India time): inside
+    # "the same days last month" whatever today's date is (on the 1st that is the 1st alone).
     await _sql(
         admin,
-        "UPDATE leads SET created_at = date_trunc('month', now()) - interval '20 days'"
-        " WHERE id = :l",
+        f"UPDATE leads SET created_at = {LAST_MONTH} WHERE id = :l",
         l=int(older),
     )
     await _sql(
         admin,
-        "UPDATE deals SET won_at = date_trunc('month', now()) - interval '20 days',"
-        " created_at = date_trunc('month', now()) - interval '20 days' WHERE id = :d",
+        f"UPDATE deals SET won_at = {LAST_MONTH}, created_at = {LAST_MONTH} WHERE id = :d",
         d=old_deal,
     )
     await _sql(
