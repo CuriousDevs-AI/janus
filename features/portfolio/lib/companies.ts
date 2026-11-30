@@ -99,10 +99,21 @@ export function attentionOf(list: PortfolioCompany[]) {
 
 export type WithMoney = PortfolioCompany & { money: NonNullable<PortfolioCompany["money"]> };
 
-/** How many months the period's days come to, for scaling a monthly figure such as payroll. */
+/** How many calendar months the period's days come to, for scaling a monthly figure such as payroll:
+ * a whole month is exactly 1 (November's salaries are one month's payroll, not 30 / 30.44 of it), and
+ * part of a month is its share of that month's days. The server works it out the same way
+ * (portfolio/periods.py months_in), so the chat and the attention lines agree. */
 export function monthsIn(period: { start: string; end: string }) {
-  const days = (Date.parse(`${period.end}T00:00:00Z`) - Date.parse(`${period.start}T00:00:00Z`)) / 864e5 + 1;
-  return days / 30.44;
+  const end = Date.parse(`${period.end}T00:00:00Z`);
+  let day = new Date(`${period.start}T00:00:00Z`);
+  let total = 0;
+  while (day.getTime() <= end) {
+    const lastOfMonth = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0));
+    const last = Math.min(end, lastOfMonth.getTime());
+    total += ((last - day.getTime()) / 864e5 + 1) / lastOfMonth.getUTCDate();
+    day = new Date(last + 864e5);
+  }
+  return total;
 }
 
 /** Payroll for the period: the salaries posted to the books where every month of it is posted,
