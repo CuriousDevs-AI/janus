@@ -378,3 +378,31 @@ async def test_asking_about_a_record_pins_it_and_only_proposes(
     assert what["mode"] == "ai" and what["proposals"] == []
     names = {t["function"]["name"] for t in sent[0]["tools"]}
     assert not any(n.startswith("propose_") for n in names)
+
+
+def test_record_facts_give_india_dates() -> None:
+    """A lead made at 01:24 on 1 Dec India time was made on 1 Dec, though it is 30 Nov in UTC."""
+    from datetime import UTC
+    from decimal import Decimal
+
+    from janus_api.crm.ai_record import Facts, facts_data
+    from janus_api.crm.models import Contact, Deal, Lead
+
+    made = datetime(2026, 11, 30, 19, 54, tzinfo=UTC)  # 1 Dec 01:24 IST
+    lead = Lead(id=1, stage="new", source="manual", requirement="", created_at=made)
+    deal = Deal(id=2, name="Cotton", stage="new", amount=Decimal("1000"), updated_at=made)
+    facts = Facts(
+        kind="deal",
+        id=2,
+        title="Cotton",
+        href="/deals/2",
+        contact=Contact(name="Kavya", company="", do_not_contact=False, whatsapp_opt_in=False),
+        tz="Asia/Kolkata",
+        now=datetime(2026, 12, 1, 9, 0, tzinfo=IST),
+        owner="Priya",
+        lead=lead,
+        deal=deal,
+    )
+    data = facts_data(facts)
+    assert data["lead"]["created"] == "2026-12-01"
+    assert data["deal"]["updated"].startswith("2026-12-01T01:24")

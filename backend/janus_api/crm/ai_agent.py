@@ -376,7 +376,7 @@ async def list_records(db: AsyncSession, asker: acts.Asker, args: dict[str, Any]
                 "source": lead.source,
                 "owner": names.get(lead.owner_id, "Nobody") if lead.owner_id else "Nobody",
                 "nextFollowUpOn": lead.next_follow_up_on,
-                "createdAt": lead.created_at.date(),
+                "createdAt": lead.created_at.astimezone(cal.tz_for(asker.tz)).date(),
                 "href": f"/leads/{lead.id}",
             }
             for lead, contact in rows
