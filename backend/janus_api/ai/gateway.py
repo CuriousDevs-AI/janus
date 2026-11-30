@@ -507,3 +507,124 @@ async def embed(
         row.finished_at = now()
         await asyncio.shield(finish_usage(row))
     return vectors
+
+
+# ── Speech to text (call recordings, janus_api/callintel) ──
+# Per minute of audio where the provider bills by the minute and Janus knows the price. Groq and
+# other compatible providers keep an empty cost, as their chat calls do.
+TRANSCRIBE_USD_PER_MINUTE = {
+    "whisper-1": Decimal("0.006"),
+    "gpt-4o-mini-transcribe": Decimal("0.003"),
+}
+TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024
+
+
+@dataclass
+class Transcript:
+    text: str
+    language: str | None
+    duration: float | None
+    segments: list[dict[str, Any]]
+
+
+def _segments(raw: Any, text: str, duration: float | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            item = {k: getattr(item, k, None) for k in ("start", "end", "text")}
+        words, start, end = item.get("text"), item.get("start"), item.get("end")
+        if not isinstance(words, str) or not words.strip():
+            continue
+        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+            continue
+        out.append({"start": float(start), "end": float(max(end, start)), "text": words.strip()})
+    if not out and text.strip():
+        # A model without timestamps: the whole text as one passage.
+        out.append({"start": 0.0, "end": float(duration or 0), "text": text.strip()})
+    return out
+
+
+async def transcribe(
+    credential: AICredential,
+    key: str,
+    model: str,
+    audio: bytes,
+    filename: str,
+    *,
+    feature: str,
+    language: str | None = None,
+    prompt: str | None = None,
+) -> Transcript:
+    """One piece of audio to text in the language it was spoken (never translated), with
+    timestamps where the model gives them. Recorded in AI usage like a chat call, with the same
+    no-redirect, no-retry client and the same error words as complete()."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", feature) or not (
+        0 < len(audio) <= TRANSCRIBE_MAX_BYTES
+    ):
+        raise ApiError("invalid_ai_request", "Invalid AI request limits or feature.", 422)
+    base_url = (
+        credential.base_url
+        or catalog.COMPATIBLE.get(credential.provider)
+        or BASE_URLS.get(credential.provider)
+    )
+    if credential.provider in ("anthropic", "gemini") or not base_url:
+        raise ApiError("ai_no_speech", "This provider has no speech-to-text in Janus.", 422)
+    row = AIUsage(
+        tenant_id=credential.tenant_id, provider=credential.provider, model=model, feature=feature
+    )
+    async with session_factory()() as db, db.begin():
+        await set_context(db, tenant_id=row.tenant_id)
+        db.add(row)
+        await db.flush()
+    started = monotonic()
+    client = AsyncOpenAI(
+        api_key=key,
+        base_url=base_url,
+        max_retries=0,
+        http_client=httpx.AsyncClient(follow_redirects=False, trust_env=False),
+    )
+    verbose = model != "gpt-4o-mini-transcribe"  # The 4o models answer text only.
+    data: dict[str, Any] = {}
+    try:
+        async with asyncio.timeout(185):
+            response = await litellm.atranscription(
+                model=f"openai/{model}",
+                custom_llm_provider="openai",
+                file=(filename, audio),
+                api_key=key,
+                api_base=base_url,
+                client=client,
+                language=language,
+                prompt=prompt,
+                response_format="verbose_json" if verbose else "json",
+                timestamp_granularities=["segment"] if verbose else None,
+                timeout=180,
+                max_retries=0,
+            )
+        dumped = response.model_dump() if hasattr(response, "model_dump") else response
+        data = dumped if isinstance(dumped, dict) else {}
+        price = TRANSCRIBE_USD_PER_MINUTE.get(model)
+        seconds = data.get("duration")
+        if credential.provider == "openai" and price is not None and seconds:
+            row.cost_usd = (price * Decimal(str(seconds)) / 60).quantize(Decimal("0.0000000001"))
+        row.status = "succeeded"
+    except asyncio.CancelledError:
+        row.status, row.error_code = "failed", "request_cancelled"
+        raise
+    except Exception as error:
+        raise _failed(row, error) from None
+    finally:
+        await client.close()
+        row.latency_ms = round((monotonic() - started) * 1000)
+        row.finished_at = now()
+        await asyncio.shield(finish_usage(row))
+    text = data.get("text") if isinstance(data.get("text"), str) else ""
+    duration = data.get("duration")
+    duration = float(duration) if isinstance(duration, (int, float)) else None
+    language_found = data.get("language")
+    return Transcript(
+        text=text or "",
+        language=language_found if isinstance(language_found, str) else None,
+        duration=duration,
+        segments=_segments(data.get("segments"), text or "", duration),
+    )

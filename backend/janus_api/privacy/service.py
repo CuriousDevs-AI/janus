@@ -730,6 +730,7 @@ async def _count(db: AsyncSession, query: Select[Any]) -> int:
 async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dict[str, Any]:
     """What an erasure would change and keep, counted, without changing anything."""
     from janus_api.calendars.models import Booking
+    from janus_api.callintel.models import CallRecording
     from janus_api.calls.models import CustomerCall
     from janus_api.crm.models import CrmAttachment
     from janus_api.crm.quote_models import CrmQuote
@@ -847,6 +848,18 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             "anonymise",
         ),
         (
+            "call_recordings",
+            "Call recordings, transcripts and call summaries",
+            await _count(
+                db,
+                select(CallRecording.id).where(
+                    CallRecording.tenant_id == tenant_id,
+                    or_(CallRecording.contact_id == c.id, CallRecording.lead_id.in_(leads0)),
+                ),
+            ),
+            "delete",
+        ),
+        (
             "bookings",
             "Booked meetings: name, phone, email",
             await _count(
@@ -950,6 +963,7 @@ async def erase(
     ip: str | None,
 ) -> dict[str, Any]:
     from janus_api.calendars.models import Booking
+    from janus_api.callintel.models import CallRecording
     from janus_api.calls.models import CustomerCall
     from janus_api.channels.models import OutboundMessage, SuppressionEntry
     from janus_api.core import blobstore
@@ -1112,6 +1126,22 @@ async def erase(
         .where(CustomerCall.tenant_id == tenant_id, CustomerCall.contact_id == c.id)
         .values(notes="")
     )
+    # Recordings, transcripts and call summaries go entirely, with their audio files.
+    recordings = or_(CallRecording.contact_id == c.id, CallRecording.lead_id.in_(leads0))
+    blobs += [
+        k
+        for k in (
+            await db.scalars(
+                select(CallRecording.storage_key).where(
+                    CallRecording.tenant_id == tenant_id,
+                    recordings,
+                    CallRecording.storage_key.is_not(None),
+                )
+            )
+        ).all()
+        if k
+    ]
+    await db.execute(delete(CallRecording).where(CallRecording.tenant_id == tenant_id, recordings))
     await db.execute(
         update(Booking)
         .where(Booking.tenant_id == tenant_id, Booking.contact_id == c.id)

@@ -18,6 +18,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.callintel import intake
 from janus_api.core.errors import ProcessingError
 from janus_api.core.security import now
 from janus_api.crm.models import Activity, Contact, Lead
@@ -174,7 +175,7 @@ async def _log(
         lines.append(f"Started: {call['started_at']}")
     moment = now()
     duration = call.get("duration")
-    await db.execute(
+    made = await db.execute(
         insert(Activity)
         .values(
             tenant_id=event.tenant_id,
@@ -199,7 +200,23 @@ async def _log(
             index_elements=["tenant_id", "source_key"],
             index_where=Activity.source_key.is_not(None),
         )
+        .returning(Activity.id)
     )
+    activity_id = made.scalar_one_or_none()
+    if activity_id is not None:
+        # The recording, if any, is fetched and transcribed by the worker (callintel/jobs.py).
+        await intake.enqueue(
+            db,
+            tenant_id=event.tenant_id,
+            activity_id=int(activity_id),
+            call=call,
+            provider=event.preset,
+            provider_name=provider,
+            contact_id=contact_id,
+            lead_id=lead_id,
+            agent_id=agent,
+            plugin_connection_id=event.plugin_connection_id,
+        )
 
 
 async def _note_agent(
