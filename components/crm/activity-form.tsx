@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { companyDay, companyTimeValue } from "@/lib/format";
 
 interface KindConfig {
   key: ActivityKind;
@@ -134,13 +135,10 @@ const REMINDERS: { value: string; label: string }[] = [
   { value: "1440", label: "1 day before" },
 ];
 
-/** India's date and time ("2026-12-01", "16:30") of an instant. */
+/** The company's date and time ("2026-12-01", "16:30") of an instant: the values the inputs hold. */
 function istParts(iso: string): [string, string] {
   const d = new Date(iso);
-  return [
-    d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }),
-    d.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }),
-  ];
+  return [companyDay(d), companyTimeValue(d)];
 }
 
 function reminderChoice(dueAt: string | null, remindAt: string | null): string {

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -18,12 +18,34 @@ RoleName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
+# How the company writes dates and numbers. Janus is in English only, so the language setting
+# chooses the number and date style (en-IN groups by lakh and crore), not a translation.
+DateFormat = Literal["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"]
+NumberLocale = Literal["en-IN", "en-GB", "en-US"]
+DATE_FORMATS: tuple[str, ...] = get_args(DateFormat)
+NUMBER_LOCALES: tuple[str, ...] = get_args(NumberLocale)
+
+
+def number_locale(stored: str | None) -> str:
+    """The stored language as a number style; "en" (the column's default) and anything unknown
+    read as English (India)."""
+    return stored if stored in NUMBER_LOCALES else "en-IN"
+
+
+def date_format(stored: str | None) -> str:
+    return stored if stored in DATE_FORMATS else "DD/MM/YYYY"
+
+
 class TenantOut(BaseModel):
     id: str
     name: str
     timezone: str
     role: str
     status: str
+    # Read by the app's formatting helpers. Books are kept in rupees, so currency is INR today.
+    dateFormat: str = "DD/MM/YYYY"
+    locale: str = "en-IN"
+    currency: str = "INR"
 
 
 class BusinessHours(BaseModel):

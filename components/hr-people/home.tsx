@@ -20,10 +20,11 @@ import { HrEmpty, HrPanel, HrStats, hrDate, hrMoney, hrToday } from "@/component
 import type { HrDemoRole } from "@/lib/types";
 import type { TeamAnnouncement } from "@/components/team/types";
 import { useApi } from "@/lib/api/use-api";
+import { companyClock, formatDate } from "@/lib/format";
 const quotes = ["Small steps taken every day add up to big things.", "Good work is built from clear goals and kind teammates.", "Do the next right thing, and do it well.", "Progress matters more than perfection.", "A tidy habit today saves a scramble tomorrow.", "Ask early. Help often. Say thank you.", "Your best work starts with a calm first hour.", "Teams win when everyone knows what matters most."];
 const celebrationEmoji = { birthday: "🎂", anniversary: "🏅", newcomer: "👋" } as const;
 const href = (view: string, extra = "") => `/workspace/hr-people?view=${view}&workspace=hr-people${extra}`;
-const greeting = () => { const hour = Number(new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", hour12: false }).slice(0, 2)); return hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"; };
+const greeting = () => { const { hour } = companyClock(); return hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"; };
 
 function Card({ title, link, children }: { title: string; link?: { href: string; label: string }; children: React.ReactNode }) {
   return <HrPanel title={title} actions={link ? <Link href={link.href} className="text-xs text-accent underline-offset-2 hover:underline">{link.label}</Link> : undefined}>{children}</HrPanel>;
@@ -67,7 +68,7 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
   const newPolicies = policies.filter((item) => item.status !== "archived" && item.issuedAt && item.issuedAt >= since.toLocaleDateString("en-CA") && item.issuedAt <= today);
   const celebrations = derivedCelebrations(employees, today).slice(0, 5);
   const holidaysNext = holidays.filter((item) => item.date >= today).slice(0, 4);
-  const weekday = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString("en-IN", { weekday: "long" });
+  const weekday = (date: string) => formatDate(date, { weekday: "long" });
 
   // Payslip
   const lockedKeys = payrollRuns.filter((item) => item.status === "locked").map((item) => item.id.replace(/^pay-/, "")).sort().reverse();
@@ -108,7 +109,7 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
   const pendingTotal = review.length;
 
   return <div className="space-y-5">
-    <section className="flex flex-wrap items-end justify-between gap-4 border border-border bg-surface p-5"><div><h2 className="text-2xl font-semibold tracking-tight">{greeting()}, {first}</h2><p className="mt-1 text-sm text-muted-foreground">{quote}</p></div><p className="text-sm text-muted-foreground">{new Date(`${today}T12:00:00`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p></section>
+    <section className="flex flex-wrap items-end justify-between gap-4 border border-border bg-surface p-5"><div><h2 className="text-2xl font-semibold tracking-tight">{greeting()}, {first}</h2><p className="mt-1 text-sm text-muted-foreground">{quote}</p></div><p className="text-sm text-muted-foreground">{formatDate(today, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p></section>
     <HrStats items={[
       { label: "Leave balance", value: `${totalRemaining} days`, hint: "Remaining this year" },
       { label: "Attendance this month", value: myAtt.length ? `${myPresent}/${myAtt.length}` : "—", hint: myAtt.length ? `${Math.round((myPresent / myAtt.length) * 100)}% present` : "No records yet" },

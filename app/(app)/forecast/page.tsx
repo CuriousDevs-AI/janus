@@ -18,6 +18,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatDate } from "@/lib/format";
 
 /** Open deals that sit outside this month's forecast, largest first, each opening the deal. */
 function DealBucket({ title, hint, bucket }: { title: string; hint: string; bucket: ForecastBucket }) {
@@ -31,7 +32,7 @@ function DealBucket({ title, hint, bucket }: { title: string; hint: string; buck
       <Link href={`/deals/${deal.id}`} className="grid gap-x-3 px-4 py-2 text-sm hover:bg-surface-2 sm:grid-cols-[minmax(0,1fr)_auto]">
         <span className="min-w-0 truncate font-medium">{deal.name}</span>
         <span className="tabular-nums text-muted-foreground">{formatCurrencyINR(Number(deal.amount))}</span>
-        <span className="truncate text-xs text-muted-foreground sm:col-span-2">{[deal.stage, deal.owner, deal.expectedCloseAt ? `was due ${new Date(deal.expectedCloseAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : null].filter(Boolean).join(" · ")}</span>
+        <span className="truncate text-xs text-muted-foreground sm:col-span-2">{[deal.stage, deal.owner, deal.expectedCloseAt ? `was due ${formatDate(deal.expectedCloseAt, { day: "numeric", month: "short" })}` : null].filter(Boolean).join(" · ")}</span>
       </Link>
     </li>)}</ul>
     {bucket.count > bucket.deals.length && <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">And {bucket.count - bucket.deals.length} more on the Deals page.</p>}
@@ -40,7 +41,7 @@ function DealBucket({ title, hint, bucket }: { title: string; hint: string; buck
 
 function periodLabel(p: string) {
   const [y, m] = p.split("-");
-  return new Date(Number(y), Number(m) - 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  return formatDate(`${y}-${m.padStart(2, "0")}-01`, { month: "long", year: "numeric" });
 }
 
 function currentPeriod() {

@@ -392,12 +392,6 @@ type AppearancePrefs = {
   reduceMotion?: boolean;
   highContrast?: boolean;
   focusIndicators?: string;
-  dateFormat?: string;
-  timeFormat?: string;
-  numberFormat?: string;
-  firstDayOfWeek?: string;
-  currencyDisplay?: string;
-  language?: string;
   autoCollapseSidebar?: string;
   showRecentItems?: boolean;
   confirmBeforeDelete?: boolean;

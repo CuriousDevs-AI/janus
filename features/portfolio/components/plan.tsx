@@ -13,6 +13,7 @@ import { PreviewRole } from "@/features/portfolio/lib/companies";
 import { day } from "@/features/portfolio/lib/format";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import type { Billing, BillingCheckout, BillingDetails, BillingInvoice, BillingPlan, BillingPreview } from "@/features/portfolio/types";
+import { formatMoney } from "@/lib/format";
 
 /** GST state codes, for the place of supply. */
 const states: Record<string, string> = { "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka", "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry", "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh" };
@@ -35,7 +36,8 @@ function loadRazorpay(): Promise<void> {
 }
 
 /** Exact rupees, as on an invoice: ₹2,358.82. */
-const rupees = (value: string | number) => Number(value).toLocaleString("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: Number(value) % 1 ? 2 : 0, maximumFractionDigits: 2 });
+// Janus's own invoices are in rupees (Razorpay), whatever the company keeps its books in.
+const rupees = (value: string | number) => formatMoney(value, { currency: "INR", decimals: Number(value) % 1 ? 2 : 0 });
 const limit = (value: number | null, one: string, many: string) => value === null ? `${many} as agreed` : `${value} ${value === 1 ? one : many}`;
 
 /**

@@ -5,6 +5,7 @@ import { CheckCircle, FileSpreadsheet, Loader2, AlertTriangle } from "lucide-rea
 import { api, message } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { formatNumber } from "@/lib/format";
 
 /** Janus fields a column can fill; the server pipeline knows the same names. */
 const FIELDS = [
@@ -205,7 +206,7 @@ export function ImportDialog({
           <label className="flex cursor-pointer flex-col items-center gap-2 border border-dashed border-border p-8 text-center hover:bg-surface-2/50">
             <FileSpreadsheet className="size-6 text-muted-foreground" />
             <span className="text-sm font-medium">Choose a CSV file</span>
-            <span className="text-xs text-muted-foreground">Up to {MAX_ROWS.toLocaleString("en-IN")} leads and 5 MB</span>
+            <span className="text-xs text-muted-foreground">Up to {formatNumber(MAX_ROWS)} leads and 5 MB</span>
             <input type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => e.target.files?.[0] && void pick(e.target.files[0])} />
           </label>
         )}

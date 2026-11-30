@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldRow, SectionCard } from "@/components/settings/section-ui";
-import { useSession } from "@/components/auth/session-provider";
+import { sessionChanged, useSession } from "@/components/auth/session-provider";
+import { DATE_FORMATS, NUMBER_LOCALES, currencySymbol, type DateOrder, type NumberLocale } from "@/lib/format";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { GST_STATES, gstinProblem } from "@/lib/gstin";
@@ -46,6 +47,10 @@ interface Profile {
   timezone: string;
   fiscalYearStart: string;
   businessHours: { start: string; end: string };
+  dateFormat: DateOrder;
+  defaultLanguage: NumberLocale;
+  /** Shown, not chosen: the books, GST and payroll are kept in rupees. */
+  currency: string;
   registration: Registration | null;
   gstin: string | null;
   missing: string[];
@@ -75,12 +80,12 @@ export function CompanyProfile() {
   return <ProfileForm key={JSON.stringify(live.data)} initial={live.data} onSaved={live.reload} />;
 }
 
-type Form = Omit<Profile, "id" | "registration" | "gstin" | "missing" | "canEdit" | "canRename"> & { registration: Registration };
+type Form = Omit<Profile, "id" | "registration" | "gstin" | "missing" | "canEdit" | "canRename" | "currency"> & { registration: Registration };
 
 function toForm(profile: Profile): Form {
-  const { name, businessModel, industry, companySize, country, timezone, fiscalYearStart, businessHours } = profile;
+  const { name, businessModel, industry, companySize, country, timezone, fiscalYearStart, businessHours, dateFormat, defaultLanguage } = profile;
   const registration = { ...emptyRegistration, ...(profile.registration ?? {}) };
-  return { name, businessModel, industry, companySize, country, timezone, fiscalYearStart, businessHours, registration: { ...registration, directors: registration.directors.map((person) => ({ ...person, roles: person.roles?.length ? person.roles : ["director"] })) } };
+  return { name, businessModel, industry, companySize, country, timezone, fiscalYearStart, businessHours, dateFormat, defaultLanguage, registration: { ...registration, directors: registration.directors.map((person) => ({ ...person, roles: person.roles?.length ? person.roles : ["director"] })) } };
 }
 
 function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => void }) {
@@ -108,12 +113,15 @@ function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => vo
   async function save() {
     setSaving(true);
     try {
-      const body: Record<string, unknown> = { country: form.country.trim(), timezone: form.timezone, fiscalYearStart: form.fiscalYearStart, businessHours: form.businessHours };
+      const body: Record<string, unknown> = { country: form.country.trim(), timezone: form.timezone, fiscalYearStart: form.fiscalYearStart, businessHours: form.businessHours, dateFormat: form.dateFormat, defaultLanguage: form.defaultLanguage };
       if (renames) Object.assign(body, { name: form.name.trim(), businessModel: form.businessModel, industry: form.industry.trim(), companySize: form.companySize });
       body.registration = { ...reg, directors: reg.directors.filter((person) => person.name.trim()).map((person) => ({ name: person.name.trim(), din: person.din?.trim() || null, roles: person.roles, title: person.title?.trim() || null })) };
       await api("/organization/profile", { method: "PATCH", body: JSON.stringify(body) });
       toast.success("Company profile saved");
       onSaved();
+      // The session carries the timezone, date format and number style: re-read it so every page
+      // writes dates and numbers the new way.
+      window.dispatchEvent(new Event(sessionChanged));
     } catch (error) {
       toast.error(message(error));
     } finally {
@@ -214,6 +222,15 @@ function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => vo
         <FieldRow label="Opens at"><Input type="time" value={form.businessHours.start} disabled={!editable} onChange={(event) => setForm({ ...form, businessHours: { ...form.businessHours, start: event.target.value } })} /></FieldRow>
         <FieldRow label="Closes at"><Input type="time" value={form.businessHours.end} disabled={!editable} onChange={(event) => setForm({ ...form, businessHours: { ...form.businessHours, end: event.target.value } })} /></FieldRow>
       </div>
+    </SectionCard>
+
+    <SectionCard title="Dates and numbers" description="How every page writes dates, times and amounts, for everyone in this company. Times are shown in the timezone above.">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <FieldRow label="Date format"><select className={nativeSelect} value={form.dateFormat} disabled={!editable} onChange={(event) => setForm({ ...form, dateFormat: event.target.value as DateOrder })}>{DATE_FORMATS.map((item) => <option key={item.value} value={item.value}>{item.value} ({item.example})</option>)}</select></FieldRow>
+        <FieldRow label="Number style"><select className={nativeSelect} value={form.defaultLanguage} disabled={!editable} onChange={(event) => setForm({ ...form, defaultLanguage: event.target.value as NumberLocale })}>{NUMBER_LOCALES.map((item) => <option key={item.value} value={item.value}>{item.label}: {item.example}</option>)}</select></FieldRow>
+        <FieldRow label="Currency"><p className="flex h-9 items-center text-sm">Indian rupee ({currencySymbol(initial.currency)})</p></FieldRow>
+      </div>
+      <p className="mt-3 text-xs text-muted-foreground">Janus is in English only. The number style sets how numbers are grouped (English (India) groups by lakh and crore) and how dates read; it does not translate the app. Amounts are always in rupees, because the books, GST and payroll are kept in rupees.</p>
     </SectionCard>
 
     {editable && <div className="sticky bottom-0 z-10 flex flex-col gap-2 border-t border-border bg-background/95 py-3 sm:flex-row sm:items-center sm:justify-end">

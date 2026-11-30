@@ -1,4 +1,5 @@
-/** How Sales Analytics writes numbers: Indian grouping, rupees, minutes as h/m, honest dashes. */
+import { currencySymbol, formatMoney, formatNumber, formatSettings } from "@/lib/format";
+/** How Sales Analytics writes numbers: the company's grouping (lakh and crore for en-IN), rupees, minutes as h/m, honest dashes. */
 
 export const DASH = "—";
 
@@ -6,16 +7,17 @@ export function inr(value: string | number | null | undefined, compact = false):
   if (value === null || value === undefined || value === "") return DASH;
   const n = Number(value);
   if (!Number.isFinite(n)) return DASH;
-  if (compact) {
-    if (Math.abs(n) >= 1e7) return `₹${(n / 1e7).toFixed(2)} Cr`;
-    if (Math.abs(n) >= 1e5) return `₹${(n / 1e5).toFixed(2)} L`;
+  if (compact && formatSettings().locale !== "en-IN") { if (Math.abs(n) >= 1e5) return formatMoney(n, { compact: true }); }
+  else if (compact) {
+    if (Math.abs(n) >= 1e7) return `${currencySymbol()}${(n / 1e7).toFixed(2)} Cr`;
+    if (Math.abs(n) >= 1e5) return `${currencySymbol()}${(n / 1e5).toFixed(2)} L`;
   }
-  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: n % 1 === 0 ? 0 : 2, minimumFractionDigits: 0 }).format(n);
+  return formatMoney(n, { minimumFractionDigits: 0, maximumFractionDigits: n % 1 === 0 ? 0 : 2 });
 }
 
 export function count(value: number | null | undefined): string {
   if (value === null || value === undefined) return DASH;
-  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(value);
+  return formatNumber(value, { maximumFractionDigits: 1 });
 }
 
 export function pct(value: number | null | undefined): string {

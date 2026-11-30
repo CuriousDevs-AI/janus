@@ -20,6 +20,7 @@ import { useVoiceCall } from "@/components/team/voice-call";
 import { CallBar } from "@/components/team/voice-stage";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { NotificationsToggle } from "@/components/team/team-posts";
+import { formatDate, formatTime } from "@/lib/format";
 
 /** A voice channel is a channel: every conversation holds both chat and a call. */
 export function isChannel(kind?: TeamSpace["kind"]) {
@@ -72,10 +73,10 @@ function shortTime(iso: string | null) {
   const yesterday = new Date();
   yesterday.setDate(now.getDate() - 1);
   if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+    return formatTime(date, { hour: "numeric", minute: "2-digit" });
   }
   if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return date.toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "2-digit" });
+  return formatDate(date, { day: "2-digit", month: "2-digit", year: "2-digit" });
 }
 
 /** One list of every conversation, newest first, as in WhatsApp: search and filters at the top. */

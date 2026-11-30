@@ -19,6 +19,10 @@ export interface Me {
     role: string;
     status: string;
     timezone: string;
+    /** How the company writes dates and numbers (Company profile); read by lib/format. */
+    dateFormat?: string;
+    locale?: string;
+    currency?: string;
   };
   role: string;
   permissions: string[];

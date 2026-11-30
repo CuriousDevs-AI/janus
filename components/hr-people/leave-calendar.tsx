@@ -11,11 +11,12 @@ import { isTeamOf, isWorkingDay, stepLabel, workingDays } from "@/lib/hr-leave";
 import { useLeaveTypes } from "@/lib/hr-leave-hooks";
 import { HrEmpty, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrLeaveRequest } from "@/lib/types";
+import { formatDate } from "@/lib/format";
 
 const heads = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const pad = (value: number) => String(value).padStart(2, "0");
 const iso = (year: number, month: number, day: number) => `${year}-${pad(month + 1)}-${pad(day)}`;
-const monthTitle = (year: number, month: number) => new Date(year, month, 1, 12).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+const monthTitle = (year: number, month: number) => formatDate(new Date(Date.UTC(year, month, 1, 12)), { month: "long", year: "numeric", timeZone: "UTC" });
 const active = (request: HrLeaveRequest) => request.status !== "rejected";
 const covers = (request: HrLeaveRequest, date: string) => request.from <= date && date <= request.to;
 

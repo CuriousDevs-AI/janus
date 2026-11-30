@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { api, message } from "@/lib/api/client";
 import { BrowserPushOffer, ago, markRead, needLink, type NotificationEvent, type NotificationPage, type NotificationSummary } from "@/components/layout/notification-bell";
 import { toast } from "sonner";
+import { formatDateTime } from "@/lib/format";
 
 /** The company open now, as the Portfolio reads it for this person; undefined while it loads. Only
  * this company is read (company=current), not every company the person can see. */
@@ -42,7 +43,7 @@ export function LiveApprovals() {
 
 type Announcement = { id: string; title: string | null; body: string; author: { name: string }; createdAt: string };
 type Need = { kind: string; count: number; text: string; severity: "high" | "medium" | "low"; ask: string };
-const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+const when = (iso: string) => formatDateTime(iso, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const dot = (severity: string) => `mt-1.5 size-2 shrink-0 rounded-full ${severity === "high" ? "bg-danger" : severity === "medium" ? "bg-warning" : "bg-muted-foreground"}`;
 
 /** This person's notifications (a lead given to them, a customer opening or answering their

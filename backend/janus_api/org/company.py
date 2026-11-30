@@ -32,7 +32,13 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.org import gstin as gst
 from janus_api.org.models import CompanyLocation, Tenant
-from janus_api.org.schemas import BusinessHours
+from janus_api.org.schemas import (
+    BusinessHours,
+    DateFormat,
+    NumberLocale,
+    date_format,
+    number_locale,
+)
 from janus_api.org.service import membership
 from janus_api.portfolio import schemas as portfolio
 from janus_api.portfolio.compliance import plan as compliance
@@ -89,6 +95,11 @@ class CompanyProfileOut(BaseModel):
     timezone: str
     fiscalYearStart: str
     businessHours: BusinessHours
+    # How dates and numbers are written across the app. Currency is shown, not chosen: the books,
+    # GST and payroll are kept in rupees.
+    dateFormat: str
+    defaultLanguage: str
+    currency: str
     # None for someone who does not manage settings: tax and legal details are not theirs to see.
     registration: portfolio.Registration | None
     # Set with the GST returns in Portfolio → Compliance, shown here.
@@ -114,6 +125,8 @@ class CompanyProfileUpdate(BaseModel):
     timezone: str | None = None
     fiscalYearStart: Literal["01-01", "04-01", "07-01", "10-01"] | None = None
     businessHours: BusinessHours | None = None
+    dateFormat: DateFormat | None = None
+    defaultLanguage: NumberLocale | None = None
     # The whole registration as the form shows it; the same checks as the Portfolio's editor.
     registration: portfolio.Registration | None = None
 
@@ -176,6 +189,9 @@ async def read_profile(db: AsyncSession, actor: Actor) -> CompanyProfileOut:
         timezone=tenant.timezone,
         fiscalYearStart=tenant.fiscal_year_start or "04-01",
         businessHours=BusinessHours(**tenant.business_hours),
+        dateFormat=date_format(tenant.date_format),
+        defaultLanguage=number_locale(tenant.default_language),
+        currency=tenant.currency or "INR",
         registration=registration if can_edit else None,
         gstin=gstin if can_edit else None,
         missing=missing if can_edit else [],
@@ -207,6 +223,8 @@ async def update_profile(
         "country": "country",
         "timezone": "timezone",
         "fiscalYearStart": "fiscal_year_start",
+        "dateFormat": "date_format",
+        "defaultLanguage": "default_language",
     }
     changed: list[str] = []
     for key, column in columns.items():

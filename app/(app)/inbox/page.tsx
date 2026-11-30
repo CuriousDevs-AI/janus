@@ -51,7 +51,7 @@ import {
 import { useChatEvents, type ChatEvent } from "@/lib/chat-stream";
 import { VARIABLE_LABELS, fillVariables, windowLeft } from "@/lib/chat-words";
 import { QuickRepliesManager } from "@/components/chat/quick-replies-manager";
-import { istDay } from "@/lib/today";
+import { istDay, istToIso, istWeekday } from "@/lib/today";
 import { useCollapsed } from "@/lib/use-collapsed";
 import { ChatLine, isInternal } from "@/components/chat/chat-line";
 import {
@@ -76,6 +76,7 @@ import { CustomerCallButton, callSummary, type CustomerCall } from "@/components
 import { MessageBubble } from "@/components/chat/message-bubble";
 import { InfoPanel } from "@/components/chat/info-panel";
 import { NewChatButton } from "@/components/chat/new-chat";
+import { formatDate, formatNumber } from "@/lib/format";
 
 type TimelineItem = {
   id: string;
@@ -839,7 +840,7 @@ function WhatsAppMessages({
           </p>
         )}
         {messages?.filter((m) => m.kind !== "reaction" || m.status === "failed").map((m) => {
-          const msgDate = new Date(m.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+          const msgDate = formatDate(m.createdAt);
           const showDate = msgDate !== lastDate;
           lastDate = msgDate;
           return (
@@ -1340,7 +1341,7 @@ function ReplyComposer({
     : freeLeft === null
       ? ""
       : freeLeft > 0
-        ? `Service reply: free (${freeLeft.toLocaleString("en-IN")} of ${usage.data!.freeServicePerMonth.toLocaleString("en-IN")} free left this month)`
+        ? `Service reply: free (${formatNumber(freeLeft)} of ${formatNumber(usage.data!.freeServicePerMonth)} free left this month)`
         : "Service reply: this month's free replies are used; Meta charges per message.";
   const template = templates.data?.find((t) => `${t.name}:${t.language}` === selected);
   const preview = template
@@ -1704,15 +1705,15 @@ function statusLabel(thread: WhatsAppConversation) {
   return thread.status === "pending" ? "Pending" : "Open";
 }
 
-/** India time today/tomorrow at an hour, as an instant. */
+/** The company's clock today/tomorrow at an hour, as an instant. */
 function istAt(daysAhead: number, hour: number) {
-  return new Date(`${istDay(new Date(), daysAhead)}T${String(hour).padStart(2, "0")}:00:00+05:30`);
+  return new Date(istToIso(istDay(new Date(), daysAhead), `${String(hour).padStart(2, "0")}:00`));
 }
 
 function snoozeChoices(): { label: string; until: Date }[] {
   const now = Date.now();
   const nextMonday = (() => {
-    const today = new Date(`${istDay(new Date())}T12:00:00+05:30`).getUTCDay();
+    const today = istWeekday();
     return ((8 - today) % 7) || 7;
   })();
   return [

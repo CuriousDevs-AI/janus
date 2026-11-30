@@ -10,6 +10,7 @@ import { workflowRules } from "@/lib/stores/workflow-rules-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 
 import { todayIso } from "@/lib/today";
+import { formatMoney } from "@/lib/format";
 
 /**
  * Operations & Inventory (phase 1): item master, stock by location and batch, stock movements,
@@ -129,10 +130,10 @@ export const useOperationsStore = create<OperationsState>()(
         if (req.status !== "pending") return "Only a pending requisition can be approved.";
         if (req.requester === by) return "The person who raised a requisition cannot approve it.";
         const value = req.qty * req.estimatedRate;
-        if (value > availableBudget + 0.001) return `The budget line has ₹${availableBudget.toLocaleString("en-IN")} left; this requisition needs ₹${value.toLocaleString("en-IN")}.`;
+        if (value > availableBudget + 0.001) return `The budget line has ${formatMoney(availableBudget)} left; this requisition needs ${formatMoney(value)}.`;
         set((state) => ({
           requisitions: state.requisitions.map((r) => r.id === id ? { ...r, status: "approved", decidedBy: by } : r),
-          trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Approved requisition ${req.number} · ₹${value.toLocaleString("en-IN")}`)),
+          trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Approved requisition ${req.number} · ${formatMoney(value)}`)),
         }));
         return null;
       },
@@ -176,7 +177,7 @@ export const useOperationsStore = create<OperationsState>()(
         const value = input.lines.reduce((sum, line) => sum + line.qty * line.rate, 0);
         set((state) => ({
           purchaseOrders: [order, ...state.purchaseOrders],
-          trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Raised purchase order ${number} to ${order.vendor} · ₹${value.toLocaleString("en-IN")}`)),
+          trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Raised purchase order ${number} to ${order.vendor} · ${formatMoney(value)}`)),
         }));
         return null;
       },
@@ -395,7 +396,7 @@ export const useOperationsStore = create<OperationsState>()(
         set((state) => ({
           adjustments: [adjustment, ...state.adjustments],
           movements: needsApproval ? state.movements : [{ id: `mv-${Date.now()}`, date: TODAY, type: "adjustment", itemId: item.id, locationId: input.locationId, batchNo: input.batchNo, qty: input.qty, reason: input.reason.trim(), by }, ...state.movements],
-          trail: withTrail(state.trail, trailEntry("operations", TODAY, by, needsApproval ? `Requested adjustment ${change} (₹${value.toLocaleString("en-IN")}), waiting approval` : `Adjusted ${change}`)),
+          trail: withTrail(state.trail, trailEntry("operations", TODAY, by, needsApproval ? `Requested adjustment ${change} (${formatMoney(value)}), waiting approval` : `Adjusted ${change}`)),
         }));
         return null;
       },
@@ -421,7 +422,7 @@ export const useOperationsStore = create<OperationsState>()(
         set((state) => ({
           adjustments: state.adjustments.map((a) => a.id === id ? { ...a, status: "applied", approvedBy: by } : a),
           movements: [{ id: `mv-${Date.now()}`, date: TODAY, type: "adjustment", itemId: adjustment.itemId, locationId: adjustment.locationId, batchNo: adjustment.batchNo, qty: adjustment.qty, reason: adjustment.reason, by }, ...state.movements],
-          trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Approved adjustment of ${adjustment.qty > 0 ? "+" : ""}${adjustment.qty} (₹${adjustment.value.toLocaleString("en-IN")})`)),
+          trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Approved adjustment of ${adjustment.qty > 0 ? "+" : ""}${adjustment.qty} (${formatMoney(adjustment.value)})`)),
         }));
         return null;
       },

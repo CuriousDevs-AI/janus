@@ -34,8 +34,9 @@ import type { LostCategory } from "@/lib/lost-reasons";
 import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
 import { useCrmLabel } from "@/components/crm/crm-picker";
 import { SavedViews } from "@/components/crm/saved-views";
+import { companyDay, formatDate, formatNumber } from "@/lib/format";
 
-const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const todayIst = () => companyDay();
 const COLUMN_PAGE = 20;
 
 type ViewMode = "board" | "table";
@@ -266,10 +267,10 @@ export default function DealsPage() {
       {/* ── Totals over every matching deal ── */}
       {board.data && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[11px] tabular-nums text-muted-foreground sm:px-6">
-          <span><span className="font-semibold text-foreground">{openCount.toLocaleString("en-IN")}</span> open deals</span>
+          <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open deals</span>
           <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>
           <span><span className="font-semibold text-foreground">{formatCurrencyINR(weighted)}</span> weighted by stage</span>
-          {winRate !== null && <span><span className="font-semibold text-foreground">{winRate}%</span> won of {(won + lost).toLocaleString("en-IN")} closed</span>}
+          {winRate !== null && <span><span className="font-semibold text-foreground">{winRate}%</span> won of {formatNumber(won + lost)} closed</span>}
         </div>
       )}
 
@@ -408,7 +409,7 @@ function StageColumn({
       <div className="flex shrink-0 items-center gap-2 bg-surface px-3 py-2.5">
         <span className={cn("size-2.5 shrink-0 rounded-full", stage.color)} />
         <h2 className="flex-1 text-xs font-semibold">{stage.label}</h2>
-        <Badge variant="neutral" className="text-[10px] tabular-nums">{all.toLocaleString("en-IN")}</Badge>
+        <Badge variant="neutral" className="text-[10px] tabular-nums">{formatNumber(all)}</Badge>
         {canAdmin && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -422,7 +423,7 @@ function StageColumn({
       </div>
       <div className="flex shrink-0 items-baseline justify-between border-b border-border bg-surface px-3 pb-2">
         <span className="text-sm font-bold tabular-nums">{formatCurrencyINR(Number(total?.amount ?? 0))}</span>
-        <span className="text-[10px] text-muted-foreground">{all.toLocaleString("en-IN")} deal{all !== 1 ? "s" : ""}</span>
+        <span className="text-[10px] text-muted-foreground">{formatNumber(all)} deal{all !== 1 ? "s" : ""}</span>
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
         {error && <p role="alert" className="text-xs text-danger">{error}</p>}
@@ -432,7 +433,7 @@ function StageColumn({
         ))}
         {items && shown < all && (
           <button type="button" disabled={loadingMore} onClick={() => void more()} className="py-2 text-xs font-medium text-accent hover:underline disabled:opacity-50">
-            {loadingMore ? "Loading…" : `Show more (${(all - shown).toLocaleString("en-IN")} more)`}
+            {loadingMore ? "Loading…" : `Show more (${formatNumber(all - shown)} more)`}
           </button>
         )}
         {items?.length === 0 && (
@@ -571,7 +572,7 @@ function DealsTable({
                         </DropdownMenu>
                       ) : <span className="inline-flex items-center gap-1.5 text-xs"><span className={cn("size-2 rounded-full", sm.color)} />{sm.label}</span>}
                     </td>
-                    <td className={cn("hidden py-2 pr-3 text-xs sm:table-cell", overdue ? "font-medium text-warning" : "text-muted-foreground")}>{deal.expectedCloseAt ? new Date(`${deal.expectedCloseAt}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"}</td>
+                    <td className={cn("hidden py-2 pr-3 text-xs sm:table-cell", overdue ? "font-medium text-warning" : "text-muted-foreground")}>{deal.expectedCloseAt ? formatDate(deal.expectedCloseAt) : "—"}</td>
                     <td className="hidden max-w-[120px] truncate py-2 pr-3 text-xs text-muted-foreground md:table-cell">{deal.ownerId === sessionUserId ? sessionUserName : deal.ownerName || "Nobody"}</td>
                     <td className="hidden py-2 pr-3 text-xs text-muted-foreground lg:table-cell">{formatRelativeTime(deal.updatedAt)}</td>
                     <td className="py-2">

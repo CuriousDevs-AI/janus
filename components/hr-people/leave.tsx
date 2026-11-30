@@ -16,8 +16,9 @@ import { afterApproval, canDecide, findOverlap, isTeamOf, stepLabel, workingDays
 import { useLeaveTypes } from "@/lib/hr-leave-hooks";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrLeaveRequest } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
-const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const dayText = (days: number) => `${days} day${days === 1 ? "" : "s"}`;
 type Decision = { request: HrLeaveRequest; kind: "approve" | "reject" | "clarify"; mode: NonNullable<ReturnType<typeof canDecide>["mode"]> };
 

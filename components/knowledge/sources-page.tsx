@@ -18,12 +18,13 @@ import { formatRelativeTime } from "@/lib/utils";
 import { AddSourceDialog, type AddTab } from "@/components/knowledge/add-source-dialog";
 import { InternalBadge, KindIcon, StatusBadge, formatBytes, kindLabel, sourceHref } from "@/components/knowledge/knowledge-ui";
 import { TestBox } from "@/components/knowledge/test-box";
+import { formatDateTime } from "@/lib/format";
 
 const STARTER_ICONS = { file: FileSpreadsheet, text: ScrollText, url: Globe, fact: FileText } as const;
 
 function Updated({ source }: { source: KnowledgeSource }) {
   const by = source.updatedBy?.name ?? source.createdBy?.name;
-  return <span title={new Date(source.updatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}>{formatRelativeTime(source.updatedAt)}{by ? ` by ${by}` : ""}</span>;
+  return <span title={formatDateTime(source.updatedAt, { day: "2-digit", month: "2-digit", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" })}>{formatRelativeTime(source.updatedAt)}{by ? ` by ${by}` : ""}</span>;
 }
 
 /** Which workspace's AI uses it. */

@@ -23,6 +23,7 @@ import { BarList, Heatmap, StackedBars, TrendChart, VizStyles, type TrendKind } 
 import { PRESETS, daysBetween, filterQuery, presetOf, presetRange, rangeLabel, readFilters, type AnalyticsFilters, type Preset } from "./filters";
 import { DASH, count, days, inr, minutes, pct } from "./format";
 import { AnalyticsProvider, Card, CsvButton, Definition, DrillLink, Kpi, useAnalytics, type DrillTarget } from "./kit";
+import { companyDay } from "@/lib/format";
 
 type Tab = "overview" | "response" | "sources" | "team" | "pipeline";
 const TABS: { value: Tab; label: string }[] = [
@@ -39,7 +40,7 @@ export function SalesAnalytics() {
   const params = useSearchParams();
   const crm = useCrmContext();
   const meta = useApi<AnalyticsMeta>("/crm/analytics/meta");
-  const today = meta.data?.today ?? new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const today = meta.data?.today ?? companyDay();
   const filters = React.useMemo(() => readFilters(new URLSearchParams(params.toString()), today), [params, today]);
   const rawTab = params.get("tab");
   const tab: Tab = TABS.some((t) => t.value === rawTab) ? (rawTab as Tab) : "overview";

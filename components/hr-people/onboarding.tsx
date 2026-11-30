@@ -12,6 +12,7 @@ import { lifecycleEvent, useHrLifecycleStore } from "@/lib/stores/hr-lifecycle-s
 import { actorDisplayName, canManageHr } from "@/lib/hr-people-access";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee, HrOnboardingTask } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
 type Owner = HrOnboardingTask["ownerRole"];
 const ownerLabels: Record<Owner, string> = { employee: "Employee", manager: "Manager", hr: "HR", finance: "Finance", it: "IT" };
@@ -23,7 +24,7 @@ export const standardTasks: { title: string; ownerRole: Owner; days: number }[] 
   { title: "Set up laptop, email and workspace access", ownerRole: "it", days: 3 },
   { title: "Create payroll profile", ownerRole: "finance", days: 7 },
 ];
-const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const addDays = (days: number) => { const date = new Date(`${hrToday()}T12:00:00`); date.setDate(date.getDate() + days); return date.toLocaleDateString("en-CA"); };
 const documentTask = /document|proof|sign|nda|offer|acknowledg/i;
 

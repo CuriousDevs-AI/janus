@@ -22,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { formatDate } from "@/lib/format";
 
 export const statusConfig: Record<UserStatus, { label: string; dot: string }> = {
   online: { label: "Online", dot: "bg-emerald-500" },
@@ -205,7 +206,7 @@ function formatClearAt(iso: string): string | null {
   if (mins < 60) return `Clears in ${mins} min`;
   const hrs = Math.round(mins / 60);
   if (hrs < 24) return `Clears in ${hrs}h`;
-  return `Clears ${new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`;
+  return `Clears ${formatDate(iso, { day: "numeric", month: "short" })}`;
 }
 
 function StatusInput() {

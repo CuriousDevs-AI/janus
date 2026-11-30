@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { formatDate } from "@/lib/format";
 
 type Status = { enabled: boolean; enabledAt: string | null; settingUp: boolean; recoveryCodesLeft: number; requiredByCompany: boolean };
 type Setup = { secret: string; otpauthUri: string };
@@ -95,7 +96,7 @@ export function TwoStepCard({ onEnabled }: { onEnabled?: () => void }) {
         </div>}
 
         {status.enabled && <>
-          <p className="text-sm text-muted-foreground">On since {status.enabledAt ? new Date(status.enabledAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"}. {status.recoveryCodesLeft} of 10 recovery codes left{status.recoveryCodesLeft <= 3 ? ": make new ones soon." : "."}</p>
+          <p className="text-sm text-muted-foreground">On since {status.enabledAt ? formatDate(status.enabledAt) : "—"}. {status.recoveryCodesLeft} of 10 recovery codes left{status.recoveryCodesLeft <= 3 ? ": make new ones soon." : "."}</p>
           {mode === "idle" ? <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="secondary" onClick={() => setMode("renew")}><KeyRound className="size-3.5" />Make new recovery codes</Button>
             {!status.requiredByCompany && <Button size="sm" variant="ghost" onClick={() => setMode("off")}><ShieldOff className="size-3.5" />Switch off</Button>}

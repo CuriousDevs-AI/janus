@@ -30,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SourceBadge } from "@/components/shared/source-badge";
+import { formatNumber } from "@/lib/format";
 
 const BOARD_STAGES: LeadStage[] = ["new", "contacted", "qualified", "converted", "lost"];
 
@@ -128,7 +129,7 @@ export function LeadsBoard({
                 <span className={cn("size-2.5 shrink-0 rounded-full", style.dot)} />
                 <h2 className="flex-1 text-xs font-semibold">{meta.label}</h2>
                 <Badge variant="neutral" className="text-[10px] tabular-nums" title={stageCounts && (stageCounts[stage] ?? 0) > items.length ? `${items.length} on this page of ${stageCounts[stage]} in this stage` : undefined}>
-                  {stageCounts && (stageCounts[stage] ?? 0) > items.length ? `${items.length} of ${(stageCounts[stage] ?? 0).toLocaleString("en-IN")}` : items.length}
+                  {stageCounts && (stageCounts[stage] ?? 0) > items.length ? `${items.length} of ${formatNumber(stageCounts[stage] ?? 0)}` : items.length}
                 </Badge>
               </div>
 

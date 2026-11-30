@@ -17,6 +17,7 @@ import { usePeople } from "@/lib/people-directory";
 import { completeITChange, decideITChange, requestITChange, syncITChanges } from "@/lib/it-records";
 import { addDays } from "@/lib/stores/projects-store";
 import { ACCESS_LEVELS, ASSET_KINDS, ASSET_LOCATIONS, CUSTOM_FIELD_TYPES, HELPDESK_CATEGORIES, HELPDESK_PRIORITIES, ONBOARDING_ITEMS, TODAY, renewalSoon, useITStore, type CustomField, type ITChange, type Incident, type KbArticle, type SoftwareRequest, type ITVendorContract, type NetworkItem, type OnboardingChecklist, type ITPolicy, type Problem } from "@/lib/stores/it-store";
+import { formatMoney } from "@/lib/format";
 
 /** People from the directory, with IT-offboarded people removed. */
 function useITPeople() {
@@ -30,7 +31,7 @@ function useITPeople() {
 
 const selectClass = "h-8 rounded-md border border-input bg-surface px-2 text-xs";
 const IT_AREA = "it-infrastructure";
-const formatINR = (value: number) => `₹${value.toLocaleString("en-IN")}`;
+const formatINR = (value: number) => formatMoney(value);
 const comingSoon: Record<string, string> = {
 };
 

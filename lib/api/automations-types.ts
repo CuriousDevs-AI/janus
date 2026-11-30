@@ -1,3 +1,4 @@
+import { formatDateTime } from "@/lib/format";
 /**
  * Workflows (automations): the shapes the API returns, and helpers for the step tree.
  *
@@ -230,9 +231,8 @@ export function messagesCustomers(steps: WorkflowStep[], catalog?: AutomationCat
   return walkSteps(steps).some(([, step]) => !step.disabled && outbound.has(step.action));
 }
 
-export const IST: Intl.DateTimeFormatOptions = { timeZone: "Asia/Kolkata" };
 export function when(value?: string | null) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("en-IN", { ...IST, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  return Number.isNaN(date.getTime()) ? "—" : formatDateTime(date, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 }

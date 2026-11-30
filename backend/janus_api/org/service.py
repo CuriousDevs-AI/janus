@@ -13,7 +13,7 @@ from janus_api.core.security import digest, now, random_token
 from janus_api.core.tenancy import set_context
 from janus_api.org import schemas
 from janus_api.org.models import Invitation, Membership, Role, Team, TeamMember, Tenant
-from janus_api.org.schemas import TenantOut
+from janus_api.org.schemas import TenantOut, date_format, number_locale
 
 PERMISSIONS = {
     "leads:read_own",
@@ -195,6 +195,9 @@ async def list_workspaces(
                     timezone=tenant.timezone,
                     role=role.name,
                     status=member.status,
+                    dateFormat=date_format(tenant.date_format),
+                    locale=number_locale(tenant.default_language),
+                    currency=tenant.currency or "INR",
                 )
             )
     await set_context(db, user_id=user_id, tenant_id=current_tenant)

@@ -5,9 +5,10 @@ import { Button } from "@/components/ui/button";
 import { SectionCard } from "@/components/settings/section-ui";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import type { PortfolioActivity, PortfolioCompany } from "@/features/portfolio/types";
+import { formatDate, formatTime } from "@/lib/format";
 
-const dayName = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
-const time = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+const dayName = (iso: string) => formatDate(iso, { weekday: "long", day: "numeric", month: "short" });
+const time = (iso: string) => formatTime(iso, { hour: "numeric", minute: "2-digit" });
 
 /** One timeline of what happened in every company, newest first, grouped by day. */
 export function Activity({ list }: { list: PortfolioCompany[] }) {

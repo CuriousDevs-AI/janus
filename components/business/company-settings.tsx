@@ -13,6 +13,7 @@ import { useAllRows } from "@/lib/api/use-all-rows";
 import { useSession } from "@/components/auth/session-provider";
 import { roleLabel } from "@/lib/access";
 import { can } from "@/lib/permissions";
+import { formatDate } from "@/lib/format";
 
 type Member = { id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[] };
 type Invitation = { id: string; email: string; role: string; expires_at: string };
@@ -73,7 +74,7 @@ function AccessReview() {
     {extra.length > 0 && <p className="text-sm text-muted-foreground">{extra.length} {extra.length === 1 ? "person has" : "people have"} workspace access on top of their role: {extra.map((item) => item.name).join(", ")}.</p>}
     {open.length > 0 && <div>
       <p className="text-sm font-medium">Invitations still open</p>
-      <ul className="mt-1 divide-y divide-border">{open.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"><span>{item.email} <span className="text-muted-foreground">· {label(item.role)}</span></span><span className="text-xs text-muted-foreground">Expires {new Date(item.expires_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span></li>)}</ul>
+      <ul className="mt-1 divide-y divide-border">{open.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"><span>{item.email} <span className="text-muted-foreground">· {label(item.role)}</span></span><span className="text-xs text-muted-foreground">Expires {formatDate(item.expires_at, { day: "numeric", month: "short" })}</span></li>)}</ul>
       <p className="text-xs text-muted-foreground">Cancel any you no longer mean to send: whoever holds the link can join.</p>
     </div>}
     {disabled.length > 0 && <p className="text-sm text-muted-foreground">Switched off, cannot sign in: {disabled.map((item) => item.name).join(", ")}.</p>}

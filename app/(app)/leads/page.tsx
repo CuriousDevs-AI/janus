@@ -87,6 +87,7 @@ import { optionalColumns } from "@/components/crm/leads/types";
 import { blankEditForm, leadBody } from "@/components/crm/leads/lead-helpers";
 import { LeadQualityBar, LeadQualityAnalysis, type LeadSummary } from "@/components/crm/leads/leads-quality";
 import { LeadsTable } from "@/components/crm/leads/leads-table";
+import { formatNumber } from "@/lib/format";
 
 const LEAD_FILTERS = {
   q: "",
@@ -524,7 +525,7 @@ export default function LeadsPage() {
         )}
 
         <div className="ml-auto flex items-center gap-1">
-          {loaded && !loaded.error && loaded.total !== null && <span className="hidden text-[11px] tabular-nums text-muted-foreground sm:inline">{loaded.total.toLocaleString("en-IN")} lead{loaded.total === 1 ? "" : "s"}</span>}
+          {loaded && !loaded.error && loaded.total !== null && <span className="hidden text-[11px] tabular-nums text-muted-foreground sm:inline">{formatNumber(loaded.total)} lead{loaded.total === 1 ? "" : "s"}</span>}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">

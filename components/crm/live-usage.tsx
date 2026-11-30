@@ -6,6 +6,7 @@ import { FilterChips, StatTile } from "@/components/shared/stat-tile";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { CompanyKeyButton } from "@/components/ai/company-key-button";
+import { companyDay, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 
 type Usage = { id: string; date: string; provider: string; model: string; feature: string; status: "pending" | "succeeded" | "failed"; inputTokens: number | null; outputTokens: number | null; costUsd: string | null; errorCode: string | null };
 type Line = { name: string; calls: number; costUsd: string };
@@ -14,14 +15,14 @@ type Summary = { month: string; calls: number; failed: number; tokens: number; c
 
 const usd = (value: number) => `$${value > 0 && value < 1 ? value.toFixed(4) : value.toFixed(2)}`;
 const words = (feature: string) => (feature.charAt(0).toUpperCase() + feature.slice(1)).replaceAll("_", " ");
-/** This month and last, as India's calendar has them. */
+/** This month and last, as the company's calendar has them. */
 function months(): { value: string; label: string }[] {
-  const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-  const last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  return [{ value: key(now), label: "This month" }, { value: key(last), label: last.toLocaleDateString("en-IN", { month: "long" }) }];
+  const [y, m] = companyDay().split("-").map(Number);
+  const key = (year: number, month: number) => `${year}-${String(month).padStart(2, "0")}`;
+  const last = m === 1 ? key(y - 1, 12) : key(y, m - 1);
+  return [{ value: key(y, m), label: "This month" }, { value: last, label: formatDate(`${last}-01`, { month: "long" }) }];
 }
-const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (iso: string) => formatDateTime(iso, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 /**
  * What the company's AI has cost, summed on the server over every call of the month, with the
@@ -43,8 +44,8 @@ export function LiveUsage() {
         : s && <>
           <div className="grid gap-3 sm:grid-cols-3">
             <StatTile label={thisMonth ? "Cost this month" : "Cost that month"} value={usd(Number(s.costUsd))} detail={s.costEstimated ? "Priced from token counts at the provider's published rates" : "No paid calls"} />
-            <StatTile label="AI calls" value={s.calls.toLocaleString("en-IN")} detail={s.failed ? `${s.failed} failed` : "None failed"} tone={s.failed ? "warning" : undefined} />
-            <StatTile label="Tokens" value={s.tokens.toLocaleString("en-IN")} detail="Read and written together" />
+            <StatTile label="AI calls" value={formatNumber(s.calls)} detail={s.failed ? `${s.failed} failed` : "None failed"} tone={s.failed ? "warning" : undefined} />
+            <StatTile label="Tokens" value={formatNumber(s.tokens)} detail="Read and written together" />
           </div>
 
           <section className="rounded-lg border border-border bg-surface p-4">
@@ -67,7 +68,7 @@ export function LiveUsage() {
             : <>
               <div className="grid gap-4 lg:grid-cols-2">{([["By model", s.byModel], ["By what it was used for", s.byFeature]] as const).map(([title, list]) => <section key={title} className="rounded-lg border border-border bg-surface p-4">
                 <h2 className="text-sm font-semibold">{title}</h2>
-                <ul className="mt-2 divide-y divide-border">{list.map((line) => <li key={line.name} className="flex items-center justify-between gap-3 py-2 text-sm"><span className="min-w-0 truncate">{line.name}</span><span className="shrink-0 tabular-nums text-muted-foreground">{line.calls.toLocaleString("en-IN")} · {usd(Number(line.costUsd))}</span></li>)}</ul>
+                <ul className="mt-2 divide-y divide-border">{list.map((line) => <li key={line.name} className="flex items-center justify-between gap-3 py-2 text-sm"><span className="min-w-0 truncate">{line.name}</span><span className="shrink-0 tabular-nums text-muted-foreground">{formatNumber(line.calls)} · {usd(Number(line.costUsd))}</span></li>)}</ul>
               </section>)}</div>
               <section className="rounded-lg border border-border bg-surface p-4">
                 <h2 className="text-sm font-semibold">Latest calls</h2>

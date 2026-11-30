@@ -12,6 +12,7 @@ import { approveFundRequest, rejectFundRequest } from "@/lib/fund-records";
 import { useFinanceStore } from "@/lib/stores/finance-store";
 import { useOperationsStore } from "@/lib/stores/operations-store";
 import { useProjectsStore } from "@/lib/stores/projects-store";
+import { formatMoney } from "@/lib/format";
 
 /**
  * One queue for every money, stock and project approval waiting for a decision (plan §8.6).
@@ -33,7 +34,7 @@ interface QueueItem {
 }
 
 
-const inr = (value: number) => `₹${value.toLocaleString("en-IN")}`;
+const inr = (value: number) => formatMoney(value, { minimumFractionDigits: 0, maximumFractionDigits: 3 });
 
 export function MoneyApprovalsQueue() {
   const session = useSession();

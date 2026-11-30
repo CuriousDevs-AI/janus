@@ -18,6 +18,7 @@ import type { CrmWorkspace, SourceMetrics } from "@/lib/api/types";
 import type { PluginCategory, PluginConnection, PluginRoute } from "@/lib/api/plugins-types";
 import { can } from "@/lib/permissions";
 import { cn, formatDateTime } from "@/lib/utils";
+import { formatNumber } from "@/lib/format";
 
 type Tab = "sources" | "web-forms";
 
@@ -107,9 +108,9 @@ export default function LeadSourcesPage() {
 
           {allowed && m && (
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <StatTile label="Leads today" value={m.leadsToday.toLocaleString("en-IN")} />
-              <StatTile label="Leads from sources" value={m.totalLeadsCaptured.toLocaleString("en-IN")} detail="All time, every CRM" />
-              <StatTile label="Failed events" value={m.failedEvents.toLocaleString("en-IN")} tone={m.failedEvents ? "warning" : undefined} />
+              <StatTile label="Leads today" value={formatNumber(m.leadsToday)} />
+              <StatTile label="Leads from sources" value={formatNumber(m.totalLeadsCaptured)} detail="All time, every CRM" />
+              <StatTile label="Failed events" value={formatNumber(m.failedEvents)} tone={m.failedEvents ? "warning" : undefined} />
               <StatTile label="Not on in any CRM" value={String(m.sourcesNeedingAttention)} tone={m.sourcesNeedingAttention ? "warning" : undefined} />
             </div>
           )}
@@ -149,7 +150,7 @@ export default function LeadSourcesPage() {
                           {connection.health !== "connected" && <> · {connection.healthReason}</>}
                         </p>
                         <p className="text-[11px] text-muted-foreground">
-                          {route ? `${route.leads.toLocaleString("en-IN")} ${route.leads === 1 ? "lead" : "leads"} here` : "Not set up for this CRM"}
+                          {route ? `${formatNumber(route.leads)} ${route.leads === 1 ? "lead" : "leads"} here` : "Not set up for this CRM"}
                           {connection.lastEventAt && ` · last received ${formatDateTime(connection.lastEventAt)}`}
                           {elsewhere.length > 0 && ` · also on in ${elsewhere.join(", ")}`}
                         </p>

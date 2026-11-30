@@ -12,11 +12,12 @@ import { canManageHr } from "@/lib/hr-people-access";
 import { isTeamOf } from "@/lib/hr-leave";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee, HrExpenseClaim } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
 export const expenseLabels: Record<HrExpenseClaim["category"], string> = { travel: "Travel", meals: "Meals", phone: "Phone", supplies: "Supplies", other: "Other" };
 export const RECEIPT_ABOVE = 1000;
 const MAX_RECEIPT = 1024 * 1024;
-const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 /** Who may decide a claim at its current step. Nobody decides their own claim. */
 export function canDecideExpense(claim: HrExpenseClaim, claimant: HrEmployee | undefined, actorId: string, role: HrDemoRole, actorIsManagerOf: boolean): { allowed: boolean; mode?: "manager" | "hr" | "finance" } {

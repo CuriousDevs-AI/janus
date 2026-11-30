@@ -11,6 +11,7 @@ import { can } from "@/lib/permissions";
 import { useProjectsStore } from "@/lib/stores/projects-store";
 import { syncProjectTimeline, describeUnmatched } from "@/lib/timeline-sync";
 import { type DirectoryPerson, projectPersonRefs } from "@/lib/timeline-team";
+import { formatDateTime } from "@/lib/format";
 
 /**
  * A project's timeline: the shared conversation and the record of what happened, on the server.
@@ -263,7 +264,7 @@ export function TimelineView() {
                     <Badge variant={entry.kind === "decision" ? "info" : entry.kind === "event" ? "neutral" : "neutral"}>{kindLabel[entry.kind]}</Badge>
                     <span>{entry.author ?? "Janus"}</span>
                     <span>·</span>
-                    <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString("en-IN")}</time>
+                    <time dateTime={entry.created_at}>{formatDateTime(entry.created_at, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })}</time>
                   </div>
                   <p className="whitespace-pre-wrap">{entry.body}</p>
                 </li>

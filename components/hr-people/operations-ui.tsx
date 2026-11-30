@@ -2,9 +2,10 @@
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-export const hrMoney = (value: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value);
-export const hrDate = (value: string) => new Date(`${value.slice(0, 10)}T12:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-export const hrToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+import { companyDay, formatDate, formatMoney } from "@/lib/format";
+export const hrMoney = (value: number) => formatMoney(value, { decimals: 0 });
+export const hrDate = (value: string) => formatDate(value.slice(0, 10));
+export const hrToday = () => companyDay();
 export const hrInputClass = "h-9 w-full border border-border bg-surface px-3 text-sm rounded-none focus:outline-none focus:ring-2 focus:ring-accent/25";
 export function HrField({ label, children }: { label: string; children: React.ReactNode }) { return <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">{label}{children}</label>; }
 export function HrPanel({ title, description, actions, children }: { title: string; description?: string; actions?: React.ReactNode; children: React.ReactNode }) { return <section className="border border-border bg-surface"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4"><div><h2 className="text-sm font-semibold text-foreground">{title}</h2>{description && <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>}</div>{actions}</div>{children}</section>; }

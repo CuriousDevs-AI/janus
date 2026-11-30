@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, message } from "@/lib/api/client";
 import type { KnowledgeArea, KnowledgeAreaOption, KnowledgeSource } from "@/lib/api/knowledge-types";
 import { formatBytes } from "@/components/knowledge/knowledge-ui";
+import { formatNumber } from "@/lib/format";
 
 export type AddTab = "file" | "url" | "text" | "fact";
 const ACCEPT = ".pdf,.docx,.xlsx,.csv,.txt,.md";
@@ -163,7 +164,7 @@ function AddSourceForm({ onOpenChange, tab, onTab, maxFileBytes, areas, defaultA
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="knowledge-text-body">Text</Label>
                 <Textarea id="knowledge-text-body" rows={8} placeholder="Paste your policy, FAQ or notes. Hindi and Hinglish are fine." value={body} maxLength={100000} onChange={(event) => setBody(event.target.value)} />
-                <p className="text-right text-[11px] text-muted-foreground tabular-nums">{body.length.toLocaleString("en-IN")} / 1,00,000</p>
+                <p className="text-right text-[11px] text-muted-foreground tabular-nums">{formatNumber(body.length)} / {formatNumber(100000)}</p>
               </div>
             </TabsContent>
 

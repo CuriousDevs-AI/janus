@@ -11,12 +11,13 @@ import { buildPayslip, downloadHrFile, payslipText, type HrPayslip } from "@/lib
 import { actorDisplayName, canManageHr } from "@/lib/hr-people-access";
 import { HrEmpty, HrModal, HrPanel, HrStats, HrStatus, HrTable, downloadHrCsv, hrCell, hrMoney } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee, HrPayrollIssue, HrPayrollRun } from "@/lib/types";
+import { formatDate, formatDateTime } from "@/lib/format";
 
 const runKey = (run: HrPayrollRun) => run.id.replace(/^pay-/, "");
 const previousKey = (key: string) => { const date = new Date(`${key}-01T12:00:00`); date.setMonth(date.getMonth() - 1); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`; };
-const monthLabel = (key: string) => new Date(`${key}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+const monthLabel = (key: string) => formatDate(`${key}-01`, { month: "long", year: "numeric" });
 const signed = (value: number) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${hrMoney(Math.abs(value))}`;
-const when = (value: string) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 interface Exception { id: string; title: string; detail: string; severity: HrPayrollIssue["severity"]; status: HrPayrollIssue["status"]; source: "record" | "derived"; blocking: boolean; employeeName: string; amountDelta: number }
 export interface Line { employee: HrEmployee; slip: HrPayslip; previous: HrPayslip | null; delta: number; pct: number | null; flags: string[] }

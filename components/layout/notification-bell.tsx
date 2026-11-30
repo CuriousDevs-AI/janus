@@ -13,6 +13,7 @@ import { useApi } from "@/lib/api/use-api";
 import { can } from "@/lib/permissions";
 import { enablePush } from "@/lib/push";
 import { cn } from "@/lib/utils";
+import { formatDate } from "@/lib/format";
 
 export type NotificationEvent = { id: string; kind: string; title: string; body: string; link: string; createdAt: string; read: boolean };
 export type NotificationPage = { items: NotificationEvent[]; nextBefore: string | null };
@@ -38,7 +39,7 @@ export function ago(iso: string) {
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} min ago`;
   if (minutes < 24 * 60) return `${Math.round(minutes / 60)} h ago`;
-  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+  return formatDate(iso, { day: "numeric", month: "short" });
 }
 
 /** Marks one notification read; the bell and page refresh on their own. */

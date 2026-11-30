@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { formatNumber } from "@/lib/format";
 
 /**
  * Pages of a list the API pages by cursor (`after_id`): a stack of where each page started, so
@@ -53,7 +54,7 @@ export function ListPager({
       <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
         {children}
         <span>
-          {shown === 0 ? `No ${noun[1]}` : total !== null ? `${start.toLocaleString("en-IN")}–${end.toLocaleString("en-IN")} of ${total.toLocaleString("en-IN")} ${word}` : `${start}–${end} ${word}`}
+          {shown === 0 ? `No ${noun[1]}` : total !== null ? `${formatNumber(start)}–${formatNumber(end)} of ${formatNumber(total)} ${word}` : `${start}–${end} ${word}`}
         </span>
       </div>
       <div className="flex items-center gap-1">
@@ -92,8 +93,8 @@ export function ExportMenu({ kind, query, total }: { kind: "leads" | "deals" | "
       URL.revokeObjectURL(url);
       const rows = response.headers.get("x-export-rows");
       const cut = response.headers.get("x-export-truncated");
-      if (cut) toast.warning(`Exported the first ${Number(cut).toLocaleString("en-IN")} rows. Narrow the filters to export the rest.`);
-      else toast.success(`Exported ${Number(rows ?? 0).toLocaleString("en-IN")} ${kind}`);
+      if (cut) toast.warning(`Exported the first ${formatNumber(Number(cut))} rows. Narrow the filters to export the rest.`);
+      else toast.success(`Exported ${formatNumber(Number(rows ?? 0))} ${kind}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "The export could not be made.");
     } finally {
@@ -110,7 +111,7 @@ export function ExportMenu({ kind, query, total }: { kind: "leads" | "deals" | "
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <p className="px-2 py-1.5 text-[11px] text-muted-foreground">
-          {total != null ? `All ${total.toLocaleString("en-IN")} matching ${kind}, with these filters` : `Every matching row, with these filters`}
+          {total != null ? `All ${formatNumber(total)} matching ${kind}, with these filters` : `Every matching row, with these filters`}
         </p>
         <DropdownMenuItem onSelect={() => void download("csv")}>CSV (.csv)</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void download("xlsx")}>Excel (.xlsx)</DropdownMenuItem>

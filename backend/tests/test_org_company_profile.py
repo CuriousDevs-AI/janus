@@ -181,3 +181,50 @@ async def test_locations_are_typed_checked_and_kept_per_company(
         query = text("SELECT ref, removed_at IS NULL FROM company_locations")
         rows = (await db.execute(query)).all()
         assert sorted(tuple(row) for row in rows) == [(1, False), (2, True), (3, True)]
+
+
+async def test_date_and_number_style_are_saved_and_reach_the_session(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    agent = await accept_new(client, await invite(client, mailbox, owner, "g@example.com"))
+
+    # A new company writes dates and numbers the Indian way, in rupees.
+    fresh = (await client.get("/v1/organization/profile", headers=owner.headers)).json()
+    assert (fresh["dateFormat"], fresh["defaultLanguage"], fresh["currency"]) == (
+        "DD/MM/YYYY",
+        "en-IN",
+        "INR",
+    )
+    me = (await client.get("/v1/me", headers=owner.headers)).json()["tenant"]
+    assert (me["dateFormat"], me["locale"], me["currency"], me["timezone"]) == (
+        "DD/MM/YYYY",
+        "en-IN",
+        "INR",
+        "Asia/Kolkata",
+    )
+
+    saved = await client.patch(
+        "/v1/organization/profile",
+        headers=owner.headers,
+        json={"dateFormat": "YYYY-MM-DD", "defaultLanguage": "en-GB", "timezone": "Asia/Dubai"},
+    )
+    assert saved.status_code == 200, saved.text
+    assert (saved.json()["dateFormat"], saved.json()["defaultLanguage"]) == ("YYYY-MM-DD", "en-GB")
+    # Everyone in the company reads the same settings from their session.
+    theirs = (await client.get("/v1/me", headers=agent)).json()["tenant"]
+    assert (theirs["dateFormat"], theirs["locale"], theirs["timezone"]) == (
+        "YYYY-MM-DD",
+        "en-GB",
+        "Asia/Dubai",
+    )
+
+    # Only what the app can honour is accepted: no other date patterns, languages or currencies.
+    for body in ({"dateFormat": "D MMM YY"}, {"defaultLanguage": "hi-IN"}, {"currency": "USD"}):
+        refused = await client.patch("/v1/organization/profile", headers=owner.headers, json=body)
+        assert refused.status_code == 422, (body, refused.text)
+    # And someone who does not manage settings cannot change them.
+    refused = await client.patch(
+        "/v1/organization/profile", headers=agent, json={"dateFormat": "MM/DD/YYYY"}
+    )
+    assert refused.status_code == 403

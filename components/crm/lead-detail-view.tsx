@@ -35,6 +35,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { lostWords } from "@/lib/lost-reasons";
 import { LEAD_STAGES as stages, TERMINAL_LEAD_STAGES, stageLabel as label, stageBadgeVariant as stageVariant } from "@/lib/lead-stages";
 import { cn, formatCurrencyINR, formatDateTime } from "@/lib/utils";
+import { formatDate, formatNumber } from "@/lib/format";
 
 /** Links inside CRM & Sales keep the workspace. */
 const IN_CRM = "workspace=crm-sales";
@@ -491,7 +492,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
               <span className="inline-flex size-6 shrink-0 items-center justify-center bg-surface-2 text-muted-foreground"><Icon className="size-3" /></span>
               <div className="min-w-0 flex-1">
                 <span className="font-medium">{a.subject}</span>
-                {a.dueAt && <span className="ml-2 text-muted-foreground">{new Date(a.dueAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })}</span>}
+                {a.dueAt && <span className="ml-2 text-muted-foreground">{formatDate(a.dueAt, { day: "numeric", month: "short" })}</span>}
                 {(a.assigneeName || a.ownerName) && <span className="ml-2 text-muted-foreground">· {a.assigneeName || a.ownerName}</span>}
               </div>
               {a.completedAt ? <Badge variant="success" className="text-[9px]">Done</Badge> : a.priority === "high" ? <Badge variant="danger" className="text-[9px]">High</Badge> : null}
@@ -590,7 +591,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         {deal.data.amount != null && (
           <div className="flex items-start justify-between gap-3">
             <dt className="text-muted-foreground">Value</dt>
-            <dd className="inline-flex items-center gap-0.5 text-right font-semibold text-accent"><IndianRupee className="size-3" />{Number(deal.data.amount).toLocaleString("en-IN")}</dd>
+            <dd className="inline-flex items-center gap-0.5 text-right font-semibold text-accent"><IndianRupee className="size-3" />{formatNumber(Number(deal.data.amount))}</dd>
           </div>
         )}
         <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Stage</dt><dd><Badge variant={stageVariant(deal.data.stage)} className="text-[10px]">{label(deal.data.stage)}</Badge></dd></div>

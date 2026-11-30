@@ -14,13 +14,14 @@ import { useRoles } from "@/features/portfolio/lib/companies";
 import { day, todayIst } from "@/features/portfolio/lib/format";
 import { areaNames, measured, planTitle, readPlan, type AdvisorOut, type Finding } from "@/features/portfolio/lib/advisor";
 import type { PortfolioCompany, PortfolioKnowledgeItem } from "@/features/portfolio/types";
+import {  } from "@/lib/format";
 
 type Run = { id: string; workflowId: string; status: string; createdAt: string; result: Record<string, unknown> };
 const dot = { red: "bg-danger", amber: "bg-warning", green: "bg-success" } as const;
 const tone = { high: "text-danger", medium: "text-warning", low: "text-muted-foreground" } as const;
 const word = { high: "Needs you now", medium: "Needs you soon", low: "Worth a look" } as const;
-const addDays = (iso: string, days: number) => { const date = new Date(`${iso}T12:00:00+05:30`); date.setDate(date.getDate() + days); return date.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); };
-const daysUntil = (iso: string) => Math.round((new Date(`${iso}T12:00:00+05:30`).getTime() - new Date(`${todayIst()}T12:00:00+05:30`).getTime()) / 86_400_000);
+const addDays = (iso: string, days: number) => { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10); };
+const daysUntil = (iso: string) => Math.round((Date.parse(`${iso}T12:00:00Z`) - Date.parse(`${todayIst()}T12:00:00Z`)) / 86_400_000);
 
 /**
  * Janus as the owner's business advisor: how each area stands, what it sees and why it matters,

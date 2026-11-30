@@ -2,6 +2,7 @@
 import { Lock } from "lucide-react";
 import type { WhatsAppMessage } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
+import { formatTime } from "@/lib/format";
 
 /** Notes and system events: in the thread, but never sent to the customer. */
 export function isInternal(m: Pick<WhatsAppMessage, "direction">) {
@@ -9,7 +10,7 @@ export function isInternal(m: Pick<WhatsAppMessage, "direction">) {
 }
 
 function time(iso: string) {
-  return new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+  return formatTime(iso, { hour: "2-digit", minute: "2-digit" });
 }
 
 /** Highlights "@Name" for the people the note mentions. */

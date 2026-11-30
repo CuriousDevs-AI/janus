@@ -27,8 +27,9 @@ import { can as hasPermission } from "@/lib/permissions";
 import { linkedLabel, useCrmLinkOptions } from "@/lib/record-links";
 import { RecordDocuments } from "@/components/shared/record-documents";
 import { TrailPanel } from "@/components/shared/audit-trail-panel";
+import { formatMoney } from "@/lib/format";
 
-const money = (value: number) => `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+const money = (value: number) => formatMoney(value);
 const selectClass = "h-9 w-full rounded-md border border-input bg-surface px-3 text-sm";
 const days = (from: string, to: string) => Math.floor((Date.parse(to) - Date.parse(from)) / 86400000);
 
@@ -362,7 +363,7 @@ function RequisitionsView({ me }: { me: string }) {
             <Input aria-label="Requisition quantity" type="number" min={0} placeholder="Qty" value={qty} onChange={(e) => setQty(e.target.value)} />
             <Input aria-label="Estimated rate" type="number" min={0} placeholder="Estimated rate ₹" value={rate} onChange={(e) => setRate(e.target.value)} />
             <select aria-label="Requisition location" className={selectClass} value={locationId} onChange={(e) => setLocationId(e.target.value)}><option value="">Deliver to…</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
-            <select aria-label="Budget line" className={selectClass} value={budgetLineId} onChange={(e) => setBudgetLineId(e.target.value)}><option value="">Budget line…</option>{budgetLines.map((l) => <option key={l.id} value={l.id}>{l.name} · ₹{(l.allocated - l.drawn).toLocaleString("en-IN")} left</option>)}</select>
+            <select aria-label="Budget line" className={selectClass} value={budgetLineId} onChange={(e) => setBudgetLineId(e.target.value)}><option value="">Budget line…</option>{budgetLines.map((l) => <option key={l.id} value={l.id}>{l.name} · {formatMoney((l.allocated - l.drawn))} left</option>)}</select>
             <Input aria-label="Reason" placeholder="Why it is needed" value={reason} onChange={(e) => setReason(e.target.value)} />
             <Button disabled={!itemId || !(Number(qty) > 0) || !locationId || !budgetLineId || reason.trim().length < 5} onClick={raise}>Raise requisition</Button>
           </div>
@@ -378,7 +379,7 @@ function RequisitionsView({ me }: { me: string }) {
             return (
               <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 last:border-0">
                 <span>
-                  <span className="font-medium">{r.number}</span> · {item?.name ?? "Item"} × {r.qty} · ₹{value.toLocaleString("en-IN")}
+                  <span className="font-medium">{r.number}</span> · {item?.name ?? "Item"} × {r.qty} · {formatMoney(value)}
                   <span className="block text-xs text-muted-foreground">{r.requester} · {line?.name ?? "budget line"} · {r.reason}{r.rejectedReason ? ` · rejected: ${r.rejectedReason}` : ""}{r.poNumber ? ` · ${r.poNumber}` : ""}</span>
                 </span>
                 <span className="flex flex-wrap items-center gap-2">
@@ -478,7 +479,7 @@ function PurchaseOrdersView({ me }: { me: string }) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
                     <span className="font-medium">{order.number}</span> · {order.vendor} · {locations.find((l) => l.id === order.locationId)?.name ?? "—"} · {order.date}
-                    <span className="block text-xs text-muted-foreground">Value ₹{value.toLocaleString("en-IN")} · received ₹{received.toLocaleString("en-IN")}</span>
+                    <span className="block text-xs text-muted-foreground">Value {formatMoney(value)} · received {formatMoney(received)}</span>
                   </span>
                   <Badge variant={status === "received" ? "success" : status === "part received" ? "warning" : "neutral"}>{status}</Badge>
                 </div>
@@ -865,7 +866,7 @@ function InventoryView({ me }: { me: string }) {
             <div className="flex flex-col gap-1.5 sm:col-span-3"><Label htmlFor="inv-reason">Reason</Label><Input id="inv-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={mode === "receive" ? "e.g. Supplier invoice 4471" : "e.g. Count difference after cycle count"} /></div>
           </div>
           <Button className="w-fit" disabled={!itemId || !qty || reason.trim().length < 3} onClick={save}>{mode === "receive" ? "Receive stock" : "Record adjustment"}</Button>
-          <p className="text-xs text-muted-foreground">Adjustments above ₹{useWorkflowRulesStore((state) => state.adjustmentApprovalValue).toLocaleString("en-IN")} need approval by someone other than the person who requested them.</p>
+          <p className="text-xs text-muted-foreground">Adjustments above {formatMoney(useWorkflowRulesStore((state) => state.adjustmentApprovalValue))} need approval by someone other than the person who requested them.</p>
         </CardContent>
       </Card>
       {adjustments.some((a) => a.status === "pending") ? (

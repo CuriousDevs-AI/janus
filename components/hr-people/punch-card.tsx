@@ -9,9 +9,10 @@ import { classify, nowIst, shiftLabel } from "@/lib/hr-attendance";
 import { isWorkingDay } from "@/lib/hr-leave";
 import { useHolidays } from "@/lib/hr-holidays";
 import { HrPanel, hrDate, hrToday } from "@/components/hr-people/operations-ui";
+import { formatDate } from "@/lib/format";
 
-const dayName = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString("en-IN", { weekday: "short" });
-const shortDay = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString("en-IN", { weekday: "narrow" });
+const dayName = (date: string) => formatDate(date, { weekday: "short" });
+const shortDay = (date: string) => formatDate(date, { weekday: "narrow" });
 const pad = (n: number) => String(n).padStart(2, "0");
 const isoDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const hoursText = (hours: number) => `${Math.floor(hours)}h ${pad(Math.round((hours % 1) * 60))}m`;

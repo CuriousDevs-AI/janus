@@ -10,6 +10,7 @@ import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { buildPayslip } from "@/lib/hr-payroll";
 import { HrEmpty, HrPanel, HrStats, HrTable, downloadHrCsv, hrCell, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
+import { formatDate } from "@/lib/format";
 
 const pct = (part: number, whole: number) => whole ? `${Math.round((part / whole) * 100)}%` : "—";
 const pctN = (part: number, whole: number) => whole ? Math.round((part / whole) * 100) : 0;
@@ -33,7 +34,7 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
   const quarterStart = `${today.slice(0, 4)}-${String(Math.floor((Number(today.slice(5, 7)) - 1) / 3) * 3 + 1).padStart(2, "0")}-01`;
   const joined = people.filter((item) => item.joiningDate >= quarterStart && item.joiningDate <= today).length;
   const month = payrollRuns[0] ? payrollRuns[0].id.replace(/^pay-/, "") : today.slice(0, 7);
-  const monthLabel = new Date(`${month}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  const monthLabel = formatDate(`${month}-01`, { month: "long", year: "numeric" });
   const gross = people.reduce((sum, item) => sum + (buildPayslip(item, month)?.gross ?? 0), 0);
   const onboarding = people.filter((item) => item.status === "onboarding");
   const openExits = exits.filter((item) => !["completed", "cancelled"].includes(item.status)).length;
@@ -106,7 +107,7 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
     const d = new Date(`${today}T12:00:00`);
     d.setMonth(d.getMonth() - i);
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    joiningTrend.push({ key, label: d.toLocaleDateString("en-IN", { month: "short" }), count: people.filter((e) => e.joiningDate.startsWith(key)).length });
+    joiningTrend.push({ key, label: formatDate(new Date(Date.UTC(d.getFullYear(), d.getMonth(), 1, 12)), { month: "short", timeZone: "UTC" }), count: people.filter((e) => e.joiningDate.startsWith(key)).length });
   }
   const joinMax = Math.max(1, ...joiningTrend.map((j) => j.count));
 
@@ -258,7 +259,7 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
         </HrPanel>
 
         <HrPanel title="Payroll run history" description="Recent months">
-          {payrollRuns.length ? <HrTable headings={["Month", "Status", "Payslips"]}>{payrollRuns.slice(0, 6).map((run) => { const key = run.id.replace(/^pay-/, ""); return <tr key={run.id}><td className={`${hrCell} font-medium`}>{new Date(`${key}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}</td><td className={hrCell}><Badge variant={run.status === "locked" ? "success" : run.status === "approved" ? "accent" : "warning"} className="rounded-none capitalize">{run.status}</Badge></td><td className={hrCell}>{people.filter((e) => buildPayslip(e, key)).length}</td></tr>; })}</HrTable> : <HrEmpty>No payroll runs yet.</HrEmpty>}
+          {payrollRuns.length ? <HrTable headings={["Month", "Status", "Payslips"]}>{payrollRuns.slice(0, 6).map((run) => { const key = run.id.replace(/^pay-/, ""); return <tr key={run.id}><td className={`${hrCell} font-medium`}>{formatDate(`${key}-01`, { month: "long", year: "numeric" })}</td><td className={hrCell}><Badge variant={run.status === "locked" ? "success" : run.status === "approved" ? "accent" : "warning"} className="rounded-none capitalize">{run.status}</Badge></td><td className={hrCell}>{people.filter((e) => buildPayslip(e, key)).length}</td></tr>; })}</HrTable> : <HrEmpty>No payroll runs yet.</HrEmpty>}
         </HrPanel>
       </div>
     </>}

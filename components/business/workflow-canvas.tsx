@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { triggerWords } from "@/components/business/workflow-trigger-form";
 import { readable } from "@/components/business/step-config-form";
 import { pathKey, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type WorkflowStep } from "@/lib/api/automations-types";
+import { formatMoney } from "@/lib/format";
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   condition: GitBranch,
@@ -33,7 +34,7 @@ export function stepSummary(step: WorkflowStep, catalog?: AutomationCatalog | nu
         const [record, key] = rule.field.split(".");
         const field = catalog?.fields[record]?.find((f) => f.key === key);
         const op = catalog?.operators.find((o) => o.op === rule.op)?.label ?? rule.op;
-        const value = rule.op === "is_empty" || rule.op === "not_empty" ? "" : ` ${rule.valueLabel ?? (field?.type === "money" ? `₹${Number(rule.value ?? 0).toLocaleString("en-IN")}` : rule.value ?? "")}`;
+        const value = rule.op === "is_empty" || rule.op === "not_empty" ? "" : ` ${rule.valueLabel ?? (field?.type === "money" ? formatMoney(Number(rule.value ?? 0)) : rule.value ?? "")}`;
         return `${field ? `${catalog?.records[record] ?? record} ${field.label.toLowerCase()}` : "a field"} ${op}${value}`;
       });
       return "If " + words.join(c.match === "any" ? " or " : " and ");
@@ -53,7 +54,7 @@ export function stepSummary(step: WorkflowStep, catalog?: AutomationCatalog | nu
     case "create_activity": return c.activityType ? `${String(c.activityType).replace(/^./, (s) => s.toUpperCase())}: ${readable(String(c.subject ?? ""))}` : "Choose the type";
     case "add_tag": return c.tagName ? `Tag “${String(c.tagName)}”` : "Name the tag";
     case "enroll_in_sequence": return c.sequenceId ? `Add the lead to “${String(c.sequenceName || "the chosen sequence")}”` : "Choose a sequence";
-    case "create_deal": return `${c.name ? readable(String(c.name)) : "Deal named after the lead"}${c.amount ? ` · ₹${Number(c.amount).toLocaleString("en-IN")}` : ""}`;
+    case "create_deal": return `${c.name ? readable(String(c.name)) : "Deal named after the lead"}${c.amount ? ` · ${formatMoney(Number(c.amount))}` : ""}`;
     case "send_chat_message": return c.templateName ? `Template ${String(c.templateName)}` : readable(String(c.message ?? "Write the message"));
     case "assign_chat": return c.assignTo === "round_robin" ? "To the next available person" : c.assignTo ? "To a chosen person" : "Choose who gets it";
     case "add_chat_note": return readable(String(c.note ?? "Write the note"));

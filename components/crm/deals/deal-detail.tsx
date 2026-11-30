@@ -29,6 +29,7 @@ import { lostWords } from "@/lib/lost-reasons";
 import { dealStageMeta } from "@/lib/status-meta";
 import { barColor, usePipelineConfig, type PipelineStage } from "@/lib/hooks/use-pipeline-config";
 import { cn, formatCurrencyINR, formatDateTime, formatRelativeTime } from "@/lib/utils";
+import { companyDay, companyTimeToIso, formatDate } from "@/lib/format";
 
 /** Links inside CRM & Sales keep the workspace. */
 const IN_CRM = "workspace=crm-sales";
@@ -61,19 +62,15 @@ const ACTIVITY_ICONS: Record<string, typeof Phone> = { call: Phone, meeting: Vid
 const ACTIVITY_COLORS: Record<string, string> = { call: "bg-blue-500", meeting: "bg-violet-500", email: "bg-amber-500", task: "bg-cyan-500", note: "bg-slate-400" };
 const NOTE_TITLE: Record<string, string> = { deal: "On the deal", lead: "On the lead", customer: "On the customer" };
 
-const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-const inDays = (days: number) => {
-  const d = new Date(`${todayIst()}T12:00:00+05:30`);
-  d.setDate(d.getDate() + days);
-  return d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-};
+const todayIst = () => companyDay();
+const inDays = (days: number) => companyDay(new Date(), days);
 const FOLLOW_UP_CHOICES: [string, () => string | null][] = [
   ["Tomorrow", () => inDays(1)], ["In 3 days", () => inDays(3)], ["Next week", () => inDays(7)], ["No date", () => null],
 ];
 
 function followUpWords(day: string) {
-  const days = Math.round((new Date(`${day}T12:00:00+05:30`).getTime() - new Date(`${todayIst()}T12:00:00+05:30`).getTime()) / 86_400_000);
-  const date = new Date(`${day}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  const days = Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${todayIst()}T00:00:00Z`)) / 86_400_000);
+  const date = formatDate(day, { day: "numeric", month: "short" });
   return days < 0 ? `${date} · ${-days}d overdue` : days === 0 ? `${date} · today` : days === 1 ? `${date} · tomorrow` : `${date} · in ${days}d`;
 }
 
@@ -85,7 +82,7 @@ function stageWord(stage: unknown) {
 function DealChanges({ event }: { event: DealEvent }) {
   const d = event.details;
   const lines: string[] = [];
-  const day = (v: unknown) => (v ? new Date(`${v}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "none");
+  const day = (v: unknown) => (v ? formatDate(String(v), undefined, "none") : "none");
   if (d.from_stage && d.to_stage && d.from_stage !== d.to_stage) lines.push(`Stage changed from ${stageWord(d.from_stage)} to ${stageWord(d.to_stage)}`);
   if (d.from_name && d.to_name && d.from_name !== d.to_name) lines.push(`Name changed from "${d.from_name}" to "${d.to_name}"`);
   if (d.from_amount && d.to_amount && d.from_amount !== d.to_amount)
@@ -173,7 +170,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
           description: followBody.trim(),
           dealId: deal.id,
           contactId: deal.customerId,
-          dueAt: followDate ? `${followDate}T09:00:00+05:30` : null,
+          dueAt: followDate ? companyTimeToIso(followDate, "09:00") : null,
           outcome: followDate ? "follow_up" : null,
         }),
       });
@@ -260,7 +257,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               <div>
                 <span className="text-xs text-muted-foreground">Expected close</span>
                 <p className={cn("text-sm font-medium", deal.expectedCloseAt < todayIst() && !isWon && !isLost && "text-warning")}>
-                  {new Date(`${deal.expectedCloseAt}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+                  {formatDate(deal.expectedCloseAt)}
                   {deal.expectedCloseAt < todayIst() && !isWon && !isLost ? " (overdue)" : ""}
                 </p>
               </div>
@@ -277,7 +274,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 <p className="flex items-center gap-1 text-sm font-medium text-accent">
                   <CalendarClock className="size-3.5" />
                   {nextActivity.subject}
-                  {nextActivity.dueAt && ` · ${new Date(nextActivity.dueAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}
+                  {nextActivity.dueAt && ` · ${formatDate(nextActivity.dueAt, { day: "numeric", month: "short" })}`}
                 </p>
               </div>
             )}
@@ -425,7 +422,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                               <span className="text-sm font-medium">{act.subject}</span>
                               {act.completedAt && <CheckCircle2 className="size-3.5 text-emerald-500" />}
                               {act.dueAt && !act.completedAt && (
-                                <span className="flex items-center gap-0.5 text-xs text-muted-foreground"><Clock className="size-3" />{new Date(act.dueAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span>
+                                <span className="flex items-center gap-0.5 text-xs text-muted-foreground"><Clock className="size-3" />{formatDate(act.dueAt, { day: "numeric", month: "short" })}</span>
                               )}
                             </div>
                             {act.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{act.description}</p>}
