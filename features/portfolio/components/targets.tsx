@@ -35,7 +35,8 @@ export function TargetsCard({ list, period }: { list: PortfolioCompany[]; period
   return <SectionCard title="Targets" description={`Monthly targets scaled to ${period.label}, against where the pace says each should be today.`}>
     <div className="grid gap-5 md:grid-cols-2">{withTargets.map((item) => <div key={item.id} className="flex flex-col gap-3"><p className="text-sm font-medium">{item.name}</p>
       {row("Leads in", item.period.current.leads, item.targets!.leads, (value) => String(Math.round(value)))}
-      {row("Value won", Number(item.period.current.wonValue), item.targets!.wonValue, inr)}
+      {/* Left out where deal value is hidden for this person's CRM role. */}
+      {!item.dealValueHidden && row("Value won", Number(item.period.current.wonValue), item.targets!.wonValue, inr)}
       {row("Collected", Number(item.period.current.collected ?? 0), item.targets!.collected, inr)}
     </div>)}</div>
   </SectionCard>;

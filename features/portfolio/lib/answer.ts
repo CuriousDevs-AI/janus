@@ -1,6 +1,6 @@
 import { attentionOf, femaAge, outsideSales, payrollFor, RATE_MINIMUM, winRate, winRateText } from "@/features/portfolio/lib/companies";
 import { businessName, sells } from "@/features/portfolio/lib/business";
-import { day, inr, todayIst } from "@/features/portfolio/lib/format";
+import { day, dealMoney, inr, todayIst } from "@/features/portfolio/lib/format";
 import { isAdviceQuestion } from "@/features/portfolio/lib/advisor";
 
 /** "Kavita Stores'" and "Neema Textiles'", "Asha's". */
@@ -51,9 +51,12 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   if (isAdviceQuestion(q)) return { text: `I advise on one company at a time. Open ${named ? named.name : "a company"} in Business Management and choose AI Assistant, Advisor: it lists what to fix first, why, and a plan I check against your figures.` };
   // Janus does not forecast: say so before anything else can match "sales" or "pipeline".
   if (/forecast|predict|next (month|quarter|year)|will (we|it|sales|revenue)|going to (sell|make|earn)/.test(q)) {
-    const open = scope.reduce((sum, item) => sum + Number(item.crm.pipelineValue), 0);
+    // Deal value hidden for this person's CRM role: those deals are counted, not valued.
+    const valued = scope.filter((item) => !item.dealValueHidden);
+    const open = valued.reduce((sum, item) => sum + Number(item.crm.pipelineValue), 0);
     const deals = scope.reduce((sum, item) => sum + item.crm.openDeals, 0);
-    return { text: `I do not forecast sales, and I will not guess. What exists today: ${inr(open)} open in ${deals} deal${deals === 1 ? "" : "s"}${named ? ` at ${named.name}` : ""}, which may or may not close.` };
+    const worth = valued.length === scope.length ? `${inr(open)} open in ` : valued.length ? `${inr(open)} open (value hidden for your role in ${scope.length - valued.length} ${scope.length - valued.length === 1 ? "company" : "companies"}) in ` : "deal value is hidden for your role; ";
+    return { text: `I do not forecast sales, and I will not guess. What exists today: ${worth}${deals} open deal${deals === 1 ? "" : "s"}${named ? ` at ${named.name}` : ""}, which may or may not close.` };
   }
   // A period the figures do not cover is said out loud, not quietly swapped for another.
   const asked = /last (month|quarter|year)|previous (month|quarter|year)/.exec(q)?.[0];
@@ -62,7 +65,7 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   const ownerQuestion = /\b(no owner|unassigned|not assigned|nobody owns|without an owner)\b/.test(q);
   const teamQuestion = /\b(sales ?team|salespeople|sales people|reps?|representatives?|who (has|owns|got|brought|won) (the )?most|each (person|owner)|by (person|owner))\b/.test(q);
   if (ownerQuestion || teamQuestion) {
-    const reps = scope.flatMap((item) => (item.reps ?? []).map((rep) => ({ ...rep, company: item.name })));
+    const reps = scope.flatMap((item) => (item.reps ?? []).map((rep) => ({ ...rep, company: item.name, hidden: Boolean(item.dealValueHidden) })));
     if (!scope.some((item) => item.reps)) return { text: "Who owns each lead is not in these figures yet. Open CRM & Sales, Leads, to see each lead's owner." };
     const unowned = reps.filter((rep) => !rep.assigned);
     const open = unowned.reduce((sum, rep) => sum + rep.openLeads, 0);
@@ -71,15 +74,15 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     }
     const owners = reps.filter((rep) => rep.assigned).sort((a, b) => Number(b.wonValue) - Number(a.wonValue) || b.leads - a.leads);
     if (!owners.length) return { text: open ? `No lead has an owner yet: all ${open} open lead${open === 1 ? " is" : "s are"} unassigned. Assign them in CRM & Sales, Leads.` : "No leads came in or were won this period, and none are open." };
-    const rows = reps.map((rep): [string, string] => [rep.assigned ? rep.name : "Nobody yet", `${rep.leads} new · ${rep.won} won${rep.won ? ` (${inr(Number(rep.wonValue))})` : ""} · ${rep.openLeads} open now${scope.length > 1 ? ` · ${rep.company}` : ""}`]);
+    const rows = reps.map((rep): [string, string] => [rep.assigned ? rep.name : "Nobody yet", `${rep.leads} new · ${rep.won} won${rep.won && !rep.hidden ? ` (${inr(Number(rep.wonValue))})` : ""} · ${rep.openLeads} open now${scope.length > 1 ? ` · ${rep.company}` : ""}`]);
     if (owners.length === 1) {
       const only = owners[0];
-      return { text: unsupported + `Only ${only.name} owns leads: ${only.leads} new this period, ${only.won} won${only.won ? ` (${inr(Number(only.wonValue))})` : ""} and ${only.openLeads} open now.${open ? ` ${open} open lead${open === 1 ? " has" : "s have"} no owner.` : ""}`, rows };
+      return { text: unsupported + `Only ${only.name} owns leads: ${only.leads} new this period, ${only.won} won${only.won && !only.hidden ? ` (${inr(Number(only.wonValue))})` : ""} and ${only.openLeads} open now.${open ? ` ${open} open lead${open === 1 ? " has" : "s have"} no owner.` : ""}`, rows };
     }
     const most = [...owners].sort((a, b) => b.leads - a.leads)[0];
     const lead = owners[0];
     return {
-      text: unsupported + `${most.name} has the most new leads this period (${most.leads}).${Number(lead.wonValue) > 0 ? ` ${lead.name} won the most: ${inr(Number(lead.wonValue))} from ${lead.won} deal${lead.won === 1 ? "" : "s"}.` : " Nobody has won a deal yet this period."}${open ? ` ${open} open lead${open === 1 ? " has" : "s have"} no owner.` : ""}`,
+      text: unsupported + `${most.name} has the most new leads this period (${most.leads}).${lead.hidden ? ` Deal value is hidden for your role, so nobody is ranked by what they won.` : Number(lead.wonValue) > 0 ? ` ${lead.name} won the most: ${inr(Number(lead.wonValue))} from ${lead.won} deal${lead.won === 1 ? "" : "s"}.` : " Nobody has won a deal yet this period."}${open ? ` ${open} open lead${open === 1 ? " has" : "s have"} no owner.` : ""}`,
       rows,
     };
   }
@@ -275,7 +278,7 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     const notSelling = scope.filter((item) => item.books && !sells(item));
     if (!withBooks.length) return { text: notSelling.length ? `None of these companies sells, so there is no profit from sales to compare: ${notSelling.map((item) => `${item.name} (${businessName(item).toLowerCase()})`).join(", ")}.` : "Profit comes from the books, and money is not shared with your role." };
     if (withBooks.every((item) => Number(item.books!.current.netSales) === 0 && Number(item.books!.current.costs) === 0)) {
-      const won = withBooks.reduce((sum, item) => sum + Number(item.period.current.wonValue), 0);
+      const won = withBooks.reduce((sum, item) => sum + (item.dealValueHidden ? 0 : Number(item.period.current.wonValue)), 0);
       return { text: unsupported + `No invoices or supplier bills are recorded${named ? ` at ${named.name}` : ""} this period, so there is no profit to work out. Profit is counted from invoices and bills in Finance & Accounting.${won > 0 ? ` Deals worth ${inr(won)} were won this period, but they count once they are invoiced.` : ""}` };
     }
     return { text: `Profit this period: sales before GST less supplier bills, then less salaries where they are in HR (an estimate, as salaries are not booked yet).${notSelling.length ? ` Left out, as they do not sell: ${notSelling.map((item) => `${item.name} (${businessName(item).toLowerCase()})`).join(", ")}.` : ""}`, rows: withBooks.map((item) => { const sales = Number(item.books!.current.netSales), profit = Number(item.books!.current.profitBeforePayroll); const pay = period ? payrollFor(item, period) : null; return [item.name, `${inr(profit)} before salaries on ${inr(sales)} of sales${sales > 0 ? ` (${Math.round((profit / sales) * 100)}% margin)` : ""}${pay === null ? " · salaries unknown" : ` · about ${inr(profit - pay)} after ${inr(pay)} of salaries`}`]; }) };
@@ -358,7 +361,7 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   }
   // This period against the same days before it: the figures the summary already carries.
   if (/\b(compare|comparison|vs\.?|versus|against|than)\b.*\b(last|previous|before)\b|\b(last|previous) (month|quarter|year)\b.*\b(vs\.?|versus|compared?)\b|\bmonth[\s-](on|over)[\s-]month\b/.test(q)) {
-    const figure = (item: PortfolioCompany, side: "current" | "previous") => { const f = item.period[side]; return `${f.leads} leads · ${f.wonDeals} won (${inr(Number(f.wonValue))})${f.invoiced !== null ? ` · ${inr(Number(f.invoiced))} invoiced` : ""}${f.collected !== null ? ` · ${inr(Number(f.collected))} collected` : ""}`; };
+    const figure = (item: PortfolioCompany, side: "current" | "previous") => { const f = item.period[side]; return `${f.leads} leads · ${f.wonDeals} won${item.dealValueHidden ? "" : ` (${inr(Number(f.wonValue))})`}${f.invoiced !== null ? ` · ${inr(Number(f.invoiced))} invoiced` : ""}${f.collected !== null ? ` · ${inr(Number(f.collected))} collected` : ""}`; };
     return {
       text: `${period ? `${period.label} so far, against the same days before it (${day(period.previousStart)} to ${day(period.previousEnd)})` : "This period against the same days before it"}. To compare other periods, switch the period above.`,
       rows: scope.flatMap((item): [string, string][] => [[`${scope.length > 1 ? `${item.name}: ` : ""}Now`, figure(item, "current")], [`↳ Before`, figure(item, "previous")]]),
@@ -383,8 +386,11 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   // The pipeline and sales in all, only for a question about them: an ask the figures cannot meet
   // ("leads by city", "deals closing next week") is said plainly below, not given this line.
   if (/lead|pipeline|deal|won|sales|revenue|best|bika|bikri/.test(q) && !/customer/.test(q) && !NARROWER.test(q)) {
-    const best = top((item) => item.crm, (item) => Number(item.crm.pipelineValue));
-    return { text: named ? `${named.name} has ${inr(Number(named.crm.pipelineValue))} open in ${named.crm.openDeals} deal${named.crm.openDeals === 1 ? "" : "s"} and has won ${inr(Number(named.crm.wonValue))}.` : `${best?.name} holds the largest open pipeline, ${inr(Number(best?.crm.pipelineValue ?? 0))}.`, rows: scope.map((item) => [item.name, `${item.period.current.leads} leads this period · ${inr(Number(item.crm.pipelineValue))} open · ${inr(Number(item.crm.wonValue))} won`]) };
+    const best = top((item) => item.dealValueHidden ? null : item.crm, (item) => Number(item.crm.pipelineValue));
+    const rows = scope.map((item): [string, string] => [item.name, `${item.period.current.leads} leads this period · ${dealMoney(item, Number(item.crm.pipelineValue))} open · ${dealMoney(item, Number(item.crm.wonValue))} won`]);
+    if (named?.dealValueHidden) return { text: `${named.name} has ${named.crm.openDeals} open deal${named.crm.openDeals === 1 ? "" : "s"} and has won ${named.crm.wonDeals}. Deal value is hidden for your role.`, rows };
+    if (!named && !best) return { text: "Deal value is hidden for your role, so no company is ranked by its pipeline.", rows };
+    return { text: named ? `${named.name} has ${inr(Number(named.crm.pipelineValue))} open in ${named.crm.openDeals} deal${named.crm.openDeals === 1 ? "" : "s"} and has won ${inr(Number(named.crm.wonValue))}.` : `${best?.name} holds the largest open pipeline, ${inr(Number(best?.crm.pipelineValue ?? 0))}.`, rows };
   }
   if (one) return { matched: false, text: `I can't answer that from ${whose(named!.name)} records yet, and I will not guess. I can answer about what needs you, sales and why they changed, leads, where they came from and who owns them, conversion, follow-ups due, this period against the days before, profit, money collected and owed, cash, supplier bills, approvals, workflows, people, leave, claims and payroll, stock, projects, support tickets, GST and filings.` };
   return { matched: false, text: "I can't answer that from your records yet, and I will not guess. I answer from the figures on the Portfolio: why sales or leads changed, where leads came from, money collected, which company performs best or worst, which needs you most, financial risks, profit, what needs you, approvals, workflows, money owed, people, leave, claims and payroll, stock, delivery, support tickets, supplier bills, cash, GST and filings. Name a company to narrow it." };

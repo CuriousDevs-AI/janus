@@ -131,7 +131,11 @@ async def download_export(
 
 @router.get("/business/reports/summary", response_model=schemas.ReportSummary)
 async def report_summary(actor: Reports, db: Db) -> schemas.ReportSummary:
-    return await service.report_summary(db, actor.session.tenant_id)
+    out = await service.report_summary(db, actor.session.tenant_id)
+    # Deal value hidden by the asker's CRM role: the pipeline is counted, not valued.
+    if await service.deal_value_hidden(db, actor.session.tenant_id, actor.user.id):
+        out = out.model_copy(update={"pipelineValue": None, "dealValueHidden": True})
+    return out
 
 
 @router.get("/business/structure", response_model=schemas.StructureOut)

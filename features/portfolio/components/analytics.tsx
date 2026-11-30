@@ -14,7 +14,7 @@ import { Section, SectionNav } from "@/features/portfolio/components/section-nav
 import { Delta, GroupLine, SalesHeatmap } from "@/features/portfolio/components/market";
 import { sells } from "@/features/portfolio/lib/business";
 import { groupBooks, outsideSales, RATE_MINIMUM, total, winRate, winRateText } from "@/features/portfolio/lib/companies";
-import { change, healthName, inr } from "@/features/portfolio/lib/format";
+import { change, healthName, HIDDEN_FOR_ROLE, inr } from "@/features/portfolio/lib/format";
 import type { PortfolioCompany, PortfolioPeriod, PortfolioTrends } from "@/features/portfolio/types";
 
 const n = (value: string | number | null | undefined) => Number(value ?? 0);
@@ -44,8 +44,11 @@ export function Analytics({ list: all, period }: { list: PortfolioCompany[]; per
   const leads = total(list, "current", (figures) => figures.leads);
   const leadsBefore = total(list, "previous", (figures) => figures.leads);
   const won = total(list, "current", (figures) => figures.wonDeals);
-  const wonValue = total(list, "current", (figures) => figures.wonValue);
-  const wonBefore = total(list, "previous", (figures) => figures.wonValue);
+  // Companies whose deal value this person's CRM role hides are counted, not valued.
+  const valued = list.filter((item) => !item.dealValueHidden);
+  const wonValued = total(valued, "current", (figures) => figures.wonDeals);
+  const wonValue = total(valued, "current", (figures) => figures.wonValue);
+  const wonBefore = total(valued, "previous", (figures) => figures.wonValue);
   const collected = total(list, "current", (figures) => figures.collected);
   const collectedBefore = total(list, "previous", (figures) => figures.collected);
   return <>
@@ -57,7 +60,7 @@ export function Analytics({ list: all, period }: { list: PortfolioCompany[]; per
       {money && <Kpi label="Margin" value={salesNow ? `${percent(profit, salesNow)}%` : "—"} detail={`${inr(profit)} profit before salaries`} />}
       <Kpi label="Leads in" value={String(leads)} detail={change(leads, leadsBefore)} delta={<Delta now={leads} before={leadsBefore} format={String} compact />} />
       <Kpi label="Lead to win" value={leads ? `${percent(won, leads)}%` : "—"} detail={`Deals won this period ÷ leads that came in: ${won} of ${leads}`} />
-      <Kpi label="Average deal" value={won ? inr(wonValue / won) : "—"} detail={`${inr(wonValue)} won · ${change(wonValue, wonBefore)}`} />
+      {valued.length ? <Kpi label="Average deal" value={wonValued ? inr(wonValue / wonValued) : "—"} detail={`${inr(wonValue)} won · ${change(wonValue, wonBefore)}${valued.length < list.length ? ` · leaves out ${list.length - valued.length} where hidden for your role` : ""}`} /> : <Kpi label="Average deal" value={HIDDEN_FOR_ROLE} detail={`${won} won · deal value is hidden for your role`} />}
       {money && <Kpi label="Collected" value={inr(collected)} detail={change(collected, collectedBefore)} delta={<Delta now={collected} before={collectedBefore} compact />} />}
     </div>
 
@@ -109,7 +112,7 @@ function Leaders({ list: all, money }: { list: PortfolioCompany[]; money: boolea
   const cards: [string, { name: string; value: string } | null][] = [
     // When every company fell, the leader fell least: never call a fall growth.
     [scoredGrowth.length && scoredGrowth.every((value) => value < 0) ? "Falling least" : "Growing fastest", best(growth, (value) => `${value >= 0 ? "+" : ""}${Math.round(value)}% ${money ? "sales outside the group" : "leads"}`)],
-    ["Biggest pipeline", best((item) => n(item.crm.pipelineValue) || null, inr)],
+    ["Biggest pipeline", best((item) => (!item.dealValueHidden && n(item.crm.pipelineValue)) || null, inr)],
     [`Best win rate (${RATE_MINIMUM}+ closed deals)`, best((item) => item.crm.wonDeals + item.crm.lostDeals >= RATE_MINIMUM ? winRate(item) : null, (value) => `${value}%`)],
     money ? ["Best margin", best((item) => n(item.books?.current.netSales) ? percent(n(item.books?.current.profitBeforePayroll), n(item.books?.current.netSales)) : null, (value) => `${value}%`)] : ["Most leads", best((item) => item.period.current.leads || null, String)],
     money ? ["Most past due", best((item) => n(item.money?.overdue) || null, inr)] : ["Most open tickets", best((item) => item.openTickets || null, String)],
@@ -133,7 +136,7 @@ function Trends({ data, money, color, onOpen }: { data: PortfolioTrends; money: 
   const companies = data.companies;
   const series = (pick: (point: PortfolioTrends["companies"][number]["points"][number]) => number | null) => data.labels.map((label, index) => Object.fromEntries([["label", label], ...companies.map((company) => [company.id, pick(company.points[index])])]));
   const rows = (pick: (point: PortfolioTrends["companies"][number]["points"][number]) => number | null) => companies.map((company) => ({ name: company.name, values: company.points.map(pick) }));
-  const salesPick = money ? (point: PortfolioTrends["companies"][number]["points"][number]) => point.netSales === null ? null : n(point.netSales) : (point: PortfolioTrends["companies"][number]["points"][number]) => n(point.wonValue);
+  const salesPick = money ? (point: PortfolioTrends["companies"][number]["points"][number]) => point.netSales === null ? null : n(point.netSales) : (point: PortfolioTrends["companies"][number]["points"][number]) => point.wonValue === null ? null : n(point.wonValue);
   const profitPick = (point: PortfolioTrends["companies"][number]["points"][number]) => point.netSales === null ? null : n(point.netSales) - n(point.costs);
   const groupProfit = data.labels.map((label, index) => ({ label, profit: companies.reduce((sum, company) => sum + (profitPick(company.points[index]) ?? 0), 0) }));
   // A chart of nothing but zeros draws a meaningless ₹0–₹4 axis: say there is nothing yet instead.

@@ -13,7 +13,7 @@ import { can } from "@/lib/permissions";
 import { ChaseList, GrowthTrend, MonthTargets, WinBack, useMonths } from "@/components/business/growth-panels";
 import { Badge } from "@/components/ui/badge";
 import { FilterChips, StatTile, workspaceHref } from "@/components/shared/stat-tile";
-import { change, day, healthTone, inr, KeyRatios, RATE_MINIMUM, todayIst, type PortfolioCompany, type PortfolioPeriod, type PortfolioPeriodKey } from "@/features/portfolio";
+import { change, day, dealMoney, healthTone, inr, KeyRatios, RATE_MINIMUM, todayIst, type PortfolioCompany, type PortfolioPeriod, type PortfolioPeriodKey } from "@/features/portfolio";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
 const card = "rounded-xl border border-border bg-surface p-5";
@@ -97,7 +97,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
 
     {financeOff && <section className={card} aria-label="Money">
       <h3 className="text-sm font-semibold">Money</h3>
-      <p className="mt-1 text-sm text-muted-foreground">Finance &amp; Accounting is not switched on, so there are no invoices, payments or bills to show sales, money owed or profit from.{n(now.wonValue) > 0 ? ` Deals worth ${inr(n(now.wonValue))} were won this period; they count as sales once invoiced.` : ""}</p>
+      <p className="mt-1 text-sm text-muted-foreground">Finance &amp; Accounting is not switched on, so there are no invoices, payments or bills to show sales, money owed or profit from.{!company.dealValueHidden && n(now.wonValue) > 0 ? ` Deals worth ${inr(n(now.wonValue))} were won this period; they count as sales once invoiced.` : ""}</p>
       <Link href="/settings?tab=workspace&view=workspaces&workspace=business&activate=finance-accounting" className="mt-2 inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Switch on Finance &amp; Accounting<ArrowRight className="size-3.5" aria-hidden /></Link>
     </section>}
 
@@ -114,7 +114,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
     </div>}
 
     <div className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">
-      <GrowthTrend points={months.points} labels={months.labels} loading={months.loading} money={Boolean(money) && !financeOff} />
+      <GrowthTrend points={months.points} labels={months.labels} loading={months.loading} money={Boolean(money) && !financeOff} dealValueHidden={Boolean(company.dealValueHidden)} />
       <MonthTargets company={company} point={months.points.at(-1)} onSaved={onReload} />
     </div>
 
@@ -127,8 +127,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sales and people</h3>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <StatTile label="Leads in" value={String(now.leads)} detail={`${change(now.leads, before.leads)}${topSource?.current ? ` · most from ${sourceWords[topSource.source] ?? topSource.source.replaceAll("_", " ")}` : ""}`} href={crm("/leads")} />
-        <StatTile label="Deals won" value={String(now.wonDeals)} detail={`Worth ${inr(n(now.wonValue))}${winRate !== null ? ` · ${winRate}% of closed deals won` : ""}`} href={crm("/deals")} />
-        <StatTile label="Open pipeline" value={inr(n(company.crm.pipelineValue))} detail={deals(company.crm.openDeals)} href={crm("/deals")} />
+        <StatTile label="Deals won" value={String(now.wonDeals)} detail={`${company.dealValueHidden ? "Value hidden for your role" : `Worth ${inr(n(now.wonValue))}`}${winRate !== null ? ` · ${winRate}% of closed deals won` : ""}`} href={crm("/deals")} />
+        <StatTile label="Open pipeline" value={dealMoney(company, n(company.crm.pipelineValue))} detail={deals(company.crm.openDeals)} href={crm("/deals")} />
         <StatTile label="Follow-ups due" value={String((calls.followUpsToday ?? 0) + (calls.followUpsOverdue ?? 0))} detail={calls.followUpsOverdue ? `${calls.followUpsOverdue} overdue` : "None overdue"} tone={calls.followUpsOverdue ? "warning" : undefined} href={crm("/leads")} />
         {company.people ? <StatTile label="People" value={String(company.people.headcount)} detail={company.people.onLeaveToday ? `${company.people.onLeaveToday} on leave today` : "Nobody on leave today"} href={hr("employees")} />
           : <StatTile label="Members" value={String(company.members)} detail="People who can sign in" href="/settings?tab=team" />}

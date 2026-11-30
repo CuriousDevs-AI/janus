@@ -124,23 +124,26 @@ def findings(company: portfolio.CompanySummary) -> list[Finding]:  # noqa: C901
         )
     if money and company.wonNotInvoiced > 0:
         count, value = company.wonNotInvoiced, _n(company.wonNotInvoicedValue)
+        # Deal value hidden for the reader's CRM role: the deals are counted, not valued.
+        valued = company.wonNotInvoicedValue is not None
+        worth = f", worth {inr(value)}," if valued else ""
         out.append(
             Finding(
                 id="won-not-invoiced",
                 area="money",
                 severity="high",
                 title="Won deals are not invoiced",
-                sees=f"{_plural(count, 'deal')} won this period, worth {inr(value)}, {'has' if count == 1 else 'have'} no invoice raised against {'it' if count == 1 else 'them'}.",
+                sees=f"{_plural(count, 'deal')} won this period{worth} {'has' if count == 1 else 'have'} no invoice raised against {'it' if count == 1 else 'them'}.",
                 matters="Until it is invoiced, won work is not a sale: nobody owes you for it, no GST is accounted, and the clock to get paid has not started.",
                 action="Open each won deal and choose Raise the invoice.",
                 href=_crm("/deals"),
                 plan="Invoice every won deal within a day of winning it.",
                 measure=Measure(
                     label="won but not invoiced",
-                    now=float(value),
+                    now=float(value) if valued else count,
                     target=0,
                     better="lower",
-                    money=True,
+                    money=valued,
                 ),
             )
         )

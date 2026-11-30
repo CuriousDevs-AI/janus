@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.business import overview as business
+from janus_api.business import service as business_service
 from janus_api.core.db import session_factory
 from janus_api.core.names import party_key
 from janus_api.core.tenancy import set_context
@@ -664,7 +665,31 @@ async def _read_company(
             limits=limits,
             own=own,
         )
+        if await business_service.deal_value_hidden(conn, tenant_id, user_id):
+            result = without_deal_value(result)
     return result, tenant_id, local_trade.get(tenant_id)
+
+
+def without_deal_value(company: schemas.CompanySummary) -> schemas.CompanySummary:
+    """The company with every CRM deal-value figure removed, for a person whose CRM role hides deal
+    value there (field-level security). Counts stay; the page says "Hidden for your role".
+    Removed before the summary is kept, and the cache is per person, so it never reaches another."""
+    out = company.model_copy(deep=True)
+    out.dealValueHidden = True
+    out.crm.pipelineValue = None
+    out.crm.wonValue = None
+    for reason in out.crm.lostReasons:
+        reason.value = None
+    out.period.current.wonValue = None
+    out.period.previous.wonValue = None
+    if out.sales is not None:
+        for ratios in (out.sales.current, out.sales.previous):
+            ratios.wonValue = None
+            ratios.avgDealSize = None
+    for rep in out.reps:
+        rep.wonValue = None
+    out.wonNotInvoicedValue = None
+    return out
 
 
 _summary_locks: dict[str, asyncio.Lock] = {}

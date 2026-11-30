@@ -10,6 +10,7 @@ from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.business import service as business_service
 from janus_api.core.tenancy import set_context
 from janus_api.crm import overview as crm
 from janus_api.finance import overview as finance
@@ -74,6 +75,8 @@ async def trends(
             if company is None or "portfolio:read" not in role.permissions:
                 continue
             money = "portfolio:finance" in role.permissions
+            # Deal value hidden by their CRM role there: deals are counted, not valued.
+            hidden = await business_service.deal_value_hidden(db, tenant_id, user_id)
             sales_days = await crm.daily(db, tenant_id, first, last)
             money_days = await finance.daily(db, tenant_id, first, last) if money else {}
             # Months from before the books were kept in Janus, where it has none of its own.
@@ -95,9 +98,9 @@ async def trends(
                             month=f"{start:%Y-%m}",
                             leads=sum(sales_days[d].leads for d in days),
                             wonDeals=sum(sales_days[d].won_deals for d in days),
-                            wonValue=rupees(
-                                sum((sales_days[d].won_value for d in days), Decimal(0))
-                            ),
+                            wonValue=None
+                            if hidden
+                            else rupees(sum((sales_days[d].won_value for d in days), Decimal(0))),
                             netSales=rupees(past[0], paise=True),
                             costs=rupees(past[1], paise=True),
                             collected=None,
@@ -110,7 +113,9 @@ async def trends(
                         month=start.isoformat() if unit != "month" else f"{start:%Y-%m}",
                         leads=sum(sales_days[d].leads for d in days),
                         wonDeals=sum(sales_days[d].won_deals for d in days),
-                        wonValue=rupees(sum((sales_days[d].won_value for d in days), Decimal(0))),
+                        wonValue=None
+                        if hidden
+                        else rupees(sum((sales_days[d].won_value for d in days), Decimal(0))),
                         netSales=rupees(sum(v.net_sales for v in books), paise=True)
                         if money
                         else None,
@@ -121,7 +126,9 @@ async def trends(
                     )
                 )
             companies.append(
-                schemas.CompanyTrend(id=str(tenant_id), name=company.name, points=points)
+                schemas.CompanyTrend(
+                    id=str(tenant_id), name=company.name, points=points, dealValueHidden=hidden
+                )
             )
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)

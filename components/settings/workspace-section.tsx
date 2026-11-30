@@ -32,7 +32,7 @@ import { CompanyProfile } from "@/components/business/company-profile";
 import { can } from "@/lib/permissions";
 import { formatCurrencyINR } from "@/lib/utils";
 import { LiveBusinessOverview } from "@/components/business/business-overview";
-import { inr, usePortfolioApi, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
+import { HIDDEN_FOR_ROLE, inr, usePortfolioApi, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
 import { LiveDataExport } from "@/components/business/company-settings";
 import { NotificationDefaults } from "@/components/business/notification-defaults";
 import { EmailTrackingSettings } from "@/components/crm/email-tracking";
@@ -89,14 +89,15 @@ function BusinessOverviewPanel() {
   // figures beside it come from /portfolio/summary for this company only, which needs portfolio:read.
   const canView = can(session, "reports:read");
   const canReadFigures = canView && can(session, "portfolio:read");
-  const live = apiUse<{ leads: number; openDeals: number; wonDeals: number; pipelineValue: string; unavailable: string[] }>(canView ? "/business/reports/summary" : null);
+  // pipelineValue is null, and dealValueHidden true, where the asker's CRM role hides deal value.
+  const live = apiUse<{ leads: number; openDeals: number; wonDeals: number; pipelineValue: string | null; dealValueHidden?: boolean; unavailable: string[] }>(canView ? "/business/reports/summary" : null);
   const data = live.data;
   const loading = live.loading;
   const error = live.error;
   const leads = data?.leads ?? 0;
   const openDeals = data?.openDeals ?? 0;
   const pipelineAmount = Number(data?.pipelineValue);
-  const pipeline = data?.pipelineValue != null && Number.isFinite(pipelineAmount) ? formatCurrencyINR(pipelineAmount, false) : "—";
+  const pipeline = data?.dealValueHidden ? HIDDEN_FOR_ROLE : data?.pipelineValue != null && Number.isFinite(pipelineAmount) ? formatCurrencyINR(pipelineAmount, false) : "—";
   const unavailable = loading ? "Reading your records…" : error ? "CRM summary is unavailable right now." : null;
 
   const [periodKey, setPeriodKey] = React.useState<PortfolioPeriodKey>("month");
@@ -119,7 +120,7 @@ function BusinessOverviewPanel() {
           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-muted text-accent"><CuriousdevsLogo className="size-4" /></span>
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Janus brief</p>
-            <p className="mt-1 text-sm leading-6 text-foreground">{mine ? `${mine.attention.length ? `${mine.attention.length} ${mine.attention.length === 1 ? "thing needs" : "things need"} you. First: ${top?.text}.` : "Nothing needs you right now."} ${mine.crm.openDeals ? `${mine.crm.openDeals} open deal${mine.crm.openDeals === 1 ? "" : "s"} worth ${inr(Number(mine.crm.pipelineValue))} in the pipeline.` : "No open deals in the pipeline."}` : unavailable ?? `You have ${leads} captured lead${leads === 1 ? "" : "s"}, ${openDeals} active deal${openDeals === 1 ? "" : "s"}, and ${pipeline} in open pipeline.`}</p>
+            <p className="mt-1 text-sm leading-6 text-foreground">{mine ? `${mine.attention.length ? `${mine.attention.length} ${mine.attention.length === 1 ? "thing needs" : "things need"} you. First: ${top?.text}.` : "Nothing needs you right now."} ${mine.crm.openDeals ? `${mine.crm.openDeals} open deal${mine.crm.openDeals === 1 ? "" : "s"}${mine.dealValueHidden ? "" : ` worth ${inr(Number(mine.crm.pipelineValue))}`} in the pipeline.` : "No open deals in the pipeline."}` : unavailable ?? `You have ${leads} captured lead${leads === 1 ? "" : "s"} and ${openDeals} active deal${openDeals === 1 ? "" : "s"}${data?.dealValueHidden ? "" : `, with ${pipeline} in open pipeline`}.`}</p>
           </div>
         </div>
         <Link href="/ai?workspace=business" className="shrink-0 text-sm font-medium text-accent hover:underline">Ask Janus →</Link>

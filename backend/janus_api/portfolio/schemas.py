@@ -45,7 +45,8 @@ class LostReasonCount(BaseModel):
     category: str
     label: str
     count: int
-    value: str
+    # None where deal value is hidden for the person's CRM role.
+    value: str | None
 
 
 class CrmSummary(BaseModel):
@@ -53,8 +54,9 @@ class CrmSummary(BaseModel):
     openDeals: int
     wonDeals: int
     lostDeals: int
-    pipelineValue: str
-    wonValue: str
+    # Rupees; None where deal value is hidden for the person's CRM role (counts stay).
+    pipelineValue: str | None
+    wonValue: str | None
     # Open leads with no activity for 3 days or more, and the longest-waiting few.
     quietLeads: int = 0
     quietList: list[QuietLead] = []
@@ -110,7 +112,8 @@ class Period(BaseModel):
 class PeriodFigures(BaseModel):
     leads: int
     wonDeals: int
-    wonValue: str
+    # None where deal value is hidden for the person's CRM role.
+    wonValue: str | None
     # None where the person's role does not include money.
     invoiced: str | None
     collected: str | None
@@ -368,7 +371,8 @@ class SalesRatios(BaseModel):
     won: int
     lost: int
     winRate: int | None
-    wonValue: str
+    # Both None where deal value is hidden for the person's CRM role.
+    wonValue: str | None
     avgDealSize: str | None
     cycleDays: int | None
 
@@ -408,7 +412,8 @@ class RepLine(BaseModel):
     assigned: bool
     leads: int
     won: int
-    wonValue: str
+    # None where deal value is hidden for the person's CRM role.
+    wonValue: str | None
     openLeads: int
 
 
@@ -535,7 +540,10 @@ class CompanySummary(BaseModel):
     # Deals won this period with no invoice raised against them: how many, and their value in
     # rupees. Money roles only, and left at zero without them.
     wonNotInvoiced: int = 0
-    wonNotInvoicedValue: str = "0.00"
+    wonNotInvoicedValue: str | None = "0.00"
+    # True where the person's CRM role hides deal value in this company: every deal-value figure
+    # above (won value, pipeline, average deal, lost value, won not invoiced) is None; counts stay.
+    dealValueHidden: bool = False
     funnel: FunnelCompare | None = None
     # Closed deals in the period against the same days before.
     sales: SalesRatiosCompare | None = None
@@ -682,7 +690,8 @@ class TrendPoint(BaseModel):
     month: str
     leads: int
     wonDeals: int
-    wonValue: str
+    # None where deal value is hidden for the person's CRM role in that company.
+    wonValue: str | None
     netSales: str | None
     costs: str | None
     collected: str | None
@@ -694,6 +703,8 @@ class CompanyTrend(BaseModel):
     id: str
     name: str
     points: list[TrendPoint]
+    # True where the person's CRM role hides deal value here: every point's wonValue is None.
+    dealValueHidden: bool = False
 
 
 class Trends(BaseModel):

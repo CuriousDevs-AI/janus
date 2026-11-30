@@ -311,8 +311,11 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
         )
         add(
             n,
-            f"{n} open deals: {c.crm.openDeals} worth {inr(c.crm.pipelineValue)}; won all time"
-            f" {c.crm.wonDeals} worth {inr(c.crm.wonValue)}.",
+            f"{n} open deals: {c.crm.openDeals}; won all time {c.crm.wonDeals}. Deal value is"
+            " hidden for your role, so no rupee figure for deals is given."
+            if c.dealValueHidden
+            else f"{n} open deals: {c.crm.openDeals} worth {inr(c.crm.pipelineValue)}; won all"
+            f" time {c.crm.wonDeals} worth {inr(c.crm.wonValue)}.",
         )
         crm = c.crm
         earliest = "; ".join(f"{item.name} ({item.on})" for item in crm.followUpList[:5])
@@ -325,8 +328,12 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
             # Worked out only for a role with money; without it the count is not known.
             add(
                 n,
-                f"{n} deals won this period with no invoice raised yet: {c.wonNotInvoiced},"
-                f" worth {inr(c.wonNotInvoicedValue)}.",
+                f"{n} deals won this period with no invoice raised yet: {c.wonNotInvoiced}"
+                + (
+                    "."
+                    if c.wonNotInvoicedValue is None
+                    else f", worth {inr(c.wonNotInvoicedValue)}."
+                ),
             )
         for customer in c.customers[:3]:
             add(
