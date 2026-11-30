@@ -14,6 +14,7 @@ import { useApi } from "@/lib/api/use-api";
 import type { Activity, Contact, CrmTag, Deal, DealEvent, DealItem, Lead, LeadEvent, LeadNote, LeadScore } from "@/lib/api/types";
 import { useSession } from "@/components/auth/session-provider";
 import { ActivityForm } from "@/components/crm/activity-form";
+import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { DealItemsEditor } from "@/components/crm/deal-items";
@@ -673,6 +674,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
     return (
       <div className="flex flex-col gap-4 p-4">
         {header}
+        <AIRecordPanel kind="lead" id={String(leadData.id)} variant="drawer" />
         {pipeline}
         {followUp}
         {details}
@@ -711,6 +713,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           <CustomFieldsCard entity="lead" id={String(leadData.id)} />
         </div>
         <aside className="flex min-w-0 flex-col gap-5">
+          <AIRecordPanel kind="lead" id={String(leadData.id)} />
           {customer}
           {details}
           {dealCard}

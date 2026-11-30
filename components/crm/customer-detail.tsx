@@ -32,6 +32,7 @@ import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
+import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { formatDate } from "@/lib/format";
 
 const ACTIVITY_ICON: Record<string, typeof Phone> = {
@@ -352,9 +353,12 @@ function EntryTab({
 export function CustomerDetailPanel({
   contactId,
   onBack,
+  variant = "page",
 }: {
   contactId: string;
   onBack: () => void;
+  /** In the Customers list's side sheet, the AI brief waits for "Write with AI". */
+  variant?: "page" | "drawer";
 }) {
   const router = useRouter();
   // A customer can be deleted only once its leads are gone, and deleting leads is an assigner's.
@@ -687,6 +691,7 @@ export function CustomerDetailPanel({
           {/* ── Overview: Lifecycle + Snapshot + Journey ── */}
           <TabsContent value="overview" className="mt-0 p-5">
             <div className="space-y-4">
+              <AIRecordPanel kind="customer" id={contactId} variant={variant} />
 
               {/* ── Lifecycle + Context Card ── */}
               {(() => {

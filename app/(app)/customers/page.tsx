@@ -1056,6 +1056,7 @@ export default function CustomersPage() {
             <CustomerDetailPanel
               contactId={selectedContactId}
               onBack={() => setSelectedContactId(null)}
+              variant="drawer"
             />
           )}
         </SheetContent>

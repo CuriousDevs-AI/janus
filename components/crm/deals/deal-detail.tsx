@@ -25,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { lostWords } from "@/lib/lost-reasons";
 import { dealStageMeta } from "@/lib/status-meta";
 import { barColor, usePipelineConfig, type PipelineStage } from "@/lib/hooks/use-pipeline-config";
@@ -344,6 +345,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
 
       {tab === "overview" && (
         <div className="flex flex-col gap-5">
+          {drawer && <AIRecordPanel kind="deal" id={String(deal.id)} variant="drawer" />}
           <div className={grid}>
             <div className={cn("flex flex-col gap-5", !drawer && "md:col-span-3")}>
               <section className="border border-border bg-surface p-4">
@@ -391,6 +393,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             </div>
 
             <div className={cn(!drawer && "md:col-span-2")}>
+              {!drawer && <AIRecordPanel kind="deal" id={String(deal.id)} className="mb-5" />}
               <section className="border border-border bg-surface p-4">
                 <div className="mb-4 flex items-center justify-between">
                   <h2 className="text-sm font-semibold">Activities</h2>
