@@ -15,6 +15,8 @@ import { companyKeyTarget, type CompanyKey } from "@/components/ai/company-key";
 import { PrivateChatFooter, RecentQuestions, useSavedChat, type SavedTurn } from "@/components/ai/saved-chat";
 import { ActionCard, NeedsChoices } from "@/components/ai/action-card";
 import { actionsForIds, savedProposalIds, savedProposals, type ActionNeeds, type ActionOut } from "@/lib/ai/action-state";
+import { Markdown } from "@/components/ai/markdown";
+import { markdownToPlain } from "@/lib/ai/markdown";
 
 interface AssistantItem { label: string; detail: string; href: string }
 /** POST /crm/analytics/assistant (AssistantOut). `proposals` are changes Janus prepared and has not
@@ -105,7 +107,7 @@ export function CrmAssistant() {
   const chatTurns: ChatTurn[] = turns.map((turn) => ({
     id: turn.id, q: turn.q, pending: turn.pending, error: turn.error,
     body: turn.a && <AnswerBody answer={turn.a} onAsk={(text) => void ask(text)} onAction={updateAction} busy={turns.some((other) => other.pending)} />,
-    copy: turn.a ? [turn.a.answer, ...turn.a.items.map((item) => `${item.label}: ${item.detail}`),
+    copy: turn.a ? [markdownToPlain(turn.a.answer), ...turn.a.items.map((item) => `${item.label}: ${item.detail}`),
       ...(turn.a.proposals ?? []).map((action) => `${action.status === "done" ? "Saved" : action.status === "proposed" ? "Proposed, not saved" : "Not saved"}: ${action.summary}`)].join("\n") : undefined,
     feedback: turn.a?.mode === "ai" ? "crm_assistant" : undefined,
   }));
@@ -156,7 +158,7 @@ function fromSaved(turn: SavedTurn): AssistantAnswer {
 function AnswerBody({ answer, onAsk, onAction, busy }: { answer: AssistantAnswer; onAsk: (text: string) => void; onAction: (next: ActionOut) => void; busy: boolean }) {
   const needs = answer.needs;
   return <>
-    <p className="whitespace-pre-line leading-relaxed">{answer.answer}</p>
+    <Markdown text={answer.answer} />
     {(answer.proposals ?? []).map((action) => <ActionCard key={action.id} action={action} onChange={onAction} />)}
     {needs && <NeedsChoices needs={needs} onAsk={onAsk} disabled={busy} showQuestion={!answer.answer.includes(needs.question)} />}
     {answer.items.length > 0 && <ul className="mt-3 overflow-hidden rounded-lg border border-border bg-surface">{answer.items.map((item, row) => <li key={item.href + item.label} className={row ? "border-t border-border" : ""}>
