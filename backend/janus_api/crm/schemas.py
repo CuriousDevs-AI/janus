@@ -1098,6 +1098,9 @@ class ContactDetailOut(BaseModel):
     notes: list[CustomerNoteOut] = []
     activities: list[ActivityOut] = []
     leadNotes: list[LeadNoteWithLead] = []
+    # The cursor (after_id for GET /contacts/{id}/notes) of older notes than these, or None when
+    # notes and leadNotes are all there is.
+    notesAfterId: str | None = None
     tags: list[TagOut] = []
     totalDealValue: str = "0.00"
     openDealValue: str = "0.00"

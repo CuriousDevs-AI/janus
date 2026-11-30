@@ -649,6 +649,8 @@ export interface ContactDetail {
   notes: CustomerNote[];
   activities: Activity[];
   leadNotes: LeadNoteWithLead[];
+  /** after_id for older notes (GET /contacts/{id}/notes), or null when these are all. */
+  notesAfterId?: string | null;
   tags: CrmTag[];
   totalDealValue: string;
   openDealValue: string;

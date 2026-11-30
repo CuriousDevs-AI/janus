@@ -38,6 +38,8 @@ import { TrackedEmails } from "@/components/crm/email-tracking";
 import { barColor, usePipelineConfig, type PipelineStage } from "@/lib/hooks/use-pipeline-config";
 import { cn, formatCurrencyINR, formatDateTime, formatRelativeTime } from "@/lib/utils";
 import { companyDay, companyTimeToIso, formatDate } from "@/lib/format";
+import { notesCursor, useOlderNotes } from "@/lib/hooks/use-older-notes";
+import { LoadOlderNotes } from "@/components/crm/load-older-notes";
 
 /** Links inside CRM & Sales keep the workspace. */
 const IN_CRM = "workspace=crm-sales";
@@ -159,7 +161,10 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   // Everyone's tasks on this deal that this person may see (a manager sees the reps'), not only theirs.
   const activities = useApi<Activity[]>(result.data ? `/activities?deal_id=${id}&scope=all&limit=50` : null);
   // The deal's notes, its lead's and its customer's: one store, shown on every record they concern.
-  const notes = useApi<LeadNote[]>(result.data ? `/deals/${id}/notes` : null);
+  // A page of them (shorter in the drawer); older ones on request.
+  const notesPage = drawer ? 10 : 20;
+  const notes = useApi<LeadNote[]>(result.data ? `/deals/${id}/notes?limit=${notesPage}` : null);
+  const olderNotes = useOlderNotes<LeadNote>(`/deals/${id}/notes`, notesCursor(notes.data, notesPage), notesPage);
   const dealItems = useApi<DealItem[]>(result.data ? `/deals/${id}/items` : null);
   const journey = useApi<JourneyEvent[]>(result.data ? `/contacts/${encodeURIComponent(result.data.customerId)}/journey?limit=50` : null);
   const journeyEvents = useMemo(() => journey.data ?? [], [journey.data]);
@@ -499,7 +504,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             {!notes.data && !notes.error && <p className="text-sm text-muted-foreground">Loading…</p>}
             {notes.data?.length === 0 && <p className="text-sm text-muted-foreground">No notes yet.</p>}
             <ol className="space-y-3">
-              {(notes.data ?? []).slice(0, drawer ? 10 : 20).map((note) => (
+              {[...(notes.data ?? []), ...olderNotes.older].map((note) => (
                 <li key={note.id} className="border-l-2 border-border pl-3">
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                     <MessageSquareText className="size-3" />
@@ -512,6 +517,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 </li>
               ))}
             </ol>
+            <LoadOlderNotes notes={olderNotes} />
           </section>
 
           <div className={drawer ? "flex flex-col gap-5" : "grid gap-5 md:grid-cols-2"}>

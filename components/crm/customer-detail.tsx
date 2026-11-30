@@ -14,7 +14,9 @@ import {
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { Activity, ContactDetail, CustomerAccount, JourneyEvent, RequirementStatus, ContactEntry } from "@/lib/api/types";
+import type { Activity, ContactDetail, CustomerAccount, CustomerNote, JourneyEvent, RequirementStatus, ContactEntry } from "@/lib/api/types";
+import { useOlderNotes } from "@/lib/hooks/use-older-notes";
+import { LoadOlderNotes } from "@/components/crm/load-older-notes";
 import { leadStageMeta } from "@/lib/status-meta";
 import type { LeadStage } from "@/lib/types";
 import { formatCurrencyINR, formatRelativeTime, cn } from "@/lib/utils";
@@ -371,6 +373,7 @@ export function CustomerDetailPanel({
   // A customer can be deleted only once its leads are gone, and deleting leads is an assigner's.
   const canDelete = can(useSession(), "leads:assign");
   const detail = useApi<ContactDetail>(`/contacts/${contactId}/detail`);
+  const olderNotes = useOlderNotes<CustomerNote>(`/contacts/${contactId}/notes`, detail.data?.notesAfterId ?? null);
   const account = useApi<CustomerAccount>(`/contacts/${contactId}/account`);
   const journey = useApi<JourneyEvent[]>(`/contacts/${contactId}/journey`);
   const feedbackEntries = useApi<ContactEntry[]>(`/contacts/${contactId}/entries?entry_type=feedback`);
@@ -422,8 +425,9 @@ export function CustomerDetailPanel({
   const totalDealValue = Number(detail.data?.totalDealValue ?? 0);
   const openDealValue = Number(detail.data?.openDealValue ?? 0);
   const activities = detail.data?.activities ?? [];
-  const leadNotes = detail.data?.leadNotes ?? [];
-  const notes = detail.data?.notes ?? [];
+  // Notes past the first page are read on demand; each goes with the customer's or the lead's notes.
+  const leadNotes = [...(detail.data?.leadNotes ?? []), ...olderNotes.older.filter((n) => n.about !== "customer")];
+  const notes = [...(detail.data?.notes ?? []), ...olderNotes.older.filter((n) => n.about === "customer")];
   const name = c.name || c.phone || c.email || "Customer";
   const initials = name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
   const latestLead = leads[0];
@@ -1185,6 +1189,7 @@ export function CustomerDetailPanel({
                       })}
                     </div>
                   )}
+                  <LoadOlderNotes notes={olderNotes} />
                 </div>
               );
             })()}

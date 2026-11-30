@@ -1,7 +1,9 @@
 """Customer notes on contact records, and lead search extended to follow-up note text."""
 
 import httpx
+import pytest
 
+from janus_api.crm import notes
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
 
@@ -100,7 +102,7 @@ async def test_customer_notes_crud_and_visibility(
 
 
 async def test_customer_notes_pagination(
-    client: httpx.AsyncClient, mailbox: Mailbox
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = await signup(client, mailbox)
     lead = (
@@ -145,6 +147,14 @@ async def test_customer_notes_pagination(
     page2 = resp.json()
     assert len(page2) == 1
     assert page2[0]["body"] == "First note"
+
+    # The customer page's first page says where older notes start, and only when there are more.
+    detail = (await client.get(f"/v1/contacts/{contact_id}/detail", headers=owner.headers)).json()
+    assert len(detail["notes"]) == 3 and detail["notesAfterId"] is None
+    monkeypatch.setattr(notes, "PAGE", 2)
+    detail = (await client.get(f"/v1/contacts/{contact_id}/detail", headers=owner.headers)).json()
+    assert [n["body"] for n in detail["notes"]] == ["Third note", "Second note"]
+    assert detail["notesAfterId"] == page1[-1]["id"]
 
 
 async def test_lead_search_matches_follow_up_note_text(

@@ -45,6 +45,8 @@ import { lostWords } from "@/lib/lost-reasons";
 import { LEAD_STAGES as stages, TERMINAL_LEAD_STAGES, stageLabel as label, stageBadgeVariant as stageVariant } from "@/lib/lead-stages";
 import { cn, formatCurrencyINR, formatDateTime } from "@/lib/utils";
 import { formatDate, formatNumber } from "@/lib/format";
+import { notesCursor, useOlderNotes } from "@/lib/hooks/use-older-notes";
+import { LoadOlderNotes } from "@/components/crm/load-older-notes";
 
 /** Links inside CRM & Sales keep the workspace. */
 const IN_CRM = "workspace=crm-sales";
@@ -239,6 +241,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   const dealEvents = useApi<DealEvent[]>(deal.data ? `/deals/${encodeURIComponent(deal.data.id)}/events?limit=50` : null);
   // The lead's notes, its deal's and its customer's: one store, shown on every record they concern.
   const notes = useApi<LeadNote[]>(`/leads/${id}/notes`);
+  const olderNotes = useOlderNotes<LeadNote>(`/leads/${id}/notes`, notesCursor(notes.data));
   // Everyone's tasks on this lead that this person may see (a manager sees the reps'), not only theirs.
   const leadActivities = useApi<Activity[]>(`/activities?lead_id=${id}&scope=all&limit=20`);
   const leadEvents = useApi<LeadEvent[]>(`/leads/${id}/events?limit=50`);
@@ -336,7 +339,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   const explained = (notes.data ?? []).some((note) => Math.abs(Date.parse(note.createdAt) - Date.parse(leadData.lastActivityAt)) < 5000);
   const hasRecentActivity = leadData.lastActivityAt !== leadData.createdAt && !explained;
   const timeline = [
-    ...(notes.data ?? []).map((note) => ({
+    ...[...(notes.data ?? []), ...olderNotes.older].map((note) => ({
       key: `note-${note.id}`,
       at: note.createdAt,
       node: (
@@ -533,6 +536,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         {timeline.map((item, i) => (
           <div key={item.key}>{cloneElement(item.node as React.ReactElement<{ isLast?: boolean }>, { isLast: i === timeline.length - 1 })}</div>
         ))}
+        <LoadOlderNotes notes={olderNotes} />
         {dealEvents.loading && <p className="pl-11 text-xs text-muted-foreground">Loading deal history…</p>}
         {dealEvents.error && <p role="alert" className="pl-11 text-xs text-danger">Unable to load deal history: {dealEvents.error}</p>}
       </div>

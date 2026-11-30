@@ -2469,6 +2469,7 @@ async def contact_detail(
     from decimal import Decimal
 
     from janus_api.crm import activities as act_svc
+    from janus_api.crm import notes as note_store
     from janus_api.crm import tags as tag_svc
 
     contact = await _visible_contact(db, tenant_id, user_id, permissions, contact_id)
@@ -2514,7 +2515,9 @@ async def contact_detail(
                 open_deal_value += deal.amount
 
     # Notes written on the customer itself, then those on their leads and deals (one store).
-    note_rows = await customer_note_rows(db, tenant_id, user_id, permissions, contact_id, limit=100)
+    note_rows = await customer_note_rows(
+        db, tenant_id, user_id, permissions, contact_id, limit=note_store.PAGE
+    )
     notes = [
         customer_note_out(n, name)
         for n, name in note_rows
@@ -2565,7 +2568,7 @@ async def contact_detail(
         )
         for n, author_name in note_rows
         if n.lead_id is not None or n.deal_id is not None
-    ][:50]
+    ]
 
     return schemas.ContactDetailOut(
         contact=contact_out,
@@ -2573,6 +2576,7 @@ async def contact_detail(
         notes=notes,
         activities=activities_list,
         leadNotes=lead_notes_out,
+        notesAfterId=str(note_rows[-1][0].id) if len(note_rows) == note_store.PAGE else None,
         tags=tags_list,
         totalDealValue=format(total_deal_value, ".2f"),
         openDealValue=format(open_deal_value, ".2f"),
