@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowRight, Clock, Cpu, Handshake, KeyRound, Star, TrendingDown, TriangleAlert, UserRoundX } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, CalendarPlus, Clock, Cpu, Handshake, KeyRound, PhoneCall, Star, TrendingDown, TriangleAlert, UserRoundX } from "lucide-react";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { AiPageShell } from "@/components/ai/ai-shell";
@@ -13,9 +13,16 @@ import { useSession } from "@/components/auth/session-provider";
 import { SetupModelDialog, providerName, usePortfolioApi, type PortfolioModels } from "@/features/portfolio";
 import { companyKeyTarget, type CompanyKey } from "@/components/ai/company-key";
 import { PrivateChatFooter, RecentQuestions, useSavedChat, type SavedTurn } from "@/components/ai/saved-chat";
+import { ActionCard, NeedsChoices } from "@/components/ai/action-card";
+import { actionsForIds, savedProposalIds, savedProposals, type ActionNeeds, type ActionOut } from "@/lib/ai/action-state";
 
 interface AssistantItem { label: string; detail: string; href: string }
-interface AssistantAnswer { question: string; answer: string; mode: "rules" | "ai"; intent: string | null; items: AssistantItem[]; canAnswer: string[] }
+/** POST /crm/analytics/assistant (AssistantOut). `proposals` are changes Janus prepared and has not
+ * made; `needs` asks which record was meant. A kept answer also carries its proposals' ids. */
+interface AssistantAnswer {
+  question: string; answer: string; mode: "rules" | "ai"; intent: string | null; items: AssistantItem[]; canAnswer: string[];
+  proposals?: ActionOut[]; needs?: ActionNeeds | null; proposalIds?: number[];
+}
 type Turn = { id: string; q: string; a?: AssistantAnswer; pending?: boolean; error?: string };
 
 /** What a salesperson asks most days, in their own words. */
@@ -26,6 +33,10 @@ const STARTERS: Suggestion[] = [
   { text: "Which new leads has nobody contacted?", icon: UserRoundX },
   { text: "How much have we won this month?", icon: Handshake },
   { text: "Why are we losing deals?", icon: TrendingDown },
+  // Asks Janus to do the work: each comes back as a card to approve, nothing changes before that.
+  { text: "Add a call task for my newest lead tomorrow 11am", icon: CalendarPlus },
+  { text: "Log a call with my newest lead: interested, send quote", icon: PhoneCall },
+  { text: "Move my biggest open deal to Negotiation", icon: ArrowRightLeft },
 ];
 
 /** This page load's conversation, per person, so leaving the page and coming back keeps it. */
@@ -49,9 +60,19 @@ export function CrmAssistant() {
   React.useEffect(() => {
     if (hydrated.current || !saved.turns) return;
     hydrated.current = true;
-    setTurns(() => saved.turns!.slice(-20).map((turn) => ({ id: turn.id, q: turn.question, a: fromSaved(turn) })));
+    const kept = saved.turns.slice(-20).map((turn) => ({ id: turn.id, q: turn.question, a: fromSaved(turn) }));
+    setTurns(() => kept);
+    // Kept proposals may have been approved, cancelled or expired since: ask the server how they stand.
+    const ids = [...new Set(kept.flatMap((turn) => turn.a.proposalIds ?? []))];
+    if (ids.length) void api<ActionOut[]>(`/ai/actions?ids=${ids.slice(0, 100).join(",")}`)
+      .then((fresh) => setTurns((current) => current.map((turn) => turn.a?.proposalIds?.length
+        ? { ...turn, a: { ...turn.a, proposals: actionsForIds(turn.a.proposalIds, turn.a.proposals ?? [], fresh) } } : turn)))
+      .catch(() => { /* the kept copies stay; approving one still asks the server */ });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved.turns]);
+  /** A card changed (approved, cancelled, failed): keep it in its answer, so it stays after leaving the page. */
+  const updateAction = (next: ActionOut) => setTurns((current) => current.map((turn) => turn.a?.proposals?.some((action) => action.id === next.id)
+    ? { ...turn, a: { ...turn.a, proposals: turn.a.proposals.map((action) => action.id === next.id ? next : action) } } : turn));
   // Opened from Notifications with a question: ask it once.
   const search = useSearchParams();
   const asked = React.useRef(false);
@@ -83,8 +104,9 @@ export function CrmAssistant() {
 
   const chatTurns: ChatTurn[] = turns.map((turn) => ({
     id: turn.id, q: turn.q, pending: turn.pending, error: turn.error,
-    body: turn.a && <AnswerBody answer={turn.a} onAsk={(text) => void ask(text)} />,
-    copy: turn.a ? [turn.a.answer, ...turn.a.items.map((item) => `${item.label}: ${item.detail}`)].join("\n") : undefined,
+    body: turn.a && <AnswerBody answer={turn.a} onAsk={(text) => void ask(text)} onAction={updateAction} busy={turns.some((other) => other.pending)} />,
+    copy: turn.a ? [turn.a.answer, ...turn.a.items.map((item) => `${item.label}: ${item.detail}`),
+      ...(turn.a.proposals ?? []).map((action) => `${action.status === "done" ? "Saved" : action.status === "proposed" ? "Proposed, not saved" : "Not saved"}: ${action.summary}`)].join("\n") : undefined,
     feedback: turn.a?.mode === "ai" ? "crm_assistant" : undefined,
   }));
 
@@ -123,13 +145,20 @@ export function CrmAssistant() {
 
 /** A kept answer, drawn as it was given. */
 function fromSaved(turn: SavedTurn): AssistantAnswer {
-  const meta = turn.meta as { mode?: "rules" | "ai"; intent?: string | null; items?: AssistantItem[] };
-  return { question: turn.question, answer: turn.answer, mode: meta.mode ?? "rules", intent: meta.intent ?? "saved", items: meta.items ?? [], canAnswer: [] };
+  const meta = turn.meta as { mode?: "rules" | "ai"; intent?: string | null; items?: AssistantItem[]; needs?: ActionNeeds | null };
+  const proposalIds = savedProposalIds(turn.meta);
+  return {
+    question: turn.question, answer: turn.answer, mode: meta.mode ?? "rules", intent: meta.intent ?? "saved", items: meta.items ?? [], canAnswer: [],
+    proposals: actionsForIds(proposalIds, savedProposals(turn.meta), []), proposalIds, needs: meta.needs ?? null,
+  };
 }
 
-function AnswerBody({ answer, onAsk }: { answer: AssistantAnswer; onAsk: (text: string) => void }) {
+function AnswerBody({ answer, onAsk, onAction, busy }: { answer: AssistantAnswer; onAsk: (text: string) => void; onAction: (next: ActionOut) => void; busy: boolean }) {
+  const needs = answer.needs;
   return <>
     <p className="whitespace-pre-line leading-relaxed">{answer.answer}</p>
+    {(answer.proposals ?? []).map((action) => <ActionCard key={action.id} action={action} onChange={onAction} />)}
+    {needs && <NeedsChoices needs={needs} onAsk={onAsk} disabled={busy} showQuestion={!answer.answer.includes(needs.question)} />}
     {answer.items.length > 0 && <ul className="mt-3 overflow-hidden rounded-lg border border-border bg-surface">{answer.items.map((item, row) => <li key={item.href + item.label} className={row ? "border-t border-border" : ""}>
       <Link href={item.href} className="group grid gap-x-4 gap-y-0.5 px-3 py-2 hover:bg-surface-2 sm:grid-cols-[minmax(140px,0.35fr)_1fr_auto] sm:items-center">
         <span className="truncate font-medium">{item.label}</span>
