@@ -163,3 +163,9 @@ export function shownValue(field: CoField, value: unknown, link?: CoLink): strin
     default: return String(value);
   }
 }
+
+/** A type's name as it reads inside a sentence ("New site visit", "No QA Site visits yet"): as
+ * the admin typed it, with only a leading capital lowered, and an acronym ("QA", "PO") kept. */
+export function inSentence(name: string): string {
+  return /^[A-Z][A-Z0-9]/.test(name) ? name : name.charAt(0).toLowerCase() + name.slice(1);
+}

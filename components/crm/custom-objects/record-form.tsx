@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import type { CoField, CoLink, CoRecord, CustomObject, PageLayout } from "@/lib/custom-objects";
+import { inSentence, type CoField, type CoLink, type CoRecord, type CustomObject, type PageLayout } from "@/lib/custom-objects";
 
 const selectClass = "h-8 w-full border border-input bg-surface px-2 text-sm text-foreground";
 
@@ -70,7 +70,7 @@ export function RecordFormDialog({ obj, record, open, onOpenChange, onSaved, pre
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{record ? `Edit ${obj.name.toLowerCase()}` : `New ${obj.name.toLowerCase()}`}</DialogTitle>
+          <DialogTitle>{record ? `Edit ${inSentence(obj.name)}` : `New ${inSentence(obj.name)}`}</DialogTitle>
           <DialogDescription>Fields marked * are required.</DialogDescription>
         </DialogHeader>
         <form className="flex flex-col gap-5" onSubmit={save}>
