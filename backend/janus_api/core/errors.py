@@ -92,8 +92,10 @@ def _first_problem(error: RequestValidationError) -> dict[str, object]:
     if not problems:
         return {"code": "validation_error", "message": "Check what you entered and try again."}
     first = problems[0]
-    names = [str(part) for part in first.get("loc", ()) if isinstance(part, str)]
-    field = names[-1] if names and names[-1] not in ("body", "query", "path") else ""
+    # loc[0] says where (body, query, path…); the field is the last name after it, and may
+    # itself be called "body" (a note's text).
+    names = [part for part in tuple(first.get("loc", ()))[1:] if isinstance(part, str)]
+    field = names[-1] if names else ""
     if first.get("type") == "value_error":
         message = str(first.get("msg", "")).removeprefix("Value error, ")
     elif field:
