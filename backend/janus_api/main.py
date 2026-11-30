@@ -38,6 +38,7 @@ from janus_api.crm.ai_record_router import router as crm_ai_record_router
 from janus_api.crm.analytics_router import router as crm_analytics_router
 from janus_api.crm.email_tracking_router import public as email_tracking_public_router
 from janus_api.crm.email_tracking_router import router as email_tracking_router
+from janus_api.crm.field_security_router import router as field_access_router
 from janus_api.crm.notifications import router as notifications_router
 from janus_api.crm.quotes_router import public as quotes_public_router
 from janus_api.crm.quotes_router import router as quotes_router
@@ -128,6 +129,7 @@ app.include_router(audit_router)
 app.include_router(portfolio_router)
 app.include_router(billing_router)
 app.include_router(sources_router)
+app.include_router(field_access_router)
 app.include_router(crm_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(sequences_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(quotes_router, dependencies=[workspace_on("crm_sales")])

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import phonenumbers
 from pydantic import ValidationError
-from sqlalchemy import Select, case, func, literal, or_, select, text, update
+from sqlalchemy import Select, case, false, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +22,7 @@ from janus_api.core import paging
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, schemas
+from janus_api.crm.field_security import searchable
 from janus_api.crm.models import (
     Activity,
     Contact,
@@ -584,8 +585,8 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
         )
         where.append(
             Contact.name.ilike(pattern)
-            | Contact.phone_e164.ilike(pattern)
-            | Contact.email.ilike(pattern)
+            | (Contact.phone_e164.ilike(pattern) if searchable("phone") else false())
+            | (Contact.email.ilike(pattern) if searchable("email") else false())
             | Contact.company.ilike(pattern)
             | Lead.requirement.ilike(pattern)
             | note_match
@@ -1630,8 +1631,8 @@ async def list_customers(
         pattern = f"%{query}%"
         base = base.where(
             Contact.name.ilike(pattern)
-            | Contact.phone_e164.ilike(pattern)
-            | Contact.email.ilike(pattern)
+            | (Contact.phone_e164.ilike(pattern) if searchable("phone") else false())
+            | (Contact.email.ilike(pattern) if searchable("email") else false())
             | Contact.company.ilike(pattern)
         )
 

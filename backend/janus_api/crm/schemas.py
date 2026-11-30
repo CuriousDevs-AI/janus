@@ -394,6 +394,10 @@ ForecastCategory = Literal["auto", "pipeline", "best_case", "commit", "omitted"]
 
 
 class DealUpdate(DealValues):
+    # Left out: unchanged (a person whose role hides the deal value saves the rest of the deal).
+    amount: Decimal | None = Field(  # type: ignore[assignment]
+        default=None, ge=0, max_digits=14, decimal_places=2, allow_inf_nan=False
+    )
     version: int = Field(ge=1, le=2**31 - 1)
     # Optional: not sent means unchanged. forecastCategory "auto" lets the stage decide it again.
     dealType: DealType | None = None

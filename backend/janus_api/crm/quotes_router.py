@@ -11,8 +11,9 @@ from janus_api.core.deps import CurrentActor, Db, request_device, request_ip, re
 from janus_api.core.errors import ApiError
 from janus_api.crm import gst, quotes, quotes_doc, quotes_public, quotes_send
 from janus_api.crm import quote_schemas as qs
+from janus_api.crm.field_security import FieldSecureRoute, current
 
-router = APIRouter(prefix="/v1", tags=["Quotes"])
+router = APIRouter(prefix="/v1", tags=["Quotes"], route_class=FieldSecureRoute)
 public = APIRouter(prefix="/v1/public/quotes", tags=["Quotes (customer link)"])
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Writer = Annotated[Actor, Depends(require("leads:write"))]
@@ -240,6 +241,12 @@ async def quote_pdf(
     version: int | None = Query(default=None, ge=1, le=1000),
     inline: bool = False,
 ) -> Response:
+    if {"amount", "discount", "phone", "email", "gstin", "address"} & current().hidden:
+        raise ApiError(
+            "field_hidden",
+            "Your role hides some of this quote's details, so it can't download the quote PDF.",
+            403,
+        )
     quote = await quotes.visible(db, actor, quote_id)
     data, name = await quotes_doc.pdf_of(db, quote, version)
     return _pdf(data, name, inline)

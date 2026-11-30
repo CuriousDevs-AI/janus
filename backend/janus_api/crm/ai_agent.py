@@ -35,6 +35,7 @@ from janus_api.core.errors import ApiError
 from janus_api.crm import action_rules as rules
 from janus_api.crm import ai_actions as acts
 from janus_api.crm import analytics as engine
+from janus_api.crm import field_security
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 
 MAX_CALLS = 5
@@ -654,6 +655,23 @@ async def run(
 
 
 async def _call(
+    db: AsyncSession,
+    c: engine.Ctx,
+    asker: acts.Asker,
+    name: str,
+    args: dict[str, Any],
+    drafts: list[acts.Draft],
+    seen: dict[tuple[str, int], acts.Rec],
+    *,
+    question: str = "",
+) -> Any:
+    """One tool's result, without the fields this person's role hides: a hidden deal value or
+    phone number never reaches the model (crm/field_security)."""
+    found = await _run_tool(db, c, asker, name, args, drafts, seen, question=question)
+    return field_security.redact_keys(found, field_security.current().hidden)
+
+
+async def _run_tool(
     db: AsyncSession,
     c: engine.Ctx,
     asker: acts.Asker,

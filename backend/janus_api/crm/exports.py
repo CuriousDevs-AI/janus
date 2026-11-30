@@ -206,6 +206,10 @@ async def respond(
     pager: Pager,
     filters: dict[str, Any],
 ) -> StreamingResponse:
+    from janus_api.crm import field_security
+
+    # A column the person's role hides is left out of the file (crm/field_security).
+    columns = field_security.export_columns(columns, field_security.current().hidden)
     rows, truncated = await _rows(pager)
     title = TITLES[kind]
     record(
