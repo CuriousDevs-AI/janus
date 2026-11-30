@@ -1,5 +1,5 @@
 import { groupBooks, payrollFor } from "@/features/portfolio/lib/companies";
-import { healthName } from "@/features/portfolio/lib/format";
+import { healthName, HIDDEN_FOR_ROLE } from "@/features/portfolio/lib/format";
 import type { PortfolioCompany, PortfolioPeriod } from "@/features/portfolio/types";
 
 /** The board pack: the P&L first, then the rest, one row per measure and a column per company and
@@ -45,8 +45,8 @@ export function boardPack(list: PortfolioCompany[], period: PortfolioPeriod) {
     ["Health", (item) => item.health ? healthName[item.health.status] : ""],
     [`Leads in (${period.label})`, (item) => item.period.current.leads],
     [`Leads in (same days before)`, (item) => item.period.previous.leads],
-    [`Value won (${period.label})`, (item) => item.period.current.wonValue],
-    ["Open pipeline", (item) => item.crm.pipelineValue],
+    [`Value won (${period.label})`, (item) => item.dealValueHidden ? HIDDEN_FOR_ROLE : money(item.period.current.wonValue)],
+    ["Open pipeline", (item) => item.dealValueHidden ? HIDDEN_FOR_ROLE : money(item.crm.pipelineValue)],
     ["Open deals", (item) => item.crm.openDeals],
     ["Customers owe", (item) => money(item.money?.receivable)],
     ["Overdue", (item) => money(item.money?.overdue)],

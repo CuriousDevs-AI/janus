@@ -34,6 +34,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.reports import Report
 from janus_api.crm import analytics as engine
 from janus_api.crm import reports
+from janus_api.crm.field_security import safe_sort
 from janus_api.crm.models import Activity, Contact, Deal, Lead, LeadScore
 from janus_api.knowledge import retrieve
 from janus_api.knowledge import service as knowledge
@@ -633,26 +634,29 @@ async def rules(
         open_leads = select(Lead.id).where(
             *engine.lead_where(c), Lead.stage.in_(engine.OPEN_LEAD_STAGES)
         )
-        ranked = (
-            (
-                await db.execute(
-                    select(Lead.id)
-                    .outerjoin(
-                        LeadScore,
-                        (LeadScore.lead_id == Lead.id) & (LeadScore.tenant_id == Lead.tenant_id),
-                    )
-                    .where(Lead.id.in_(open_leads))
-                    .order_by(LeadScore.score.desc().nulls_last(), Lead.created_at.desc())
-                    .limit(MAX_ITEMS)
-                )
+        # Lead score hidden for the asker's role (field access): ranking by it would still tell
+        # it, so the list falls back to the next follow-up, then the newest, and says so.
+        by_score = safe_sort("score") is not None
+        query = select(Lead.id).where(Lead.id.in_(open_leads))
+        if by_score:
+            query = query.outerjoin(
+                LeadScore,
+                (LeadScore.lead_id == Lead.id) & (LeadScore.tenant_id == Lead.tenant_id),
+            ).order_by(LeadScore.score.desc().nulls_last(), Lead.created_at.desc())
+        else:
+            query = query.order_by(
+                Lead.next_follow_up_on.asc().nulls_last(), Lead.created_at.desc()
             )
-            .scalars()
-            .all()
-        )
+        ranked = (await db.execute(query.limit(MAX_ITEMS))).scalars().all()
         order = [int(i) for i in ranked]
         items = await _rows(db, c, "lead", select(Lead.id).where(Lead.id.in_(order)), order)
+        how = (
+            "by lead score, then the newest"
+            if by_score
+            else "by next follow-up, then the newest (lead score is hidden for your role)"
+        )
         text = (
-            f"Your top {len(items)} open leads, by lead score, then the newest:"
+            f"Your top {len(items)} open leads, {how}:"
             if items
             else "There are no open leads in your view right now."
         )

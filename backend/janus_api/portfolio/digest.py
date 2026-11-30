@@ -107,12 +107,10 @@ async def build(
         f" compared with {day(period.previousStart)} to {day(period.previousEnd)}. Money owed,"
         f" late or due is as of {day(today.isoformat())}.",
     ]
-    from janus_api.business.service import deal_value_hidden
-
     for company in week.companies:
-        # Deal value hidden by their CRM role in that company: no won value or pipeline in rupees.
-        shown = not await deal_value_hidden(db, int(company.id), user_id)
-        lines += ["", company.name, *company_lines(company, deal_value=shown)]
+        # Deal value hidden by their CRM role in that company (the summary already left it out):
+        # no won value or pipeline in rupees.
+        lines += ["", company.name, *company_lines(company, deal_value=not company.dealValueHidden)]
     await set_context(db, user_id=user_id, tenant_id=current_tenant)
     frontend = get_settings().frontend_url.rstrip("/")
     lines += [

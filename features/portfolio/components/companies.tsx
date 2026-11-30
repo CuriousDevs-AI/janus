@@ -21,7 +21,7 @@ import { TargetsForm } from "@/features/portfolio/components/targets";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import { businessModels, businessName, businessOrder, focus, sells, type Measure } from "@/features/portfolio/lib/business";
 import { openIn, payrollFor, useRoles, winRateText } from "@/features/portfolio/lib/companies";
-import { healthName, healthTone, inr } from "@/features/portfolio/lib/format";
+import { dealMoney, healthName, healthTone, inr } from "@/features/portfolio/lib/format";
 import type { Billing, BusinessModel, PortfolioCompany, PortfolioPeriod } from "@/features/portfolio/types";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
@@ -69,7 +69,7 @@ function CompanyTable({ list, period, onAdd, onOpen, onEdit, canEdit }: { list: 
     .sort((a, b) => sort === "name" ? a.name.localeCompare(b.name)
       : sort === "health" ? (healthOrder[a.health?.status ?? "green"] - healthOrder[b.health?.status ?? "green"]) || a.name.localeCompare(b.name)
       : sort === "sales" ? n(b.books?.current.netSales) - n(a.books?.current.netSales)
-      : sort === "pipeline" ? n(b.crm.pipelineValue) - n(a.crm.pipelineValue)
+      : sort === "pipeline" ? (b.dealValueHidden ? -1 : n(b.crm.pipelineValue)) - (a.dealValueHidden ? -1 : n(a.crm.pipelineValue))
       : (b.people?.headcount ?? 0) - (a.people?.headcount ?? 0));
   const toggle = (id: string) => setCompare((items) => items.includes(id) ? items.filter((item) => item !== id) : items.length >= 4 ? items : [...items, id]);
   return <>
@@ -87,7 +87,7 @@ function CompanyTable({ list, period, onAdd, onOpen, onEdit, canEdit }: { list: 
           <td className="py-2.5 pr-3"><button type="button" className="text-left font-medium text-accent hover:underline" onClick={() => onOpen(item.id)}>{item.name}</button><p className="text-xs text-muted-foreground">{businessName(item)}{item.industry ? ` · ${item.industry}` : ""}{item.current ? " · open now" : ""}</p></td>
           <td className="px-3">{item.health ? <Badge variant={healthTone[item.health.status]} title={item.health.reasons.join("\n") || "Nothing needs attention"}>{healthName[item.health.status]}</Badge> : "—"}</td>
           {money && <td className="px-3 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales</span> : item.books ? inr(n(item.books.current.netSales)) : "Not shared"}</td>}
-          <td className="px-3 tabular-nums">{inr(n(item.crm.pipelineValue))}</td>
+          <td className="px-3 tabular-nums">{dealMoney(item, n(item.crm.pipelineValue))}</td>
           <td className="px-3 tabular-nums">{item.people?.headcount ?? 0}</td>
           <td className={`px-3 tabular-nums ${pastDue(item) ? "text-danger" : item.complianceSetUp ? "" : "text-warning"}`}>{pastDue(item) || (item.complianceSetUp ? 0 : "Not set up")}</td>
           <td className="py-2.5 pl-3"><div className="flex justify-end gap-1">
@@ -112,8 +112,8 @@ function Compare({ list, period, onClear }: { list: PortfolioCompany[]; period: 
     ["Profit after salaries (est.)", (item) => { const pay = payrollFor(item, period); return !item.books ? "Not shared" : pay === null ? "Salaries unknown" : inr(n(item.books.current.profitBeforePayroll) - pay); }],
     ["Customers owe", (item) => item.money ? inr(n(item.money.receivable)) : "Not shared"],
     ["Leads this period", (item) => String(item.period.current.leads)],
-    ["Won this period", (item) => inr(n(item.period.current.wonValue))],
-    ["Open pipeline", (item) => inr(n(item.crm.pipelineValue))],
+    ["Won this period", (item) => dealMoney(item, n(item.period.current.wonValue))],
+    ["Open pipeline", (item) => dealMoney(item, n(item.crm.pipelineValue))],
     ["Win rate (won ÷ closed, all time)", (item) => winRateText(item)],
     ["People", (item) => String(item.people?.headcount ?? 0)],
     ["Approvals waiting", (item) => String(item.approvals.reduce((sum, entry) => sum + entry.count, 0))],
@@ -163,8 +163,8 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
       ...(item.books && sells(item) ? [payroll !== null
         ? { label: "Profit after salaries", value: inr(n(item.books.current.profitBeforePayroll) - payroll), detail: `Estimate · ${inr(n(item.books.current.profitBeforePayroll))} before ${inr(payroll)} of salaries` }
         : { label: "Profit before salaries", value: inr(n(item.books.current.profitBeforePayroll)), detail: "Salaries unknown: no salaries in HR" }] : []),
-      ...(!item.books ? [{ label: "Leads this period", value: String(item.period.current.leads), detail: `${item.period.previous.leads} in the same days before` }, { label: "Deals won this period", value: String(item.period.current.wonDeals), detail: `Worth ${inr(n(item.period.current.wonValue))}` }] : []),
-      ...(item.crm.openDeals ? [{ label: "Open pipeline", value: inr(n(item.crm.pipelineValue)), detail: `${item.crm.openDeals} open deals · win rate ${winRateText(item)}` }] : []),
+      ...(!item.books ? [{ label: "Leads this period", value: String(item.period.current.leads), detail: `${item.period.previous.leads} in the same days before` }, { label: "Deals won this period", value: String(item.period.current.wonDeals), detail: item.dealValueHidden ? "Value hidden for your role" : `Worth ${inr(n(item.period.current.wonValue))}` }] : []),
+      ...(item.crm.openDeals ? [{ label: "Open pipeline", value: dealMoney(item, n(item.crm.pipelineValue)), detail: `${item.crm.openDeals} open deals · win rate ${winRateText(item)}` }] : []),
     ]} period={period} />
 
     <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">

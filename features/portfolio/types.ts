@@ -18,7 +18,9 @@ export interface PortfolioCompany {
   members: number;
   openTickets: number;
   /** quietLeads: open leads with no activity for 3+ days; quietList: the longest-waiting few. Older servers leave them out. */
-  crm: { leads: number; openDeals: number; wonDeals: number; lostDeals: number; pipelineValue: string; wonValue: string; quietLeads?: number; quietList?: { id: string; name: string; company: string | null; stage: string; days: number }[]; followUpsToday?: number; followUpsOverdue?: number; followUpList?: { id: string; name: string; on: string }[] };
+  /** True where the person's CRM role hides deal value in this company: every deal-value figure (won value, pipeline, average deal, reps' wins) is null; counts stay. */
+  dealValueHidden?: boolean;
+  crm: { leads: number; openDeals: number; wonDeals: number; lostDeals: number; pipelineValue: string | null; wonValue: string | null; quietLeads?: number; quietList?: { id: string; name: string; company: string | null; stage: string; days: number }[]; followUpsToday?: number; followUpsOverdue?: number; followUpList?: { id: string; name: string; on: string }[] };
   /** From the company's invoices, payments, approved credit notes and bills. Null where the person's role there does not include money (Group analyst). */
   money: null | {
     receivable: string;
@@ -68,7 +70,7 @@ export interface PortfolioCompany {
   /** Who buys and how much over the last twelve finished months; null without money. */
   customerFigures?: CustomerFigures | null;
   /** Each lead owner in the period; "assigned: false" is the leads nobody owns. Older servers leave it out. */
-  reps?: { name: string; assigned: boolean; leads: number; won: number; wonValue: string; openLeads: number }[];
+  reps?: { name: string; assigned: boolean; leads: number; won: number; wonValue: string | null; openLeads: number }[];
   /** Registration details, or null where none are recorded. */
   registration: PortfolioRegistration | null;
   /** Missing registration details, and filings the company's own records suggest. */
@@ -164,7 +166,8 @@ export interface PortfolioCompliancePlan {
 export interface PortfolioPeriodFigures {
   leads: number;
   wonDeals: number;
-  wonValue: string;
+  /** Null where deal value is hidden for the person's CRM role. */
+  wonValue: string | null;
   invoiced: string | null;
   collected: string | null;
   /** Invoices raised in the span, not counting opening balances. Null where the role does not include money. */
@@ -218,7 +221,7 @@ export interface PortfolioTrends {
   /** The start of each day or week (YYYY-MM-DD), or month (YYYY-MM), oldest first. */
   months: string[];
   labels: string[];
-  companies: { id: string; name: string; points: { month: string; leads: number; wonDeals: number; wonValue: string; netSales: string | null; costs: string | null; collected: string | null; imported?: boolean }[] }[];
+  companies: { id: string; name: string; dealValueHidden?: boolean; points: { month: string; leads: number; wonDeals: number; wonValue: string | null; netSales: string | null; costs: string | null; collected: string | null; imported?: boolean }[] }[];
 }
 
 /** A way to answer Portfolio questions: Janus rules, or a model one of the companies set up. */
@@ -267,7 +270,7 @@ export interface BillingCheckout { keyId: string; orderId: string; amount: numbe
 export type FunnelStep = { leads: number; qualified: number; proposal: number; won: number; lost: number };
 
 /** Deals closed in a period: the win rate, the average won deal and days from enquiry to won. */
-export type SalesRatios = { won: number; lost: number; winRate: number | null; wonValue: string; avgDealSize: string | null; cycleDays: number | null };
+export type SalesRatios = { won: number; lost: number; winRate: number | null; wonValue: string | null; avgDealSize: string | null; cycleDays: number | null };
 
 /** Customers over the last twelve finished months against the twelve before; money in rupees. */
 export type CustomerFigures = {

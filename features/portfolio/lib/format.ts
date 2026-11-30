@@ -15,6 +15,14 @@ export function inr(value: number): string {
   return `${symbol}${formatNumber(Math.round(Math.abs(value) < 0.5 ? 0 : value))}`;
 }
 
+/** What shows in place of a deal-value figure the person's CRM role hides (field-level security). */
+export const HIDDEN_FOR_ROLE = "Hidden for your role";
+
+/** A CRM deal-value figure in rupees, or "Hidden for your role" where the company hides it from this person. */
+export function dealMoney(item: { dealValueHidden?: boolean }, value: number): string {
+  return item.dealValueHidden ? HIDDEN_FOR_ROLE : inr(value);
+}
+
 /** 2026-10-26 as 26 Oct 2026, read as that calendar day. */
 export const day = (iso: string) => formatDate(iso);
 

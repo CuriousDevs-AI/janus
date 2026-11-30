@@ -32,8 +32,10 @@ export function useMonths(companyId: string) {
  * months against the three before. Where sales run ahead of collections, cash is being lent to
  * customers, so the gap is called out.
  */
-export function GrowthTrend({ points, labels, loading, money }: { points: TrendPoint[]; labels: string[]; loading: boolean; money: boolean }) {
+export function GrowthTrend({ points, labels, loading, money, dealValueHidden = false }: { points: TrendPoint[]; labels: string[]; loading: boolean; money: boolean; dealValueHidden?: boolean }) {
   if (loading && !points.length) return <section className={card}><h3 className="text-sm font-semibold">Is it growing?</h3><p className="mt-3 text-sm text-muted-foreground">Loading the last six months…</p></section>;
+  // Without the books the trend is won deal value, which this person's CRM role hides.
+  if (!money && dealValueHidden) return <section className={card} aria-label="Is it growing"><h3 className="text-sm font-semibold">Is it growing?</h3><p className="mt-1 text-sm text-muted-foreground">Won value by month: hidden for your role. Deals won: {points.slice(0, -1).slice(-3).reduce((total, point) => total + point.wonDeals, 0)} in the last three full months.</p></section>;
   const sales = points.map((point) => money ? n(point.netSales) : n(point.wonValue));
   const collected = points.map((point) => n(point.collected));
   const full = sales.slice(0, -1);
@@ -83,7 +85,8 @@ export function MonthTargets({ company, point, onSaved }: { company: PortfolioCo
   const share = dayOfMonth / daysInMonth;
   const lines = [
     { key: "leads", label: "Leads in", now: point?.leads ?? 0, target: targets?.leads, money: false },
-    { key: "wonValue", label: "Deals won", now: n(point?.wonValue), target: targets?.wonValue, money: true },
+    // Won value is left out where this person's CRM role hides deal value.
+    ...(company.dealValueHidden ? [] : [{ key: "wonValue", label: "Deals won", now: n(point?.wonValue), target: targets?.wonValue, money: true }]),
     ...(company.money ? [{ key: "collected", label: "Collected", now: n(point?.collected), target: targets?.collected, money: true }] : []),
   ];
   const set = lines.filter((line) => line.target != null && n(line.target) > 0);
