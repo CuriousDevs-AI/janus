@@ -77,7 +77,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
         {item}
       </li>)}</ul>
       <div className="mt-3 flex flex-wrap gap-4">
-        <Link href="/settings?tab=workspace&view=settings&section=profile&workspace=business" className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Complete the company profile<ArrowRight className="size-3.5" aria-hidden /></Link>
+        <Link href="/settings?tab=workspace&view=profile&workspace=business" className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline">Complete the company profile<ArrowRight className="size-3.5" aria-hidden /></Link>
       </div>
     </section>}
 

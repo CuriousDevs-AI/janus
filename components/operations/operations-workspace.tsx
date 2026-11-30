@@ -1036,7 +1036,7 @@ function WarehousesView() {
           {locations.map((l) => <p key={l.id}><span className="font-medium">{l.name}</span> · {l.kind} · {l.address}{l.gst ? ` · ${l.gst}` : ""}</p>)}
         </CardContent>
       </Card>
-      <p className="text-xs text-muted-foreground">Locations are added and edited in <Link href="/settings?tab=workspace&view=settings&workspace=business" className="underline">Business Management → Company Profile</Link>. Each location can hold stock.</p>
+      <p className="text-xs text-muted-foreground">Locations are added and edited in <Link href="/settings?tab=workspace&view=profile&workspace=business" className="underline">Business Management → Company Profile</Link>. Each location can hold stock.</p>
     </>
   );
 }

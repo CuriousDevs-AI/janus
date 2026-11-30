@@ -50,7 +50,7 @@ export function Companies({ list, period, onAdd, onSaved }: { list: PortfolioCom
 
 /** The company's own settings, in its Business Management: always this company's. The plan is the
  * account's, under Plan and billing, not the company's. */
-const settingsOf = (item: PortfolioCompany) => openIn(item, "/settings?tab=workspace&view=settings&workspace=business");
+const settingsOf = (item: PortfolioCompany) => openIn(item, "/settings?tab=workspace&view=profile&workspace=business");
 
 function CompanyTable({ list, period, onAdd, onOpen, onEdit, canEdit }: { list: PortfolioCompany[]; period: PortfolioPeriod; onAdd?: () => void; onOpen: (id: string) => void; onEdit: (item: PortfolioCompany) => void; canEdit: (item: PortfolioCompany) => boolean }) {
   const { owns } = useRoles();

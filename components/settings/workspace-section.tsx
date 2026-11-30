@@ -32,14 +32,15 @@ import { can } from "@/lib/permissions";
 import { formatCurrencyINR } from "@/lib/utils";
 import { LiveBusinessOverview } from "@/components/business/business-overview";
 import { inr, usePortfolioApi, type PortfolioPeriodKey, type PortfolioSummary } from "@/features/portfolio";
-import { LiveAccessReview, LiveDataExport } from "@/components/business/company-settings";
+import { LiveDataExport } from "@/components/business/company-settings";
 import { NotificationDefaults } from "@/components/business/notification-defaults";
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 
 
-/** Business Settings, one tab each. The company's identity has one home: Company Profile. */
-const SETTINGS_SECTIONS = [["profile", "Company Profile"], ["structure", "Organization Structure"], ["security", "Access & Security"], ["notifications", "Notification Defaults"], ["data", "Export Your Data"]];
+/** Business Settings, one tab each. Company Profile has its own menu item (view=profile), and who
+ * can get in lives on Sign-in & security, so neither is repeated here. */
+const SETTINGS_SECTIONS = [["structure", "Organization Structure"], ["notifications", "Notification Defaults"], ["data", "Export Your Data"]];
 
 export function WorkspaceSection() {
   const searchParams = useSearchParams();
@@ -48,24 +49,30 @@ export function WorkspaceSection() {
   const requested = searchParams.get("section");
   // Older links: the Organization Profile is now part of Company Profile; Administration and
   // billing moved to their own pages.
-  const section = requested === "org-profile" || !SETTINGS_SECTIONS.some(([value]) => value === requested) ? "profile" : requested!;
+  const section = SETTINGS_SECTIONS.some(([value]) => value === requested) ? requested! : "structure";
+  // Older links: the profile tab became its own page, Access & Security moved to Sign-in &
+  // security, Administration and billing moved to their own pages.
+  const oldProfile = view === "settings" && (requested === "profile" || requested === "org-profile");
+  const oldSecurity = view === "settings" && requested === "security";
+  const oldBilling = view === "settings" && requested === "billing";
   React.useEffect(() => {
-    if (view === "administration") router.replace(requested === "profile" ? "/account?tab=profile&workspace=business" : "/settings?tab=workspace&view=settings&section=profile&workspace=business");
-    if (view === "settings" && requested === "billing") router.replace("/business/billing?workspace=business");
-  }, [view, requested, router]);
+    if (view === "administration") router.replace(requested === "profile" ? "/account?tab=profile&workspace=business" : "/settings?tab=workspace&view=profile&workspace=business");
+    else if (oldProfile) router.replace("/settings?tab=workspace&view=profile&workspace=business");
+    else if (oldSecurity) router.replace("/business/security?workspace=business");
+    else if (oldBilling) router.replace("/business/billing?workspace=business");
+  }, [view, requested, router, oldProfile, oldSecurity, oldBilling]);
 
   if (view === "overview") return <BusinessOverviewPanel />;
   if (view === "workspaces") return <WorkspacesPanel />;
-  if (view === "administration" || (view === "settings" && requested === "billing")) return null;
+  if (view === "profile") return <CompanyProfile />;
+  if (view === "administration" || oldProfile || oldSecurity || oldBilling) return null;
 
   const open = (value: string) => router.replace(`/settings?tab=workspace&view=settings&section=${value}&workspace=business`, { scroll: false });
   return (
     <div className="flex flex-col gap-5">
       <SectionTabs items={SETTINGS_SECTIONS} value={section} onChange={open} />
       <main className="min-w-0">
-          {section === "profile" && <CompanyProfile />}
           {section === "structure" && <SectionCard title="Organization structure" description="The company's departments and who heads them, kept in HR & People."><RealStructure /></SectionCard>}
-          {section === "security" && <SectionCard title="Who can get in" description="Everyone with access to this business, from its member list. Check it whenever someone leaves."><LiveAccessReview /></SectionCard>}
           {section === "notifications" && <SectionCard title="CRM notification defaults" description="What everyone in this company hears about their leads, quotes and chats, and where, until they choose otherwise."><NotificationDefaults /></SectionCard>}
           {section === "data" && <SectionCard title="Export your records" description="Everything your business keeps in Janus, as spreadsheets you own."><LiveDataExport /></SectionCard>}
       </main>

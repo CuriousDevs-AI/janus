@@ -60,15 +60,20 @@ function SettingsPageInner() {
   const activeTab: SettingsTab = (["workspace", "team", "ai"] as string[]).includes(tabParam) ? tabParam as SettingsTab : "workspace";
   const view = searchParams.get("view");
 
+  // Bare /settings in Business has no menu item of its own: open the Business Overview.
+  const bare = businessMode && activeTab === "workspace" && !view;
   React.useEffect(() => {
     if (moved?.href) router.replace(moved.href(workspaceId));
-  }, [moved, router, workspaceId]);
+    else if (bare) router.replace("/settings?tab=workspace&view=overview&workspace=business");
+  }, [moved, router, workspaceId, bare]);
 
   const ownHeader = activeTab === "team" || (activeTab === "workspace" && (view === "overview" || view === "workspaces"));
   const pageHeader = activeTab === "ai"
       ? { title: "AI", description: "The company's own AI key, used by every AI feature." }
       : view === "settings"
-        ? { title: "Business Settings", description: "Who the company is, how it is organised, who can get in, and a copy of all its records." }
+        ? { title: "Business Settings", description: "How the company is organised, what everyone is notified about, and a copy of all its records." }
+        : view === "profile"
+          ? { title: "Company Profile", description: "Who the company is: its name, legal details, addresses and locations." }
         : { title: "Settings", description: "The company's configuration." };
 
   function setTab(tab: (typeof TABS)[number]) {
@@ -77,7 +82,7 @@ function SettingsPageInner() {
     router.replace(`/settings?tab=${tab.value}${workspaceId !== "business" ? `&workspace=${workspaceId}` : ""}`);
   }
 
-  if (moved) return <div className="flex h-64 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>;
+  if (moved || bare) return <div className="flex h-64 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>;
 
   return (
     <div className="mx-auto flex max-w-[1400px] flex-col">

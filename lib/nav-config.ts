@@ -154,8 +154,8 @@ export const businessNavSections: NavSection[] = [
   {
     title: "Settings",
     items: [
-      { label: "Company Profile", href: "/settings?tab=workspace&view=settings&section=profile", icon: Building2, requiredPermission: "settings:manage" },
-      { label: "Business Settings", href: "/settings?tab=workspace&view=settings&section=structure", icon: Settings2, requiredPermission: "settings:manage" },
+      { label: "Company Profile", href: "/settings?tab=workspace&view=profile", icon: Building2, requiredPermission: "settings:manage" },
+      { label: "Business Settings", href: "/settings?tab=workspace&view=settings", icon: Settings2, requiredPermission: "settings:manage" },
       // The plan is the Owner's account; others are told so on the page.
       { label: "Plan & billing", href: "/business/billing", icon: CreditCard, requiredPermission: "billing:manage" },
     ],

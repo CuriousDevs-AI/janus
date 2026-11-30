@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Laptop, Loader2, LogOut, Plus, ShieldCheck, Smartphone, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { SectionCard, SettingRow } from "@/components/settings/section-ui";
+import { LiveAccessReview } from "@/components/business/company-settings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,7 +30,7 @@ type CompanySession = { id: string; userId: string; name: string; email: string;
 type SessionsPage = { items: CompanySession[]; nextBefore: string | null };
 
 const IDLE = [
-  ["never", "Never (30 days at most)"],
+  ["never", "Never"],
   ["30", "30 minutes"],
   ["120", "2 hours"],
   ["480", "8 hours"],
@@ -55,6 +56,7 @@ export function SecuritySettings() {
         <PolicyCard canEdit={canPolicy} />
         <NetworksCard />
         {canPeople ? <CompanySessions /> : <SectionCard title="Signed-in devices"><p className="text-sm text-muted-foreground">Only people who manage members can see and sign out others&apos; devices.</p></SectionCard>}
+        {canPeople ? <SectionCard title="Who can get in" description="Everyone with access to this business, from its member list. Check it whenever someone leaves."><LiveAccessReview /></SectionCard> : null}
         <p className="text-xs text-muted-foreground">Your own password, two-step sign-in and devices are in <Link href="/account?tab=security&workspace=business" className="text-accent hover:underline">My account → Security &amp; sessions</Link>.</p>
       </>}
     </div>
@@ -87,9 +89,9 @@ function PolicyCard({ canEdit }: { canEdit: boolean }) {
         void save({ requireTwoStep: checked }, checked ? "Two-step sign-in is now required." : "Two-step sign-in is no longer required.");
       }} />
     </SettingRow>
-    <SettingRow label="Sign out devices not used for" description="A browser or phone that has not used Janus for this long must sign in again. Janus left open in a tab keeps itself signed in.">
+    <SettingRow label="Sign out devices not used for" description="A browser or phone that has not used Janus for this long must sign in again. Janus left open in a tab keeps itself signed in. Even with Never, a sign-in lasts 30 days at most.">
       <Select value={policy.idleTimeoutMinutes == null ? "never" : String(policy.idleTimeoutMinutes)} disabled={!canEdit || saving} onValueChange={(value) => void save({ idleTimeoutMinutes: value === "never" ? null : Number(value) }, "Saved.")}>
-        <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+        <SelectTrigger className="w-44 shrink-0"><SelectValue /></SelectTrigger>
         <SelectContent>{IDLE.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
       </Select>
     </SettingRow>
@@ -149,7 +151,7 @@ function NetworksCard() {
       {rules.currentIpAllowed ? <Badge variant="success">In the saved list</Badge> : <Badge variant="neutral">Not in the saved list</Badge>}
       {rules.canEdit && !listed && <Button size="sm" variant="secondary" disabled={saving || full} onClick={() => setDraft([...entries, { cidr: rules.currentIp, label: "Added from this device" }])}><Plus className="size-3.5" />Add my current IP</Button>}
     </div>
-    {rules.addressSeenByServer && PRIVATE_IP.test(rules.currentIp) && <p className="mt-2 text-xs text-warning">This is a private address, most likely Janus&apos;s own web server rather than your network. Until whoever runs Janus sets JANUS_TRUSTED_PROXIES and JANUS_CLIENT_IP_FROM, every request looks as if it comes from here, so this list cannot tell networks apart.</p>}
+    {rules.addressSeenByServer && PRIVATE_IP.test(rules.currentIp) && <p className="mt-2 text-xs text-warning">Janus cannot see your real network address on this server yet, so this list cannot tell offices apart. Ask whoever runs Janus for your company to finish the network address setting (JANUS_TRUSTED_PROXIES and JANUS_CLIENT_IP_FROM).</p>}
     <div className="mt-3 flex flex-col gap-2">
       {entries.length === 0 ? <p className="text-sm text-muted-foreground">No networks listed yet. Add an address like 203.0.113.7, a range like 203.0.113.0/24, or an IPv6 range like 2001:db8::/48.</p> : entries.map((item, index) => <div key={index} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
         <Input aria-label="Address or range" placeholder="203.0.113.0/24" className="font-mono sm:w-64" value={item.cidr} disabled={!rules.canEdit || saving} maxLength={64} onChange={(event) => edit(index, { cidr: event.target.value })} />
