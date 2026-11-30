@@ -55,7 +55,7 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
   const leadsApi = useApi<Lead[]>("/leads?limit=100&after_id=0");
   const customer = customersFromLeads(leadsApi.data ?? []).find((c) => c.id === ticket?.customerId);
   const ticketsStore = useAppStore((s) => s.tickets);
-  const otherTickets = ticketsStore.filter((t) => t.customerId === ticket?.customerId && t.id !== ticket?.id);
+  const otherTickets = ticket?.customerId ? ticketsStore.filter((t) => t.customerId === ticket.customerId && t.id !== ticket.id) : [];
   const company = useCompany(customer?.companyId);
   // Everyone in the company, names only: any member may assign, not only those who manage members.
   const membersApi = useApi<{ id: number; name: string }[]>("/team/people");
@@ -64,7 +64,7 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
     syncSupportTickets().catch((error: unknown) => toast.error(message(error)));
   }, []);
 
-  if (!ticket || !customer) {
+  if (!ticket) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col items-center gap-2 px-6 py-16 text-center">
         <p className="text-[14px] font-medium text-foreground">Ticket not found</p>
@@ -92,9 +92,9 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
           </div>
           <p className="text-[13px] text-muted-foreground">{ticket.subject}</p>
           {ticket.description && <p className="mt-1 text-[13px] text-foreground">{ticket.description}</p>}
-          <Link href={`/customers/${customer.id}`} className="text-[12px] text-muted-foreground hover:text-accent">
+          {customer && <Link href={`/customers/${customer.id}`} className="text-[12px] text-muted-foreground hover:text-accent">
             {[customer.name, company?.name].filter(Boolean).join(" · ")}
-          </Link>
+          </Link>}
         </div>
         <div className="flex items-center gap-2">
           <TicketPriorityBadge priority={ticket.priority} />
@@ -269,7 +269,7 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
         <div className="flex flex-col gap-4">
           <div className="rounded-lg border border-border bg-surface p-4">
             <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Customer</p>
-            <div className="flex items-center gap-2">
+            {customer ? <div className="flex items-center gap-2">
               <CustomerAvatar name={customer.name} color={customer.avatarColor} />
               <div>
                 <Link href={`/customers/${customer.id}`} className="text-[13px] font-medium text-foreground hover:text-accent">
@@ -277,7 +277,7 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
                 </Link>
                 <p className="text-[11px] text-muted-foreground">{company?.name}</p>
               </div>
-            </div>
+            </div> : <p className="text-[13px] text-muted-foreground">Not recorded with this ticket.</p>}
             <div className="mt-3 flex flex-col gap-1.5 text-[12px]">
               <div className="flex justify-between"><span className="text-muted-foreground">Assignee</span><span className="text-foreground">{assignee?.name ?? "Unassigned"}</span></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Created</span><span className="text-foreground">{formatDateTime(ticket.createdAt)}</span></div>

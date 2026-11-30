@@ -445,12 +445,11 @@ function TicketsView() {
 
   const rows = tickets
     .map((t) => ({ ticket: t, customer: customers.find((c) => c.id === t.customerId) }))
-    .filter((r) => r.customer)
     .filter((r) => status === "all" || r.ticket.status === status)
     .filter((r) => {
       if (!query) return true;
       const q = query.toLowerCase();
-      return r.ticket.subject.toLowerCase().includes(q) || r.customer!.name.toLowerCase().includes(q) || r.ticket.number.includes(q);
+      return r.ticket.subject.toLowerCase().includes(q) || (r.customer?.name.toLowerCase().includes(q) ?? false) || r.ticket.number.includes(q);
     })
     .sort((a, b) => (a.ticket.updatedAt < b.ticket.updatedAt ? 1 : -1));
 
@@ -542,13 +541,13 @@ function TicketsView() {
                     <TableRow key={ticket.id} className="cursor-pointer" onClick={() => router.push(`/tickets/${ticket.id}?workspace=customer-support`)}>
                       <TableCell className="font-mono text-foreground">{ticket.number}</TableCell>
                       <TableCell>
-                        <div className="flex items-center gap-2">
-                          <CustomerAvatar name={customer!.name} color={customer!.avatarColor} size="sm" />
+                        {customer ? <div className="flex items-center gap-2">
+                          <CustomerAvatar name={customer.name} color={customer.avatarColor} size="sm" />
                           <div>
-                            <p className="font-medium text-foreground leading-tight">{customer!.name}</p>
-                            <p className="text-[11px] leading-tight text-muted-foreground">{customer!.companyId}</p>
+                            <p className="font-medium text-foreground leading-tight">{customer.name}</p>
+                            <p className="text-[11px] leading-tight text-muted-foreground">{customer.companyId}</p>
                           </div>
-                        </div>
+                        </div> : <span className="text-muted-foreground">Not recorded</span>}
                       </TableCell>
                       <TableCell className="max-w-[240px] truncate text-muted-foreground">{ticket.subject}</TableCell>
                       <TableCell><TicketPriorityBadge priority={ticket.priority} /></TableCell>

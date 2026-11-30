@@ -83,7 +83,7 @@ async def test_a_captured_lead_and_an_opened_ticket_start_their_workflows(
     assert (await _runs(client, owner, on_ticket))[0]["status"] == "completed"
     assert set(await _messages(client, owner, space)) == {
         "New lead: Asha Traders wants 40 cartons",
-        "Ticket #1042 (high): Invoice total is wrong",
+        "Ticket #1001 (high): Invoice total is wrong",
     }
 
 
