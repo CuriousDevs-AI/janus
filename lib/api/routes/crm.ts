@@ -16,6 +16,9 @@ export const crmRoutes: RegExp[] = [
   /^deals\/(board|bulk)$/,
   /^contacts\/bulk-(assign|stage|tag)$/,
   /^crm\/views(\/\d+)?$/,
+  // CRM & Sales → Reports: the field catalog, the live preview, chat reports opened here, and saved
+  // reports (duplicate, run, email schedule, pin to the CRM Overview).
+  /^crm\/report-builder\/(catalog|run|from-chat|reports(\/\d{1,18}(\/(duplicate|run|schedule|pin))?)?)$/,
   // Janus Intelligence's proposed changes: the person's own list (?ids= / ?status=), approve, cancel.
   /^ai\/actions(\/\d{1,18}\/(approve|reject))?$/,
   // Janus Intelligence on one lead, deal or customer: its brief, drafts, a task or logged

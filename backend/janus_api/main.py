@@ -43,6 +43,7 @@ from janus_api.crm.field_security_router import router as field_access_router
 from janus_api.crm.notifications import router as notifications_router
 from janus_api.crm.quotes_router import public as quotes_public_router
 from janus_api.crm.quotes_router import router as quotes_router
+from janus_api.crm.report_builder_router import router as crm_report_builder_router
 from janus_api.crm.router import router as crm_router
 from janus_api.crm.scoring_router import router as crm_lead_scoring_router
 from janus_api.crm.sequences_router import router as sequences_router
@@ -146,6 +147,7 @@ app.include_router(calendar_router)
 app.include_router(booking_pages_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(booking_public_router)
 app.include_router(crm_analytics_router, dependencies=[workspace_on("crm_sales")])
+app.include_router(crm_report_builder_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_actions_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_ai_record_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(crm_lead_scoring_router, dependencies=[workspace_on("crm_sales")])
