@@ -40,12 +40,28 @@ LEFT_OUT: dict[str, tuple[str, tuple[str, ...]]] = {
             "import_oauth_states",
             "push_subscriptions",
             "vendor_bank_accounts",
+            "developer_keys",
+            "developer_key_windows",
+            "webhook_endpoints",
+            "scim_tokens",
         ),
     ),
     "access": (
         "Who can get in: members, invitations, teams and signed-in devices. A restored company "
         "starts with you as its Owner; invite the others again.",
-        ("sessions", "invitations", "memberships", "roles", "teams", "team_members"),
+        (
+            "sessions",
+            "invitations",
+            "memberships",
+            "roles",
+            "teams",
+            "team_members",
+            # Single sign-on: a verified domain belongs to one company only; set it up again.
+            "sso_settings",
+            "sso_domains",
+            "sso_logins",
+            "scim_links",
+        ),
     ),
     "history": (
         "Logs and work in progress: the audit log, delivery logs, workflow run history, AI usage, "
@@ -77,6 +93,8 @@ LEFT_OUT: dict[str, tuple[str, tuple[str, ...]]] = {
             "crm_email_tracking_links",
             "crm_duplicate_groups",
             "crm_record_briefs",
+            "webhook_deliveries",
+            "crm_quote_sign_otps",
         ),
     ),
     "personal": (
@@ -122,7 +140,7 @@ EXCLUDED = frozenset(name for _, names in LEFT_OUT.values() for name in names) |
 # empty, or given a fresh random value nobody knows where the column must have one.
 SECRET = re.compile(
     r"(secret|password|encrypted|ciphertext|token_hash|manage_hash|public_token_hash|"
-    r"approval_for_hash|state_hash|key_hash|refresh_hash|callback_token|access_token|"
+    r"approval_for_hash|state_hash|key_hash|refresh_hash|callback_token|access_token|verify_hash|"
     r"refresh_token|verify_token)"
 )
 # Stored files: the archive carries a copy of each, and a restore stores it again.
@@ -132,7 +150,11 @@ FILE_COLUMNS = {
     "crm_quote_versions": "pdf_key",
 }
 # Public addresses that are unique across every company: a restored copy gets a new one.
-NEW_SLUG = {("booking_pages", "slug"), ("crm_web_forms", "slug")}
+NEW_SLUG = {
+    ("booking_pages", "slug"),
+    ("crm_web_forms", "slug"),
+    ("privacy_settings", "public_key"),
+}
 # Ids kept in columns without a foreign key, remapped like one when the table is restored.
 SOFT_REFS = {
     "crm_id": "crm_workspaces",

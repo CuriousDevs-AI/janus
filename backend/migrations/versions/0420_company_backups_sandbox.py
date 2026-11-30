@@ -18,7 +18,7 @@ claim_company_backup() and claim_company_data_job() hand the worker its next job
 queue_due_company_backups() starts the scheduled ones that are due.
 
 Revision ID: 0420
-Revises: 0340
+Revises: 0430
 """
 
 from collections.abc import Sequence
@@ -28,7 +28,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0420"
-down_revision: str = "0340"
+down_revision: str = "0430"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
