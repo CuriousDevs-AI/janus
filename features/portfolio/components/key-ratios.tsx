@@ -1,7 +1,7 @@
 "use client";
 
 import { StatTile } from "@/components/shared/stat-tile";
-import { HIDDEN_FOR_ROLE, inr } from "@/features/portfolio/lib/format";
+import { HIDDEN_FOR_ROLE, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { CustomerFigures, PortfolioCompany, SalesRatios } from "@/features/portfolio/types";
 import { formatDate } from "@/lib/format";
 
@@ -77,10 +77,10 @@ export function KeyRatiosTable({ list }: { list: PortfolioCompany[] }) {
           <td className="px-3 py-2 text-right tabular-nums">{kept ? kept.customers : "—"}</td>
           <td className={`px-3 py-2 text-right tabular-nums ${kept && churnHigh(kept) ? "font-semibold text-warning" : ""}`}>{pct(kept?.churnRate)}</td>
           <td className="px-3 py-2 text-right tabular-nums">{pct(kept?.repeatRate)}</td>
-          <td className="px-3 py-2 text-right tabular-nums">{kept?.revenuePerCustomer ? inr(n(kept.revenuePerCustomer)) : "—"}</td>
+          <td className="px-3 py-2 text-right tabular-nums">{kept?.revenuePerCustomer ? inrExact(n(kept.revenuePerCustomer)) : "—"}</td>
           <td className={`px-3 py-2 text-right tabular-nums ${kept && concentrated(kept) ? "font-semibold text-warning" : ""}`} title={kept?.topCustomer ?? undefined}>{pct(kept?.topShare)}</td>
           <td className="px-3 py-2 text-right tabular-nums">{pct(now?.winRate)}</td>
-          <td className="px-3 py-2 text-right tabular-nums">{item.dealValueHidden ? HIDDEN_FOR_ROLE : now?.avgDealSize ? inr(n(now.avgDealSize)) : "—"}</td>
+          <td className="px-3 py-2 text-right tabular-nums">{item.dealValueHidden ? HIDDEN_FOR_ROLE : now?.avgDealSize ? inrExact(n(now.avgDealSize)) : "—"}</td>
           <td className="py-2 pl-3 text-right tabular-nums">{now?.cycleDays ?? "—"}</td>
         </tr>;
       })}</tbody>

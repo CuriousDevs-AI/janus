@@ -13,7 +13,7 @@ import { Section, SectionNav } from "@/features/portfolio/components/section-nav
 import { groupBooks, openIn, payrollFor, salariesRecorded, useRoles, type WithMoney } from "@/features/portfolio/lib/companies";
 import { parseStatement } from "@/features/portfolio/lib/bank-csv";
 import { parseOpening, type OpeningRow } from "@/features/portfolio/lib/history-csv";
-import { change, day, inr, todayIst } from "@/features/portfolio/lib/format";
+import { change, day, inr, inrExact, todayIst } from "@/features/portfolio/lib/format";
 import type { PortfolioBooksAmount, PortfolioIntercompanyLink, PortfolioPeriod } from "@/features/portfolio/types";
 import { formatMoney } from "@/lib/format";
 
@@ -67,11 +67,11 @@ export function Finance({ list, hidden, period, onChanged }: { list: WithMoney[]
       <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-sm">
         <thead className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground"><tr><th className="py-2 pr-4">Measure</th><th className="px-3 py-2">All companies</th><th className="px-3 py-2">Between your companies</th><th className="px-3 py-2">Group</th></tr></thead>
         <tbody>
-          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Sales<Basis /></td><td className="px-3 tabular-nums">{inr(sales)}</td><td className="px-3 tabular-nums text-muted-foreground">{internalSales ? `−${inr(internalSales)}` : inr(0)}</td><td className="px-3 font-semibold tabular-nums">{inr(groupSales)}</td></tr>
-          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Costs<Basis /></td><td className="px-3 tabular-nums">{inr(costs)}</td><td className="px-3 tabular-nums text-muted-foreground">{internalBills ? `−${inr(internalBills)}` : inr(0)}</td><td className="px-3 font-semibold tabular-nums">{inr(groupCosts)}</td></tr>
-          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Profit before salaries<Basis /></td><td className="px-3 tabular-nums">{inr(sales - costs)}</td><td className="px-3" /><td className="px-3 font-semibold tabular-nums">{inr(groupSales - groupCosts)}</td></tr>
-          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Salaries for the period<Basis estimate={!recorded} title={recorded ? "Salaries posted to the books for every month of the period" : "Monthly salaries on record, scaled to the days in the period; not posted for every month"} /></td><td className="px-3 tabular-nums">{payroll ? inr(payroll) : "—"}</td><td className="px-3" /><td className="px-3 tabular-nums">{payroll ? inr(payroll) : "—"}</td></tr>
-          <tr><td className="py-2.5 pr-4 font-medium">Profit after salaries<Basis estimate={!recorded} /></td><td className="px-3 tabular-nums">{payroll ? inr(sales - costs - payroll) : "—"}</td><td className="px-3" /><td className="px-3 font-semibold tabular-nums">{payroll ? inr(groupSales - groupCosts - payroll) : "—"}</td></tr>
+          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Sales<Basis /></td><td className="px-3 tabular-nums">{inrExact(sales)}</td><td className="px-3 tabular-nums text-muted-foreground">{internalSales ? `−${inrExact(internalSales)}` : inrExact(0)}</td><td className="px-3 font-semibold tabular-nums">{inrExact(groupSales)}</td></tr>
+          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Costs<Basis /></td><td className="px-3 tabular-nums">{inrExact(costs)}</td><td className="px-3 tabular-nums text-muted-foreground">{internalBills ? `−${inrExact(internalBills)}` : inrExact(0)}</td><td className="px-3 font-semibold tabular-nums">{inrExact(groupCosts)}</td></tr>
+          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Profit before salaries<Basis /></td><td className="px-3 tabular-nums">{inrExact(sales - costs)}</td><td className="px-3" /><td className="px-3 font-semibold tabular-nums">{inrExact(groupSales - groupCosts)}</td></tr>
+          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Salaries for the period<Basis estimate={!recorded} title={recorded ? "Salaries posted to the books for every month of the period" : "Monthly salaries on record, scaled to the days in the period; not posted for every month"} /></td><td className="px-3 tabular-nums">{payroll ? inrExact(payroll) : "—"}</td><td className="px-3" /><td className="px-3 tabular-nums">{payroll ? inrExact(payroll) : "—"}</td></tr>
+          <tr><td className="py-2.5 pr-4 font-medium">Profit after salaries<Basis estimate={!recorded} /></td><td className="px-3 tabular-nums">{payroll ? inrExact(sales - costs - payroll) : "—"}</td><td className="px-3" /><td className="px-3 font-semibold tabular-nums">{payroll ? inrExact(groupSales - groupCosts - payroll) : "—"}</td></tr>
         </tbody>
       </table></div>
       <p className="mt-3 text-xs text-muted-foreground">{internalSales || internalBills
@@ -95,24 +95,24 @@ function ByCompany({ list, period }: { list: WithMoney[]; period: PortfolioPerio
   const { owns } = useRoles();
   const [documents, setDocuments] = React.useState<string | null>(null);
   const rows: [React.ReactNode, (item: WithMoney) => string][] = [
-    [<>Sales<Basis /></>, (item) => `${inr(n(item.books?.current.netSales))} (${inr(n(item.books?.previous.netSales))} before)`],
-    [<>Costs<Basis /></>, (item) => inr(n(item.books?.current.costs))],
-    [<>Profit before salaries<Basis /></>, (item) => inr(n(item.books?.current.profitBeforePayroll))],
+    [<>Sales<Basis /></>, (item) => `${inrExact(n(item.books?.current.netSales))} (${inrExact(n(item.books?.previous.netSales))} before)`],
+    [<>Costs<Basis /></>, (item) => inrExact(n(item.books?.current.costs))],
+    [<>Profit before salaries<Basis /></>, (item) => inrExact(n(item.books?.current.profitBeforePayroll))],
     ["Margin", (item) => margin(n(item.books?.current.profitBeforePayroll), n(item.books?.current.netSales))],
-    [<>Salaries for the period<Basis estimate={!salariesRecorded(list)} /></>, (item) => { const pay = payrollFor(item, period); return pay === null ? "Unknown: no salaries in HR" : `${inr(pay)}${item.books?.current.salariesComplete ? " · posted" : " · estimate"}`; }],
-    [<>Profit after salaries<Basis estimate={!salariesRecorded(list)} /></>, (item) => { const pay = payrollFor(item, period); return pay === null ? "—" : inr(n(item.books?.current.profitBeforePayroll) - pay); }],
-    ["Money in", (item) => inr(n(item.books?.current.moneyIn))],
-    ["Money out", (item) => inr(n(item.books?.current.moneyOut))],
+    [<>Salaries for the period<Basis estimate={!salariesRecorded(list)} /></>, (item) => { const pay = payrollFor(item, period); return pay === null ? "Unknown: no salaries in HR" : `${inrExact(pay)}${item.books?.current.salariesComplete ? " · posted" : " · estimate"}`; }],
+    [<>Profit after salaries<Basis estimate={!salariesRecorded(list)} /></>, (item) => { const pay = payrollFor(item, period); return pay === null ? "—" : inrExact(n(item.books?.current.profitBeforePayroll) - pay); }],
+    ["Money in", (item) => inrExact(n(item.books?.current.moneyIn))],
+    ["Money out", (item) => inrExact(n(item.books?.current.moneyOut))],
     ["Biggest customer", (item) => { const top = item.customers[0]; const total = n(item.books?.current.netSales); return top && n(top.current) > 0 ? `${top.name} · ${total > 0 ? Math.round((n(top.current) / total) * 100) : 0}% of sales` : "—"; }],
-    ["Sales to your other companies", (item) => item.intercompany && n(item.intercompany.sales) ? `${inr(n(item.intercompany.sales))} · ${item.intercompany.partners.join(", ")}` : "None"],
-    ["Customers owe", (item) => inr(n(item.money.receivable))],
-    ["Past due", (item) => item.money.overdueInvoices ? `${inr(n(item.money.overdue))} · ${item.money.overdueInvoices} invoice${item.money.overdueInvoices === 1 ? "" : "s"}` : "None"],
-    ["Late 1–30 days", (item) => inr(n(item.money.ageing.days0to30))],
-    ["Late 31–60 days", (item) => inr(n(item.money.ageing.days31to60))],
-    ["Late over 60 days", (item) => inr(n(item.money.ageing.over60))],
-    ["You owe suppliers", (item) => inr(n(item.money.payable))],
-    ["Bills already late", (item) => n(item.money.payableLate) ? inr(n(item.money.payableLate)) : "None"],
-    ["Bills due in the next 7 days", (item) => inr(Math.max(0, n(item.money.payableDueThisWeek) - n(item.money.payableLate)))],
+    ["Sales to your other companies", (item) => item.intercompany && n(item.intercompany.sales) ? `${inrExact(n(item.intercompany.sales))} · ${item.intercompany.partners.join(", ")}` : "None"],
+    ["Customers owe", (item) => inrExact(n(item.money.receivable))],
+    ["Past due", (item) => item.money.overdueInvoices ? `${inrExact(n(item.money.overdue))} · ${item.money.overdueInvoices} invoice${item.money.overdueInvoices === 1 ? "" : "s"}` : "None"],
+    ["Late 1–30 days", (item) => inrExact(n(item.money.ageing.days0to30))],
+    ["Late 31–60 days", (item) => inrExact(n(item.money.ageing.days31to60))],
+    ["Late over 60 days", (item) => inrExact(n(item.money.ageing.over60))],
+    ["You owe suppliers", (item) => inrExact(n(item.money.payable))],
+    ["Bills already late", (item) => n(item.money.payableLate) ? inrExact(n(item.money.payableLate)) : "None"],
+    ["Bills due in the next 7 days", (item) => inrExact(Math.max(0, n(item.money.payableDueThisWeek) - n(item.money.payableLate)))],
   ];
   return <>
     <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-sm"><thead className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground"><tr><th className="py-2 pr-4">Measure</th>{list.map((item) => <th key={item.id} className="px-3 py-2">{item.name}</th>)}</tr></thead><tbody>{rows.map(([label, value], index) => <tr key={index} className="border-b border-border last:border-0"><td className="py-2.5 pr-4 font-medium">{label}</td>{list.map((item) => <td key={item.id} className="px-3 py-2.5 tabular-nums">{value(item)}</td>)}</tr>)}</tbody></table></div>
@@ -213,7 +213,7 @@ function IntercompanyCard({ onRecorded }: { onRecorded?: () => void }) {
 type PayrollRun = { month: string; label: string; kept: boolean; headcount: number; gross: string; pf: string; esi: string; pt: string; tds: string; net: string; notes: string[]; people: { name: string; paidDays: number; totalDays: number; gross: string; pf: string; esi: string; pt: string; tds: string | null; net: string; note: string | null }[] | null };
 
 /** Exact rupees for payslips: ₹1,50,000, not ₹1.5L. */
-const exact = (value: string) => formatMoney(Math.round(Number(value)));
+const exact = (value: string) => inrExact(Number(value));
 
 /** The month's payroll for one company: totals, notes, and each person's pay where the viewer manages HR. */
 function PayrollDetail({ companyId, month }: { companyId: string; month: string }) {

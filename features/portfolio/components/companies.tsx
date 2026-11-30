@@ -21,7 +21,7 @@ import { TargetsForm } from "@/features/portfolio/components/targets";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import { businessModels, businessName, businessOrder, focus, sells, type Measure } from "@/features/portfolio/lib/business";
 import { openIn, payrollFor, useRoles, winRateText } from "@/features/portfolio/lib/companies";
-import { dealMoney, healthName, healthTone, inr } from "@/features/portfolio/lib/format";
+import { dealMoney, healthName, healthTone, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { Billing, BusinessModel, PortfolioCompany, PortfolioPeriod } from "@/features/portfolio/types";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
@@ -86,8 +86,8 @@ function CompanyTable({ list, period, onAdd, onOpen, onEdit, canEdit }: { list: 
           <td className="py-2.5"><input type="checkbox" aria-label={`Compare ${item.name}`} checked={compare.includes(item.id)} disabled={!compare.includes(item.id) && compare.length >= 4} onChange={() => toggle(item.id)} /></td>
           <td className="py-2.5 pr-3"><button type="button" className="text-left font-medium text-accent hover:underline" onClick={() => onOpen(item.id)}>{item.name}</button><p className="text-xs text-muted-foreground">{businessName(item)}{item.industry ? ` · ${item.industry}` : ""}{item.current ? " · open now" : ""}</p></td>
           <td className="px-3">{item.health ? <Badge variant={healthTone[item.health.status]} title={item.health.reasons.join("\n") || "Nothing needs attention"}>{healthName[item.health.status]}</Badge> : "—"}</td>
-          {money && <td className="px-3 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales</span> : item.books ? inr(n(item.books.current.netSales)) : "Not shared"}</td>}
-          <td className="px-3 tabular-nums">{dealMoney(item, n(item.crm.pipelineValue))}</td>
+          {money && <td className="px-3 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales</span> : item.books ? inrExact(n(item.books.current.netSales)) : "Not shared"}</td>}
+          <td className="px-3 tabular-nums">{dealMoney(item, n(item.crm.pipelineValue), inrExact)}</td>
           <td className="px-3 tabular-nums">{item.people?.headcount ?? 0}</td>
           <td className={`px-3 tabular-nums ${pastDue(item) ? "text-danger" : item.complianceSetUp ? "" : "text-warning"}`}>{pastDue(item) || (item.complianceSetUp ? 0 : "Not set up")}</td>
           <td className="py-2.5 pl-3"><div className="flex justify-end gap-1">
@@ -107,13 +107,13 @@ function Compare({ list, period, onClear }: { list: PortfolioCompany[]; period: 
   const rows: [string, (item: PortfolioCompany) => string][] = [
     ["Kind of business", businessName],
     ["Health", (item) => item.health ? healthName[item.health.status] : "—"],
-    ["Sales this period", (item) => !sells(item) ? "No sales" : item.books ? inr(n(item.books.current.netSales)) : "Not shared"],
-    ["Profit before salaries", (item) => item.books ? inr(n(item.books.current.profitBeforePayroll)) : "Not shared"],
-    ["Profit after salaries (est.)", (item) => { const pay = payrollFor(item, period); return !item.books ? "Not shared" : pay === null ? "Salaries unknown" : inr(n(item.books.current.profitBeforePayroll) - pay); }],
-    ["Customers owe", (item) => item.money ? inr(n(item.money.receivable)) : "Not shared"],
+    ["Sales this period", (item) => !sells(item) ? "No sales" : item.books ? inrExact(n(item.books.current.netSales)) : "Not shared"],
+    ["Profit before salaries", (item) => item.books ? inrExact(n(item.books.current.profitBeforePayroll)) : "Not shared"],
+    ["Profit after salaries (est.)", (item) => { const pay = payrollFor(item, period); return !item.books ? "Not shared" : pay === null ? "Salaries unknown" : inrExact(n(item.books.current.profitBeforePayroll) - pay); }],
+    ["Customers owe", (item) => item.money ? inrExact(n(item.money.receivable)) : "Not shared"],
     ["Leads this period", (item) => String(item.period.current.leads)],
-    ["Won this period", (item) => dealMoney(item, n(item.period.current.wonValue))],
-    ["Open pipeline", (item) => dealMoney(item, n(item.crm.pipelineValue))],
+    ["Won this period", (item) => dealMoney(item, n(item.period.current.wonValue), inrExact)],
+    ["Open pipeline", (item) => dealMoney(item, n(item.crm.pipelineValue), inrExact)],
     ["Win rate (won ÷ closed, all time)", (item) => winRateText(item)],
     ["People", (item) => String(item.people?.headcount ?? 0)],
     ["Approvals waiting", (item) => String(item.approvals.reduce((sum, entry) => sum + entry.count, 0))],
@@ -177,13 +177,13 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
           <div><dt className="flex items-center gap-1.5 text-xs text-muted-foreground"><Building2 className="size-3.5" />Using Janus</dt><dd className="text-2xl font-semibold tabular-nums">{item.members}</dd><dd className="text-xs text-muted-foreground">Active logins</dd></div>
           <div><dt className="text-xs text-muted-foreground">On leave today</dt><dd className="font-semibold tabular-nums">{item.people?.onLeaveToday ?? 0}</dd></div>
           <div><dt className="text-xs text-muted-foreground">Waiting on a decision</dt><dd className="font-semibold tabular-nums">{(item.people?.pendingLeave ?? 0) + (item.people?.pendingClaims ?? 0)} leave and claims</dd></div>
-          {handlesMoney(item) && n(item.people?.monthlyPayroll) > 0 && <div className="col-span-2"><dt className="text-xs text-muted-foreground">Monthly salaries on record</dt><dd className="font-semibold tabular-nums">{inr(n(item.people?.monthlyPayroll))}</dd></div>}
+          {handlesMoney(item) && n(item.people?.monthlyPayroll) > 0 && <div className="col-span-2"><dt className="text-xs text-muted-foreground">Monthly salaries on record</dt><dd className="font-semibold tabular-nums">{inrExact(n(item.people?.monthlyPayroll))}</dd></div>}
         </dl>
       </SectionCard>
     </div>
 
     {item.customers.length > 0 && <SectionCard title="Biggest customers" description="Sales before GST in the period, and in the same days before.">
-      <ul className="divide-y divide-border">{item.customers.map((customer) => <li key={customer.name} className="flex justify-between gap-3 py-2 text-sm"><span>{customer.name}</span><span className="tabular-nums text-muted-foreground">{inr(n(customer.current))} <span className="text-xs">({inr(n(customer.previous))} before)</span></span></li>)}</ul>
+      <ul className="divide-y divide-border">{item.customers.map((customer) => <li key={customer.name} className="flex justify-between gap-3 py-2 text-sm"><span>{customer.name}</span><span className="tabular-nums text-muted-foreground">{inrExact(n(customer.current))} <span className="text-xs">({inrExact(n(customer.previous))} before)</span></span></li>)}</ul>
     </SectionCard>}
 
     <SectionCard title="Registration and filings" description="Its legal identity, and what it must file.">

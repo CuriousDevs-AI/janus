@@ -15,12 +15,20 @@ export function inr(value: number): string {
   return `${symbol}${formatNumber(Math.round(Math.abs(value) < 0.5 ? 0 : value))}`;
 }
 
+/** Rupees to the rupee with the company's grouping (₹1,78,500; −₹39,40,000), for tables a reader
+ * ties out against the books; cards keep inr's short form. */
+export function inrExact(value: number): string {
+  const rounded = Math.round(value);
+  const shown = formatMoney(Math.abs(rounded), { decimals: 0 });
+  return rounded < 0 ? `−${shown}` : shown;
+}
+
 /** What shows in place of a deal-value figure the person's CRM role hides (field-level security). */
 export const HIDDEN_FOR_ROLE = "Hidden for your role";
 
 /** A CRM deal-value figure in rupees, or "Hidden for your role" where the company hides it from this person. */
-export function dealMoney(item: { dealValueHidden?: boolean }, value: number): string {
-  return item.dealValueHidden ? HIDDEN_FOR_ROLE : inr(value);
+export function dealMoney(item: { dealValueHidden?: boolean }, value: number, format: (value: number) => string = inr): string {
+  return item.dealValueHidden ? HIDDEN_FOR_ROLE : format(value);
 }
 
 /** 2026-10-26 as 26 Oct 2026, read as that calendar day. */

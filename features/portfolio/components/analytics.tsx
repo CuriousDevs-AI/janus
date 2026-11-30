@@ -14,7 +14,7 @@ import { Section, SectionNav } from "@/features/portfolio/components/section-nav
 import { Delta, GroupLine, SalesHeatmap } from "@/features/portfolio/components/market";
 import { sells } from "@/features/portfolio/lib/business";
 import { groupBooks, outsideSales, RATE_MINIMUM, total, winRate, winRateText } from "@/features/portfolio/lib/companies";
-import { change, healthName, HIDDEN_FOR_ROLE, inr } from "@/features/portfolio/lib/format";
+import { change, healthName, HIDDEN_FOR_ROLE, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { PortfolioCompany, PortfolioPeriod, PortfolioTrends } from "@/features/portfolio/types";
 
 const n = (value: string | number | null | undefined) => Number(value ?? 0);
@@ -151,7 +151,7 @@ function Trends({ data, money, color, onOpen }: { data: PortfolioTrends; money: 
     {companies.map((company) => <Line key={company.id} type="linear" dataKey={company.id} name={company.name} stroke={color.get(company.id)} strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5, cursor: "pointer", onClick: () => onOpen(company.id) }} connectNulls />)}
   </LineChart></ResponsiveContainer>;
   return <div className="grid gap-4 lg:grid-cols-2">
-    <ChartCard title={money ? "Sales by month" : "Value won by month"} description={money ? "Invoiced before GST, less credit notes. This month runs to today." : "Deals won each month. Money from the books is not shared with your role."} table={<SeriesTable labels={data.labels} rows={rows(salesPick)} format={inr} />}>
+    <ChartCard title={money ? "Sales by month" : "Value won by month"} description={money ? "Invoiced before GST, less credit notes. This month runs to today." : "Deals won each month. Money from the books is not shared with your role."} table={<SeriesTable labels={data.labels} rows={rows(salesPick)} format={inrExact} />}>
       {line(salesPick, axisInr)}
     </ChartCard>
     <ChartCard title="Leads by month" description="New leads each company took in." table={<SeriesTable labels={data.labels} rows={rows((point) => point.leads)} format={String} />}>
@@ -164,7 +164,7 @@ function Trends({ data, money, color, onOpen }: { data: PortfolioTrends; money: 
         {companies.map((company) => <Bar key={company.id} dataKey={company.id} name={company.name} fill={color.get(company.id)} radius={[4, 4, 0, 0]} maxBarSize={18} cursor="pointer" onClick={() => onOpen(company.id)} />)}
       </BarChart></ResponsiveContainer>}
     </ChartCard>
-    {money && <ChartCard title="Group profit by month" description="Sales less supplier bills, all companies together, before salaries. Below the line is a loss." table={<SeriesTable labels={data.labels} rows={[{ name: "Group", values: groupProfit.map((point) => point.profit) }]} format={inr} />}>
+    {money && <ChartCard title="Group profit by month" description="Sales less supplier bills, all companies together, before salaries. Below the line is a loss." table={<SeriesTable labels={data.labels} rows={[{ name: "Group", values: groupProfit.map((point) => point.profit) }]} format={inrExact} />}>
       {groupProfit.every((point) => !point.profit) ? nothing("No sales or bills in these months yet.") : <ResponsiveContainer width="100%" height={240}><BarChart data={groupProfit} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
         <CartesianGrid stroke="var(--border)" vertical={false} />
         <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} />
@@ -173,7 +173,7 @@ function Trends({ data, money, color, onOpen }: { data: PortfolioTrends; money: 
         <Bar dataKey="profit" name="Profit before salaries" fill={palette[0]} radius={[4, 4, 0, 0]} maxBarSize={28} />
       </BarChart></ResponsiveContainer>}
     </ChartCard>}
-    {money && <ChartCard title="Collected by month" description="Money received from customers each month." table={<SeriesTable labels={data.labels} rows={rows((point) => point.collected === null ? null : n(point.collected))} format={inr} />}>
+    {money && <ChartCard title="Collected by month" description="Money received from customers each month." table={<SeriesTable labels={data.labels} rows={rows((point) => point.collected === null ? null : n(point.collected))} format={inrExact} />}>
       {line((point) => point.collected === null ? null : n(point.collected), axisInr)}
     </ChartCard>}
   </div>;
