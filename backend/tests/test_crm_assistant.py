@@ -203,3 +203,10 @@ async def test_reports_refusals_and_honest_answers_in_the_askers_scope(
     crm = next(c for c in summary.json()["companies"] if c["current"])["crm"]
     assert (crm["followUpsToday"], crm["followUpsOverdue"]) == (1, 0)
     assert [f["name"] for f in crm["followUpList"]] == ["Call Kavya about the sample"]
+
+
+def test_hinglish_won_questions_read_as_numbers() -> None:
+    from janus_api.crm import assistant
+
+    for ask in ("is mahine kitne deals jeete", "kitna bika is mahine", "is month kitne deal jite"):
+        assert assistant.intent_of(ask) == "numbers", ask

@@ -156,8 +156,8 @@ RULES: list[Rule] = [
     Rule(
         "numbers",
         re.compile(
-            r"\b(pipeline|won|win|wins|revenue|target|sales|sold|booking\w*|kitna|kitni|bika"
-            r"|business|how much)\b"
+            r"\b(pipeline|won|win|wins|revenue|target|sales|sold|booking\w*|kitna|kitni|kitne|bika"
+            r"|bik\w*|bech\w*|jeet\w*|jeete|jita|jite|business|how much)\b"
         ),
         2,
     ),
