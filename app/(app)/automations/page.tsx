@@ -166,7 +166,7 @@ function WorkflowsPage() {
         {shownNotices.length > 0 && <section aria-label="Workflow problems" className="mb-4 border border-danger/30 bg-danger/5 p-3 text-sm">
           <div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden /><div className="min-w-0 flex-1"><p className="font-medium text-danger">{shownNotices.length === 1 ? "A workflow needs you" : `${shownNotices.length} workflow notices need you`}</p><ul className="mt-1 grid gap-1">{shownNotices.slice(0, 4).map((item) => <li key={item.id}><Link href={`/automations/${item.workflowId}?workspace=${workspaceId}&tab=runs`} className="hover:underline">{item.message}</Link> <span className="text-xs text-muted-foreground">· {when(item.createdAt)}</span></li>)}</ul></div><button type="button" aria-label="Dismiss these notices" onClick={() => void dismissNotices()}><X className="size-4" /></button></div>
         </section>}
-        <RunsWaiting runs={shownWaiting} names={names} canApprove={canApprove} onChanged={reload} />
+        <RunsWaiting runs={shownWaiting} names={names} canApprove={canApprove} onChanged={reload} focus={search.get("approve")} />
         <div className="flex flex-wrap items-center gap-2 border-b border-border pb-4">
           <div className="relative min-w-[200px] flex-1"><Search className="absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" aria-hidden /><Input aria-label="Search workflows" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search workflows…" className="h-9 pl-8" /></div>
           <select aria-label="Show" value={status} onChange={(event) => setStatus(event.target.value)} className="h-9 border border-input bg-surface px-3 text-xs"><option value="all">All</option><option value="on">On</option><option value="off">Off</option><option value="draft">Never published</option><option value="attention">Needs attention</option></select>
@@ -192,7 +192,7 @@ function WorkflowsPage() {
               <div className="mt-1 flex items-center justify-between gap-2 text-xs"><RunFigures item={item} /><RowMenu item={item} folders={folderRows} onOpen={() => open(item)} onMove={(id) => void move(item, id)} onArchive={() => archive(item)} /></div>
             </li>)}</ul>
           </>}
-        <p className="mt-4 text-xs text-muted-foreground">A workflow can check a record (If/else), wait, ask for approval, assign and tag leads, change their stage, add follow-ups, create deals, message customers in chats, post in Team Chat and add project tasks. What runs is its published version; saving changes keeps them as a draft until you publish.</p>
+        <p className="mt-4 text-xs text-muted-foreground">A workflow starts when something happens, when a lead or deal has had no activity for some days, or on a schedule. It can check a record (If/else), wait, ask for approval, assign and tag leads, change their stage, add follow-ups, create and update deals, message customers in chats, email, notify a person, post in Team Chat, call another app and add project tasks. What runs is its published version; saving changes keeps them as a draft until you publish.</p>
       </div>
     </div>
 

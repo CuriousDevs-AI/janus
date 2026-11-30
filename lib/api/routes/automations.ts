@@ -11,6 +11,8 @@ export const automationsRoutes: RegExp[] = [
   /^business\/automation-records$/,
   // Published versions, and restoring one into the draft.
   /^business\/automations\/\d+\/versions(\/\d+\/restore)?$/,
+  // The secret a Call a webhook step signs with, for the receiving app.
+  /^business\/automations\/\d+\/webhook-secret$/,
   // Acting on a run: turn down an approval, cancel, retry from the failed step.
   /^business\/automations\/executions\/\d+\/(reject|cancel|retry)$/,
 ];

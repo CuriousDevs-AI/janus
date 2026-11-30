@@ -19,6 +19,8 @@ export const NOTIFICATION_KINDS: Record<string, { title: string; text: string }>
   quote_viewed: { title: "Your quote is opened", text: "The customer opens the quote link you sent." },
   quote_accepted: { title: "Your quote is accepted", text: "The customer accepts it online." },
   quote_declined: { title: "Your quote is declined", text: "The customer declines it online." },
+  automation: { title: "A workflow tells you something", text: "A workflow's Notify a person step: a quiet deal, a big lead, a daily digest." },
+  workflow_approval: { title: "A workflow run waits for your approval", text: "For people who approve workflows; it opens the run to approve or turn down." },
   customer_waiting: { title: "A customer is waiting for your reply", text: "A chat assigned to you, or your lead's, has a new message. Shown and sent from the chat itself, so there is no email for it." },
 };
 export const NOTIFICATION_CHANNELS: Array<{ key: NotificationChannel; label: string }> = [

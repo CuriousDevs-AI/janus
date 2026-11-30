@@ -1,11 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { Plus, X } from "lucide-react";
+import { Copy, Eye, Plus, RefreshCw, X } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { SequenceListItem } from "@/lib/api/sequences-types";
 import type { AutomationCatalog, Choice, RecordField, Rule } from "@/lib/api/automations-types";
@@ -15,6 +17,7 @@ export { CHAT_TRIGGERS } from "@/components/business/workflow-trigger-form";
 type Channel = { id: string; kind: string; name: string | null; joined: boolean };
 type Project = { external_key: string; name: string; status: string };
 type Member = { user_id: string; name: string };
+type EmailTemplate = { id: string; name: string; status: string; subject: string };
 const CLOSE_REASONS: [string, string][] = [["resolved", "Resolved"], ["deal_won", "Deal won"], ["deal_lost", "Deal lost"], ["no_response", "No response"], ["spam", "Spam"], ["duplicate", "Duplicate"], ["other", "Other"]];
 const select = "h-9 w-full min-w-0 border border-input bg-surface px-3 text-sm";
 
@@ -36,14 +39,64 @@ function FieldChips({ given, catalog, onInsert }: { given: string[]; catalog?: A
   return <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto">{chips.map(([token, label]) => <button key={token} type="button" onClick={() => onInsert(token)} className="border border-border bg-surface-2 px-2 py-0.5 text-[11px] hover:border-accent-border hover:text-accent">+ {label}</button>)}</div>;
 }
 
+/** A text field whose record fields can be put in with chips, and read back in words. */
+function TokenText({ id, label, value, onChange, given, catalog, multiline, optional, maxLength, placeholder, problem }: { id: string; label: string; value: string; onChange: (value: string) => void; given: string[]; catalog?: AutomationCatalog | null; multiline?: boolean; optional?: boolean; maxLength: number; placeholder?: string; problem?: string | null }) {
+  const ref = React.useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
+  const insert = (token: string) => {
+    const at = ref.current?.selectionStart ?? value.length;
+    onChange(value.slice(0, at) + token + value.slice(at));
+  };
+  const common = { id, value, maxLength, placeholder, "aria-invalid": Boolean(problem), onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(event.target.value) };
+  return <div>
+    <Label htmlFor={id}>{label}{optional && <span className="font-normal text-muted-foreground"> (optional)</span>}</Label>
+    {multiline ? <Textarea {...common} ref={(node) => { ref.current = node; }} className="mt-1 min-h-24 text-sm" /> : <Input {...common} ref={(node) => { ref.current = node; }} className="mt-1" />}
+    {problem && <p className="mt-1 text-[11px] text-danger">{problem}</p>}
+    <div className="mt-1.5"><FieldChips given={given} catalog={catalog} onInsert={insert} /></div>
+    {value.includes("{{") && <p className="mt-1.5 text-[11px] text-muted-foreground">Reads: {readable(value)}</p>}
+  </div>;
+}
+
+/** Who a Notify or Email step is for: the record's owner, the customer, the publisher or a member. */
+function RecipientSelect({ id, label, config, given, members, customer, onChange }: { id: string; label: string; config: Record<string, unknown>; given: string[]; members: Member[]; customer?: boolean; onChange: (config: Record<string, unknown>) => void }) {
+  const to = String(config.to ?? "");
+  const record = given.includes("deal") ? "deal" : given.includes("lead") ? "lead" : null;
+  const problem = !to ? `Choose who ${customer ? "gets the email" : "to tell"}.` : to === "owner" && !record ? "This workflow does not start from a lead or deal, so there is no owner. Choose a person." : to === "customer" && !given.includes("lead") ? "This workflow does not start from a lead or deal, so there is no customer. Choose a person." : null;
+  return <div><Label htmlFor={id}>{label}</Label>
+    <select id={id} className={`${select} mt-1`} value={to} aria-invalid={Boolean(problem)} onChange={(event) => onChange({ ...config, to: event.target.value, toName: members.find((m) => m.user_id === event.target.value)?.name ?? "" })}>
+      <option value="">Choose who</option>
+      {customer && given.includes("lead") && <option value="customer">The customer</option>}
+      {record && <option value="owner">The {record}&apos;s owner</option>}
+      <option value="runner">The person the workflow runs as (you, once you publish)</option>
+      {members.length > 0 && <optgroup label="A team member">{members.map((m) => <option key={m.user_id} value={m.user_id}>{m.name}</option>)}</optgroup>}
+    </select>
+    {problem && <p className="mt-1 text-[11px] text-danger">{problem}</p>}
+  </div>;
+}
+
+/** Why a webhook address cannot be called, as the server checks it (the server also looks the name up). */
+export function webhookProblem(url: string): string | null {
+  const value = url.trim();
+  if (!value) return "Enter the https address to send to.";
+  let parsed: URL;
+  try { parsed = new URL(value); } catch { return "This is not a web address."; }
+  if (parsed.protocol !== "https:") return "The address must start with https://.";
+  if (parsed.username || parsed.password) return "The address must not carry a user name or password.";
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const local = host === "localhost" || /\.(localhost|local|internal|intranet|lan|home|corp|arpa)$/.test(host) || (!host.includes(".") && !host.includes(":"));
+  const privateIp = /^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host) || host === "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd");
+  if (local || privateIp) return "This address is on a private or local network, which Janus never calls.";
+  return null;
+}
+
 /**
  * Setting up a step in words: where a post goes and what it says, which stage a lead moves to,
  * what an If/else checks, how long a Wait lasts. Only the steps Janus carries out have a form.
  */
-export function StepConfigForm({ action, config, trigger, catalog, onChange }: { action: string; config: Record<string, unknown>; trigger: string; catalog?: AutomationCatalog | null; onChange: (config: Record<string, unknown>) => void }) {
+export function StepConfigForm({ action, config, trigger, catalog, workflowId, onChange }: { action: string; config: Record<string, unknown>; trigger: string; catalog?: AutomationCatalog | null; workflowId?: string; onChange: (config: Record<string, unknown>) => void }) {
   const channels = useApi<Channel[]>(action === "send_notification" ? "/team/channels" : null);
   const projects = useApi<Project[]>(action === "create_task" ? "/project-records" : null);
-  const members = useApi<Member[]>(action === "assign_chat" ? "/members/directory" : null);
+  const members = useApi<Member[]>(["assign_chat", "notify_person", "send_email"].includes(action) ? "/members/directory" : null);
+  const templates = useApi<EmailTemplate[]>(action === "send_email" ? "/templates?channel=email" : null);
   const sequences = useApi<SequenceListItem[]>(action === "enroll_in_sequence" ? "/sequences" : null);
   const text = React.useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const given = givenRecords(trigger, catalog);
@@ -255,6 +308,92 @@ export function StepConfigForm({ action, config, trigger, catalog, onChange }: {
     return <p className="text-sm text-muted-foreground">Saves a short AI summary of the chat (what they want, what was promised, next step) as an internal note. Uses your company&apos;s AI key from Settings → AI; nothing is sent to the customer.</p>;
   }
 
+  if (action === "notify_person") {
+    return <div className="grid gap-4">
+      <RecipientSelect id="step-notify-to" label="Tell" config={config} given={given} members={members.data ?? []} onChange={onChange} />
+      <TokenText id="step-notify-title" label="What to tell them" value={String(config.title ?? "")} onChange={(value) => set("title", value)} given={given} catalog={catalog} maxLength={200} placeholder="[deal's name] has had no activity for a week" problem={String(config.title ?? "").trim() ? null : "Write what to tell them."} />
+      <TokenText id="step-notify-message" label="More detail" optional multiline value={String(config.message ?? "")} onChange={(value) => set("message", value)} given={given} catalog={catalog} maxLength={300} placeholder="Call them today, or move it to Lost." />
+      <p className="text-[11px] text-muted-foreground">It shows in their bell and opens the {given.includes("deal") ? "deal" : given.includes("lead") ? "lead" : "workflow's runs"}. They also get a browser notification (or email) when they keep those on in My account → Notifications. A record with no owner tells the person the workflow runs as.</p>
+    </div>;
+  }
+
+  if (action === "send_email") {
+    const toCustomer = config.to === "customer";
+    const chosen = String(config.templateId ?? "");
+    const list = (templates.data ?? []).filter((t) => t.status !== "archived");
+    const picked = list.find((t) => t.id === chosen);
+    const written = String(config.subject ?? "").trim() && String(config.body ?? "").trim();
+    return <div className="grid gap-4">
+      <RecipientSelect id="step-email-to" label="Send to" customer config={config} given={given} members={members.data ?? []} onChange={onChange} />
+      <div><Label htmlFor="step-email-template">Email template</Label>
+        <select id="step-email-template" className={`${select} mt-1`} value={chosen} onChange={(event) => set("templateId", event.target.value)}>
+          <option value="">None: write it below</option>
+          {chosen && !picked && <option value={chosen}>The chosen template (archived or not found)</option>}
+          {list.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+        <p className="mt-1 text-[11px] text-muted-foreground">{templates.loading ? "Loading your email templates…" : list.length ? "Its subject and text are used unless you write your own below. Its variables, like {{contact.first_name}}, are filled in too." : "No email template yet. Make one in Templates, or write the email below."}</p>
+      </div>
+      <TokenText id="step-email-subject" label="Subject" optional={Boolean(chosen)} value={String(config.subject ?? "")} onChange={(value) => set("subject", value)} given={given} catalog={catalog} maxLength={200} placeholder={picked?.subject || "Your quote from us, [lead's name]"} />
+      <TokenText id="step-email-body" label="Email" optional={Boolean(chosen)} multiline value={String(config.body ?? "")} onChange={(value) => set("body", value)} given={given} catalog={catalog} maxLength={5000} placeholder="Hello [lead's name], thanks for your enquiry…" problem={!chosen && !written && config.to ? "Choose an email template, or write the subject and the email." : null} />
+      <p className="text-[11px] text-muted-foreground">{toCustomer
+        ? "Sent from your connected mailbox (Customer chats), in the customer's chat, with an unsubscribe link. Customers who asked not to be contacted, unsubscribed or whose address bounced are skipped, and the run says so. Outside the live system the email is only printed in the server log, never delivered."
+        : "Sent by Janus to their sign-in email, saying which workflow sent it."}</p>
+    </div>;
+  }
+
+  if (action === "call_webhook") {
+    return <WebhookForm config={config} workflowId={workflowId} onChange={onChange} />;
+  }
+
+  if (action === "update_deal") {
+    const stages = catalog?.choices["deal.stage"] ?? [];
+    const people = catalog?.choices.assignableOwners ?? [];
+    const closeMode = config.closeDate ? "date" : config.closeInDays !== undefined && config.closeInDays !== "" ? "days" : "";
+    const without = (...keys: string[]) => Object.fromEntries(Object.entries(config).filter(([key]) => !keys.includes(key)));
+    const nothing = !["stage", "closeInDays", "closeDate", "amount", "ownerId", "nextStep"].some((key) => String(config[key] ?? "").trim());
+    const days = Number(config.closeInDays);
+    const owner = String(config.ownerId ?? "");
+    const outside = owner && catalog && !people.some((p) => p.value === owner);
+    return <div className="grid gap-4">
+      <div><Label htmlFor="step-deal-stage-to">Stage</Label>
+        <select id="step-deal-stage-to" className={`${select} mt-1`} value={String(config.stage ?? "")} onChange={(event) => onChange({ ...without("lostCategory"), stage: event.target.value, ...(event.target.value === "lost" ? { lostCategory: "other" } : {}) })}>
+          <option value="">Keep its stage</option>
+          {stages.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+        </select>
+      </div>
+      {config.stage === "lost" && <div><Label htmlFor="step-deal-lost">Why it was lost</Label>
+        <select id="step-deal-lost" className={`${select} mt-1`} value={String(config.lostCategory ?? "other")} onChange={(event) => set("lostCategory", event.target.value)}>
+          {(catalog?.choices.lostCategory ?? []).map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+        </select>
+      </div>}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div><Label htmlFor="step-deal-close">Expected close</Label>
+          <select id="step-deal-close" className={`${select} mt-1`} value={closeMode} onChange={(event) => onChange(event.target.value === "days" ? { ...without("closeDate"), closeInDays: 7 } : event.target.value === "date" ? { ...without("closeInDays"), closeDate: new Date().toISOString().slice(0, 10) } : without("closeInDays", "closeDate"))}>
+            <option value="">Keep its date</option>
+            <option value="days">Some days from the run</option>
+            <option value="date">A fixed date</option>
+          </select>
+        </div>
+        {closeMode === "days" && <div><Label htmlFor="step-deal-close-days">Days from the run</Label><Input id="step-deal-close-days" type="number" min={0} max={365} inputMode="numeric" value={String(config.closeInDays ?? "")} aria-invalid={!Number.isInteger(days) || days < 0 || days > 365} onChange={(event) => set("closeInDays", event.target.value === "" ? "" : Math.round(Number(event.target.value)))} className="mt-1" />{(!Number.isInteger(days) || days < 0 || days > 365) && <p className="mt-1 text-[11px] text-danger">From 0 to 365 days.</p>}</div>}
+        {closeMode === "date" && <div><Label htmlFor="step-deal-close-date">Date</Label><Input id="step-deal-close-date" type="date" value={String(config.closeDate ?? "")} onChange={(event) => set("closeDate", event.target.value)} className="mt-1" /></div>}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div><Label htmlFor="step-deal-value">Value (₹)</Label><Input id="step-deal-value" inputMode="decimal" value={String(config.amount ?? "")} placeholder="Keep its value" onChange={(event) => set("amount", event.target.value.replace(/[^0-9.]/g, ""))} className="mt-1" /></div>
+        <div><Label htmlFor="step-deal-owner">Owner</Label>
+          <select id="step-deal-owner" className={`${select} mt-1`} value={owner} onChange={(event) => onChange({ ...config, ownerId: event.target.value, ownerName: people.find((p) => p.value === event.target.value)?.label ?? "" })}>
+            <option value="">Keep its owner</option>
+            {outside && <option value={owner}>{String(config.ownerName || "Someone")} (not in your team)</option>}
+            {people.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+          </select>
+          {outside && <p className="mt-1 text-[11px] text-danger">This person is not in your team, so it cannot be published.</p>}
+        </div>
+      </div>
+      <TokenText id="step-deal-next" label="Next step" optional value={String(config.nextStep ?? "")} onChange={(value) => set("nextStep", value)} given={given} catalog={catalog} maxLength={500} placeholder="Chase [lead's name] for the purchase order" />
+      {nothing && <p className="text-[11px] text-danger">Choose at least one thing to change on the deal.</p>}
+      <p className="text-[11px] text-muted-foreground">Changed as on the deal screen, as the person the workflow runs as: its history, the pipeline&apos;s stages, follow-ups closed when it is won or lost, and the workflows a stage change starts. A new owner gets the lead and its open follow-ups too, and is told. A deal priced from its lines keeps their total as its value.</p>
+    </div>;
+  }
+
   if (action === "approval") {
     const approvers = catalog?.approvers ?? [];
     return <div className="grid gap-2 text-sm text-muted-foreground">
@@ -266,6 +405,41 @@ export function StepConfigForm({ action, config, trigger, catalog, onChange }: {
   }
 
   return <p className="text-sm text-muted-foreground">Janus does not carry out this step, so a workflow with it cannot be published. Remove it, or switch it off.</p>;
+}
+
+/** Where a webhook goes, and the secret its receiver checks signatures with. */
+function WebhookForm({ config, workflowId, onChange }: { config: Record<string, unknown>; workflowId?: string; onChange: (config: Record<string, unknown>) => void }) {
+  const url = String(config.url ?? "");
+  const problem = webhookProblem(url);
+  const generation = Number(config.secretGeneration ?? 1) || 1;
+  const [secret, setSecret] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const show = async () => {
+    if (!workflowId) return;
+    setBusy(true);
+    try {
+      const out = await api<{ secret: string }>(`/business/automations/${workflowId}/webhook-secret?generation=${generation}`);
+      setSecret(out.secret);
+    } catch (error) { toast.error(message(error)); } finally { setBusy(false); }
+  };
+  return <div className="grid gap-4">
+    <div><Label htmlFor="step-webhook-url">Send to (https address)</Label>
+      <Input id="step-webhook-url" type="url" inputMode="url" value={url} maxLength={2000} placeholder="https://erp.example.in/janus/leads" aria-invalid={Boolean(url && problem)} onChange={(event) => onChange({ ...config, url: event.target.value.trim() })} className="mt-1" />
+      {url && problem && <p className="mt-1 text-[11px] text-danger">{problem}</p>}
+    </div>
+    <div className="grid gap-2 border border-border bg-surface-2 p-3 text-xs">
+      <p className="font-medium text-foreground">What is sent</p>
+      <p className="text-muted-foreground">A POST with JSON: the workflow, the run, and every field of the record (as in the chips, e.g. lead name, deal value). Headers: <code>X-Janus-Signature</code> (sha256 HMAC of <code>X-Janus-Timestamp</code>, a dot and the body, with the secret below) and <code>X-Janus-Delivery</code> (the same on every try, to ignore repeats).</p>
+      <p className="text-muted-foreground">It must answer within 10 seconds. A busy or broken answer (HTTP 429 or 5xx, or none) is tried again after 1 and 5 minutes; then the run fails. The HTTP code shows in Runs. Never sent to a private or local network, and redirects are not followed.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        {secret ? <code className="min-w-0 flex-1 break-all border border-border bg-surface px-2 py-1 text-[11px]">{secret}</code> : <span className="text-muted-foreground">Signing secret {generation > 1 ? `(number ${generation})` : ""}</span>}
+        {secret ? <Button type="button" size="sm" variant="secondary" onClick={() => { void navigator.clipboard?.writeText(secret); toast.success("Secret copied."); }}><Copy className="size-3.5" />Copy</Button>
+          : <Button type="button" size="sm" variant="secondary" disabled={!workflowId || busy} onClick={() => void show()}><Eye className="size-3.5" />Show secret</Button>}
+        <Button type="button" size="sm" variant="ghost" onClick={() => { setSecret(null); onChange({ ...config, secretGeneration: generation + 1 }); }}><RefreshCw className="size-3.5" />Make a new secret</Button>
+      </div>
+      {generation > 1 && <p className="text-[11px] text-muted-foreground">A new secret is used from the version you publish next; until then runs sign with the old one.</p>}
+    </div>
+  </div>;
 }
 
 function DueSelect({ value, onChange }: { value: unknown; onChange: (days: number) => void }) {
