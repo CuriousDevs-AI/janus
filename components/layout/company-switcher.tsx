@@ -106,7 +106,7 @@ export function LiveCompanySwitcher({ inPortfolio, collapsed }: { inPortfolio: b
             return (
               <DropdownMenuItem key={item.id} disabled={busy} onSelect={() => { if (item.id === session.tenant.id) router.push(businessHome); else void open(item.id); }} className={cn(here && "bg-accent-muted")}>
                 <CompanyLogo company={{ id: item.id, name: item.name, logo: readPortfolioLogo(item.id) }} size={28} />
-                <span className="flex min-w-0 flex-1 flex-col"><span className="truncate font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{roleLabel(item.role)}</span></span>
+                <span className="flex min-w-0 flex-1 flex-col"><span className="truncate font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{item.sandbox ? `Sandbox · ${roleLabel(item.role)}` : roleLabel(item.role)}</span></span>
                 {here && <Check className="size-3.5 text-accent" aria-hidden />}
               </DropdownMenuItem>
             );

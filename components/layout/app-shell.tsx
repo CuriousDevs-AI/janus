@@ -98,6 +98,11 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
         {/* relative: hidden controls inside (a file picker's sr-only input) stay in the scrolling
             area instead of stretching the whole page below the screen. */}
         <main className="app-main relative flex-1 overflow-y-scroll">
+          {session.tenant.sandbox && (
+            <div role="status" className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning px-4 py-2 text-sm font-medium text-black sm:px-6">
+              <span>Sandbox: a copy for trying things out. Nothing is sent to customers from here: emails, WhatsApp messages and webhooks stop.</span>
+            </div>
+          )}
           {!session.user.email_verified_at && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-warning/30 bg-warning-muted px-6 py-3 text-sm">
               <p>Verify your email to connect lead sources.</p>

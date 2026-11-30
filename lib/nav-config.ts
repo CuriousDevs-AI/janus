@@ -153,6 +153,8 @@ export const businessNavSections: NavSection[] = [
       // Who changed what across the company, with filters, details and a CSV download.
       { label: "Audit Logs", href: "/audit?workspace=business", icon: ScrollText, requiredPermission: "settings:manage" },
       { label: "Sign-in & security", href: "/business/security", icon: LockKeyhole, requiredPermission: "settings:manage" },
+      // Full backups (now and scheduled), restore, and the sandbox company. The server allows the Owner alone.
+      { label: "Backups & sandbox", href: "/business/backups", icon: Database, requiredPermission: "workspaces:manage" },
       // Everything Janus connects to, connected once for the company; workspaces switch it on.
       { label: "Plugins", href: "/plugins?workspace=business", icon: Plug, requiredPermission: "sources:manage" },
     ],
