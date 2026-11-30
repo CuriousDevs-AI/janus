@@ -235,6 +235,7 @@ async def assign(
                 "url": f"/inbox?c={thread.id}",
                 "tag": f"chat-{thread.id}",
             },
+            kind="customer_waiting",
         )
 
 
@@ -270,9 +271,12 @@ def answered(thread: Conversation, at: datetime) -> None:
     thread.first_replied_at = thread.first_replied_at or at
 
 
-def notify(tenant_id: int, user_ids: list[int], message: dict[str, str]) -> None:
+def notify(
+    tenant_id: int, user_ids: list[int], message: dict[str, str], kind: str | None = None
+) -> None:
     """Browser notifications, sent after the request on their own connection so a slow push
-    service never holds a transaction or delays the reply."""
+    service never holds a transaction or delays the reply. With a `kind` (a customer waiting for
+    a reply), people who switched browser notifications off for it are skipped."""
     from janus_api.push import service as push
 
     if not user_ids or push._private_key() is None:
@@ -280,10 +284,15 @@ def notify(tenant_id: int, user_ids: list[int], message: dict[str, str]) -> None
 
     async def send() -> None:
         from janus_api.core.db import session_factory
+        from janus_api.crm import notification_prefs
 
         try:
             async with session_factory()() as db, db.begin():
                 for user_id in user_ids:
+                    if kind is not None:
+                        prefs = await notification_prefs.for_person(db, tenant_id, user_id)
+                        if not notification_prefs.wants(prefs, kind, "push"):
+                            continue
                     await push.send_to_user(db, user_id, [tenant_id], message)
         except Exception as error:  # Notifications are best effort; the chat itself is saved.
             log.warning('{"event": "chat_push_failed", "type": "%s"}', type(error).__name__)
