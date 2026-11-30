@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
+from janus_api.backup import sandbox
 from janus_api.calendars import service as calendar
 from janus_api.calendars import slots as slot_rules
 from janus_api.calendars.models import (
@@ -877,7 +878,7 @@ async def _confirm(
     contact: Contact | None,
 ) -> None:
     company = await _company(db, page.tenant_id)
-    if booking.email:
+    if booking.email and not await sandbox.is_sandbox(db, page.tenant_id):
         try:
             await mailer.get_sender().send(
                 booking.email,
@@ -1127,7 +1128,7 @@ async def cancel(db: AsyncSession, token: str, data: CancelIn, ip: str) -> Manag
         details={"booking_id": booking.id},
     )
     company = await _company(db, page.tenant_id)
-    if booking.email:
+    if booking.email and not await sandbox.is_sandbox(db, page.tenant_id):
         try:
             await mailer.get_sender().send(
                 booking.email,
@@ -1186,7 +1187,7 @@ async def reschedule(db: AsyncSession, token: str, data: RescheduleIn, ip: str) 
         details={"booking_id": booking.id},
     )
     company = await _company(db, page.tenant_id)
-    if booking.email:
+    if booking.email and not await sandbox.is_sandbox(db, page.tenant_id):
         try:
             await mailer.get_sender().send(
                 booking.email,

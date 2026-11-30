@@ -165,6 +165,8 @@ export const businessNavSections: NavSection[] = [
       { label: "Sign-in & security", href: "/business/security", icon: LockKeyhole, requiredPermission: "settings:manage" },
       // DPDP Act 2023: requests from the people in the CRM, the consent log and the public request form.
       { label: "Privacy & DPDP", href: "/business/privacy", icon: ShieldCheck, requiredPermission: "settings:manage" },
+      // Full backups (now and scheduled), restore, and the sandbox company. The server allows the Owner alone.
+      { label: "Backups & sandbox", href: "/business/backups", icon: Database, requiredPermission: "workspaces:manage" },
       // Everything Janus connects to, connected once for the company; workspaces switch it on.
       { label: "Plugins", href: "/plugins?workspace=business", icon: Plug, requiredPermission: "sources:manage" },
       // API keys for the public REST API and outbound webhooks; its API docs page lives under it.

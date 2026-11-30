@@ -19,6 +19,7 @@ from janus_api.audit.router import router as audit_router
 from janus_api.auth.notes import router as notes_router
 from janus_api.auth.router import router as auth_router
 from janus_api.auth.security_router import router as security_router
+from janus_api.backup.router import router as backup_router
 from janus_api.billing.router import router as billing_router
 from janus_api.business.access import on as workspace_on
 from janus_api.business.reports import router as reports_router
@@ -133,6 +134,8 @@ app.include_router(notes_router)
 app.include_router(security_router)
 app.include_router(ai_router)
 app.include_router(business_router)
+# Business -> Backups & sandbox (Owner only): backups, restores and the sandbox company.
+app.include_router(backup_router)
 app.include_router(reports_router)
 app.include_router(org_router)
 app.include_router(audit_router)

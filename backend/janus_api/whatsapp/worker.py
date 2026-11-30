@@ -6,6 +6,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import record
+from janus_api.backup import sandbox
 from janus_api.core import blobstore
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
@@ -54,6 +55,9 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         thread = await db.get(Conversation, message.conversation_id)
         assert thread is not None
         try:
+            # A sandbox company never sends to customers (backup/sandbox.py).
+            if await sandbox.is_sandbox(db, claim.tenant_id):
+                raise ApiError(sandbox.CODE, sandbox.NOT_SENT)
             if account.provider in ("meta", "meta_es") and not get_settings().meta_graph_version:
                 raise ApiError("meta_not_configured", "WhatsApp is not configured on this worker.")
             needed = CAPABILITY.get(message.kind, "session")

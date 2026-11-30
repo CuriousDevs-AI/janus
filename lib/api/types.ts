@@ -23,6 +23,8 @@ export interface Me {
     dateFormat?: string;
     locale?: string;
     currency?: string;
+    /** A sandbox copy of another company: nothing is sent from it (Business → Backups & sandbox). */
+    sandbox?: boolean;
   };
   role: string;
   permissions: string[];

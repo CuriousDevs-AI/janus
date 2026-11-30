@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import purge_expired as purge_expired_audit
 from janus_api.auth import models as auth_models
+from janus_api.backup import jobs as backup_jobs
 from janus_api.business.automation_scan import lead_changes_once as workflow_lead_stages_once
 from janus_api.business.automation_scan import scan_once as workflow_clock_once
 from janus_api.business.engine import run_once as run_workflow_once
@@ -89,6 +90,12 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     # The Owner's export of every record: built beside the other jobs (an asyncio task), its
     # files removed after 7 days. Give it its own worker for very large companies.
     "exports": [("business_export", export_once), ("business_export_expiry", export_expire_once)],
+    # Company backups (on demand and scheduled), restores and sandbox copies (backup/jobs.py).
+    "backups": [
+        ("company_backup_schedule", backup_jobs.schedule_once),
+        ("company_backup", backup_jobs.backup_once),
+        ("company_data_job", backup_jobs.data_once),
+    ],
     "quotes": [("quote_expiry", quote_expire_once), ("quote_reminders", quote_remind_once)],
     # Reading sources, then embedding their passages for search by meaning (knowledge/embed.py).
     "knowledge": [("knowledge_index", knowledge_once), ("knowledge_embed", knowledge_embed_once)],
