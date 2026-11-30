@@ -28,8 +28,8 @@ const periods: { value: PortfolioPeriodKey; label: string }[] = [
 
 /**
  * Janus Intelligence for the company open now: questions answered from its own records (free with
- * Janus rules, or with a model the Owner set up), what needs someone to act, and the facts and
- * documents Janus may use. It is the Portfolio's Janus, limited to this one company.
+ * Janus rules, or with a model the Owner set up), what needs someone to act, and a summary of the
+ * facts and documents Janus may use (managed on the Knowledge page). It is the Portfolio's Janus, limited to this one company.
  */
 export function JanusIntelligence({ requested }: { requested: string | null }) {
   const view = intelligenceView(requested);
@@ -45,7 +45,7 @@ export function JanusIntelligence({ requested }: { requested: string | null }) {
     description={view === "ask" ? `Ask about ${company?.name ?? "your business"} in plain words. Janus answers from its records and shows the figure behind each answer.`
       : view === "advisor" ? `Janus as your business advisor: how each part of ${company?.name ?? "the business"} stands, what it sees and why it matters, what went wrong this week, and a 30-day plan it keeps and checks.`
       : view === "todo" ? "Everything waiting on someone, most urgent first: overdue money, approvals, filings and late work. Open one to deal with it."
-      : "What Janus may use beside your records: facts you told it, documents you added and the plan you keep in Advisor. Everyone who can see the company's figures can see it, and Janus never remembers anything on its own."}
+      : "A summary of what Janus may use beside your records: facts you told it, documents you added and the plan you keep in Advisor. Add, approve or remove them on the Knowledge page. Janus never remembers anything on its own."}
     actions={view === "ask" ? <FilterChips label="Period" value={period} options={periods} onChange={setPeriod} /> : undefined}>
     <nav className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-lg bg-surface-2 p-1" aria-label="Janus Intelligence sections">
       {views.map((item) => <Link key={item.value} replace scroll={false} href={`/ai?workspace=business&view=${item.value}`} aria-current={item.value === view ? "page" : undefined}
