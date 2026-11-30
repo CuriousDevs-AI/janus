@@ -13,7 +13,7 @@ import { useApi } from "@/lib/api/use-api";
 import { day, inr, todayIst, usePortfolioApi, type PortfolioCompany, type PortfolioRetention, type PortfolioTrends } from "@/features/portfolio";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
-const card = "rounded-xl border border-[#e4e4df] bg-white p-5";
+const card = "rounded-xl border border-border bg-surface p-5";
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 const percent = (now: number, before: number) => before > 0 ? Math.round(((now - before) / before) * 100) : null;
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
