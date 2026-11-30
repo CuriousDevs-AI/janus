@@ -69,7 +69,7 @@ export function NotificationPrefsCard() {
             })}
           </div>;
         })}
-        <p className="mt-3 text-xs leading-5 text-muted-foreground">Bell: the bell in the top bar and the Notifications page. Browser: a notification on every browser you allowed below, even with Janus closed. Email: one email to your sign-in address each time. Switching the bell off hides that kind from it; switching it back on shows them again.</p>
+        <p className="mt-3 text-xs leading-5 text-muted-foreground">Bell: the bell in the top bar and the Notifications page. Browser: a notification on every browser you allowed below, even with Janus closed. Email: one email to your sign-in address each time, once that address is verified. Switching the bell off hides that kind from it; switching it back on shows them again.</p>
       </div>}
   </SectionCard>;
 }
