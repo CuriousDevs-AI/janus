@@ -37,7 +37,7 @@ const toServer = (field: ActionEditable, text: string): FieldValue => {
 async function decide(id: number, decision: "approve" | "reject", payload?: Record<string, FieldValue>): Promise<Reply> {
   try {
     const body = decision === "approve" ? JSON.stringify(payload && Object.keys(payload).length ? { payload } : {}) : undefined;
-    const action = await api<ActionOut>(`/ai/actions/${id}/${decision}`, { method: "POST", body });
+    const action = await api<ActionOut>(decision === "approve" ? `/ai/actions/${id}/approve` : `/ai/actions/${id}/reject`, { method: "POST", body });
     return { ok: true, action };
   } catch (error) {
     if (error instanceof APIError) return { ok: false, status: error.status, code: error.code, message: error.message };
