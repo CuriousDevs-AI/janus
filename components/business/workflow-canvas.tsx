@@ -122,7 +122,7 @@ const subscribeWide = (notify: () => void) => { const query = window.matchMedia(
 export function WorkflowCanvas(props: FlowCanvasProps) {
   const wide = React.useSyncExternalStore(subscribeWide, () => window.matchMedia(WIDE).matches, () => true);
   if (!wide) return <div className="border border-border bg-surface-2/40 p-3"><WorkflowStepList {...props} /></div>;
-  return <div className="h-[calc(100vh-17rem)] min-h-[480px] border border-border bg-surface-2/40"><WorkflowFlow {...props} /></div>;
+  return <div className={`${props.tall ? "h-full" : "h-[calc(100vh-17rem)]"} min-h-[480px] border border-border bg-surface-2/40`}><WorkflowFlow {...props} /></div>;
 }
 
 /** The workflow drawn top to bottom (phones): its trigger, then its steps; an If/else draws its Yes and No

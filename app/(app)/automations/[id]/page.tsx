@@ -4,7 +4,7 @@ import * as React from "react";
 import { use } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, ArrowLeft, Copy, Download, FlaskConical, Loader2, MoreHorizontal, Play, Redo2, Rocket, Trash2, Undo2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Copy, Download, FlaskConical, Loader2, Maximize2, Minimize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Redo2, Rocket, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -143,8 +143,26 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
   const inCrm = workspaceId === "crm-sales";
   const listHref = `/automations?workspace=${workspaceId}`;
 
+  // "Bigger canvas": the editor fills the screen (remembered in this browser); Esc goes back.
+  // Read on first render: the page shows "Loading" on the server, so this cannot mismatch.
+  const [big, setBig] = React.useState(() => { try { return typeof window !== "undefined" && window.localStorage.getItem("janus.workflow-big") === "1"; } catch { return false; } });
+  const [panelHidden, setPanelHidden] = React.useState(false);
+  const setBigView = React.useCallback((on: boolean) => { setBig(on); try { window.localStorage.setItem("janus.workflow-big", on ? "1" : "0"); } catch { /* storage off */ } }, []);
+  React.useEffect(() => {
+    if (!big) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+      if (event.key === "Escape" && !typing && !document.querySelector("[role=dialog]")) setBigView(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [big, setBigView]);
   const go = (next: Tab) => router.replace(`/automations/${id}?workspace=${workspaceId}${next === "editor" ? "" : `&tab=${next}`}`);
-  const select = (key: string, focus?: boolean) => { setSelected(key); setPanelTab("setup"); setSheetOpen(true); if (focus) setFocusPanel((n) => n + 1); };
+  const openTest = () => { setSelected("trigger"); setPanelTab("test"); setSheetOpen(true); if (tab !== "editor") go("editor"); };
+  const openPublish = () => void flush().then(() => setPublishOpen(true));
+  const publishOff = busy !== null || (Boolean(workflow) && workflow!.liveVersion !== null && !workflow!.draftChanged && saveState === "saved");
+  const select = (key: string, focus?: boolean) => { setSelected(key); setPanelTab("setup"); setSheetOpen(true); if (focus) { setPanelHidden(false); setFocusPanel((n) => n + 1); } };
   // A double-click on a node opens its setup with the first field ready to type in.
   React.useEffect(() => {
     if (!focusPanel) return;
@@ -264,9 +282,9 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
           <Button size="icon" variant="ghost" aria-label="Undo" disabled={!past.length} onClick={undo}><Undo2 className="size-4" /></Button>
           <Button size="icon" variant="ghost" aria-label="Redo" disabled={!future.length} onClick={redo}><Redo2 className="size-4" /></Button>
           <label className="flex items-center gap-2 text-xs"><Switch checked={live} disabled={busy !== null} onCheckedChange={toggle} aria-label={live ? "Turn off" : "Turn on"} />{live ? "On" : "Off"}</label>
-          <Button size="sm" variant="secondary" onClick={() => { setSelected("trigger"); setPanelTab("test"); setSheetOpen(true); if (tab !== "editor") go("editor"); }}><FlaskConical className="size-3.5" />Test</Button>
+          <Button size="sm" variant="secondary" onClick={openTest}><FlaskConical className="size-3.5" />Test</Button>
           {live && draft.trigger.type === "manual" && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void runNow()}><Play className="size-3.5" />Run now</Button>}
-          <Button size="sm" onClick={() => void flush().then(() => setPublishOpen(true))} disabled={busy !== null || (workflow.liveVersion !== null && !workflow.draftChanged && saveState === "saved")}><Rocket className="size-3.5" />Publish</Button>
+          <Button size="sm" onClick={openPublish} disabled={publishOff}><Rocket className="size-3.5" />Publish</Button>
           <div className="relative">
             <Button size="icon" variant="ghost" aria-label="More" aria-expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)}><MoreHorizontal className="size-4" /></Button>
             {moreOpen && <div className="absolute right-0 top-10 z-40 min-w-[200px] border border-border bg-surface p-1 shadow-lg" onMouseLeave={() => setMoreOpen(false)}>
@@ -286,14 +304,26 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
       {workflow.liveVersion !== null && workflow.draftChanged && tab === "editor" && <Banner tone="info">Changes are saved as a draft. v{workflow.liveVersion} keeps running{live ? "" : " when switched on"} until you publish.</Banner>}
     </div>
 
-    {tab === "editor" && <div className="grid gap-4 px-4 py-4 sm:px-6 lg:grid-cols-[minmax(0,1fr)_380px]">
-      <div className="min-w-0">
+    {tab === "editor" && <div className={big ? "fixed inset-0 z-40 flex flex-col bg-background" : "contents"}>
+      {big && <div className="flex items-center gap-2 border-b border-border bg-surface px-4 py-2">
+        <Button size="sm" variant="ghost" onClick={() => setBigView(false)} title="Back to the normal view (Esc)"><Minimize2 className="size-3.5" />Normal view</Button>
+        <p className="min-w-0 flex-1 truncate text-sm font-semibold">{draft.name || workflow.name}</p>
+        <span className="hidden text-xs text-muted-foreground sm:inline">{saveState === "saved" ? "Draft saved" : saveState === "error" ? "Not saved" : "Saving…"}</span>
+        <Button size="sm" variant="ghost" onClick={undo} title="Undo (Ctrl/⌘+Z)" aria-label="Undo"><Undo2 className="size-3.5" /></Button>
+        <Button size="sm" variant="ghost" onClick={redo} title="Redo (Ctrl/⌘+Shift+Z)" aria-label="Redo"><Redo2 className="size-3.5" /></Button>
+        <Button size="sm" variant="ghost" className="hidden lg:inline-flex" onClick={() => setPanelHidden((now) => !now)} aria-pressed={panelHidden}>{panelHidden ? <PanelRightOpen className="size-3.5" /> : <PanelRightClose className="size-3.5" />}{panelHidden ? "Show panel" : "Hide panel"}</Button>
+        <Button size="sm" variant="secondary" onClick={openTest}><FlaskConical className="size-3.5" />Test</Button>
+        <Button size="sm" onClick={openPublish} disabled={publishOff}><Rocket className="size-3.5" />Publish</Button>
+      </div>}
+    <div className={`grid gap-4 px-4 py-4 sm:px-6 ${big && panelHidden ? "" : "lg:grid-cols-[minmax(0,1fr)_380px]"} ${big ? "min-h-0 flex-1" : ""}`}>
+      <div className={`min-w-0 ${big ? "flex min-h-0 flex-col" : ""}`}>
+        {!big && <div className="mb-2 flex justify-end"><Button size="sm" variant="ghost" onClick={() => setBigView(true)} title="Fill the screen with the canvas"><Maximize2 className="size-3.5" />Bigger canvas</Button></div>}
         {/* Folded to one line so the canvas keeps its room; each step also shows "Needs setup". */}
         {problems.length > 0 && <details className={`group mb-3 border border-warning/40 bg-warning-muted px-3 py-2 text-xs ${checking ? "opacity-60" : ""}`} aria-busy={checking}><summary className="cursor-pointer font-medium"><AlertTriangle className="mr-1.5 inline size-3.5 align-[-2px]" aria-hidden />Before it can be published: {problems.length} thing{problems.length === 1 ? "" : "s"} to finish<span className="ml-1 font-normal text-muted-foreground group-open:hidden">(show)</span>{checking && <span className="ml-1 font-normal text-muted-foreground">checking your latest change…</span>}</summary><ul className="mt-1 list-disc pl-4">{problems.slice(0, 6).map((text) => <li key={text}>{text}</li>)}</ul>{problems.length > 6 && <p className="mt-1">And {problems.length - 6} more.</p>}</details>}
-        <WorkflowCanvas layoutKey={`janus.workflow-layout.${id}`} trigger={draft.trigger} steps={draft.actions} catalog={catalog} selected={selected} onSelect={select} onDeselect={() => { setSelected(""); setSheetOpen(false); }} onAdd={(listPath, at) => setPicker({ listPath, at })} onMove={(path, by) => change({ ...draft, actions: moveStep(draft.actions, path, by) })} onRemove={remove} onToggle={toggleStep} onUndo={undo} onRedo={redo} results={overlayResults} problems={checking ? [] : problems}
+        <div className={big ? "min-h-0 flex-1" : ""}><WorkflowCanvas tall={big} layoutKey={`janus.workflow-layout.${id}`} trigger={draft.trigger} steps={draft.actions} catalog={catalog} selected={selected} onSelect={select} onDeselect={() => { setSelected(""); setSheetOpen(false); }} onAdd={(listPath, at) => setPicker({ listPath, at })} onMove={(path, by) => change({ ...draft, actions: moveStep(draft.actions, path, by) })} onRemove={remove} onToggle={toggleStep} onUndo={undo} onRedo={redo} results={overlayResults} problems={checking ? [] : problems}
           overlay={shownRun ? { title: `Run of ${shownRun.subject ?? "a record"}`, note: `${runStatus(shownRun.status).label}${shownRun.version ? ` · ran v${shownRun.version}` : ""}, shown on the draft`, onClear: () => setShownRun(null) } : testResult ? { title: `Test on ${testResult.subject || "a run"}`, note: testResult.status === "ok" ? "every step would work" : testResult.status === "refused" ? "has steps Janus does not carry out" : "a step would fail", onClear: () => setTestResult(null) } : null} />
-      </div>
-      <aside ref={panelRef} className="hidden min-w-0 self-start border border-border bg-surface p-4 lg:sticky lg:top-36 lg:block lg:max-h-[calc(100vh-10rem)] lg:overflow-y-auto">
+      </div></div>
+      <aside ref={panelRef} className={`${big && panelHidden ? "lg:!hidden" : ""} hidden min-w-0 self-start border border-border bg-surface p-4 lg:block lg:overflow-y-auto ${big ? "lg:max-h-full" : "lg:sticky lg:top-36 lg:max-h-[calc(100vh-10rem)]"}`}>
         <h2 className="mb-3 text-sm font-semibold">{panelTitle}</h2>
         {panel}
       </aside>
@@ -303,6 +333,7 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
           <div ref={sheetRef} className="mt-3">{panel}</div>
         </SheetContent>
       </Sheet>
+    </div>
     </div>}
 
     {tab === "runs" && <div className="px-4 py-4 sm:px-6"><WorkflowRuns workflowId={id} onChanged={() => noticesApi.reload()} onShowOnCanvas={(run) => { setShownRun(run); go("editor"); }} /></div>}

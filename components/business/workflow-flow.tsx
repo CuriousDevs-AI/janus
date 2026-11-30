@@ -312,7 +312,7 @@ const edgeTypes = { flow: FlowEdgeView };
 
 const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
-export type FlowCanvasProps = CanvasProps & { layoutKey?: string; onToggle: (path: StepPath) => void; onDeselect: () => void; onUndo?: () => void; onRedo?: () => void; overlay?: { title: string; note?: string; onClear: () => void } | null };
+export type FlowCanvasProps = CanvasProps & { layoutKey?: string; tall?: boolean; onToggle: (path: StepPath) => void; onDeselect: () => void; onUndo?: () => void; onRedo?: () => void; overlay?: { title: string; note?: string; onClear: () => void } | null };
 
 function Flow(props: FlowCanvasProps) {
   const { trigger, steps, selected, results, problems, overlay } = props;
@@ -321,7 +321,24 @@ function Flow(props: FlowCanvasProps) {
   const built = React.useMemo(() => build({ trigger, steps, catalog, selected, results, problems: problemKey ? problemKey.split("\n") : [] }), [trigger, steps, catalog, selected, results, problemKey]);
   // Cards people dragged keep their place (per workflow, in this browser); "Tidy up" clears it.
   const [moved, setMoved] = React.useState<Record<string, { x: number; y: number }>>(() => readMoved(props.layoutKey));
-  const placed = React.useMemo(() => built.nodes.map((node) => moved[node.id] ? { ...node, position: moved[node.id] } : node), [built.nodes, moved]);
+  const placed = React.useMemo(() => {
+    if (!Object.keys(moved).length) return built.nodes;
+    const auto = new Map(built.nodes.map((node) => [node.id, node]));
+    // A "+" or a join point that was not dragged itself keeps its place beside the card before it.
+    const follows = new Map<string, string>();
+    for (const edge of built.edges) {
+      const target = auto.get(edge.target);
+      if (target && (target.type === "add" || target.type === "join") && !moved[edge.target] && moved[edge.source]) follows.set(edge.target, edge.source);
+    }
+    return built.nodes.map((node) => {
+      if (moved[node.id]) return { ...node, position: moved[node.id] };
+      const lead = follows.get(node.id);
+      const from = lead ? auto.get(lead) : undefined;
+      if (!lead || !from) return node;
+      const to = moved[lead];
+      return { ...node, position: { x: to.x + node.position.x - from.position.x, y: to.y + node.position.y - from.position.y } };
+    });
+  }, [built.nodes, built.edges, moved]);
   const stableNodes = useStable(placed, sameNode);
   const edges = useStable(built.edges, sameEdge);
   const glided = useGlide(stableNodes);
