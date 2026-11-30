@@ -204,6 +204,27 @@ async def test_an_automation_task_is_made_once_and_is_on_someones_list(
     assert len(rows) == 1
     assert rows[0][0] is not None and rows[0][1] == "automation" and rows[0][2]
 
+    # The lead's next follow-up is the task's India date, as for a task made on screen, and
+    # completing the task clears it again.
+    async with admin_engine.connect() as db:
+        task_id, due_day = (
+            await db.execute(
+                text(
+                    "SELECT id, (due_at AT TIME ZONE 'Asia/Kolkata')::date FROM crm_activities"
+                    " WHERE tenant_id = :t AND lead_id = :l"
+                ),
+                {"t": owner.tenant_id, "l": int(lead["id"])},
+            )
+        ).one()
+    seen = (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()
+    assert seen["nextFollowUpOn"] == due_day.isoformat()
+    done = await client.post(
+        f"/v1/activities/{task_id}/complete", headers=owner.headers, json={"outcome": "connected"}
+    )
+    assert done.status_code == 200, done.text
+    seen = (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()
+    assert seen["nextFollowUpOn"] is None
+
 
 async def test_analysis_is_counted_by_the_database(
     client: httpx.AsyncClient, mailbox: Mailbox

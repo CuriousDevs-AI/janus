@@ -2,7 +2,8 @@
 
 Unified task center — every follow-up, call, meeting and task goes here.  Lead
 follow-ups are activities with source='follow_up'; the legacy
-leads.next_follow_up_on is derived from the earliest open activity.
+leads.next_follow_up_on is derived from the earliest open activity, by the database (migration
+0533), so tasks made anywhere (automations, booking links, calls, AI) keep it.
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -1104,22 +1105,13 @@ async def close_follow_ups(
 
 
 async def _sync_lead_follow_up(db: AsyncSession, tenant_id: int, lead_id: int) -> None:
-    """Keep leads.next_follow_up_on in sync with the earliest open activity date."""
+    """Reload leads.next_follow_up_on after this request's task changes. The database keeps it as
+    the India date of the earliest open task, whoever writes the task (trigger
+    crm_activity_follow_up, migration 0533); this only lets the rest of the request read it."""
+    await db.flush()
     lead = await db.scalar(select(Lead).where(Lead.tenant_id == tenant_id, Lead.id == lead_id))
-    if lead is None:
-        return
-    earliest = await db.scalar(
-        select(func.min(Activity.due_at)).where(
-            Activity.tenant_id == tenant_id,
-            Activity.lead_id == lead_id,
-            Activity.completed_at.is_(None),
-            Activity.deleted_at.is_(None),
-            Activity.due_at.is_not(None),
-        )
-    )
-    # The India day it falls on: an all-day task at 10:00 IST is 04:30 UTC, still the same day,
-    # but anything before 05:30 IST would otherwise land on the previous date.
-    lead.next_follow_up_on = earliest.astimezone(IST).date() if earliest else None
+    if lead is not None:
+        await db.refresh(lead, ["next_follow_up_on"])
 
 
 _FIELD_WORDS = {
