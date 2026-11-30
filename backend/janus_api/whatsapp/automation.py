@@ -273,6 +273,11 @@ async def _send(
         raise ChatStepError("whatsapp_not_ready", "This number or inbox is not connected.")
     if contact.do_not_contact or thread.opted_out_at is not None:
         return {"detail": "Not sent: the customer asked not to be contacted", "output": {}}
+    from janus_api.privacy.consent import withdrawn
+
+    purpose = "marketing_email" if account.channel == "email" else "whatsapp"
+    if await withdrawn(db, contact.tenant_id, contact.id, purpose):
+        return {"detail": "Not sent: the customer withdrew consent for this channel", "output": {}}
     if config.get("oncePerDay", True) is not False:
         already = await db.scalar(
             select(func.count(Message.id)).where(

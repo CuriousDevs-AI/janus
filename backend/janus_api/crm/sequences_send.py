@@ -305,6 +305,15 @@ async def _put(
     return int(inserted)
 
 
+async def _consent_check(db: AsyncSession, contact: Contact, purpose: str) -> None:
+    """A person who withdrew consent for this purpose is not sent to (DPDP consent log)."""
+    from janus_api.privacy.consent import withdrawn
+
+    if await withdrawn(db, contact.tenant_id, contact.id, purpose):
+        what = "WhatsApp messages" if purpose == "whatsapp" else "marketing email"
+        raise StepError("consent_withdrawn", f"The customer withdrew consent for {what}.", "skip")
+
+
 async def send_whatsapp(
     db: AsyncSession,
     *,
@@ -323,6 +332,7 @@ async def send_whatsapp(
         raise StepError("whatsapp_not_ready", "The sequence's WhatsApp number is not connected.")
     if not contact.phone_e164:
         raise StepError("phone_required", "The customer has no phone number.", "skip")
+    await _consent_check(db, contact, "whatsapp")
     capabilities = providers.capabilities(account.provider)
     open_now = window_open(thread)
     text = str(config.get("text") or "").strip()
@@ -446,6 +456,7 @@ async def send_email(
         raise StepError("mailbox_not_ready", "The sequence's mailbox is not connected.")
     if not contact.email:
         raise StepError("email_required", "The customer has no email address.", "skip")
+    await _consent_check(db, contact, "marketing_email")
     if template is None or template.channel != "email" or template.archived_at is not None:
         raise StepError("template_unavailable", "The step's email template is missing.")
     one_click, page = unsubscribe_links(contact.tenant_id, contact.id)

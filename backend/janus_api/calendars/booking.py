@@ -891,7 +891,11 @@ async def _confirm(
         return
     from janus_api.crm import sequences_send
     from janus_api.crm.template_models import MessageTemplate
+    from janus_api.privacy import consent as consent_log
 
+    await consent_log.record_many(
+        db, contact, ["whatsapp"], "granted", "booking_page", note=f"Booked {page.title}"[:300]
+    )
     contact.whatsapp_opt_in = True
     contact.consent_source = "Booking link"
     contact.consent_updated_at = now()

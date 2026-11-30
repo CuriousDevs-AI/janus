@@ -119,6 +119,10 @@ async def start_browser_call(
     contact = await _contact(db, actor, contact_id)
     if contact.do_not_contact:
         raise ApiError("do_not_contact", "This contact asked not to be contacted.", 422)
+    from janus_api.privacy.consent import withdrawn
+
+    if await withdrawn(db, contact.tenant_id, contact.id, "calls"):
+        raise ApiError("consent_withdrawn", "This customer withdrew consent for calls.", 422)
     token = secrets.token_urlsafe(32)
     call = CustomerCall(
         tenant_id=actor.session.tenant_id,
