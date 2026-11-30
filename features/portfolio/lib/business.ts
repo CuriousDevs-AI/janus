@@ -26,13 +26,14 @@ export const businessLine = (item: PortfolioCompany) => [item.businessModel ? bu
 
 /** Words in an industry that say which kind of business it is ("Textile manufacturing" is manufacturing). */
 const industryWords: [RegExp, Chosen][] = [
-  [/manufactur|factory|mills?|production|fabricat/i, "manufacturing"],
-  [/import|export/i, "import_export"],
-  [/retail|shops?|stores?|e-?commerce/i, "retail"],
-  [/warehous|storage|cold chain/i, "warehousing"],
-  [/holding|investment/i, "holding"],
-  [/trad(e|ing)|distribut|wholesale|dealer|stockist/i, "trading"],
-  [/service|agency|consult|software|it|staffing|logistics|marketing/i, "services"],
+  [/\b(manufactur|factory|mills?\b|production|fabricat)/i, "manufacturing"],
+  [/\b(import|export)/i, "import_export"],
+  [/\b(retail|shops?\b|stores?\b|e-?commerce)/i, "retail"],
+  [/\b(warehous|storage|cold chain)/i, "warehousing"],
+  [/\b(holding|investment)/i, "holding"],
+  [/\b(trad(e|ing)|distribut|wholesale|dealer|stockist)/i, "trading"],
+  // "IT" only as a word: as letters it is in "Biscuit", "Fruit" and "Hospitality".
+  [/\b(service|agency|consult|software|it\b|information technology|staffing|logistics|marketing)/i, "services"],
 ];
 /** The kind of business an industry suggests, to start the choice from; "" when none fits. */
 export const suggestedModel = (industry: string): BusinessModel => industryWords.find(([words]) => words.test(industry))?.[1] ?? "";
