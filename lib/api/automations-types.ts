@@ -34,8 +34,14 @@ export type CatalogStep = {
   permissions: string[];
   /** It can message customers. */
   outbound: boolean;
+  /** An AI step: it needs the company's AI key. */
+  ai?: boolean;
   supported: boolean;
 };
+
+/** A tool an "AI decides the next step" step or an agent may be given, with a permission mode. */
+export type AiTool = { key: string; label: string; hint: string; write: boolean; needs: string | null; permissions: string[] };
+export type AiMode = "allow" | "approval" | "off";
 
 export type AutomationCatalog = {
   modules: { id: string; label: string; connected: boolean }[];
@@ -52,6 +58,11 @@ export type AutomationCatalog = {
   timezone?: string;
   /** Who may approve runs (approvals:manage), by name. */
   approvers?: string[];
+  /** Whether the company has an AI key (AI steps are skipped without one). */
+  aiKey?: boolean;
+  aiTools?: AiTool[];
+  /** Where an Ask AI to extract step may save a value (only into an empty field). */
+  aiSaveTo?: Choice[];
 };
 
 export type Rule = { field: string; op: string; value?: string; valueLabel?: string };
@@ -90,6 +101,8 @@ export type Workflow = {
   pausedReason: string | null;
   messagesCustomers: boolean;
   modules: string[];
+  /** Worth knowing before publishing, but not blocking it (AI steps without the AI key). */
+  warnings?: string[];
 };
 
 export type RunStep = {
@@ -105,7 +118,13 @@ export type RunStep = {
   until?: string;
   finishedAt?: string;
   error?: { code: string; message: string };
+  /** AI steps: the model calls, tokens and cost of this step. */
+  ai?: { calls?: number; tokens?: number; costUsd?: string; failed?: number };
+  /** "AI decides" steps and agents: each tool the model called, with its input and result. */
+  log?: AiLogEntry[];
 };
+
+export type AiLogEntry = { tool: string; label: string; input: string; status: "done" | "would_do" | "read" | "refused" | "failed" | "needs_approval"; result: string; approvedBy?: string };
 
 export type WorkflowRun = {
   id: string;
@@ -143,6 +162,39 @@ export type WorkflowStats = { workflowId: string; runs: number; completed: numbe
 export type WorkflowNotice = { id: string; workflowId: string; workflowName: string; executionId: string | null; kind: "failed" | "paused" | "skipped" | "approval"; message: string; createdAt: string };
 export type RecordOption = { id: string; label: string; detail: string };
 export type TestResult = { status: "ok" | "would_fail" | "refused"; steps: RunStep[]; subject: string; actedAs?: string; problems: string[] };
+
+/** The run variables AI steps set ({{ai.temperature}}), in the order the steps run. */
+export function aiVariables(steps: WorkflowStep[]): { key: string; type: "text" | "number" | "choice"; labels: string[] }[] {
+  const found = new Map<string, { key: string; type: "text" | "number" | "choice"; labels: string[] }>();
+  for (const [, step] of walkSteps(steps)) {
+    const c = step.config ?? {};
+    if (step.action === "ai_classify") {
+      const key = String(c.saveAs || "category");
+      found.set(key, { key, type: "choice", labels: (Array.isArray(c.labels) ? c.labels : []).map(String).filter(Boolean) });
+    } else if (step.action === "ai_extract") {
+      for (const f of Array.isArray(c.fields) ? (c.fields as Record<string, unknown>[]) : []) {
+        const key = String(f.key ?? "");
+        if (key) found.set(key, { key, type: f.type === "number" ? "number" : "text", labels: [] });
+      }
+    } else if (step.action === "ai_draft") {
+      const key = String(c.saveAs || "draft");
+      found.set(key, { key, type: "text", labels: [] });
+    }
+  }
+  return [...found.values()];
+}
+
+/** The catalog with the AI results as a record If/else and text fields can use ("AI result"). */
+export function withAiVariables(catalog: AutomationCatalog | null | undefined, steps?: WorkflowStep[]): AutomationCatalog | null | undefined {
+  const vars = steps ? aiVariables(steps) : [];
+  if (!catalog || !vars.length) return catalog;
+  return {
+    ...catalog,
+    records: { ...catalog.records, ai: "AI result" },
+    fields: { ...catalog.fields, ai: vars.map((v) => ({ key: v.key, label: v.key.replaceAll("_", " "), type: v.type })) },
+    choices: { ...catalog.choices, ...Object.fromEntries(vars.filter((v) => v.labels.length).map((v) => [`ai.${v.key}`, v.labels.map((label) => ({ value: label, label }))])) },
+  };
+}
 
 export type StepPath = (number | "yes" | "no")[];
 export const pathKey = (path: StepPath) => path.join(".");

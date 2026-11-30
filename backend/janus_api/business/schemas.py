@@ -108,6 +108,8 @@ class WorkflowOut(BaseModel):
     # Whether a step can message customers, so turning it on asks first.
     messagesCustomers: bool = False
     modules: list[str] = Field(default_factory=list)
+    # Things to know before publishing that do not stop it (AI steps without the company's key).
+    warnings: list[str] = Field(default_factory=list)
 
 
 class VersionOut(BaseModel):
@@ -260,6 +262,8 @@ class TestPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     recordType: RecordType | None = None
     recordId: int | None = None
+    # Call the company's AI for AI steps (they say what they would do otherwise).
+    tryAi: bool = False
 
 
 class RejectPayload(BaseModel):

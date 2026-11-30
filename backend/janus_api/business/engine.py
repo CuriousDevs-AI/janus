@@ -299,6 +299,22 @@ CHAT_ACTIONS = frozenset(
     }
 )
 CRM = frozenset({"crm_sales"})
+# Steps any workspace may use: the module a step is saved under does not limit it.
+ANY = frozenset(
+    {
+        "business",
+        "logic",
+        "crm_sales",
+        "communication",
+        "hr_people",
+        "finance_accounting",
+        "projects_delivery",
+        "customer_support",
+        "operations_inventory",
+        "it_infrastructure",
+        "",
+    }
+)
 
 STEPS: dict[str, dict[str, Any]] = {
     "condition": {
@@ -497,6 +513,40 @@ STEPS: dict[str, dict[str, Any]] = {
         "group": "Customer chats",
         "needs": "chat",
         "permissions": ("leads:write",),
+    },
+    # AI steps (business/workflow_ai.py): any workspace, on any record the trigger gives. Each
+    # needs the company's AI key; without one it is skipped and the run says so.
+    "ai_classify": {
+        "label": "Ask AI to classify",
+        "hint": "The AI picks one of your labels (Hot, Warm, Cold…); check it with If / else.",
+        "modules": ANY,
+        "module": "business",
+        "group": "AI",
+        "ai": True,
+    },
+    "ai_extract": {
+        "label": "Ask AI to extract",
+        "hint": "Pull quantity, city, budget or product out of the record's text.",
+        "modules": ANY,
+        "module": "business",
+        "group": "AI",
+        "ai": True,
+    },
+    "ai_draft": {
+        "label": "Ask AI to draft",
+        "hint": "A WhatsApp, email or note, kept for a person to review. Never sent by itself.",
+        "modules": ANY,
+        "module": "business",
+        "group": "AI",
+        "ai": True,
+    },
+    "ai_decide": {
+        "label": "AI decides the next step",
+        "hint": "The AI chooses one of the actions you allow; others wait for approval.",
+        "modules": ANY,
+        "module": "business",
+        "group": "AI",
+        "ai": True,
     },
 }
 # A step saved without a module is under its action's own: the module is implied by the action.
@@ -699,6 +749,15 @@ class RetryLater(StepError):
     and tries the step again, at most `RETRY_AFTER` more times, then fails."""
 
 
+class Skipped(StepError):
+    """A step that cannot run and is passed over, saying why (no AI key). With `stop`, the whole
+    run ends as skipped (an agent over its daily budget)."""
+
+    def __init__(self, code: str, message: str, *, stop: bool = False) -> None:
+        super().__init__(code, message)
+        self.stop = stop
+
+
 # How long a run sleeps before trying a step again, after its first and second failures.
 RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5))
 
@@ -793,11 +852,25 @@ def _wait_delta(config: dict[str, Any]) -> timedelta | None:
     )
 
 
-def _rule_problem(rule: object, given: set[str]) -> str | None:
+def _rule_problem(
+    rule: object, given: set[str], variables: dict[str, str] | None = None
+) -> str | None:
     if not isinstance(rule, dict):
         return "a rule is not set up"
     field_name = str(rule.get("field") or "")
     record_name, _, key = field_name.partition(".")
+    if record_name == "ai":
+        # A run variable an AI step before this one sets.
+        kind = (variables or {}).get(key)
+        if kind is None:
+            return f"it checks the AI result “{key}”, but no AI step before it sets one"
+        kind = "text" if kind == "choice" else kind
+        op = str(rule.get("op") or "")
+        if op not in OPERATORS_FOR[kind]:
+            return f"choose how to compare the AI result “{key}”"
+        if op not in NO_VALUE and not str(rule.get("value") or "").strip():
+            return f"enter the value to compare the AI result “{key}” with"
+        return None
     kind = FIELD_TYPES.get((record_name, key))
     if kind is None:
         return "choose the field to check"
@@ -874,6 +947,8 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
     found += trigger_problems(trigger)
     given = gives(trigger)
     waited = timedelta(0)
+    # Run variables set by AI steps so far, in the order the steps run: {"temperature": "choice"}.
+    variables: dict[str, str] = {}
     for path, step in steps:
         action, module = step_action(step)
         if not is_supported(action, module):
@@ -881,6 +956,10 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
         where = path_label(path)
         config = _config(step)
         spec = STEPS[action]
+        if spec.get("ai"):
+            from janus_api.business import workflow_ai
+
+            found += workflow_ai.step_problems(action, config, given, where)
         if sum(1 for part in path if isinstance(part, str)) >= MAX_DEPTH and action == "condition":
             found.append(f"{where}: an If/else can be inside at most {MAX_DEPTH - 1} others.")
         for name, ask in spec.get("required", ()):
@@ -916,7 +995,7 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
                 found.append(f"{where}: add what to check.")
             else:
                 for rule in rules[:20]:
-                    problem = _rule_problem(rule, given)
+                    problem = _rule_problem(rule, given, variables)
                     if problem:
                         found.append(f"{where}: {problem}.")
                         break
@@ -945,13 +1024,26 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
             names += ["title", "message", "subject", "body"]
         if action == "update_deal":
             names += ["nextStep"]
+        if spec.get("ai"):
+            names += ["input"]
         for name in names:
             for match in TOKEN.finditer(str(config.get(name) or "")):
+                if match.group(1) == "ai":
+                    if match.group(2) not in variables:
+                        found.append(
+                            f"{where} uses {match.group(0)}, but no AI step before it sets it."
+                        )
+                    continue
                 if match.group(1) not in given and match.group(1) != "workflow":
                     found.append(
                         f"{where} uses {match.group(0)}, but this workflow does not start"
                         f" from a {RECORD_WORDS.get(match.group(1), match.group(1))}."
                     )
+        if spec.get("ai"):
+            from janus_api.business import workflow_ai
+
+            for name, kind, _ in workflow_ai.declares(action, config):
+                variables[name] = kind
     if waited > MAX_WAIT:
         found.append("The waits add up to more than 90 days. Shorten them.")
     return found
@@ -1012,6 +1104,10 @@ def _step_permissions(step: dict[str, Any]) -> set[str]:
     action = step_action(step)[0]
     needed = set(STEPS.get(action, {}).get("permissions", ()))
     config = _config(step)
+    if STEPS.get(action, {}).get("ai"):
+        from janus_api.business.workflow_ai import step_permissions
+
+        needed |= step_permissions(action, config)
     if action == "update_deal" and str(config.get("ownerId") or "").strip():
         needed.add("leads:assign")
     if action == "send_email" and config.get("to") == "customer":
@@ -1296,6 +1392,8 @@ class Record:
     raw: Values = field(default_factory=dict)
     refs: dict[str, int] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
+    # The type of each run variable an AI step set ("ai.temperature": "choice"), for If/else.
+    kinds: dict[str, str] = field(default_factory=dict)
 
 
 # A same-day follow-up made this close to the end of the working day is due the next one.
@@ -1613,7 +1711,11 @@ def evaluate(config: dict[str, Any], record_obj: Record) -> tuple[bool, str]:
     results = []
     for rule in rules:
         record_name, _, key = str(rule.get("field") or "").partition(".")
-        kind = FIELD_TYPES.get((record_name, key), "text")
+        kind = FIELD_TYPES.get((record_name, key)) or record_obj.kinds.get(
+            f"{record_name}.{key}", "text"
+        )
+        if kind == "choice" and record_name == "ai":
+            kind = "text"
         actual = record_obj.raw.get(record_name, {}).get(key)
         shown = record_obj.values.get(record_name, {}).get(key)
         op = str(rule.get("op") or "eq")
@@ -1770,6 +1872,10 @@ class StepCall:
     record: Record
     who: Runner
     test: bool = False
+    # A test run calls the AI only when the person asks ("Try with AI").
+    try_ai: bool = False
+    # The AI calls, tokens and cost of this step, added to the run.
+    usage: dict[str, Any] = field(default_factory=dict)
 
 
 def _lead_id(call: StepCall) -> int:
@@ -2398,6 +2504,19 @@ def _elsewhere(name: str) -> Any:
     return step
 
 
+def _ai(name: str) -> Any:
+    """An AI step, carried out in business/workflow_ai.py."""
+
+    async def step(db: AsyncSession, call: StepCall) -> dict[str, Any]:
+        from janus_api.business import workflow_ai
+
+        handler = getattr(workflow_ai, name)
+        result: dict[str, Any] = await handler(db, call)
+        return result
+
+    return step
+
+
 HANDLERS = {
     "notify_person": _elsewhere("notify_person"),
     "send_email": _elsewhere("send_email"),
@@ -2412,6 +2531,10 @@ HANDLERS = {
     "create_deal": _create_deal,
     "enroll_in_sequence": _enroll_in_sequence,
     **{action: _chat(action) for action in CHAT_ACTIONS},
+    "ai_classify": _ai("classify"),
+    "ai_extract": _ai("extract"),
+    "ai_draft": _ai("draft"),
+    "ai_decide": _ai("decide"),
 }
 
 
@@ -2436,6 +2559,8 @@ class Walk:
     stop: str | None = None
     # Whether this walk stopped at an approval step, so the approvers are told.
     approval_asked: bool = False
+    # A test run calls the AI only when the person asks ("Try with AI").
+    try_ai: bool = False
 
 
 def _key(run: AutomationExecution, path: Path) -> str:
@@ -2503,6 +2628,8 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
         return True
     config = _config(step)
     satisfied = st.satisfied is not None and st.satisfied == (path, action)
+    # An "AI decides" step that asked for approval carries out what was approved.
+    approved_ai = action == "ai_decide" and st.satisfied == (path, "approval")
     if st.satisfied is not None and st.satisfied[0] == path:
         st.satisfied = None
     if action == "approval":
@@ -2579,11 +2706,37 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
         branch = "yes" if matched else "no"
         st.steps.append({**entry, "status": done, "detail": detail, "branch": branch})
         return await _walk(db, _branch(step, branch), [], (*path, branch), st)
-    call = StepCall(st.run, _key(st.run, path), config, st.record, st.who, st.test)
+    call = StepCall(
+        st.run, _key(st.run, path), config, st.record, st.who, st.test, try_ai=st.try_ai
+    )
     try:
         async with db.begin_nested():
-            outcome = await HANDLERS[action](db, call)
+            if approved_ai:
+                from janus_api.business.workflow_ai import carry_out_approved
+
+                pending = dict((st.result.get("proposals") or {}).get(path_key(path)) or {})
+                approver = await _user_name(db, st.run.approved_by)
+                outcome = await carry_out_approved(db, call, pending, approver)
+            else:
+                outcome = await HANDLERS[action](db, call)
+    except Skipped as error:
+        _tally(st, call, entry)
+        if STEPS.get(action, {}).get("ai"):
+            from janus_api.business.workflow_ai import declares
+
+            # Later steps that use what it would have set read it as empty.
+            for name, kind, _ in declares(action, config):
+                st.record.values.setdefault("ai", {})[name] = ""
+                st.record.raw.setdefault("ai", {})[name] = ""
+                st.record.kinds[f"ai.{name}"] = kind
+        st.steps.append({**entry, "status": "skipped", "detail": error.message})
+        if error.stop:
+            st.result["skip"] = {"code": error.code, "message": error.message}
+            st.stop = "skipped"
+            return False
+        return True
     except RetryLater as error:
+        _tally(st, call, entry)
         attempts: dict[str, int] = dict(st.result.get("attempts") or {})
         tried = int(attempts.get(path_key(path), 0))
         if st.test or tried >= len(RETRY_AFTER):
@@ -2613,6 +2766,7 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
         _pause(st, path, "waiting")
         return False
     except StepError as error:
+        _tally(st, call, entry)
         st.steps.append(
             {
                 **entry,
@@ -2623,6 +2777,7 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
         st.stop = "failed"
         return False
     except Exception as error:  # A step must never leave its run claimed forever.
+        _tally(st, call, entry)
         log.error(
             json.dumps(
                 {
@@ -2647,8 +2802,39 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
         )
         st.stop = "failed"
         return False
+    _tally(st, call, entry)
+    if st.record.values.get("ai"):
+        # Kept on the run, so a later step still reads them after a wait or an approval.
+        st.result["vars"] = dict(st.record.values["ai"])
+        st.result["var_kinds"] = {
+            key.removeprefix("ai."): kind
+            for key, kind in st.record.kinds.items()
+            if key.startswith("ai.")
+        }
+    pending = outcome.pop("pending", None)
+    if pending and not st.test:
+        st.result.setdefault("proposals", {})[path_key(path)] = pending
+        st.result["asking"] = str(pending.get("asks") or "")
+        st.steps.append({**entry, "status": "waiting", **outcome})
+        _pause(st, path, "pending_approval")
+        st.approval_asked = True
+        return False
     st.steps.append({**entry, "status": done, **outcome, "finishedAt": now().isoformat()})
     return True
+
+
+def _tally(st: "Walk", call: StepCall, entry: dict[str, Any]) -> None:
+    """A step's AI calls, tokens and cost, on its line and added up on the run."""
+    if not call.usage:
+        return
+    entry["ai"] = dict(call.usage)
+    total = dict(st.result.get("ai") or {})
+    for key in ("calls", "failed", "tokens"):
+        total[key] = int(total.get(key, 0)) + int(call.usage.get(key, 0))
+    if call.usage.get("costUsd"):
+        cost = Decimal(str(total.get("costUsd") or "0")) + Decimal(str(call.usage["costUsd"]))
+        total["costUsd"] = str(cost)
+    st.result["ai"] = total
 
 
 def skip_reason(found: Record, who: Runner) -> str:
@@ -2762,6 +2948,11 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
         finish("skipped", {"code": "outside_team", "message": reason})
         return
     found.values["workflow"] = {"name": workflow.name}
+    if isinstance(result.get("vars"), dict):
+        # What AI steps set before the run waited.
+        found.values["ai"] = dict(result["vars"])
+        found.raw["ai"] = dict(result["vars"])
+        found.kinds.update({f"ai.{k}": str(v) for k, v in (result.get("var_kinds") or {}).items()})
     st = Walk(run, result, steps, found, who, satisfied=satisfied)
     if satisfied is not None and steps and steps[-1].get("status") == "waiting":
         steps.pop()  # The waiting line is replaced by what happened.
@@ -2770,6 +2961,9 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
     if completed:
         result.pop("cursor", None)
         finish("completed")
+        return
+    if st.stop == "skipped":
+        finish("skipped", result.pop("skip", None))
         return
     if st.stop == "failed":
         failed = next((s for s in reversed(steps) if s.get("status") == "failed"), {})
@@ -2785,7 +2979,13 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
     result["steps"] = steps
     run.result, run.status = result, str(st.stop)
     if st.approval_asked:
-        await ask_approvers(db, run, workflow, str(result.get("subject") or ""))
+        subject = str(result.get("subject") or "")
+        asking = str(result.pop("asking", "") or "")
+        if asking:
+            asks = f"The AI asks to {asking}"
+            subject = f"{subject}. {asks}" if subject else asks
+        run.result = result
+        await ask_approvers(db, run, workflow, subject[:300])
 
 
 async def approvers(db: AsyncSession, tenant_id: int, workspace_id: int | None) -> list[int]:
@@ -2864,6 +3064,8 @@ async def test_run(
     workflow: AutomationWorkflow,
     event: dict[str, Any],
     who: Runner,
+    *,
+    try_ai: bool = False,
 ) -> dict[str, Any]:
     """Run the draft against a real record without keeping anything: every step runs inside a
     savepoint that is rolled back, and steps that would message a customer, move a chat or call
@@ -2894,7 +3096,7 @@ async def test_run(
         if event.get("summary"):
             await add_summary(db, workflow.tenant_id, who, found)
         found.values["workflow"] = {"name": workflow.name}
-        st = Walk(run, {}, steps, found, who, test=True)
+        st = Walk(run, {}, steps, found, who, test=True, try_ai=try_ai)
         completed = await _walk(db, actions, [], (), st)
         subject = subject_of(found, str(trigger.get("type") or ""))
     except StepError as error:

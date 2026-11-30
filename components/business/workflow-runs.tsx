@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { when, type WorkflowRun } from "@/lib/api/automations-types";
+import { AiLog } from "@/components/business/workflow-ai-forms";
 
 const STATUS: Record<string, { label: string; tone: "success" | "danger" | "warning" | "neutral" | "info" }> = {
   completed: { label: "Done", tone: "success" },
@@ -154,6 +155,7 @@ export function WorkflowRuns({ workflowId, onChanged }: { workflowId: string; on
               <span className="font-medium">{step.label ?? `Step ${step.index + 1}`}</span> <span className="text-muted-foreground">· {step.title ?? step.action.replaceAll("_", " ")}</span>
               <span className={`ml-1.5 ${STEP_TONE[step.status] ?? ""}`}>{step.status === "retried" ? "failed, then retried" : step.status}</span>
               {(step.detail || step.error) && <p className={`mt-0.5 ${step.error && step.status !== "retried" ? "text-danger" : "text-muted-foreground"}`}>{step.error?.message ?? step.detail}{step.until ? ` (until ${when(step.until)})` : ""}</p>}
+              <AiLog step={step} />
             </li>)}</ol>}
             {run.error && <p className="mt-2 text-xs text-danger">{run.error}</p>}
             <p className="mt-2 text-[11px] text-muted-foreground">Steps that finished before a failure stay done; Retry carries on from the failed step without repeating them.</p>

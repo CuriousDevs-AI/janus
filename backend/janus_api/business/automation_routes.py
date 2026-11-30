@@ -33,6 +33,8 @@ Automations = Annotated[Actor, Depends(require("automations:manage"))]
 Approvers = Annotated[Actor, Depends(require("approvals:manage"))]
 RunReaders = Annotated[Actor, Depends(require_any("automations:manage", "approvals:manage"))]
 FigureReaders = Annotated[Actor, Depends(require_any("automations:manage", "reports:read"))]
+# The editor's catalog: also read by the AI Agents page (an agent is a workflow).
+CatalogReaders = Annotated[Actor, Depends(require_any("automations:manage", "agents:manage"))]
 
 MODULE_LABELS = {
     "crm_sales": "CRM & Sales",
@@ -103,8 +105,26 @@ def _same(item: AutomationWorkflow, version: AutomationWorkflowVersion | None) -
     )
 
 
+def has_ai_steps(actions: list[Any]) -> bool:
+    return any(
+        engine.STEPS.get(engine.step_action(step)[0], {}).get("ai")
+        for _, step in engine.walk(actions)
+    )
+
+
+NO_AI_KEY = (
+    "AI steps need the company's AI key. Until one is added in AI settings, they are skipped and "
+    "each run says so."
+)
+
+
 async def workflows_out(db: Db, items: list[AutomationWorkflow]) -> list[schemas.WorkflowOut]:
     live: dict[int, AutomationWorkflowVersion] = {}
+    key_missing = False
+    if any(has_ai_steps(item.actions or []) for item in items):
+        from janus_api.knowledge.service import provider
+
+        key_missing = await provider(db) is None
     pairs = [(item.id, item.live_version) for item in items if item.live_version is not None]
     if pairs:
         rows = await db.scalars(
@@ -158,6 +178,7 @@ async def workflows_out(db: Db, items: list[AutomationWorkflow]) -> list[schemas
                 messagesCustomers=engine.has_outbound(item.actions or [])
                 or engine.has_outbound(version.actions if version else []),
                 modules=modules_of(item.trigger or {}, item.actions or []),
+                warnings=[NO_AI_KEY] if key_missing and has_ai_steps(item.actions or []) else [],
             )
         )
     return out
@@ -436,7 +457,7 @@ async def _check_owner(db: Db, tenant_id: int, owner_id: int | None) -> None:
 
 @router.get("/business/automation-catalog")
 async def automation_catalog(
-    actor: Automations, db: Db, module: Annotated[str | None, Query(max_length=40)] = None
+    actor: CatalogReaders, db: Db, module: Annotated[str | None, Query(max_length=40)] = None
 ) -> dict[str, Any]:
     """What the editor offers, from the runner's own registry: how a workflow can start (and the
     record each gives), every step (what it needs, who may run it), the fields of each record
@@ -476,10 +497,15 @@ async def automation_catalog(
             "needs": spec.get("needs"),
             "permissions": list(spec.get("permissions", ())),
             "outbound": bool(spec.get("outbound")),
+            "ai": bool(spec.get("ai")),
             "supported": True,
         }
         for key, spec in engine.STEPS.items()
     ]
+    from janus_api.business import workflow_ai
+    from janus_api.knowledge.service import provider
+
+    ai_key = await provider(db) is not None
     return {
         "modules": [
             {"id": key, "label": label, "connected": key in switched_on}
@@ -568,6 +594,21 @@ async def automation_catalog(
             "recipients": [{"value": k, "label": v} for k, v in engine.RECIPIENTS.items()],
         },
         "timezone": await _company_timezone(db, tenant_id),
+        # AI steps: whether the company has an AI key, the tools an "AI decides" step or an agent
+        # may be given (each with a permission mode), and where extracted values may be saved.
+        "aiKey": ai_key,
+        "aiTools": [
+            {
+                "key": key,
+                "label": spec["label"],
+                "hint": spec["hint"],
+                "write": spec["write"],
+                "needs": spec["needs"],
+                "permissions": list(spec["permissions"]),
+            }
+            for key, spec in workflow_ai.TOOLS.items()
+        ],
+        "aiSaveTo": [{"value": k, "label": v} for k, v in workflow_ai.SAVE_TO.items()],
     }
 
 
@@ -1298,7 +1339,7 @@ async def test_workflow(
         except engine.StepError as error:
             if error.code == "record_missing":
                 raise ApiError("not_found", "Record not found.", 404) from error
-    outcome = await engine.test_run(db, item, event, who)
+    outcome = await engine.test_run(db, item, event, who, try_ai=payload.tryAi)
     record(
         db,
         "business.automation_tested",
@@ -1310,6 +1351,7 @@ async def test_workflow(
             "record_type": payload.recordType or "",
             "record_id": payload.recordId or 0,
             "status": str(outcome["status"]),
+            "try_ai": payload.tryAi,
         },
     )
     return outcome
