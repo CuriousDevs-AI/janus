@@ -47,7 +47,7 @@ export default function CrmWorkspacesPage() {
         method: "POST",
         body: JSON.stringify({ name: data.name.trim(), description: data.description.trim() }),
       });
-      toast.success(`CRM "${data.name}" created`);
+      toast.success(`Pipeline "${data.name}" created`);
       setCreating(false);
       workspaces.reload();
       window.dispatchEvent(new Event(sessionChanged));
@@ -65,7 +65,7 @@ export default function CrmWorkspacesPage() {
         method: "PATCH",
         body: JSON.stringify({ name: data.name.trim(), description: data.description.trim() }),
       });
-      toast.success("CRM updated");
+      toast.success("Pipeline updated");
       setEditing(null);
       workspaces.reload();
       window.dispatchEvent(new Event(sessionChanged));
@@ -80,7 +80,7 @@ export default function CrmWorkspacesPage() {
     setBusy(true);
     try {
       await api(`/crm-workspaces/${id}/archive`, { method: "POST" });
-      toast.success("CRM workspace archived");
+      toast.success("Pipeline archived");
       setArchiving(null);
       workspaces.reload();
       window.dispatchEvent(new Event(sessionChanged));
@@ -94,18 +94,18 @@ export default function CrmWorkspacesPage() {
   return (
     <div className="mx-auto max-w-[1200px]">
       <PageHeader
-        title="CRM Workspaces"
-        description="Manage separate CRM pipelines for different divisions. Customers are shared; leads, deals and pipeline stages are per-CRM."
+        title="Pipelines"
+        description="Separate pipelines for a branch, a product line or a division. Customers are shared; leads, deals and stages belong to each pipeline."
         actions={canManage ? (
           <Button size="sm" onClick={() => setCreating(true)}>
-            <Plus className="size-3.5" /> New CRM
+            <Plus className="size-3.5" /> New pipeline
           </Button>
         ) : undefined}
       />
 
       {all.length > 1 && (
         <div className="px-6 pb-3">
-          <SearchInput value={query} onChange={setQuery} placeholder="Search workspaces…" className="w-72" />
+          <SearchInput value={query} onChange={setQuery} placeholder="Search pipelines…" className="w-72" />
         </div>
       )}
 
@@ -166,7 +166,7 @@ export default function CrmWorkspacesPage() {
                 <p className="text-base font-semibold text-foreground">{crm.dealCount ?? 0}</p>
                 <p className="text-[10px] text-muted-foreground">Deals</p>
               </div>
-              <div className="rounded-lg bg-surface-2 px-3 py-2 text-center" title={crm.membersOpen ? "No members chosen, so everyone with CRM access uses this CRM." : "Only these members use this CRM."}>
+              <div className="rounded-lg bg-surface-2 px-3 py-2 text-center" title={crm.membersOpen ? "No members chosen, so everyone with CRM access uses this pipeline." : "Only these members use this pipeline."}>
                 <p className="text-base font-semibold text-foreground">{crm.memberCount ?? 0}</p>
                 <p className="text-[10px] text-muted-foreground">{crm.membersOpen ? "People (open to all)" : crm.memberCount === 1 ? "Member" : "Members"}</p>
               </div>
@@ -206,10 +206,10 @@ export default function CrmWorkspacesPage() {
         {list.length === 0 && !workspaces.loading && (
           <div className="col-span-full rounded-xl border border-dashed border-border p-12 text-center">
             <Building2 className="mx-auto size-10 text-muted-foreground/30" />
-            <p className="mt-3 text-sm font-medium">No CRM workspaces yet</p>
-            <p className="mt-1 text-xs text-muted-foreground">Create your first CRM to start tracking leads and deals.</p>
+            <p className="mt-3 text-sm font-medium">No pipelines yet</p>
+            <p className="mt-1 text-xs text-muted-foreground">Create your first pipeline to start tracking leads and deals.</p>
             <Button size="sm" className="mt-4" onClick={() => setCreating(true)}>
-              <Plus className="size-3.5" /> Create CRM
+              <Plus className="size-3.5" /> Create pipeline
             </Button>
           </div>
         )}
@@ -219,8 +219,8 @@ export default function CrmWorkspacesPage() {
       <CrmFormDialog
         open={creating}
         onOpenChange={setCreating}
-        title="Create CRM Workspace"
-        description="A new CRM with its own pipeline. Customers are shared across all CRMs."
+        title="Create pipeline"
+        description="A new pipeline with its own stages. Customers are shared across all pipelines."
         onSubmit={createCrm}
         busy={busy}
       />
@@ -230,7 +230,7 @@ export default function CrmWorkspacesPage() {
         <CrmFormDialog
           open
           onOpenChange={() => setEditing(null)}
-          title="Edit CRM Workspace"
+          title="Edit pipeline"
           description={`Update settings for "${editing.name}".`}
           initial={{ name: editing.name, description: editing.description }}
           onSubmit={(data) => updateCrm(editing.id, data)}
@@ -306,14 +306,14 @@ function CrmFormDialog({
               id="crm-desc"
               value={desc}
               onChange={(e) => setDesc(e.target.value)}
-              placeholder="What this CRM is for"
+              placeholder="What this pipeline is for"
               rows={2}
             />
           </div>
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" disabled={busy || !name.trim()}>
-              {busy ? "Saving…" : initial ? "Save Changes" : "Create CRM"}
+              {busy ? "Saving…" : initial ? "Save changes" : "Create pipeline"}
             </Button>
           </DialogFooter>
         </form>
@@ -339,7 +339,7 @@ function ArchiveConfirmDialog({ open, onOpenChange, crmName, isDefault, leadCoun
     <Dialog open={open} onOpenChange={(v) => { setTyped(""); onOpenChange(v); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle className="text-danger">Archive CRM Workspace</DialogTitle>
+          <DialogTitle className="text-danger">Archive pipeline</DialogTitle>
           <DialogDescription>
             This will archive <strong>&quot;{crmName}&quot;</strong> and hide it from navigation.
           </DialogDescription>
@@ -364,10 +364,10 @@ function ArchiveConfirmDialog({ open, onOpenChange, crmName, isDefault, leadCoun
         <DialogFooter>
           <Button variant="secondary" onClick={() => { setTyped(""); onOpenChange(false); }}>Cancel</Button>
           <Button variant="destructive" disabled={busy || !confirmed || isDefault} onClick={onConfirm}>
-            {busy ? "Archiving…" : "I understand, archive this CRM"}
+            {busy ? "Archiving…" : "I understand, archive this pipeline"}
           </Button>
         </DialogFooter>
-        {isDefault && <p className="text-xs text-warning">The default CRM cannot be archived.</p>}
+        {isDefault && <p className="text-xs text-warning">The default pipeline cannot be archived.</p>}
       </DialogContent>
     </Dialog>
   );

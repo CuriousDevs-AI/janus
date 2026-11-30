@@ -3132,7 +3132,13 @@ function PurchaseOrdersView() {
   );
 }
 
+/**
+ * The books' own trail, entry by entry (each invoice, payment, credit note and bank match, in
+ * words), which the company audit log does not hold: it records sign-ins, settings and server
+ * actions. Kept as Finance's export; for the rest, a link to Audit Logs held to Money.
+ */
 function AuditExportView() {
+  const session = useSession();
   const trail = useFinanceStore((s) => s.trail);
   const [dateFrom, setDateFrom] = React.useState("");
   const [dateTo, setDateTo] = React.useState("");
@@ -3174,7 +3180,15 @@ function AuditExportView() {
           ))}{filtered.length > 50 && <tr><td className="px-4 py-2 text-xs text-muted-foreground" colSpan={3}>Showing first 50 of {filtered.length} entries. Export CSV for the full log.</td></tr>}</tbody></table>
         </CardContent>
       </Card>
-      <Card><CardContent className="p-4 text-sm text-muted-foreground">The audit trail is an immutable log of every financial action — who did what, when. Export it as a CSV for external auditors, compliance reviews or internal controls. Date filters let you narrow the export to a specific period.</CardContent></Card>
+      <Card><CardContent className="flex flex-col gap-2 p-4 text-sm text-muted-foreground">
+        <p>This is the books&apos; own trail: each invoice, payment, credit note, expense and bank match, who made it and when. Export it as a CSV for your auditors; the dates narrow it to a period.</p>
+        <p>
+          Sign-ins, changes to people and settings, and approvals made on the server are in the company audit log.
+          {can(session, "settings:manage")
+            ? <> <Link href="/audit?workspace=business&area=money" className="font-medium text-accent hover:underline">Open Audit Logs → Money</Link></>
+            : " Someone who manages business settings can open it in Business Management → Audit Logs."}
+        </p>
+      </CardContent></Card>
     </>
   );
 }

@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SectionCard } from "@/components/settings/section-ui";
+import { LiveAuditLog } from "@/components/business/audit-log";
 import { StatTile } from "@/components/shared/stat-tile";
 import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
@@ -20,13 +21,12 @@ import { can } from "@/lib/permissions";
 import { RoleEditor, rolePowers } from "@/components/business/role-editor";
 import { mayOpenWorkspace, roleLabel } from "@/lib/access";
 import { workspaceDefinitions } from "@/lib/workspace-config";
-import { formatDate, formatDateTime } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 
 type Member = { id: string; user_id: string; name: string; email: string; role: string; status: string; extra_permissions?: string[]; manager_id?: string | null; last_active_at?: string | null };
 type Role = { id: string; name: string; permissions: string[]; builtIn?: boolean; members?: number };
 type Invitation = { id: string; email: string; role: string; created_at: string; expires_at: string; last_sent_at: string };
 type Team = { id: string; name: string; description: string; member_count: number };
-type AccessEvent = { at: string; actor: string; text: string; kind: "member" | "invitation" | "team" | "sign_in" };
 
 /** What each role is for, in the words an owner would use. */
 const roleText: Record<string, string> = {
@@ -298,9 +298,9 @@ function RolesTab({ roles, loading, error, canEdit, onChanged }: { roles: Role[]
 /** CRM & Sales keeps its own workspaces (one per branch or product line) with their own members. */
 function CrmMembershipNote() {
   const session = useSession();
-  return <SectionCard title="CRM workspaces" description="A role decides whether someone opens CRM & Sales at all. Inside it, a company can keep several CRM workspaces (for a branch or a product line), and who works in each is set in CRM & Sales itself.">
-    {can(session, "settings:manage") ? <Button size="sm" variant="outline" asChild><Link href="/crm?workspace=crm-sales">Open CRM & Sales → CRM workspaces<ArrowRight className="size-3.5" /></Link></Button>
-      : <p className="text-xs text-muted-foreground">Ask someone who changes business settings to add people to a CRM workspace.</p>}
+  return <SectionCard title="Pipelines" description="A role decides whether someone opens CRM & Sales at all. Inside it, a company can keep several pipelines (for a branch or a product line), and who works in each is set in CRM & Sales itself.">
+    {can(session, "settings:manage") ? <Button size="sm" variant="outline" asChild><Link href="/crm?workspace=crm-sales">Open CRM & Sales → Pipelines<ArrowRight className="size-3.5" /></Link></Button>
+      : <p className="text-xs text-muted-foreground">Ask someone who changes business settings to add people to a pipeline.</p>}
   </SectionCard>;
 }
 
@@ -347,18 +347,14 @@ function TeamPeople({ team, members, onChanged }: { team: Team; members: Member[
   </div>;
 }
 
+/** Access history is the audit log, held to people and sign-ins: one trail, read in one way. */
 function ActivityTab() {
-  const log = useApi<AccessEvent[]>("/access-log");
-  const tone = { member: "accent", invitation: "neutral", team: "neutral", sign_in: "success" } as const;
-  const word = { member: "Access", invitation: "Invitation", team: "Team", sign_in: "Joined" } as const;
-  return <SectionCard title="Access history" description="Every change to who can get in, newest first: invitations, roles, extra access, switching people off, and teams.">
-    {log.loading ? <p className="text-sm text-muted-foreground">Loading history…</p> : log.error ? <p className="text-sm text-danger">{log.error}</p>
-      : !(log.data ?? []).length ? <p className="text-sm text-muted-foreground">No access changes recorded yet.</p>
-      : <ul className="divide-y divide-border">{(log.data ?? []).map((item, index) => <li key={index} className="flex flex-wrap items-center gap-3 py-2.5 text-sm">
-        <Badge variant={tone[item.kind]}>{word[item.kind]}</Badge>
-        <span className="min-w-0 flex-1"><span className="font-medium">{item.actor}</span> {item.text}</span>
-        <span className="text-xs text-muted-foreground">{formatDateTime(item.at, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
-      </li>)}</ul>}
+  const session = useSession();
+  return <SectionCard title="Access history" description="Every change to who can get in, newest first: invitations, roles, extra access, switching people off, teams and sign-ins. It is the company's audit log, shown for people and access."
+    action={can(session, "settings:manage") ? <Button size="sm" variant="outline" asChild><Link href="/audit?workspace=business&area=people">Open in Audit Logs<ArrowRight className="size-3.5" /></Link></Button> : undefined}>
+    <React.Suspense fallback={<p className="text-sm text-muted-foreground">Loading history…</p>}>
+      <LiveAuditLog only={["people", "sign-in"]} />
+    </React.Suspense>
   </SectionCard>;
 }
 

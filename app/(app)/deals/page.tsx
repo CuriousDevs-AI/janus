@@ -154,7 +154,7 @@ export default function DealsPage() {
   return (
     <div className={cn("flex h-full flex-col", view === "board" && "board-shell")}>
       <PageHeader
-        title="Deal Pipeline"
+        title="Deals"
         description={crmLabel ? `Track, manage and close the deals in ${crmLabel}.` : "Track, manage and close your deals."}
         actions={<>
           <Button size="sm" variant="secondary" onClick={reload} disabled={refreshing} aria-label="Refresh">

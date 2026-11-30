@@ -144,7 +144,7 @@ function NewChatDialog({ onClose, onStarted }: { onClose: () => void; onStarted:
                 <Input id="new-chat-name" autoComplete="off" maxLength={160} value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer's name" />
               </div>
               <div className="grid gap-1.5">
-                <Label htmlFor="new-chat-crm">CRM workspace</Label>
+                <Label htmlFor="new-chat-crm">Pipeline</Label>
                 <select id="new-chat-crm" className={selectClass} value={crmId} onChange={(e) => setWorkspace(e.target.value)}>
                   {active.map((w) => (
                     <option key={w.id} value={w.id}>

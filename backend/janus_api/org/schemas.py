@@ -163,15 +163,6 @@ class MemberOut(BaseModel):
     suspended_by: str | None = None
 
 
-class AccessEvent(BaseModel):
-    """One change to who can get into the business, in words: who did what, and when."""
-
-    at: datetime
-    actor: str
-    text: str
-    kind: Literal["member", "invitation", "team", "sign_in"]
-
-
 class WorkspaceAccess(BaseModel):
     permissions: list[str] = Field(default_factory=list, max_length=10)
 

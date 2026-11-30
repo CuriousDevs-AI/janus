@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Check } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -28,12 +28,17 @@ export function ChoosePlan() {
   const [moving, setMoving] = React.useState<BillingPlan | null>(null);
   const [busy, setBusy] = React.useState(false);
   const go = () => window.location.assign(target);
+  const router = useRouter();
+  // An Owner already on a paid plan has chosen: changing it is Plan & billing's job.
+  const paid = Boolean(billing.data?.owner && billing.data.chosen && billing.data.plan !== "free");
+  React.useEffect(() => { if (paid) router.replace("/business/billing?workspace=business"); }, [paid, router]);
   async function free() {
     setBusy(true);
     try { await api("/billing/plan", { method: "PUT", body: JSON.stringify({ plan: "free", keep: [] }) }); go(); }
     catch (error) { toast.error(message(error)); setBusy(false); }
   }
   const data = billing.data;
+  if (paid) return <div role="status" className="min-h-dvh bg-background px-4 py-10 text-center text-sm text-muted-foreground">You are on a paid plan. Opening Plan &amp; billing…</div>;
   return <div className="min-h-dvh bg-background px-4 py-10 sm:px-8">
     <div className="mx-auto flex max-w-6xl flex-col gap-8">
       <div className="text-center">

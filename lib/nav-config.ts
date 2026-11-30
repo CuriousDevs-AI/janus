@@ -94,7 +94,9 @@ export const crmNavSections: NavSection[] = [
       // Menus follow what the server lets a person read (leads:read_own); pages hide the buttons a
       // read-only role cannot use, and the server checks every change.
       { label: "CRM Overview", href: "/dashboard", icon: LayoutDashboard, requiredPermission: "leads:read_own", essential: true },
-      { label: "CRM Workspaces", href: "/crm", icon: Building2, requiredPermission: "settings:manage" },
+      // A company's separate CRMs (a branch or a product line), each with its own stages. Called
+      // Pipelines so it is not confused with Business Management → Workspaces (departments).
+      { label: "Pipelines", href: "/crm", icon: Building2, requiredPermission: "settings:manage" },
       { label: "Lead Sources", href: "/lead-sources", icon: Radio, requiredPermission: "sources:manage", essential: true },
       { label: "Chats", href: "/inbox", icon: MessageCircle, essential: true },
       { label: "Leads", href: "/leads", icon: UserRoundPlus, requiredPermission: "leads:read_own", essential: true },
@@ -105,7 +107,7 @@ export const crmNavSections: NavSection[] = [
       { label: "Templates", href: "/templates", icon: FileText, requiredPermission: "templates:manage" },
       { label: "Sequences", href: "/sequences", icon: Mail, requiredPermission: "leads:read_own" },
       { label: "Quotes", href: "/quotes", icon: FileCheck2, requiredPermission: "leads:read_own" },
-      { label: "Analytics", href: "/analytics", icon: BarChart3, requiredPermission: "leads:read_own" },
+      { label: "Sales Analytics", href: "/analytics", icon: BarChart3, requiredPermission: "leads:read_own" },
     ],
   },
   aiAutomationSection("crm-sales"),
@@ -114,6 +116,7 @@ export const crmNavSections: NavSection[] = [
     // department, the audit trail, people and access) live in Business Management, once.
     title: "CRM Management",
     items: [
+      // The same page the bell's "See all notifications" opens: one list, not two.
       { label: "Notifications", href: "/notifications", icon: Bell },
       { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },

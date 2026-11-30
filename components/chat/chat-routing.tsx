@@ -74,7 +74,7 @@ export function ChatRouting({ numberId }: { numberId?: string }) {
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="grid gap-1">
-          <Label htmlFor="route-crm">CRM workspace for new chats</Label>
+          <Label htmlFor="route-crm">Pipeline for new chats</Label>
           <select id="route-crm" className={selectClass} value={form.crmId ?? ""} onChange={(e) => set({ crmId: e.target.value || null })}>
             <option value="">Default workspace</option>
             {workspaces.data?.filter((w) => w.active).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}

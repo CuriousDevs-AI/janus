@@ -9,8 +9,9 @@ import type { APIKey, CrmWorkspace, WhatsAppConnection } from "@/lib/api/types";
 import type { Plugin, PluginConnection, PluginConnectionSecret, TestResult } from "@/lib/api/plugins-types";
 import { ConnectNumber } from "@/components/chat/connect-number";
 import { NumbersManager } from "@/components/chat/numbers-manager";
-import { ImportDialog } from "@/components/crm/import-dialog";
+import { GuidedImport } from "@/components/imports/guided-import";
 import { SecretValue } from "@/components/lead-sources/secret-value";
+import { WebFormsSection } from "@/components/crm/web-forms-section";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -70,6 +71,17 @@ export function PluginPanel({
         <p className="border border-dashed border-border bg-surface-2 p-3 text-xs leading-relaxed text-muted-foreground">
           {plugin.availabilityNote || plugin.note || "Not connectable yet."}
         </p>
+      )}
+
+      {plugin.key === "website_form" && plugin.availability === "available" && (
+        <section className="flex flex-col gap-2" aria-labelledby="janus-forms">
+          <h3 id="janus-forms" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Janus forms</h3>
+          <p className="text-xs text-muted-foreground">
+            A form Janus keeps for you: choose its fields and thank-you page, then paste its HTML on your site. It works without JavaScript.
+            To use a form you already have instead, connect it under {connections.length ? "Connect another" : "Connect"} below.
+          </p>
+          <WebFormsSection canWrite onChanged={onChanged} />
+        </section>
       )}
 
       {connections.length > 0 && (
@@ -238,7 +250,7 @@ function UploadForm({ crms, onDone }: { crms: CrmWorkspace[]; onDone: () => void
         </div>
       )}
       <Button className="self-start" onClick={() => setOpen(true)}>Import a file</Button>
-      <ImportDialog open={open} onOpenChange={setOpen} crmId={crmId || null} onDone={onDone} />
+      <GuidedImport open={open} onOpenChange={setOpen} object="leads" crmId={crmId || null} onDone={onDone} />
     </div>
   );
 }
@@ -373,14 +385,14 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           )}
           {endpoint?.kind === "embed" && (endpoint.allowedOrigins.length > 0
             ? <><p className="text-xs text-muted-foreground">Allowed: {endpoint.allowedOrigins.join(", ")}</p><EmbedSnippet sourceId={endpoint.sourceId} /></>
-            : <p className="text-xs text-muted-foreground">A Janus web form. Its fields and link are edited in CRM &amp; Sales → Lead Sources → Web forms.</p>)}
+            : <p className="text-xs text-muted-foreground">A Janus web form. Change its fields, thank-you page and HTML under Janus forms above.</p>)}
           {endpoint?.kind === "api_key" && endpoint.ingestUrl && (
             <><SecretValue title="URL to post to" value={endpoint.ingestUrl} /><p className="text-xs text-muted-foreground">{AUTH_WORDS.api_key}</p><ApiKeys sourceId={endpoint.sourceId} /></>
           )}
           {endpoint?.kind === "csv" && (
             <>
               <Button size="sm" variant="secondary" className="self-start" onClick={() => setImporting(true)}>Import another file</Button>
-              <ImportDialog open={importing} onOpenChange={setImporting} crmId={connection.routes[0]?.crmId ?? null} onDone={onChanged} />
+              <GuidedImport open={importing} onOpenChange={setImporting} object="leads" crmId={connection.routes[0]?.crmId ?? null} onDone={onChanged} />
             </>
           )}
 

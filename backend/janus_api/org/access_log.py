@@ -1,7 +1,8 @@
 """Who got into the business, and who changed it: the audit log's access events, in words.
 
-Everything here is already recorded as it happens (members, invitations, teams); this only reads it
-back for the Owner and the people who manage members, with names instead of ids.
+Everything here is already recorded as it happens (members, invitations, teams). The audit log
+(audit/events.py) is the one place these are read back; this module only words them, with names
+instead of ids ("Set Meera's role to Manager"), for its "What" column and CSV.
 """
 
 from typing import Any
@@ -10,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
-from janus_api.org import schemas
 from janus_api.org.models import Invitation, Membership, Role, Team
 
 ACTIONS = (
@@ -59,19 +59,13 @@ def _id(details: dict[str, Any], key: str) -> int | None:
     return int(value) if isinstance(value, int | str) and str(value).isdigit() else None
 
 
-async def access_log(
-    db: AsyncSession, tenant_id: int, limit: int = 100
-) -> list[schemas.AccessEvent]:
+async def access_words(db: AsyncSession, tenant_id: int, rows: list[AuditLog]) -> dict[int, str]:
+    """The sentence for each access event among these audit rows, by audit row id."""
     from janus_api.auth.service import user_directory
 
-    rows = (
-        await db.scalars(
-            select(AuditLog)
-            .where(AuditLog.tenant_id == tenant_id, AuditLog.action.in_(ACTIONS))
-            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-            .limit(limit)
-        )
-    ).all()
+    rows = [row for row in rows if row.action in ACTIONS]
+    if not rows:
+        return {}
     members = {
         m.id: m.user_id
         for m in await db.scalars(select(Membership).where(Membership.tenant_id == tenant_id))
@@ -87,12 +81,10 @@ async def access_log(
     teams = {
         t.id: t.name for t in await db.scalars(select(Team).where(Team.tenant_id == tenant_id))
     }
-    people = await user_directory(
-        db, list({*members.values(), *(row.user_id for row in rows if row.user_id)})
-    )
+    people = await user_directory(db, list(set(members.values())))
 
     def person(user_id: int | None) -> str:
-        return people[user_id].name if user_id in people else "Someone no longer here"
+        return people[user_id].name if user_id in people else "someone no longer here"
 
     def member(details: dict[str, Any]) -> str:
         return person(members.get(_id(details, "membership_id") or 0))
@@ -105,18 +97,18 @@ async def access_log(
         email, role = invites.get(_id(details, "invitation_id") or 0, ("someone", ""))
         return f"{email} as {ROLE_WORDS.get(role, role)}" if role else email
 
-    out: list[schemas.AccessEvent] = []
+    out: dict[int, str] = {}
     for row in rows:
-        d, who = row.details or {}, person(row.user_id)
+        d = row.details or {}
         match row.action:
             case "invitation.created":
-                text, kind = f"invited {invite(d)}", "invitation"
+                text = f"invited {invite(d)}"
             case "invitation.resent":
-                text, kind = f"sent the invitation again to {invite(d)}", "invitation"
+                text = f"sent the invitation again to {invite(d)}"
             case "invitation.revoked":
-                text, kind = f"cancelled the invitation to {invite(d)}", "invitation"
+                text = f"cancelled the invitation to {invite(d)}"
             case "auth.invitation_accepted":
-                text, kind = "accepted an invitation and joined", "sign_in"
+                text = "accepted an invitation and joined"
             case "membership.updated":
                 role = ROLE_WORDS.get(str(d.get("role", "")), str(d.get("role", "")))
                 text = (
@@ -124,20 +116,19 @@ async def access_log(
                     if d.get("status") == "disabled"
                     else f"set {_whose(member(d))} role to {role}"
                 )
-                kind = "member"
             case "membership.workspace_access_set":
                 given = [ACCESS_WORDS.get(p, p) for p in str(d.get("permissions", "")).split(",")]
                 extra = ", ".join(p for p in given if p and p != "none") or "nothing extra"
-                text, kind = f"gave {member(d)} access to {extra}", "member"
+                text = f"gave {member(d)} access to {extra}"
             case "team.created":
-                text, kind = f"created {team(d)}", "team"
+                text = f"created {team(d)}"
             case "team.updated":
-                text, kind = f"renamed or described {team(d)}", "team"
+                text = f"renamed or described {team(d)}"
             case "team.deleted":
-                text, kind = "deleted a team", "team"
+                text = "deleted a team"
             case "team.member_added":
-                text, kind = f"added {member(d)} to {team(d)}", "team"
+                text = f"added {member(d)} to {team(d)}"
             case _:
-                text, kind = f"removed {member(d)} from {team(d)}", "team"
-        out.append(schemas.AccessEvent(at=row.created_at, actor=who, text=text, kind=kind))
+                text = f"removed {member(d)} from {team(d)}"
+        out[row.id] = text[:1].upper() + text[1:]
     return out

@@ -91,7 +91,7 @@ export function CommandPalette() {
                   <Plus className="size-4" />Add new lead<CommandShortcut>N</CommandShortcut>
                 </CommandItem>
                 <CommandItem onSelect={() => { go("/leads?workspace=crm-sales&add=import"); }}>
-                  <FileSpreadsheet className="size-4" />Import CSV
+                  <FileSpreadsheet className="size-4" />Import leads
                 </CommandItem>
               </CommandGroup>}
               {/* The pages below are this workspace's own menu, with the permissions it checks. */}

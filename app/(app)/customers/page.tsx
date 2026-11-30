@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   Archive,
   ArrowUpDown,
+  FileSpreadsheet,
   ArrowUp,
   ArrowDown,
   AlertTriangle,
@@ -21,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { AddCustomerDialog } from "@/components/crm/add-customer-dialog";
+import { GuidedImport } from "@/components/imports/guided-import";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
@@ -160,6 +162,7 @@ export default function CustomersPage() {
   );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [bulkUpdating, setBulkUpdating] = useState(false);
 
   const DRAWER_MIN = 420;
@@ -355,6 +358,13 @@ export default function CustomersPage() {
             <Button size="sm" onClick={() => setAdding(true)}>
               <UserPlus className="size-3.5" />
               Add customer
+            </Button>
+          )}
+          {/* The one importer: a spreadsheet of customers, checked first and undoable. */}
+          {canWrite && can(session, "sources:manage") && (
+            <Button size="sm" variant="secondary" onClick={() => setImporting(true)}>
+              <FileSpreadsheet className="size-3.5" />
+              Import
             </Button>
           )}
           <ExportMenu kind="customers" query={`${apiFilters}${sortParam}`} total={loadedPage?.total} />
@@ -1026,6 +1036,7 @@ export default function CustomersPage() {
           onOpenExisting={(id) => setSelectedContactId(id)}
         />
       )}
+      <GuidedImport open={importing} onOpenChange={setImporting} object="customers" crmId={multiCrm && crmId ? crmId : null} onDone={() => { pages.first(); reload(); }} />
 
       {/* ── Detail drawer (resizable) ── */}
       <Sheet open={!!selectedContactId} onOpenChange={(open) => !open && setSelectedContactId(null)}>

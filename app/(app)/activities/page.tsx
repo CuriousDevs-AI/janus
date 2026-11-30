@@ -283,7 +283,7 @@ export default function ActivitiesPage() {
   return (
     <div className="flex h-full flex-col">
       <PageHeader
-        title="Task Center"
+        title="Activities"
         description={crmLabel ? `Calls, meetings, emails and tasks in ${crmLabel}.` : "Calls, meetings, emails and tasks — one place for everything"}
         actions={
           <div className="flex flex-wrap items-center gap-2">

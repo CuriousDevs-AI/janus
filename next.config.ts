@@ -13,6 +13,8 @@ const nextConfig: NextConfig = {
       { source: "/memory", destination: "/ai?workspace=crm-sales", permanent: false },
       // The company's activity is its audit log, in Business Management.
       { source: "/activity", destination: "/audit?workspace=business", permanent: false },
+      // Tickets live in the Support workspace; a ticket itself still opens at /tickets/:id.
+      { source: "/tickets", destination: "/workspace/customer-support?view=tickets&workspace=customer-support", permanent: false },
       // Contacts are Customers now.
       { source: "/contacts", destination: "/customers", permanent: false },
       { source: "/contacts/:id", destination: "/customers/:id", permanent: false },

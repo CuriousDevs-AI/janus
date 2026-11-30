@@ -50,14 +50,6 @@ async def connection(
     )
 
 
-# Before /sources/{connection_id}, which would otherwise take "csv-import" as an id.
-@router.put("/sources/csv-import", response_model=schemas.CsvImportSource)
-async def csv_import_source(
-    data: schemas.CsvImportSetup, actor: SourceManager, db: Db
-) -> schemas.CsvImportSource:
-    return await service.csv_import_source(db, actor.session.tenant_id, actor.user.id, data)
-
-
 @router.put("/sources/{connection_id}", response_model=schemas.ConnectionOut)
 async def update(
     connection_id: Identifier,
