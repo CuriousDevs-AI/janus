@@ -330,6 +330,57 @@ async def test_group_finance_sees_money_and_a_co_owner_stays_on_removal(
     view = (await client.get("/v1/portfolio/summary", headers=finance)).json()["companies"]
     assert view[0]["money"]["receivable"] == "0.00"
 
+    # Group finance sees money and changes nothing: every write is refused before it is made.
+    url = f"/v1/portfolio/companies/{owner.tenant_id}"
+    last = (today_ist().replace(day=1) - timedelta(days=1)).replace(day=1)
+    doc = await client.post(
+        f"{url}/documents", headers=owner.headers, json={"kind": "licence", "name": "Licence"}
+    )
+    document = f"{url}/documents/{doc.json()['id']}"
+    writes: list[tuple[str, str, dict[str, Any]]] = [
+        ("PUT", f"{url}/registration", {"json": {}}),
+        ("PUT", f"{url}/compliance", {"json": {"gstFiling": "monthly"}}),
+        ("PUT", f"{url}/filings/gstr3b_{last:%Y-%m}", {"json": {"filedOn": f"{last:%Y-%m}-20"}}),
+        ("DELETE", f"{url}/filings/gstr3b_{last:%Y-%m}", {}),
+        ("POST", f"{url}/payroll", {"json": {"month": f"{last:%Y-%m}"}}),
+        (
+            "POST",
+            f"{url}/bank-statement",
+            {"json": {"account": "HDFC", "rows": [{"date": f"{last:%Y-%m}-02", "amount": "1"}]}},
+        ),
+        (
+            "POST",
+            f"{url}/history",
+            {"json": {"source": "tally", "months": [{"month": f"{last:%Y-%m}", "sales": "1"}]}},
+        ),
+        (
+            "POST",
+            f"{url}/history/customers",
+            {
+                "json": {
+                    "source": "tally",
+                    "rows": [{"month": f"{last:%Y-%m}", "customer": "Sai", "sales": "1"}],
+                }
+            },
+        ),
+        ("POST", f"{url}/documents", {"json": {"kind": "licence", "name": "Other"}}),
+        ("PUT", document, {"json": {"kind": "licence", "name": "Renamed"}}),
+        ("PUT", f"{document}/file", {"files": {"file": ("a.pdf", b"%PDF-1.4", "application/pdf")}}),
+        ("DELETE", f"{document}/file", {}),
+        ("DELETE", document, {}),
+        ("PUT", f"{url}/logo", {"files": {"file": ("l.png", b"\x89PNG\r\n\x1a\n", "image/png")}}),
+        ("DELETE", f"{url}/logo", {}),
+    ]
+    for method, path, body in writes:
+        refused = await client.request(method, path, headers=finance, **body)
+        assert refused.status_code == 403, (method, path, refused.text)
+    after = (await client.get("/v1/portfolio/summary", headers=finance)).json()["companies"][0]
+    assert after["registration"] is None and after["complianceSetUp"] is False
+    assert [item["name"] for item in after["documents"]] == ["Licence"]
+    # Reading what a payroll would post stays open to her.
+    preview = await client.get(f"{url}/payroll/{last:%Y-%m}", headers=finance)
+    assert preview.status_code == 200, preview.text
+
     await client.post(
         "/v1/portfolio/access",
         headers=owner.headers,
@@ -463,7 +514,9 @@ async def test_the_digest_setting_and_what_it_says(
     owner = await signup(client, mailbox)
     agent = await accept_new(client, await invite(client, mailbox, owner, "agent@example.com"))
     assert (await client.get("/v1/portfolio/digest", headers=agent)).status_code == 403
-    assert (await client.put("/v1/portfolio/digest", headers=agent, json={"enabled": True})).status_code == 403
+    assert (
+        await client.put("/v1/portfolio/digest", headers=agent, json={"enabled": True})
+    ).status_code == 403
 
     off = (await client.get("/v1/portfolio/digest", headers=owner.headers)).json()
     assert off == {"enabled": False, "eligible": True, "nextDueAt": None, "lastSentAt": None}

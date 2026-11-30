@@ -54,9 +54,9 @@ export function useRoles() {
   const session = useSession();
   const preview = React.useContext(PreviewRole);
   const role = (item: PortfolioCompany) => preview ?? session.tenants.find((tenant) => tenant.id === item.id)?.role;
-  // Editing registration, documents, salaries and statements needs money; previewing a view role
-  // never edits.
-  const edits = ["owner", "group_admin", "company_admin", "finance_manager"];
+  // Editing registration, documents, salaries and statements; previewing a view role never edits.
+  // The same list as MONEY_EDITORS in backend/janus_api/portfolio/access.py.
+  const edits = ["owner", "admin", "group_admin", "company_admin", "finance_manager"];
   return { owns: (item: PortfolioCompany) => role(item) === "owner", shares: (item: PortfolioCompany) => !preview && (role(item) === "owner" || role(item) === "group_admin"), handlesMoney: (item: PortfolioCompany) => !preview && edits.includes(role(item) ?? "") };
 }
 

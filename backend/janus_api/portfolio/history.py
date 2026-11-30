@@ -11,7 +11,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
 from janus_api.finance import service as finance_service
 from janus_api.portfolio import schemas
-from janus_api.portfolio.access import enter_company
+from janus_api.portfolio.access import EDITS_MONEY, enter_company
 from janus_api.portfolio.periods import today_ist
 
 
@@ -37,7 +37,7 @@ async def import_months(
             )
         )
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         return await finance_service.import_history(db, tenant_id, user_id, data.source, months, ip)
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)
@@ -59,7 +59,7 @@ async def import_customers(
             raise ApiError("month_not_over", "Only finished months can be imported.", 422)
         rows.append((first, row.customer, int(Decimal(row.sales) * 100)))
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         return await finance_service.import_customer_history(
             db, tenant_id, user_id, data.source, rows, ip
         )

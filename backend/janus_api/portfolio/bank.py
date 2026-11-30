@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.core.tenancy import set_context
 from janus_api.finance import service as finance_service
 from janus_api.portfolio import schemas
-from janus_api.portfolio.access import enter_company
+from janus_api.portfolio.access import EDITS_MONEY, enter_company
 
 
 def _paise(value: str) -> int:
@@ -25,7 +25,7 @@ async def import_statement(
     ip: str | None,
 ) -> schemas.BankImported:
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         seen: set[tuple[str, str, int]] = set()
         deduped = []
         for row in data.rows:

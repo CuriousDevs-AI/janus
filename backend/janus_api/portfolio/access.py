@@ -36,6 +36,12 @@ ROLE_NAMES = {
     "group_finance": "Group finance",
     "group_analyst": "Read-only",
 }
+# `enter_company`'s need for changing a company's records from the Portfolio (registration, filings,
+# documents, payroll, statements, history, logo). Seeing money (`portfolio:finance`) is not enough:
+# Group finance sees it and changes nothing. Kept the same as `edits` in
+# features/portfolio/lib/companies.ts.
+EDITS_MONEY = "edits_money"
+MONEY_EDITORS = frozenset({"owner", "admin", "group_admin", "company_admin", "finance_manager"})
 
 
 async def readable_companies(db: AsyncSession, user_id: int) -> list[int]:
@@ -46,7 +52,8 @@ async def readable_companies(db: AsyncSession, user_id: int) -> list[int]:
 async def enter_company(db: AsyncSession, user_id: int, company_id: str, need: str) -> int:
     """Moves the session's context into one company and checks the person's role there.
 
-    `need` is "owner" or a permission. The caller returns the context to its own company.
+    `need` is "owner", `EDITS_MONEY` or a permission. The caller returns the context to its own
+    company.
     """
     if not company_id.isdigit():
         raise ApiError("not_found", "Company not found.", 404)
@@ -55,7 +62,12 @@ async def enter_company(db: AsyncSession, user_id: int, company_id: str, need: s
         raise ApiError("not_found", "Company not found.", 404)
     await set_context(db, user_id=user_id, tenant_id=tenant_id)
     _, role = await org_service.membership(db, user_id, tenant_id)
-    allowed = role.name == "owner" if need == "owner" else need in role.permissions
+    if need == "owner":
+        allowed = role.name == "owner"
+    elif need == EDITS_MONEY:
+        allowed = role.name in MONEY_EDITORS and "portfolio:finance" in role.permissions
+    else:
+        allowed = need in role.permissions
     if not allowed:
         raise ApiError("forbidden", "Your role in this company cannot change this.", 403)
     return tenant_id

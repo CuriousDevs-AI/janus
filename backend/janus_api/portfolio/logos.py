@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
-from janus_api.portfolio.access import enter_company
+from janus_api.portfolio.access import EDITS_MONEY, enter_company
 from janus_api.portfolio.models import PortfolioLogo
 
 MAX_SIZE = 200 * 1024
@@ -42,7 +42,7 @@ async def save(
         raise ApiError("file_too_large", "Logo must be under 200 KB.", 413)
     content_type = _detect(data)
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         row = await db.scalar(select(PortfolioLogo).where(PortfolioLogo.tenant_id == tenant_id))
         if row is None:
             row = PortfolioLogo(tenant_id=tenant_id, uploaded_by=user_id)
@@ -62,7 +62,7 @@ async def remove(
     company_id: str,
 ) -> None:
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         await db.execute(delete(PortfolioLogo).where(PortfolioLogo.tenant_id == tenant_id))
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)
