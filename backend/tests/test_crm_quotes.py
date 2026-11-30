@@ -914,6 +914,11 @@ async def test_the_customer_accepts_on_the_link_with_evidence(
     assert stored and stored != token and found == 0
 
     base = f"/v1/public/quotes/{token}"
+    # The seller checking their own link, signed in, is not the customer opening it.
+    own = await client.get(base, headers=owner.headers)
+    assert own.status_code == 200, own.text
+    unseen = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
+    assert unseen["viewCount"] == 0 and unseen["firstViewedAt"] is None
     first = await client.get(base)
     assert first.status_code == 200, first.text
     view = first.json()

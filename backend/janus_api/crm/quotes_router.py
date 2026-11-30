@@ -8,7 +8,14 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core import gst
-from janus_api.core.deps import CurrentActor, Db, request_device, request_ip, require
+from janus_api.core.deps import (
+    Credentials,
+    CurrentActor,
+    Db,
+    request_device,
+    request_ip,
+    require,
+)
 from janus_api.core.errors import ApiError
 from janus_api.crm import quote_schemas as qs
 from janus_api.crm import quotes, quotes_doc, quotes_public, quotes_send
@@ -257,8 +264,13 @@ async def quote_pdf(
 
 
 @public.get("/{token}", response_model=qs.PublicQuoteOut)
-async def public_view(token: str, db: Db, request: Request) -> qs.PublicQuoteOut:
-    return await quotes_public.view(db, token, request_ip(request), request_device(request))
+async def public_view(
+    token: str, db: Db, request: Request, credentials: Credentials
+) -> qs.PublicQuoteOut:
+    # The web server passes on the viewer's Janus sign-in, if any, so the company's own people
+    # opening the link are not counted as the customer.
+    access = credentials.credentials if credentials else None
+    return await quotes_public.view(db, token, request_ip(request), request_device(request), access)
 
 
 @public.get("/{token}/pdf")

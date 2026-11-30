@@ -15,13 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
-from janus_api.core.security import now
+from janus_api.core.security import decode_access, now
 from janus_api.core.tenancy import set_context
 from janus_api.crm import notifications, quotes, quotes_doc
 from janus_api.crm import quote_schemas as qs
 from janus_api.crm.notifications import Kind
 from janus_api.crm.quote_models import CrmQuote, CrmQuoteEvent, CrmQuoteVersion
 from janus_api.crm.quotes_send import token_hash
+from janus_api.org import overview as org
 
 GETS_PER_HOUR = 30
 POSTS_PER_HOUR = 5
@@ -125,10 +126,27 @@ async def _notify(db: AsyncSession, quote: CrmQuote, kind: Kind, detail: str = "
     await notifications.quote_answered(db, quote, kind, detail)
 
 
-async def view(db: AsyncSession, token: str, ip: str | None, user_agent: str) -> qs.PublicQuoteOut:
+async def _own_team(db: AsyncSession, tenant_id: int, access: str | None) -> bool:
+    """Whether the link is opened by someone signed in to Janus as a member of the quote's own
+    company: a salesperson checking what the customer sees is not the customer."""
+    if not access:
+        return False
+    try:
+        user_id, _, _ = decode_access(access)
+    except ApiError:
+        return False
+    return await org.active_role(db, tenant_id, user_id) is not None
+
+
+async def view(
+    db: AsyncSession, token: str, ip: str | None, user_agent: str, access: str | None = None
+) -> qs.PublicQuoteOut:
     quote = await _quote(db, token)
     _count(quote, "get")
     row = await _version(db, quote)
+    if await _own_team(db, quote.tenant_id, access):
+        await db.flush()
+        return await _out(db, quote, row)
     since = now() - timedelta(minutes=30)
     seen = await db.scalar(
         select(CrmQuoteEvent.id)
