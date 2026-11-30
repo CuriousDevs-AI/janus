@@ -156,6 +156,12 @@ async def settings(data: schemas.ReviewIn, actor: Manager, db: Db) -> schemas.Re
     return data
 
 
+@router.get("/semantic", response_model=schemas.SemanticOut)
+async def semantic(actor: Reader, db: Db) -> schemas.SemanticOut:
+    """Whether search by meaning is on, how many passages are embedded, or which keys it needs."""
+    return await service.semantic(db)
+
+
 @router.post("/search", response_model=schemas.SearchOut)
 async def search(data: schemas.SearchIn, actor: Reader, db: Db) -> schemas.SearchOut:
     """Free: matching passages only, no model."""

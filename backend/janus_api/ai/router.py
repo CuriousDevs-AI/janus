@@ -53,6 +53,27 @@ async def test_connection(
     return await service.test_connection(db, provider)
 
 
+@router.post("/setup/{provider}", response_model=schemas.SetupOut)
+async def guided_setup(
+    provider: schemas.Provider,
+    data: schemas.SetupIn,
+    actor: AIManager,
+    db: Db,
+    request: Request,
+) -> schemas.SetupOut:
+    """Turn on AI with one key: Janus lists the provider's models for it, picks the first that
+    answers (or the one chosen) and saves it. Also the one-click switch from a retired model."""
+    return await service.setup(
+        db, actor.session.tenant_id, actor.user.id, provider, data, request_ip(request)
+    )
+
+
+@router.get("/status", response_model=schemas.StatusOut)
+async def ai_status(actor: CurrentActor, db: Db) -> schemas.StatusOut:
+    """Whether AI is on for the company, for every AI surface's "Turn on AI" card. No key."""
+    return await service.status(db, "ai:manage" in actor.permissions)
+
+
 @router.get("/usage/summary", response_model=usage_summary.UsageSummary)
 async def usage_month(
     actor: AIManager,
