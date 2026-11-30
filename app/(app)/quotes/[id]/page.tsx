@@ -20,6 +20,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { QuoteEditor } from "./editor";
 import { SendDialog } from "./send-dialog";
+import { PriceBookPanel } from "./price-book-panel";
+import { SignaturePanel } from "./signature-panel";
 
 const EVENT_LABEL: Record<string, string> = {
   created: "Made", edited: "Edited", revised: "Revised", sent: "Sent", viewed: "Opened by the customer",
@@ -27,6 +29,8 @@ const EVENT_LABEL: Record<string, string> = {
   approval_requested: "Approval asked", approved: "Discount approved", approval_rejected: "Discount not approved",
   hsn_corrected: "HSN/SAC added", reminder_sent: "Reminder sent", reminder_skipped: "Reminder not sent",
   reminders_paused: "Reminders paused", reminders_resumed: "Reminders resumed",
+  sign_code_sent: "Signing code emailed", sign_code_failed: "Wrong signing code",
+  signed: "Signed by the customer", countersigned: "Countersigned",
 };
 const CHANNEL: Record<string, string> = { email: "by email", whatsapp: "on WhatsApp", manual: "outside Janus" };
 
@@ -145,7 +149,7 @@ export default function QuotePage({ params }: { params: Promise<{ id: string }> 
 
   const statusLine =
     q.status === "accepted"
-      ? `Accepted ${q.acceptedVia === "link" ? `by ${q.acceptedByName ?? "the customer"} via link` : "(recorded by hand)"} · ${formatMoment(q.acceptedAt)}${q.acceptanceIp ? ` · from ${q.acceptanceIp}` : ""}`
+      ? `Accepted ${q.acceptedVia === "esign" ? `and signed electronically by ${q.acceptedByName ?? "the customer"}` : q.acceptedVia === "link" ? `by ${q.acceptedByName ?? "the customer"} via link` : "(recorded by hand)"} · ${formatMoment(q.acceptedAt)}${q.acceptanceIp ? ` · from ${q.acceptanceIp}` : ""}`
       : q.status === "rejected" ? `Declined ${formatMoment(q.declinedAt)}${q.declineReason ? `: ${q.declineReason}` : ""}`
       : q.status === "cancelled" ? `Cancelled ${formatMoment(q.cancelledAt)}${q.cancelReason ? `: ${q.cancelReason}` : ""}`
       : q.status === "expired" ? `Expired ${formatMoment(q.expiredAt)}. Revise it to send again.`
@@ -213,7 +217,7 @@ export default function QuotePage({ params }: { params: Promise<{ id: string }> 
                       <p className="font-medium">{i + 1}. {l.description}{l.kind === "charge" && <span className="ml-1 text-xs font-normal text-muted-foreground">charge</span>}</p>
                       {l.details && <p className="text-xs text-muted-foreground">{l.details}</p>}
                       <p className="text-xs text-muted-foreground">
-                        {Number(l.quantity)} {l.unit ?? ""} × {rupees(l.unitPrice)}{l.discount !== "0.00" ? ` · less ${rupees(l.discount)}` : ""} · GST {Number(l.gstRate)}% · {l.hsn ? `HSN/SAC ${l.hsn}` : <span className="text-warning">no HSN/SAC</span>}
+                        {Number(l.quantity)} {l.unit ?? ""} × {rupees(l.unitPrice)}{l.listPrice && l.listPrice !== l.unitPrice ? ` (book ${rupees(l.listPrice)})` : ""}{l.discount !== "0.00" ? ` · less ${rupees(l.discount)}` : ""} · GST {Number(l.gstRate)}% · {l.hsn ? `HSN/SAC ${l.hsn}` : <span className="text-warning">no HSN/SAC</span>}
                       </p>
                     </div>
                     <p className="shrink-0 tabular-nums">{rupees(l.taxable)}</p>
@@ -230,6 +234,8 @@ export default function QuotePage({ params }: { params: Promise<{ id: string }> 
 
         <aside className="space-y-4 lg:sticky lg:top-4 lg:self-start">
           <Summary q={q} />
+          {(q.status === "accepted" || q.status === "sent") && <SignaturePanel key={`${q.id}-${q.status}-${q.lockVersion}`} quoteId={q.id} status={q.status} />}
+          {editing && <PriceBookPanel dealId={q.dealId} />}
           {q.approval.state !== "not_needed" && (
             <section className="space-y-1 border border-border bg-surface p-4 text-sm">
               <h2 className="font-semibold">Discount approval</h2>

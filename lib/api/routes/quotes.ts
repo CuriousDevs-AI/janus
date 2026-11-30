@@ -11,4 +11,9 @@ export const quotesRoutes: RegExp[] = [
   /^quotes\/\d+\/(refresh|duplicate|cancel|request-approval|approve|reject-approval|reminders|send|send-options|events)$/,
   /^quotes\/\d+\/items\/\d+\/hsn$/,
   /^gst\/rates$/,
+  // Price books, role discount limits and e-signatures (signed copies are files: app/print/quotes/[id]/signed).
+  /^price-books(\/(\d+|assign))?$/,
+  /^quotes\/discount-limits$/,
+  /^quotes\/\d+\/(price|signature|countersign)$/,
+  /^deals\/\d+\/price-book$/,
 ];

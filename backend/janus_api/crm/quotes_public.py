@@ -92,6 +92,10 @@ async def _out(db: AsyncSession, quote: CrmQuote, row: CrmQuoteVersion) -> qs.Pu
     seller = document.get("seller") or {}
     dead = _link_dead(quote) and quote.status != "accepted"
     responded = quote.accepted_at if quote.status == "accepted" else quote.declined_at
+    from janus_api.crm import quote_esign
+
+    signing = await quote_esign.public_state(db, quote, row.version)
+    can_respond = quote.status == "sent" and row.version == quote.version and not _expired(quote)
     return qs.PublicQuoteOut(
         company=seller.get("name") or (company.name if company else ""),
         number=quote.number,
@@ -110,6 +114,8 @@ async def _out(db: AsyncSession, quote: CrmQuote, row: CrmQuoteVersion) -> qs.Pu
         sellerPhone=seller.get("phone") or None,
         sha256=row.sha256,
         document={} if dead else document,
+        canSign=can_respond,
+        **signing,
     )
 
 

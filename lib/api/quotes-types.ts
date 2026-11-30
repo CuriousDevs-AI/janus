@@ -45,6 +45,9 @@ export interface QuoteLine {
   cgst: string;
   sgst: string;
   igst: string;
+  /** The price book's price this line is measured against: selling below it counts as a discount. */
+  listPrice?: string | null;
+  priceBookId?: string | null;
 }
 
 export interface RateRow { rate: string; taxable: string; cgst: string; sgst: string; igst: string }
@@ -103,7 +106,7 @@ export interface Quote {
   firstViewedAt: string | null;
   lastViewedAt: string | null;
   acceptedAt: string | null;
-  acceptedVia: "link" | "manual" | null;
+  acceptedVia: "link" | "esign" | "manual" | null;
   acceptedByName: string | null;
   acceptanceIp: string | null;
   acceptedVersion: number | null;
@@ -276,6 +279,105 @@ export interface PublicQuote {
   sellerPhone: string | null;
   sha256: string | null;
   document: QuoteDocument | Record<string, never>;
+  canSign: boolean;
+  signed: boolean;
+  signedBy: string | null;
+  signedAt: string | null;
+  countersigned: boolean;
+}
+
+/* Price books, discount limits by role, and e-signatures. */
+
+export interface PriceBook {
+  id: string;
+  name: string;
+  currency: string;
+  description: string;
+  isDefault: boolean;
+  active: boolean;
+  validFrom: string | null;
+  validTo: string | null;
+  live: boolean;
+  entryCount: number;
+  customerCount: number;
+  dealCount: number;
+  updatedAt: string | null;
+}
+
+export interface PriceBookEntry {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string | null;
+  catalogPrice: string;
+  minQty: string;
+  unitPrice: string;
+  validFrom: string | null;
+  validTo: string | null;
+  active: boolean;
+}
+
+export interface PriceBookLink { kind: "contact" | "deal"; recordId: string; label: string; priceBookId: string; priceBookName: string }
+
+export interface PriceBookDetail extends PriceBook { entries: PriceBookEntry[]; links: PriceBookLink[]; canEdit: boolean }
+
+export interface PriceBookApplies {
+  contactId: string | null;
+  dealBook: PriceBookLink | null;
+  customerBook: PriceBookLink | null;
+  defaultBookId: string | null;
+  defaultBookName: string | null;
+  effectiveBookId: string | null;
+  effectiveBookName: string | null;
+  source: "deal" | "customer" | "default" | "none";
+  canAssign: boolean;
+}
+
+export interface LinePrice {
+  productId: string;
+  quantity: string;
+  unitPrice: string;
+  listPrice: string | null;
+  catalogPrice: string;
+  priceBookId: string | null;
+  priceBookName: string | null;
+  source: "deal" | "customer" | "default" | "catalogue";
+  minQty: string | null;
+  note: string | null;
+}
+
+export interface DiscountLimits {
+  companyPct: string | null;
+  limits: { role: string; label: string; maxPct: string | null; canApprove: boolean }[];
+  canEdit: boolean;
+}
+
+export interface SignCheck { ok: boolean; message: string }
+
+export interface QuoteSignature {
+  party: "customer" | "company";
+  name: string;
+  email: string | null;
+  title: string | null;
+  signedAt: string;
+  otpVerifiedAt: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  pdfSha256: string;
+}
+
+export interface QuoteEsign {
+  signed: {
+    version: number;
+    originalPdfSha256: string;
+    signedPdfSha256: string | null;
+    signatures: QuoteSignature[];
+    originalCheck: SignCheck;
+    signedCheck: SignCheck;
+    canCountersign: boolean;
+    kind: string;
+  } | null;
+  aadhaar: SignCheck;
 }
 
 export const QUOTE_STATUS: Record<QuoteStatus, { label: string; tone: "neutral" | "info" | "success" | "danger" | "warning" }> = {

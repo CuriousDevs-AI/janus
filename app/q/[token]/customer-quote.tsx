@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Download, X } from "lucide-react";
+import { Check, Download, FileSignature, X } from "lucide-react";
 import type { PublicQuote, QuoteDocument } from "@/lib/api/quotes-types";
 import { formatDay, formatMoment, rupees } from "@/lib/api/quotes-types";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { SignaturePad } from "@/components/crm/signature-pad";
 import { QuoteDocumentView } from "../../print/quotes/quote-document";
 
 const REASONS = ["The price", "The timing", "We chose another supplier", "Something else"];
@@ -23,6 +24,12 @@ export function CustomerQuote({ token, initial }: { token: string; initial: Publ
   const [detail, setDetail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Electronic signature: typed name, drawn signature, and a code sent to their email.
+  const [mode, setMode] = useState<"sign" | "plain">("sign");
+  const [email, setEmail] = useState("");
+  const [signature, setSignature] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [codeSent, setCodeSent] = useState<{ sentTo: string; devNote: string | null } | null>(null);
   const doc = "number" in quote.document ? (quote.document as QuoteDocument) : null;
 
   async function respond(action: "accept" | "decline") {
@@ -55,12 +62,52 @@ export function CustomerQuote({ token, initial }: { token: string; initial: Publ
     }
   }
 
+  async function signStep(step: "start" | "sign") {
+    setBusy(true);
+    setError(null);
+    try {
+      const body = step === "start"
+        ? { step, name: name.trim(), email: email.trim(), version: quote.version }
+        : { step, name: name.trim(), email: email.trim(), version: quote.version, code: code.trim(), signature, agree };
+      const response = await fetch(`/q/${token}/sign`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        setError(data?.error?.code === "quote_revised"
+          ? "This quotation was updated. Reload the page to see the new version."
+          : data?.error?.message || "That did not go through. Please try again.");
+        return;
+      }
+      if (step === "start") {
+        setCodeSent({ sentTo: data.sentTo, devNote: data.devNote ?? null });
+        setCode("");
+      } else {
+        setQuote(data as PublicQuote);
+        setSheet(null);
+      }
+    } catch {
+      setError("We could not reach the server. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
   const contactLine = [quote.sellerPhone, quote.sellerEmail].filter(Boolean).join(" or ");
   let banner: React.ReactNode = null;
   if (quote.status === "accepted") {
     banner = (
       <p className="border border-success/40 bg-success/10 px-3 py-2 text-sm">
         Accepted on {formatMoment(quote.respondedAt)}{quote.respondedBy ? ` by ${quote.respondedBy}` : ""}. {quote.company} has been told.
+        {quote.signed && (
+          <>
+            {" "}Signed electronically{quote.countersigned ? ` and countersigned by ${quote.company}` : ""}.{" "}
+            <a className="font-medium underline" href={`/q/${token}/signed-pdf`}>Download the signed copy</a>
+          </>
+        )}
       </p>
     );
   } else if (quote.status === "rejected") {
@@ -112,7 +159,56 @@ export function CustomerQuote({ token, initial }: { token: string; initial: Publ
 
       <Dialog open={sheet !== null} onOpenChange={(open) => { if (!open) { setSheet(null); setError(null); } }}>
         <DialogContent className="sm:max-w-lg">
-          {sheet === "accept" ? (
+          {sheet === "accept" && mode === "sign" ? (
+            <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void signStep(codeSent ? "sign" : "start"); }}>
+              <DialogHeader>
+                <DialogTitle>Sign and accept quotation {quote.number}</DialogTitle>
+                <DialogDescription>{rupees(quote.total)} including GST, as shown above.</DialogDescription>
+              </DialogHeader>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="s-name">Your full name</Label>
+                  <Input id="s-name" autoComplete="name" required minLength={2} maxLength={120} value={name} disabled={!!codeSent} onChange={(e) => setName(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="s-email">Your email</Label>
+                  <Input id="s-email" type="email" autoComplete="email" required maxLength={320} value={email} disabled={!!codeSent} onChange={(e) => setEmail(e.target.value)} />
+                </div>
+              </div>
+              <SignaturePad onChange={setSignature} />
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={agree} onChange={(e) => setAgree(e.target.checked)} />
+                I accept this quotation and its terms on behalf of {doc?.billTo.company || doc?.billTo.name || "my company"}, and agree to sign it electronically.
+              </label>
+              {codeSent && (
+                <div className="space-y-1.5 border border-border bg-surface-2 p-3">
+                  <Label htmlFor="s-code">Code sent to {codeSent.sentTo}</Label>
+                  <Input id="s-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
+                  <p className="text-[11px] text-muted-foreground">
+                    It works for 10 minutes.{" "}
+                    <button type="button" className="underline" disabled={busy} onClick={() => void signStep("start")}>Send a new code</button>
+                  </p>
+                  {codeSent.devNote && <p className="text-[11px] text-warning">{codeSent.devNote}</p>}
+                </div>
+              )}
+              <p className="text-[11px] text-muted-foreground">
+                This is an electronic signature with an audit trail: your name, drawing, email, IP address, browser, the time and a fingerprint (SHA-256) of this exact PDF are recorded. It is not an Aadhaar eSign or a Digital Signature Certificate.
+              </p>
+              {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+              {codeSent ? (
+                <Button type="submit" className="w-full gap-1.5" disabled={busy || code.length !== 6 || !signature || !agree}>
+                  <FileSignature className="size-4" /> {busy ? "Signing…" : "Sign and accept"}
+                </Button>
+              ) : (
+                <Button type="submit" className="w-full" disabled={busy || name.trim().length < 2 || !validEmail || !signature || !agree}>
+                  {busy ? "Sending…" : "Email me a code"}
+                </Button>
+              )}
+              <button type="button" className="w-full text-center text-xs text-muted-foreground underline" onClick={() => { setMode("plain"); setError(null); }}>
+                Accept without signing
+              </button>
+            </form>
+          ) : sheet === "accept" ? (
             <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void respond("accept"); }}>
               <DialogHeader>
                 <DialogTitle>Accept quotation {quote.number}</DialogTitle>
@@ -134,6 +230,9 @@ export function CustomerQuote({ token, initial }: { token: string; initial: Publ
               <Button type="submit" className="w-full" disabled={busy || name.trim().length < 2 || !agree}>
                 {busy ? "Accepting…" : "Accept"}
               </Button>
+              <button type="button" className="w-full text-center text-xs text-muted-foreground underline" onClick={() => { setMode("sign"); setError(null); }}>
+                Sign electronically instead
+              </button>
             </form>
           ) : (
             <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void respond("decline"); }}>

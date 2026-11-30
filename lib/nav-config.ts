@@ -135,7 +135,7 @@ export const crmNavSections: NavSection[] = [
       // Sections and order of the company's own fields on lead, deal, customer and custom pages.
       { label: "Page Layouts", href: "/page-layouts", icon: LayoutTemplate, requiredPermission: "settings:manage" },
       // The product catalogue (/products) is opened from here: quotes and deals pick from it.
-      { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage", alsoFor: ["/products"] },
+      { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage", alsoFor: ["/products", "/quotes/price-books"] },
     ],
   },
 ];

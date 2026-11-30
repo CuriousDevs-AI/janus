@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { CrmProduct } from "@/lib/api/types";
-import type { Quote, QuoteParty, SupplyType } from "@/lib/api/quotes-types";
+import type { LinePrice, Quote, QuoteParty, SupplyType } from "@/lib/api/quotes-types";
 import { CHECK_RATES, GST_RATES, SUPPLY_TYPES, UNITS, previewTotals, rupees } from "@/lib/api/quotes-types";
 import { CatalogueLink } from "@/components/crm/catalogue-link";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,9 @@ interface Line {
   discountKind: "pct" | "amount";
   discountValue: string;
   gstRate: string;
+  /** The price book's price for this product and quantity (the server checks it again on save). */
+  listPrice: string | null;
+  bookNote: string | null;
 }
 
 const PARTY_FIELDS: (keyof QuoteParty)[] = ["name", "company", "address", "city", "state", "pin", "gstin", "email", "phone"];
@@ -54,6 +57,8 @@ function fromQuote(q: Quote): Line[] {
     discountKind: i.discountKind,
     discountValue: trimNumber(i.discountValue),
     gstRate: trimNumber(i.gstRate),
+    listPrice: i.listPrice ?? null,
+    bookNote: null,
   }));
 }
 
@@ -108,9 +113,22 @@ export function QuoteEditor({ quote, states, onSaved, sellerState }: { quote: Qu
   const highest = lines.filter((l) => l.kind === "item").reduce((m, l) => Math.max(m, Number(l.gstRate) || 0), 0);
 
   const update = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, n) => (n === i ? { ...l, ...patch } : l)));
+  /** The book price for a product line at its quantity: the deal's, the customer's or the default book. */
+  async function bookPrice(i: number, productId: string, quantity: string) {
+    if (!(Number(quantity) > 0)) return;
+    try {
+      const price = await api<LinePrice>(`/quotes/${quote.id}/price?productId=${productId}&quantity=${encodeURIComponent(quantity)}`);
+      const where = price.priceBookName ? `${price.priceBookName}${price.minQty && Number(price.minQty) > 1 ? `, from ${price.minQty}` : ""}` : null;
+      const note = [where && `Price book: ${where}`, price.note].filter(Boolean).join(". ") || null;
+      setLines((ls) => ls.map((l, n) => (n === i && l.productId === productId ? { ...l, unitPrice: price.unitPrice, listPrice: price.listPrice, bookNote: note } : l)));
+    } catch {
+      // The catalogue price stays; the server measures the line against the book on save.
+    }
+  }
   function pick(i: number, productId: string) {
     const p = products.data?.find((x) => x.id === productId);
-    if (!p) return update(i, { productId: null });
+    if (!p) return update(i, { productId: null, listPrice: null, bookNote: null });
+    void bookPrice(i, p.id, lines[i]?.quantity || "1");
     update(i, {
       productId: p.id,
       description: p.name,
@@ -127,7 +145,7 @@ export function QuoteEditor({ quote, states, onSaved, sellerState }: { quote: Qu
       {
         key: key(), kind, productId: null, description: kind === "charge" ? "Freight" : "", details: "",
         hsn: kind === "charge" ? (ls.find((l) => l.kind === "item" && Number(l.gstRate) === highest)?.hsn ?? "") : "",
-        unit: "", quantity: "1", unitPrice: "0", discountKind: "pct", discountValue: "0",
+        unit: "", quantity: "1", unitPrice: "0", discountKind: "pct", discountValue: "0", listPrice: null, bookNote: null,
         // A charge (freight, packing) takes the main supply's rate: composite supply.
         gstRate: kind === "charge" ? String(highest || 18) : "18",
       },
@@ -251,7 +269,8 @@ export function QuoteEditor({ quote, states, onSaved, sellerState }: { quote: Qu
                 <div className="space-y-0.5"><Label className="text-[10px] text-muted-foreground">HSN/SAC</Label>
                   <Input aria-label={`Line ${i + 1} HSN or SAC`} inputMode="numeric" className={`h-8 text-xs ${!l.hsn ? "border-warning" : ""}`} placeholder="9403" value={l.hsn} onChange={(e) => update(i, { hsn: e.target.value.replace(/\D/g, "").slice(0, 8) })} /></div>
                 <div className="space-y-0.5"><Label className="text-[10px] text-muted-foreground">Qty</Label>
-                  <Input aria-label={`Line ${i + 1} quantity`} type="number" min="0.001" step="any" className="h-8 text-xs" value={l.quantity} onChange={(e) => update(i, { quantity: e.target.value })} /></div>
+                  <Input aria-label={`Line ${i + 1} quantity`} type="number" min="0.001" step="any" className="h-8 text-xs" value={l.quantity} onChange={(e) => update(i, { quantity: e.target.value })}
+                    onBlur={() => { if (l.productId && (l.listPrice === null || Number(l.unitPrice) === Number(l.listPrice))) void bookPrice(i, l.productId, l.quantity); }} /></div>
                 <div className="space-y-0.5"><Label className="text-[10px] text-muted-foreground">Unit</Label>
                   <Input aria-label={`Line ${i + 1} unit`} list="quote-units" className="h-8 text-xs" maxLength={10} value={l.unit} onChange={(e) => update(i, { unit: e.target.value.toUpperCase() })} /></div>
                 <div className="space-y-0.5"><Label className="text-[10px] text-muted-foreground">Rate (₹)</Label>
@@ -271,6 +290,14 @@ export function QuoteEditor({ quote, states, onSaved, sellerState }: { quote: Qu
                   <p className="h-8 pt-1.5 text-sm font-medium tabular-nums">{rupees(preview.perLine[i] / 100)}</p></div>
               </div>
               {!l.hsn && <p className="text-[11px] text-warning">Needs an HSN/SAC code before it can be sent.</p>}
+              {(l.bookNote || l.listPrice) && (
+                <p className="text-[11px] text-muted-foreground">
+                  {l.bookNote ?? (l.listPrice ? `Book price ${rupees(l.listPrice)}` : "")}
+                  {l.listPrice && Number(l.unitPrice) < Number(l.listPrice) && (
+                    <span className="text-warning"> · {(100 - (Number(l.unitPrice) / Number(l.listPrice)) * 100).toFixed(1)}% below the book price ({rupees(l.listPrice)}): counts toward your discount limit.</span>
+                  )}
+                </p>
+              )}
             </li>
           ))}
         </ol>
