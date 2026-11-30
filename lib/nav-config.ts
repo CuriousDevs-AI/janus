@@ -120,6 +120,8 @@ export const crmNavSections: NavSection[] = [
       { label: "Notifications", href: "/notifications", icon: Bell },
       { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
+      // How leads are scored and graded Hot, Warm or Cold: rules, a learned model, or both.
+      { label: "Lead Scoring", href: "/lead-scoring", icon: Gauge, requiredPermission: "settings:manage" },
       // The product catalogue (/products) is opened from here: quotes and deals pick from it.
       { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage", alsoFor: ["/products"] },
     ],

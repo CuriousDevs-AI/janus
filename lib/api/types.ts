@@ -115,6 +115,9 @@ export interface Lead {
   lostCategory?: import("@/lib/lost-reasons").LostCategory | null;
   lostReason?: string;
   lostAt?: string | null;
+  /** The stored lead score and grade; null until the worker has scored it. */
+  score?: number | null;
+  grade?: LeadGrade | null;
 }
 export interface Contact {
   id: string;
@@ -669,11 +672,28 @@ export interface CustomerListRow {
   tags: CrmTag[];
 }
 
+export type LeadGrade = "hot" | "warm" | "cold";
+
+/** One push up or down on a lead score: "Came from IndiaMART" +10. */
+export interface ScoreReason {
+  key: string;
+  label: string;
+  points: number;
+}
+
+/** GET /leads/{id}/score: the stored score, its grade and why (crm/scoring.py). */
 export interface LeadScore {
   leadId: string;
   score: number;
-  scoreFactors: Record<string, number>;
+  factors: Record<string, number>;
   calculatedAt: string;
+  grade: LeadGrade | null;
+  reasons: ScoreReason[];
+  /** How it was really made: a learned or blend model without enough history scores by rules. */
+  method: "rules" | "learned" | "blend";
+  rulesScore: number | null;
+  learnedScore: number | null;
+  modelVersion: number;
 }
 
 export interface SalesTarget {
