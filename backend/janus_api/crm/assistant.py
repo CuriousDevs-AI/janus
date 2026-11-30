@@ -17,18 +17,18 @@ so "add a follow-up task" is a task, not the list of follow-ups.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from datetime import timedelta
+from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.ai import service as ai
 from janus_api.core.errors import ApiError
 from janus_api.crm import analytics as engine
-from janus_api.crm.models import Activity, Deal, Lead, LeadScore
+from janus_api.crm.models import Activity, Contact, Deal, Lead, LeadScore
 from janus_api.knowledge import retrieve
 from janus_api.knowledge import service as knowledge
 
@@ -37,30 +37,135 @@ if TYPE_CHECKING:
     from janus_api.crm.action_rules import Needs
     from janus_api.crm.ai_actions import ActionOut
 
-Intent = Literal["stuck", "followups", "top_leads", "not_contacted", "numbers", "losses"]
+Intent = Literal[
+    "stuck",
+    "cold_leads",
+    "followups",
+    "top_leads",
+    "not_contacted",
+    "numbers",
+    "losses",
+    "stages",
+    "reps",
+    "sources",
+    "leads_in",
+    "top_customers",
+]
 
-# Words people use, in English and Hinglish. The first match wins, so the specific come first.
-INTENTS: list[tuple[Intent, re.Pattern[str]]] = [
-    ("stuck", re.compile(r"\b(stuck|stall\w*|slipp\w*|atk\w*|ruk\w*|cold|dead|pending deal\w*)\b")),
-    (
+_SOURCE_NAMES = (
+    r"indiamart|india ?mart|justdial|just ?dial|website|web ?form|whatsapp|meta|facebook"
+    r"|instagram|referral|csv|webhook|tradeindia|trade ?india"
+)
+_PERIOD_WORDS = (
+    r"\b(today|aaj|yesterday|this week|last week|this month|last month|is (hafte|mahine)"
+    r"|pichh?le (hafte|mahine))\b"
+)
+_BY_PERSON = (
+    r"\b(by|per|each|every|har|for each|across)\s+(sales\s?)?(reps?|salespe\w*|sales ?persons?"
+    r"|persons?|people|members?|owners?|executives?|team members?)\b|\brep[\s-]?wise\b"
+    r"|\bperson[\s-]?wise\b|\bleader\s?board\b|\bteam[\s-]?wise\b"
+    r"|\bwho (has )?(won|sold|closed) (the )?most\b|\bper head\b"
+)
+
+
+@dataclass(frozen=True)
+class Rule:
+    """An intent applies only when its own words are there (`needs`). The best score wins, and on
+    a tie the earlier (more specific) rule does. A common word alone, such as "today" or "sales",
+    never decides: "what's the weather today" fits nothing."""
+
+    intent: Intent
+    needs: re.Pattern[str]
+    weight: int
+    boost: re.Pattern[str] | None = None
+
+
+# Words people use, in English and Hinglish.
+RULES: list[Rule] = [
+    Rule(
         "not_contacted",
         re.compile(
             r"\b(not (been )?(contacted|called)|uncontacted|untouched|contact nahi|no contact"
             r"|waiting|nobody (has )?(contacted|called)|no one (has )?(contacted|called)"
             r"|call nahi|kisi ne call)\b"
         ),
+        5,
     ),
-    (
+    Rule(
+        "stuck",
+        re.compile(
+            r"\b(stuck|stall\w*|slipp\w*|atk\w*|ruk\w*|pending deals?)\b"
+            r"|\b(cold|dead|quiet)\s+(open\s+)?deals?\b"
+        ),
+        4,
+        re.compile(r"\bdeals?\b"),
+    ),
+    Rule(
+        "cold_leads",
+        re.compile(
+            r"\b(cold|dead|quiet|thand\w*|inactive|neglected|ignored|forgotten)\b(\s+\w+)?"
+            r"\s+leads?\b|\bleads?\b.*\b(gone cold|no activity|not touched)\b"
+        ),
+        4,
+    ),
+    Rule(
+        "top_customers",
+        re.compile(
+            r"\b(top|biggest|best|largest|leading|highest|sabse bad\w*)\b(\s+\d+)?\s+"
+            r"(customers?|clients?|accounts?|buyers?|grahak)\b"
+            r"|\b(customers?|clients?)\b.*\bby (revenue|value|sales|won)\b"
+        ),
+        4,
+    ),
+    Rule("stages", re.compile(r"\bstages?\b|\bstage[\s-]?wise\b"), 4),
+    Rule("reps", re.compile(_BY_PERSON), 4),
+    Rule("top_leads", re.compile(r"\b(top|hot|best|important|priority|sabse|achh?e)\b.*\blead"), 4),
+    Rule(
         "followups",
-        re.compile(r"\b(follow[\s-]?ups?|today|aaj|due|overdue|call karn\w*|remind\w*|task\w*)\b"),
+        re.compile(
+            r"\b(follow[\s-]?ups?|overdue|due|call karn\w*|calls? to make|remind\w*|tasks?"
+            r"|to-?dos?|pending calls?)\b"
+        ),
+        3,
+        re.compile(r"\b(today|aaj|kal|tomorrow)\b"),
     ),
-    ("top_leads", re.compile(r"\b(top|hot|best|important|priority|sabse|achh?e)\b.*\blead")),
-    ("losses", re.compile(r"\b(lost|lose|losing|haar\w*|kyu(n)? gaye|reason)\b")),
-    (
+    Rule(
+        "leads_in",
+        re.compile(
+            r"\b(how many|kitne|kitni|number of|count of)\b(\s+\w+){0,2}\s+leads?\b"
+            r"|\bleads?\b(\s+\w+){0,3}?\s+(came|come|coming|got|get|received|arrived|aaye|aaya"
+            r"|aayi|mile|mila)\b"
+            r"|\bnew leads\s+(today|yesterday|this week|aaj)\b"
+        ),
+        3,
+        re.compile(_PERIOD_WORDS),
+    ),
+    Rule(
+        "sources",
+        re.compile(
+            r"\bsources?\b|\b(from|via|through|on)\s+(" + _SOURCE_NAMES + r")\b"
+            r"|\b(" + _SOURCE_NAMES + r")\s+(se|leads?)\b|\bkahan se\b|\b(come|came) from\b"
+        ),
+        3,
+    ),
+    Rule(
+        "losses",
+        re.compile(r"\b(lost|lose|losing|loss(es)?|haar\w*|kyu(n)? gaye|reasons?)\b"),
+        3,
+    ),
+    Rule(
         "numbers",
-        re.compile(r"\b(pipeline|won|revenue|target|sales|booking\w*|kitna|bika|business)\b"),
+        re.compile(
+            r"\b(pipeline|won|win|wins|revenue|target|sales|sold|booking\w*|kitna|kitni|bika"
+            r"|business|how much)\b"
+        ),
+        2,
     ),
 ]
+# Asks it cannot meet in a chat yet, whatever else they name: answered plainly, never misread.
+NO_FILES = re.compile(
+    r"\b(chart|graph|plot|export|excel|xlsx|spreadsheet|download)\b|\bas (a )?(csv|pdf)\b"
+)
 QUIET_DAYS = 14
 MAX_ITEMS = 10
 
@@ -70,8 +175,17 @@ CAN_ANSWER = [
     "Who are my top leads?",
     "Which new leads have nobody contacted?",
     "How much is in the pipeline, won and against target this month?",
+    "What is the pipeline by stage?",
+    "How are sales by rep this month?",
+    "Where did this week's leads come from?",
+    "Who are our top 5 customers?",
     "Why are we losing deals?",
 ]
+CANT_ANSWER = "I can't answer that from your CRM yet. I can answer: "
+NO_FILES_TEXT = (
+    "I can't draw charts or make files in this chat yet; Sales Analytics has the charts and"
+    " tables. Here I can answer: "
+)
 
 
 @dataclass
@@ -91,12 +205,91 @@ class Answer:
     needs: Needs | None = None
 
 
+def _q(question: str) -> str:
+    return " ".join(question.casefold().replace("’", "'").split())
+
+
+def scores(question: str) -> dict[Intent, int]:
+    """Each intent whose own words are in the question, with its score."""
+    q = _q(question)
+    out: dict[Intent, int] = {}
+    for rule in RULES:
+        if rule.needs.search(q):
+            out[rule.intent] = rule.weight + (1 if rule.boost and rule.boost.search(q) else 0)
+    return out
+
+
 def intent_of(question: str) -> Intent | None:
-    q = " ".join(question.casefold().split())
-    for intent, pattern in INTENTS:
-        if pattern.search(q):
-            return intent
+    found = scores(question)
+    if not found:
+        return None
+    if "followups" in found and "reps" in found:
+        return "followups"  # "overdue follow-ups per rep": the follow-ups, broken down by person
+    best = max(found.values())
+    return next(rule.intent for rule in RULES if found.get(rule.intent) == best)
+
+
+# ── The period asked about ──
+@dataclass(frozen=True)
+class Period:
+    label: str
+    start: date
+    end: date
+
+
+def period_of(question: str, today: date) -> Period | None:
+    """The period named in the question, in the company's days; None: this month so far."""
+    q = _q(question)
+    monday = today - timedelta(days=today.weekday())
+    last_month_end = today.replace(day=1) - timedelta(days=1)
+    if re.search(r"\b(today|aaj)\b", q):
+        return Period("today", today, today)
+    if re.search(r"\byesterday\b", q):
+        return Period("yesterday", today - timedelta(days=1), today - timedelta(days=1))
+    if re.search(r"\b(last|previous) week\b|\bpichh?le (hafte|week)\b", q):
+        return Period("last week", monday - timedelta(days=7), monday - timedelta(days=1))
+    if re.search(r"\b(this|is) (week|hafte|hafta)\b|\bweek'?s\b", q):
+        return Period("this week", monday, today)
+    if re.search(r"\b(last|previous) month\b|\bpichh?le mahine\b", q):
+        return Period("last month", last_month_end.replace(day=1), last_month_end)
     return None
+
+
+def _in(c: engine.Ctx, period: Period | None) -> engine.Ctx:
+    return c.at(replace(c.f, start=period.start, end=period.end)) if period else c
+
+
+SOURCE_ALIASES: dict[str, tuple[str, ...]] = {
+    "indiamart": ("indiamart", "india mart"),
+    "justdial": ("justdial", "just dial"),
+    "tradeindia": ("tradeindia", "trade india"),
+    "website": ("website", "web form", "webform"),
+    "whatsapp": ("whatsapp",),
+    "meta_lead_ads": ("meta", "facebook"),
+    "instagram_dm": ("instagram",),
+    "referral": ("referral",),
+    "csv_import": ("csv",),
+    "webhook": ("webhook",),
+}
+
+
+def source_label(key: str) -> str:
+    from janus_api.crm.schemas import _SOURCE_LABELS
+
+    named = {"justdial": "JustDial", "tradeindia": "TradeIndia"}
+    return named.get(key) or _SOURCE_LABELS.get(key) or key.replace("_", " ").title()
+
+
+def source_in(question: str) -> str | None:
+    q = _q(question)
+    for key, words in SOURCE_ALIASES.items():
+        if any(re.search(rf"\b{re.escape(w)}\b", q) for w in words):
+            return key
+    return None
+
+
+def _n(count: int, one: str, many: str | None = None) -> str:
+    return f"{count} {one if count == 1 else many or one + 's'}"
 
 
 def _quiet_deal_ids(c: engine.Ctx) -> engine.IdSet:
@@ -133,8 +326,242 @@ async def _rows(
     return out
 
 
-async def rules(db: AsyncSession, c: engine.Ctx, intent: Intent) -> Answer:
-    """The answer from the records alone."""
+async def _by_person(db: AsyncSession, ids: engine.IdSet) -> dict[int | None, int]:
+    """Open tasks among `ids`, counted by the person they are assigned to."""
+    rows = await db.execute(
+        select(Activity.assigned_to, func.count())
+        .where(Activity.id.in_(ids))
+        .group_by(Activity.assigned_to)
+    )
+    return {(int(k) if k is not None else None): int(n) for k, n in rows.all()}
+
+
+async def _followups(db: AsyncSession, c: engine.Ctx, question: str, who: str | None) -> Answer:
+    due = await engine.follow_ups(db, c)
+    today, overdue = engine.due_today_ids(c), engine.overdue_activity_ids(c)
+    leads = engine.lapsed_followup_ids(c)
+    if re.search(_BY_PERSON, _q(question)):
+        late_by = await _by_person(db, overdue)
+        today_by = await _by_person(db, today)
+        names = await engine.names(db)
+        people = sorted(set(late_by) | set(today_by), key=lambda p: (p is None, -late_by.get(p, 0)))
+        items = [
+            Item(
+                names.get(p, "A former member") if p is not None else "Nobody",
+                f"{late_by.get(p, 0)} overdue · {today_by.get(p, 0)} due today",
+                "/activities",
+            )
+            for p in people
+        ]
+        text = (
+            f"Open tasks by person: {_n(due.overdue, 'overdue task')} and {due.today} due today"
+            " in all."
+            if items
+            else "Nobody has a task overdue or due today."
+        )
+        if c.scope.owners is not None and len(c.scope.owners) <= 1:
+            text = "I can only show your own figures. " + text
+        return Answer(
+            text, "followups", items[:MAX_ITEMS], [text, *(f"{i.label}: {i.detail}" for i in items)]
+        )
+    items = (
+        await _rows(db, c, "activity", overdue, None)
+        + await _rows(db, c, "activity", today, None)
+        + await _rows(db, c, "lead", leads, None)
+    )
+    parts = [
+        _n(due.overdue, "overdue task") if due.overdue else "",
+        f"{due.today} due today" if due.today else "",
+        f"{_n(due.lapsed_leads, 'lead')} past the follow-up date" if due.lapsed_leads else "",
+    ]
+    said = [p for p in parts if p]
+    subject = f"{who} has" if who else "You have"
+    text = (
+        f"{subject} " + ", ".join(said[:-1]) + (" and " if len(said) > 1 else "") + said[-1] + "."
+        if said
+        else "Nothing is due today and nothing is overdue."
+    )
+    return Answer(text, "followups", items[:MAX_ITEMS], [text])
+
+
+async def _leads_by_source(
+    db: AsyncSession, c: engine.Ctx, question: str, intent: Intent, period: Period | None
+) -> Answer:
+    when = period.label if period else "this month"
+    lines = [line for line in await engine.sources(db, c) if line.leads]
+    total = sum(line.leads for line in lines)
+    items = [
+        Item(
+            source_label(line.source),
+            f"{_n(line.leads, 'lead')} · {line.won} won"
+            + (f" ({round(line.won * 100 / line.leads)}%)" if line.leads else ""),
+            "/leads",
+        )
+        for line in lines
+    ]
+    facts = [f"{i.label}: {i.detail}" for i in items]
+    asked = source_in(question)
+    if asked is not None:
+        n = next((line.leads for line in lines if line.source == asked), 0)
+        label = source_label(asked)
+        text = (
+            f"{_n(n, 'lead')} came from {label} {when}."
+            if n
+            else f"No lead came from {label} {when}."
+        )
+        if total and total != n:
+            text += f" All {_n(total, 'lead')} {when}, by source:"
+        return Answer(text, intent, items, [text, *facts])
+    if not total:
+        return Answer(f"No lead came in {when}.", intent, [], [])
+    if intent == "sources":
+        text = f"{_n(total, 'lead')} came in {when}, by source, with how many were won:"
+    else:
+        text = f"{_n(total, 'lead')} came in {when}. By source:"
+    return Answer(text, intent, items, [text, *facts])
+
+
+async def _stages(db: AsyncSession, c: engine.Ctx, who: str | None) -> Answer:
+    lines, slipped, undated = await engine.pipeline(db, c)
+    if not lines:
+        return Answer("There are no open deals in your view right now.", "stages", [], [])
+    deals = sum(line.deals for line in lines)
+    value = sum((line.value for line in lines), Decimal(0))
+    items = [
+        Item(
+            line.label,
+            f"{_n(line.deals, 'deal')} · ₹{_inr(line.value)} (weighted ₹{_inr(line.weighted)})",
+            "/deals",
+        )
+        for line in lines
+    ]
+    subject = f"{who} has" if who else "You have"
+    text = f"{subject} ₹{_inr(value)} open in {_n(deals, 'deal')}, by stage"
+    text += f" ({slipped} past the expected close date):" if slipped else ":"
+    return Answer(text, "stages", items, [text, *(f"{i.label}: {i.detail}" for i in items)])
+
+
+async def _reps(db: AsyncSession, c: engine.Ctx, period: Period | None) -> Answer:
+    when = period.label if period else "this month"
+    lines = await engine.reps(db, c)
+    items = [
+        Item(
+            line.name,
+            f"{_n(line.leads, 'new lead')} · won {line.won} (₹{_inr(line.won_value)})"
+            f" · ₹{_inr(line.open_value)} open"
+            + (f" · target ₹{_inr(line.target)}" if line.target else ""),
+            "/analytics",
+        )
+        for line in lines
+        if line.leads or line.won or line.open_value or line.open_leads or line.owner_id
+    ]
+    own = c.scope.owners is not None and len(c.scope.owners) <= 1
+    if not items:
+        text = f"Nothing was won or came in {when} in your view."
+    elif own:
+        text = f"I can only show your own figures. Yours, {when}:"
+    else:
+        text = f"Sales by person, {when}: new leads, deals won and what is open now."
+    return Answer(
+        text, "reps", items[:MAX_ITEMS], [text, *(f"{i.label}: {i.detail}" for i in items)]
+    )
+
+
+TOP_N = re.compile(r"\btop\s+(\d{1,2})\b")
+
+
+async def _top_customers(
+    db: AsyncSession, c: engine.Ctx, question: str, period: Period | None
+) -> Answer:
+    when = period.label if period else "this month"
+    found = TOP_N.search(_q(question))
+    limit = min(max(int(found.group(1)), 1), MAX_ITEMS) if found else 5
+    value = func.sum(engine.credited(c))
+    rows = (
+        await db.execute(
+            select(Lead.contact_id, value, func.count(Deal.id))
+            .select_from(engine._deals_from())
+            .where(Deal.id.in_(engine.deals_won_ids(c)))
+            .group_by(Lead.contact_id)
+            .order_by(value.desc(), Lead.contact_id)
+            .limit(limit)
+        )
+    ).all()
+    if not rows:
+        return Answer(
+            f"No deal was won {when} in your view, so there are no top customers yet.",
+            "top_customers",
+        )
+    ids = [int(r[0]) for r in rows]
+    who = {
+        int(i): (company or name or "A customer")
+        for i, name, company in (
+            await db.execute(
+                select(Contact.id, Contact.name, Contact.company).where(
+                    Contact.tenant_id == c.tenant_id, Contact.id.in_(ids)
+                )
+            )
+        ).all()
+    }
+    items = [
+        Item(
+            who.get(int(contact), "A customer"),
+            f"₹{_inr(Decimal(amount))} won · {_n(int(n), 'deal')}",
+            f"/customers/{int(contact)}",
+        )
+        for contact, amount, n in rows
+    ]
+    text = f"Your top {_n(len(items), 'customer')} {when}, by the value of deals won:"
+    return Answer(text, "top_customers", items, [text, *(f"{i.label}: {i.detail}" for i in items)])
+
+
+async def _cold_leads(db: AsyncSession, c: engine.Ctx) -> Answer:
+    since = c.now - timedelta(days=QUIET_DAYS)
+    touched = exists(
+        select(Activity.id).where(
+            Activity.tenant_id == Lead.tenant_id,
+            Activity.lead_id == Lead.id,
+            Activity.deleted_at.is_(None),
+            or_(Activity.completed_at >= since, Activity.created_at >= since),
+        )
+    )
+    ids = select(Lead.id).where(
+        *engine.lead_where(c),
+        Lead.stage.in_(engine.OPEN_LEAD_STAGES),
+        Lead.created_at < since,
+        ~touched,
+    )
+    n = await engine._count(db, ids)
+    items = await _rows(db, c, "lead", ids, None)
+    text = (
+        f"{_n(n, 'open lead has', 'open leads have')} had nothing done for {QUIET_DAYS} days:"
+        if n
+        else f"No open lead has gone {QUIET_DAYS} days without a call, chat or task."
+    )
+    return Answer(text, "cold_leads", items, [text])
+
+
+async def rules(
+    db: AsyncSession,
+    c: engine.Ctx,
+    intent: Intent,
+    question: str = "",
+    who: str | None = None,
+) -> Answer:
+    """The answer from the records alone. `who`: the person asked about, when not the asker."""
+    period = period_of(question, c.today)
+    if intent == "followups":
+        return await _followups(db, c, question, who)
+    if intent in ("leads_in", "sources"):
+        return await _leads_by_source(db, _in(c, period), question, intent, period)
+    if intent == "stages":
+        return await _stages(db, c, who)
+    if intent == "reps":
+        return await _reps(db, _in(c, period), period)
+    if intent == "top_customers":
+        return await _top_customers(db, _in(c, period), question, period)
+    if intent == "cold_leads":
+        return await _cold_leads(db, c)
     if intent == "stuck":
         ids = _quiet_deal_ids(c)
         n = await engine._count(db, ids)
@@ -147,38 +574,6 @@ async def rules(db: AsyncSession, c: engine.Ctx, intent: Intent) -> Answer:
             " days and none is past its close date."
         )
         return Answer(text, intent, items, [text])
-    if intent == "followups":
-        start, end = engine.bounds(c.clock, c.today, c.today)
-        today = select(Activity.id).where(
-            *engine.activity_where(c),
-            Activity.kind != "note",
-            Activity.completed_at.is_(None),
-            Activity.due_at >= start,
-            Activity.due_at < end,
-        )
-        overdue = engine.overdue_activity_ids(c)
-        leads = engine.overdue_followup_ids(c)
-        n_today, n_late = await engine._count(db, today), await engine._count(db, overdue)
-        n_leads = await engine._count(db, leads)
-        items = (
-            await _rows(db, c, "activity", overdue, None)
-            + await _rows(db, c, "activity", today, None)
-            + await _rows(db, c, "lead", leads, None)
-        )
-        parts = [
-            f"{n_late} overdue {'task' if n_late == 1 else 'tasks'}" if n_late else "",
-            f"{n_today} due today" if n_today else "",
-            f"{n_leads} {'lead' if n_leads == 1 else 'leads'} past the follow-up date"
-            if n_leads
-            else "",
-        ]
-        said = [p for p in parts if p]
-        text = (
-            "You have " + ", ".join(said[:-1]) + (" and " if len(said) > 1 else "") + said[-1] + "."
-            if said
-            else "Nothing is due today and nothing is overdue."
-        )
-        return Answer(text, intent, items[:MAX_ITEMS], [text])
     if intent == "top_leads":
         open_leads = select(Lead.id).where(
             *engine.lead_where(c), Lead.stage.in_(engine.OPEN_LEAD_STAGES)
@@ -230,23 +625,29 @@ async def rules(db: AsyncSession, c: engine.Ctx, intent: Intent) -> Answer:
         top = lines[0]
         text = f"Most losses this month are “{top.label}” ({top.deals + top.leads} of them)."
         return Answer(text, intent, [], facts)
-    summary = await engine.period_summary(db, c)
+    when = period.label if period else "this month"
+    summary = await engine.period_summary(db, _in(c, period))
     now = await engine.now_summary(db, c)
-    target = await engine.target(db, c)
+    # Targets are monthly: shown for this month only.
+    target = await engine.target(db, c) if period is None else None
+    goal = target.target if target else None
     facts = [
-        f"Won this month: {summary.deals_won} deals, ₹{_inr(summary.won_value)}",
+        f"Won {when}: {summary.deals_won} deals, ₹{_inr(summary.won_value)}",
         f"Open pipeline now: {now.open_deals} deals, ₹{_inr(now.open_value)}"
         f" (weighted ₹{_inr(now.weighted)})",
-        f"New leads this month: {summary.leads_in}",
-        f"Target this month: ₹{_inr(target.target)}" if target.target else "No target set",
-        f"On track for ₹{_inr(target.on_track)} by month end",
+        f"New leads {when}: {summary.leads_in}",
     ]
+    if target is not None:
+        facts += [
+            f"Target this month: ₹{_inr(goal)}" if goal else "No target set",
+            f"On track for ₹{_inr(target.on_track)} by month end",
+        ]
+    subject = f"{who} has" if who else "you have"
     text = (
-        f"This month you have won ₹{_inr(summary.won_value)} from {summary.deals_won} "
-        f"{'deal' if summary.deals_won == 1 else 'deals'}"
-        + (f" against a target of ₹{_inr(target.target)}" if target.target else "")
-        + f"; ₹{_inr(now.open_value)} is open in {now.open_deals}"
-        f" {'deal' if now.open_deals == 1 else 'deals'}."
+        f"{when[0].upper() + when[1:]} {subject} won ₹{_inr(summary.won_value)} from"
+        f" {_n(summary.deals_won, 'deal')}"
+        + (f" against a target of ₹{_inr(goal)}" if goal else "")
+        + f"; ₹{_inr(now.open_value)} is open in {_n(now.open_deals, 'deal')}."
     )
     return Answer(text, "numbers", [], facts)
 
@@ -325,6 +726,26 @@ async def _act(
     return Answer(plan.text, plan.kind, proposals=proposals, needs=plan.needs), "rules"
 
 
+async def named_person(db: AsyncSession, c: engine.Ctx, question: str) -> tuple[int, str] | None:
+    """A member other than the asker named in the question (by full or first name), if one is.
+    A first name two members share is not enough to tell which: then nobody is taken as named."""
+    q = _q(question)
+    found: list[tuple[int, str]] = []
+    first: list[tuple[int, str]] = []
+    for person_id, name in (await engine.names(db)).items():
+        if person_id == c.scope.user_id or not name.strip():
+            continue
+        if re.search(rf"\b{re.escape(_q(name))}\b", q):
+            found.append((person_id, name))
+            continue
+        word = _q(name).split()[0]
+        if len(word) >= 3 and re.search(rf"\b{re.escape(word)}\b", q):
+            first.append((person_id, name))
+    if len(found) == 1:
+        return found[0]
+    return first[0] if not found and len(first) == 1 else None
+
+
 async def ask(
     db: AsyncSession, c: engine.Ctx, question: str, actor: Actor | None = None
 ) -> tuple[Answer, str]:
@@ -334,14 +755,26 @@ async def ask(
         acted = await _act(db, c, actor, question)
         if acted is not None:
             return acted
+    if NO_FILES.search(_q(question)):
+        return Answer(NO_FILES_TEXT + " · ".join(CAN_ANSWER), None), "rules"
     intent = intent_of(question)
+    person = await named_person(db, c, question)
+    who: str | None = None
+    if person is not None:
+        person_id, who = person
+        if c.scope.owners is not None and person_id not in c.scope.owners:
+            text = (
+                f"I can only show your own figures, not {who}'s."
+                if len(c.scope.owners) <= 1
+                else f"I can only show figures for your team, and {who} is not in it."
+            )
+            return Answer(text, intent), "rules"
+        c = c.at(replace(c.f, owners=(person_id,), unassigned=False))
+        intent = intent or "numbers"
     answer = (
-        await rules(db, c, intent)
+        await rules(db, c, intent, question, who)
         if intent
-        else Answer(
-            "I can answer these from your CRM: " + " · ".join(CAN_ANSWER),
-            None,
-        )
+        else Answer(CANT_ANSWER + " · ".join(CAN_ANSWER), None)
     )
     provider = await knowledge.provider(db)
     if provider is None:

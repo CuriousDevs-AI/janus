@@ -672,6 +672,54 @@ def overdue_activity_ids(c: Ctx) -> IdSet:
     )
 
 
+def due_today_ids(c: Ctx) -> IdSet:
+    """Open calls, meetings and tasks due today, in the company's clock."""
+    start, end = bounds(c.clock, c.today, c.today)
+    return select(Activity.id).where(
+        *activity_where(c),
+        Activity.kind != "note",
+        Activity.completed_at.is_(None),
+        Activity.due_at >= start,
+        Activity.due_at < end,
+    )
+
+
+def lapsed_followup_ids(c: Ctx) -> IdSet:
+    """Open leads past the follow-up date set on them, with no open task to carry it. A lead's
+    date follows its earliest open task, so a lead with one is already counted by that task."""
+    open_task = exists(
+        select(Activity.id).where(
+            Activity.tenant_id == Lead.tenant_id,
+            Activity.lead_id == Lead.id,
+            Activity.deleted_at.is_(None),
+            Activity.kind != "note",
+            Activity.completed_at.is_(None),
+        )
+    )
+    return overdue_followup_ids(c).where(~open_task)
+
+
+@dataclass
+class FollowUps:
+    """What is due, the one definition every screen and both Janus chats use."""
+
+    today: int  # open tasks due today
+    overdue: int  # open tasks whose day has passed
+    lapsed_leads: int  # leads past their follow-up date with no open task
+
+    @property
+    def late(self) -> int:
+        return self.overdue + self.lapsed_leads
+
+
+async def follow_ups(db: AsyncSession, c: Ctx) -> FollowUps:
+    return FollowUps(
+        today=await _count(db, due_today_ids(c)),
+        overdue=await _count(db, overdue_activity_ids(c)),
+        lapsed_leads=await _count(db, lapsed_followup_ids(c)),
+    )
+
+
 def calls_ids(c: Ctx) -> IdSet:
     return select(Activity.id).where(
         *activity_where(c), Activity.kind == "call", *_window(Activity.completed_at, c)

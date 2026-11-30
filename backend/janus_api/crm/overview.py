@@ -247,42 +247,45 @@ class DueFollowUp:
 async def follow_ups(
     db: AsyncSession, tenant_id: int, today: date, limit: int = 5, crm_id: int | None = None
 ) -> tuple[int, int, list[DueFollowUp]]:
-    """Open leads whose follow-up is today, and those whose day has passed: counts, and the
-    earliest few."""
-    from janus_api.crm.models import Contact
+    """What is due, as CRM counts it (analytics.follow_ups): open tasks due today; open tasks
+    whose day has passed plus leads past their follow-up date with no open task; and the earliest
+    few of them. `today` is kept for callers; the company's own clock decides the day."""
+    from janus_api.core import calendar as cal
+    from janus_api.crm.models import Activity
 
-    due = [
-        Lead.tenant_id == tenant_id,
-        Lead.stage.not_in(("converted", "lost")),
-        Lead.next_follow_up_on.is_not(None),
-        Lead.next_follow_up_on <= today,
-    ]
-    if crm_id is not None:
-        due.append(Lead.crm_id == crm_id)
-    rows = (
-        await db.execute(
-            select(Lead.next_follow_up_on, func.count(Lead.id))
-            .where(*due)
-            .group_by(Lead.next_follow_up_on)
+    c = await _ctx(db, tenant_id, today, today, crm_id)
+    due = await engine.follow_ups(db, c)
+    tz = cal.tz_for(c.clock.timezone)
+    tasks = await db.execute(
+        select(Activity.id, Activity.subject, Contact.name, Activity.due_at)
+        .outerjoin(
+            Contact,
+            (Contact.id == Activity.contact_id) & (Contact.tenant_id == Activity.tenant_id),
         )
-    ).all()
-    today_count = sum(int(count) for day, count in rows if day == today)
-    overdue = sum(int(count) for day, count in rows if day < today)
-    earliest = await db.execute(
+        .where(Activity.id.in_(engine.due_today_ids(c).union(engine.overdue_activity_ids(c))))
+        .order_by(Activity.due_at, Activity.id)
+        .limit(limit)
+    )
+    leads = await db.execute(
         select(Lead.id, Contact.name, Lead.next_follow_up_on)
         .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
-        .where(*due)
+        .where(Lead.id.in_(engine.lapsed_followup_ids(c)))
         .order_by(Lead.next_follow_up_on, Lead.id)
         .limit(limit)
     )
-    return (
-        today_count,
-        overdue,
-        [
-            DueFollowUp(id=row.id, name=row.name or "Unnamed lead", on=row.next_follow_up_on)
-            for row in earliest
-        ],
-    )
+    found = [
+        DueFollowUp(
+            id=int(row.id),
+            name=(row.subject or row.name or "A task").strip(),
+            on=row.due_at.astimezone(tz).date(),
+        )
+        for row in tasks
+    ] + [
+        DueFollowUp(id=int(row.id), name=row.name or "Unnamed lead", on=row.next_follow_up_on)
+        for row in leads
+    ]
+    found.sort(key=lambda item: item.on)
+    return due.today, due.late, found[:limit]
 
 
 async def won_deals(
