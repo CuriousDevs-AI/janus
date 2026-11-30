@@ -66,8 +66,18 @@ export interface RemovedObject {
 
 export interface CoRecordPage { items: CoRecord[]; total: number; page: number; size: number }
 
-export interface LayoutField { ref: string; label: string; type: string; required: boolean }
-export interface PageLayout { recordType: string; isDefault: boolean; sections: { title: string; fields: LayoutField[] }[]; updatedAt: string | null }
+/** A field on a page layout: a custom field ("cf:<id>"), a built-in one ("bi:<key>", `builtin`) or a custom object's own (its key). */
+export interface LayoutField { ref: string; label: string; type: string; required: boolean; builtin?: boolean }
+export interface PageLayout {
+  recordType: string;
+  isDefault: boolean;
+  sections: { title: string; fields: LayoutField[] }[];
+  /** Built-in fields left in their usual place on the page (leads, deals and customers only). */
+  standard?: LayoutField[];
+  /** Built-in fields left off the page and its edit form. */
+  hidden?: LayoutField[];
+  updatedAt: string | null;
+}
 
 export interface RelatedGroup {
   objectKey: string;
