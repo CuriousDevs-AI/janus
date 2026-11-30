@@ -19,13 +19,13 @@ import { useSession } from "@/components/auth/session-provider";
 import { StepConfigForm } from "@/components/business/step-config-form";
 import { TriggerForm } from "@/components/business/workflow-trigger-form";
 import { StepPicker, WorkflowCanvas } from "@/components/business/workflow-canvas";
-import { WorkflowRuns } from "@/components/business/workflow-runs";
+import { WorkflowRuns, runStatus } from "@/components/business/workflow-runs";
 import { WorkflowVersions } from "@/components/business/workflow-versions";
 import { WorkflowTest } from "@/components/business/workflow-test";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { workflowModule } from "@/components/automations/automation-meta";
-import { insertStep, messagesCustomers, moveStep, normalizeSteps, pathKey, pathLabel, removeStep, stepAt, updateStep, walkSteps, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type TestResult, type Workflow, type WorkflowNotice, type WorkflowStep } from "@/lib/api/automations-types";
+import { insertStep, messagesCustomers, moveStep, normalizeSteps, pathKey, pathLabel, removeStep, stepAt, updateStep, walkSteps, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type TestResult, type Workflow, type WorkflowNotice, type WorkflowRun, type WorkflowStep } from "@/lib/api/automations-types";
 
 type Tab = "editor" | "runs" | "versions" | "settings";
 const TABS: [Tab, string][] = [["editor", "Editor"], ["runs", "Runs"], ["versions", "Versions"], ["settings", "Settings"]];
@@ -65,6 +65,11 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
   const [busy, setBusy] = React.useState<string | null>(null);
   const [confirm, setConfirm] = React.useState<{ title: string; text: string; action: string; run: () => void } | null>(null);
   const [testResult, setTestResult] = React.useState<TestResult | null>(null);
+  // What the canvas shows on each step: the last test, or a past run opened from Runs.
+  const [shownRun, setShownRun] = React.useState<WorkflowRun | null>(null);
+  const [focusPanel, setFocusPanel] = React.useState(0);
+  const panelRef = React.useRef<HTMLElement>(null);
+  const sheetRef = React.useRef<HTMLDivElement>(null);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const saved = React.useRef("");
   const draftRef = React.useRef<Draft | null>(null);
@@ -111,12 +116,17 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
     setDraft(next);
     setSaveState("unsaved");
     setTestResult(null);
+    setShownRun(null);
   };
   const undo = () => { const previous = past[past.length - 1]; if (!previous || !draft) return; setFuture((items) => [draft, ...items]); setPast((items) => items.slice(0, -1)); setDraft(previous); setSaveState("unsaved"); };
   const redo = () => { const next = future[0]; if (!next || !draft) return; setPast((items) => [...items, draft]); setFuture((items) => items.slice(1)); setDraft(next); setSaveState("unsaved"); };
   const flush = async () => (draftRef.current ? save(draftRef.current) : true);
+  const undoRef = React.useRef(undo);
+  React.useEffect(() => { undoRef.current = undo; });
 
   const results = React.useMemo(() => new Map<string, RunStep>((testResult?.steps ?? []).map((step) => [step.path, step])), [testResult]);
+  const overlaySteps = shownRun?.steps ?? testResult?.steps;
+  const overlayResults = React.useMemo(() => (overlaySteps ? new Map<string, RunStep>(overlaySteps.map((step) => [step.path, step])) : undefined), [overlaySteps]);
   const selectedPath = selected === "trigger" ? null : parsePath(selected);
   const selectedStep = selectedPath && draft ? stepAt(draft.actions, selectedPath) : undefined;
   const gives = catalog?.triggers.find((item) => item.type === draft?.trigger.type)?.gives ?? [];
@@ -134,7 +144,16 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
   const listHref = `/automations?workspace=${workspaceId}`;
 
   const go = (next: Tab) => router.replace(`/automations/${id}?workspace=${workspaceId}${next === "editor" ? "" : `&tab=${next}`}`);
-  const select = (key: string) => { setSelected(key); setPanelTab("setup"); setSheetOpen(true); };
+  const select = (key: string, focus?: boolean) => { setSelected(key); setPanelTab("setup"); setSheetOpen(true); if (focus) setFocusPanel((n) => n + 1); };
+  // A double-click on a node opens its setup with the first field ready to type in.
+  React.useEffect(() => {
+    if (!focusPanel) return;
+    const timer = window.setTimeout(() => {
+      const root = isDesktop() ? panelRef.current : sheetRef.current;
+      root?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=checkbox]), textarea, select, [role=combobox]")?.focus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [focusPanel, selected]);
 
   const addStep = (item: CatalogStep) => {
     if (!draft || !picker) return;
@@ -146,8 +165,18 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
   const remove = (path: StepPath) => {
     if (!draft) return;
     const step = stepAt(draft.actions, path);
-    const inner = step?.action === "condition" ? walkSteps([...(step.yes ?? []), ...(step.no ?? [])]).length : 0;
-    setConfirm({ title: `Delete ${pathLabel(path).toLowerCase()}?`, text: inner ? `It is an If/else: the ${inner} step${inner === 1 ? "" : "s"} in its branches go too. You can undo this.` : "You can undo this.", action: "Delete", run: () => { change({ ...draft, actions: removeStep(draft.actions, path) }); setSelected("trigger"); } });
+    if (!step) return;
+    const inner = step.action === "condition" ? walkSteps([...(step.yes ?? []), ...(step.no ?? [])]).length : 0;
+    const run = () => { change({ ...draft, actions: removeStep(draft.actions, path) }); setSelected(""); setSheetOpen(false); };
+    // One step goes at once, with Undo; an If/else with steps in its branches asks first.
+    if (inner) { setConfirm({ title: `Delete ${pathLabel(path).toLowerCase()}?`, text: `It is an If/else: the ${inner} step${inner === 1 ? "" : "s"} in its branches go too. You can undo this.`, action: "Delete", run }); return; }
+    run();
+    toast(`Deleted ${pathLabel(path).toLowerCase()}`, { action: { label: "Undo", onClick: () => undoRef.current() } });
+  };
+  const toggleStep = (path: StepPath) => {
+    if (!draft) return;
+    const step = stepAt(draft.actions, path);
+    if (step) change({ ...draft, actions: updateStep(draft.actions, path, { disabled: !step.disabled }) });
   };
 
   const publish = async () => {
@@ -258,23 +287,25 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
     </div>
 
     {tab === "editor" && <div className="grid gap-4 px-4 py-4 sm:px-6 lg:grid-cols-[minmax(0,1fr)_380px]">
-      <div className="min-w-0 border border-border bg-surface-2/40 p-3 sm:p-5">
-        {problems.length > 0 && <div className={`mx-auto mb-4 max-w-[760px] border border-warning/40 bg-warning-muted px-3 py-2 text-xs ${checking ? "opacity-60" : ""}`} aria-busy={checking}><p className="font-medium">Before it can be published:{checking && <span className="ml-1 font-normal text-muted-foreground">checking your latest change…</span>}</p><ul className="mt-1 list-disc pl-4">{problems.slice(0, 6).map((text) => <li key={text}>{text}</li>)}</ul>{problems.length > 6 && <p className="mt-1">And {problems.length - 6} more.</p>}</div>}
-        <WorkflowCanvas trigger={draft.trigger} steps={draft.actions} catalog={catalog} selected={selected} onSelect={select} onAdd={(listPath, at) => setPicker({ listPath, at })} onMove={(path, by) => change({ ...draft, actions: moveStep(draft.actions, path, by) })} onRemove={remove} results={testResult ? results : undefined} problems={checking ? [] : problems} />
+      <div className="min-w-0">
+        {/* Folded to one line so the canvas keeps its room; each step also shows "Needs setup". */}
+        {problems.length > 0 && <details className={`group mb-3 border border-warning/40 bg-warning-muted px-3 py-2 text-xs ${checking ? "opacity-60" : ""}`} aria-busy={checking}><summary className="cursor-pointer font-medium"><AlertTriangle className="mr-1.5 inline size-3.5 align-[-2px]" aria-hidden />Before it can be published: {problems.length} thing{problems.length === 1 ? "" : "s"} to finish<span className="ml-1 font-normal text-muted-foreground group-open:hidden">(show)</span>{checking && <span className="ml-1 font-normal text-muted-foreground">checking your latest change…</span>}</summary><ul className="mt-1 list-disc pl-4">{problems.slice(0, 6).map((text) => <li key={text}>{text}</li>)}</ul>{problems.length > 6 && <p className="mt-1">And {problems.length - 6} more.</p>}</details>}
+        <WorkflowCanvas trigger={draft.trigger} steps={draft.actions} catalog={catalog} selected={selected} onSelect={select} onDeselect={() => { setSelected(""); setSheetOpen(false); }} onAdd={(listPath, at) => setPicker({ listPath, at })} onMove={(path, by) => change({ ...draft, actions: moveStep(draft.actions, path, by) })} onRemove={remove} onToggle={toggleStep} onUndo={undo} onRedo={redo} results={overlayResults} problems={checking ? [] : problems}
+          overlay={shownRun ? { title: `Run of ${shownRun.subject ?? "a record"}`, note: `${runStatus(shownRun.status).label}${shownRun.version ? ` · ran v${shownRun.version}` : ""}, shown on the draft`, onClear: () => setShownRun(null) } : testResult ? { title: `Test on ${testResult.subject || "a run"}`, note: testResult.status === "ok" ? "every step would work" : testResult.status === "refused" ? "has steps Janus does not carry out" : "a step would fail", onClear: () => setTestResult(null) } : null} />
       </div>
-      <aside className="hidden min-w-0 self-start border border-border bg-surface p-4 lg:sticky lg:top-36 lg:block lg:max-h-[calc(100vh-10rem)] lg:overflow-y-auto">
+      <aside ref={panelRef} className="hidden min-w-0 self-start border border-border bg-surface p-4 lg:sticky lg:top-36 lg:block lg:max-h-[calc(100vh-10rem)] lg:overflow-y-auto">
         <h2 className="mb-3 text-sm font-semibold">{panelTitle}</h2>
         {panel}
       </aside>
       <Sheet open={sheetOpen && !isDesktop()} onOpenChange={setSheetOpen}>
         <SheetContent side="right" className="w-full overflow-y-auto p-4 sm:max-w-md lg:hidden">
           <SheetHeader><SheetTitle className="text-left text-sm">{panelTitle}</SheetTitle></SheetHeader>
-          <div className="mt-3">{panel}</div>
+          <div ref={sheetRef} className="mt-3">{panel}</div>
         </SheetContent>
       </Sheet>
     </div>}
 
-    {tab === "runs" && <div className="px-4 py-4 sm:px-6"><WorkflowRuns workflowId={id} onChanged={() => noticesApi.reload()} /></div>}
+    {tab === "runs" && <div className="px-4 py-4 sm:px-6"><WorkflowRuns workflowId={id} onChanged={() => noticesApi.reload()} onShowOnCanvas={(run) => { setShownRun(run); go("editor"); }} /></div>}
     {tab === "versions" && <div className="px-4 py-4 sm:px-6"><WorkflowVersions workflow={workflow} catalog={catalog} onRestored={(out) => { setWorkflow(out); const next = draftOf(out); setDraft(next); saved.current = JSON.stringify(next); go("editor"); }} /></div>}
     {tab === "settings" && <div className="px-4 py-4 sm:px-6"><SettingsTab workflow={workflow} draft={draft} folders={foldersApi.data ?? []} onChange={change} onFolder={async (folderId) => { try { setWorkflow(await api<Workflow>(`/business/automations/${id}/folder`, { method: "POST", body: JSON.stringify({ folderId: folderId ? Number(folderId) : null }) })); toast.success("Folder changed"); } catch (error) { toast.error(message(error)); } }} onArchive={archive} /></div>}
 

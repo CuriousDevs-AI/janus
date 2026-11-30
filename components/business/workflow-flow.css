@@ -1,0 +1,24 @@
+/* The workflow node editor in Janus colours, square like the rest of Janus. */
+.janus-flow .react-flow {
+  --xy-background-color: transparent;
+  --xy-edge-stroke: var(--border-strong);
+  --xy-attribution-background-color: transparent;
+  --xy-minimap-background-color: var(--surface);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--surface-3) 55%, transparent);
+  --xy-minimap-mask-stroke-color: var(--accent-border);
+  --xy-minimap-node-background-color: var(--border-strong);
+  color: var(--foreground);
+}
+.janus-flow .react-flow__attribution { font-size: 9px; opacity: 0.6; }
+.janus-flow .react-flow__attribution a { color: var(--muted-foreground); }
+.janus-flow .react-flow__minimap { border: 1px solid var(--border); box-shadow: 0 1px 2px rgb(0 0 0 / 0.06); }
+.janus-flow .react-flow__arrowhead polyline { stroke: var(--border-strong); fill: var(--border-strong); }
+.janus-flow .react-flow__handle { border-radius: 0; }
+/* A hovered or focused node's toolbar sits above its neighbours. */
+.janus-flow .react-flow__node:hover,
+.janus-flow .react-flow__node:focus-within { z-index: 1000 !important; }
+.janus-flow .react-flow__pane { cursor: grab; }
+.janus-flow .react-flow__pane.dragging { cursor: grabbing; }
+/* Nodes are not dragged or selected by React Flow (Janus keeps the selection), so React Flow would
+ * switch their pointer events off; their own buttons need them. */
+.janus-flow .react-flow__node { pointer-events: all !important; cursor: default; }

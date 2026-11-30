@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ChevronDown, Download, Loader2, RotateCcw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
+import { ChevronDown, Download, Loader2, Network, RotateCcw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,7 +53,7 @@ function csv(runs: WorkflowRun[]) {
  * what each step did. Failed runs can be retried from the failed step; runs that have not finished
  * can be cancelled; runs waiting for approval can be approved or turned down.
  */
-export function WorkflowRuns({ workflowId, onChanged }: { workflowId: string; onChanged?: () => void }) {
+export function WorkflowRuns({ workflowId, onChanged, onShowOnCanvas }: { workflowId: string; onChanged?: () => void; onShowOnCanvas?: (run: WorkflowRun) => void }) {
   const session = useSession();
   const canApprove = session.permissions.includes("*") || session.permissions.includes("approvals:manage");
   const [status, setStatus] = React.useState("");
@@ -150,7 +150,10 @@ export function WorkflowRuns({ workflowId, onChanged }: { workflowId: string; on
           </div>
           {(run.error || run.status === "waiting") && !expanded && <p className={`px-3 pb-2.5 pl-9 text-xs ${run.error ? "text-danger" : "text-muted-foreground"}`}>{run.error ?? `Carries on ${when(run.wakeAt)}`}</p>}
           {expanded && <div className="border-t border-border bg-surface-2 px-3 py-3 pl-9">
-            {run.link && <p className="mb-2 text-xs"><Link className="text-accent hover:underline" href={run.link}>Open {run.subject?.split(":")[0]?.toLowerCase() ?? "the record"}</Link></p>}
+            {(run.link || (onShowOnCanvas && run.steps.length > 0)) && <p className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              {run.link && <Link className="text-accent hover:underline" href={run.link}>Open {run.subject?.split(":")[0]?.toLowerCase() ?? "the record"}</Link>}
+              {onShowOnCanvas && run.steps.length > 0 && <button type="button" className="inline-flex items-center gap-1 text-accent hover:underline" onClick={() => onShowOnCanvas(run)}><Network className="size-3.5" aria-hidden />Show on the canvas</button>}
+            </p>}
             {!run.steps.length ? <p className="text-xs text-muted-foreground">{run.error ?? "No step has run yet."}</p> : <ol className="grid gap-1.5">{run.steps.map((step, index) => <li key={`${step.path}-${index}`} className="text-xs">
               <span className="font-medium">{step.label ?? `Step ${step.index + 1}`}</span> <span className="text-muted-foreground">· {step.title ?? step.action.replaceAll("_", " ")}</span>
               <span className={`ml-1.5 ${STEP_TONE[step.status] ?? ""}`}>{step.status === "retried" ? "failed, then retried" : step.status}</span>

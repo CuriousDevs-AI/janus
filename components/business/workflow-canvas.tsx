@@ -1,16 +1,19 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Bell, BellRing, Bot, Check, CheckSquare, Clock, FileSearch, GitBranch, Handshake, Mail, MessageSquare, PenLine, PencilLine, Plus, ShieldCheck, Sparkles, Tag, Trash2, UserCheck, Webhook, X, Zap } from "lucide-react";
+import dynamic from "next/dynamic";
+import { AlertTriangle, ArrowDown, ArrowUp, Bell, BellRing, Bot, Check, CheckSquare, Clock, FileSearch, GitBranch, Handshake, Loader2, Mail, MessageSquare, PenLine, PencilLine, Plus, Search, ShieldCheck, Sparkles, Tag, Trash2, UserCheck, Webhook, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import type { FlowCanvasProps } from "@/components/business/workflow-flow";
 import { triggerWords } from "@/components/business/workflow-trigger-form";
 import { readable } from "@/components/business/step-config-form";
 import { aiSummary } from "@/components/business/workflow-ai-forms";
 import { pathKey, withAiVariables, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type WorkflowStep } from "@/lib/api/automations-types";
 import { formatMoney } from "@/lib/format";
 
-const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+export const STEP_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   condition: GitBranch,
   wait: Clock,
   approval: ShieldCheck,
@@ -101,7 +104,7 @@ export type CanvasProps = {
   steps: WorkflowStep[];
   catalog?: AutomationCatalog | null;
   selected: string;
-  onSelect: (key: string) => void;
+  onSelect: (key: string, focus?: boolean) => void;
   onAdd: (listPath: StepPath, at: number) => void;
   onMove: (path: StepPath, by: -1 | 1) => void;
   onRemove: (path: StepPath) => void;
@@ -109,9 +112,22 @@ export type CanvasProps = {
   problems: string[];
 };
 
-/** The workflow drawn top to bottom: its trigger, then its steps; an If/else draws its Yes and No
+// React Flow measures and draws in the browser, so the node editor loads on the client only.
+const WorkflowFlow = dynamic(() => import("@/components/business/workflow-flow"), { ssr: false, loading: () => <p className="flex size-full items-center justify-center text-sm text-muted-foreground"><Loader2 className="mr-2 size-4 animate-spin" aria-hidden />Loading the canvas…</p> });
+
+const WIDE = "(min-width: 768px)";
+const subscribeWide = (notify: () => void) => { const query = window.matchMedia(WIDE); query.addEventListener("change", notify); return () => query.removeEventListener("change", notify); };
+
+/** The workflow editor's canvas: a node editor from tablet width up, the vertical list on a phone. */
+export function WorkflowCanvas(props: FlowCanvasProps) {
+  const wide = React.useSyncExternalStore(subscribeWide, () => window.matchMedia(WIDE).matches, () => true);
+  if (!wide) return <div className="border border-border bg-surface-2/40 p-3"><WorkflowStepList {...props} /></div>;
+  return <div className="h-[calc(100vh-17rem)] min-h-[480px] border border-border bg-surface-2/40"><WorkflowFlow {...props} /></div>;
+}
+
+/** The workflow drawn top to bottom (phones): its trigger, then its steps; an If/else draws its Yes and No
  * branches side by side (one under the other on a phone), each with its own steps. */
-export function WorkflowCanvas(base: CanvasProps) {
+export function WorkflowStepList(base: CanvasProps) {
   // If/else rules on what an AI step set read "AI result temperature is Hot".
   const props = { ...base, catalog: withAiVariables(base.catalog, base.steps) };
   const { trigger, catalog, selected, onSelect } = props;
@@ -157,7 +173,7 @@ function StepCard(props: CanvasProps & { step: WorkflowStep; path: StepPath; fir
   const { step, path, catalog, selected, onSelect, onMove, onRemove, results, problems, first, last, depth } = props;
   const key = pathKey(path);
   const spec = catalog?.actions.find((item) => item.type === step.action);
-  const Icon = ICONS[step.action] ?? MessageSquare;
+  const Icon = STEP_ICONS[step.action] ?? MessageSquare;
   const label = labelOf(path);
   // "Step 1: …" or "Step 1 needs …" is this step's; "Step 1 › Yes › 2: …" belongs to a step inside it.
   const issue = problems.find((text) => text.startsWith(label) && /^(:| (?!›))/.test(text.slice(label.length)));
@@ -200,24 +216,70 @@ function labelOf(path: StepPath) {
   return path.map((part, i) => (i === 0 ? `Step ${Number(part) + 1}` : part === "yes" ? "Yes" : part === "no" ? "No" : String(Number(part) + 1))).join(" › ");
 }
 
-/** Choosing a step to add, grouped; a step the trigger cannot give a record to says why. */
-export function StepPicker({ open, onOpenChange, catalog, gives, depth, onPick }: { open: boolean; onOpenChange: (open: boolean) => void; catalog?: AutomationCatalog | null; gives: string[]; depth: number; onPick: (step: CatalogStep) => void }) {
-  const steps = catalog?.actions ?? [];
-  const groups = Array.from(new Set(steps.map((item) => item.group)));
+
+type PickerProps = { catalog?: AutomationCatalog | null; gives: string[]; depth: number; onPick: (step: CatalogStep) => void };
+
+/** Choosing a step to add: a search box over the steps, grouped; arrow keys and Enter pick one. A
+ * step the trigger cannot give a record to says why and cannot be picked. */
+export function StepPicker({ open, onOpenChange, ...props }: PickerProps & { open: boolean; onOpenChange: (open: boolean) => void }) {
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent className="max-h-[88vh] max-w-2xl overflow-y-auto">
-      <DialogHeader><DialogTitle>Add a step</DialogTitle><DialogDescription>Steps run one after another. An If/else splits the run into Yes and No.</DialogDescription></DialogHeader>
-      {!steps.length ? <p className="text-sm text-muted-foreground">Loading steps…</p> : <div className="grid gap-4">{groups.map((group) => <section key={group}>
+    {/* The body mounts with each opening, so the search starts empty every time. */}
+    <DialogContent className="flex max-h-[88vh] max-w-2xl flex-col gap-3"><PickerBody {...props} /></DialogContent>
+  </Dialog>;
+}
+
+function PickerBody({ catalog, gives, depth, onPick }: PickerProps) {
+  const [query, setQuery] = React.useState("");
+  const [active, setActive] = React.useState(0);
+  const list = React.useRef<HTMLDivElement>(null);
+  const steps = catalog?.actions ?? [];
+  // Each word typed must start a word of the step's name (best) or of its description or group.
+  const words = query.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const tokens = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const scored = steps.map((item, order) => {
+    const name = tokens(item.label), rest = tokens(`${item.hint} ${item.group}`);
+    let score = 0;
+    for (const word of words) {
+      if (name.some((token) => token.startsWith(word))) continue;
+      if (rest.some((token) => token.startsWith(word))) { score += 1; continue; }
+      return null;
+    }
+    return { item, score, order };
+  }).filter((entry): entry is { item: CatalogStep; score: number; order: number } => entry !== null)
+    .sort((a, b) => a.score - b.score || a.order - b.order);
+  const shown = scored.map((entry) => entry.item);
+  const blockedWhy = (item: CatalogStep) => item.needs && !gives.includes(item.needs) ? `Needs a workflow that starts from a ${catalog?.records[item.needs] ?? item.needs}` : item.type === "condition" && depth >= 2 ? "If/else can be inside at most one other" : null;
+  // Groups in order of their best match, so the closest step is at the top.
+  const groups = Array.from(new Set(shown.map((item) => item.group)));
+  // In the order on screen, so the arrow keys follow it; steps that cannot be added are passed over.
+  const pickable = groups.flatMap((group) => shown.filter((item) => item.group === group && !blockedWhy(item)));
+  const current = pickable.length ? pickable[Math.min(active, pickable.length - 1)] : undefined;
+  React.useEffect(() => { if (current) list.current?.querySelector(`[data-step-type="${current.type}"]`)?.scrollIntoView({ block: "nearest" }); }, [current]);
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!pickable.length) return;
+      const at = Math.min(active, pickable.length - 1);
+      setActive((at + (event.key === "ArrowDown" ? 1 : -1) + pickable.length) % pickable.length);
+    } else if (event.key === "Enter" && current && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); onPick(current); }
+  };
+  return <div className="flex min-h-0 flex-col gap-3" onKeyDown={onKeyDown}>
+    <DialogHeader><DialogTitle>Add a step</DialogTitle><DialogDescription>Steps run one after another. An If/else splits the run into Yes and No.</DialogDescription></DialogHeader>
+    <div className="relative"><Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" aria-hidden /><Input autoFocus role="combobox" aria-expanded aria-label="Search steps" placeholder="Search steps: assign, email, wait, AI…" value={query} onChange={(event) => { setQuery(event.target.value); setActive(0); }} className="h-9 pl-8" aria-controls="step-picker-list" aria-activedescendant={current ? `step-option-${current.type}` : undefined} /></div>
+    <div ref={list} id="step-picker-list" role="listbox" aria-label="Steps" className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-1">
+      {!steps.length ? <p className="text-sm text-muted-foreground">Loading steps…</p> : !shown.length ? <p className="py-6 text-center text-sm text-muted-foreground">No step matches “{query.trim()}”.</p> : <div className="grid gap-4">{groups.map((group) => <section key={group} role="group" aria-label={group}>
         <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{group}</h3>
-        <div className="grid gap-2 sm:grid-cols-2">{steps.filter((item) => item.group === group).map((item) => {
-          const blocked = item.needs && !gives.includes(item.needs) ? `Needs a workflow that starts from a ${catalog?.records[item.needs] ?? item.needs}` : item.type === "condition" && depth >= 2 ? "If/else can be inside at most one other" : null;
-          const Icon = ICONS[item.type] ?? MessageSquare;
-          return <button key={item.type} type="button" disabled={Boolean(blocked)} onClick={() => onPick(item)} className="flex items-start gap-2.5 border border-border bg-surface p-2.5 text-left hover:border-accent-border disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:border-border">
-            <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <span className="min-w-0"><span className="block text-sm font-medium">{item.label}</span><span className="block text-xs text-muted-foreground">{blocked ?? item.hint}</span>{item.outbound && !blocked && <span className="mt-0.5 block text-[11px] text-warning">Messages customers</span>}</span>
+        <div className="grid gap-2 sm:grid-cols-2">{shown.filter((item) => item.group === group).map((item) => {
+          const blocked = blockedWhy(item);
+          const Icon = STEP_ICONS[item.type] ?? MessageSquare;
+          const isActive = current?.type === item.type;
+          return <button key={item.type} id={`step-option-${item.type}`} data-step-type={item.type} role="option" aria-selected={isActive} aria-disabled={Boolean(blocked)} type="button" disabled={Boolean(blocked)} onClick={() => onPick(item)} onMouseMove={() => { const at = pickable.indexOf(item); if (at >= 0 && at !== active) setActive(at); }} className={`flex items-start gap-2.5 border p-2.5 text-left disabled:cursor-not-allowed disabled:opacity-55 ${isActive ? "border-accent bg-accent-muted" : "border-border bg-surface hover:border-accent-border"}`}>
+            <Icon className={`mt-0.5 size-4 shrink-0 ${item.ai ? "text-accent" : "text-muted-foreground"}`} aria-hidden />
+            <span className="min-w-0"><span className="flex items-center gap-1 text-sm font-medium">{item.label}{item.ai && <Sparkles className="size-3 text-accent" aria-label="AI step" />}</span><span className="block text-xs text-muted-foreground">{blocked ?? item.hint}</span>{item.outbound && !blocked && <span className="mt-0.5 block text-[11px] text-warning">Messages customers</span>}</span>
           </button>;
         })}</div>
       </section>)}</div>}
-    </DialogContent>
-  </Dialog>;
+    </div>
+    <p className="hidden text-[11px] text-muted-foreground sm:block">↑ ↓ to move · Enter to add · Esc to close</p>
+  </div>;
 }
