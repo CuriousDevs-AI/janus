@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
@@ -69,6 +69,13 @@ export function RecordDetail({ objectKey, recordId }: { objectKey: string; recor
           {obj.access.includes("delete") && <Button size="sm" variant="destructive" disabled={busy} onClick={() => void remove()}><Trash2 className="size-3.5" />Delete</Button>}
         </div>
       </header>
+      {record.attention && (
+        <div role="status" className="flex flex-wrap items-start gap-2 border border-warning/30 bg-warning-muted px-4 py-3 text-sm">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+          <p className="min-w-0 flex-1">{record.attention}</p>
+          {obj.access.includes("edit") && <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>Fix it</Button>}
+        </div>
+      )}
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="flex min-w-0 flex-col gap-5">
           {sections.map((section) => (

@@ -56,6 +56,23 @@ async def manage_objects(actor: Admin, db: Db) -> list[co.ObjectOut]:
     return await co.manage_objects(db, actor)
 
 
+@router.get("/custom-objects/manage/removed", response_model=list[co.RemovedObjectOut])
+async def removed_objects(actor: Admin, db: Db) -> list[co.RemovedObjectOut]:
+    """Record types an admin removed: hidden from everyone, their records kept."""
+    return await co.removed_objects(db, actor)
+
+
+@router.post("/custom-objects/{key}/restore", response_model=co.ObjectOut)
+async def restore_object(key: str, actor: Admin, db: Db) -> co.ObjectOut:
+    return await co.restore_object(db, actor, _key(key))
+
+
+@router.post("/custom-objects/{key}/purge", response_model=dict[str, int])
+async def purge_object(key: str, data: co.PurgeIn, actor: Admin, db: Db) -> dict[str, int]:
+    """Deletes a removed record type and all its records for good."""
+    return {"deletedRecords": await co.purge_object(db, actor, _key(key), data)}
+
+
 @router.post("/custom-objects", response_model=co.ObjectOut, status_code=201)
 async def create_object(data: co.ObjectIn, actor: Admin, db: Db) -> co.ObjectOut:
     return await co.create_object(db, actor, data)
@@ -128,8 +145,9 @@ async def export_records(
     q: Annotated[str | None, Query(max_length=200)] = None,
     sort: SortQ = "updated",
     dir: DirQ = "desc",
+    format: Annotated[str, Query(pattern="^(csv|xlsx)$")] = "csv",
 ) -> StreamingResponse:
-    """The list as filtered, every row (up to 20,000), as CSV."""
+    """The list as filtered, every row (up to 20,000), as CSV or Excel."""
     obj, rows = await co.all_records(
         db,
         actor,
@@ -158,9 +176,16 @@ async def export_records(
         "crm.exported",
         user_id=actor.user.id,
         tenant_id=actor.session.tenant_id,
-        details={"list": f"custom:{obj.key}", "format": "csv", "rows": len(rows)},
+        details={"list": f"custom:{obj.key}", "format": format, "rows": len(rows)},
     )
-    file = exports._csv(columns, rows)
+    if format == "xlsx":
+        # A sheet name is at most 31 characters and cannot hold []:*?/\
+        sheet = re.sub(r"[\[\]:*?/\\]", " ", obj.plural)[:31].strip() or "Records"
+        file = exports._xlsx(columns, rows, sheet)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        file = exports._csv(columns, rows)
+        media = "text/csv; charset=utf-8"
     stamp = datetime.now(exports.IST).strftime("%Y-%m-%d")
 
     async def body() -> AsyncIterator[bytes]:
@@ -169,9 +194,9 @@ async def export_records(
 
     return StreamingResponse(
         body(),
-        media_type="text/csv; charset=utf-8",
+        media_type=media,
         headers={
-            "Content-Disposition": f'attachment; filename="janus-{obj.key}-{stamp}.csv"',
+            "Content-Disposition": f'attachment; filename="janus-{obj.key}-{stamp}.{format}"',
             "X-Export-Rows": str(len(rows)),
         },
     )
