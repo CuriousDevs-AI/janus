@@ -108,7 +108,7 @@ async def test_hidden_and_read_only_fields_are_enforced_on_the_server(
     view = (await client.get(f"/v1/leads/{lead['id']}/detail", headers=rep)).json()
     assert "amount" not in view["deal"] and view["lead"]["phone"]
     board = (await client.get("/v1/deals/board", headers=rep)).json()
-    assert all("amount" not in row for row in board)
+    assert all("amount" not in row and "unassignedAmount" not in row for row in board)
     customers = (await client.get("/v1/customers", headers=rep)).json()
     assert customers and all("dealValue" not in row for row in customers)
     assert "45000" not in (await client.get("/v1/deals", headers=rep)).text

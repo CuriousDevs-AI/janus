@@ -20,7 +20,7 @@ import type { AnalyticsMeta, AnalyticsPipeline, AnalyticsResponse, AnalyticsSumm
 import { formatRelativeTime, cn } from "@/lib/utils";
 import { VizStyles, BarList } from "@/components/analytics/sales/charts";
 import { filterQuery, presetRange, rangeLabel, type AnalyticsFilters } from "@/components/analytics/sales/filters";
-import { HIDDEN_FOR_ROLE, count, inr, minutes, pct } from "@/components/analytics/sales/format";
+import { HIDDEN_FOR_ROLE, count, inr, minutes, pct, pipelineBasis } from "@/components/analytics/sales/format";
 import { useFieldAccess } from "@/lib/field-access";
 import { AnalyticsProvider, Card, Definition, DrillLink, Kpi, type DrillTarget } from "@/components/analytics/sales/kit";
 import { FunnelCard, LossesCard, RepsCard } from "@/components/analytics/sales/sales-analytics";
@@ -135,7 +135,7 @@ export default function DashboardPage() {
               </Link></li>
             ))}</ul>
           </Card>
-          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? (valueHidden ? `${count(s.now.openDeals)} open deals · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${count(s.now.openDeals)} open deals · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`) : "As of now, before GST."}
+          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? [valueHidden ? `${count(s.now.openDeals)} open deals · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${count(s.now.openDeals)} open deals · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`, pipelineBasis(meta.data?.scope)].filter(Boolean).join(". ") : "As of now, before GST."}
             loading={!pipeline.data && pipeline.loading} error={pipeline.error} onRetry={pipeline.reload} empty={pipeline.data && pipeline.data.stages.length === 0 ? "No open deals right now." : false}
             action={<Button asChild size="sm" variant="ghost"><Link href="/deals?workspace=crm-sales">All deals</Link></Button>}>
             {pipeline.data && <BarList format={(n) => valueHidden ? count(n) : inr(n, true)} rows={pipeline.data.stages.map((st) => ({ key: st.stage, label: st.label, value: valueHidden ? st.deals : Number(st.value), note: `${count(st.deals)} ${st.deals === 1 ? "deal" : "deals"}`, drill: { metric: "stage", bucket: st.stage, title: `Open at ${st.label}` } }))} />}

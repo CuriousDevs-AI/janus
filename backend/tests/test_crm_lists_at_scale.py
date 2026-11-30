@@ -121,7 +121,28 @@ async def test_deals_board_totals_paging_and_bulk_changes(
     # Recently changed first.
     assert listed.json()[0]["id"] == deals[-1]["id"]
     board = (await client.get("/v1/deals/board", headers=owner.headers)).json()
-    assert board == [{"stage": "new", "count": 3, "amount": "3900.50"}]
+    assert board == [
+        {
+            "stage": "new",
+            "count": 3,
+            "amount": "3900.50",
+            "unassignedCount": 0,
+            "unassignedAmount": "0.00",
+        }
+    ]
+    # A deal nobody owns is in the board's totals and said apart, as a rep's own pipeline omits it.
+    pooled = await client.post(
+        "/v1/leads/assign",
+        headers=owner.headers,
+        json={"leadIds": [deals[1]["leadId"]], "ownerId": None},
+    )
+    assert pooled.status_code == 200, pooled.text
+    board = (await client.get("/v1/deals/board", headers=owner.headers)).json()
+    assert (board[0]["count"], board[0]["unassignedCount"], board[0]["unassignedAmount"]) == (
+        3,
+        1,
+        "2500.50",
+    )
     assert (await client.get("/v1/deals?q=order 1", headers=owner.headers)).headers[
         "X-Total-Count"
     ] == "1"

@@ -190,7 +190,9 @@ DEFINITIONS: dict[str, tuple[str, str]] = {
     "open_pipeline": (
         "Open pipeline",
         "Deals not yet won or lost, as of now, at their full value before GST. Weighted is "
-        "each deal's value × its stage's probability in its workspace's pipeline.",
+        "each deal's value × its stage's probability in its workspace's pipeline. For one "
+        "person or a team, a deal split between people counts only their share and deals "
+        "nobody owns are left out, so it can be less than the Deals board.",
     ),
     "overdue_activities": (
         "Overdue tasks",

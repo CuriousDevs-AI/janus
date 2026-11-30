@@ -285,7 +285,7 @@ def _registry() -> dict[type, dict[str, str]]:
         s.ContactLeadSummary: {"dealAmount": "amount"},
         s.ContactDetailOut: {"totalDealValue": "amount", "openDealValue": "amount"},
         s.CustomerSummaryOut: {"openDealValue": "amount"},
-        s.DealStageTotal: {"amount": "amount"},
+        s.DealStageTotal: {"amount": "amount", "unassignedAmount": "amount"},
         s.SplitOut: {"amount": "amount"},
         s.ForecastDeal: {"amount": "amount", "owner": "owner"},
         s.DealItemOut: {

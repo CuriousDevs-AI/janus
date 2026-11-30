@@ -279,17 +279,28 @@ async def board(db: AsyncSession, actor: Actor, f: DealFilters) -> list[schemas.
     """How many deals and how much money in each stage, over every deal that matches — not
     just the cards on screen."""
     query = await filtered(db, actor, f)
-    sub = query.with_only_columns(Deal.stage, Deal.amount).subquery()
+    sub = query.with_only_columns(Deal.stage, Deal.amount, Deal.owner_id).subquery()
+    pool = sub.c.owner_id.is_(None)
     rows = (
         await db.execute(
-            select(sub.c.stage, func.count(), func.coalesce(func.sum(sub.c.amount), 0)).group_by(
-                sub.c.stage
-            )
+            select(
+                sub.c.stage,
+                func.count(),
+                func.coalesce(func.sum(sub.c.amount), 0),
+                func.count().filter(pool),
+                func.coalesce(func.sum(sub.c.amount).filter(pool), 0),
+            ).group_by(sub.c.stage)
         )
     ).all()
     return [
-        schemas.DealStageTotal(stage=stage, count=int(n), amount=format(total, ".2f"))
-        for stage, n, total in rows
+        schemas.DealStageTotal(
+            stage=stage,
+            count=int(n),
+            amount=format(total, ".2f"),
+            unassignedCount=int(pool_n),
+            unassignedAmount=format(pool_total, ".2f"),
+        )
+        for stage, n, total, pool_n, pool_total in rows
     ]
 
 

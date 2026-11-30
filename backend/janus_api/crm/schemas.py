@@ -401,6 +401,9 @@ class DealStageTotal(BaseModel):
     stage: str
     count: int
     amount: str
+    # Of these, the deals nobody owns yet, which a person's own pipeline figures leave out.
+    unassignedCount: int = 0
+    unassignedAmount: str = "0.00"
 
 
 class DealBulkIn(BaseModel):
