@@ -212,3 +212,14 @@ def test_hinglish_won_questions_read_as_numbers() -> None:
 
     for ask in ("is mahine kitne deals jeete", "kitna bika is mahine", "is month kitne deal jite"):
         assert assistant.intent_of(ask) == "numbers", ask
+
+
+def test_a_report_table_in_the_model_text_is_dropped() -> None:
+    from janus_api.crm import assistant
+
+    text = (
+        "Here is your pipeline.\n\n| Stage | Deals |\n|---|---|\n| New | 6 |"
+        "\n\nMost value sits in New."
+    )
+    assert assistant.without_table(text) == "Here is your pipeline.\n\nMost value sits in New."
+    assert assistant.without_table("| a | b |") == "| a | b |"
