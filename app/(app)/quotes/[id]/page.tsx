@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { Quote, QuoteEvent, QuoteVersion } from "@/lib/api/quotes-types";
-import { DELIVERY_LABEL, QUOTE_STATUS, can, formatDay, formatMoment, istToday, rupees } from "@/lib/api/quotes-types";
+import { DELIVERY_LABEL, HIDDEN_FOR_ROLE, QUOTE_STATUS, can, formatDay, formatMoment, istToday, rupees } from "@/lib/api/quotes-types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,13 +48,21 @@ function Line({ label, value, strong }: { label: string; value: string; strong?:
 }
 
 function Summary({ q }: { q: Quote }) {
+  if (q.total === undefined) {
+    return (
+      <section className="space-y-3 border border-border bg-surface p-4">
+        <h2 className="text-sm font-semibold">Summary</h2>
+        <p className="text-sm text-muted-foreground">{HIDDEN_FOR_ROLE}</p>
+      </section>
+    );
+  }
   const inter = q.igst !== "0.00" || (q.sameState === false && q.cgst === "0.00");
   return (
     <section className="space-y-3 border border-border bg-surface p-4">
       <h2 className="text-sm font-semibold">Summary</h2>
       <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm">
         <Line label="Gross" value={rupees(q.gross)} />
-        {q.discount !== "0.00" && <Line label="Discount" value={`−${rupees(q.discount)}`} />}
+        {q.discount && q.discount !== "0.00" && <Line label="Discount" value={`−${rupees(q.discount)}`} />}
         <Line label="Taxable value" value={rupees(q.taxable)} />
         {inter ? <Line label="IGST" value={rupees(q.igst)} /> : (<><Line label="CGST" value={rupees(q.cgst)} /><Line label="SGST" value={rupees(q.sgst)} /></>)}
         <Line label="Total" value={rupees(q.total)} strong />
@@ -217,7 +225,7 @@ export default function QuotePage({ params }: { params: Promise<{ id: string }> 
                       <p className="font-medium">{i + 1}. {l.description}{l.kind === "charge" && <span className="ml-1 text-xs font-normal text-muted-foreground">charge</span>}</p>
                       {l.details && <p className="text-xs text-muted-foreground">{l.details}</p>}
                       <p className="text-xs text-muted-foreground">
-                        {Number(l.quantity)} {l.unit ?? ""} × {rupees(l.unitPrice)}{l.listPrice && l.listPrice !== l.unitPrice ? ` (book ${rupees(l.listPrice)})` : ""}{l.discount !== "0.00" ? ` · less ${rupees(l.discount)}` : ""} · GST {Number(l.gstRate)}% · {l.hsn ? `HSN/SAC ${l.hsn}` : <span className="text-warning">no HSN/SAC</span>}
+                        {Number(l.quantity)} {l.unit ?? ""} × {rupees(l.unitPrice)}{l.listPrice && l.listPrice !== l.unitPrice ? ` (book ${rupees(l.listPrice)})` : ""}{l.discount && l.discount !== "0.00" ? ` · less ${rupees(l.discount)}` : ""} · GST {Number(l.gstRate)}% · {l.hsn ? `HSN/SAC ${l.hsn}` : <span className="text-warning">no HSN/SAC</span>}
                       </p>
                     </div>
                     <p className="shrink-0 tabular-nums">{rupees(l.taxable)}</p>

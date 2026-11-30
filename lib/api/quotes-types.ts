@@ -427,7 +427,10 @@ export const UNITS = ["NOS", "PCS", "KGS", "LTR", "MTR", "SQM", "BOX", "SET", "H
  * in Indian grouping, the same on screen, in print and on the customer's link.
  */
 export const rupees = (value: string | number | null | undefined) =>
-  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value ?? 0));
+  value === undefined ? HIDDEN_FOR_ROLE : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value ?? 0));
+
+/** The server leaves a money field out when the person's role hides Deal value (field access). */
+export const HIDDEN_FOR_ROLE = "Hidden for your role";
 
 /** Paise from a typed rupee amount, without floating-point drift. */
 export function toPaise(value: string): number {
