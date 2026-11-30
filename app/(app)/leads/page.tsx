@@ -639,7 +639,8 @@ export default function LeadsPage() {
           canEditRows={canEditRows}
           userId={session.user.id}
           userName={session.user.name}
-          visibleColumns={visibleColumns}
+          // Sorted by score, the score is shown so the order explains itself.
+          visibleColumns={sortBy === "score" ? { ...visibleColumns, score: true } : visibleColumns}
           orderedOptionalColumns={orderedOptionalColumns}
           sortBy={sortBy}
           setSortBy={setSortBy}
