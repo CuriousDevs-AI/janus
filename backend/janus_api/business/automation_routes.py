@@ -261,7 +261,8 @@ def _check_ready(item: AutomationWorkflow) -> None:
 
 
 async def _check_permissions(db: Db, actor: Actor, actions: list[Any]) -> None:
-    """The publisher becomes the person runs act as, so they must be able to do every step."""
+    """The publisher becomes the person runs act as, so they must be able to do every step, and
+    an Assign the lead step must name someone they may give leads to."""
     missing = engine.missing_permissions(actions, set(actor.permissions))
     if missing:
         raise ApiError(
@@ -271,6 +272,42 @@ async def _check_permissions(db: Db, actor: Actor, actions: list[Any]) -> None:
             + ". Ask someone who can to publish it, or remove those steps.",
             422,
         )
+    await _check_assignees(db, actor, actions)
+
+
+async def assignable_owners(db: Db, actor: Actor) -> list[tuple[int, str]]:
+    """The people this person may give a lead to, as on the screen: everyone for owners and
+    admins, else themselves and their team."""
+    from janus_api.crm.service import visible_owners
+    from janus_api.org.service import active_people
+
+    people = await active_people(db, actor.session.tenant_id)
+    reach = await visible_owners(
+        db, actor.session.tenant_id, actor.user.id, sorted(actor.permissions)
+    )
+    return [(uid, name) for uid, name, _ in people if reach is None or uid in reach]
+
+
+async def _check_assignees(db: Db, actor: Actor, actions: list[Any]) -> None:
+    chosen = [
+        (path, str(engine._config(step).get("ownerId") or ""))
+        for path, step in engine.walk(actions)
+        if engine.step_action(step)[0] == "assign_owner"
+    ]
+    chosen = [(path, value) for path, value in chosen if value.isdigit()]
+    if not chosen:
+        return
+    allowed = dict(await assignable_owners(db, actor))
+    names = await _names(db, {int(value) for _, value in chosen})
+    for path, value in chosen:
+        if int(value) not in allowed:
+            who = names.get(int(value), "The chosen person")
+            raise ApiError(
+                "outside_team",
+                f"{engine.path_label(path)}: {who} is not in your team, so runs acting as you "
+                "could never give them a lead. Choose someone in your team, or Round robin.",
+                422,
+            )
 
 
 async def _publish(
@@ -316,6 +353,63 @@ async def _publish(
         details={"workflow_id": item.id, "version": number, "change_note": note},
     )
     return version
+
+
+async def _restamp(db: Db, actor: Actor, item: AutomationWorkflow, ip: str | None) -> None:
+    """Switch the live version on as a new version with the same trigger and steps (not the
+    draft), whose runs act as the person switching it on. They must be able to do every step,
+    exactly as when publishing."""
+    live = await db.scalar(
+        select(AutomationWorkflowVersion).where(
+            AutomationWorkflowVersion.workflow_id == item.id,
+            AutomationWorkflowVersion.version == item.live_version,
+        )
+    )
+    if live is None:
+        raise ApiError("version_gone", "The live version of this workflow no longer exists.", 409)
+    _refuse_unsupported(live.actions or [])
+    await _check_permissions(db, actor, live.actions or [])
+    number = (
+        int(
+            await db.scalar(
+                select(func.coalesce(func.max(AutomationWorkflowVersion.version), 0)).where(
+                    AutomationWorkflowVersion.workflow_id == item.id
+                )
+            )
+            or 0
+        )
+        + 1
+    )
+    before = int(item.run_as_user_id or 0)
+    previous = (await _names(db, {before})).get(before, "") if before else ""
+    note = f"Switched on by {actor.user.name}; runs now act as them" + (
+        f" instead of {previous}" if previous else ""
+    )
+    db.add(
+        AutomationWorkflowVersion(
+            tenant_id=item.tenant_id,
+            workflow_id=item.id,
+            version=number,
+            trigger=dict(live.trigger or {}),
+            actions=list(live.actions or []),
+            requires_approval=bool(live.requires_approval),
+            run_as_user_id=actor.user.id,
+            published_by=actor.user.id,
+            change_note=note[:500],
+        )
+    )
+    item.live_version = number
+    item.run_as_user_id = actor.user.id
+    item.status, item.failure_streak, item.paused_reason = "active", 0, None
+    await db.flush()
+    record(
+        db,
+        "business.automation_published",
+        tenant_id=actor.session.tenant_id,
+        user_id=actor.user.id,
+        ip=ip,
+        details={"workflow_id": item.id, "version": number, "change_note": note},
+    )
 
 
 def _apply_draft(item: AutomationWorkflow, data: schemas.WorkflowUpdate) -> None:
@@ -369,6 +463,9 @@ async def automation_catalog(
         )
     ).all()
     deal_stages = await crm_workspace.stages_for(db, tenant_id, None)
+    assignable = await assignable_owners(db, actor)
+    approver_ids = await engine.approvers(db, tenant_id, None)
+    approver_names = await _names(db, set(approver_ids))
     steps = [
         {
             "type": key,
@@ -408,6 +505,14 @@ async def automation_catalog(
             for record_name, rows in engine.FIELDS.items()
         },
         "records": engine.RECORD_WORDS,
+        # About the person asking, who becomes the person runs act as when they publish.
+        "you": {
+            # False for a manager: their workflows act only on their team's and unassigned
+            # records, and runs on anyone else's are skipped.
+            "wholeCompany": "leads:read_all" in actor.permissions,
+            "canApprove": "approvals:manage" in actor.permissions,
+        },
+        "approvers": sorted(approver_names.get(uid, "") for uid in approver_ids),
         "operators": [
             {
                 "op": op,
@@ -446,6 +551,7 @@ async def automation_catalog(
             "ticket.priority": [
                 {"value": v, "label": v.capitalize()} for v in ("low", "normal", "high", "urgent")
             ],
+            "assignableOwners": [{"value": str(uid), "label": name} for uid, name in assignable],
             "lostCategory": [
                 {"value": v, "label": v.replace("_", " ").capitalize()}
                 for v in engine.LOST_CATEGORIES
@@ -556,8 +662,9 @@ async def automation_stats(
 
 
 @router.get("/business/automation-notices", response_model=list[schemas.NoticeOut])
-async def automation_notices(actor: Automations, db: Db) -> list[schemas.NoticeOut]:
-    """Unread notices for the person: their workflows' failures and automatic pauses."""
+async def automation_notices(actor: RunReaders, db: Db) -> list[schemas.NoticeOut]:
+    """Unread notices for the person: their workflows' failures, automatic pauses and runs that
+    did nothing, and runs waiting for their approval."""
     rows = (
         await db.execute(
             select(AutomationNotice, AutomationWorkflow.name)
@@ -587,7 +694,7 @@ async def automation_notices(actor: Automations, db: Db) -> list[schemas.NoticeO
 
 @router.post("/business/automation-notices/read", status_code=204)
 async def read_notices(
-    actor: Automations, db: Db, workflowId: Annotated[int | None, Query()] = None
+    actor: RunReaders, db: Db, workflowId: Annotated[int | None, Query()] = None
 ) -> Response:
     query = update(AutomationNotice).where(
         AutomationNotice.tenant_id == actor.session.tenant_id,
@@ -1165,6 +1272,12 @@ async def test_workflow(
     who = engine.Runner(actor.user.id, set(actor.permissions), actor.user.name)
     if not await engine.in_reach(db, actor.session.tenant_id, who, event):
         raise ApiError("not_found", "Record not found.", 404)
+    if record_type:
+        try:
+            await engine.load_record(db, actor.session.tenant_id, event)
+        except engine.StepError as error:
+            if error.code == "record_missing":
+                raise ApiError("not_found", "Record not found.", 404) from error
     outcome = await engine.test_run(db, item, event, who)
     record(
         db,
@@ -1193,6 +1306,10 @@ async def set_workflow_status(
     if request.url.path.endswith("/on"):
         if item.live_version is None:
             await _publish(db, actor, item, "Switched on", request_ip(request))
+        elif item.run_as_user_id not in (None, actor.user.id):
+            # Runs never borrow someone else's reach: switching on a workflow published by
+            # someone else makes the switcher the person its runs act as, on the same steps.
+            await _restamp(db, actor, item, request_ip(request))
         else:
             item.status, item.failure_streak, item.paused_reason = "active", 0, None
     else:
@@ -1250,6 +1367,8 @@ async def run_automation(
     )
     db.add(item)
     await db.flush()
+    if item.status == "pending_approval":
+        await engine.ask_approvers(db, item, workflow)
     record(
         db,
         "business.automation_run_requested",
