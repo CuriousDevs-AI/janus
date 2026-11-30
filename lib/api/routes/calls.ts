@@ -4,7 +4,7 @@
  * signed link that works for 15 minutes (call-intel/audio/<link>, no sign-in needed).
  */
 export const callIntelRoutes: RegExp[] = [
-  /^call-intel\/(settings|insights|calls(\/\d{1,18}(\/(audio-link|retry|ask))?)?)$/,
+  /^call-intel\/(settings|insights|backfill|calls(\/\d{1,18}(\/(audio-link|retry|ask))?)?)$/,
 ];
 
 /** The recording itself: played by the browser's audio player, which cannot send headers. */
