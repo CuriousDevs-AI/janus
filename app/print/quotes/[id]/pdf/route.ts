@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { sessionCookieNames } from "@/lib/session-cookies";
+import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 /**
  * The quote's PDF for a signed-in person, passed through as bytes (the JSON bridge at
@@ -13,8 +14,9 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/print/quotes
   const version = request.nextUrl.searchParams.get("version");
   const query = version && /^\d{1,4}$/.test(version) ? `?version=${version}` : "";
   const origin = process.env.JANUS_API_URL || "http://127.0.0.1:8000";
+  const ip = clientIp((name) => request.headers.get(name));
   const upstream = await fetch(`${origin}/v1/quotes/${id}/pdf${query}`, {
-    headers: { Authorization: `Bearer ${access}` },
+    headers: { Authorization: `Bearer ${access}`, ...(ip ? { [CLIENT_IP_HEADER]: ip } : {}) },
     cache: "no-store",
     signal: AbortSignal.timeout(30000),
   }).catch(() => null);
