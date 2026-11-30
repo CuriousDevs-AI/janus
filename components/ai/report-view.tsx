@@ -84,7 +84,7 @@ export function ReportView({ report, action }: { report: Report; action?: Report
     </div>
 
     {report.rows.length === 0 ? <p className="px-3 py-3 text-[13px] text-muted-foreground">Nothing to show for this period.</p>
-      : view === "chart" && report.chart ? <div className="px-3 py-3"><ReportChartView report={report} compare={compare} /></div>
+      : view === "chart" && report.chart ? <div className="overflow-x-auto px-3 py-3"><ReportChartView report={report} compare={compare} /></div>
         : <ReportTable columns={table.columns} rows={table.rows} totals={table.totals} />}
 
     {report.note && <p className="border-t border-border px-3 py-1.5 text-[11px] leading-snug text-muted-foreground">{report.note}</p>}
@@ -189,7 +189,7 @@ function ReportChartView({ report, compare }: { report: Report; compare: boolean
 
   if (chart.type === "line") {
     return <div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full" role="img" aria-label={`${report.title}, as a line`}>
+      <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full min-w-[440px]" role="img" aria-label={`${report.title}, as a line`}>
         {ticks}
         {series.map((key, si) => <polyline key={key} fill="none" stroke={color(key, si)} strokeWidth={2} strokeDasharray={key.startsWith("prev_") ? "4 3" : undefined} strokeLinejoin="round"
           points={shown.map((row, index) => `${left + step * index + step / 2},${y(cellNumber(row[key]) ?? 0)}`).join(" ")} />)}
@@ -203,7 +203,7 @@ function ReportChartView({ report, compare }: { report: Report; compare: boolean
   const gap = Math.min(8, step * 0.2);
   const barWidth = Math.max(2, (step - gap) / series.length);
   return <div>
-    <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full" role="img" aria-label={`${report.title}, as bars`}>
+    <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full min-w-[440px]" role="img" aria-label={`${report.title}, as bars`}>
       {ticks}
       {shown.map((row, index) => series.map((key, si) => {
         const value = cellNumber(row[key]) ?? 0;
