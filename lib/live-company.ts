@@ -2,6 +2,8 @@
 
 import { api } from "@/lib/api/client";
 import { forgetStoreCopies, hasUnsavedStores } from "@/lib/stores/workspace-storage";
+import { wipeOffline } from "@/lib/offline/store";
+import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
 
 /**
  * Moving a real account between its companies. The server issues a new session for the other company
@@ -44,6 +46,8 @@ export async function switchTenant(id: string, to: string, name?: string) {
   if (hasUnsavedStores()) throw new UnsavedChangesError();
   // The page reloads into the other company; say so over it instead of leaving a blank screen.
   const cover = showOpening(name);
+  // Offline changes made in this company get a short try to send while the session is still here.
+  await flushBeforeLeaving();
   try {
     await api("/me/switch-tenant", { method: "POST", body: JSON.stringify({ tenant_id: Number(id) }) });
   } catch (error) {
@@ -51,6 +55,9 @@ export async function switchTenant(id: string, to: string, name?: string) {
     throw error;
   }
   forgetStoreCopies();
+  // This company's offline copy and the app caches go; the next company's fills on arrival.
+  setOfflineScope(null);
+  await wipeOffline().catch(() => undefined);
   try {
     window.localStorage.setItem(TENANT_KEY, id);
   } catch {

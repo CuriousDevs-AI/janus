@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { can } from "@/lib/permissions";
 import { useApi } from "@/lib/api/use-api";
+import { rememberOpenedLead } from "@/lib/offline/sync";
 import type { Activity, Contact, CrmTag, Deal, DealEvent, DealItem, Lead, LeadEvent, LeadNote, LeadScore } from "@/lib/api/types";
 import { useSession } from "@/components/auth/session-provider";
 import { ActivityForm } from "@/components/crm/activity-form";
@@ -238,6 +239,8 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   const score = useApi<LeadScore>(`/leads/${id}/score`);
   // The people a lead can be handed to: only loaded for those who may assign leads.
   const directory = useApi<{ user_id: string; name: string }[]>(can(session, "leads:assign") ? "/members/directory" : null);
+  // Opened here: kept (name, phone, requirement, stage, latest notes) in this person's offline lists.
+  React.useEffect(() => { if (lead.data) void rememberOpenedLead(lead.data, notes.data); }, [lead.data, notes.data]);
   const team: TeamMember[] = (directory.data ?? []).map((m) => ({ id: m.user_id, user_id: String(m.user_id), name: m.name, role: "", status: "active" }));
   const [editOpen, setEditOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
