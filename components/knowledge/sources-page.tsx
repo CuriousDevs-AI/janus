@@ -18,6 +18,7 @@ import { formatRelativeTime } from "@/lib/utils";
 import { AddSourceDialog, type AddTab } from "@/components/knowledge/add-source-dialog";
 import { InternalBadge, KindIcon, StatusBadge, formatBytes, kindLabel, sourceHref } from "@/components/knowledge/knowledge-ui";
 import { TestBox } from "@/components/knowledge/test-box";
+import { SemanticNote } from "@/components/knowledge/semantic-note";
 import { formatDateTime } from "@/lib/format";
 
 const STARTER_ICONS = { file: FileSpreadsheet, text: ScrollText, url: Globe, fact: FileText } as const;
@@ -163,6 +164,7 @@ export function SourcesPage() {
                 {limits && !limits.canManage && limits.requireReview && " · New sources wait for review"}
                 {!manage && " · Read only: the people who run this workspace change its knowledge"}
               </p>
+              <SemanticNote />
             </div>
             {sources.length > 5 && <Input aria-label="Filter sources" placeholder="Filter by name" value={filter} onChange={(event) => setFilter(event.target.value)} className="w-full sm:w-60" />}
           </div>

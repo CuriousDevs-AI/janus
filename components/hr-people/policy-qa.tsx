@@ -18,6 +18,7 @@ import { sourceHref } from "@/components/knowledge/knowledge-ui";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
+import { TurnOnAiCard } from "@/components/ai/ai-setup";
 
 const suggestions = ["How many sick days do I get?", "Who approves my leave?", "When am I marked late?", "How do I claim a reimbursement?", "What should I do if I lose my laptop?"];
 const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
@@ -138,8 +139,9 @@ function AnswerCard({ item, onAskHr }: { item: Asked; onAskHr: () => void }) {
           <p className="whitespace-pre-line">{k.answer}</p>
           {k.sources.length > 0 && <div className="flex flex-wrap gap-2 border-t border-border pt-3">{k.sources.map((source) => <Link key={source.ref} href={source.sourceId ? sourceHref(source.sourceId, HR, source.passageId) : "#"} className="border border-border px-2 py-1 text-xs hover:border-accent"><span className="font-semibold text-accent">[{source.ref.slice(1)}]</span> {source.name}{source.where ? ` · ${source.where}` : ""}</Link>)}</div>}
         </div>}
+        {k?.reason === "ai_not_configured" && hits.length > 0 && <TurnOnAiCard feature="short answers from your HR policies" compact />}
         {hits.length > 0 && <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">{k?.reason === "ai_not_configured" ? "These passages of your HR knowledge match (add an AI key in Settings → AI for a short answer):" : "These passages match:"}</p>
+          <p className="text-xs text-muted-foreground">{k?.reason === "ai_not_configured" ? "These passages of your HR knowledge match:" : "These passages match:"}</p>
           <ul className="space-y-2">{hits.map((hit) => <li key={hit.passageId} className="border-l-2 border-accent bg-accent-muted px-3 py-2"><p className="line-clamp-4">{hit.text}</p><Link href={sourceHref(hit.sourceId, HR, hit.passageId)} className="mt-1 block text-xs text-accent hover:underline">{hit.sourceName}{hit.where ? ` · ${hit.where}` : ""}</Link></li>)}</ul>
         </div>}
         {fromSettings.length > 0 && <div className="space-y-1.5">
