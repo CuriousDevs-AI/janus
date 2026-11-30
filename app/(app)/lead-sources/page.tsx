@@ -145,7 +145,16 @@ export default function LeadSourcesPage() {
         ))}
       </div>
 
-      {tab === "web-forms" && <div className="px-4 pb-24 pt-4 sm:px-6"><WebFormsSection canWrite={manager} /></div>}
+      {tab === "web-forms" && (
+        <div className="flex flex-col gap-3 px-4 pb-24 pt-4 sm:px-6">
+          {/* Forms are made in one place, Plugins → Website forms; here they are listed, and each
+              is turned on for a CRM like any other source, on the Sources tab. */}
+          <p className="border border-border bg-surface-2 p-3 text-sm">
+            Web forms are made and changed in Business Management → Plugins → Website forms. Each form is a source: turn it on for a CRM, and choose its stage and owner, on the Sources tab.
+          </p>
+          <WebFormsSection canWrite={false} manageHref={allowed ? `${PLUGINS_URL}&plugin=website_form` : undefined} />
+        </div>
+      )}
 
       {tab === "sources" && (
         <div className="flex flex-col gap-6 px-4 pb-24 pt-4 sm:px-6">

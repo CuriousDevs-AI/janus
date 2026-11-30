@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ClipboardList, Plus, Pencil, Trash2, Copy, Code, Eye, ToggleLeft, ToggleRight } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, ClipboardList, Plus, Pencil, Trash2, Copy, Code, Eye, ToggleLeft, ToggleRight } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
@@ -101,8 +102,14 @@ interface EditState {
   active: boolean;
 }
 
-export function WebFormsSection({ canWrite }: { canWrite: boolean }) {
+/**
+ * Janus-built web forms (fields, thank-you page, HTML to paste). Made and changed in one place,
+ * Business Management → Plugins → Website forms (canWrite there). Anywhere else, pass manageHref:
+ * the list is read-only, with a link to that one place.
+ */
+export function WebFormsSection({ canWrite, manageHref, onChanged }: { canWrite: boolean; manageHref?: string; onChanged?: () => void }) {
   const forms = useApi<WebForm[]>("/web-forms?_=1");
+  const reload = () => { forms.reload(); onChanged?.(); };
   const [editing, setEditing] = useState<EditState | null>(null);
   const [embedForm, setEmbedForm] = useState<WebForm | null>(null);
   const [previewForm, setPreviewForm] = useState<WebForm | null>(null);
@@ -163,7 +170,7 @@ export function WebFormsSection({ canWrite }: { canWrite: boolean }) {
         toast.success("Form created");
       }
       setEditing(null);
-      forms.reload();
+      reload();
     } catch (e) {
       toast.error(message(e));
     } finally {
@@ -177,7 +184,7 @@ export function WebFormsSection({ canWrite }: { canWrite: boolean }) {
       await api(`/web-forms/${id}`, { method: "DELETE" });
       toast.success("Form deleted");
       setDeleting(null);
-      forms.reload();
+      reload();
     } catch (e) {
       toast.error(message(e));
     } finally {
@@ -189,7 +196,7 @@ export function WebFormsSection({ canWrite }: { canWrite: boolean }) {
     try {
       await api(`/web-forms/${form.id}`, { method: "PATCH", body: JSON.stringify({ active: !form.active }) });
       toast.success(form.active ? "Form deactivated" : "Form activated");
-      forms.reload();
+      reload();
     } catch (e) {
       toast.error(message(e));
     }
@@ -211,6 +218,11 @@ export function WebFormsSection({ canWrite }: { canWrite: boolean }) {
         {canWrite && (
           <Button size="sm" onClick={newForm}><Plus className="size-3.5" /> New Form</Button>
         )}
+        {!canWrite && manageHref && (
+          <Button size="sm" variant="secondary" asChild>
+            <Link href={manageHref}>Make or change forms in Plugins <ArrowRight className="size-3.5" /></Link>
+          </Button>
+        )}
       </div>
 
       {rows.length > 0 && (
@@ -228,7 +240,7 @@ export function WebFormsSection({ canWrite }: { canWrite: boolean }) {
         <EmptyState
           icon={ClipboardList}
           title="No web forms yet"
-          description="Create embeddable lead capture forms for your website"
+          description={manageHref && !canWrite ? "Web forms are made in Business Management → Plugins → Website forms. Each one sends its enquiries here as leads." : "Create embeddable lead capture forms for your website"}
           action={canWrite ? <Button size="sm" onClick={newForm}><Plus className="size-3.5 mr-1" /> Create Form</Button> : undefined}
         />
       ) : rows.length > 0 ? (

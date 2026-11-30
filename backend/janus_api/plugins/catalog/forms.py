@@ -25,8 +25,8 @@ PLUGINS = (
         ),
         steps=(
             "Paste the snippet where the form should appear on your site.",
-            "Janus forms you build in CRM & Sales → Lead Sources → Web forms show here too; "
-            "their HTML works without JavaScript and can send visitors to your thank-you page.",
+            "Or build a Janus form above: choose its fields and thank-you page and paste its "
+            "HTML, which works without JavaScript.",
         ),
     ),
     Plugin(
