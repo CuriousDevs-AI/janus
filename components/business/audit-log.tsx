@@ -55,7 +55,7 @@ const KEEP = [
 export function LiveAuditLog({ only }: { only?: Area[] } = {}) {
   // A link may open it on one area (/audit?area=settings, as the Workspaces page does).
   const asked = useSearchParams().get("area");
-  const choices = only ? areas.filter((item) => item.value !== "all" && only.includes(item.value)) : areas;
+  const choices = only ? only.flatMap((value) => areas.filter((item) => item.value === value)) : areas;
   const first = choices.find((item) => item.value === asked)?.value ?? (only ? only[0] : "all");
   const [area, setArea] = React.useState<Area | "all">(first);
   const [person, setPerson] = React.useState("all");
