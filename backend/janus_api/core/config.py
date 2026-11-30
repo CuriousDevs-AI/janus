@@ -109,6 +109,8 @@ class Settings(BaseSettings):
     # is its direct peer, and nothing a client sends can change it.
     trusted_proxies: list[str] = Field(default_factory=list)
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
+    # Requests one public API key may make each minute (developers/keys.py).
+    developer_api_per_minute: int = Field(default=120, ge=1, le=6000)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person
     # from the shared secret (coturn's use-auth-secret), so no TURN password reaches the browser.

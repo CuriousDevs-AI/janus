@@ -46,9 +46,13 @@ Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
 class WebhookError(Exception):
-    def __init__(self, code: str, message: str, *, retry: bool = False) -> None:
+    def __init__(
+        self, code: str, message: str, *, retry: bool = False, status: int | None = None
+    ) -> None:
         super().__init__(message)
         self.code, self.message, self.retry = code, message, retry
+        # The receiver's HTTP code, when it answered (outbound webhooks show it in their log).
+        self.status = status
 
 
 def _ip(text: str) -> Address | None:
@@ -145,7 +149,14 @@ def signature(secret: str, timestamp: str, body: bytes) -> str:
     return "sha256=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
 
 
-async def post(url: str, payload: dict[str, Any], secret: str, delivery: str) -> int:
+async def post(
+    url: str,
+    payload: dict[str, Any],
+    secret: str,
+    delivery: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> int:
     """POST the payload; the HTTP status when the receiver took it (2xx). WebhookError otherwise,
     with `retry` when trying again later may work."""
     host, address, port = await checked_address(url)
@@ -154,7 +165,8 @@ async def post(url: str, payload: dict[str, Any], secret: str, delivery: str) ->
     target = urlunsplit(("https", f"{shown}:{port}", parts.path or "/", parts.query, ""))
     body = json.dumps(payload, default=str, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(time.time()))
-    headers = {
+    sent = {
+        **(headers or {}),
         "Host": host if port == 443 else f"{host}:{port}",
         "Content-Type": "application/json",
         "User-Agent": "Janus-Webhooks/1.0",
@@ -167,7 +179,7 @@ async def post(url: str, payload: dict[str, Any], secret: str, delivery: str) ->
             timeout=TIMEOUT, transport=TRANSPORT, follow_redirects=False
         ) as client:
             response = await client.post(
-                target, content=body, headers=headers, extensions={"sni_hostname": host}
+                target, content=body, headers=sent, extensions={"sni_hostname": host}
             )
     except httpx.TimeoutException as error:
         raise WebhookError(
@@ -181,11 +193,14 @@ async def post(url: str, payload: dict[str, Any], secret: str, delivery: str) ->
     if 200 <= status < 300:
         return status
     if status == 429 or status >= 500:
-        raise WebhookError("webhook_http_error", f"{host} answered HTTP {status}.", retry=True)
+        raise WebhookError(
+            "webhook_http_error", f"{host} answered HTTP {status}.", retry=True, status=status
+        )
     if 300 <= status < 400:
         raise WebhookError(
             "webhook_http_error",
             f"{host} answered HTTP {status} (a redirect, which Janus does not follow). "
             "Use the final address.",
+            status=status,
         )
-    raise WebhookError("webhook_http_error", f"{host} answered HTTP {status}.")
+    raise WebhookError("webhook_http_error", f"{host} answered HTTP {status}.", status=status)

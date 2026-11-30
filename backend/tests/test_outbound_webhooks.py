@@ -1,0 +1,265 @@
+"""Outbound webhooks (Business → Developers): signed, retried with backoff, switched off after
+repeated failures, never to a private address, and one company's never seen by another."""
+
+import hashlib
+import hmac
+import json
+import os
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from janus_api.business import webhooks
+from janus_api.developers import outbound
+from tests.conftest import Mailbox
+from tests.helpers import Account, signup
+
+PUBLIC = "93.184.216.34"
+
+
+@pytest.fixture
+async def worker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(os.environ["JANUS_TEST_WORKER_URL"])
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+class Receiver:
+    def __init__(self) -> None:
+        self.calls: list[httpx.Request] = []
+        self.answers: list[int] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append(request)
+        return httpx.Response(self.answers.pop(0) if self.answers else 200)
+
+
+@pytest.fixture
+def receiver(monkeypatch: pytest.MonkeyPatch) -> Receiver:
+    got = Receiver()
+
+    async def lookup(host: str, port: int) -> list[str]:
+        return {"hooks.example.com": [PUBLIC], "inside.example.com": ["10.0.0.7"]}[host]
+
+    monkeypatch.setattr(webhooks, "TRANSPORT", httpx.MockTransport(got))
+    monkeypatch.setattr(webhooks, "RESOLVE", lookup)
+    return got
+
+
+async def _endpoint(
+    client: httpx.AsyncClient, owner: Account, events: list[str], url: str = ""
+) -> dict[str, str]:
+    made = await client.post(
+        "/v1/developers/webhooks",
+        headers=owner.headers,
+        json={"url": url or "https://hooks.example.com/janus", "events": events},
+    )
+    assert made.status_code == 201, made.text
+    assert made.json()["secret"].startswith("whsec_")
+    return made.json()
+
+
+async def _lead(client: httpx.AsyncClient, owner: Account, phone: str) -> dict[str, str]:
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": phone},
+        json={"name": "Gupta Steels", "phone": phone, "requirement": "MS pipes"},
+    )
+    assert made.status_code == 201, made.text
+    return made.json()
+
+
+async def _due_now(admin_engine: AsyncEngine) -> None:
+    async with admin_engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE webhook_deliveries SET next_attempt_at = now() WHERE status = 'pending'")
+        )
+
+
+async def test_signed_delivery_and_retry_with_backoff(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+    receiver: Receiver,
+) -> None:
+    owner = await signup(client, mailbox)
+    # Never plain http, a private address, or a name for the local network.
+    for url in ("http://hooks.example.com/x", "https://127.0.0.1/x", "https://localhost/x"):
+        refused = await client.post(
+            "/v1/developers/webhooks",
+            headers=owner.headers,
+            json={"url": url, "events": ["lead.created"]},
+        )
+        assert refused.status_code == 422, url
+    endpoint = await _endpoint(client, owner, ["lead.created", "lead.updated"])
+    secret = endpoint["secret"]
+    listed = (await client.get("/v1/developers/webhooks", headers=owner.headers)).json()
+    assert "secret" not in listed[0] and "secretEncrypted" not in listed[0]
+
+    lead = await _lead(client, owner, "+919811144401")
+    receiver.answers = [503]
+    assert await outbound.deliver_once(worker)
+    assert len(receiver.calls) == 1
+    call = receiver.calls[0]
+    body = call.content
+    stamp = call.headers["X-Janus-Timestamp"]
+    expected = (
+        "sha256="
+        + hmac.new(secret.encode(), stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    )
+    assert hmac.compare_digest(call.headers["X-Janus-Signature"], expected)
+    assert call.headers["X-Janus-Event"] == "lead.created"
+    assert call.headers["host"] == "hooks.example.com"
+    payload = json.loads(body)
+    assert payload["type"] == "lead.created" and payload["data"]["lead"]["id"] == lead["id"]
+    assert payload["data"]["customer"]["phone"] == "+919811144401"
+    assert call.headers["X-Janus-Delivery"] == payload["id"]
+
+    # A busy receiver: kept for later, with the code it answered, not sent again straight away.
+    page = (
+        await client.get(
+            f"/v1/developers/webhooks/{endpoint['id']}/deliveries", headers=owner.headers
+        )
+    ).json()
+    first = page["items"][0]
+    assert first["status"] == "pending" and first["attempts"] == 1
+    assert first["responseCode"] == 503 and first["nextAttemptAt"]
+    assert not await outbound.deliver_once(worker)
+    await _due_now(admin_engine)
+    assert await outbound.deliver_once(worker)
+    assert len(receiver.calls) == 2
+    # Every try of one event carries the same delivery id, so a receiver can drop repeats.
+    assert receiver.calls[1].headers["X-Janus-Delivery"] == payload["id"]
+    page = (
+        await client.get(
+            f"/v1/developers/webhooks/{endpoint['id']}/deliveries", headers=owner.headers
+        )
+    ).json()
+    assert page["items"][0]["status"] == "delivered" and page["items"][0]["responseCode"] == 200
+
+    # A final refusal (4xx) is not retried; it can be sent again by hand.
+    await client.patch(
+        f"/v1/leads/{lead['id']}", headers=owner.headers, json={"requirement": "GI pipes"}
+    )
+    receiver.answers = [410]
+    assert await outbound.deliver_once(worker)
+    page = (
+        await client.get(
+            f"/v1/developers/webhooks/{endpoint['id']}/deliveries", headers=owner.headers
+        )
+    ).json()
+    failed = page["items"][0]
+    assert failed["event"] == "lead.updated" and failed["status"] == "failed"
+    assert failed["responseCode"] == 410
+    again = await client.post(
+        f"/v1/developers/webhooks/{endpoint['id']}/deliveries/{failed['id']}/retry",
+        headers=owner.headers,
+    )
+    assert again.status_code == 200 and again.json()["status"] == "pending"
+    assert await outbound.deliver_once(worker)
+    assert len(receiver.calls) == 4
+
+    # Events the endpoint did not choose are not sent.
+    deal = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Pipes", "amount": "90000", "stage": "won"},
+    )
+    assert deal.status_code == 200, deal.text
+    assert not await outbound.deliver_once(worker)
+
+
+async def test_test_ping_and_switch_off_after_repeated_failures(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+    receiver: Receiver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await signup(client, mailbox)
+    endpoint = await _endpoint(client, owner, ["lead.created"])
+    ping = await client.post(
+        f"/v1/developers/webhooks/{endpoint['id']}/test", headers=owner.headers
+    )
+    assert ping.status_code == 200, ping.text
+    assert ping.json()["status"] == "delivered" and ping.json()["responseCode"] == 200
+    assert json.loads(receiver.calls[0].content)["type"] == "ping"
+
+    # An address that turns out to be inside a private network is never called.
+    inside = await _endpoint(client, owner, ["lead.created"], "https://inside.example.com/hook")
+    blocked = await client.post(
+        f"/v1/developers/webhooks/{inside['id']}/test", headers=owner.headers
+    )
+    assert blocked.json()["status"] == "failed" and "private" in blocked.json()["error"]
+    assert len(receiver.calls) == 1
+    await client.delete(f"/v1/developers/webhooks/{inside['id']}", headers=owner.headers)
+
+    monkeypatch.setattr(outbound, "DISABLE_AFTER", 3)
+    for i in range(3):
+        await _lead(client, owner, f"+91981115550{i}")
+    receiver.answers = [500, 500, 500]
+    assert await outbound.deliver_once(worker)
+    listed = (await client.get("/v1/developers/webhooks", headers=owner.headers)).json()
+    assert listed[0]["status"] == "disabled" and "3 failed tries" in listed[0]["disabledReason"]
+    # Nothing more is sent while it is off; the person who added it is told.
+    await _lead(client, owner, "+919811155509")
+    await _due_now(admin_engine)
+    assert not await outbound.deliver_once(worker)
+    async with admin_engine.connect() as connection:
+        told = await connection.scalar(
+            text("SELECT count(*) FROM notification_events WHERE title LIKE 'A webhook%'")
+        )
+        audited = await connection.scalar(
+            text("SELECT count(*) FROM audit_log WHERE action = 'webhook.disabled'")
+        )
+    assert told == 1 and audited == 1
+
+    back = await client.patch(
+        f"/v1/developers/webhooks/{endpoint['id']}", headers=owner.headers, json={"enabled": True}
+    )
+    assert back.status_code == 200 and back.json()["status"] == "active"
+    assert back.json()["failureStreak"] == 0 and back.json()["disabledReason"] is None
+    rotated = await client.post(
+        f"/v1/developers/webhooks/{endpoint['id']}/rotate-secret", headers=owner.headers
+    )
+    assert rotated.json()["secret"] != endpoint["secret"]
+
+
+async def test_one_company_never_sees_anothers_webhooks(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    receiver: Receiver,
+) -> None:
+    first = await signup(client, mailbox, "first@example.com")
+    second = await signup(client, mailbox, "second@example.com")
+    mine = await _endpoint(client, first, ["lead.created"])
+    assert (await client.get("/v1/developers/webhooks", headers=second.headers)).json() == []
+    for path in ("deliveries", "test"):
+        method = client.get if path == "deliveries" else client.post
+        response = await method(
+            f"/v1/developers/webhooks/{mine['id']}/{path}", headers=second.headers
+        )
+        assert response.status_code == 404
+    changed = await client.patch(
+        f"/v1/developers/webhooks/{mine['id']}", headers=second.headers, json={"enabled": False}
+    )
+    assert changed.status_code == 404
+
+    # The other company's new lead goes nowhere: only events of the endpoint's own company.
+    await _lead(client, second, "+919811166601")
+    assert not await outbound.deliver_once(worker)
+    await _lead(client, first, "+919811166602")
+    assert await outbound.deliver_once(worker)
+    assert len(receiver.calls) == 1
+    assert json.loads(receiver.calls[0].content)["data"]["customer"]["phone"] == "+919811166602"

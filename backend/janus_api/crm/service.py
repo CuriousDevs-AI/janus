@@ -266,6 +266,10 @@ async def capture(
         },
     )
     await enqueue_event(db, tenant_id, "lead_created", {"lead_id": lead.id})
+    if result == "new_profile":
+        from janus_api.developers.outbound import emit
+
+        await emit(db, tenant_id, "customer.created", {"contact_id": contact.id})
     from janus_api.crm import notifications
 
     await notifications.lead_given(
@@ -847,6 +851,10 @@ async def update_lead(
     await background.rescore_later(db, tenant_id, lead.id)
     if changes.keys() & {"from_name", "from_phone", "from_email", "from_company"}:
         await background.scan_duplicates_later(db, tenant_id)
+    if len(changes) > 1:
+        from janus_api.developers.outbound import emit
+
+        await emit(db, tenant_id, "lead.updated", {"lead_id": lead.id})
     owner = await db.get(User, lead.owner_id) if lead.owner_id else None
     return lead_out(lead, contact, owner)
 

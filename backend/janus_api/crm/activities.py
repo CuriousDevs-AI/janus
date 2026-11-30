@@ -874,7 +874,9 @@ async def complete_activity(
     if a.lead_id:
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
         await background.rescore_later(db, tenant_id, a.lead_id)
+    from janus_api.developers.outbound import emit
 
+    await emit(db, tenant_id, "task.completed", {"activity_id": a.id})
     return await _enrich(db, a)
 
 
@@ -984,6 +986,7 @@ async def bulk_action(
     ).scalars().all()
 
     done = 0
+    completed_now: list[int] = []
     for a in activities:
         if not await _can_write(db, tenant_id, user_id, permissions, a):
             continue
@@ -991,6 +994,7 @@ async def bulk_action(
         if data.action == "complete" and a.completed_at is None:
             a.completed_at = now()
             a.completed_by = user_id
+            completed_now.append(a.id)
             if data.outcome:
                 a.outcome = data.outcome
             done += 1
@@ -1016,6 +1020,11 @@ async def bulk_action(
     )
     if data.action in ("reassign", "reschedule", "delete"):
         await calendar_changed(db, tenant_id, [a.id for a in activities])
+    if completed_now:
+        from janus_api.developers.outbound import emit
+
+        for activity_id in completed_now:
+            await emit(db, tenant_id, "task.completed", {"activity_id": activity_id})
     return {"done": done, "total": len(ids)}
 
 

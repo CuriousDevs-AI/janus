@@ -1305,6 +1305,10 @@ async def enqueue_event(
     wait for the worker. Facts (a chat's message, number, time) let a trigger filter which events
     start it; lead and deal triggers filter on the record itself, and a stage change on the
     stages it moved from and to (`change`)."""
+    # The same event, for the company's outbound webhooks (developers/outbound.py).
+    from janus_api.developers.outbound import emit_trigger
+
+    await emit_trigger(db, tenant_id, event, record_ref, change)
     if depth is None:
         depth = await current_depth(db)
     if depth >= MAX_CHAIN:

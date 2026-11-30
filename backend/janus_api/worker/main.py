@@ -29,6 +29,7 @@ from janus_api.crm.reminders import run_once as remind_once
 from janus_api.crm.scoring_config import learn_once as lead_scoring_learn_once
 from janus_api.crm.sequences_runner import run_once as sequence_once
 from janus_api.crm.sequences_runner import sweep_once as sequence_sweep
+from janus_api.developers.outbound import deliver_once as webhook_deliver_once
 from janus_api.imports.worker import run_once as imports_once
 from janus_api.knowledge.embed import embed_once as knowledge_embed_once
 from janus_api.knowledge.worker import index_once as knowledge_once
@@ -101,6 +102,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     "crm": [("crm_jobs", crm_jobs_once), ("lead_scoring_learn", lead_scoring_learn_once)],
     # Personal calendars: Janus meetings and calls pushed in, busy times read back (calendars/).
     "calendars": [("calendar_push", calendar_push_once), ("calendar_sync", calendar_sync_once)],
+    # Outbound webhooks: signed POSTs of CRM events, retried with backoff (developers/outbound.py).
+    "webhooks": [("webhook_deliveries", webhook_deliver_once)],
 }
 
 
