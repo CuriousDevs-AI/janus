@@ -25,7 +25,7 @@ from janus_api.audit.service import record
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
-from janus_api.knowledge.areas import COMPANY, TOPIC_AREA
+from janus_api.knowledge.overview import COMPANY, TOPIC_AREA
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
 from janus_api.portfolio import ai_keys, knowledge, schemas

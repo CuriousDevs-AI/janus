@@ -147,9 +147,9 @@ async def create_workspace(db: AsyncSession, user_id: int, name: str) -> int:
     from janus_api.business.service import ensure_crm_workspace
 
     await ensure_crm_workspace(db, tenant_id, user_id)
-    from janus_api.crm.crm_workspace import ensure_default_crm
+    from janus_api.crm import service as crm
 
-    await ensure_default_crm(db, tenant_id, user_id)
+    await crm.ensure_default_crm(db, tenant_id, user_id)
     return tenant_id
 
 
@@ -173,7 +173,7 @@ async def membership(db: AsyncSession, user_id: int, tenant_id: int) -> tuple[Me
 async def list_workspaces(
     db: AsyncSession, user_id: int, current_tenant: int | None
 ) -> list[TenantOut]:
-    from janus_api.backup.sandbox import is_sandbox
+    from janus_api.backup.service import is_sandbox
 
     memberships = list(
         (

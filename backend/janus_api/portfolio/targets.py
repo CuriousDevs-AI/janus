@@ -3,15 +3,12 @@
 Reads and writes through the goals module; keeps the legacy portfolio_targets table in sync.
 """
 
-from decimal import Decimal
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
-from janus_api.goals import schemas as goal_schemas
 from janus_api.goals import service as goals
 from janus_api.portfolio import schemas
 from janus_api.portfolio.access import enter_company
@@ -50,22 +47,7 @@ async def set_targets(
             ("won_value", data.wonValue),
             ("collected", data.collected),
         ):
-            if value is not None:
-                goal_data = goal_schemas.GoalIn(
-                    metric=metric,
-                    subjectKind="company",
-                    subjectId=None,
-                    periodKey="monthly",
-                    amount=value,
-                )
-                await goals.upsert(db, tenant_id, user_id, goal_data)
-            else:
-                # Delete from goals if clearing
-                existing = await goals.list_goals(
-                    db, tenant_id, metric=metric, subject_kind="company", period_key="monthly"
-                )
-                for g in existing:
-                    await goals.delete_goal(db, tenant_id, user_id, int(g.id))
+            await goals.set_company_monthly(db, tenant_id, user_id, metric, value)
 
             # Keep legacy table in sync
             row = await db.scalar(

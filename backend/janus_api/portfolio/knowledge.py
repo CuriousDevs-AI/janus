@@ -9,16 +9,13 @@ fact from a conversation; it waits for the owner and is never used until they ap
 
 from dataclasses import dataclass
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.ai.models import KnowledgeChunk, KnowledgeSource
 from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
-from janus_api.knowledge import retrieve, service
-from janus_api.knowledge import schemas as k
-from janus_api.knowledge.text import Piece
+from janus_api.knowledge import overview as k
+from janus_api.knowledge import service
 from janus_api.org import overview as org
 from janus_api.portfolio import schemas
 from janus_api.portfolio.access import enter_company, readable_companies
@@ -35,49 +32,23 @@ class Known:
     body: str
 
 
-def _item(
-    source: KnowledgeSource, company: str, body: str, passage: int = 0
-) -> schemas.KnowledgeItem:
-    fact = source.type == "fact"
+def _item(entry: k.Entry, company: str) -> schemas.KnowledgeItem:
     return schemas.KnowledgeItem(
-        id=str(source.id),
-        companyId=str(source.tenant_id),
+        id=str(entry.id),
+        companyId=str(entry.tenant_id),
         company=company,
-        kind="fact" if fact else "document",
-        status="suggested" if source.status == "needs_review" else "approved",
-        title=source.name,
-        body=body,
-        document=None if fact else f"k{source.id}",
-        passage=passage,
-        createdAt=source.created_at.isoformat(),
+        kind="fact" if entry.fact else "document",
+        status="suggested" if entry.suggested else "approved",
+        title=entry.title,
+        body=entry.body,
+        document=None if entry.fact else f"k{entry.id}",
+        passage=entry.passage,
+        createdAt=entry.created_at.isoformat(),
     )
 
 
 async def _items(db: AsyncSession, tenant_id: int, company: str) -> list[schemas.KnowledgeItem]:
-    out: list[schemas.KnowledgeItem] = []
-    facts = await db.scalars(
-        select(KnowledgeSource)
-        .where(
-            KnowledgeSource.tenant_id == tenant_id,
-            KnowledgeSource.type == "fact",
-            KnowledgeSource.status.in_(("ready", "needs_review")),
-        )
-        .order_by(KnowledgeSource.id.desc())
-    )
-    out += [_item(row, company, row.content or "") for row in facts]
-    rows = await db.execute(
-        select(KnowledgeSource, KnowledgeChunk.content, KnowledgeChunk.chunk_index)
-        .join(KnowledgeChunk, KnowledgeChunk.source_id == KnowledgeSource.id)
-        .where(
-            KnowledgeSource.tenant_id == tenant_id,
-            KnowledgeSource.type != "fact",
-            KnowledgeSource.status == "ready",
-        )
-        .order_by(KnowledgeSource.id.desc(), KnowledgeChunk.chunk_index)
-        .limit(PASSAGES_PER_COMPANY)
-    )
-    out += [_item(row, company, body, index or 0) for row, body, index in rows]
-    return out
+    return [_item(entry, company) for entry in await k.entries(db, tenant_id, PASSAGES_PER_COMPANY)]
 
 
 async def list_knowledge(
@@ -132,17 +103,7 @@ async def add(
 async def suggest(db: AsyncSession, tenant_id: int, text: str) -> None:
     """Janus suggests a fact from a conversation; the caller is already in the company's context.
     It is used only after the owner approves it."""
-    row = KnowledgeSource(
-        tenant_id=tenant_id,
-        type="fact",
-        name="Suggested by Janus",
-        content=text[:1000],
-        status="processing",
-        review=True,
-    )
-    db.add(row)
-    await db.flush()
-    await service.write_passages(db, row, [Piece(row.content or "")])
+    await service.suggest_fact(db, tenant_id, text)
 
 
 async def decide(
@@ -159,13 +120,8 @@ async def decide(
         raise ApiError("not_found", "Not found.", 404)
     try:
         tenant_id = await enter_company(db, user_id, company_id, "owner")
-        row = await db.get(KnowledgeSource, int(item_id))
-        if row is None or row.tenant_id != tenant_id:
+        if not await service.approve_or_remove(db, tenant_id, int(item_id), approve):
             raise ApiError("not_found", "Not found.", 404)
-        if approve:
-            row.status, row.review = "ready", False
-        else:
-            await db.delete(row)
         record(
             db,
             "portfolio.knowledge_approved" if approve else "portfolio.knowledge_removed",
@@ -188,21 +144,7 @@ async def relevant(
     """For a question, under the company's own context: its approved facts (the newest 30), and
     the passages of its other knowledge that best match the question, from the same search the
     chats use (Hindi and Hinglish included)."""
-    facts = await db.scalars(
-        select(KnowledgeSource)
-        .where(
-            KnowledgeSource.tenant_id == tenant_id,
-            KnowledgeSource.type == "fact",
-            KnowledgeSource.status == "ready",
-            *([KnowledgeSource.area.in_(areas)] if areas is not None else []),
-        )
-        .order_by(KnowledgeSource.id.desc())
-        .limit(FACTS)
-    )
-    found = await retrieve.search(
-        db, question, limit=limit, types=("text", "file", "url"), areas=areas
-    )
     return (
-        [Known(row.name, row.content or "") for row in facts],
-        [Known(hit.source_name, hit.text) for hit in found.hits],
+        [Known(fact.title, fact.body) for fact in await k.facts(db, tenant_id, FACTS, areas)],
+        [Known(hit.title, hit.body) for hit in await k.passages(db, question, limit, areas)],
     )
