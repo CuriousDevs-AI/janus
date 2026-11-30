@@ -6,4 +6,6 @@
 export const peopleRoutes: RegExp[] = [
   // The company's own roles (the main list has /roles), and the permissions a role may hold.
   /^roles\/(\d+|permissions)$/,
+  // Field access on CRM records per role (Roles tab), and the signed-in person's own.
+  /^field-access(\/(me|\d+))?$/,
 ];
