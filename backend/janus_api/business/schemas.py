@@ -269,3 +269,21 @@ class RecordOption(BaseModel):
     id: str
     label: str
     detail: str = ""
+
+
+class ExportOut(BaseModel):
+    """One export of all the business's records (built by the worker, kept for 7 days)."""
+
+    id: str
+    status: Literal["queued", "running", "ready", "failed", "expired"]
+    file_name: str
+    file_bytes: int
+    rows_done: int
+    tables_done: int
+    tables_total: int
+    downloads: int
+    error: str | None
+    requested_by: str | None
+    created_at: datetime
+    finished_at: datetime | None
+    expires_at: datetime | None

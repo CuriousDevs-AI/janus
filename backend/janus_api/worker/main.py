@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from janus_api.audit.service import purge_expired as purge_expired_audit
 from janus_api.auth import models as auth_models
 from janus_api.business.engine import run_once as run_workflow_once
+from janus_api.business.export_jobs import expire_once as export_expire_once
+from janus_api.business.export_jobs import run_once as export_once
 from janus_api.business.report_mail import run_once as report_once
 from janus_api.core import redact
 from janus_api.core.db import check_database_role, session_factory
@@ -69,6 +71,9 @@ LANES: dict[str, list[tuple[str, Job]]] = {
         ("alerts", alert_once),
         ("reports", report_once),
     ],
+    # The Owner's export of every record: built beside the other jobs (an asyncio task), its
+    # files removed after 7 days. Give it its own worker for very large companies.
+    "exports": [("business_export", export_once), ("business_export_expiry", export_expire_once)],
     "quotes": [("quote_expiry", quote_expire_once), ("quote_reminders", quote_remind_once)],
     "knowledge": [("knowledge_index", knowledge_once)],
     # IndiaMART and TradeIndia pull keys: one rate-limited provider call per run.
