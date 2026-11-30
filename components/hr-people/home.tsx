@@ -15,7 +15,6 @@ import { canDecide } from "@/lib/hr-leave";
 import { useLeaveTypes } from "@/lib/hr-leave-hooks";
 import { buildPayslip } from "@/lib/hr-payroll";
 import { canDecideExpense } from "@/components/hr-people/expenses";
-import { leaveBalance } from "@/lib/hr-leave";
 import { HrEmpty, HrPanel, HrStats, hrDate, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 import type { TeamAnnouncement } from "@/components/team/types";
@@ -100,8 +99,8 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
   ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5);
 
   // Personal stat strip
-  const { leaveAdjustments } = useHrOperationsStore();
-  const totalRemaining = settings.leaveTypes.filter((lt) => lt.active && lt.days !== null).reduce((sum, lt) => sum + leaveBalance(leaveRequests, actorId, lt.id, settings, today, undefined, leaveAdjustments).remaining, 0);
+  // The same balance as the leave pages: pro-rated from the joining date, nothing before it.
+  const totalRemaining = types.limited.reduce((sum, lt) => sum + types.balance(actorId, lt.id).remaining, 0);
   const monthStart = `${today.slice(0, 7)}-01`;
   const myAtt = attendance.filter((r) => r.employeeId === actorId && r.date >= monthStart && r.date <= today);
   const myPresent = myAtt.filter((r) => r.status === "present" || r.status === "late").length;
