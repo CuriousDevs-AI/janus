@@ -127,8 +127,9 @@ async def signup(db: AsyncSession, data: schemas.Signup, ip: str) -> schemas.Mes
     user = await create_user(
         db, data.name, str(data.email).casefold(), data.password, username=data.username
     )
-    # The first company gets a placeholder name; the setup wizard renames it.
-    company = (data.business_name or "").strip() or "My Company"
+    # The first company is named after the person until the setup wizard gives it its real name
+    # (docs/decisions.md, 2 November 2026); the wizard knows this name as a placeholder.
+    company = (data.business_name or "").strip() or f"{user.name}'s company"[:160]
     tenant_id = await org.create_workspace(db, user.id, company)
     from janus_api.crm.crm_workspace import ensure_default_crm
 
