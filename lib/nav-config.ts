@@ -114,7 +114,6 @@ export const crmNavSections: NavSection[] = [
     items: [
       { label: "Notifications", href: "/notifications", icon: Bell },
       { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
-      { label: "Products", href: "/products", icon: Package, requiredPermission: "leads:read_own" },
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
       { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage" },
     ],
