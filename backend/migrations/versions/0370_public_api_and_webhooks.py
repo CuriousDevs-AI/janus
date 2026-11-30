@@ -16,7 +16,7 @@
   each back a few minutes so a crash retries it later.
 
 Revision ID: 0370
-Revises: 0340
+Revises: 0360
 """
 
 from collections.abc import Sequence
@@ -26,7 +26,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 revision: str = "0370"
-down_revision: str = "0340"
+down_revision: str = "0360"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

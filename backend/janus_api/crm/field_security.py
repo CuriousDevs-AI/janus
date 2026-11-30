@@ -38,7 +38,7 @@ from starlette.concurrency import run_in_threadpool
 from janus_api.auth.service import Actor
 from janus_api.core.db import Base
 from janus_api.core.errors import ApiError
-from janus_api.org.models import Membership
+from janus_api.org.models import Membership, Role
 
 Access = Literal["edit", "read", "hidden"]
 ACCESS: tuple[str, ...] = ("edit", "read", "hidden")
@@ -191,6 +191,26 @@ async def policy_for(db: AsyncSession, actor: Actor) -> FieldPolicy:
         return OPEN
     rules = await rules_of(db, tenant_id, int(role_id))
     return FieldPolicy(rules) if rules else OPEN
+
+
+async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozenset[str]:
+    """Fields hidden from this person by their role, outside a request (report builder, worker).
+    The Owner has everything."""
+    row = (
+        await db.execute(
+            select(Membership.role_id, Role.name)
+            .join(Role, Role.id == Membership.role_id)
+            .where(
+                Membership.tenant_id == tenant_id,
+                Membership.user_id == user_id,
+                Membership.status == "active",
+            )
+        )
+    ).first()
+    if row is None or row.name == "owner":
+        return frozenset()
+    rules = await rules_of(db, tenant_id, int(row.role_id))
+    return frozenset(k for k, v in rules.items() if v == "hidden")
 
 
 # ── Removing hidden fields from typed responses ──

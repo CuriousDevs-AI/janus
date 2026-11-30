@@ -15,7 +15,7 @@
 - The worker records consent ticked on website forms and imports, so it may add consent events.
 
 Revision ID: 0410
-Revises: 0340
+Revises: 0400
 """
 
 from collections.abc import Sequence
@@ -25,7 +25,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0410"
-down_revision: str = "0340"
+down_revision: str = "0400"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

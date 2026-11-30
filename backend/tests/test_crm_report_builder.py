@@ -314,3 +314,33 @@ async def test_every_source_field_and_grouping_runs(
     by_owner = await _run(client, owner.headers, source="leads", columns=["name", "owner"],
                           sort={"key": "owner"})
     assert by_owner["report"]["rows"][0]["owner"] == "Owner"
+
+
+async def test_a_field_hidden_from_a_role_never_shows_in_its_reports(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, rep, "Hidden Value", 77)
+    await _deal(client, rep, lead, "45000.00", "new")
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    agent = next(r["id"] for r in roles if r["name"] == "agent")
+    saved = await client.put(
+        f"/v1/field-access/{agent}", headers=owner.headers, json={"fields": {"amount": "hidden"}}
+    )
+    assert saved.status_code == 200, saved.text
+
+    catalog = (await client.get("/v1/crm/report-builder/catalog", headers=rep)).json()
+    assert "amount" not in [f["key"] for f in catalog["fields"]["deals"]]
+    assert "total" not in [f["key"] for f in catalog["fields"]["quotes"]]
+    listed = await _run(client, rep, source="deals", columns=["name", "amount", "stage"])
+    assert "amount" not in [c["key"] for c in listed["report"]["columns"]]
+    assert "45000" not in str(listed["report"]["rows"])
+    refused = await client.post(
+        RUN, headers=rep,
+        json={"spec": {"source": "deals", "summaries": [{"fn": "sum", "field": "amount"}]}},
+    )
+    assert refused.status_code in (403, 422), refused.text
+    # The owner still sees it.
+    mine = await _run(client, owner.headers, source="deals", columns=["name", "amount"])
+    assert "amount" in [c["key"] for c in mine["report"]["columns"]]

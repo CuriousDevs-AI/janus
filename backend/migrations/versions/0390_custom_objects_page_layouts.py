@@ -16,7 +16,7 @@ Every table is tenant-scoped with forced RLS. The app reads and writes them; the
 them (business export, AI context).
 
 Revision ID: 0390
-Revises: 0340
+Revises: 0380
 """
 
 from collections.abc import Sequence
@@ -26,7 +26,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0390"
-down_revision: str = "0340"
+down_revision: str = "0380"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

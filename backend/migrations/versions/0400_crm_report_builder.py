@@ -9,7 +9,7 @@ scheduled email delivery by the worker.
 - The worker reads and reschedules crm_reports; it already reads the CRM records it reports on.
 
 Revision ID: 0400
-Revises: 0340
+Revises: 0390
 """
 
 from collections.abc import Sequence
@@ -19,7 +19,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0400"
-down_revision: str = "0340"
+down_revision: str = "0390"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

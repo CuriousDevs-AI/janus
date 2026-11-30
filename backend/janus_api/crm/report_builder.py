@@ -42,6 +42,7 @@ from janus_api.core import reports as rp
 from janus_api.core.errors import ApiError
 from janus_api.core.reports import AskedPeriod, Report, ReportChart, ReportColumn
 from janus_api.crm import analytics as engine
+from janus_api.crm import field_security as fs
 from janus_api.crm.crm_access import CrmScope, crm_scope
 from janus_api.crm.models import Activity, Contact, CrmWorkspace, Deal, Lead
 from janus_api.crm.quote_models import CrmQuote
@@ -365,6 +366,8 @@ class Viewer:
     user_id: int
     permissions: tuple[str, ...]
     scope: CrmScope
+    # Field-level security: fields hidden from this person's role (crm/field_security.py).
+    hidden: frozenset[str] = frozenset()
 
 
 async def viewer_for(
@@ -372,7 +375,8 @@ async def viewer_for(
 ) -> Viewer:
     """What this person may see today: the CRM scope every list and Sales Analytics use."""
     scope = await crm_scope(db, tenant_id, user_id, list(permissions))
-    return Viewer(tenant_id, user_id, tuple(permissions), scope)
+    hidden = await fs.hidden_for(db, tenant_id, user_id)
+    return Viewer(tenant_id, user_id, tuple(permissions), scope, hidden)
 
 
 def can_see_field(viewer: Viewer, source: str, key: str) -> bool:
@@ -381,9 +385,26 @@ def can_see_field(viewer: Viewer, source: str, key: str) -> bool:
     FIELD-LEVEL SECURITY PLUGS IN HERE. It is the single check the report builder makes on a
     field: the catalog leaves out what it refuses, columns it refuses are dropped with a note, and
     a filter, grouping, sum or sort on it is refused (so a hidden field never leaks through a
-    filter). Today every field of a record one may see is visible.
+    filter). A field the viewer's role hides (Roles → field access) is refused here.
     """
-    return key in FIELDS.get(source, {})
+    if key not in FIELDS.get(source, {}):
+        return False
+    guarded = SECURED_FIELDS.get(source, {}).get(key)
+    return guarded is None or guarded not in viewer.hidden
+
+
+# Report fields covered by a field-level-security key (crm/field_security.FIELDS).
+SECURED_FIELDS: dict[str, dict[str, str]] = {
+    "leads": {"phone": "phone", "email": "email", "owner": "owner"},
+    "deals": {"amount": "amount", "owner": "owner"},
+    "customers": {
+        "phone": "phone",
+        "email": "email",
+        "gstin": "gstin",
+        "place_of_supply": "address",
+    },
+    "quotes": {"taxable": "amount", "total": "amount", "owner": "owner"},
+}
 
 
 # ── The report a person builds ──

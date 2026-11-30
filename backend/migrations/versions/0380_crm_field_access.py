@@ -5,7 +5,7 @@
   no company, so the company is on the rule; a company's own role is deleted with its rules.
 
 Revision ID: 0380
-Revises: 0340
+Revises: 0370
 """
 
 from collections.abc import Sequence
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0380"
-down_revision: str = "0340"
+down_revision: str = "0370"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

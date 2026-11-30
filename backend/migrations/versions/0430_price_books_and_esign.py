@@ -13,7 +13,7 @@
 - crm_quote_sign_otps: the email codes a customer confirms before signing (only a hash kept).
 
 Revision ID: 0430
-Revises: 0340
+Revises: 0410
 """
 
 from collections.abc import Sequence
@@ -22,7 +22,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0430"
-down_revision: str = "0340"
+down_revision: str = "0410"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
