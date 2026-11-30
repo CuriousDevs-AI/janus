@@ -1,4 +1,5 @@
 import base64
+import ipaddress
 import re
 from decimal import Decimal
 from functools import lru_cache
@@ -95,6 +96,12 @@ class Settings(BaseSettings):
     zoho_client_secret: SecretStr = SecretStr("")
     hubspot_client_id: str = ""
     hubspot_client_secret: SecretStr = SecretStr("")
+    # The web app (or a load balancer) that forwards browsers' requests, as addresses or CIDR
+    # ranges, JSON in the environment: JANUS_TRUSTED_PROXIES='["10.0.0.0/8"]'. Only a request
+    # whose direct peer is in this list may name the browser's address, in X-Janus-Client-IP (set
+    # by app/api/backend from JANUS_CLIENT_IP_FROM). Empty (the default): every request's address
+    # is its direct peer, and nothing a client sends can change it.
+    trusted_proxies: list[str] = Field(default_factory=list)
     form_limit_per_minute: int = Field(default=10, ge=1, le=120)
     frontend_url: str = "http://localhost:3000"
     # Voice calls: STUN and TURN servers, comma-separated. TURN credentials are minted per person
@@ -117,6 +124,16 @@ class Settings(BaseSettings):
         if value is None or (isinstance(value, str) and not value.strip()):
             return cls.model_fields["meta_graph_version"].default
         return value
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def proxy_ranges(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            try:
+                ipaddress.ip_network(entry.strip(), strict=False)
+            except ValueError as error:
+                raise ValueError(f"JANUS_TRUSTED_PROXIES: {entry!r} is not an address") from error
+        return [entry.strip() for entry in value]
 
     @property
     def meta_secret(self) -> str:

@@ -1,4 +1,6 @@
+import ipaddress
 from collections.abc import Callable, Coroutine
+from functools import lru_cache
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -6,6 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.service import Actor, authenticate
+from janus_api.core.config import get_settings
 from janus_api.core.db import transaction
 from janus_api.core.errors import ApiError
 from janus_api.org.service import PERMISSIONS
@@ -14,10 +17,44 @@ from janus_api.org.service import PERMISSIONS
 Db = Annotated[AsyncSession, Depends(transaction, scope="function")]
 bearer = HTTPBearer(auto_error=False)
 Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+CLIENT_IP_HEADER = "x-janus-client-ip"
+
+
+@lru_cache(maxsize=8)
+def _proxy_ranges(entries: tuple[str, ...]) -> tuple[IPNetwork, ...]:
+    return tuple(ipaddress.ip_network(entry, strict=False) for entry in entries)
+
+
+def _address(value: str) -> IPAddress | None:
+    try:
+        address = ipaddress.ip_address(value.strip().split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped
+    return address
+
+
+def client_address(request: Request) -> tuple[str, bool]:
+    """The address a request came from, and whether a trusted proxy named it. The direct peer is
+    the answer unless that peer is one of JANUS_TRUSTED_PROXIES and it sent X-Janus-Client-IP;
+    with no trusted proxies (the default) no header a client sends is believed."""
+    peer = request.client.host if request.client else "unknown"
+    ranges = _proxy_ranges(tuple(get_settings().trusted_proxies))
+    peer_address = _address(peer)
+    if ranges and peer_address is not None and any(peer_address in net for net in ranges):
+        named = _address(request.headers.get(CLIENT_IP_HEADER, "")[:64])
+        if named is not None:
+            return str(named), True
+    return (str(peer_address) if peer_address is not None else peer), False
 
 
 def request_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    return client_address(request)[0]
 
 
 def request_device(request: Request) -> str:
@@ -27,6 +64,7 @@ def request_device(request: Request) -> str:
 # While a company requires two-step sign-in, someone without it may only read who they are, set
 # it up, switch company or sign out (auth/two_step.py).
 TWO_STEP_OPEN = ("/v1/me/two-step", "/v1/auth/logout", "/v1/me/switch-tenant")
+NETWORK_OPEN = ("/v1/auth/logout", "/v1/me/switch-tenant")
 
 
 async def current_actor(db: Db, credentials: Credentials, request: Request) -> Actor:
@@ -34,9 +72,12 @@ async def current_actor(db: Db, credentials: Credentials, request: Request) -> A
         raise ApiError("unauthorized", "Sign in to continue.", 401)
     # A router dependency (business.access.workspace_on) may already have signed this request in.
     cached: Actor | None = getattr(request.state, "actor", None)
-    actor = cached or await authenticate(db, credentials.credentials)
-    request.state.actor = actor
     path = request.url.path
+    # Outside the company's approved networks someone may still sign out, or switch to another
+    # company (whose own networks are checked as the new session is issued).
+    ip = None if path.startswith(NETWORK_OPEN) else request_ip(request)
+    actor = cached or await authenticate(db, credentials.credentials, ip)
+    request.state.actor = actor
     if actor.two_step_missing and not (
         (path == "/v1/me" and request.method == "GET") or path.startswith(TWO_STEP_OPEN)
     ):

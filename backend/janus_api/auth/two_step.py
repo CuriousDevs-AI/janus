@@ -373,19 +373,36 @@ async def set_policy(
     return await policy(db, tenant_id, role)
 
 
-async def enforce_policy(db: AsyncSession, session: Session, user: User) -> bool:
-    """Signs out a session unused for longer than the company allows (raises), and says whether
+async def enforce_policy(
+    db: AsyncSession, session: Session, user: User, ip: str | None = None
+) -> bool:
+    """Refuses a request from outside the company's approved networks (when `ip` is given),
+    signs out a session unused for longer than the company allows (raises), and says whether
     the company requires two-step sign-in that this person has not set up."""
+    from janus_api.auth import ip_allowlist
+
     row = (
         await db.execute(
-            select(Tenant.require_two_step, Tenant.idle_timeout_minutes).where(
-                Tenant.id == session.tenant_id
-            )
+            select(
+                Tenant.require_two_step,
+                Tenant.idle_timeout_minutes,
+                Tenant.ip_allowlist_enabled,
+                Tenant.ip_allowlist,
+            ).where(Tenant.id == session.tenant_id)
         )
     ).first()
     if row is None:
         return False
-    required, idle = row
+    required, idle, networks_on, networks = row
+    if ip is not None:
+        ip_allowlist.check(
+            db,
+            enabled=bool(networks_on),
+            entries=networks,
+            tenant_id=session.tenant_id,
+            user_id=user.id,
+            ip=ip,
+        )
     if idle and session.last_used_at < now() - timedelta(minutes=idle):
         session.revoked_at = now()
         record(

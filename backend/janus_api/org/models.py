@@ -46,6 +46,12 @@ class Tenant(Base):
     # signing a device out after this many minutes unused (None: only the 30-day session limit).
     require_two_step: Mapped[bool] = mapped_column(server_default="false", default=False)
     idle_timeout_minutes: Mapped[int | None] = mapped_column()
+    # Approved networks (migration 0260, auth/ip_allowlist.py): while on, signing in to this
+    # company and every signed-in request must come from one of these [{"cidr", "label"}].
+    ip_allowlist_enabled: Mapped[bool] = mapped_column(server_default="false", default=False)
+    ip_allowlist: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
