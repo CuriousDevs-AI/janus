@@ -48,6 +48,8 @@ export type AutomationCatalog = {
   choices: Record<string, Choice[]>;
   /** About the person asking, whom runs act as once they publish. */
   you?: { wholeCompany: boolean; canApprove: boolean };
+  /** The company's time zone, which schedules run in (e.g. "Asia/Kolkata"). */
+  timezone?: string;
   /** Who may approve runs (approvals:manage), by name. */
   approvers?: string[];
 };

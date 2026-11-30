@@ -235,3 +235,31 @@ class BusinessExport(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class AutomationScan(Base):
+    """Where the worker is in looking for records that start a time-based workflow (a quiet lead
+    or deal, or a schedule's slot): one row per switched-on workflow (migration 0290)."""
+
+    __tablename__ = "automation_scans"
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    workflow_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("automation_workflows.id"))
+    version: Mapped[int | None] = mapped_column(Integer)
+    next_scan_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    cursor: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    slot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    done_slot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AutomationTriggerMark(Base):
+    """What a time-based workflow last started a run for, per record: a quiet stretch's last
+    touch, or a schedule's slot. A run starts only when the mark is new."""
+
+    __tablename__ = "automation_trigger_marks"
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    workflow_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("automation_workflows.id"))
+    record_kind: Mapped[str] = mapped_column(String(10))
+    record_id: Mapped[int] = mapped_column(BigInteger)
+    mark: Mapped[str] = mapped_column(String(40))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -138,8 +138,9 @@ export function StarterSetup({ starter, catalog, onClose, onDone }: { starter: W
 }
 
 /** Runs that wait for someone to approve them before carrying on. */
-export function RunsWaiting({ runs, names, canApprove, onChanged }: { runs: WorkflowRun[]; names: Map<string, string>; canApprove: boolean; onChanged: () => void }) {
-  const waiting = runs.filter((run) => run.status === "pending_approval");
+export function RunsWaiting({ runs, names, canApprove, onChanged, focus }: { runs: WorkflowRun[]; names: Map<string, string>; canApprove: boolean; onChanged: () => void; focus?: string | null }) {
+  // The run a bell notification opened comes first, marked.
+  const waiting = runs.filter((run) => run.status === "pending_approval").sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
   const [busy, setBusy] = React.useState<string | null>(null);
   if (!waiting.length) return null;
   const act = async (run: WorkflowRun, verb: "approve" | "reject") => {
@@ -150,10 +151,10 @@ export function RunsWaiting({ runs, names, canApprove, onChanged }: { runs: Work
       onChanged();
     } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
   };
-  return <section aria-label="Runs waiting for approval" className="mb-4 border border-warning/40 bg-warning/5 p-3">
+  return <section id="approvals" aria-label="Runs waiting for approval" className="mb-4 scroll-mt-20 border border-warning/40 bg-warning/5 p-3">
     <p className="text-sm font-medium">{waiting.length} {waiting.length === 1 ? "run is" : "runs are"} waiting for approval</p>
     <p className="mt-0.5 text-xs text-muted-foreground">{canApprove ? "Nothing after the approval happens until you decide." : "Someone who approves workflows needs to decide."}</p>
-    <ul className="mt-2 divide-y divide-border">{waiting.slice(0, 5).map((run) => <li key={run.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+    <ul className="mt-2 divide-y divide-border">{waiting.slice(0, 5).map((run) => <li key={run.id} aria-current={run.id === focus ? "true" : undefined} className={`flex flex-wrap items-center gap-2 py-2 text-sm ${run.id === focus ? "-mx-2 border-l-2 border-warning bg-warning/10 px-2" : ""}`}>
       <span className="min-w-0 flex-1"><span className="font-medium">{names.get(run.workflowId) ?? "Workflow"}</span> <span className="text-muted-foreground">· {run.subject ?? "Run"} · {when(run.createdAt)}</span></span>
       <Badge variant="warning">Waiting</Badge>
       {canApprove && <>

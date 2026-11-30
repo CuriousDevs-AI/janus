@@ -76,13 +76,37 @@ TRIGGERS: dict[str, dict[str, Any]] = {
         "group": "Leads",
         "filters": ("sources", "workspaceId", "owner"),
     },
+    "lead_stage_changed": {
+        "label": "When a lead moves stage",
+        "record": "lead",
+        "gives": ("lead",),
+        "module": "crm_sales",
+        "group": "Leads",
+        "filters": ("fromStage", "stage", "workspaceId", "owner"),
+    },
+    "lead_quiet": {
+        "label": "When a lead has no activity for some days",
+        "record": "lead",
+        "gives": ("lead",),
+        "module": "crm_sales",
+        "group": "Leads",
+        "filters": ("days", "stage", "workspaceId", "owner"),
+    },
     "deal_stage_changed": {
         "label": "When a deal moves stage",
         "record": "deal",
         "gives": ("deal", "lead"),
         "module": "crm_sales",
         "group": "Deals",
-        "filters": ("stage", "workspaceId", "owner"),
+        "filters": ("fromStage", "stage", "workspaceId", "owner"),
+    },
+    "deal_quiet": {
+        "label": "When a deal has no activity for some days",
+        "record": "deal",
+        "gives": ("deal", "lead"),
+        "module": "crm_sales",
+        "group": "Deals",
+        "filters": ("days", "stage", "workspaceId", "owner"),
     },
     "deal_won": {
         "label": "When a deal is won",
@@ -192,8 +216,58 @@ TRIGGERS: dict[str, dict[str, Any]] = {
         "module": "finance_accounting",
         "group": "Finance",
     },
+    # On the company's clock (Settings → Company → time zone): one run with this week's figures,
+    # or one run for each lead or deal that matches, e.g. open deals closing this week.
+    "schedule": {
+        "label": "On a schedule (one run)",
+        "record": None,
+        "gives": ("summary",),
+        "module": "",
+        "group": "Schedule",
+        "filters": ("schedule",),
+    },
+    "schedule_leads": {
+        "label": "On a schedule, for each matching lead",
+        "record": "lead",
+        "gives": ("lead",),
+        "module": "crm_sales",
+        "group": "Schedule",
+        "filters": ("schedule", "match", "stage", "workspaceId", "owner"),
+    },
+    "schedule_deals": {
+        "label": "On a schedule, for each matching deal",
+        "record": "deal",
+        "gives": ("deal", "lead"),
+        "module": "crm_sales",
+        "group": "Schedule",
+        "filters": ("schedule", "match", "stage", "workspaceId", "owner"),
+    },
 }
-EVENT_TRIGGERS = tuple(key for key in TRIGGERS if key != "manual")
+# Triggers the worker starts on its own clock (business/automation_scan.py), not on an event.
+QUIET_TRIGGERS = ("lead_quiet", "deal_quiet")
+SCHEDULE_TRIGGERS = ("schedule", "schedule_leads", "schedule_deals")
+TIME_TRIGGERS = (*QUIET_TRIGGERS, *SCHEDULE_TRIGGERS)
+MAX_QUIET_DAYS = 90
+SCHEDULE_FREQUENCIES = ("daily", "weekly", "monthly")
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# Which records a schedule runs for, by record: the words the editor shows.
+SCHEDULE_MATCHES: dict[str, dict[str, str]] = {
+    "lead": {
+        "open": "Open leads (New, Contacted or Qualified)",
+        "follow_up_due": "Open leads with a follow-up due today or earlier",
+        "came_in_yesterday": "Leads that came in yesterday",
+    },
+    "deal": {
+        "open": "Open deals",
+        "closing_this_week": "Open deals closing this week",
+        "closing_this_month": "Open deals closing this month",
+        "close_date_passed": "Open deals whose close date has passed",
+        "no_close_date": "Open deals with no close date",
+    },
+}
+EVENT_TRIGGERS = tuple(
+    key for key in TRIGGERS if key != "manual" and key not in TIME_TRIGGERS
+)
 # The id an event carries for each record.
 RECORD_KEYS = {
     "lead": "lead_id",
@@ -212,6 +286,7 @@ RECORD_WORDS = {
     "ticket": "ticket",
     "spend": "spend request",
     "credit_note": "credit note or write-off",
+    "summary": "sales figures",
 }
 CHAT_ACTIONS = frozenset(
     {
@@ -257,6 +332,34 @@ STEPS: dict[str, dict[str, Any]] = {
             ("channel", "choose the Team Chat channel to post in"),
             ("message", "write the message to post"),
         ),
+    },
+    "notify_person": {
+        "label": "Notify a person",
+        "hint": "Tell someone in the bell, and by browser notification if they keep it on.",
+        "modules": frozenset({"business", "communication", "crm_sales", ""}),
+        "module": "business",
+        "group": "Team",
+        "required": (
+            ("to", "choose who to notify"),
+            ("title", "write what to tell them"),
+        ),
+    },
+    "send_email": {
+        "label": "Send an email",
+        "hint": "Email the customer from your connected mailbox, or email a team member.",
+        "modules": frozenset({"business", "communication", "crm_sales", ""}),
+        "module": "business",
+        "group": "Team",
+        "outbound": True,
+        "required": (("to", "choose who gets the email"),),
+    },
+    "call_webhook": {
+        "label": "Call a webhook",
+        "hint": "Send the record to another app's https address, signed by Janus.",
+        "modules": frozenset({"business", ""}),
+        "module": "business",
+        "group": "Other apps",
+        "required": (("url", "enter the https address to send to"),),
     },
     "create_task": {
         "label": "Add a project task",
@@ -332,6 +435,15 @@ STEPS: dict[str, dict[str, Any]] = {
         "needs": "lead",
         "permissions": ("leads:write",),
     },
+    "update_deal": {
+        "label": "Update the deal",
+        "hint": "Move its stage, set its close date, value, owner or next step.",
+        "modules": CRM,
+        "module": "crm_sales",
+        "group": "Deals",
+        "needs": "deal",
+        "permissions": ("leads:write",),
+    },
     "send_chat_message": {
         "label": "Send a chat message",
         "hint": "Message the customer on WhatsApp or email.",
@@ -402,6 +514,14 @@ PERMISSION_WORDS = {
     "leads:write": "update leads",
     "leads:assign": "assign leads",
 }
+# Who a Notify a person or Send an email step is for, besides a chosen member.
+RECIPIENTS = {
+    "owner": "the record's owner",
+    "runner": "the person the workflow runs as",
+    "customer": "the customer",
+}
+# What an Update the deal step may change; at least one.
+DEAL_CHANGES = ("stage", "closeInDays", "closeDate", "amount", "ownerId", "nextStep")
 
 # Lead stages a workflow may set (a lead becomes converted only when its deal is created).
 LEAD_STAGES = {"new": "New", "contacted": "Contacted", "qualified": "Qualified", "lost": "Lost"}
@@ -519,6 +639,20 @@ FIELDS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("invoice", "Invoice", "text"),
         ("customer", "Customer", "text"),
     ),
+    # A scheduled run's figures, counted over what the person it runs as can see.
+    "summary": (
+        ("new_leads_yesterday", "New leads yesterday", "number"),
+        ("open_leads", "Open leads", "number"),
+        ("follow_ups_due", "Leads with a follow-up due", "number"),
+        ("overdue_tasks", "Overdue follow-ups", "number"),
+        ("open_deals", "Open deals", "number"),
+        ("pipeline_value", "Open pipeline value", "money"),
+        ("closing_this_week", "Deals closing this week", "number"),
+        ("closing_this_week_value", "Value closing this week", "money"),
+        ("won_this_month", "Deals won this month", "number"),
+        ("won_this_month_value", "Value won this month", "money"),
+        ("date", "Date", "text"),
+    ),
 }
 FIELD_TYPES = {(record, key): kind for record, rows in FIELDS.items() for key, _, kind in rows}
 FIELD_LABELS = {(record, key): label for record, rows in FIELDS.items() for key, label, _ in rows}
@@ -558,6 +692,15 @@ class StepError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code, self.message = code, message
+
+
+class RetryLater(StepError):
+    """A step that may work if tried again later (another app was down or busy): the run sleeps
+    and tries the step again, at most `RETRY_AFTER` more times, then fails."""
+
+
+# How long a run sleeps before trying a step again, after its first and second failures.
+RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5))
 
 
 def step_action(step: object) -> tuple[str, str]:
@@ -675,6 +818,46 @@ def _rule_problem(rule: object, given: set[str]) -> str | None:
     return None
 
 
+CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _whole(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def trigger_problems(trigger: dict[str, Any] | None) -> list[str]:
+    """What a time trigger still needs: how many quiet days, or when the schedule runs."""
+    trigger = trigger or {}
+    kind = str(trigger.get("type") or "")
+    found: list[str] = []
+    if kind in QUIET_TRIGGERS:
+        days = _whole(trigger.get("days"))
+        if days is None or not 1 <= days <= MAX_QUIET_DAYS:
+            found.append(f"Set how many days without activity, from 1 to {MAX_QUIET_DAYS}.")
+    if kind in SCHEDULE_TRIGGERS:
+        frequency = str(trigger.get("frequency") or "")
+        if frequency not in SCHEDULE_FREQUENCIES:
+            found.append("Choose how often it runs: every day, every week or every month.")
+        if not CLOCK.match(str(trigger.get("at") or "")):
+            found.append("Choose the time it runs, like 09:30.")
+        weekday = _whole(trigger.get("weekday"))
+        if frequency == "weekly" and (weekday is None or not 0 <= weekday <= 6):
+            found.append("Choose the day of the week it runs.")
+        day = _whole(trigger.get("monthDay"))
+        if frequency == "monthly" and (day is None or not 1 <= day <= 31):
+            found.append("Choose the date of the month it runs, from 1 to 31.")
+        record_kind = TRIGGERS[kind]["record"]
+        if record_kind and str(trigger.get("match") or "") not in SCHEDULE_MATCHES[record_kind]:
+            found.append(f"Choose which {record_kind}s it runs for.")
+    return found
+
+
 def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
     """Why a workflow would not run as it stands, in words for the person: a step Janus does not
     carry out, a step not filled in, a step its trigger cannot give a record to, or a field its
@@ -688,6 +871,7 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
     trigger_type = str((trigger or {}).get("type") or "")
     if trigger_type not in TRIGGERS:
         found.append("Choose how this workflow starts.")
+    found += trigger_problems(trigger)
     given = gives(trigger)
     waited = timedelta(0)
     for path, step in steps:
@@ -725,6 +909,7 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
                 f"{where}: a lead can be moved to New, Contacted, Qualified or Lost "
                 "(it becomes converted when its deal is created)."
             )
+        found += _new_step_problems(action, config, given, where)
         if action == "condition":
             rules = config.get("rules")
             if not isinstance(rules, list) or not rules:
@@ -756,6 +941,10 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
             names += ["message", "subject"]
         if action == "create_deal":
             names += ["name"]
+        if action in ("notify_person", "send_email"):
+            names += ["title", "message", "subject", "body"]
+        if action == "update_deal":
+            names += ["nextStep"]
         for name in names:
             for match in TOKEN.finditer(str(config.get(name) or "")):
                 if match.group(1) not in given and match.group(1) != "workflow":
@@ -768,19 +957,84 @@ def problems(trigger: dict[str, Any] | None, actions: list[Any]) -> list[str]:
     return found
 
 
+def _new_step_problems(
+    action: str, config: dict[str, Any], given: set[str], where: str
+) -> list[str]:
+    """What a Notify, Email, Update the deal or Webhook step still needs."""
+    found: list[str] = []
+    to = str(config.get("to") or "")
+    if action in ("notify_person", "send_email") and to:
+        if to == "owner" and not given & {"lead", "deal"}:
+            found.append(
+                f"{where}: this workflow does not start from a lead or deal, so there is no "
+                "owner to tell. Choose a person."
+            )
+        if to == "customer" and action == "send_email" and "lead" not in given:
+            found.append(
+                f"{where}: this workflow does not start from a lead or deal, so there is no "
+                "customer to email. Choose a person."
+            )
+        if to == "customer" and action == "notify_person":
+            found.append(f"{where}: a notification goes to a team member, not the customer.")
+        if to not in RECIPIENTS and not to.isdigit():
+            found.append(f"{where}: choose who it is for.")
+    if action == "send_email" and to:
+        template = str(config.get("templateId") or "")
+        if not template and not (
+            str(config.get("subject") or "").strip() and str(config.get("body") or "").strip()
+        ):
+            found.append(f"{where}: choose an email template, or write the subject and the email.")
+    if action == "update_deal":
+        if not any(str(config.get(key) or "").strip() for key in DEAL_CHANGES):
+            found.append(f"{where}: choose at least one thing to change on the deal.")
+        days = config.get("closeInDays")
+        if days not in (None, "") and (_whole(days) is None or not 0 <= int(str(days)) <= 365):
+            found.append(f"{where}: the close date must be 0 to 365 days ahead.")
+        if config.get("stage") == "lost" and not config.get("lostCategory"):
+            found.append(f"{where}: choose why the deal was lost.")
+        amount = config.get("amount")
+        if amount not in (None, ""):
+            try:
+                if Decimal(str(amount)) < 0:
+                    raise InvalidOperation
+            except InvalidOperation:
+                found.append(f"{where}: the deal value must be an amount in rupees.")
+    if action == "call_webhook" and str(config.get("url") or "").strip():
+        from janus_api.business.webhooks import url_problem
+
+        problem = url_problem(str(config["url"]))
+        if problem:
+            found.append(f"{where}: {problem}")
+    return found
+
+
+def _step_permissions(step: dict[str, Any]) -> set[str]:
+    action = step_action(step)[0]
+    needed = set(STEPS.get(action, {}).get("permissions", ()))
+    config = _config(step)
+    if action == "update_deal" and str(config.get("ownerId") or "").strip():
+        needed.add("leads:assign")
+    if action == "send_email" and config.get("to") == "customer":
+        needed.add("leads:write")
+    return needed
+
+
 def missing_permissions(actions: list[Any], permissions: set[str]) -> list[str]:
     """What the person a workflow runs as cannot do that its steps need, in words."""
-    needed = {
-        permission
-        for _, step in walk(actions)
-        for permission in STEPS.get(step_action(step)[0], {}).get("permissions", ())
-    }
+    needed = {permission for _, step in walk(actions) for permission in _step_permissions(step)}
     return sorted(PERMISSION_WORDS.get(item, item) for item in needed - permissions)
 
 
 def has_outbound(actions: list[Any]) -> bool:
-    """Whether a workflow can message customers."""
-    return any(STEPS.get(step_action(step)[0], {}).get("outbound") for _, step in walk(actions))
+    """Whether a workflow can message customers (an email step only when it emails them)."""
+    for _, step in walk(actions):
+        action = step_action(step)[0]
+        if action == "send_email":
+            if _config(step).get("to") == "customer":
+                return True
+        elif STEPS.get(action, {}).get("outbound"):
+            return True
+    return False
 
 
 def refused_result(actions: list[Any]) -> dict[str, Any]:
@@ -857,13 +1111,18 @@ async def _record_facts(
     if isinstance(lead_id, int):
         lead = (
             await db.execute(
-                select(Lead.source, Lead.crm_id, Lead.owner_id).where(
+                select(Lead.source, Lead.crm_id, Lead.owner_id, Lead.stage).where(
                     Lead.tenant_id == tenant_id, Lead.id == lead_id
                 )
             )
         ).first()
         if lead is not None:
-            return {"source": lead.source, "workspace": lead.crm_id, "owner": lead.owner_id}
+            return {
+                "source": lead.source,
+                "workspace": lead.crm_id,
+                "owner": lead.owner_id,
+                "stage": lead.stage,
+            }
     return {}
 
 
@@ -882,11 +1141,55 @@ def passes(trigger: dict[str, Any], facts: dict[str, Any]) -> bool:
     if owner.isdigit() and owner != str(facts.get("owner") or ""):
         return False
     stage = str(trigger.get("stage") or "")
-    return not (stage and stage != str(facts.get("stage") or ""))
+    if stage and stage != str(facts.get("stage") or ""):
+        return False
+    from_stage = str(trigger.get("fromStage") or "")
+    return not (from_stage and from_stage != str(facts.get("from_stage") or ""))
 
 
 def _needs_facts(trigger: dict[str, Any]) -> bool:
-    return any(trigger.get(key) for key in ("sources", "workspaceId", "owner", "stage"))
+    return any(
+        trigger.get(key) for key in ("sources", "workspaceId", "owner", "stage", "fromStage")
+    )
+
+
+# Runs started by a run (a workflow moves a deal, which starts another workflow) carry how deep
+# they are; past this, a change a workflow makes starts nothing more, so two workflows that move
+# each other's stages stop instead of running for ever.
+MAX_CHAIN = 3
+
+
+async def current_depth(db: AsyncSession) -> int:
+    """How deep in a chain of workflow runs this transaction is (0: a person or a source)."""
+    raw = await db.scalar(text("SELECT current_setting('janus.workflow_depth', true)"))
+    return int(raw) if raw and str(raw).isdigit() else 0
+
+
+async def start_run(
+    db: AsyncSession,
+    workflow: AutomationWorkflow,
+    version: AutomationWorkflowVersion,
+    event: dict[str, Any],
+) -> AutomationExecution:
+    """One run of a workflow's live version, queued for the worker (or waiting for approval)."""
+    refused = bool(refusals(version.actions or []))
+    status = (
+        "refused" if refused else "pending_approval" if version.requires_approval else "queued"
+    )
+    run = AutomationExecution(
+        tenant_id=workflow.tenant_id,
+        workflow_id=workflow.id,
+        version=version.version,
+        status=status,
+        event={**event, "requested_by": version.run_as_user_id},
+        result=refused_result(version.actions or []) if refused else {},
+        completed_at=now() if refused else None,
+    )
+    db.add(run)
+    if status == "pending_approval":
+        await db.flush()
+        await ask_approvers(db, run, workflow)
+    return run
 
 
 async def enqueue_event(
@@ -895,10 +1198,19 @@ async def enqueue_event(
     event: str,
     record_ref: dict[str, int],
     facts: dict[str, Any] | None = None,
+    *,
+    change: dict[str, str] | None = None,
+    depth: int | None = None,
 ) -> None:
     """Start a run of the live version of every switched-on workflow this event triggers. Runs
     wait for the worker. Facts (a chat's message, number, time) let a trigger filter which events
-    start it; lead and deal triggers filter on the record itself."""
+    start it; lead and deal triggers filter on the record itself, and a stage change on the
+    stages it moved from and to (`change`)."""
+    if depth is None:
+        depth = await current_depth(db)
+    if depth >= MAX_CHAIN:
+        log.info(json.dumps({"event": "workflow_chain_stopped", "trigger": event}))
+        return
     rows = (
         await db.execute(
             select(AutomationWorkflow, AutomationWorkflowVersion)
@@ -925,30 +1237,25 @@ async def enqueue_event(
         rows = [row for row in rows if matches(dict(row[1].trigger or {}), facts)]
     record_facts: dict[str, Any] | None = None
     started = False
+    moved = (
+        {"from_stage": change.get("from", ""), "to_stage": change.get("to", "")} if change else {}
+    )
     for workflow, version in rows:
         trigger = dict(version.trigger or {})
         if _needs_facts(trigger):
             if record_facts is None:
                 record_facts = await _record_facts(db, tenant_id, record_ref)
+                if change:
+                    # The stages it moved between, not where it is by the time this is read.
+                    record_facts = {**record_facts, **moved, "stage": moved["to_stage"]}
             if not passes(trigger, record_facts):
                 continue
-        refused = bool(refusals(version.actions or []))
-        status = (
-            "refused" if refused else "pending_approval" if version.requires_approval else "queued"
+        await start_run(
+            db,
+            workflow,
+            version,
+            {"trigger": event, **record_ref, **moved, **({"depth": depth} if depth else {})},
         )
-        run = AutomationExecution(
-            tenant_id=tenant_id,
-            workflow_id=workflow.id,
-            version=version.version,
-            status=status,
-            event={"trigger": event, **record_ref, "requested_by": version.run_as_user_id},
-            result=refused_result(version.actions or []) if refused else {},
-            completed_at=now() if refused else None,
-        )
-        db.add(run)
-        if status == "pending_approval":
-            await db.flush()
-            await ask_approvers(db, run, workflow)
         started = True
     if started:
         await db.flush()
@@ -1219,6 +1526,15 @@ async def load_record(db: AsyncSession, tenant_id: int, event: dict[str, Any]) -
         out.labels["credit_note"] = f"Credit note {note.number}"
     out.refs = refs
     return out
+
+
+async def add_summary(db: AsyncSession, tenant_id: int, who: "Runner", found: Record) -> None:
+    """A scheduled run's figures, over what the person it runs as can see."""
+    from janus_api.business.workflow_steps import summary_values
+
+    shown, raw = await summary_values(db, tenant_id, who)
+    found.values["summary"], found.raw["summary"] = shown, raw
+    found.labels["summary"] = "Scheduled summary"
 
 
 def subject_of(record_obj: Record, trigger_type: str) -> str:
@@ -2069,7 +2385,24 @@ async def _enroll_in_sequence(db: AsyncSession, call: StepCall) -> dict[str, Any
         raise StepError(error.code, error.message) from error
 
 
+def _elsewhere(name: str) -> Any:
+    """A step carried out in business/workflow_steps.py, loaded when first used."""
+
+    async def step(db: AsyncSession, call: StepCall) -> dict[str, Any]:
+        from janus_api.business import workflow_steps
+
+        handler = getattr(workflow_steps, name)
+        result: dict[str, Any] = await handler(db, call)
+        return result
+
+    return step
+
+
 HANDLERS = {
+    "notify_person": _elsewhere("notify_person"),
+    "send_email": _elsewhere("send_email"),
+    "call_webhook": _elsewhere("call_webhook"),
+    "update_deal": _elsewhere("update_deal"),
     "send_notification": _send_notification,
     "create_task": _create_task,
     "update_lead_stage": _update_lead_stage,
@@ -2250,6 +2583,35 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
     try:
         async with db.begin_nested():
             outcome = await HANDLERS[action](db, call)
+    except RetryLater as error:
+        attempts: dict[str, int] = dict(st.result.get("attempts") or {})
+        tried = int(attempts.get(path_key(path), 0))
+        if st.test or tried >= len(RETRY_AFTER):
+            st.steps.append(
+                {
+                    **entry,
+                    "status": "would_fail" if st.test else "failed",
+                    "error": {"code": error.code, "message": error.message},
+                }
+            )
+            st.stop = "failed"
+            return False
+        attempts[path_key(path)] = tried + 1
+        st.result["attempts"] = attempts
+        wake = now() + RETRY_AFTER[tried]
+        st.steps.append(
+            {
+                **entry,
+                "status": "waiting",
+                "detail": f"{error.message} Trying again at {_when(wake)} "
+                f"(try {tried + 2} of {len(RETRY_AFTER) + 1}).",
+                "until": wake.isoformat(),
+                "error": {"code": error.code, "message": error.message},
+            }
+        )
+        st.run.wake_at = wake
+        _pause(st, path, "waiting")
+        return False
     except StepError as error:
         st.steps.append(
             {
@@ -2367,11 +2729,18 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
         return
     result["acted_as"] = str(who.user_id)
     result["acted_as_name"] = who.name
+    # Audit rows, and anything else a step writes, are written as that person.
+    await set_context(db, tenant_id=run.tenant_id, user_id=who.user_id)
+    if run.event.get("summary"):
+        await add_summary(db, run.tenant_id, who, found)
     result["subject"] = subject_of(
         found, str(trigger.get("type") or run.event.get("trigger") or "")
     )
-    # Audit rows, and anything else a step writes, are written as that person.
-    await set_context(db, tenant_id=run.tenant_id, user_id=who.user_id)
+    # Changes this run makes that start other workflows say how deep the chain is.
+    await db.execute(
+        text("SELECT set_config('janus.workflow_depth', :depth, true)"),
+        {"depth": str(int(run.event.get("depth") or 0) + 1)},
+    )
     if not await in_reach(db, run.tenant_id, who, run.event):
         # Not a failure: the record belongs to another team. Nothing is done and nothing counts
         # towards the workflow switching itself off, but the run says why and the workflow's
@@ -2449,13 +2818,22 @@ async def approvers(db: AsyncSession, tenant_id: int, workspace_id: int | None) 
 async def ask_approvers(
     db: AsyncSession, run: AutomationExecution, workflow: AutomationWorkflow, subject: str = ""
 ) -> list[int]:
-    """Tell everyone who may approve it that a run is waiting for them, on the Workflows page's
-    notices. Returns who was told, for their browser notification."""
+    """Tell everyone who may approve it that a run is waiting for them: on the Workflows page's
+    notices, and in their bell (a "workflow_approval" notification, which the worker also sends to
+    their browsers and email as each person's notification settings say). Returns who was told."""
+    from janus_api.crm import notifications
+
     about = f" on {subject}" if subject else ""
     message = f"A run of “{workflow.name}”{about} is waiting for your approval."
     told = await approvers(db, run.tenant_id, workflow.workspace_id)
     if run.id is None:
         await db.flush()
+    kind = await db.scalar(
+        select(BusinessWorkspace.workspace_type).where(
+            BusinessWorkspace.id == workflow.workspace_id
+        )
+    )
+    area = str(kind).replace("_", "-") if kind else "business"
     for user_id in told:
         db.add(
             AutomationNotice(
@@ -2466,6 +2844,16 @@ async def ask_approvers(
                 kind="approval",
                 message=message[:1000],
             )
+        )
+        await notifications.tell(
+            db,
+            run.tenant_id,
+            user_id,
+            "workflow_approval",
+            f"Waiting for your approval: {workflow.name}",
+            f"/automations?workspace={area}&approve={run.id}#approvals",
+            body=subject or "Open it to approve or turn it down.",
+            record_id=run.id,
         )
     await db.flush()
     return told
@@ -2503,6 +2891,8 @@ async def test_run(
     savepoint = await db.begin_nested()
     try:
         found = await load_record(db, workflow.tenant_id, event)
+        if event.get("summary"):
+            await add_summary(db, workflow.tenant_id, who, found)
         found.values["workflow"] = {"name": workflow.name}
         st = Walk(run, {}, steps, found, who, test=True)
         completed = await _walk(db, actions, [], (), st)
@@ -2675,22 +3065,9 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
             details={"execution_id": run.id, "status": run.status},
         )
         await db.flush()
+        # Approvers of a run that now waits are told in ask_approvers (the bell, then the
+        # worker's push and email as their notification settings say).
         pushes = await _after_run(db, run)
-        if run.status == "pending_approval":
-            workflow = await db.get(AutomationWorkflow, run.workflow_id)
-            subject = str((run.result or {}).get("subject") or "")
-            if workflow is not None:
-                pushes += [
-                    (
-                        user_id,
-                        {
-                            "title": f"Waiting for your approval: {workflow.name}",
-                            "body": subject[:180],
-                            "url": "/automations",
-                        },
-                    )
-                    for user_id in await approvers(db, run.tenant_id, workflow.workspace_id)
-                ]
     for user_id, message in pushes:
         # Browser notifications are best effort, sent once the run is saved.
         try:

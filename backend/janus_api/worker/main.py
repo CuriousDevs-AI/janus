@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import purge_expired as purge_expired_audit
 from janus_api.auth import models as auth_models
+from janus_api.business.automation_scan import lead_changes_once as workflow_lead_stages_once
+from janus_api.business.automation_scan import scan_once as workflow_clock_once
 from janus_api.business.engine import run_once as run_workflow_once
 from janus_api.business.export_jobs import expire_once as export_expire_once
 from janus_api.business.export_jobs import run_once as export_once
@@ -64,7 +66,12 @@ LANES: dict[str, list[tuple[str, Job]]] = {
         ("notification_push", notification_push_once),
     ],
     # Workflow runs (and their waits) in their own lane, so a slow report never delays them.
-    "automations": [("workflows", run_workflow_once)],
+    "automations": [
+        ("workflows", run_workflow_once),
+        # Quiet leads and deals, and schedules: a batch per due workflow, never a tight loop.
+        ("workflow_clock", workflow_clock_once),
+        ("workflow_lead_stages", workflow_lead_stages_once),
+    ],
     "sequences": [("sequence_steps", sequence_once), ("sequence_stops", sequence_sweep)],
     "business": [
         ("digest", digest_once),

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Bell, Check, CheckSquare, Clock, GitBranch, Handshake, MessageSquare, Plus, ShieldCheck, Tag, Trash2, UserCheck, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Bell, BellRing, Check, CheckSquare, Clock, GitBranch, Handshake, Mail, MessageSquare, PencilLine, Plus, ShieldCheck, Tag, Trash2, UserCheck, Webhook, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { triggerWords } from "@/components/business/workflow-trigger-form";
@@ -20,7 +20,17 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   create_activity: CheckSquare,
   add_tag: Tag,
   create_deal: Handshake,
+  notify_person: BellRing,
+  send_email: Mail,
+  call_webhook: Webhook,
+  update_deal: PencilLine,
 };
+
+/** Who a Notify or Email step is for, in words. */
+function recipient(c: Record<string, unknown>) {
+  const to = String(c.to ?? "");
+  return to === "owner" ? "the owner" : to === "runner" ? "the person it runs as" : to === "customer" ? "the customer" : to ? String(c.toName || "a team member") : "";
+}
 
 /** A step's setup in words, for its card: "Assign to Priya", "Wait 2 days". */
 export function stepSummary(step: WorkflowStep, catalog?: AutomationCatalog | null): string {
@@ -61,6 +71,21 @@ export function stepSummary(step: WorkflowStep, catalog?: AutomationCatalog | nu
     case "tag_chat": return c.tagName ? `Tag “${String(c.tagName)}”` : "Name the tag";
     case "close_chat": return c.reason ? `Close as ${String(c.reason).replaceAll("_", " ")}` : "Choose why";
     case "summarize_chat": return "AI summary saved as a note";
+    case "notify_person": return c.to ? `Tell ${recipient(c)}: ${readable(String(c.title ?? "")) || "write what to tell them"}` : "Choose who to tell";
+    case "send_email": return c.to ? `Email ${recipient(c)}${c.subject ? `: ${readable(String(c.subject))}` : c.templateId ? " with a template" : ""}` : "Choose who gets the email";
+    case "call_webhook": {
+      try { return c.url ? `POST the record to ${new URL(String(c.url)).hostname}` : "Enter the address"; } catch { return "Enter a valid https address"; }
+    }
+    case "update_deal": {
+      const parts = [
+        c.stage ? `stage to ${choice("deal.stage", c.stage)}` : "",
+        c.closeDate ? `close on ${String(c.closeDate)}` : c.closeInDays !== undefined && c.closeInDays !== "" ? `close in ${String(c.closeInDays)} days` : "",
+        c.amount ? `value ${formatMoney(Number(c.amount))}` : "",
+        c.ownerId ? `owner ${String(c.ownerName || "a chosen person")}` : "",
+        c.nextStep ? `next step “${readable(String(c.nextStep))}”` : "",
+      ].filter(Boolean);
+      return parts.length ? `Set ${parts.join(", ")}` : "Choose what to change";
+    }
     default: return "Janus does not carry out this step";
   }
 }
