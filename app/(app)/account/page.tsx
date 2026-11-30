@@ -3,13 +3,14 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Bell, Eye, Loader2, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Sparkles, Sun, Type, UserRound } from "lucide-react";
+import { Bell, CalendarDays, Eye, Loader2, LockKeyhole, Monitor, Moon, Palette, PanelLeft, Sparkles, Sun, Type, UserRound } from "lucide-react";
 import { PrismColorPicker } from "@/components/shared/prism-color-picker";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/shared/page-header";
 import { ProfileCard } from "@/components/settings/profile-card";
 import { SecuritySection } from "@/components/settings/security-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
+import { CalendarSection } from "@/components/settings/calendar-section";
 import { SettingRow } from "@/components/settings/section-ui";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
@@ -23,6 +24,7 @@ const tabDefs = [
   { value: "profile", label: "Profile", icon: UserRound },
   { value: "appearance", label: "Appearance", icon: Palette },
   { value: "notifications", label: "Notifications", icon: Bell },
+  { value: "calendar", label: "Calendar", icon: CalendarDays },
   { value: "security", label: "Security & sessions", icon: LockKeyhole },
 ] as const;
 type Tab = (typeof tabDefs)[number]["value"];
@@ -47,6 +49,7 @@ function Account() {
       {tab === "appearance" && <AccountAppearanceTab />}
       {tab === "security" && <SecuritySection />}
       {tab === "notifications" && <NotificationsSection />}
+      {tab === "calendar" && <CalendarSection />}
     </div>
   </div>;
 }

@@ -111,6 +111,7 @@ export const leadSourceMeta: Record<LeadSource, { label: string; icon: Component
   indiamart: { label: "IndiaMART", icon: Store },
   manual: { label: "Manual", icon: PenLine },
   referral: { label: "Referral", icon: Users },
+  booking_link: { label: "Booking link", icon: CalendarClock },
 };
 
 export const automationTriggerMeta: Record<AutomationTriggerKind, string> = {
