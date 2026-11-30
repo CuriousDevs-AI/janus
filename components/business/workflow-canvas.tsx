@@ -1,12 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Bell, BellRing, Check, CheckSquare, Clock, GitBranch, Handshake, Mail, MessageSquare, PencilLine, Plus, ShieldCheck, Tag, Trash2, UserCheck, Webhook, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Bell, BellRing, Bot, Check, CheckSquare, Clock, FileSearch, GitBranch, Handshake, Mail, MessageSquare, PenLine, PencilLine, Plus, ShieldCheck, Sparkles, Tag, Trash2, UserCheck, Webhook, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { triggerWords } from "@/components/business/workflow-trigger-form";
 import { readable } from "@/components/business/step-config-form";
-import { pathKey, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type WorkflowStep } from "@/lib/api/automations-types";
+import { aiSummary } from "@/components/business/workflow-ai-forms";
+import { pathKey, withAiVariables, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type WorkflowStep } from "@/lib/api/automations-types";
 import { formatMoney } from "@/lib/format";
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -24,6 +25,10 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   send_email: Mail,
   call_webhook: Webhook,
   update_deal: PencilLine,
+  ai_classify: Sparkles,
+  ai_extract: FileSearch,
+  ai_draft: PenLine,
+  ai_decide: Bot,
 };
 
 /** Who a Notify or Email step is for, in words. */
@@ -71,6 +76,7 @@ export function stepSummary(step: WorkflowStep, catalog?: AutomationCatalog | nu
     case "tag_chat": return c.tagName ? `Tag “${String(c.tagName)}”` : "Name the tag";
     case "close_chat": return c.reason ? `Close as ${String(c.reason).replaceAll("_", " ")}` : "Choose why";
     case "summarize_chat": return "AI summary saved as a note";
+    case "ai_classify": case "ai_extract": case "ai_draft": case "ai_decide": return aiSummary(step.action, c);
     case "notify_person": return c.to ? `Tell ${recipient(c)}: ${readable(String(c.title ?? "")) || "write what to tell them"}` : "Choose who to tell";
     case "send_email": return c.to ? `Email ${recipient(c)}${c.subject ? `: ${readable(String(c.subject))}` : c.templateId ? " with a template" : ""}` : "Choose who gets the email";
     case "call_webhook": {
@@ -105,7 +111,9 @@ export type CanvasProps = {
 
 /** The workflow drawn top to bottom: its trigger, then its steps; an If/else draws its Yes and No
  * branches side by side (one under the other on a phone), each with its own steps. */
-export function WorkflowCanvas(props: CanvasProps) {
+export function WorkflowCanvas(base: CanvasProps) {
+  // If/else rules on what an AI step set read "AI result temperature is Hot".
+  const props = { ...base, catalog: withAiVariables(base.catalog, base.steps) };
   const { trigger, catalog, selected, onSelect } = props;
   return <div className="@container mx-auto flex w-full max-w-[760px] flex-col items-stretch">
     <button type="button" onClick={() => onSelect("trigger")} className={`flex items-start gap-3 border bg-surface p-3 text-left transition-colors hover:border-accent-border ${selected === "trigger" ? "border-accent ring-1 ring-accent" : "border-border"}`}>
@@ -157,12 +165,13 @@ function StepCard(props: CanvasProps & { step: WorkflowStep; path: StepPath; fir
   const card = <div className={`group border bg-surface transition-colors ${active ? "border-accent ring-1 ring-accent" : issue ? "border-warning/60" : "border-border"} ${step.disabled ? "opacity-60" : ""}`}>
     <div className="flex items-start gap-1 p-3">
     <button type="button" onClick={() => onSelect(key)} className="flex min-w-0 flex-1 items-start gap-3 text-left">
-      <span className={`flex size-8 shrink-0 items-center justify-center ${step.action === "condition" ? "bg-info-muted text-info" : step.action === "wait" || step.action === "approval" ? "bg-warning-muted text-warning" : "bg-surface-3 text-foreground"}`}><Icon className="size-4" aria-hidden /></span>
+      <span className={`flex size-8 shrink-0 items-center justify-center ${step.action === "condition" ? "bg-info-muted text-info" : step.action === "wait" || step.action === "approval" ? "bg-warning-muted text-warning" : spec?.ai ? "bg-accent-muted text-accent" : "bg-surface-3 text-foreground"}`}><Icon className="size-4" aria-hidden /></span>
       <span className="min-w-0">
         <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{label}{step.disabled ? " · switched off" : ""}</span>
         <span className="block text-sm font-medium">{step.title || spec?.label || step.action.replaceAll("_", " ")}</span>
         <span className="mt-0.5 block break-words text-xs text-muted-foreground">{stepSummary(step, catalog)}</span>
         {issue && <span className="mt-1 flex items-start gap-1 text-xs text-warning"><AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden />{issue.slice(label.length).replace(/^:\s*/, "")}</span>}
+        {spec?.ai && catalog?.aiKey === false && !step.disabled && <span className="mt-1 flex items-start gap-1 text-xs text-warning"><AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden />No AI key yet: this step is skipped until one is added.</span>}
       </span>
     </button>
     <div className="-mr-1.5 -mt-1.5 flex shrink-0 gap-0.5">

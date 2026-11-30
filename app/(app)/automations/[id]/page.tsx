@@ -207,16 +207,16 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
   const status = workflow.status === "active" ? { label: `On · v${workflow.liveVersion} live`, tone: "success" as const } : workflow.status === "paused" && workflow.liveVersion ? { label: `Off · v${workflow.liveVersion}`, tone: "neutral" as const } : { label: "Draft · never published", tone: "warning" as const };
   const panel = selected === "trigger" ? <div className="grid gap-4">
     <PanelTabs value={panelTab} onChange={setPanelTab} />
-    {panelTab === "setup" ? <TriggerForm trigger={draft.trigger} catalog={catalog} onChange={(trigger) => change({ ...draft, trigger })} /> : <WorkflowTest key={String(draft.trigger.type)} workflowId={id} trigger={draft.trigger} catalog={catalog} beforeTest={flush} onResult={setTestResult} />}
+    {panelTab === "setup" ? <TriggerForm trigger={draft.trigger} catalog={catalog} onChange={(trigger) => change({ ...draft, trigger })} /> : <WorkflowTest key={String(draft.trigger.type)} workflowId={id} trigger={draft.trigger} catalog={catalog} hasAi={walkSteps(draft.actions).some(([, step]) => step.action.startsWith("ai_") && !step.disabled)} beforeTest={flush} onResult={setTestResult} />}
   </div> : selectedStep && selectedPath ? <div className="grid gap-4">
     <PanelTabs value={panelTab} onChange={setPanelTab} />
     {panelTab === "setup" ? <>
       <div className="grid gap-1.5"><Label htmlFor="step-name">Name on the card</Label><Input id="step-name" value={selectedStep.title ?? ""} maxLength={120} onChange={(event) => change({ ...draft, actions: updateStep(draft.actions, selectedPath, { title: event.target.value }) })} /></div>
-      <StepConfigForm action={selectedStep.action} config={selectedStep.config} trigger={String(draft.trigger.type ?? "")} catalog={catalog} workflowId={id} onChange={(config) => change({ ...draft, actions: updateStep(draft.actions, selectedPath, { config }) })} />
+      <StepConfigForm action={selectedStep.action} config={selectedStep.config} trigger={String(draft.trigger.type ?? "")} catalog={catalog} workflowId={id} steps={draft.actions} onChange={(config) => change({ ...draft, actions: updateStep(draft.actions, selectedPath, { config }) })} />
       <label className="flex items-center gap-2 border-t border-border pt-3 text-xs"><input type="checkbox" checked={Boolean(selectedStep.disabled)} onChange={(event) => change({ ...draft, actions: updateStep(draft.actions, selectedPath, { disabled: event.target.checked }) })} />Switch this step off (it is passed over{selectedStep.action === "condition" ? ", with its branches" : ""})</label>
     </> : <>
       {results.get(pathKey(selectedPath)) ? <StepResult step={results.get(pathKey(selectedPath))!} /> : <p className="text-xs text-muted-foreground">{testResult ? "The test did not reach this step (an earlier one stopped it, or it is in the branch not taken)." : "Test the workflow on a record to see what this step would do."}</p>}
-      <WorkflowTest key={String(draft.trigger.type)} workflowId={id} trigger={draft.trigger} catalog={catalog} beforeTest={flush} onResult={setTestResult} />
+      <WorkflowTest key={String(draft.trigger.type)} workflowId={id} trigger={draft.trigger} catalog={catalog} hasAi={walkSteps(draft.actions).some(([, step]) => step.action.startsWith("ai_") && !step.disabled)} beforeTest={flush} onResult={setTestResult} />
     </>}
   </div> : <p className="text-sm text-muted-foreground">Choose the trigger or a step to set it up.</p>;
   const panelTitle = selected === "trigger" ? "How it starts" : selectedPath ? `${pathLabel(selectedPath)}: ${selectedStep?.title || catalog?.actions.find((item) => item.type === selectedStep?.action)?.label || ""}` : "";

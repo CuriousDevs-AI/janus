@@ -10,7 +10,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { SequenceListItem } from "@/lib/api/sequences-types";
-import type { AutomationCatalog, Choice, RecordField, Rule } from "@/lib/api/automations-types";
+import { withAiVariables, type AutomationCatalog, type Choice, type RecordField, type Rule, type WorkflowStep } from "@/lib/api/automations-types";
+import { AiStepForm } from "@/components/business/workflow-ai-forms";
 
 export { CHAT_TRIGGERS } from "@/components/business/workflow-trigger-form";
 
@@ -92,14 +93,16 @@ export function webhookProblem(url: string): string | null {
  * Setting up a step in words: where a post goes and what it says, which stage a lead moves to,
  * what an If/else checks, how long a Wait lasts. Only the steps Janus carries out have a form.
  */
-export function StepConfigForm({ action, config, trigger, catalog, workflowId, onChange }: { action: string; config: Record<string, unknown>; trigger: string; catalog?: AutomationCatalog | null; workflowId?: string; onChange: (config: Record<string, unknown>) => void }) {
+export function StepConfigForm({ action, config, trigger, catalog: baseCatalog, workflowId, steps, onChange }: { action: string; config: Record<string, unknown>; trigger: string; catalog?: AutomationCatalog | null; workflowId?: string; steps?: WorkflowStep[]; onChange: (config: Record<string, unknown>) => void }) {
+  // What AI steps set ({{ai.temperature}}) reads like one more record: "AI result".
+  const catalog = withAiVariables(baseCatalog, steps);
   const channels = useApi<Channel[]>(action === "send_notification" ? "/team/channels" : null);
   const projects = useApi<Project[]>(action === "create_task" ? "/project-records" : null);
   const members = useApi<Member[]>(["assign_chat", "notify_person", "send_email"].includes(action) ? "/members/directory" : null);
   const templates = useApi<EmailTemplate[]>(action === "send_email" ? "/templates?channel=email" : null);
   const sequences = useApi<SequenceListItem[]>(action === "enroll_in_sequence" ? "/sequences" : null);
   const text = React.useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
-  const given = givenRecords(trigger, catalog);
+  const given = [...givenRecords(trigger, catalog), ...(catalog?.fields.ai ? ["ai"] : [])];
   const set = (key: string, value: unknown) => onChange({ ...config, [key]: value });
   const insert = (key: string, token: string) => {
     const current = String(config[key] ?? "");
@@ -110,6 +113,7 @@ export function StepConfigForm({ action, config, trigger, catalog, workflowId, o
   const reads = (key: string) => String(config[key] ?? "").includes("{{") && <p className="mt-1.5 text-[11px] text-muted-foreground">Reads: {readable(String(config[key]))}</p>;
 
   if (action === "condition") return <ConditionForm config={config} given={given} catalog={catalog} onChange={onChange} />;
+  if (action.startsWith("ai_")) return <AiStepForm action={action} config={config} given={given} catalog={catalog} onChange={onChange} />;
   if (action === "wait") return <WaitForm config={config} given={given} catalog={catalog} onChange={onChange} />;
 
   if (action === "send_notification") {

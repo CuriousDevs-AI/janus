@@ -33,6 +33,8 @@ Automations = Annotated[Actor, Depends(require("automations:manage"))]
 Approvers = Annotated[Actor, Depends(require("approvals:manage"))]
 RunReaders = Annotated[Actor, Depends(require_any("automations:manage", "approvals:manage"))]
 FigureReaders = Annotated[Actor, Depends(require_any("automations:manage", "reports:read"))]
+# The editor's catalog: also read by the AI Agents page (an agent is a workflow).
+CatalogReaders = Annotated[Actor, Depends(require_any("automations:manage", "agents:manage"))]
 
 MODULE_LABELS = {
     "crm_sales": "CRM & Sales",
@@ -455,7 +457,7 @@ async def _check_owner(db: Db, tenant_id: int, owner_id: int | None) -> None:
 
 @router.get("/business/automation-catalog")
 async def automation_catalog(
-    actor: Automations, db: Db, module: Annotated[str | None, Query(max_length=40)] = None
+    actor: CatalogReaders, db: Db, module: Annotated[str | None, Query(max_length=40)] = None
 ) -> dict[str, Any]:
     """What the editor offers, from the runner's own registry: how a workflow can start (and the
     record each gives), every step (what it needs, who may run it), the fields of each record

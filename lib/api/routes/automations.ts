@@ -15,4 +15,7 @@ export const automationsRoutes: RegExp[] = [
   /^business\/automations\/\d+\/webhook-secret$/,
   // Acting on a run: turn down an approval, cancel, retry from the failed step.
   /^business\/automations\/executions\/\d+\/(reject|cancel|retry)$/,
+  // AI agents (workflows whose single step is "AI decides the next step"): list, save, switch on
+  // and off, and their run log.
+  /^business\/agents(\/\d+(\/(on|off|runs))?)?$/,
 ];
