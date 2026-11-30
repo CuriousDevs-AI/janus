@@ -72,6 +72,11 @@ async def deal_price_book(deal_id: Identifier, actor: Reader, db: Db) -> ps.Appl
     return await price_books.applies_to_deal(db, actor, deal_id)
 
 
+@router.get("/contacts/{contact_id}/price-book", response_model=ps.CustomerBookOut)
+async def customer_price_book(contact_id: Identifier, actor: Reader, db: Db) -> ps.CustomerBookOut:
+    return await price_books.applies_to_contact(db, actor, contact_id)
+
+
 @router.get("/quotes/{quote_id}/price", response_model=ps.PriceOut)
 async def quote_line_price(
     quote_id: Identifier,

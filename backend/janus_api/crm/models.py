@@ -417,6 +417,12 @@ class DealItem(Base):
     )
     # Unit of quantity (UQC) shown on the quote: NOS, KGS, HRS…
     unit: Mapped[str | None] = mapped_column(String(10))
+    # The price book's price for this product and quantity (migration 0470). A unit price below
+    # it counts as a discount. None: the line was not priced from a book.
+    list_price_paise: Mapped[int | None] = mapped_column(BigInteger)
+    price_book_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("crm_price_books.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

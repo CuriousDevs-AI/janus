@@ -584,6 +584,8 @@ class CustomerListRow(BaseModel):
     nextFollowUpOn: date | None = None
     source: str | None = None
     tags: list["TagOut"] = []
+    # The customer's own price book (Quotes, Price books), if a manager gave them one.
+    priceBookName: str | None = None
 
 
 class AccountInvoiceOut(BaseModel):
@@ -904,7 +906,8 @@ class DealItemIn(BaseModel):
     productId: IdText | None = None
     description: str = Field(default="", max_length=500)
     quantity: Decimal = Field(default=Decimal(1), gt=0, max_digits=10, decimal_places=2)
-    unitPrice: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    # Not sent on a catalogue line: the price book's price for the quantity, else the catalogue's.
+    unitPrice: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     discountPct: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=5, decimal_places=2)
     # Not sent: the product's (or 18% and no code).
     hsn: Hsn | None = None
@@ -936,6 +939,31 @@ class DealItemOut(BaseModel):
     gstRate: str = "18.00"
     lineTotal: str
     createdAt: datetime
+    # The price book's price this line is measured against (None: not priced from a book), the
+    # book, and the line's discount from it (a unit price below the book's counts as discount).
+    listPrice: str | None = None
+    priceBookId: str | None = None
+    priceBookName: str | None = None
+    bookDiscountPct: str | None = None
+    # Above the deal owner's discount limit: the quote made from this deal needs approval.
+    needsApproval: bool = False
+    limitPct: str | None = None
+
+
+class DealPriceOut(BaseModel):
+    """The price a new catalogue line on this deal starts at, and where it came from."""
+
+    productId: str
+    quantity: str
+    unitPrice: str
+    listPrice: str | None
+    catalogPrice: str
+    priceBookId: str | None
+    priceBookName: str | None
+    # deal, customer, default or catalogue.
+    source: str
+    minQty: str | None
+    note: str | None = None
 
 
 # ---------------------------------------------------------------------------
