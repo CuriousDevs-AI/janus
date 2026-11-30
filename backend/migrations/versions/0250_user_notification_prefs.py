@@ -8,7 +8,7 @@ needs no migration. Each row is the person's alone: not the owner, not an admin.
 it, under that person's context, before it sends a browser notification or an email.
 
 Revision ID: 0250
-Revises: 0187
+Revises: 0240
 """
 
 from collections.abc import Sequence
@@ -18,7 +18,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0250"
-down_revision: str = "0187"
+down_revision: str = "0240"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
