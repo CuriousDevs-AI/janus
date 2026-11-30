@@ -29,6 +29,7 @@ from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import field_security
+from janus_api.crm.analytics import CONNECTED_OUTCOMES
 from janus_api.crm.crm_access import CrmScope, crm_scope
 from janus_api.crm.models import Activity, Deal
 from janus_api.knowledge import service as knowledge_service
@@ -496,12 +497,12 @@ async def team_insights(
     base = [
         *scope.activities(),
         Activity.kind == "call",
-        Activity.created_at >= since,
-        Activity.completed_at.is_not(None) | Activity.duration_seconds.is_not(None),
+        # A call counts when it was logged (completed) in the period, as on Sales Analytics.
+        Activity.completed_at >= since,
     ]
     if rep is not None:
         base.append(Activity.assigned_to == rep)
-    connected = Activity.outcome == "connected"
+    connected = Activity.outcome.in_(CONNECTED_OUTCOMES)
     per_rep = (
         await db.execute(
             select(
@@ -531,7 +532,7 @@ async def team_insights(
             .limit(5000)
         )
     ).all()
-    week = func.date_trunc("week", func.timezone("Asia/Kolkata", Activity.created_at))
+    week = func.date_trunc("week", func.timezone("Asia/Kolkata", Activity.completed_at))
     weekly = (
         await db.execute(
             select(week, func.count(), func.count().filter(connected))
