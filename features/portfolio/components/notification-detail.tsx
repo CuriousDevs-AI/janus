@@ -79,17 +79,19 @@ function facts(category: string, company: PortfolioCompany): [string, string][] 
  * and a button to the screen where it is dealt with, inside its company.
  */
 export function NotificationDetail({ item, read, onMarkRead, onClose }: { item: NoticeItem; read: boolean; onMarkRead?: () => void; onClose: () => void }) {
-  const { owns } = useRoles();
+  const { owns, handlesMoney } = useRoles();
   const category = categoryOf(item.text, item.to);
-  // A few notifications need their own words: no filings set up is not a filing past due.
+  // A few notifications need their own words: no filings set up is not a filing past due. A company
+  // with no filings set up has nothing due, so its Compliance items ("Compliance not set up",
+  // "Set up which filings apply") all mean the same thing.
   const fema = /FEMA/.test(item.text);
   const [meaning, next] = fema
     ? ["Under FEMA, an exporter must bring export money into India within 9 months of shipping. After that the bank (AD bank) reports the shipment to the RBI as outstanding, and penalties can follow.", "Chase the customer for payment now. If they cannot pay in time, ask your AD bank before the 9 months run out for an extension or a write-off, with the reason and proof of follow-up. Tell your CA."]
-    : /not set up/i.test(item.text)
-    ? ["Janus does not know yet which filings apply to this company, so it cannot remind you of any.", "Open Compliance and say what applies: its GSTIN and GST returns, TDS, PF and ESI, and company filings. Janus then tracks every due date."]
     : /registration details|missing/i.test(item.text)
       ? ["Some of the company's registration details are not recorded.", "Open Compliance and fill in what is missing, such as PAN, TAN or the EPF and ESI codes."]
-      : guidance[category] ?? guidance.Other;
+      : category === "Compliance" && !item.company.complianceSetUp
+        ? ["No filings are tracked for this company yet, so Janus cannot remind you of any and nothing is past due.", "Open Compliance and say what applies: its GSTIN and GST returns, TDS, PF and ESI, and company filings. Janus then tracks every due date."]
+        : guidance[category] ?? guidance.Other;
   const money = item.company.money;
   const rows: [string, string][] = fema && money ? [["Unpaid over 9 months", `${inr(n(money.unpaidOver9Months))} on ${money.unpaidOver9MonthsInvoices} invoice${money.unpaidOver9MonthsInvoices === 1 ? "" : "s"}`], ...(money.unpaidOldestMonths ? [["Oldest unpaid for", `${money.unpaidOldestMonths} months (the limit is 9)`]] as [string, string][] : []), ["Past due in all", `${inr(n(money.overdue))} on ${money.overdueInvoices} invoice${money.overdueInvoices === 1 ? "" : "s"}`], ["Customers owe", inr(n(money.receivable))]] : facts(category, item.company);
   const to = forCompany(item.to, item.company);
@@ -107,7 +109,7 @@ export function NotificationDetail({ item, read, onMarkRead, onClose }: { item: 
       {(item.detail || item.due) && <p className="text-sm">{item.detail}{item.due ? <span className="text-muted-foreground">{item.detail ? " " : ""}Due {day(item.due)}.</span> : null}</p>}
       {rows.length > 0 && <dl className="overflow-hidden rounded-lg border border-border">{rows.map(([label, value], index) => <div key={label} className={`flex justify-between gap-4 px-3 py-2 text-sm ${index ? "border-t border-border" : ""}`}><dt className="text-muted-foreground">{label}</dt><dd className="text-right font-medium tabular-nums">{value}</dd></div>)}</dl>}
       <div className="rounded-lg bg-surface-2 px-3 py-2.5 text-sm"><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">What to do</p><p className="mt-1">{next}</p></div>
-      <p className="text-xs text-muted-foreground">{canGo ? <>Opens <span className="font-medium text-foreground">{destination(to)}{to.includes("company=") && inPortfolio ? `, ${item.company.name} only` : ""}</span>{inPortfolio ? "." : item.company.current ? ` in ${item.company.name}.` : `. Janus moves you into ${item.company.name} first.`}</> : `Only ${item.company.name}'s Owner opens it there. Your role sees it here.`}</p>
+      <p className="text-xs text-muted-foreground">{canGo ? <>Opens <span className="font-medium text-foreground">{destination(to)}{to.includes("company=") && inPortfolio ? `, ${item.company.name} only` : ""}</span>{inPortfolio ? "." : item.company.current ? ` in ${item.company.name}.` : `. Janus moves you into ${item.company.name} first.`}{category === "Compliance" && !handlesMoney(item.company) ? ` Only ${item.company.name}'s Owner, an Admin or the finance manager can change it there.` : ""}</> : `Only ${item.company.name}'s Owner opens it there. Your role sees it here.`}</p>
       <DialogFooter className="gap-2 sm:justify-between">
         {onMarkRead && !read ? <Button variant="ghost" disabled={going} onClick={() => { onMarkRead(); onClose(); }}>Mark read</Button> : <span />}
         <div className="flex gap-2"><Button variant="outline" disabled={going} onClick={onClose}>Close</Button>{canGo && <Button disabled={going} onClick={go}>{going ? "Opening…" : <>Go to {destination(to).split(" › ").pop()}<ArrowRight className="size-3.5" /></>}</Button>}</div>

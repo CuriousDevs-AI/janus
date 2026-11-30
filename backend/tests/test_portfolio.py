@@ -1252,6 +1252,17 @@ async def test_a_company_with_no_filings_set_up_is_not_up_to_date(
     assert line["severity"] == "medium" and line["to"] == "/portfolio?view=compliance"
     assert first["health"]["status"] == "amber"
 
+    one = {"id": "emp-001", "name": "Owner", "email": "owner@example.com", "status": "active"}
+    seeded = await client.post(
+        "/v1/hr/records/seed",
+        headers=owner.headers,
+        json={"records": {"employee": [{**one, "title": "Owner", "department": "Sales"}]}},
+    )
+    assert seeded.status_code == 200, seeded.text
+    staffed = await company()
+    line = next(item for item in staffed["attention"] if item["text"].startswith("Compliance not"))
+    assert line["text"].endswith("for 1 person on the payroll") and line["severity"] == "high"
+
     plan = await client.put(
         f"/v1/portfolio/companies/{owner.tenant_id}/compliance",
         headers=owner.headers,

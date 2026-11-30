@@ -381,7 +381,12 @@ async def company_summary(
             out.attention,
             "high" if staff.headcount else "medium",
             "Compliance not set up: no filings are tracked"
-            + (f" for {staff.headcount} people on the payroll" if staff.headcount else ""),
+            + (
+                f" for {staff.headcount} {'person' if staff.headcount == 1 else 'people'}"
+                " on the payroll"
+                if staff.headcount
+                else ""
+            ),
             "/portfolio?view=compliance",
         )
     leads_page = "/leads?workspace=crm-sales"
