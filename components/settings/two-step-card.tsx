@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "sonner";
 import { Copy, Download, KeyRound, Loader2, ShieldCheck, ShieldOff } from "lucide-react";
+import { OtpauthQrCode } from "@/components/settings/otpauth-qr-code";
 import { SectionCard, FieldRow } from "@/components/settings/section-ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -79,11 +80,15 @@ export function TwoStepCard({ onEnabled }: { onEnabled?: () => void }) {
         </>}
 
         {setup && <div className="flex flex-col gap-3">
-          <ol className="list-inside list-decimal space-y-1 text-sm text-muted-foreground">
-            <li>Open an authenticator app on your phone and add an account by entering a key (or tap the link below on this phone).</li>
-            <li>Type this key, with account name your email and type &quot;time based&quot;.</li>
-            <li>Enter the 6-digit code the app shows.</li>
-          </ol>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+            <OtpauthQrCode uri={setup.otpauthUri} />
+            <ol className="list-inside list-decimal space-y-1 text-sm text-muted-foreground">
+              <li>Open an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, Authy or similar) and add an account.</li>
+              <li>Scan this QR code with the app.</li>
+              <li>Cannot scan? Enter the key below instead, with account name your email and type &quot;time based&quot;, or tap the link if the app is on this device.</li>
+              <li>Enter the 6-digit code the app shows.</li>
+            </ol>
+          </div>
           <div className="flex flex-wrap items-center gap-2 border border-border bg-surface-2 px-3 py-2">
             <code className="break-all font-mono text-sm tracking-wide">{grouped(setup.secret)}</code>
             <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(setup.secret); toast.success("Key copied."); }}><Copy className="size-3.5" />Copy key</Button>
