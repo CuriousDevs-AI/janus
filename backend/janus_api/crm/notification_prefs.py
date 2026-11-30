@@ -45,6 +45,9 @@ DEFAULTS: dict[str, dict[Channel, bool]] = {
     "quote_accepted": {"in_app": True, "push": False, "email": False},
     "quote_declined": {"in_app": True, "push": False, "email": False},
     "customer_waiting": {"in_app": True, "push": True},
+    # A workflow's Notify a person step, and a workflow run waiting for your approval.
+    "automation": {"in_app": True, "push": True, "email": False},
+    "workflow_approval": {"in_app": True, "push": True, "email": False},
 }
 KINDS = tuple(DEFAULTS)
 

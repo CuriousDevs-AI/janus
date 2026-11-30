@@ -423,6 +423,31 @@ async def update(
     amount_from_quote: str | None = None,
 ) -> schemas.DealOut:
     deal, lead, contact, owner = await get(db, actor, deal_id, lock=True)
+    await apply_update(
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        deal,
+        lead,
+        data,
+        amount_from_quote=amount_from_quote,
+    )
+    return output(deal, lead, contact, owner)
+
+
+async def apply_update(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    deal: Deal,
+    lead: Lead,
+    data: schemas.DealUpdate,
+    *,
+    amount_from_quote: str | None = None,
+) -> bool:
+    """Change a deal the caller has already found and locked, as `user_id`: its history, audit,
+    follow-ups closed when it is decided, and the workflows its stage change starts. The deal
+    screen and a workflow's Update the deal step both change deals here. False: nothing changed."""
     if deal.version != data.version:
         raise ApiError("stale_deal", "This deal changed. Refresh it before saving again.", 409)
     if not amount_from_quote and format(data.amount, ".2f") != format(deal.amount, ".2f"):
@@ -470,7 +495,7 @@ async def update(
                      deal.forecast_category_locked)
     details_changed = details_before != details_after
     if details_changed:
-        uid, tid = actor.user.id, actor.session.tenant_id
+        uid, tid = user_id, tenant_id
         for field, i in (("deal_type", 0), ("next_step", 1), ("forecast_category", 2)):
             old_v, new_v = details_before[i], details_after[i]
             _record_history(db, tid, deal.id, uid, field,
@@ -486,22 +511,18 @@ async def update(
             deal.version += 1
             deal.updated_at = now()
             await db.flush()
-        return output(deal, lead, contact, owner)
+        return details_changed
     if data.stage != deal.stage:
-        await crm_workspace.check_deal_stage(
-            db, actor.session.tenant_id, deal.crm_id, data.stage
-        )
+        await crm_workspace.check_deal_stage(db, tenant_id, deal.crm_id, data.stage)
     if deal.stage == "won" and data.stage != "won":
         # Reopening a deal won from a quote cancels that quote (or is refused once invoiced).
         from janus_api.crm.quotes import on_deal_reopened
 
-        await on_deal_reopened(db, deal.tenant_id, deal.id, actor.user.id)
+        await on_deal_reopened(db, deal.tenant_id, deal.id, user_id)
     old_stage = deal.stage
     old_name = deal.name
     old_amount = format(deal.amount, ".2f")
     old_close = str(deal.expected_close_at or "")
-    tenant_id = actor.session.tenant_id
-    user_id = actor.user.id
     ts = now()
 
     deal.name, deal.amount, deal.stage, deal.expected_close_at = after[:4]
@@ -587,7 +608,13 @@ async def update(
     await db.flush()
 
     if stage_changed:
-        await enqueue_event(db, tenant_id, "deal_stage_changed", {"deal_id": deal.id})
+        await enqueue_event(
+            db,
+            tenant_id,
+            "deal_stage_changed",
+            {"deal_id": deal.id},
+            change={"from": old_stage, "to": deal.stage},
+        )
         if deal.stage == "won":
             await enqueue_event(db, tenant_id, "deal_won", {"deal_id": deal.id})
         elif deal.stage == "lost":
@@ -596,7 +623,7 @@ async def update(
             await enqueue_event(db, tenant_id, "deal_reopened", {"deal_id": deal.id})
         await background.rescore_later(db, tenant_id, deal.lead_id)
 
-    return output(deal, lead, contact, owner)
+    return True
 
 
 async def events(
@@ -658,6 +685,18 @@ async def change_owner(
         actor.permissions,
         schemas.AssignIn(leadIds=[str(lead.id)], ownerId=data.ownerId),
     )
+    await owner_changed(db, deal, actor.user.id, old_owner, new_owner)
+    await db.flush()
+    # The owner is joined from the lead; read again so the answer shows the new one.
+    db.expire(lead)
+    return output(*await get(db, actor, deal_id))
+
+
+async def owner_changed(
+    db: AsyncSession, deal: Deal, user_id: int, old_owner: int | None, new_owner: int | None
+) -> None:
+    """What a deal keeps when it changes hands, after its lead has moved: a new version, credit
+    splits cleared, its history and audit. Shared by the deal screen and workflows."""
     deal.version += 1
     deal.updated_at = now()
     # Credit was agreed with the old owner; the new owner starts with all of it.
@@ -674,25 +713,21 @@ async def change_owner(
         record(
             db,
             "deal.splits_changed",
-            user_id=actor.user.id,
+            user_id=user_id,
             tenant_id=deal.tenant_id,
             details={"deal_id": deal.id, "from": "split", "to": "all to the new owner"},
         )
     _record_history(
-        db, deal.tenant_id, deal.id, actor.user.id, "owner",
+        db, deal.tenant_id, deal.id, user_id, "owner",
         str(old_owner) if old_owner else None, str(new_owner) if new_owner else None,
     )
     record(
         db,
         "deal.owner_changed",
-        user_id=actor.user.id,
+        user_id=user_id,
         tenant_id=deal.tenant_id,
         details={"deal_id": deal.id, "from": old_owner or "", "to": new_owner or ""},
     )
-    await db.flush()
-    # The owner is joined from the lead; read again so the answer shows the new one.
-    db.expire(lead)
-    return output(*await get(db, actor, deal_id))
 
 
 async def splits(db: AsyncSession, actor: Actor, deal_id: int) -> list[schemas.SplitOut]:

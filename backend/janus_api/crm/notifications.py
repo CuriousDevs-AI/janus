@@ -47,7 +47,14 @@ from janus_api.crm.quote_models import CrmQuote
 
 log = logging.getLogger(__name__)
 
-Kind = Literal["lead_assigned", "quote_viewed", "quote_accepted", "quote_declined"]
+Kind = Literal[
+    "lead_assigned",
+    "quote_viewed",
+    "quote_accepted",
+    "quote_declined",
+    "automation",
+    "workflow_approval",
+]
 WS = "workspace=crm-sales"
 # A browser notification about something that happened long ago (the worker was down) is noise.
 PUSH_FRESH_FOR = timedelta(hours=1)

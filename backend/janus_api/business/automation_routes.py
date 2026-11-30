@@ -292,7 +292,7 @@ async def _check_assignees(db: Db, actor: Actor, actions: list[Any]) -> None:
     chosen = [
         (path, str(engine._config(step).get("ownerId") or ""))
         for path, step in engine.walk(actions)
-        if engine.step_action(step)[0] == "assign_owner"
+        if engine.step_action(step)[0] in ("assign_owner", "update_deal")
     ]
     chosen = [(path, value) for path, value in chosen if value.isdigit()]
     if not chosen:
@@ -305,7 +305,7 @@ async def _check_assignees(db: Db, actor: Actor, actions: list[Any]) -> None:
             raise ApiError(
                 "outside_team",
                 f"{engine.path_label(path)}: {who} is not in your team, so runs acting as you "
-                "could never give them a lead. Choose someone in your team, or Round robin.",
+                "could never give them a lead or deal. Choose someone in your team.",
                 422,
             )
 
@@ -556,8 +556,25 @@ async def automation_catalog(
                 {"value": v, "label": v.replace("_", " ").capitalize()}
                 for v in engine.LOST_CATEGORIES
             ],
+            # When a schedule runs, and which records it runs for.
+            "weekday": [{"value": str(i), "label": day} for i, day in enumerate(engine.WEEKDAYS)],
+            "scheduleLeads": [
+                {"value": k, "label": v} for k, v in engine.SCHEDULE_MATCHES["lead"].items()
+            ],
+            "scheduleDeals": [
+                {"value": k, "label": v} for k, v in engine.SCHEDULE_MATCHES["deal"].items()
+            ],
+            # Who a Notify a person or Send an email step is for, besides a chosen member.
+            "recipients": [{"value": k, "label": v} for k, v in engine.RECIPIENTS.items()],
         },
+        "timezone": await _company_timezone(db, tenant_id),
     }
+
+
+async def _company_timezone(db: Db, tenant_id: int) -> str:
+    from janus_api.org.models import Tenant
+
+    return str(await db.scalar(select(Tenant.timezone).where(Tenant.id == tenant_id)) or "")
 
 
 @router.get("/business/automation-templates", response_model=list[schemas.TemplateOut])
@@ -1251,6 +1268,9 @@ async def test_workflow(
     trigger = dict(item.trigger or {})
     record_type = engine.TRIGGERS.get(str(trigger.get("type") or ""), {}).get("record")
     event: dict[str, Any] = {"trigger": "test"}
+    if trigger.get("type") == "schedule":
+        # A scheduled summary is tested with the figures as they are now.
+        event["summary"] = True
     if record_type:
         if payload.recordType != record_type or payload.recordId is None:
             raise ApiError(
@@ -1326,6 +1346,34 @@ async def set_workflow_status(
     return await workflow_out(db, item)
 
 
+@router.get("/business/automations/{workflow_id}/webhook-secret")
+async def webhook_secret(
+    workflow_id: int,
+    actor: Automations,
+    db: Db,
+    request: Request,
+    generation: Annotated[int, Query(ge=1, le=1000)] = 1,
+) -> dict[str, str]:
+    """The secret a Call a webhook step signs with, for the receiving app to check signatures.
+    Shown only to people who manage automations, and every showing is recorded."""
+    from janus_api.business import webhooks
+
+    item = await _workflow(db, actor, workflow_id)
+    record(
+        db,
+        "business.automation_webhook_secret_shown",
+        tenant_id=actor.session.tenant_id,
+        user_id=actor.user.id,
+        ip=request_ip(request),
+        details={"workflow_id": item.id, "generation": generation},
+    )
+    return {
+        "secret": webhooks.signing_secret(item.tenant_id, item.id, generation),
+        "header": "X-Janus-Signature",
+        "signs": "HMAC-SHA256 of the X-Janus-Timestamp value, a dot, and the request body",
+    }
+
+
 @router.get("/business/automations/{workflow_id}", response_model=schemas.WorkflowOut)
 async def automation_detail(workflow_id: int, actor: Automations, db: Db) -> schemas.WorkflowOut:
     return await workflow_out(db, await _workflow(db, actor, workflow_id))
@@ -1362,7 +1410,12 @@ async def run_automation(
         workflow_id=workflow.id,
         version=version.version,
         status="pending_approval" if version.requires_approval else "queued",
-        event={"trigger": "manual", "requested_by": actor.user.id},
+        event={
+            "trigger": "manual",
+            "requested_by": actor.user.id,
+            # Run now on a scheduled summary: its figures as they are now.
+            **({"summary": True} if (version.trigger or {}).get("type") == "schedule" else {}),
+        },
         result={},
     )
     db.add(item)

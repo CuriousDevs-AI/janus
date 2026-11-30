@@ -50,6 +50,8 @@ async def test_defaults_apply_until_you_save(client: httpx.AsyncClient, mailbox:
         "quote_accepted",
         "quote_declined",
         "customer_waiting",
+        "automation",
+        "workflow_approval",
     ]
     assert all(p["inApp"] for p in prefs.values())
     assert prefs["lead_assigned"]["push"] and prefs["customer_waiting"]["push"]

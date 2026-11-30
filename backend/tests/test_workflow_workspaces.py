@@ -50,7 +50,8 @@ async def test_each_workspace_lists_its_own_workflows_and_triggers(
     hr_catalog = (
         await client.get("/v1/business/automation-catalog?module=hr_people", headers=owner.headers)
     ).json()
-    assert [t["type"] for t in hr_catalog["triggers"]] == ["manual"]
+    # Starting by hand or on a schedule fits every workspace.
+    assert [t["type"] for t in hr_catalog["triggers"]] == ["manual", "schedule"]
     crm_catalog = (
         await client.get("/v1/business/automation-catalog?module=crm_sales", headers=owner.headers)
     ).json()
