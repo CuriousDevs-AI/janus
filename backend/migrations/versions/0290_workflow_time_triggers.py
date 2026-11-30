@@ -14,7 +14,7 @@
   "workflow_approval" (a run is waiting for your approval).
 
 Revision ID: 0290
-Revises: 0280
+Revises: 0289
 """
 
 from collections.abc import Sequence
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0290"
-down_revision: str = "0280"
+down_revision: str = "0289"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
