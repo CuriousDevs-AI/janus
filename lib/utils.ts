@@ -15,7 +15,8 @@ export function formatCurrencyINR(amount: number, compact = true): string {
   if (amount >= 10000000) return `${symbol}${(amount / 10000000).toFixed(2)}Cr`;
   if (amount >= 100000) return `${symbol}${(amount / 100000).toFixed(1)}L`;
   if (amount >= 1000) return `${symbol}${(amount / 1000).toFixed(1)}K`;
-  return `${symbol}${amount}`;
+  // Below a thousand, or a refund: the exact amount, rounded to the paisa (never ₹5.8999999999999995).
+  return formatMoney(amount);
 }
 
 export function formatNumber(n: number): string {

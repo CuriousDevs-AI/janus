@@ -1,8 +1,8 @@
 """Sales forecast for one month: goal, won, weighted pipeline closing in the month, rep attainment.
 
 Built on the shared foundations, so the forecast agrees with every other CRM screen:
-- goals are the only targets (metric "bookings"): a company or workspace goal, else the sum of the
-  people's goals in view, never both;
+- goals are the only targets (metric "bookings"), found by `month_target`: a person's own goal, a
+  workspace or company goal, else the sum of the goals of the people in view, never both;
 - a deal counts as won in the month of `won_at`, in the company's clock;
 - open deals count only when they are expected to close in the month;
 - stage probability comes from the deal's workspace pipeline;
@@ -10,6 +10,7 @@ Built on the shared foundations, so the forecast agrees with every other CRM scr
 """
 
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.core import calendar as cal
 from janus_api.crm import crm_workspace, schemas
 from janus_api.crm.crm_access import CrmScope
-from janus_api.crm.models import CrmWorkspace, Deal, Lead
+from janus_api.crm.models import CrmMember, CrmWorkspace, Deal, Lead
 from janus_api.goals import schemas as goal_schemas
 from janus_api.goals import service as goals
 from janus_api.org.overview import CompanyCalendar
@@ -99,31 +100,90 @@ async def _open_in_month(
     )
 
 
-async def _target(db: AsyncSession, scope: CrmScope, period: str, people: list[int]) -> Decimal:
-    """The goal in view, found the way Sales Analytics finds it: one person's own goal; else the
-    workspace's goal; else, for the whole company, the company's; else the people's goals."""
-    if scope.owners is not None and len(scope.owners) == 1:
-        own = await goals.goal_for(db, scope.tenant_id, METRIC, "person", scope.owners[0], period)
-        return own or Decimal(0)
-    if scope.crm_ids is not None and len(scope.crm_ids) == 1:
-        top = await goals.goal_for(
-            db, scope.tenant_id, METRIC, "workspace", scope.crm_ids[0], period
+async def month_target(
+    db: AsyncSession,
+    tenant_id: int,
+    period: str,
+    owners: Sequence[int] | None,
+    crm_ids: Sequence[int] | None,
+) -> tuple[Decimal | None, str]:
+    """The month's bookings target for a view, the one rule Forecast and Sales Analytics share.
+
+    One person in view: their own goal. Otherwise the workspace's goal (one workspace in view),
+    else the company's (whole company in view), else the sum of the goals of the people in view.
+    For the whole company "the people in view" is everyone in the company, or the members of the
+    workspace in view when it has members. Returns (None, "") when nothing is set, and where the
+    figure came from: "person", "workspace", "company" or "people".
+    """
+    from janus_api.goals.models import Goal
+
+    def one(kind: str, subject: int | None) -> Any:
+        return select(Goal.amount).where(
+            Goal.tenant_id == tenant_id,
+            Goal.metric == METRIC,
+            Goal.subject_kind == kind,
+            Goal.subject_id == subject if subject is not None else Goal.subject_id.is_(None),
+            Goal.period_key == period,
         )
-        if top:
-            return top
-    if scope.owners is None:
-        top = await goals.goal_for(db, scope.tenant_id, METRIC, "company", None, period)
-        if top:
-            return top
-    if not people:
-        return Decimal(0)
-    rows = await goals.list_goals(
-        db, scope.tenant_id, metric=METRIC, subject_kind="person", period_key=period
+
+    if owners is not None and len(owners) == 1:
+        got = await db.scalar(one("person", owners[0]))
+        return (Decimal(got), "person") if got is not None else (None, "")
+    if owners is not None and not owners:
+        return None, ""
+    if crm_ids is not None and len(crm_ids) == 1:
+        got = await db.scalar(one("workspace", crm_ids[0]))
+        if got is not None:
+            return Decimal(got), "workspace"
+    if owners is None:
+        got = await db.scalar(one("company", None))
+        if got is not None:
+            return Decimal(got), "company"
+    people = list(owners) if owners is not None else await _people_in(db, tenant_id, crm_ids)
+    q = select(func.sum(Goal.amount)).where(
+        Goal.tenant_id == tenant_id,
+        Goal.metric == METRIC,
+        Goal.subject_kind == "person",
+        Goal.period_key == period,
     )
-    return sum(
-        (Decimal(g.amount) for g in rows if g.subjectId and int(g.subjectId) in people),
-        Decimal(0),
+    if people is not None:
+        q = q.where(Goal.subject_id.in_(people))
+    total = await db.scalar(q)
+    return (Decimal(total), "people") if total is not None else (None, "")
+
+
+async def _people_in(
+    db: AsyncSession, tenant_id: int, crm_ids: Sequence[int] | None
+) -> list[int] | None:
+    """Everyone who works in the workspaces in view (None: everyone in the company).
+
+    A workspace with no members is open to everyone with CRM access, so it counts everyone.
+    """
+    from janus_api.org.models import Membership
+
+    active = select(Membership.user_id).where(
+        Membership.tenant_id == tenant_id, Membership.status == "active"
     )
+    if crm_ids is None:
+        return list((await db.scalars(active)).all())
+    with_members = set(
+        (
+            await db.scalars(
+                select(CrmMember.crm_id).where(
+                    CrmMember.tenant_id == tenant_id, CrmMember.crm_id.in_(crm_ids)
+                )
+            )
+        ).all()
+    )
+    if any(c not in with_members for c in crm_ids):
+        return list((await db.scalars(active)).all())
+    rows = await db.scalars(
+        active.join(
+            CrmMember,
+            (CrmMember.membership_id == Membership.id) & (CrmMember.tenant_id == tenant_id),
+        ).where(CrmMember.crm_id.in_(crm_ids))
+    )
+    return list(dict.fromkeys(rows.all()))
 
 
 async def get_forecast(
@@ -173,11 +233,12 @@ async def get_forecast(
         )
     ]
 
-    people = scope.owners if scope.owners is not None else []
-    target = await _target(db, scope, period, people)
+    goal, target_of = await month_target(db, scope.tenant_id, period, scope.owners, scope.crm_ids)
+    target = goal or Decimal(0)
     return schemas.ForecastOut(
         period=period,
         targetAmount=_fmt(target),
+        targetOf=target_of,
         weightedPipeline=_fmt(weighted),
         wonToDate=_fmt(won),
         gap=_fmt(max(Decimal(0), target - won)) if target > 0 else _fmt(0),

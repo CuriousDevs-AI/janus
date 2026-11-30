@@ -21,10 +21,11 @@ function workspaceFromPath(pathname: string): WorkspaceId {
   if (moduleMatch && isWorkspaceId(moduleMatch[1])) return moduleMatch[1];
   if (pathname === "/portfolio" || pathname.startsWith("/portfolio/")) return "portfolio";
   if (pathname === "/team" || pathname.startsWith("/team/")) return "team-chat";
-  if (pathname === "/setup") return "business";
-  if (pathname === "/plugins" || pathname.startsWith("/plugins/")) return "business";
-  if (pathname === "/settings" || pathname.startsWith("/settings/")) return "business";
-  if (["/ai", "/agents", "/memory", "/evaluations"].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) return "business";
+  // Business Management's own pages, so a direct link (/business/security, /business/billing) opens
+  // with its menu, not CRM's with nothing lit. A ?workspace= on the link still wins.
+  const business = ["/business", "/setup", "/plugins", "/settings", "/approvals", "/audit", "/activity", "/ai", "/agents", "/memory", "/evaluations"];
+  if (business.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) return "business";
+  // Everything else (the product catalogue /products included, which lives in Quote Settings) is CRM & Sales.
   return "crm-sales";
 }
 

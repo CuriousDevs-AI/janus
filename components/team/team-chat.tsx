@@ -251,7 +251,7 @@ export function TeamChat() {
   async function scheduleSend(body: string, sendAt: string) {
     if (!selected) return;
     try {
-      await api("/team/spaces/" + selected + "/schedule", {
+      await api(`/team/spaces/${selected}/schedule`, {
         method: "POST",
         body: JSON.stringify({ body, send_at: sendAt }),
       });

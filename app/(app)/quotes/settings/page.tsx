@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ArrowRight, Package } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { QuoteSettings } from "@/lib/api/quotes-types";
 import { PageHeader } from "@/components/shared/page-header";
+import { PRODUCTS_HREF, useCanEditCatalogue } from "@/components/crm/catalogue-link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -102,6 +103,32 @@ function SettingsForm({ initial, onSaved }: { initial: QuoteSettings; onSaved: (
   );
 }
 
+interface ProductSummary { total: number; active: number; missingHsn: number }
+
+/** The product catalogue quotes and deals pick from: where to manage it, and how it stands. */
+function ProductsAndPrices() {
+  const summary = useApi<ProductSummary>("/products/summary");
+  const canEdit = useCanEditCatalogue();
+  const s = summary.data;
+  return (
+    <section className="mb-4 flex flex-col gap-3 border border-border bg-surface p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0 space-y-1">
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold"><Package className="size-4" /> Products &amp; prices</h2>
+        <p className="text-xs text-muted-foreground">
+          The catalogue quotes and deals pick lines from: name, price, unit, HSN/SAC and GST rate.
+          {s && (s.total === 0
+            ? " No products yet, so every line is typed in."
+            : ` ${s.active} active of ${s.total}${s.missingHsn > 0 ? `; ${s.missingHsn} without HSN/SAC` : ""}.`)}
+        </p>
+        {!canEdit && <p className="text-xs text-muted-foreground">Only people who run settings or approve discounts change products and prices.</p>}
+      </div>
+      <Button size="sm" variant={s?.total === 0 && canEdit ? "default" : "secondary"} asChild className="shrink-0">
+        <Link href={PRODUCTS_HREF}>{canEdit ? (s?.total === 0 ? "Add products" : "Manage products") : "View products"} <ArrowRight className="size-3.5" /></Link>
+      </Button>
+    </section>
+  );
+}
+
 export default function QuoteSettingsPage() {
   const settings = useApi<QuoteSettings>("/quotes/settings");
   const [saved, setSaved] = useState<QuoteSettings | null>(null);
@@ -109,8 +136,9 @@ export default function QuoteSettingsPage() {
   return (
     <div className="mx-auto w-full max-w-3xl pb-10">
       <div className="px-4 pt-4 sm:px-6"><Link href="/quotes" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="size-3.5" /> Quotes</Link></div>
-      <PageHeader title="Quote settings" description="Numbering, approval, default terms, bank details and reminders for every quote." className="px-4 sm:px-6" />
+      <PageHeader title="Quote settings" description="Products and prices, numbering, approval, default terms, bank details and reminders for every quote." className="px-4 sm:px-6" />
       <div className="px-4 sm:px-6">
+        <ProductsAndPrices />
         {settings.error && !data && <p role="alert" className="text-sm text-danger">{settings.error}</p>}
         {!data && !settings.error && <p className="text-sm text-muted-foreground" role="status">Loading…</p>}
         {data && <SettingsForm key={data.nextNumber + JSON.stringify(data)} initial={data} onSaved={setSaved} />}

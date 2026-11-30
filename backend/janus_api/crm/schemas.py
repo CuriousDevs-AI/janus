@@ -74,7 +74,10 @@ class CrmWorkspaceOut(BaseModel):
     assignmentMembers: list[str] = []
     leadCount: int = 0
     dealCount: int = 0
+    # Who uses this CRM: its members, or, when it has none (open to everyone with CRM access), the
+    # active people with CRM access. membersOpen says which.
     memberCount: int = 0
+    membersOpen: bool = False
     createdByName: str | None = None
     createdAt: datetime
     updatedAt: datetime
@@ -1141,6 +1144,9 @@ class ForecastBucket(BaseModel):
 class ForecastOut(BaseModel):
     period: str
     targetAmount: str
+    # Where the target came from: "person", "workspace", "company", "people" (the sum of the goals
+    # of the people in view) or "" when none is set.
+    targetOf: str = ""
     weightedPipeline: str
     wonToDate: str
     gap: str

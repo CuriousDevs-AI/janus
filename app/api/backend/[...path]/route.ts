@@ -12,13 +12,14 @@ import { pluginsRoutes } from "@/lib/api/routes/plugins";
 import { quotesRoutes } from "@/lib/api/routes/quotes";
 import { sequencesRoutes } from "@/lib/api/routes/sequences";
 import { crmRoutes, crmDownloads } from "@/lib/api/routes/crm";
+import { teamRoutes } from "@/lib/api/routes/team";
 import { sessionCookieNames } from "@/lib/session-cookies";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.
 const AREA_ROUTES: RegExp[] = [...sequencesRoutes, ...quotesRoutes, ...automationsRoutes, ...knowledgeRoutes, ...analyticsRoutes,
   ...pluginsRoutes, ...importsRoutes, ...businessRoutes, ...securityRoutes, ...auditRoutes, ...peopleRoutes, ...companyRoutes,
-  ...crmRoutes];
+  ...crmRoutes, ...teamRoutes];
 
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
 const publicAuth = new Set(["auth/signup", "auth/login", "auth/forgot-password", "auth/reset-password", "auth/verify-email", "auth/resend-verification", "auth/two-step"]);

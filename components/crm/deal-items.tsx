@@ -7,6 +7,7 @@ import { api, message } from "@/lib/api/client";
 import type { CrmProduct, DealItem } from "@/lib/api/types";
 import { CHECK_RATES, GST_RATES, UNITS, rupees, toPaise } from "@/lib/api/quotes-types";
 import { useApi } from "@/lib/api/use-api";
+import { CatalogueLink } from "@/components/crm/catalogue-link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -158,6 +159,7 @@ export function DealItemsEditor({
           Nothing priced yet. Add each product, service, plan or fee to quote it with GST.
         </p>
       )}
+      {!locked && products.data && <CatalogueLink count={products.data.filter((p) => p.active).length} />}
       {lines.length > 0 && (
       <div className="overflow-x-auto">
         <Table className={locked ? "min-w-[640px]" : "min-w-[900px]"}>

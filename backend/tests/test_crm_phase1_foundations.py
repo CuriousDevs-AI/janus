@@ -176,6 +176,45 @@ async def test_targets_are_goals_set_by_managers_and_never_double_counted(
     assert forecast["targetAmount"] == "100000.00"
 
 
+async def test_with_no_company_goal_the_company_target_is_the_sum_of_its_peoples_goals(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """An owner whose people have goals sees their total, not "not set", on Forecast and
+    Sales Analytics alike; each person still sees only their own."""
+    from datetime import date
+
+    owner, rep = await _team(client, mailbox)
+    rep_id = (await client.get("/v1/me", headers=rep)).json()["user"]["id"]
+    period = date.today().strftime("%Y-%m")
+    for who, amount in ((str(owner.user_id), "400000"), (rep_id, "600000")):
+        made = await client.post(
+            "/v1/targets",
+            headers=owner.headers,
+            json={"period": period, "targetAmount": amount, "ownerId": who},
+        )
+        assert made.status_code == 201, made.text
+
+    forecast = (await client.get(f"/v1/forecast?period={period}", headers=owner.headers)).json()
+    assert (forecast["targetAmount"], forecast["targetOf"]) == ("1000000.00", "people")
+    analytics = (await client.get("/v1/crm/analytics/target", headers=owner.headers)).json()
+    assert (analytics["target"], analytics["targetOf"]) == ("1000000.00", "people")
+
+    mine = (await client.get(f"/v1/forecast?period={period}", headers=rep)).json()
+    assert (mine["targetAmount"], mine["targetOf"]) == ("600000.00", "person")
+    mine = (await client.get("/v1/crm/analytics/target", headers=rep)).json()
+    assert (mine["target"], mine["targetOf"]) == ("600000.00", "person")
+
+    # A company goal, once set, is the company's target; the people's goals are not added to it.
+    company = await client.post(
+        "/v1/targets", headers=owner.headers, json={"period": period, "targetAmount": "900000"}
+    )
+    assert company.status_code == 201, company.text
+    forecast = (await client.get(f"/v1/forecast?period={period}", headers=owner.headers)).json()
+    assert (forecast["targetAmount"], forecast["targetOf"]) == ("900000.00", "company")
+    analytics = (await client.get("/v1/crm/analytics/target", headers=owner.headers)).json()
+    assert (analytics["target"], analytics["targetOf"]) == ("900000.00", "company")
+
+
 async def test_the_pipeline_is_validated_and_deals_stay_inside_it(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

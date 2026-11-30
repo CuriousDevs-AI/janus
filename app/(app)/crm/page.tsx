@@ -166,9 +166,9 @@ export default function CrmWorkspacesPage() {
                 <p className="text-base font-semibold text-foreground">{crm.dealCount ?? 0}</p>
                 <p className="text-[10px] text-muted-foreground">Deals</p>
               </div>
-              <div className="rounded-lg bg-surface-2 px-3 py-2 text-center">
+              <div className="rounded-lg bg-surface-2 px-3 py-2 text-center" title={crm.membersOpen ? "No members chosen, so everyone with CRM access uses this CRM." : "Only these members use this CRM."}>
                 <p className="text-base font-semibold text-foreground">{crm.memberCount ?? 0}</p>
-                <p className="text-[10px] text-muted-foreground">Members</p>
+                <p className="text-[10px] text-muted-foreground">{crm.membersOpen ? "People (open to all)" : crm.memberCount === 1 ? "Member" : "Members"}</p>
               </div>
             </div>
 

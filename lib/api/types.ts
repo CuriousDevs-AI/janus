@@ -687,6 +687,8 @@ export interface SalesTarget {
 export interface ForecastData {
   period: string;
   targetAmount: string;
+  /** Where the target came from: "person", "workspace", "company", "people" (sum of the goals of the people in view) or "" when none is set. */
+  targetOf?: string;
   wonToDate: string;
   weightedPipeline: string;
   gap: string;
@@ -815,7 +817,10 @@ export interface CrmWorkspace {
   /** How new leads from sources get an owner. */
   assignmentMode?: "source_owner" | "round_robin";
   assignmentMembers?: string[];
+  /** Who uses this CRM: its members, or, when it has none, the active people with CRM access. */
   memberCount?: number;
+  /** True when the CRM has no members, so everyone with CRM access uses it. */
+  membersOpen?: boolean;
   leadCount?: number;
   dealCount?: number;
   createdByName?: string | null;

@@ -55,6 +55,14 @@ function shiftPeriod(p: string, delta: number) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
+// Where the month's target comes from, as the server found it.
+const TARGET_OF: Record<string, string | undefined> = {
+  person: "Personal goal",
+  workspace: "Workspace goal",
+  company: "Company goal",
+  people: "Sum of people's goals",
+};
+
 export default function ForecastPage() {
   const session = useSession();
   // Setting a target is for people who manage goals; the server checks the same permission.
@@ -139,7 +147,7 @@ export default function ForecastPage() {
 
       <div className="flex-1 overflow-auto px-6 py-5 space-y-6">
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-          <MetricCard label="Target" value={targetVal > 0 ? formatCurrencyINR(targetVal) : "Not set"} />
+          <MetricCard label="Target" value={targetVal > 0 ? formatCurrencyINR(targetVal) : "Not set"} delta={targetVal > 0 ? TARGET_OF[f?.targetOf ?? ""] : undefined} />
           <MetricCard label="Won to date" value={formatCurrencyINR(wonVal)} delta={targetVal > 0 ? `${attainPct}% of target` : undefined} />
           <MetricCard label="Commit" value={formatCurrencyINR(Number(f?.commit ?? 0))} delta="Won + deals marked Commit" />
           <MetricCard label="Best case" value={formatCurrencyINR(Number(f?.bestCase ?? 0))} delta="Commit + deals marked Best case" />

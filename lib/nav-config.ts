@@ -54,6 +54,8 @@ export interface NavItem {
   demoOnly?: boolean;
   /** Always visible in the sidebar — cannot be hidden by the user. */
   essential?: boolean;
+  /** Other pages that live under this item and light it (Products under Quote Settings). */
+  alsoFor?: string[];
 }
 
 export interface NavSection {
@@ -115,7 +117,8 @@ export const crmNavSections: NavSection[] = [
       { label: "Notifications", href: "/notifications", icon: Bell },
       { label: "Duplicates", href: "/duplicates", icon: GitMerge, requiredPermission: "leads:read_all" },
       { label: "Custom Fields", href: "/custom-fields", icon: ListChecks, requiredPermission: "settings:manage" },
-      { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage" },
+      // The product catalogue (/products) is opened from here: quotes and deals pick from it.
+      { label: "Quote Settings", href: "/quotes/settings", icon: FileText, requiredPermission: "settings:manage", alsoFor: ["/products"] },
     ],
   },
 ];

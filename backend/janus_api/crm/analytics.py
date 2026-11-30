@@ -1614,57 +1614,10 @@ def closing_ids(c: Ctx, month_end: date) -> IdSet:
 
 
 async def _goal(db: AsyncSession, c: Ctx, month: str) -> tuple[Decimal | None, str]:
-    from janus_api.goals.models import Goal
+    """The month's target for the people and workspace in view, by the rule Forecast uses."""
+    from janus_api.crm.forecasting import month_target
 
-    def amount(kind: str, subject: int | None) -> Any:
-        return select(Goal.amount).where(
-            Goal.tenant_id == c.tenant_id,
-            Goal.metric == "bookings",
-            Goal.subject_kind == kind,
-            Goal.subject_id == subject if subject is not None else Goal.subject_id.is_(None),
-            Goal.period_key == month,
-        )
-
-    if c.owners is not None and not c.pool:
-        if not c.owners:
-            return None, ""
-        if len(c.owners) == 1:
-            got = await db.scalar(amount("person", c.owners[0]))
-            return (Decimal(got), "person") if got is not None else (None, "")
-        total = await db.scalar(
-            select(func.sum(Goal.amount)).where(
-                Goal.tenant_id == c.tenant_id,
-                Goal.metric == "bookings",
-                Goal.subject_kind == "person",
-                Goal.subject_id.in_(c.owners),
-                Goal.period_key == month,
-            )
-        )
-        return (Decimal(total), "people") if total is not None else (None, "")
-    crm_ids = c.scope.crm_ids
-    if crm_ids is not None and len(crm_ids) == 1:
-        got = await db.scalar(amount("workspace", crm_ids[0]))
-        if got is not None:
-            return Decimal(got), "workspace"
-    if c.owners is None:
-        got = await db.scalar(amount("company", None))
-        if got is not None:
-            return Decimal(got), "company"
-        return None, ""
-    # A manager's team with no workspace goal: their people's goals, as Forecast reads it.
-    if len(c.owners) == 1:
-        got = await db.scalar(amount("person", c.owners[0]))
-        return (Decimal(got), "person") if got is not None else (None, "")
-    total = await db.scalar(
-        select(func.sum(Goal.amount)).where(
-            Goal.tenant_id == c.tenant_id,
-            Goal.metric == "bookings",
-            Goal.subject_kind == "person",
-            Goal.subject_id.in_(c.owners),
-            Goal.period_key == month,
-        )
-    )
-    return (Decimal(total), "people") if total is not None else (None, "")
+    return await month_target(db, c.tenant_id, month, c.owners, c.scope.crm_ids)
 
 
 async def target(db: AsyncSession, c: Ctx, st: Stages | None = None) -> Target:
