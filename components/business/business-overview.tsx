@@ -13,7 +13,7 @@ import { can } from "@/lib/permissions";
 import { ChaseList, GrowthTrend, MonthTargets, WinBack, useMonths } from "@/components/business/growth-panels";
 import { Badge } from "@/components/ui/badge";
 import { FilterChips, StatTile, workspaceHref } from "@/components/shared/stat-tile";
-import { change, day, dealMoney, healthTone, inr, KeyRatios, RATE_MINIMUM, todayIst, type PortfolioCompany, type PortfolioPeriod, type PortfolioPeriodKey } from "@/features/portfolio";
+import { change, day, dealMoney, healthTone, inr, KeyRatios, payrollFor, RATE_MINIMUM, type PortfolioCompany, type PortfolioPeriod, type PortfolioPeriodKey } from "@/features/portfolio";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
 const card = "rounded-xl border border-border bg-surface p-5";
@@ -188,22 +188,16 @@ function PrivacyRequestsCard() {
 const healthWord = { red: "Needs attention", amber: "Watch closely", green: "On track" } as const;
 
 /**
- * Profit after salaries for the period: from the books where every month's salaries are posted,
- * otherwise an estimate with HR's monthly payroll for the days so far, said to be one. Null when
- * neither is known, so the tile keeps profit before salaries.
+ * Profit after salaries for the period, with the Portfolio's salaries for it (payrollFor): posted
+ * where every month's salaries are in the books, otherwise HR's monthly payroll for the period's
+ * share of each month, said to be an estimate. Null when neither is known, so the tile keeps profit
+ * before salaries.
  */
 function profitAfterSalaries(company: PortfolioCompany, period: PortfolioPeriod): { value: number; salaries: number; estimate: boolean } | null {
   const books = company.books?.current;
-  if (!books) return null;
-  const before = n(books.profitBeforePayroll);
-  if (books.salariesComplete && n(books.salariesPosted) > 0) return { value: before - n(books.salariesPosted), salaries: n(books.salariesPosted), estimate: false };
-  const monthly = n(company.people?.monthlyPayroll);
-  if (!monthly) return null;
-  const today = todayIst();
-  const end = period.end < today ? period.end : today;
-  const days = Math.max(1, Math.round((Date.parse(end) - Date.parse(period.start)) / 86_400_000) + 1);
-  const salaries = Math.round((monthly * 12 * days) / 365);
-  return { value: before - salaries, salaries, estimate: true };
+  const salaries = books ? payrollFor(company, period) : null;
+  if (!books || salaries === null) return null;
+  return { value: n(books.profitBeforePayroll) - salaries, salaries, estimate: !books.salariesComplete };
 }
 
 function Space({ name, href, lines, warn = false }: { name: string; href: string; lines: string[]; warn?: boolean }) {

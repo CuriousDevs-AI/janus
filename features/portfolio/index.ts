@@ -19,6 +19,8 @@ export { BusinessModelSelect, CompanyEditor, PeopleList, entityNames, roleNames 
 export { businessModels } from "@/features/portfolio/lib/business";
 export type { EntityType, LeaderRole, PortfolioPersonRecord, PortfolioRegistration } from "@/features/portfolio/types";
 export { RATE_MINIMUM } from "@/features/portfolio/lib/rates";
+// The Business Overview counts the period's salaries as the Portfolio does, so profit after salaries is one figure.
+export { payrollFor } from "@/features/portfolio/lib/salaries";
 export { Advisor } from "@/features/portfolio/components/advisor";
 export { KeyRatios } from "@/features/portfolio/components/key-ratios";
 export { fetchPortfolioLogo, readPortfolioLogo, savePortfolioLogo } from "@/features/portfolio/lib/logos";
