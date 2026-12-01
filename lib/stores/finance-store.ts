@@ -341,7 +341,8 @@ export const useFinanceStore = create<FinanceState>()(
         if (!(input.gstRate >= 0 && input.gstRate <= 28)) return "GST rate must be between 0 and 28.";
         if (input.paidFrom === "petty cash") {
           const balance = pettyCashBalance(get().pettyCashTopUps, get().expenses);
-          if (input.amount > balance + 0.001) return `Petty cash has ${formatMoney(balance)}. Top it up before paying ${formatMoney(input.amount)} from it.`;
+          const paid = expensePaid(input);
+          if (paid > balance + 0.001) return `Petty cash has ${formatMoney(balance)}. Top it up before paying ${formatMoney(paid)} from it.`;
         }
         const expense: Expense = { ...input, id: `exp-${Date.now()}`, payee: input.payee.trim(), by };
         set((state) => ({
@@ -740,9 +741,14 @@ export function gstSummary(month: string, invoices: Invoice[], creditNotes: Cred
   return { rows, creditTax: round(creditTax), outputTax, inputTax, netPayable: round(outputTax - inputTax) };
 }
 
+/** What an expense took out of the till or the bank: its amount with the GST paid on it. */
+export function expensePaid(expense: Pick<Expense, "amount" | "gstRate">) {
+  return Math.round(expense.amount * (100 + expense.gstRate)) / 100;
+}
+
 export function pettyCashBalance(topUps: PettyCashTopUp[], expenses: Expense[]) {
   const topped = topUps.reduce((sum, t) => sum + t.amount, 0);
-  const spent = expenses.filter((e) => e.paidFrom === "petty cash").reduce((sum, e) => sum + e.amount, 0);
+  const spent = expenses.filter((e) => e.paidFrom === "petty cash").reduce((sum, e) => sum + expensePaid(e), 0);
   return Math.round((topped - spent) * 100) / 100;
 }
 
@@ -785,7 +791,7 @@ export function cashFlowByMonth(invoices: Invoice[], bills: Bill[], bankEntries:
   for (const invoice of invoices.filter((i) => !i.cancelled)) for (const payment of invoice.payments) add(payment.date, "receipts", payment.amount);
   for (const bill of bills) for (const payment of bill.payments) add(payment.date, "payments", payment.amount);
   for (const entry of bankEntries) add(entry.date, "other", entry.amount);
-  for (const expense of expenses.filter((e) => e.paidFrom === "bank")) add(expense.date, "payments", expense.amount * (1 + expense.gstRate / 100));
+  for (const expense of expenses.filter((e) => e.paidFrom === "bank")) add(expense.date, "payments", expensePaid(expense));
   for (const topUp of topUps) add(topUp.date, "payments", topUp.amount);
   const round = (value: number) => Math.round(value * 100) / 100;
   let closing = openingCash;
@@ -802,7 +808,7 @@ export function cashFlowByMonth(invoices: Invoice[], bills: Bill[], bankEntries:
  * payments, bank-paid expenses (with their GST), petty cash top-ups and bank movements. */
 export function bookPayments(invoices: Invoice[], bills: Bill[], expenses: Expense[] = [], topUps: PettyCashTopUp[] = [], movements: BankEntry[] = []) {
   return [
-    ...expenses.filter((e) => e.paidFrom === "bank").map((e) => ({ key: `exp:${e.id}:0`, date: e.date, amount: Math.round(e.amount * (100 + e.gstRate)) / 100, label: `Expense · ${e.payee}`, direction: -1 as const })),
+    ...expenses.filter((e) => e.paidFrom === "bank").map((e) => ({ key: `exp:${e.id}:0`, date: e.date, amount: expensePaid(e), label: `Expense · ${e.payee}`, direction: -1 as const })),
     ...topUps.map((t) => ({ key: `top:${t.id}:0`, date: t.date, amount: t.amount, label: "Petty cash top-up", direction: -1 as const })),
     ...movements.map((m) => ({ key: `mov:${m.id}:0`, date: m.date, amount: Math.abs(m.amount), label: `Bank movement · ${m.description}`, direction: (m.amount > 0 ? 1 : -1) as 1 | -1 })),
     ...invoices.flatMap((invoice) => invoice.payments.map((p) => ({ key: `inv:${invoice.id}:${p.id}`, date: p.date, amount: p.amount, label: `Receipt ${invoice.number} · ${invoice.customer}`, direction: 1 as const }))),

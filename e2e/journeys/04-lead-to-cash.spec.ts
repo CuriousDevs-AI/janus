@@ -140,6 +140,9 @@ test.describe("A customer's order moves from Sales to Operations to Finance", ()
     await vikram.page.waitForTimeout(1500);
     await open(vikram.page, workspaceUrl(FIN, "expenses"));
     await expect(vikram.page.locator("main")).toContainText("₹25,000 in hand");
+    // The top-up left the bank but is still the company's money: an asset on the balance sheet.
+    await open(vikram.page, workspaceUrl(FIN, "balance-sheet"));
+    await expect(vikram.page.locator("main")).toContainText(/Cash in hand \(petty cash\)\s*₹25,000/);
     await vikram.context.close();
   });
 

@@ -313,3 +313,38 @@ async def test_another_company_cannot_see_or_pay_the_invoice(
     assert paid.status_code == 404
     listed = (await client.get("/v1/finance/invoices", headers=owner.headers)).json()
     assert listed[0]["paid_paise"] == 0
+
+
+async def test_petty_cash_pays_an_expense_with_its_gst(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    topped = await client.post(
+        "/v1/finance/petty-cash",
+        headers=owner.headers,
+        json={"date": "2026-10-01", "amount": "1000"},
+    )
+    assert topped.status_code == 201, topped.text
+    expense = {
+        "date": "2026-10-02",
+        "category": "Travel",
+        "payee": "Auto fare",
+        "gstRate": 18,
+        "paidFrom": "petty cash",
+    }
+    # ₹900 with 18% GST is ₹1,062 out of the till: more than the ₹1,000 float.
+    short = await client.post(
+        "/v1/finance/expenses", headers=owner.headers, json={**expense, "amount": "900"}
+    )
+    assert short.status_code == 422, short.text
+    assert "₹1,062.00" in short.json()["error"]["message"]
+    paid = await client.post(
+        "/v1/finance/expenses", headers=owner.headers, json={**expense, "amount": "500"}
+    )
+    assert paid.status_code == 201, paid.text
+    # ₹590 left the till, so ₹410 is in hand and ₹400 with GST no longer fits.
+    again = await client.post(
+        "/v1/finance/expenses", headers=owner.headers, json={**expense, "amount": "400"}
+    )
+    assert again.status_code == 422, again.text
+    assert "Petty cash has ₹410.00" in again.json()["error"]["message"]

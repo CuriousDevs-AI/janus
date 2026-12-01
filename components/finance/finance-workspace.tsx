@@ -48,6 +48,8 @@ import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 
 // Rupees in the company's grouping; paise shown as two digits when there are any (₹1,234.50, not ₹1,234.5).
 const money = (value: number) => formatMoney(value, { decimals: Number.isInteger(Math.round(value * 100) / 100) ? 0 : 2 });
+/** A negative amount in the Indian form, −₹20,000 (a true minus sign before the rupee symbol). */
+const signedMoney = (value: number) => (value < 0 ? `−${money(Math.abs(value))}` : money(value));
 const selectClass = "h-9 w-full rounded-md border border-input bg-surface px-3 text-sm";
 
 /** Months that have at least one record, plus the current calendar month, sorted ascending. */
@@ -569,7 +571,8 @@ function GstView() {
 
 /**
  * The balance sheet to date (plan §8.7 V2, Schedule III layout), the same on the Balance Sheet page and under Profit and
- * loss. Every figure comes from a record: cash from the cash flow closing balance, receivables from invoices still owed,
+ * loss. Every figure comes from a record: cash at bank from the cash flow closing balance, cash in hand from the petty
+ * cash float (top-ups less what was paid from it), receivables from invoices still owed,
  * stock at the item rate, payables from bills still owed, and GST payable from the GST on invoices less approved credit
  * notes and input tax. Equity is the share capital entered plus reserves and surplus (the profit to date). Fixed assets
  * are not in the books yet, so they are left out and any gap shows as the difference.
@@ -587,6 +590,8 @@ function useBalanceSheet() {
   const movements = useOperationsStore((state) => state.movements);
   const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
   const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
+  // A top-up leaves the bank but stays the company's money, as cash in hand.
+  const cashInHand = pettyCashBalance(topUps, expenses);
   const receivables = invoices.filter((i) => !i.cancelled).reduce((sum, i) => sum + dueAmount(i, creditNotes), 0);
   const stock = items.reduce((sum, item) => sum + stockOn(movements, item.id) * item.rate, 0);
   const payables = bills.reduce((sum, bill) => sum + Math.max(0, bill.amount - (bill.tds ?? 0) - bill.payments.reduce((paid, p) => paid + p.amount, 0)), 0);
@@ -597,10 +602,10 @@ function useBalanceSheet() {
   const reserves = profitAndLoss(invoices, creditNotes, bills, expenses).profit;
   const equity = shareCapital + reserves;
   const liabilities = payables + gstPayable;
-  const assets = cash + receivables + stock;
+  const assets = cash + cashInHand + receivables + stock;
   const liabilitiesAndEquity = equity + liabilities;
   const difference = Math.round((assets - liabilitiesAndEquity) * 100) / 100;
-  return { shareCapital, reserves, equity, payables, gstPayable, liabilities, liabilitiesAndEquity, cash, receivables, stock, assets, difference };
+  return { shareCapital, reserves, equity, payables, gstPayable, liabilities, liabilitiesAndEquity, cash, cashInHand, receivables, stock, assets, difference };
 }
 
 function ShareCapitalForm({ id, label, className }: { id: string; label: string; className: string }) {
@@ -627,7 +632,7 @@ function SheetRow({ label, value, bold, indent }: { label: string; value: number
   return (
     <div className={`flex justify-between border-b border-border py-1.5 text-sm tabular-nums ${bold ? "font-semibold" : ""} ${indent ? "pl-4" : ""}`}>
       <span>{label}</span>
-      <span className={value < 0 ? "text-danger" : ""}>{value < 0 ? `-${money(Math.abs(value))}` : money(value)}</span>
+      <span className={value < 0 ? "text-danger" : ""}>{signedMoney(value)}</span>
     </div>
   );
 }
@@ -660,6 +665,7 @@ function BalanceSheetView() {
           <SheetSection title="II. Assets">
             <SheetSection title="Current Assets">
               <SheetRow label="Cash and bank balances" value={sheet.cash} indent />
+              <SheetRow label="Cash in hand (petty cash)" value={sheet.cashInHand} indent />
               <SheetRow label="Trade receivables" value={sheet.receivables} indent />
               <SheetRow label="Inventories (at item rate)" value={sheet.stock} indent />
             </SheetSection>
@@ -890,7 +896,7 @@ function ProfitLossView() {
               {rows.map(([label, value, strong]) => (
                 <tr key={label} className={`border-b border-border last:border-0 ${strong ? "font-semibold" : ""}`}>
                   <td className="py-2">{label}</td>
-                  <td className={`py-2 text-right ${value < 0 ? "text-danger" : ""}`}>{value < 0 ? `-${money(Math.abs(value))}` : money(value)}</td>
+                  <td className={`py-2 text-right ${value < 0 ? "text-danger" : ""}`}>{signedMoney(value)}</td>
                 </tr>
               ))}
             </tbody>
@@ -905,7 +911,7 @@ function ProfitLossView() {
 
 /** The balance sheet to date under Profit and loss: the same figures as the Balance Sheet page (useBalanceSheet). */
 function BalanceSheetCard() {
-  const { shareCapital, reserves, equity, payables, gstPayable, liabilitiesAndEquity, cash, receivables, stock, assets, difference } = useBalanceSheet();
+  const { shareCapital, reserves, equity, payables, gstPayable, liabilitiesAndEquity, cash, cashInHand, receivables, stock, assets, difference } = useBalanceSheet();
   const rows: [string, number, boolean][] = [
     ["Share capital", shareCapital, false],
     ["Reserves and surplus (profit to date)", reserves, false],
@@ -914,6 +920,7 @@ function BalanceSheetCard() {
     ["GST payable (net of ITC)", gstPayable, false],
     ["Total equity and liabilities", liabilitiesAndEquity, true],
     ["Cash and bank", cash, false],
+    ["Cash in hand (petty cash)", cashInHand, false],
     ["Trade receivables (owed by customers)", receivables, false],
     ["Inventories (at item rate)", stock, false],
     ["Total assets", assets, true],
@@ -930,7 +937,7 @@ function BalanceSheetCard() {
             {rows.map(([label, value, strong]) => (
               <tr key={label} className={`border-b border-border last:border-0 ${strong ? "font-semibold" : ""}`}>
                 <td className="py-2">{label}</td>
-                <td className={`py-2 text-right ${value < 0 ? "text-danger" : ""}`}>{value < 0 ? `-${money(Math.abs(value))}` : money(value)}</td>
+                <td className={`py-2 text-right ${value < 0 ? "text-danger" : ""}`}>{signedMoney(value)}</td>
               </tr>
             ))}
           </tbody>
@@ -1478,6 +1485,8 @@ function TrialBalanceView() {
   const payable = bills.reduce((s, b) => s + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
   const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
   const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
+  // A top-up leaves the bank but stays the company's money, as cash in hand.
+  const cashInHand = pettyCashBalance(topUps, expenses);
   const stock = items.reduce((s, item) => s + stockOn(movements, item.id) * item.rate, 0);
   const lockedPayroll = payrollRuns.filter((r) => r.status === "locked").reduce((s, r) => s + r.net, 0);
   const tdsPayable = bills.reduce((s, b) => s + (b.tds ?? 0), 0);
@@ -1488,6 +1497,7 @@ function TrialBalanceView() {
   type TbEntry = { account: string; group: string; debit: number; credit: number };
   const entries: TbEntry[] = [
     { account: "Cash & bank", group: "Assets", debit: Math.max(0, cash), credit: Math.max(0, -cash) },
+    { account: "Cash in hand (petty cash)", group: "Assets", debit: cashInHand, credit: 0 },
     { account: "Trade receivables", group: "Assets", debit: receivable, credit: 0 },
     { account: "Inventory", group: "Assets", debit: stock, credit: 0 },
     { account: "Trade payables", group: "Liabilities", debit: 0, credit: payable },
@@ -1662,15 +1672,17 @@ function FinancialRatiosView() {
   const payable = bills.reduce((s, b) => s + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
   const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
   const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
+  // A top-up leaves the bank but stays the company's money, as cash in hand.
+  const cashInHand = pettyCashBalance(topUps, expenses);
   const stock = items.reduce((s, item) => s + stockOn(movements, item.id) * item.rate, 0);
   const lockedPayroll = payrollRuns.filter((r) => r.status === "locked").reduce((s, r) => s + r.net, 0);
   const reserves = pnl.profit - lockedPayroll;
   const equity = shareCapital + reserves;
 
-  const currentAssets = cash + receivable + stock;
+  const currentAssets = cash + cashInHand + receivable + stock;
   const currentLiabilities = payable;
   const currentRatio = currentLiabilities > 0 ? currentAssets / currentLiabilities : null;
-  const quickRatio = currentLiabilities > 0 ? (cash + receivable) / currentLiabilities : null;
+  const quickRatio = currentLiabilities > 0 ? (cash + cashInHand + receivable) / currentLiabilities : null;
   const workingCapital = currentAssets - currentLiabilities;
 
   const dailySales = pnl.netSales > 0 ? pnl.netSales / 365 : 0;
