@@ -546,6 +546,8 @@ class CompanySummary(BaseModel):
     # True where the person's CRM role hides deal value in this company: every deal-value figure
     # above (won value, pipeline, average deal, lost value, won not invoiced) is None; counts stay.
     dealValueHidden: bool = False
+    # True where the person's role records bills in this company, as opening balances need.
+    recordsBills: bool = False
     funnel: FunnelCompare | None = None
     # Closed deals in the period against the same days before.
     sales: SalesRatiosCompare | None = None

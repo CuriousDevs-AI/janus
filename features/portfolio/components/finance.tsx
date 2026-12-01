@@ -315,7 +315,7 @@ function TdsCard({ list }: { list: WithMoney[] }) {
  * like any other, never sales or costs. */
 function OpeningCard({ list }: { list: WithMoney[] }) {
   const { handlesMoney } = useRoles();
-  const editable = list.filter((item) => handlesMoney(item));
+  const editable = list.filter((item) => handlesMoney(item) && item.recordsBills);
   const [companyId, setCompanyId] = React.useState(editable[0]?.id ?? "");
   const [asOf, setAsOf] = React.useState("");
   const [rows, setRows] = React.useState<{ customers: OpeningRow[]; suppliers: OpeningRow[] }>({ customers: [], suppliers: [] });

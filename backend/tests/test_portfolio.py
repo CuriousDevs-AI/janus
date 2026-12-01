@@ -2269,6 +2269,12 @@ async def test_six_portfolio_roles_and_who_may_give_them(
     # A Portfolio administrator sees money and shares the Portfolio, without owning the company.
     seen = (await client.get("/v1/portfolio/summary", headers=administrator)).json()
     assert seen["companies"][0]["money"] is not None
+    # Opening balances are Finance invoices and bills: offered only where the role records bills.
+    assert seen["companies"][0]["recordsBills"] is False
+    openings = f"/v1/portfolio/companies/{company}/opening-balances"
+    assert (await client.get(openings, headers=administrator)).status_code == 403
+    mine = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    assert mine["companies"][0]["recordsBills"] is True
     analyst = await client.post(
         "/v1/portfolio/access",
         headers=administrator,
@@ -2300,9 +2306,8 @@ async def test_six_portfolio_roles_and_who_may_give_them(
         assert refused.json()["done"] == []
         assert refused.json()["skipped"][0]["reason"] == "Only its Owner can give that role."
     cfo = await _join(client, mailbox, "cfo@example.com")
-    assert (await client.get("/v1/portfolio/summary", headers=cfo)).json()["companies"][0][
-        "money"
-    ] is not None
+    cfo_sees = (await client.get("/v1/portfolio/summary", headers=cfo)).json()["companies"][0]
+    assert cfo_sees["money"] is not None and cfo_sees["recordsBills"] is True
     # Nobody gives more than they hold: the administrator manages members, but cannot invite a
     # Company administrator, who can do more.
     over = await client.post(

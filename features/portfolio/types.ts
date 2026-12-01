@@ -20,6 +20,8 @@ export interface PortfolioCompany {
   /** quietLeads: open leads with no activity for 3+ days; quietList: the longest-waiting few. Older servers leave them out. */
   /** True where the person's CRM role hides deal value in this company: every deal-value figure (won value, pipeline, average deal, reps' wins) is null; counts stay. */
   dealValueHidden?: boolean;
+  /** True where the person's role records bills in this company (billing:manage), as opening balances need. */
+  recordsBills?: boolean;
   crm: { leads: number; openDeals: number; wonDeals: number; lostDeals: number; pipelineValue: string | null; wonValue: string | null; quietLeads?: number; quietList?: { id: string; name: string; company: string | null; stage: string; days: number }[]; followUpsToday?: number; followUpsOverdue?: number; followUpList?: { id: string; name: string; on: string }[] };
   /** From the company's invoices, payments, approved credit notes and bills. Null where the person's role there does not include money (Group analyst). */
   money: null | {

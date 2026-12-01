@@ -869,7 +869,10 @@ async def _summary_uncached(
         )
     )
     companies = []
-    for item, tid, trade_item in results:
+    for (item, tid, trade_item), (_, _, perms) in zip(results, resolved, strict=True):
+        # Opening balances become Finance invoices and bills, so only a role that records bills
+        # there is offered them (portfolio/history.py).
+        item.recordsBills = "billing:manage" in perms
         companies.append(item)
         if trade_item is not None:
             trade[tid] = trade_item
