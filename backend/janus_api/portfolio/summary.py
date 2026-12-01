@@ -372,8 +372,15 @@ async def company_summary(
     out.complianceSetUp = compliance_plan.set_up(comp_plan_obj, reg)
     out.unfiledCount = sum(due.status == "overdue" for due in everything)
     out.unfiledSince = since.isoformat()
-    if money and comp_plan_obj.gstFiling != "none":
-        out.gst = await gst_position(db, tenant_id, today, comp_plan_obj.gstin)
+    if money:
+        # GST charged on invoices is owed whether or not the returns are set up in Compliance. A
+        # company with no filing set up that charged none (input credit alone is not claimable
+        # without registering) has no position to show.
+        gst = await gst_position(db, tenant_id, today, comp_plan_obj.gstin)
+        if comp_plan_obj.gstFiling != "none" or any(
+            Decimal(month.output) for month in (gst.lastMonth, gst.thisMonth)
+        ):
+            out.gst = gst
     if money and comp_plan_obj.tds:
         out.tds = await tds_month(db, tenant_id, today, everything)
     if not out.complianceSetUp and (staff.headcount or sales.leads or out.money):

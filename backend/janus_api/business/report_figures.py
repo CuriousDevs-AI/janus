@@ -460,6 +460,12 @@ def figures(report: str, company: portfolio.CompanySummary) -> Figures | None:  
             if this.billsWithoutGst
             else ""
         )
+        plan = company.compliancePlan
+        if plan is None or plan.gstFiling == "none":
+            missing += (
+                f" GST returns are not set up for {company.name}, so their due dates are not"
+                " tracked: set them up in Portfolio → Compliance."
+            )
         return Figures(
             covers="month",
             note=f"{this.label} to date against {last.label}. A payable below zero is credit"
