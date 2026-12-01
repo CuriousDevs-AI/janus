@@ -323,6 +323,13 @@ async def test_sandbox_copies_the_company_and_never_sends(
     me = (await client.get("/v1/me", headers=owner.headers)).json()
     [listed] = [t for t in me["tenants"] if t["id"] == str(box)]
     assert listed["sandbox"] is True and listed["role"] == "owner"
+    # The Portfolio counts real companies only; a sandbox's id is not one of them.
+    group = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    assert [c["id"] for c in group["companies"]] == [str(owner.tenant_id)]
+    opened = await client.get(
+        f"/v1/portfolio/companies/{box}/opening-balances", headers=owner.headers
+    )
+    assert opened.status_code == 404, opened.text
     switched = await client.post(
         "/v1/me/switch-tenant", headers=owner.headers, json={"tenant_id": box}
     )
@@ -333,6 +340,11 @@ async def test_sandbox_copies_the_company_and_never_sends(
     assert state["isSandbox"] is True and state["source"]["name"] == "Mumbai Traders"
     nested = await client.post("/v1/business/sandbox", headers=inside.headers, json={})
     assert nested.status_code == 409
+    # Inside the sandbox too; Business Management there still reads the sandbox itself.
+    group = (await client.get("/v1/portfolio/summary", headers=inside.headers)).json()
+    assert [c["id"] for c in group["companies"]] == [str(owner.tenant_id)]
+    here = await client.get("/v1/portfolio/summary?company=current", headers=inside.headers)
+    assert [c["id"] for c in here.json()["companies"]] == [str(box)]
 
     # A webhook from the sandbox is never called; the run says why.
     workflow = await _flow(

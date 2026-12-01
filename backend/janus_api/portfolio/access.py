@@ -1,6 +1,7 @@
 """Who sees the Portfolio: entering a company from it, and an Owner sharing it with co-owners and
 the two group roles."""
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -44,9 +45,20 @@ EDITS_MONEY = "edits_money"
 MONEY_EDITORS = frozenset({"owner", "admin", "group_admin", "company_admin", "finance_manager"})
 
 
-async def readable_companies(db: AsyncSession, user_id: int) -> list[int]:
+async def _companies(
+    db: AsyncSession, user_id: int, permission: str, keep: int | None = None
+) -> list[int]:
+    """The companies where this person's role holds the permission, leaving out sandboxes: a
+    sandbox is a copy for trying things, never one of the group's companies. `keep` is a
+    sandbox to leave in, the one Business Management has open."""
+    sandboxes = set((await db.scalars(text("SELECT app_my_sandboxes()"))).all()) - {keep}
+    ids = await org.tenants_with_permission(db, user_id, permission)
+    return [tenant_id for tenant_id in ids if tenant_id not in sandboxes]
+
+
+async def readable_companies(db: AsyncSession, user_id: int, keep: int | None = None) -> list[int]:
     """The companies whose Portfolio this person may see: owned, or shared by an Owner."""
-    return await org.tenants_with_permission(db, user_id, "portfolio:read")
+    return await _companies(db, user_id, "portfolio:read", keep)
 
 
 async def enter_company(db: AsyncSession, user_id: int, company_id: str, need: str) -> int:
@@ -76,7 +88,7 @@ async def enter_company(db: AsyncSession, user_id: int, company_id: str, need: s
 async def _shareable(db: AsyncSession, user_id: int, wanted: list[str]) -> list[int]:
     """The companies to share: those asked for, in all of which this person must be an Owner or
     Portfolio administrator, or every such company when none is named."""
-    mine = await org.tenants_with_permission(db, user_id, "portfolio:share")
+    mine = await _companies(db, user_id, "portfolio:share")
     if not mine:
         raise ApiError(
             "forbidden", "Only an Owner or Portfolio administrator can share the Portfolio.", 403
@@ -98,7 +110,7 @@ async def list_access(db: AsyncSession, user_id: int, current_tenant: int) -> sc
     """Everyone who holds, or is invited to, a Portfolio role in a company this Owner owns."""
     people: dict[str, schemas.AccessPerson] = {}
     try:
-        for tenant_id in await org.tenants_with_permission(db, user_id, "portfolio:share"):
+        for tenant_id in await _companies(db, user_id, "portfolio:share"):
             await set_context(db, user_id=user_id, tenant_id=tenant_id)
             company = await org.company(db, tenant_id)
             if company is None:

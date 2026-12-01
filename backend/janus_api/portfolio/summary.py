@@ -825,7 +825,9 @@ async def _summary_uncached(
     async with side_session_factory()() as setup:
         await set_context(setup, user_id=user_id, tenant_id=current_tenant)
         limits = (await preferences.read(setup, user_id)).thresholds
-        readable = await readable_companies(setup, user_id)
+        # Business Management inside a sandbox reads that sandbox; the Portfolio never does.
+        keep = current_tenant if only_current else None
+        readable = await readable_companies(setup, user_id, keep)
         for tenant_id in readable:
             await set_context(setup, user_id=user_id, tenant_id=tenant_id)
             _, role = await org_service.membership(setup, user_id, tenant_id)
