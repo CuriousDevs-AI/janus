@@ -243,6 +243,11 @@ async def reps(
     return sorted(out, key=lambda rep: (rep.owner_id is None, -rep.won_value, -rep.leads, rep.name))
 
 
+# CRM's list of overdue calls, meetings and tasks, for everyone the reader may see: where a count
+# of overdue follow-ups (follow_ups) opens on the Business Overview and in the Portfolio.
+OVERDUE_FOLLOW_UPS = "/activities?workspace=crm-sales&scope=all&bucket=overdue"
+
+
 @dataclass
 class DueFollowUp:
     id: int

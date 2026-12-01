@@ -398,11 +398,13 @@ async def company_summary(
         )
     leads_page = "/leads?workspace=crm-sales"
     if overdue:
+        # Follow-ups as CRM counts them (calls, meetings and tasks past their day, and leads past
+        # their date with no task), opening CRM's own list of them.
         out.attention = attention.with_line(
             out.attention,
             "high" if overdue >= 3 else "medium",
-            f"{overdue} lead follow-up{'s are' if overdue != 1 else ' is'} overdue",
-            leads_page,
+            f"{overdue} follow-up{'s are' if overdue != 1 else ' is'} overdue",
+            crm.OVERDUE_FOLLOW_UPS,
         )
     if quiet_count >= 3:
         out.attention = attention.with_line(

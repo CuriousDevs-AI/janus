@@ -322,7 +322,8 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
         earliest = "; ".join(f"{item.name} ({item.on})" for item in crm.followUpList[:5])
         add(
             n,
-            f"{n} lead follow-ups due today: {crm.followUpsToday}; overdue (date passed):"
+            f"{n} follow-ups (calls, meetings and tasks) due today: {crm.followUpsToday}; overdue"
+            f" (day passed, with leads past their follow-up date and no task):"
             f" {crm.followUpsOverdue}" + (f". Earliest due: {earliest}" if earliest else "") + ".",
         )
         if c.money is not None:
