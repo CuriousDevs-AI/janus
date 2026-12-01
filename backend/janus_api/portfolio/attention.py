@@ -12,6 +12,8 @@ FINANCE = "/workspace/finance-accounting"
 PROJECTS = "/workspace/projects-delivery?workspace=projects-delivery"
 OPERATIONS = "/workspace/operations-inventory?workspace=operations-inventory"
 TICKETS = "/tickets?workspace=customer-support"
+# Business Management's Approvals page lists every kind waiting, each opening where it is decided.
+APPROVALS = "/approvals?workspace=business"
 
 
 def _count(number: int, one: str, many: str | None = None) -> str:
@@ -107,7 +109,7 @@ def attention(
             + ", ".join(
                 _count(item.count, item.one.lower(), item.label.lower()) for item in approvals
             ),
-            approvals[0].to,
+            approvals[0].to if len(approvals) == 1 else APPROVALS,
         )
     if delivery.lateProjects:
         add(

@@ -10,6 +10,8 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
+from janus_api.portfolio import schemas
+from janus_api.portfolio.attention import attention
 from janus_api.portfolio.compliance.due_dates import Profile, dues, status
 from janus_api.portfolio.digest import day, next_due
 from janus_api.portfolio.digest import run_once as digest_once
@@ -646,6 +648,31 @@ def test_the_compliance_calendar_follows_the_statutory_dates() -> None:
     assert status(date(2026, 10, 20), True, date(2026, 11, 2)) == "filed"
 
 
+def test_approvals_of_several_kinds_open_the_approvals_page() -> None:
+    def lines(*kinds: tuple[str, int]) -> list[str]:
+        waiting = [
+            schemas.Approval(kind=kind, label=kind, one=kind, count=count, to=f"/{kind}")
+            for kind, count in kinds
+        ]
+        quiet = schemas.Delivery(
+            activeProjects=0,
+            lateProjects=0,
+            overdueMilestones=0,
+            overdueTasks=0,
+            awaitingAcceptance=0,
+            awaitingAcceptanceValue="0.00",
+        )
+        support = schemas.Support(open=0, urgent=0, escalated=0, olderThanWeek=0)
+        stock = schemas.Stock(
+            items=0, belowReorder=0, expiringBatches=0, dispatchesInTransit=0, stockValue=None
+        )
+        return [item.to for item in attention(None, waiting, quiet, support, stock, [])]
+
+    # One kind opens its own list; several open the page that lists every kind.
+    assert lines(("leave", 1)) == ["/leave"]
+    assert lines(("leave", 1), ("workflow_runs", 2)) == ["/approvals?workspace=business"]
+
+
 async def test_the_operating_view_attention_and_health(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
@@ -836,6 +863,9 @@ async def test_the_operating_view_attention_and_health(
     assert any("urgent" in text for text in texts)
     assert company["attention"][0]["severity"] == "high"
     assert "1 approval waiting: 1 leave request" in texts
+    # One kind waiting opens its own list: leave opens HR's open requests, not a personal queue.
+    line = next(item for item in company["attention"] if "approval waiting" in item["text"])
+    assert line["to"] == "/workspace/hr-people?view=leave&workspace=hr-people&status=open"
     # Every overdue filing is one line, not one line each.
     filing_lines = [text for text in texts if "not recorded as filed, the oldest" in text]
     assert len(filing_lines) == 1 and filing_lines[0].startswith(f"{len(overdue)} filing")

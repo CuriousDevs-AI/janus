@@ -50,7 +50,13 @@ HR = "/workspace/hr-people"
 FINANCE = "/workspace/finance-accounting"
 # Each kind of approval: its name for many and for one, and where it is decided.
 APPROVALS: dict[str, tuple[str, str, str]] = {
-    "leave": ("Leave requests", "Leave request", f"{HR}?view=approvals&workspace=hr-people"),
+    # The leave list's open requests, with who waits on whom: HR's Approvals view is the
+    # signed-in person's own queue, empty for anyone who is not the approver.
+    "leave": (
+        "Leave requests",
+        "Leave request",
+        f"{HR}?view=leave&workspace=hr-people&status=open",
+    ),
     "claims": ("Expense claims", "Expense claim", f"{HR}?view=expenses&workspace=hr-people"),
     "funds": (
         "Fund requests",
