@@ -157,6 +157,8 @@ class RequestIn(BaseModel):
     requesterPhone: str = Field(default="", max_length=20)
     details: str = Field(default="", max_length=4000)
     contactId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
+    # Why the customer is the person asking although their email and phone differ (see _link).
+    linkReason: str | None = Field(default=None, max_length=500)
     verified: bool = False
     assigneeId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
 
@@ -165,6 +167,7 @@ class RequestPatch(BaseModel):
     status: str | None = Field(default=None, pattern=r"^(open|in_progress|completed|rejected)$")
     assigneeId: str | None = Field(default=None, pattern=r"^(\d{1,18}|none)$")
     contactId: str | None = Field(default=None, pattern=r"^(\d{1,18}|none)$")
+    linkReason: str | None = Field(default=None, max_length=500)
     verified: bool | None = None
     dueOn: date | None = None
     resolution: str | None = Field(default=None, max_length=2000)
@@ -345,17 +348,56 @@ async def match_person(db: AsyncSession, tenant_id: int, email: str, phone: str)
     return None
 
 
+async def _link(
+    db: AsyncSession,
+    tenant_id: int,
+    contact_id: int,
+    requester: tuple[str, str, str],
+    reason: str | None,
+) -> tuple[Contact, str]:
+    """The customer a request is linked to, and the words for its history. A customer with
+    neither the requester's email nor their phone is linked only with a reason, which goes into
+    the history: otherwise one click would hand one person's data to another."""
+    from janus_api.crm.service import normalize_phone
+
+    contact = await _contact(db, tenant_id, contact_id)
+    name, email, phone = requester
+    given = [
+        ("email", email.strip().lower(), (contact.email or "").strip().lower()),
+        ("phone", normalize_phone(phone) if phone.strip() else "", contact.phone_e164 or ""),
+    ]
+    given = [item for item in given if item[1]]
+    words = f"linked to {contact.name or 'a customer'}"
+    if not given or any(theirs == asked for _, asked, theirs in given):
+        return contact, words
+    differs = [what for what, _, _ in given]
+    if " ".join(name.casefold().split()) != " ".join((contact.name or "").casefold().split()):
+        differs.insert(0, "name")
+    what = ", ".join(differs[:-1]) + f" and {differs[-1]}" if len(differs) > 1 else differs[0]
+    what += " differ" if len(differs) > 1 else " differs"
+    if not (reason and reason.strip()):
+        raise ApiError(
+            "link_mismatch",
+            f"{contact.name or 'This customer'} does not match the person asking: the {what}."
+            " Link them only if you are sure it is the same person, and say how you know.",
+            409,
+        )
+    return contact, f"{words} although the {what}: {reason.strip()}"
+
+
 async def create_request(
     db: AsyncSession, tenant_id: int, user: User, data: RequestIn, ip: str | None
 ) -> dict[str, Any]:
     settings = await settings_row(db, tenant_id)
+    email = str(data.requesterEmail).lower() if data.requesterEmail else ""
     contact_id = int(data.contactId) if data.contactId else None
+    linked = ""
     if contact_id is not None:
-        await _contact(db, tenant_id, contact_id)
+        requester = (data.requesterName, email, data.requesterPhone)
+        linked = (await _link(db, tenant_id, contact_id, requester, data.linkReason))[1]
     assignee = int(data.assigneeId) if data.assigneeId else None
     if assignee is not None:
         await _member(db, tenant_id, assignee)
-    email = str(data.requesterEmail).lower() if data.requesterEmail else ""
     r = PrivacyRequest(
         tenant_id=tenant_id,
         kind=data.kind,
@@ -373,7 +415,8 @@ async def create_request(
         created_by=user.id,
         notes=[],
     )
-    _note(r, user.id, user.name, f"Logged by {user.name}.", "event")
+    logged = f"Logged by {user.name}; {linked}." if linked else f"Logged by {user.name}."
+    _note(r, user.id, user.name, logged, "event")
     db.add(r)
     await db.flush()
     await db.refresh(r)
@@ -420,9 +463,8 @@ async def update_request(
     if data.contactId is not None:
         contact_id = None if data.contactId == "none" else int(data.contactId)
         if contact_id is not None:
-            words.append(
-                f"linked to {(await _contact(db, tenant_id, contact_id)).name or 'a customer'}"
-            )
+            requester = (r.requester_name, r.requester_email, r.requester_phone)
+            words.append((await _link(db, tenant_id, contact_id, requester, data.linkReason))[1])
         else:
             words.append("unlinked from the customer")
         r.contact_id = contact_id

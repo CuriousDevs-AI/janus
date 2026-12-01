@@ -16,7 +16,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSession } from "@/components/auth/session-provider";
-import { api, message } from "@/lib/api/client";
+import { api, APIError, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { can } from "@/lib/permissions";
@@ -124,14 +124,20 @@ function LogRequest({ onClose, onDone }: { onClose: () => void; onDone: (id: str
   const [person, setPerson] = React.useState<Person | null>(null);
   const [verified, setVerified] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  // The server's warning when the customer picked is not the person asking, and the reason given.
+  const [mismatch, setMismatch] = React.useState<string | null>(null);
+  const [reason, setReason] = React.useState("");
 
   async function save() {
     setSaving(true);
     try {
-      const made = await api<PrivacyRequest>("/privacy/requests", { method: "POST", body: JSON.stringify({ kind, requesterName: name.trim(), requesterEmail: email.trim() || null, requesterPhone: phone.trim(), details, contactId: person?.id ?? null, verified }) });
+      const made = await api<PrivacyRequest>("/privacy/requests", { method: "POST", body: JSON.stringify({ kind, requesterName: name.trim(), requesterEmail: email.trim() || null, requesterPhone: phone.trim(), details, contactId: person?.id ?? null, linkReason: mismatch ? reason.trim() : null, verified }) });
       toast.success(`${made.reference} logged. Due ${formatDate(made.dueOn)}.`);
       onDone(made.id);
-    } catch (error) { toast.error(message(error)); } finally { setSaving(false); }
+    } catch (error) {
+      if (isMismatch(error)) setMismatch(error.message);
+      else toast.error(message(error));
+    } finally { setSaving(false); }
   }
 
   return <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -150,12 +156,26 @@ function LogRequest({ onClose, onDone }: { onClose: () => void; onDone: (id: str
           <FieldRow label="Phone"><Input value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={20} /></FieldRow>
         </div>
         <FieldRow label="What they said"><Textarea value={details} onChange={(e) => setDetails(e.target.value)} maxLength={4000} rows={3} /></FieldRow>
-        <FieldRow label="The customer it is about"><PersonPicker value={person} onChange={setPerson} /></FieldRow>
+        <FieldRow label="The customer it is about"><PersonPicker value={person} onChange={(p) => { setPerson(p); setMismatch(null); setReason(""); }} /></FieldRow>
+        {mismatch && <MismatchWarning text={mismatch} reason={reason} onReason={setReason} />}
         <label className="flex items-start gap-2 text-sm"><Checkbox checked={verified} onCheckedChange={(checked) => setVerified(checked === true)} className="mt-0.5" /><span>I have checked this is really them<span className="block text-xs text-muted-foreground">For example, they called from the number on record or wrote from the email on record.</span></span></label>
       </div>
-      <DialogFooter><Button variant="outline" onClick={onClose}>Cancel</Button><Button disabled={saving || !name.trim()} onClick={() => void save()}>{saving && <Loader2 className="animate-spin" aria-hidden />}Log request</Button></DialogFooter>
+      <DialogFooter><Button variant="outline" onClick={onClose}>Cancel</Button><Button disabled={saving || !name.trim() || Boolean(mismatch && !reason.trim())} onClick={() => void save()}>{saving && <Loader2 className="animate-spin" aria-hidden />}{mismatch ? "Log and link anyway" : "Log request"}</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
+}
+
+/** The server refused a link because the customer is not the person asking (privacy/service.py _link). */
+function isMismatch(error: unknown): error is APIError {
+  return error instanceof APIError && error.code === "link_mismatch";
+}
+
+/** Says why the customer may not be the person asking, and takes how the team knows it is them. */
+function MismatchWarning({ text, reason, onReason }: { text: string; reason: string; onReason: (value: string) => void }) {
+  return <div role="alert" className="flex flex-col gap-2 rounded-md border border-warning-border bg-warning-muted p-3 text-sm">
+    <p>{text}</p>
+    <FieldRow label="How you know it is them"><Textarea rows={2} maxLength={500} value={reason} onChange={(e) => onReason(e.target.value)} placeholder="For example: they called from the number on record and confirmed their order." /></FieldRow>
+  </div>;
 }
 
 function PersonPicker({ value, onChange }: { value: Person | null; onChange: (person: Person | null) => void }) {
@@ -178,8 +198,23 @@ function RequestDetail({ id, onClose, onChanged }: { id: string; onClose: () => 
   const [resolution, setResolution] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [linking, setLinking] = React.useState(false);
+  const [mismatch, setMismatch] = React.useState<{ person: Person; text: string } | null>(null);
+  const [reason, setReason] = React.useState("");
   const [erasing, setErasing] = React.useState(false);
   const r = live.data;
+
+  async function link(person: Person, linkReason: string | null) {
+    setSaving(true);
+    try {
+      await api(`/privacy/requests/${id}`, { method: "PATCH", body: JSON.stringify({ contactId: person.id, linkReason }) });
+      setLinking(false); setMismatch(null); setReason("");
+      live.reload(); onChanged();
+      toast.success("Linked.");
+    } catch (error) {
+      if (isMismatch(error)) setMismatch({ person, text: error.message });
+      else toast.error(message(error));
+    } finally { setSaving(false); }
+  }
 
   async function patch(body: Record<string, unknown>, done: string) {
     setSaving(true);
@@ -224,7 +259,10 @@ function RequestDetail({ id, onClose, onChanged }: { id: string; onClose: () => 
             {r.person && !linking ? <div className="flex flex-wrap items-center justify-between gap-2">
               <span>{r.person.name} <span className="text-muted-foreground">{[r.person.email, r.person.phone].filter(Boolean).join(" · ")}</span>{r.person.erased && <Badge className="ml-2" variant="neutral">Erased</Badge>}</span>
               {r.status !== "completed" && <Button size="sm" variant="ghost" onClick={() => setLinking(true)}>Change</Button>}
-            </div> : <PersonPicker value={null} onChange={(p) => { setLinking(false); if (p) void patch({ contactId: p.id }, "Linked."); }} />}
+            </div> : mismatch ? <>
+              <MismatchWarning text={mismatch.text} reason={reason} onReason={setReason} />
+              <div className="flex gap-2"><Button size="sm" disabled={saving || !reason.trim()} onClick={() => void link(mismatch.person, reason.trim())}>Link anyway</Button><Button size="sm" variant="ghost" onClick={() => { setMismatch(null); setReason(""); }}>Choose someone else</Button></div>
+            </> : <PersonPicker value={null} onChange={(p) => { if (p) void link(p, null); else setLinking(false); }} />}
             {!r.person && <p className="text-xs text-muted-foreground">{r.channel === "public_form" ? "No customer has this email or phone, or more than one does. Find them by hand, or reply that you hold nothing about them." : "Link the customer to export or erase their data."}</p>}
           </div>
 

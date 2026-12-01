@@ -282,7 +282,16 @@ async def test_access_export_holds_what_janus_has_about_the_person(
         headers=owner.headers,
         json={"purpose": "calls", "action": "granted"},
     )
-    rid = (await _request(client, owner, "access", contact))["id"]
+    rid = (
+        await _request(
+            client,
+            owner,
+            "access",
+            contact,
+            requesterName="Vikram Iyer",
+            requesterEmail="vikram@example.in",
+        )
+    )["id"]
     early = await client.get(f"/v1/privacy/requests/{rid}/export", headers=owner.headers)
     assert early.status_code == 409
     await client.patch(
@@ -304,6 +313,50 @@ async def test_access_export_holds_what_janus_has_about_the_person(
     assert any("downloaded the data export" in n["text"] for n in detail["notes"])
 
 
+async def test_a_customer_who_is_not_the_person_asking_is_linked_only_with_a_reason(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    kavya = await _lead(client, owner, "Kavya Rao", "9800004311", "kavya@example.in")
+    rajesh = await _lead(client, owner, "Rajesh Gupta", "9800004312", "rajesh@example.in")
+    other = await _contact_id(admin_engine, kavya["id"])
+    same = await _contact_id(admin_engine, rajesh["id"])
+    asker = {"requesterName": "Rajesh Gupta", "requesterEmail": "rajesh@example.in"}
+
+    # Logged with someone else picked: refused, saying what differs.
+    wrong = await client.post(
+        "/v1/privacy/requests",
+        headers=owner.headers,
+        json={"kind": "access", **asker, "contactId": str(other)},
+    )
+    assert wrong.status_code == 409, wrong.text
+    assert wrong.json()["error"]["code"] == "link_mismatch"
+    assert "the name and email differ" in wrong.json()["error"]["message"]
+    rid = (await _request(client, owner, "access", same, **asker))["id"]
+
+    # Re-linked to someone else: refused without a reason, recorded with one.
+    path = f"/v1/privacy/requests/{rid}"
+    refused = await client.patch(path, headers=owner.headers, json={"contactId": str(other)})
+    assert refused.status_code == 409, refused.text
+    detail = (await client.get(path, headers=owner.headers)).json()
+    assert detail["person"]["id"] == str(same)
+    linked = await client.patch(
+        path,
+        headers=owner.headers,
+        json={"contactId": str(other), "linkReason": "Kavya is his wife; she wrote for him."},
+    )
+    assert linked.status_code == 200, linked.text
+    detail = (await client.get(path, headers=owner.headers)).json()
+    assert detail["person"]["id"] == str(other)
+    assert any(
+        "although the name and email differ: Kavya is his wife" in n["text"]
+        for n in detail["notes"]
+    )
+    # The person asking, by email or phone: linked with no question.
+    back = await client.patch(path, headers=owner.headers, json={"contactId": str(same)})
+    assert back.status_code == 200, back.text
+
+
 # ── Tenant isolation and permissions ─────────────────────────────────────────────────────────
 
 
@@ -313,7 +366,11 @@ async def test_one_company_never_sees_anothers_requests_or_people(
     first = await signup(client, mailbox)
     lead = await _lead(client, first, "Neha Jain", "9800004401", "neha@example.in")
     contact = await _contact_id(admin_engine, lead["id"])
-    rid = (await _request(client, first, "erasure", contact, verified=True))["id"]
+    rid = (
+        await _request(
+            client, first, "erasure", contact, verified=True, requesterEmail="neha@example.in"
+        )
+    )["id"]
     other = await signup(client, mailbox, "other@example.com")
 
     assert (await client.get("/v1/privacy/requests?view=all", headers=other.headers)).json() == []
@@ -406,6 +463,10 @@ async def test_public_form_counts_a_request_only_once_the_email_is_confirmed(
     )
     assert early.status_code == 409
 
+    assert any(
+        to == "farah@example.in" and "You asked Mumbai Traders for a copy of your data" in body
+        for to, _, body in mailbox.messages
+    )
     token = _verify_token(mailbox, "farah@example.in")
     assert (await client.post("/v1/public/privacy/verify/" + "x" * 40)).status_code == 404
     confirmed = await client.post(f"/v1/public/privacy/verify/{token}")
