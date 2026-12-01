@@ -1,6 +1,7 @@
 import type { HrDemoRole, HrEmployee } from "@/lib/types";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { hasPermission } from "@/lib/hr-org";
+import { ownValue } from "@/lib/utils";
 
 export const hrRoleLabels: Record<HrDemoRole, string> = {
   owner: "Owner",
@@ -92,5 +93,5 @@ const viewAccess: Record<string, HrDemoRole[]> = {
 };
 
 export function canOpenHrView(role: HrDemoRole, view: string) {
-  return (viewAccess[view] ?? hrOnly).includes(role);
+  return (ownValue(viewAccess, view) ?? hrOnly).includes(role);
 }

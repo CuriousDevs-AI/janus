@@ -18,6 +18,7 @@ import { completeITChange, decideITChange, requestITChange, syncITChanges } from
 import { addDays } from "@/lib/stores/projects-store";
 import { ACCESS_LEVELS, ASSET_KINDS, ASSET_LOCATIONS, CUSTOM_FIELD_TYPES, HELPDESK_CATEGORIES, HELPDESK_PRIORITIES, ONBOARDING_ITEMS, TODAY, renewalSoon, useITStore, type CustomField, type ITChange, type Incident, type KbArticle, type SoftwareRequest, type ITVendorContract, type NetworkItem, type OnboardingChecklist, type ITPolicy, type Problem } from "@/lib/stores/it-store";
 import { formatMoney } from "@/lib/format";
+import { ownValue } from "@/lib/utils";
 
 /** People from the directory, with IT-offboarded people removed. */
 function useITPeople() {
@@ -66,18 +67,19 @@ export function ITWorkspace() {
     "it-settings": "Custom ticket fields, SLA targets, categories and defaults for the IT workspace.",
   };
 
-  if (view in comingSoon) {
+  const soon = ownValue(comingSoon, view);
+  if (soon) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Coming soon" description="IT & Infrastructure" />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{comingSoon[view]}</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{soon}</CardContent></Card></div>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col">
-      <PageHeader title={titles[view] ?? "IT overview"} description={descriptions[view]} />
+      <PageHeader title={ownValue(titles, view) ?? "IT overview"} description={ownValue(descriptions, view)} />
       <div className="flex flex-col gap-4 px-6 pb-10">
         {view === "assets" ? <AssetsView /> : view === "access" ? <AccessView /> : view === "licenses" ? <LicensesView /> : view === "helpdesk" ? <HelpdeskView /> : view === "incidents" ? <IncidentsView /> : view === "changes" ? <ChangesView /> : view === "reports" ? <ITReportsView /> : view === "monitoring" ? <MonitoringView /> : view === "kb" ? <KnowledgeBaseView /> : view === "software-requests" ? <SoftwareRequestsView /> : view === "vendor-contracts" ? <VendorContractsView /> : view === "network" ? <NetworkView /> : view === "onboarding-checklists" ? <OnboardingChecklistsView /> : view === "it-policies" ? <ITPoliciesView /> : view === "problems" ? <ProblemsView /> : view === "it-settings" ? <ITSettingsView /> : <OverviewView />}
       </div>

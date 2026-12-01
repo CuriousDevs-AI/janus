@@ -36,7 +36,7 @@ import { useFinanceStore, dueAmount } from "@/lib/stores/finance-store";
 import { customerHealth } from "@/lib/customer-health";
 import { usePeople } from "@/lib/people-directory";
 import { useCrmLinkOptions } from "@/lib/record-links";
-import { formatRelativeTime, cn } from "@/lib/utils";
+import { formatRelativeTime, cn, ownValue } from "@/lib/utils";
 import type { Ticket, TicketPriority, TicketStatus } from "@/lib/types";
 import { todayIso } from "@/lib/today";
 import { formatMoney } from "@/lib/format";
@@ -62,18 +62,19 @@ export function SupportWorkspace() {
   const view = searchParams.get("view") ?? "overview";
   const titles: Record<string, string> = { overview: "Support overview", tickets: "Tickets", queues: "Queues & assignments", sla: "SLA management", renewals: "Renewals & contracts", feedback: "Customer feedback", reports: "Support reports" };
 
-  if (view in comingSoon) {
+  const soon = ownValue(comingSoon, view);
+  if (soon) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Coming soon" description="Customer Support & Success" />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{comingSoon[view]}</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{soon}</CardContent></Card></div>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col">
-      <PageHeader title={titles[view] ?? "Support overview"} description="Customer support tickets, SLA tracking, queues and customer success — all in one workspace." />
+      <PageHeader title={ownValue(titles, view) ?? "Support overview"} description="Customer support tickets, SLA tracking, queues and customer success — all in one workspace." />
       <div className="flex flex-col gap-4 px-6 pb-10">
         {view === "tickets" ? <TicketsView /> : view === "queues" ? <QueuesView /> : view === "sla" ? <SlaView /> : view === "renewals" ? <RenewalsView /> : view === "feedback" ? <FeedbackView /> : view === "reports" ? <SupportReportsView /> : <OverviewView />}
       </div>

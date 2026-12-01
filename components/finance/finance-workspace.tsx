@@ -45,6 +45,7 @@ import { canDecideExpense, nextExpenseStatus, expenseLabels } from "@/components
 import { canManageHr } from "@/lib/hr-people-access";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
+import { ownValue } from "@/lib/utils";
 
 // Rupees in the company's grouping; paise shown as two digits when there are any (₹1,234.50, not ₹1,234.5).
 const money = (value: number) => formatMoney(value, { decimals: Number.isInteger(Math.round(value * 100) / 100) ? 0 : 2 });
@@ -91,18 +92,19 @@ export function FinanceWorkspace() {
   const creditNotes = useFinanceStore((state) => state.creditNotes);
   const titles: Record<string, string> = { overview: "Finance overview", invoices: "Invoices", "credit-notes": "Credit notes", funds: "Fund requests & budgets", approvals: "Approvals queue", periods: "Period locks", payables: "Bills & payables", receivables: "Payments & receivables", "profit-loss": "Profit & loss", budgets: "Budgets by quarter", "cash-flow": "Cash flow", reconciliation: "Bank reconciliation", "month-end": "Month-end close", expenses: "Expenses & petty cash", gst: "GST summary", "balance-sheet": "Balance Sheet", "hr-costs": "Payroll & HR costs", income: "Income & Revenue", tds: "TDS Compliance", "fixed-assets": "Fixed Assets Register", "debit-notes": "Debit Notes", "trial-balance": "Trial Balance", "journal-entries": "Journal Entries", ratios: "Financial Ratios", "party-ledger": "Party Ledger", "recurring-invoices": "Recurring Invoices", "payment-reminders": "Payment Reminders", "chart-of-accounts": "Chart of Accounts", "cost-centers": "Cost Centers", "vendor-master": "Vendor Master", "customer-master": "Customer Master", quotations: "Quotations & Pro-forma", "payment-vouchers": "Payment Vouchers", "receipt-vouchers": "Receipt Vouchers", "contra-entries": "Contra Entries", "cash-bank-book": "Cash & Bank Book", "day-book": "Day Book", "e-invoicing": "E-Invoicing & E-Way Bill", "advance-payments": "Advance Payments", "fy-closing": "FY Closing", "multi-currency": "Multi-Currency Rates", "purchase-orders": "Purchase Orders", "audit-export": "Audit Trail Export" };
 
-  if (view in comingSoon) {
+  const soon = ownValue(comingSoon, view);
+  if (soon) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Coming soon" description="Finance & Accounting" />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{comingSoon[view]}</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{soon}</CardContent></Card></div>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col">
-      <PageHeader title={titles[view] ?? "Finance overview"} description="Invoices, payments, credit notes, fund requests and budgets. Figures come only from records in this workspace." actions={<Badge variant="neutral">{invoices.length} invoices · {creditNotes.length} credit notes</Badge>} />
+      <PageHeader title={ownValue(titles, view) ?? "Finance overview"} description="Invoices, payments, credit notes, fund requests and budgets. Figures come only from records in this workspace." actions={<Badge variant="neutral">{invoices.length} invoices · {creditNotes.length} credit notes</Badge>} />
       <div className="flex flex-col gap-4 px-6 pb-10">
         {view === "receivables" && <ReceivablesView />}
         {view === "invoices" && <InvoicesView me={me} />}
