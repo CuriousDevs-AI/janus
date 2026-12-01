@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from sqlalchemy import Numeric, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from janus_api.hr.models import HrRecord
 
@@ -40,12 +41,22 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         or_(joining.is_(None), joining <= today_text),
     )
     headcount = await db.scalar(select(func.count(HrRecord.id)).where(active))
+    # Leave and claims count only for people on the employee list (not archived), as HR's own
+    # pages show them: one left behind for someone with no employee record is counted nowhere.
+    staff = aliased(HrRecord)
+    status = staff.data["status"].astext
+    listed = select(staff.key).where(
+        staff.tenant_id == tenant_id,
+        staff.kind == "employee",
+        or_(status.is_(None), status != "archived"),
+    )
+    of_listed = HrRecord.data["employeeId"].astext.in_(listed)
     payroll = await db.scalar(
         select(
             func.coalesce(func.sum(cast(HrRecord.data["salaryMonthly"].astext, Numeric)), 0)
         ).where(active)
     )
-    leave = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "leave")
+    leave = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "leave", of_listed)
     pending_leave = await db.scalar(
         select(func.count(HrRecord.id)).where(leave, field.in_(PENDING_LEAVE))
     )
@@ -58,7 +69,10 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         )
     )
     claims = and_(
-        HrRecord.tenant_id == tenant_id, HrRecord.kind == "expense", field.in_(PENDING_CLAIMS)
+        HrRecord.tenant_id == tenant_id,
+        HrRecord.kind == "expense",
+        field.in_(PENDING_CLAIMS),
+        of_listed,
     )
     claim_count, claim_value = (
         await db.execute(

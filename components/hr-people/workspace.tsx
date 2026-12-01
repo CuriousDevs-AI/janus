@@ -197,17 +197,14 @@ function Overview({ role, employees, onNavigate }: { role: HrDemoRole; employees
   const allOnboarding = useHrPeopleStore((state) => state.onboardingTasks);
   const candidates = useHrPeopleStore((state) => state.candidates);
   const expenseClaims = useHrPeopleStore((state) => state.expenseClaims);
+  // Only records of people on this person's employee list, for every role, as the Leave,
+  // Attendance and Onboarding pages show them: a leave or task left behind for someone with no
+  // employee record is counted nowhere (hr/overview.py does the same on the server).
   const visibleIds = new Set(employees.map((employee) => employee.id));
-  const scoped = role === "owner" || role === "hr_manager" ? (() => ({ leaveRequests: allLeaveRequests, attendance: allAttendance, issues: allIssues, onboarding: allOnboarding }))() : {
-    leaveRequests: allLeaveRequests.filter((request) => visibleIds.has(request.employeeId)),
-    attendance: allAttendance.filter((record) => visibleIds.has(record.employeeId)),
-    issues: allIssues.filter((issue) => visibleIds.has(issue.employeeId)),
-    onboarding: allOnboarding.filter((task) => visibleIds.has(task.employeeId)),
-  };
-  const leaveRequests = scoped.leaveRequests;
-  const attendance = scoped.attendance;
-  const issues = scoped.issues;
-  const onboarding = scoped.onboarding;
+  const leaveRequests = allLeaveRequests.filter((request) => visibleIds.has(request.employeeId));
+  const attendance = allAttendance.filter((record) => visibleIds.has(record.employeeId));
+  const issues = allIssues.filter((issue) => visibleIds.has(issue.employeeId));
+  const onboarding = allOnboarding.filter((task) => visibleIds.has(task.employeeId));
   const canShowIndividualAttention = role === "owner" || role === "hr_manager" || role === "reporting_manager" || role === "payroll_admin";
   const pendingLeave = leaveRequests.filter((request) => request.status === "pending" || request.status === "needs_clarification").length;
   const todayIst = companyDay();
@@ -225,7 +222,7 @@ function Overview({ role, employees, onNavigate }: { role: HrDemoRole; employees
   const empTypes = { full_time: 0, part_time: 0, contract: 0 };
   employees.forEach((e) => { empTypes[e.employmentType] = (empTypes[e.employmentType] ?? 0) + 1; });
   const activeCandidates = candidates.filter((c) => !["accepted", "rejected"].includes(c.stage)).length;
-  const pendingExpenses = expenseClaims.filter((c) => !["paid", "rejected"].includes(c.status)).length;
+  const pendingExpenses = expenseClaims.filter((c) => visibleIds.has(c.employeeId) && !["paid", "rejected"].includes(c.status)).length;
   const outToday = leaveRequests.filter((r) => r.status === "approved" && r.from <= todayIst && todayIst <= r.to).length;
   return <div className="flex flex-col gap-5">
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

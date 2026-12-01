@@ -690,7 +690,25 @@ async def test_the_operating_view_attention_and_health(
                         "from": "2026-12-10",
                         "to": "2026-12-11",
                         "status": "pending",
-                    }
+                    },
+                    {
+                        "id": "leave-2",
+                        "employeeId": "emp-002",
+                        "from": today.isoformat(),
+                        "to": today.isoformat(),
+                        "status": "approved",
+                    },
+                    # Left behind for someone with no employee record: counted nowhere.
+                    *(
+                        {
+                            "id": f"leave-{status}",
+                            "employeeId": "emp-013",
+                            "from": today.isoformat(),
+                            "to": today.isoformat(),
+                            "status": status,
+                        }
+                        for status in ("approved", "pending")
+                    ),
                 ],
             }
         },
@@ -794,7 +812,7 @@ async def test_the_operating_view_attention_and_health(
     ][0]
     assert company["people"] == {
         "headcount": 2,
-        "onLeaveToday": 0,
+        "onLeaveToday": 1,
         "pendingLeave": 1,
         "pendingClaims": 0,
         "monthlyPayroll": "80000.00",
