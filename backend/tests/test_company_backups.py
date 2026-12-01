@@ -80,6 +80,31 @@ async def _seed(client: httpx.AsyncClient, owner: Account) -> None:
             assert deal.status_code == 200, deal.text
 
 
+async def _plugin_sources(admin_engine: AsyncEngine, tenant: int) -> None:
+    """The company's lead sources belong to a plugin sign-in, which no copy carries."""
+    async with admin_engine.begin() as connection:
+        plugin = await connection.scalar(
+            text(
+                "INSERT INTO plugin_connections (tenant_id, plugin, label)"
+                " VALUES (:t, 'indiamart', 'IndiaMART') RETURNING id"
+            ),
+            {"t": tenant},
+        )
+        linked = await connection.execute(
+            text("UPDATE source_connections SET plugin_connection_id = :p WHERE tenant_id = :t"),
+            {"p": plugin, "t": tenant},
+        )
+        assert linked.rowcount > 0
+
+
+async def _unlinked_sources(admin_engine: AsyncEngine, tenant: int) -> list[Any]:
+    return await _rows(
+        admin_engine,
+        "SELECT plugin_connection_id FROM source_connections WHERE tenant_id = :t",
+        t=tenant,
+    )
+
+
 async def _backup(
     client: httpx.AsyncClient, owner: Account, worker: async_sessionmaker[AsyncSession]
 ) -> dict[str, Any]:
@@ -132,6 +157,7 @@ async def test_backup_then_restore_into_a_new_company_keeps_counts_and_links(
 ) -> None:
     owner = await signup(client, mailbox)
     await _seed(client, owner)
+    await _plugin_sources(admin_engine, owner.tenant_id)
     backup = await _backup(client, owner, worker)
     assert backup["tables"]["leads"] == 2 and backup["requestedBy"] == "Owner"
     overview = (await client.get("/v1/business/backups", headers=owner.headers)).json()
@@ -172,6 +198,7 @@ async def test_backup_then_restore_into_a_new_company_keeps_counts_and_links(
     assert done["result"]["rows_left_out"] == 0, done["result"]
 
     assert await _counts(admin_engine, target) == before
+    assert {row[0] for row in await _unlinked_sources(admin_engine, target)} == {None}
     source_links = await _rows(admin_engine, RELATIONS, tenant=owner.tenant_id)
     target_links = await _rows(admin_engine, RELATIONS, tenant=target)
     assert source_links == target_links and len(target_links) == 1
@@ -220,6 +247,7 @@ async def test_download_needs_the_password_again_and_works_once(
 ) -> None:
     owner = await signup(client, mailbox)
     await _seed(client, owner)
+    await _plugin_sources(admin_engine, owner.tenant_id)
     backup = await _backup(client, owner, worker)
     url = f"/v1/business/backups/{backup['id']}"
     refused = await client.post(
@@ -308,6 +336,7 @@ async def test_sandbox_copies_the_company_and_never_sends(
     monkeypatch.setattr(webhooks, "RESOLVE", lookup)
     owner = await signup(client, mailbox)
     await _seed(client, owner)
+    await _plugin_sources(admin_engine, owner.tenant_id)
     made = await client.post("/v1/business/sandbox", headers=owner.headers, json={"records": "all"})
     assert made.status_code == 202, made.text
     sandbox = made.json()["sandbox"]
@@ -319,6 +348,8 @@ async def test_sandbox_copies_the_company_and_never_sends(
     assert await jobs.data_once(worker, wait=True)
     box = int(sandbox["id"])
     assert await _counts(admin_engine, box) == await _counts(admin_engine, owner.tenant_id)
+    # Lead sources arrive without the plugin sign-in they belonged to.
+    assert {row[0] for row in await _unlinked_sources(admin_engine, box)} == {None}
 
     me = (await client.get("/v1/me", headers=owner.headers)).json()
     [listed] = [t for t in me["tenants"] if t["id"] == str(box)]

@@ -178,6 +178,9 @@ SOFT_REFS = {
     "page_id": "booking_pages",
     "activity_id": "crm_activities",
     "sent_conversation_id": "whatsapp_conversations",
+    # Lead sources, WhatsApp numbers and call accounts name their plugin sign-in without a foreign
+    # key here (the database has one). Sign-ins are never copied, so the link is cleared, not kept.
+    "plugin_connection_id": "plugin_connections",
 }
 # Ids kept without a foreign key in one table's column, remapped like one. "role" means the
 # company's roles (matched by name). 0 in such a column means "none" and stays 0.
