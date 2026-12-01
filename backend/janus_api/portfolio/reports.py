@@ -58,6 +58,11 @@ MONEY_LOSS = re.compile(
     r"\b(made|make|makes|making|run(s|ning)?|post(ed)?|book(ed)?)\s+an?\s+loss\b"
     r"|\bloss[\s-]?making\b|\blosing money\b|\bin the red\b|\bprofit (and|or|&) loss\b"
 )
+# Profit, margin or loss as the measure ("compare profit across companies", "margin by
+# company"): the page's profit answer, never a table of sales by company.
+PROFIT = re.compile(
+    r"\bprofit\w*|\bmargins?\b|\bloss(es)?\b|\blosing\b|\bin the red\b|\blost money\b"
+)
 CRM_INTENTS = ("stages", "reps", "sources", "leads_in", "losses")
 
 
@@ -73,7 +78,7 @@ def kind_of(question: str) -> str | None:
     if COLLECTED_VS_OWED.search(q) or (BY_MONTH.search(q) and re.search(rf"\b({MONEY_WORDS})", q)):
         return "collections_by_month"
     if BY_WORKSPACE.search(q):
-        return "sales_by_workspace"
+        return None if PROFIT.search(q) else "sales_by_workspace"
     if MONEY_LOSS.search(q):
         return None
     intent = crm.question_intent(question)

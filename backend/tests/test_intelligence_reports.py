@@ -41,6 +41,21 @@ def test_a_company_loss_is_not_read_as_deals_lost() -> None:
     assert kind_of("why are we losing deals?") == "losses"
 
 
+def test_profit_by_company_is_not_answered_with_sales_by_company() -> None:
+    """Janus's own chip "Compare profit across companies" gets the profit answer on the page."""
+    from janus_api.portfolio.reports import kind_of
+
+    for question in (
+        "Compare profit across companies",
+        "Profit by company",
+        "margin by company",
+        "Which company is loss-making, company-wise?",
+    ):
+        assert kind_of(question) is None, question
+    for question in ("Sales by company", "sales across companies"):
+        assert kind_of(question) == "sales_by_workspace", question
+
+
 # ── Periods ──
 def test_periods_are_read_from_the_question_with_the_indian_financial_year() -> None:
     from janus_api.core.reports import before, period_in
