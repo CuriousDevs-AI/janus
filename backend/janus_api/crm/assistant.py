@@ -31,11 +31,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core import reports as rp
 from janus_api.core.errors import ApiError
+from janus_api.core.money import inr_exact
 from janus_api.core.reports import Report
 from janus_api.crm import analytics as engine
 from janus_api.crm import reports
+from janus_api.crm.account import MONEY
 from janus_api.crm.field_security import safe_sort
 from janus_api.crm.models import Activity, Contact, Deal, Lead, LeadScore
+from janus_api.finance import overview as finance
 from janus_api.knowledge import retrieve
 from janus_api.knowledge import service as knowledge
 
@@ -796,9 +799,57 @@ async def named_person(db: AsyncSession, c: engine.Ctx, question: str) -> tuple[
     return first[0] if not found and len(first) == 1 else None
 
 
-async def _from_rules(db: AsyncSession, c: engine.Ctx, question: str) -> tuple[Answer, bool]:
+# Invoices, payments and dues are Finance's, not the CRM's: asked about them, Janus answers from
+# Finance for a role that handles money and says where to look for any other, never "none".
+INVOICE_WORDS = re.compile(
+    r"\b(invoices?|invoiced|bills?|unpaid|dues|owes?|owed|owing|receivables?|payments?"
+    r"|udh(a)?ar\w*|baa?ki|outstanding\s+(amount|balance|money))\b"
+    r"|\b(not|never|yet to)\s+(been\s+)?paid\b|n't\s+(been\s+)?paid\b"
+)
+INVOICES_HREF = "/workspace/finance-accounting?view=invoices&workspace=finance-accounting"
+NO_INVOICES_FOR_ROLE = (
+    "Invoices and payments are kept in Finance & Accounting, and your role does not include them,"
+    " so I cannot tell who owes what or whether anything is past due. Ask someone in Finance; a"
+    " customer's Account tab says whether their invoices are past due."
+)
+
+
+async def _invoices(db: AsyncSession, c: engine.Ctx, permissions: frozenset[str]) -> Answer:
+    """What customers still owe, from Finance, for a role that may see money."""
+    if not MONEY & permissions:
+        return Answer(NO_INVOICES_FOR_ROLE, "invoices", [], [NO_INVOICES_FOR_ROLE])
+    owed = await finance.money(db, c.tenant_id, c.today)
+    unpaid = await finance.unpaid_invoices(db, c.tenant_id, MAX_ITEMS)
+    if not unpaid.count:
+        text = "No invoice is unpaid: every invoice in Finance is paid or credited."
+        return Answer(text, "invoices", [], [text])
+    late = (
+        f"{_n(owed.overdue_invoices, 'is', 'are')} past due, {inr_exact(owed.overdue)}."
+        if owed.overdue_invoices
+        else "none is past due yet."
+    )
+    text = f"{_n(unpaid.count, 'invoice')} unpaid, {inr_exact(owed.receivable)} in all; {late}"
+    items = [
+        Item(
+            f"{i.number} · {f'{i.company} ({i.customer})' if i.company else i.customer}",
+            f"{inr_exact(i.due)} due"
+            + (" since " if i.due_date < c.today else " on ")
+            + i.due_date.strftime("%-d %b %Y"),
+            f"{INVOICES_HREF}&q={i.number}",
+        )
+        for i in unpaid.invoices
+    ]
+    return Answer(text, "invoices", items, [text])
+
+
+async def _from_rules(
+    db: AsyncSession, c: engine.Ctx, question: str, permissions: frozenset[str] = frozenset()
+) -> tuple[Answer, bool]:
     """(the rules answer, whether it is final): another person's figures out of the asker's
-    reach are refused here, before any model sees the question."""
+    reach are refused here, before any model sees the question, and so are invoices, which the
+    model has no figures for."""
+    if INVOICE_WORDS.search(_q(question)):
+        return await _invoices(db, c, permissions), True
     intent = intent_of(question)
     person = await named_person(db, c, question)
     who: str | None = None
@@ -899,7 +950,7 @@ async def ask(
         if action and intent_of(question) is None:
             # "export this", "make a chart", "as Excel": the report already shown, no model call.
             return await on_last_report(db, c, action), "rules"
-        answer, final = await _from_rules(db, c, question)
+        answer, final = await _from_rules(db, c, question, frozenset(actor.permissions))
         if final:
             return answer, "rules"
         answer.report_action = action if answer.report else None
