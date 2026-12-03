@@ -38,6 +38,7 @@ import { ExportMenu } from "@/components/crm/list-paging";
 import { useCrmLabel } from "@/components/crm/crm-picker";
 import { can } from "@/lib/permissions";
 import { companyClock, companyDay, companyTimeValue, formatDate, formatTime } from "@/lib/format";
+import { CallStatus, CallView } from "@/components/calls/call-recordings";
 
 const KIND_META: Record<ActivityKind, { label: string; icon: typeof Phone; color: string }> = {
   call: { label: "Call", icon: Phone, color: "text-emerald-600 dark:text-emerald-400" },
@@ -470,6 +471,7 @@ function TaskRow({
           {a.leadName && <span>· {a.leadName}</span>}
           {a.dealName && <span>· {a.dealName}</span>}
           {a.assigneeName && <span>· {a.assigneeName}</span>}
+          {a.recording && <CallStatus call={a.recording} />}
           {a.priority === "high" && <Badge variant="danger" className="text-[9px] px-1">High</Badge>}
           {a.rescheduleCount > 0 && <Badge variant="warning" className="text-[9px] px-1">{a.rescheduleCount}x snoozed</Badge>}
         </div>
@@ -1140,6 +1142,7 @@ function BoardCard({
         ) : (
           <span className="text-[11px] text-muted-foreground">No date</span>
         )}
+        {a.recording && <CallStatus call={a.recording} />}
         {a.priority === "high" && <Badge variant="danger" className="px-1 text-[9px]">High</Badge>}
         {a.rescheduleCount > 0 && <Badge variant="warning" className="px-1 text-[9px]">{a.rescheduleCount}x</Badge>}
         {!a.completedAt && (
@@ -1763,6 +1766,15 @@ function ActivityDrawer({
           )}
           {a.durationSeconds && (
             <Detail label="Duration" value={`${Math.round(a.durationSeconds / 60)} min`} />
+          )}
+          {a.recording && (
+            <section aria-label="Recorded call" className="border border-border">
+              <div className="flex items-center justify-between gap-2 px-3 py-2">
+                <h3 className="text-xs font-semibold">Recorded call</h3>
+                <CallStatus call={a.recording} />
+              </div>
+              <CallView key={a.recording.id} id={a.recording.id} onChanged={onChange} />
+            </section>
           )}
           <div className="text-xs text-muted-foreground">
             Created {formatDateTime(a.createdAt)}

@@ -109,7 +109,7 @@ export function CustomFieldsSettings() {
           ))}
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="ghost" onClick={() => fields.reload()}><RefreshCw className="size-3.5" /></Button>
+          <Button size="sm" variant="ghost" onClick={() => fields.reload()} aria-label="Refresh custom fields" title="Refresh"><RefreshCw className="size-3.5" /></Button>
           <Button size="sm" onClick={startNew}><Plus className="size-3.5" /> Add Field</Button>
         </div>
       </div>
@@ -136,10 +136,10 @@ export function CustomFieldsSettings() {
                 <TableCell className="text-xs">{f.sortOrder}</TableCell>
                 <TableCell>
                   <div className="flex gap-1">
-                    <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => startEdit(f)}>
+                    <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => startEdit(f)} aria-label={`Edit ${f.fieldName}`}>
                       <Pencil className="size-3.5" />
                     </Button>
-                    <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => remove(f.id)}>
+                    <Button variant="ghost" size="sm" className="size-7 p-0" onClick={() => remove(f.id)} aria-label={`Delete ${f.fieldName}`}>
                       <Trash2 className="size-3.5 text-danger" />
                     </Button>
                   </div>
@@ -159,20 +159,20 @@ export function CustomFieldsSettings() {
             <div className="space-y-3">
               <div><Label htmlFor="custom-field-name">Field Name *</Label><Input id="custom-field-name" value={editing.fieldName ?? ""} onChange={(e) => setEditing({ ...editing, fieldName: e.target.value })} /></div>
               <div>
-                <Label>Field Type</Label>
+                <Label htmlFor="custom-field-type">Field Type</Label>
                 <Select value={editing.fieldType ?? "text"} onValueChange={(v) => setEditing({ ...editing, fieldType: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="custom-field-type"><SelectValue /></SelectTrigger>
                   <SelectContent>{FIELD_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
               {["select", "multiselect"].includes(editing.fieldType ?? "") && (
-                <div><Label>Options (comma separated)</Label><Input value={options} onChange={(e) => setOptions(e.target.value)} placeholder="Option 1, Option 2, Option 3" /></div>
+                <div><Label htmlFor="custom-field-options">Options (comma separated)</Label><Input id="custom-field-options" value={options} onChange={(e) => setOptions(e.target.value)} placeholder="Option 1, Option 2, Option 3" /></div>
               )}
               <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={editing.required ?? false} onChange={(e) => setEditing({ ...editing, required: e.target.checked })} className="rounded" />
                 Required field
               </label>
-              <div><Label>Sort Order</Label><Input type="number" value={editing.sortOrder ?? 0} onChange={(e) => setEditing({ ...editing, sortOrder: Number(e.target.value) })} /></div>
+              <div><Label htmlFor="custom-field-order">Sort Order</Label><Input id="custom-field-order" type="number" value={editing.sortOrder ?? 0} onChange={(e) => setEditing({ ...editing, sortOrder: Number(e.target.value) })} /></div>
             </div>
           )}
           <DialogFooter>

@@ -33,13 +33,17 @@ async def visible_crm_ids(
         CrmMember.tenant_id == tenant_id, CrmMember.membership_id == membership_id
     )
     rows = (
-        await db.execute(
-            select(CrmWorkspace.id).where(
-                CrmWorkspace.tenant_id == tenant_id,
-                or_(CrmWorkspace.id.not_in(restricted), CrmWorkspace.id.in_(mine)),
+        (
+            await db.execute(
+                select(CrmWorkspace.id).where(
+                    CrmWorkspace.tenant_id == tenant_id,
+                    or_(CrmWorkspace.id.not_in(restricted), CrmWorkspace.id.in_(mine)),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return list(rows)
 
 
@@ -76,7 +80,7 @@ class CrmScope:
     def leads(self) -> list[Any]:
         f: list[Any] = [Lead.tenant_id == self.tenant_id, *self.workspace(Lead.crm_id)]
         if self.owners is not None:
-            # Unassigned leads are a shared pool: anyone in the workspace sees them and may claim one.
+            # Unassigned leads are shared; anyone in the workspace may see and claim one.
             f.append(or_(Lead.owner_id.in_(self.owners), Lead.owner_id.is_(None)))
         return f
 

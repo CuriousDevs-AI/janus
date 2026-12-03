@@ -100,6 +100,19 @@ class AppliesOut(BaseModel):
     canAssign: bool
 
 
+class CustomerBookOut(BaseModel):
+    """A customer's own price book, and which book prices their deals by default."""
+
+    contactId: str
+    customerBook: LinkOut | None
+    defaultBookId: str | None
+    defaultBookName: str | None
+    effectiveBookId: str | None
+    effectiveBookName: str | None
+    source: Literal["customer", "default", "none"]
+    canAssign: bool
+
+
 class PriceOut(BaseModel):
     """The price a new quote line takes for a product and quantity."""
 

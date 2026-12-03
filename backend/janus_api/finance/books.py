@@ -220,10 +220,18 @@ async def _petty_cash(db: Db, tenant: int) -> int:
             FinancePettyCashTopUp.tenant_id == tenant
         )
     )
+    # An expense takes its amount with the GST paid on it out of the till.
     spent = await db.scalar(
-        select(func.coalesce(func.sum(FinanceExpense.amount_paise), 0)).where(
-            FinanceExpense.tenant_id == tenant, FinanceExpense.paid_from == "petty cash"
-        )
+        select(
+            func.coalesce(
+                func.sum(
+                    func.round(
+                        FinanceExpense.amount_paise * (100 + FinanceExpense.gst_rate) / 100.0
+                    )
+                ),
+                0,
+            )
+        ).where(FinanceExpense.tenant_id == tenant, FinanceExpense.paid_from == "petty cash")
     )
     return int(added or 0) - int(spent or 0)
 
@@ -237,10 +245,11 @@ async def add_expense(data: ExpenseIn, actor: Billing, db: Db, request: Request)
     amount = _paise(data.amount)
     if data.paidFrom == "petty cash":
         balance = await _petty_cash(db, tenant)
-        if amount > balance:
+        paid = round(amount * (100 + data.gstRate) / 100)
+        if paid > balance:
             raise ApiError(
                 "petty_cash_short",
-                f"Petty cash has ₹{_rupees(balance):,.2f}. Top it up before paying ₹{data.amount:,.2f} from it.",
+                f"Petty cash has ₹{_rupees(balance):,.2f}. Top it up before paying ₹{_rupees(paid):,.2f} from it.",
                 422,
             )
     row = FinanceExpense(

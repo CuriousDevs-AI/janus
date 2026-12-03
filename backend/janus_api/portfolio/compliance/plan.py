@@ -14,7 +14,7 @@ from janus_api.core.tenancy import set_context
 from janus_api.finance import overview as finance
 from janus_api.org import overview as org
 from janus_api.portfolio import schemas
-from janus_api.portfolio.access import enter_company, readable_companies
+from janus_api.portfolio.access import EDITS_MONEY, enter_company, readable_companies
 from janus_api.portfolio.compliance import due_dates
 from janus_api.portfolio.models import CompanyRegistration, ComplianceFiling, ComplianceProfile
 from janus_api.portfolio.periods import rupees, today_ist
@@ -256,9 +256,9 @@ async def set_compliance_plan(
     plan: schemas.CompliancePlan,
     ip: str,
 ) -> schemas.CompliancePlan:
-    """Says which filings apply. The Owner or someone with money (Group finance) sets it."""
+    """Says which filings apply. Those who may edit the company set it."""
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         registration = await _registration(db, tenant_id)
         if plan.company and registration is not None and registration.entity_type == "llp":
             raise ApiError(
@@ -303,7 +303,7 @@ async def mark_filing(
     """Marks a filing done on a day, or (with no day) takes the mark back. The key must be one of
     the company's own dues, so nothing else can be recorded."""
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         today = today_ist()
         if filed_on is not None and filed_on > today:
             raise ApiError("invalid_date", "A filing cannot be marked done in the future.", 422)
@@ -366,9 +366,9 @@ async def set_registration(
     data: schemas.Registration,
     ip: str,
 ) -> schemas.Registration:
-    """Saves the company's registration details. The Owner or Group finance sets them."""
+    """Saves the company's registration details. Those who may edit the company set them."""
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         row = await _registration(db, tenant_id)
         if row is None:
             row = CompanyRegistration(tenant_id=tenant_id, updated_by=user_id)

@@ -3,6 +3,7 @@ transcript, summary and insights, and the team's call insights (leads:read_own, 
 CRM reach allows). The audio itself is served at /v1/call-intel/audio/{signed link}, which needs
 no sign-in but works for 15 minutes only and was made for someone who could see the call."""
 
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -11,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
-from janus_api.callintel import service
+from janus_api.callintel import backfill, service
 from janus_api.callintel.models import CallRecording
 from janus_api.core import blobstore
 from janus_api.core.deps import Db, request_ip, require
@@ -40,6 +41,25 @@ async def put_settings(
     data: service.SettingsIn, actor: Manager, db: Db, request: Request
 ) -> dict[str, Any]:
     return await service.update_settings(db, actor, data, request_ip(request))
+
+
+@router.get("/backfill")
+async def backfill_preview(
+    actor: Manager,
+    db: Db,
+    start: Annotated[date, Query(alias="from")],
+    end: Annotated[date, Query(alias="to")],
+) -> dict[str, Any]:
+    """How many older telephony calls in these days would be transcribed, and why not the rest."""
+    return await backfill.preview(db, actor, backfill.RangeIn(**{"from": start, "to": end}))
+
+
+@router.post("/backfill")
+async def backfill_run(
+    data: backfill.RangeIn, actor: Manager, db: Db, request: Request
+) -> dict[str, Any]:
+    """Files those calls for transcription (never one that is already filed)."""
+    return await backfill.run(db, actor, data, request_ip(request))
 
 
 @router.get("/calls")

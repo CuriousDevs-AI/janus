@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { Deal as ApiDeal } from "@/lib/api/types";
+import type { Deal as ApiDeal, DealItem } from "@/lib/api/types";
 import { can } from "@/lib/permissions";
 import * as books from "@/lib/finance-books-records";
 import { PageHeader } from "@/components/shared/page-header";
@@ -45,9 +45,12 @@ import { canDecideExpense, nextExpenseStatus, expenseLabels } from "@/components
 import { canManageHr } from "@/lib/hr-people-access";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
+import { ownValue } from "@/lib/utils";
 
 // Rupees in the company's grouping; paise shown as two digits when there are any (₹1,234.50, not ₹1,234.5).
 const money = (value: number) => formatMoney(value, { decimals: Number.isInteger(Math.round(value * 100) / 100) ? 0 : 2 });
+/** A negative amount in the Indian form, −₹20,000 (a true minus sign before the rupee symbol). */
+const signedMoney = (value: number) => (value < 0 ? `−${money(Math.abs(value))}` : money(value));
 const selectClass = "h-9 w-full rounded-md border border-input bg-surface px-3 text-sm";
 
 /** Months that have at least one record, plus the current calendar month, sorted ascending. */
@@ -89,18 +92,19 @@ export function FinanceWorkspace() {
   const creditNotes = useFinanceStore((state) => state.creditNotes);
   const titles: Record<string, string> = { overview: "Finance overview", invoices: "Invoices", "credit-notes": "Credit notes", funds: "Fund requests & budgets", approvals: "Approvals queue", periods: "Period locks", payables: "Bills & payables", receivables: "Payments & receivables", "profit-loss": "Profit & loss", budgets: "Budgets by quarter", "cash-flow": "Cash flow", reconciliation: "Bank reconciliation", "month-end": "Month-end close", expenses: "Expenses & petty cash", gst: "GST summary", "balance-sheet": "Balance Sheet", "hr-costs": "Payroll & HR costs", income: "Income & Revenue", tds: "TDS Compliance", "fixed-assets": "Fixed Assets Register", "debit-notes": "Debit Notes", "trial-balance": "Trial Balance", "journal-entries": "Journal Entries", ratios: "Financial Ratios", "party-ledger": "Party Ledger", "recurring-invoices": "Recurring Invoices", "payment-reminders": "Payment Reminders", "chart-of-accounts": "Chart of Accounts", "cost-centers": "Cost Centers", "vendor-master": "Vendor Master", "customer-master": "Customer Master", quotations: "Quotations & Pro-forma", "payment-vouchers": "Payment Vouchers", "receipt-vouchers": "Receipt Vouchers", "contra-entries": "Contra Entries", "cash-bank-book": "Cash & Bank Book", "day-book": "Day Book", "e-invoicing": "E-Invoicing & E-Way Bill", "advance-payments": "Advance Payments", "fy-closing": "FY Closing", "multi-currency": "Multi-Currency Rates", "purchase-orders": "Purchase Orders", "audit-export": "Audit Trail Export" };
 
-  if (view in comingSoon) {
+  const soon = ownValue(comingSoon, view);
+  if (soon) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Coming soon" description="Finance & Accounting" />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{comingSoon[view]}</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{soon}</CardContent></Card></div>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col">
-      <PageHeader title={titles[view] ?? "Finance overview"} description="Invoices, payments, credit notes, fund requests and budgets. Figures come only from records in this workspace." actions={<Badge variant="neutral">{invoices.length} invoices · {creditNotes.length} credit notes</Badge>} />
+      <PageHeader title={ownValue(titles, view) ?? "Finance overview"} description="Invoices, payments, credit notes, fund requests and budgets. Figures come only from records in this workspace." actions={<Badge variant="neutral">{invoices.length} invoices · {creditNotes.length} credit notes</Badge>} />
       <div className="flex flex-col gap-4 px-6 pb-10">
         {view === "receivables" && <ReceivablesView />}
         {view === "invoices" && <InvoicesView me={me} />}
@@ -567,104 +571,112 @@ function GstView() {
   );
 }
 
-/** Key figures for the company across the books: profit, what customers and vendors owe, cash and the aging of receivables. */
-function BalanceSheetView() {
+/**
+ * The balance sheet to date (plan §8.7 V2, Schedule III layout), the same on the Balance Sheet page and under Profit and
+ * loss. Every figure comes from a record: cash at bank from the cash flow closing balance, cash in hand from the petty
+ * cash float (top-ups less what was paid from it), receivables from invoices still owed,
+ * stock at the item rate, payables from bills still owed, and GST payable from the GST on invoices less approved credit
+ * notes and input tax. Equity is the share capital entered plus reserves and surplus (the profit to date). Fixed assets
+ * are not in the books yet, so they are left out and any gap shows as the difference.
+ */
+function useBalanceSheet() {
   const invoices = useFinanceStore((state) => state.invoices);
   const creditNotes = useFinanceStore((state) => state.creditNotes);
   const bills = useFinanceStore((state) => state.bills);
-  const expenses = useFinanceStore((state) => state.expenses);
-  const topUps = useFinanceStore((state) => state.pettyCashTopUps);
   const bankEntries = useFinanceStore((state) => state.bankEntries);
   const openingCash = useFinanceStore((state) => state.openingCash);
+  const expenses = useFinanceStore((state) => state.expenses);
+  const topUps = useFinanceStore((state) => state.pettyCashTopUps);
+  const shareCapital = useFinanceStore((state) => state.shareCapital);
   const items = useOperationsStore((state) => state.items);
   const movements = useOperationsStore((state) => state.movements);
-  const session = useSession();
-  const me = session.user.name ?? session.user.email ?? "You";
-  const shareCapital = useFinanceStore((state) => state.shareCapital);
-  const [capitalInput, setCapitalInput] = React.useState(String(shareCapital));
-
   const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
   const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
+  // A top-up leaves the bank but stays the company's money, as cash in hand.
+  const cashInHand = pettyCashBalance(topUps, expenses);
   const receivables = invoices.filter((i) => !i.cancelled).reduce((sum, i) => sum + dueAmount(i, creditNotes), 0);
   const stock = items.reduce((sum, item) => sum + stockOn(movements, item.id) * item.rate, 0);
   const payables = bills.reduce((sum, bill) => sum + Math.max(0, bill.amount - (bill.tds ?? 0) - bill.payments.reduce((paid, p) => paid + p.amount, 0)), 0);
-  const pnl = profitAndLoss(invoices, creditNotes, bills, expenses);
-  const reserves = pnl.profit;
+  const outputTax = invoices.filter((i) => !i.cancelled && !i.opening).reduce((sum, inv) => { const t = invoiceTotals(inv); return sum + t.cgst + t.sgst + t.igst; }, 0);
+  const creditTax = creditNotes.filter((n) => n.status === "approved" && n.kind !== "write-off").reduce((sum, n) => { const inv = invoices.find((i) => i.id === n.invoiceId); if (!inv) return sum; const t = invoiceTotals(inv); return t.total > 0 ? sum + n.amount * ((t.cgst + t.sgst + t.igst) / t.total) : sum; }, 0);
+  const inputTax = expenses.reduce((sum, e) => sum + e.amount * (e.gstRate / 100), 0) + bills.filter((b) => !b.itcBlocked).reduce((sum, b) => sum + (b.gst ?? 0), 0);
+  const gstPayable = Math.round((outputTax - creditTax - inputTax) * 100) / 100;
+  const reserves = profitAndLoss(invoices, creditNotes, bills, expenses).profit;
   const equity = shareCapital + reserves;
+  const liabilities = payables + gstPayable;
+  const assets = cash + cashInHand + receivables + stock;
+  const liabilitiesAndEquity = equity + liabilities;
+  const difference = Math.round((assets - liabilitiesAndEquity) * 100) / 100;
+  return { shareCapital, reserves, equity, payables, gstPayable, liabilities, liabilitiesAndEquity, cash, cashInHand, receivables, stock, assets, difference };
+}
 
-  const faData = [
-    { cost: 420000, salvage: 42000, life: 10, method: "SLM" as const, purchased: "2025-04-01" },
-    { cost: 350000, salvage: 35000, life: 6, method: "WDV" as const, purchased: "2025-07-15" },
-    { cost: 180000, salvage: 18000, life: 10, method: "SLM" as const, purchased: "2026-01-10" },
-    { cost: 1850000, salvage: 185000, life: 8, method: "WDV" as const, purchased: "2025-10-01" },
-    { cost: 650000, salvage: 0, life: 5, method: "SLM" as const, purchased: "2025-04-01" },
-  ];
-  const today = todayIso();
-  const totalFixedAssets = faData.reduce((sum, a) => {
-    const age = Math.max(0, (Date.parse(today) - Date.parse(a.purchased)) / (365.25 * 86400000));
-    if (a.method === "SLM") { const dep = (a.cost - a.salvage) / a.life; return sum + Math.max(a.salvage, Math.round(a.cost - dep * Math.min(age, a.life))); }
-    const rate = 1 - Math.pow(a.salvage / Math.max(1, a.cost), 1 / a.life);
-    return sum + Math.max(a.salvage, Math.round(a.cost * Math.pow(1 - rate, Math.min(age, a.life))));
-  }, 0);
-  const currentAssets = cash + receivables + stock;
-  const totalAssets = currentAssets + totalFixedAssets;
-  const totalLiabilitiesAndEquity = equity + payables;
-  const difference = Math.round((totalAssets - totalLiabilitiesAndEquity) * 100) / 100;
+function ShareCapitalForm({ id, label, className }: { id: string; label: string; className: string }) {
+  const shareCapital = useFinanceStore((state) => state.shareCapital);
+  const [capitalInput, setCapitalInput] = React.useState(String(shareCapital));
+  return (
+    <form className={className} onSubmit={async (e) => { e.preventDefault(); const p = await books.setShareCapital(Number(capitalInput) || 0); if (p) toast.error(p); else toast.success("Share capital saved"); }}>
+      <Label htmlFor={id} className="grid gap-1 text-xs">Share capital (₹)<Input id={id} type="number" min={0} value={capitalInput} onChange={(e) => setCapitalInput(e.target.value)} className="w-40" /></Label>
+      <Button type="submit" size="sm" variant="secondary">{label}</Button>
+    </form>
+  );
+}
 
-  const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
+function SheetSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
     <div className="mt-4 first:mt-0">
       <p className="mb-2 border-b border-border pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{title}</p>
       {children}
     </div>
   );
-  const Row = ({ label, value, bold, indent }: { label: string; value: number; bold?: boolean; indent?: boolean }) => (
+}
+
+function SheetRow({ label, value, bold, indent }: { label: string; value: number; bold?: boolean; indent?: boolean }) {
+  return (
     <div className={`flex justify-between border-b border-border py-1.5 text-sm tabular-nums ${bold ? "font-semibold" : ""} ${indent ? "pl-4" : ""}`}>
       <span>{label}</span>
-      <span className={value < 0 ? "text-danger" : ""}>{value < 0 ? `-${money(Math.abs(value))}` : money(value)}</span>
+      <span className={value < 0 ? "text-danger" : ""}>{signedMoney(value)}</span>
     </div>
   );
+}
 
+/** Key figures for the company across the books: profit, what customers and vendors owe, cash and the aging of receivables. */
+function BalanceSheetView() {
+  const sheet = useBalanceSheet();
   return (
     <>
       <Card>
         <CardHeader><CardTitle className="text-base">Balance Sheet — Schedule III (Vertical)</CardTitle></CardHeader>
         <CardContent className="max-w-xl">
-          <p className="mb-4 text-xs text-muted-foreground">Laid out per the Companies Act 2013, Schedule III. Enter share capital from the company&apos;s records. A non-zero difference means entries are still missing.</p>
-          <form className="mb-4 flex flex-wrap items-end gap-2" onSubmit={async (e) => { e.preventDefault(); const p = await books.setShareCapital(Number(capitalInput) || 0); if (p) toast.error(p); else toast.success("Share capital saved"); }}>
-            <Label htmlFor="share-capital-bs" className="grid gap-1 text-xs">Share capital (₹)<Input id="share-capital-bs" type="number" min={0} value={capitalInput} onChange={(e) => setCapitalInput(e.target.value)} className="w-40" /></Label>
-            <Button type="submit" size="sm" variant="secondary">Save</Button>
-          </form>
+          <p className="mb-4 text-xs text-muted-foreground">Laid out per the Companies Act 2013, Schedule III. Enter share capital from the company&apos;s records. Fixed assets are not in the books yet. A non-zero difference means entries are still missing.</p>
+          <ShareCapitalForm id="share-capital-bs" label="Save" className="mb-4 flex flex-wrap items-end gap-2" />
 
-          <Section title="I. Equity and Liabilities">
-            <Section title="(A) Shareholders' Funds">
-              <Row label="Share capital" value={shareCapital} indent />
-              <Row label="Reserves and surplus (profit to date)" value={reserves} indent />
-              <Row label="Total equity" value={equity} bold />
-            </Section>
-            <Section title="(B) Current Liabilities">
-              <Row label="Trade payables (bills still owed)" value={payables} indent />
-              <Row label="Total current liabilities" value={payables} bold />
-            </Section>
-            <Row label="Total equity and liabilities" value={totalLiabilitiesAndEquity} bold />
-          </Section>
+          <SheetSection title="I. Equity and Liabilities">
+            <SheetSection title="(A) Shareholders' Funds">
+              <SheetRow label="Share capital" value={sheet.shareCapital} indent />
+              <SheetRow label="Reserves and surplus (profit to date)" value={sheet.reserves} indent />
+              <SheetRow label="Total equity" value={sheet.equity} bold />
+            </SheetSection>
+            <SheetSection title="(B) Current Liabilities">
+              <SheetRow label="Trade payables (bills still owed)" value={sheet.payables} indent />
+              <SheetRow label="GST payable (net of ITC)" value={sheet.gstPayable} indent />
+              <SheetRow label="Total current liabilities" value={sheet.liabilities} bold />
+            </SheetSection>
+            <SheetRow label="Total equity and liabilities" value={sheet.liabilitiesAndEquity} bold />
+          </SheetSection>
 
-          <Section title="II. Assets">
-            <Section title="(A) Non-Current Assets">
-              <Row label="Property, plant and equipment" value={totalFixedAssets} indent />
-              <Row label="Total non-current assets" value={totalFixedAssets} bold />
-            </Section>
-            <Section title="(B) Current Assets">
-              <Row label="Cash and bank balances" value={cash} indent />
-              <Row label="Trade receivables" value={receivables} indent />
-              <Row label="Inventories (at item rate)" value={stock} indent />
-              <Row label="Total current assets" value={currentAssets} bold />
-            </Section>
-            <Row label="Total assets" value={totalAssets} bold />
-          </Section>
+          <SheetSection title="II. Assets">
+            <SheetSection title="Current Assets">
+              <SheetRow label="Cash and bank balances" value={sheet.cash} indent />
+              <SheetRow label="Cash in hand (petty cash)" value={sheet.cashInHand} indent />
+              <SheetRow label="Trade receivables" value={sheet.receivables} indent />
+              <SheetRow label="Inventories (at item rate)" value={sheet.stock} indent />
+            </SheetSection>
+            <SheetRow label="Total assets" value={sheet.assets} bold />
+          </SheetSection>
 
-          {difference !== 0 && (
+          {sheet.difference !== 0 && (
             <div className="mt-4 rounded-md border border-warning-border bg-warning-muted p-3 text-sm">
-              <span className="font-semibold">Difference to reconcile: {money(Math.abs(difference))}</span>
+              <span className="font-semibold">Difference to reconcile: {money(Math.abs(sheet.difference))}</span>
               <span className="ml-2 text-muted-foreground">— check opening balances, fixed assets, or other missing entries.</span>
             </div>
           )}
@@ -672,10 +684,10 @@ function BalanceSheetView() {
       </Card>
 
       <div className="grid gap-3 sm:grid-cols-4">
-        <Kpi label="Total equity" value={money(equity)} detail={`Capital ${money(shareCapital)} + Reserves`} />
-        <Kpi label="Total assets" value={money(totalAssets)} detail={`Fixed ${money(totalFixedAssets)} + Current`} />
-        <Kpi label="Net working capital" value={money(currentAssets - payables)} detail="Current assets − current liabilities" tone={currentAssets - payables < 0 ? "warning" : undefined} />
-        <Kpi label="Debt-equity ratio" value={equity > 0 ? (payables / equity).toFixed(2) : "—"} detail="Payables ÷ equity" />
+        <Kpi label="Total equity" value={money(sheet.equity)} detail={`Capital ${money(sheet.shareCapital)} + Reserves`} />
+        <Kpi label="Total assets" value={money(sheet.assets)} detail="Cash, receivables and stock" />
+        <Kpi label="Net working capital" value={money(sheet.assets - sheet.liabilities)} detail="Current assets − current liabilities" tone={sheet.assets - sheet.liabilities < 0 ? "warning" : undefined} />
+        <Kpi label="Debt-equity ratio" value={sheet.equity > 0 ? (sheet.payables / sheet.equity).toFixed(2) : "—"} detail="Payables ÷ equity" />
       </div>
     </>
   );
@@ -886,7 +898,7 @@ function ProfitLossView() {
               {rows.map(([label, value, strong]) => (
                 <tr key={label} className={`border-b border-border last:border-0 ${strong ? "font-semibold" : ""}`}>
                   <td className="py-2">{label}</td>
-                  <td className={`py-2 text-right ${value < 0 ? "text-danger" : ""}`}>{value < 0 ? `-${money(Math.abs(value))}` : money(value)}</td>
+                  <td className={`py-2 text-right ${value < 0 ? "text-danger" : ""}`}>{signedMoney(value)}</td>
                 </tr>
               ))}
             </tbody>
@@ -899,40 +911,9 @@ function ProfitLossView() {
   );
 }
 
-/**
- * Balance sheet to date (plan §8.7 V2, Schedule III layout). Every figure comes from a record: cash from the cash flow
- * closing balance, receivables from invoices still owed, stock at the item rate, and payables from bills still owed.
- * Equity is the share capital entered plus reserves and surplus (the profit to date). Any gap is shown as a difference.
- */
+/** The balance sheet to date under Profit and loss: the same figures as the Balance Sheet page (useBalanceSheet). */
 function BalanceSheetCard() {
-  const invoices = useFinanceStore((state) => state.invoices);
-  const creditNotes = useFinanceStore((state) => state.creditNotes);
-  const bills = useFinanceStore((state) => state.bills);
-  const bankEntries = useFinanceStore((state) => state.bankEntries);
-  const openingCash = useFinanceStore((state) => state.openingCash);
-  const expenses = useFinanceStore((state) => state.expenses);
-  const topUps = useFinanceStore((state) => state.pettyCashTopUps);
-  const items = useOperationsStore((state) => state.items);
-  const movements = useOperationsStore((state) => state.movements);
-  const session = useSession();
-  const me = session.user.name ?? session.user.email ?? "You";
-  const shareCapital = useFinanceStore((state) => state.shareCapital);
-  const [capitalInput, setCapitalInput] = React.useState(String(shareCapital));
-  const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
-  const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
-  const receivables = invoices.filter((i) => !i.cancelled).reduce((sum, i) => sum + dueAmount(i, creditNotes), 0);
-  const stock = items.reduce((sum, item) => sum + stockOn(movements, item.id) * item.rate, 0);
-  const payables = bills.reduce((sum, bill) => sum + Math.max(0, bill.amount - (bill.tds ?? 0) - bill.payments.reduce((paid, p) => paid + p.amount, 0)), 0);
-  const outputTax = invoices.filter((i) => !i.cancelled && !i.opening).reduce((sum, inv) => { const t = invoiceTotals(inv); return sum + t.cgst + t.sgst + t.igst; }, 0);
-  const creditTax = creditNotes.filter((n) => n.status === "approved" && n.kind !== "write-off").reduce((sum, n) => { const inv = invoices.find((i) => i.id === n.invoiceId); if (!inv) return sum; const t = invoiceTotals(inv); return t.total > 0 ? sum + n.amount * ((t.cgst + t.sgst + t.igst) / t.total) : sum; }, 0);
-  const inputTax = expenses.reduce((sum, e) => sum + e.amount * (e.gstRate / 100), 0) + bills.filter((b) => !b.itcBlocked).reduce((sum, b) => sum + (b.gst ?? 0), 0);
-  const gstPayable = Math.round((outputTax - creditTax - inputTax) * 100) / 100;
-  // Schedule III, vertical form: equity is share capital plus reserves and surplus; reserves include the profit to date.
-  const reserves = profitAndLoss(invoices, creditNotes, bills, expenses).profit;
-  const equity = shareCapital + reserves;
-  const assets = cash + receivables + stock;
-  const liabilitiesAndEquity = equity + payables + gstPayable;
-  const difference = Math.round((assets - liabilitiesAndEquity) * 100) / 100;
+  const { shareCapital, reserves, equity, payables, gstPayable, liabilitiesAndEquity, cash, cashInHand, receivables, stock, assets, difference } = useBalanceSheet();
   const rows: [string, number, boolean][] = [
     ["Share capital", shareCapital, false],
     ["Reserves and surplus (profit to date)", reserves, false],
@@ -941,6 +922,7 @@ function BalanceSheetCard() {
     ["GST payable (net of ITC)", gstPayable, false],
     ["Total equity and liabilities", liabilitiesAndEquity, true],
     ["Cash and bank", cash, false],
+    ["Cash in hand (petty cash)", cashInHand, false],
     ["Trade receivables (owed by customers)", receivables, false],
     ["Inventories (at item rate)", stock, false],
     ["Total assets", assets, true],
@@ -951,16 +933,13 @@ function BalanceSheetCard() {
       <CardHeader><CardTitle className="text-base">Balance sheet to date</CardTitle></CardHeader>
       <CardContent className="grid gap-3 text-sm">
         <p className="text-xs text-muted-foreground">Laid out as Schedule III requires: equity and liabilities, then assets. Enter the share capital from the company&apos;s records. A difference other than zero means some entries are still missing, such as opening balances or fixed assets, and is shown rather than hidden.</p>
-        <form className="flex flex-wrap items-end gap-2" onSubmit={async (e) => { e.preventDefault(); const p = await books.setShareCapital(Number(capitalInput) || 0); if (p) toast.error(p); else toast.success("Share capital saved"); }}>
-          <Label htmlFor="share-capital" className="grid gap-1 text-xs">Share capital (₹)<Input id="share-capital" type="number" min={0} value={capitalInput} onChange={(e) => setCapitalInput(e.target.value)} className="w-40" /></Label>
-          <Button type="submit" size="sm" variant="secondary">Save share capital</Button>
-        </form>
+        <ShareCapitalForm id="share-capital" label="Save share capital" className="flex flex-wrap items-end gap-2" />
         <table className="w-full text-sm tabular-nums">
           <tbody>
             {rows.map(([label, value, strong]) => (
               <tr key={label} className={`border-b border-border last:border-0 ${strong ? "font-semibold" : ""}`}>
                 <td className="py-2">{label}</td>
-                <td className={`py-2 text-right ${value < 0 ? "text-danger" : ""}`}>{value < 0 ? `-${money(Math.abs(value))}` : money(value)}</td>
+                <td className={`py-2 text-right ${value < 0 ? "text-danger" : ""}`}>{signedMoney(value)}</td>
               </tr>
             ))}
           </tbody>
@@ -1508,6 +1487,8 @@ function TrialBalanceView() {
   const payable = bills.reduce((s, b) => s + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
   const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
   const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
+  // A top-up leaves the bank but stays the company's money, as cash in hand.
+  const cashInHand = pettyCashBalance(topUps, expenses);
   const stock = items.reduce((s, item) => s + stockOn(movements, item.id) * item.rate, 0);
   const lockedPayroll = payrollRuns.filter((r) => r.status === "locked").reduce((s, r) => s + r.net, 0);
   const tdsPayable = bills.reduce((s, b) => s + (b.tds ?? 0), 0);
@@ -1518,6 +1499,7 @@ function TrialBalanceView() {
   type TbEntry = { account: string; group: string; debit: number; credit: number };
   const entries: TbEntry[] = [
     { account: "Cash & bank", group: "Assets", debit: Math.max(0, cash), credit: Math.max(0, -cash) },
+    { account: "Cash in hand (petty cash)", group: "Assets", debit: cashInHand, credit: 0 },
     { account: "Trade receivables", group: "Assets", debit: receivable, credit: 0 },
     { account: "Inventory", group: "Assets", debit: stock, credit: 0 },
     { account: "Trade payables", group: "Liabilities", debit: 0, credit: payable },
@@ -1692,15 +1674,17 @@ function FinancialRatiosView() {
   const payable = bills.reduce((s, b) => s + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
   const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
   const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
+  // A top-up leaves the bank but stays the company's money, as cash in hand.
+  const cashInHand = pettyCashBalance(topUps, expenses);
   const stock = items.reduce((s, item) => s + stockOn(movements, item.id) * item.rate, 0);
   const lockedPayroll = payrollRuns.filter((r) => r.status === "locked").reduce((s, r) => s + r.net, 0);
   const reserves = pnl.profit - lockedPayroll;
   const equity = shareCapital + reserves;
 
-  const currentAssets = cash + receivable + stock;
+  const currentAssets = cash + cashInHand + receivable + stock;
   const currentLiabilities = payable;
   const currentRatio = currentLiabilities > 0 ? currentAssets / currentLiabilities : null;
-  const quickRatio = currentLiabilities > 0 ? (cash + receivable) / currentLiabilities : null;
+  const quickRatio = currentLiabilities > 0 ? (cash + cashInHand + receivable) / currentLiabilities : null;
   const workingCapital = currentAssets - currentLiabilities;
 
   const dailySales = pnl.netSales > 0 ? pnl.netSales / 365 : 0;
@@ -3372,6 +3356,24 @@ function InvoicesView({ me }: { me: string }) {
   );
 }
 
+/** An invoice already raised against a CRM deal, as the New invoice dialog shows it. */
+interface DealInvoice { id: string; number: string; deal_ref: string | null; total_paise: number; due_paise: number }
+
+/** An invoice line being typed: a deal with no priced lines leaves the GST rate for the user to choose. */
+type DraftLine = Omit<InvoiceLine, "gstRate"> & { gstRate: number | null };
+
+/** What a deal sold, as invoice lines: one per priced deal line with its HSN, unit, GST and discount;
+ * a deal without lines is one line at its value. */
+function dealInvoiceLines(deal: ApiDeal, items: DealItem[]): DraftLine[] {
+  const priced = items.filter((item) => Number(item.unitPrice) > 0);
+  if (!priced.length) return [{ item: deal.name, hsn: "", qty: 1, rate: Number(deal.amount), gstRate: null }];
+  return priced.map((item) => {
+    const qty = Number(item.quantity), rate = Number(item.unitPrice);
+    const discountPaise = Math.round(qty * rate * 100) - Math.round(Number(item.lineTotal) * 100);
+    return { item: item.description.trim() || item.productName || deal.name, hsn: item.hsn ?? "", qty, rate, gstRate: Number(item.gstRate ?? 18), discount: discountPaise > 0 ? discountPaise / 100 : undefined, unit: item.unit ?? undefined };
+  });
+}
+
 function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initialDeal?: string; onClose: () => void }) {
   const session = useSession();
   const canCreate = can(session, "billing:manage");
@@ -3381,34 +3383,55 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   const links = useCrmLinkOptions();
   const [sameState, setSameState] = React.useState(true);
   const [dueDays, setDueDays] = React.useState("30");
-  const [lines, setLines] = React.useState<InvoiceLine[]>([{ item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }]);
+  const [lines, setLines] = React.useState<DraftLine[]>([{ item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }]);
   const [error, setError] = React.useState("");
   // The company's deals with their figures, won first: choosing one fills in who and what is invoiced.
   const crmDeals = useApi<ApiDeal[]>("/deals?limit=100&after_id=0");
-  const dealChoices = [...(crmDeals.data ?? [])].sort((a, b) => Number(b.stage === "won") - Number(a.stage === "won")).map((d) => ({ id: d.id, label: `${d.name} · ${d.customerName}${d.stage === "won" ? " · won" : ` · ${d.stage}`}` }));
+  // The invoices already raised against these deals, so a deal is not billed twice by accident.
+  const dealIds = (crmDeals.data ?? []).map((d) => d.id).join(",");
+  const billed = useApi<DealInvoice[]>(canCreate && dealIds ? `/finance/invoices?deals=${dealIds}&limit=500` : null);
+  const billedFor = (id: string) => (billed.data ?? []).filter((invoice) => invoice.deal_ref === id);
+  const dealChoices = [...(crmDeals.data ?? [])].sort((a, b) => Number(b.stage === "won") - Number(a.stage === "won")).map((d) => ({ id: d.id, label: `${d.name} · ${d.customerName}${d.stage === "won" ? " · won" : ` · ${d.stage}`}${billedFor(d.id).length ? " · invoiced" : ""}` }));
+  const dealInvoices = dealId ? billedFor(dealId) : [];
+  const [againFor, setAgainFor] = React.useState("");
   const chooseDeal = React.useCallback((id: string) => {
     setDealId(id);
     const deal = crmDeals.data?.find((item) => item.id === id);
     if (!deal) return;
     setCustomer(deal.customerName);
     setCustomerCompany(deal.company ?? "");
-    setLines((current) => current.length === 1 && !current[0].item.trim() && !current[0].rate ? [{ ...current[0], item: deal.name, qty: 1, rate: Number(deal.amount) }] : current);
   }, [crmDeals.data]);
   const [chosenInitial, setChosenInitial] = React.useState(false);
   if (initialDeal && !chosenInitial && crmDeals.data) { setChosenInitial(true); chooseDeal(initialDeal); }
+  // The chosen deal's lines replace the lines only while they are blank or still the last deal's.
+  const dealItems = useApi<DealItem[]>(dealId ? `/deals/${encodeURIComponent(dealId)}/items` : null);
+  const [filled, setFilled] = React.useState<{ dealId: string; lines: DraftLine[] | null }>({ dealId: "", lines: null });
+  if (dealId && dealId !== filled.dealId && dealItems.data) {
+    const deal = crmDeals.data?.find((item) => item.id === dealId);
+    const untouched = lines === filled.lines || (lines.length === 1 && !lines[0].item.trim() && !lines[0].rate);
+    const next = deal && untouched ? dealInvoiceLines(deal, dealItems.data) : null;
+    setFilled({ dealId, lines: next });
+    if (next) setLines(next);
+  }
   const today = todayIso();
   const due = new Date(Date.parse(today) + Number(dueDays || 0) * 86400000).toISOString().slice(0, 10);
-  const preview = invoiceTotals({ sameState, lines, id: "", number: "", customer, customerCompany, date: today, dueDate: due, payments: [], createdBy: me });
+  const preview = invoiceTotals({ sameState, lines: lines.map((line) => ({ ...line, gstRate: line.gstRate ?? 0 })), id: "", number: "", customer, customerCompany, date: today, dueDate: due, payments: [], createdBy: me });
 
-  function update(index: number, patch: Partial<InvoiceLine>) {
+  function update(index: number, patch: Partial<DraftLine>) {
     setLines((current) => current.map((line, i) => i === index ? { ...line, ...patch } : line));
   }
   async function save() {
     if (customer.trim().length < 2) return setError("Enter the customer name.");
     if (lines.some((line) => line.item.trim().length < 2 || !/^\d{4,8}$/.test(line.hsn.trim()) || line.qty <= 0 || line.rate <= 0)) return setError("Each line needs an item, an HSN code (4 to 8 digits), a quantity and a rate above zero.");
+    if (dealInvoices.length && againFor !== dealId) return setError("This deal is already invoiced. Tick \"Raise another invoice for this deal\" if this bills a further part of it.");
+    const priced: InvoiceLine[] = [];
+    for (const line of lines) {
+      if (line.gstRate === null) return setError("Choose the GST rate for each line.");
+      priced.push({ ...line, gstRate: line.gstRate, item: line.item.trim(), hsn: line.hsn.trim() });
+    }
     const locked = periodLockProblem(today);
     if (locked) return setError(locked);
-    const created = await createInvoice({ customer: customer.trim(), customerCompany: customerCompany.trim(), dealId: dealId || undefined, date: today, dueDate: due, sameState, lines: lines.map((line) => ({ ...line, item: line.item.trim(), hsn: line.hsn.trim() })) }, me);
+    const created = await createInvoice({ customer: customer.trim(), customerCompany: customerCompany.trim(), dealId: dealId || undefined, date: today, dueDate: due, sameState, lines: priced }, me);
     if (created.error) return setError(created.error);
     toast.success(`Invoice ${created.number} created`);
     onClose();
@@ -3425,6 +3448,12 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-supply">Place of supply</Label><select id="inv-supply" className={selectClass} value={sameState ? "same" : "other"} onChange={(e) => setSameState(e.target.value === "same")}><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-due">Payment due in (days)</Label><Input id="inv-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} /></div>
         </div>
+        {dealInvoices.length ? (
+          <div role="status" className="rounded-md border border-warning-border bg-warning-muted p-3 text-sm">
+            <p>This deal already has {dealInvoices.map((invoice) => `${invoice.number} (${money(invoice.total_paise / 100)}, ${money(invoice.due_paise / 100)} due)`).join(", ")}.</p>
+            <label className="mt-2 flex items-center gap-1.5 text-xs"><input type="checkbox" checked={againFor === dealId} onChange={(e) => setAgainFor(e.target.checked ? dealId : "")} />Raise another invoice for this deal (a further part or milestone)</label>
+          </div>
+        ) : null}
         <div className="flex flex-col gap-2">
           {lines.map((line, index) => (
             <div key={index} className="grid gap-2 sm:grid-cols-[2fr_1fr_0.8fr_1fr_1fr_auto]">
@@ -3432,8 +3461,9 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
               <Input aria-label={`HSN ${index + 1}`} placeholder="HSN" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} />
               <Input aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => update(index, { qty: Number(e.target.value) })} />
               <Input aria-label={`Rate ${index + 1}`} type="number" min={0} value={line.rate} onChange={(e) => update(index, { rate: Number(e.target.value) })} />
-              <select aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select>
+              <select aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select>
               <Button variant="ghost" size="sm" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
+              {line.discount ? <p className="text-xs text-muted-foreground sm:col-span-6">Less {money(line.discount)} discount, before GST</p> : null}
             </div>
           ))}
           <Button variant="secondary" size="sm" className="w-fit" onClick={() => setLines((current) => [...current, { item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }])}>Add line</Button>

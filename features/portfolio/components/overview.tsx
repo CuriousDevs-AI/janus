@@ -13,7 +13,7 @@ import { TargetsCard } from "@/features/portfolio/components/targets";
 import { WeeklyEmail } from "@/features/portfolio/components/weekly-email";
 import { businessName, sells } from "@/features/portfolio/lib/business";
 import { groupBooks, groupProfitAfterSalaries, openIn, outsideSales, payrollFor, total, useRoles, winRate, winRateText } from "@/features/portfolio/lib/companies";
-import { change, day, healthName, healthTone, inr, severityName, severityTone } from "@/features/portfolio/lib/format";
+import { change, day, dealMoney, healthName, healthTone, HIDDEN_FOR_ROLE, inr, inrExact, severityName, severityTone } from "@/features/portfolio/lib/format";
 import { workFor } from "@/features/portfolio/lib/work";
 import type { PortfolioCompany, PortfolioPeriod } from "@/features/portfolio/types";
 import { fromWork, NotificationDetail, type NoticeItem } from "@/features/portfolio/components/notification-detail";
@@ -37,6 +37,10 @@ export function Overview({ list, period }: { list: PortfolioCompany[]; owner: bo
   const leads = total(list, "current", (figures) => figures.leads);
   const leadsBefore = total(list, "previous", (figures) => figures.leads);
   const needYou = list.filter((item) => item.health?.status === "red").length;
+  // Deal value hidden by the person's CRM role in some companies: those are counted, not valued.
+  const valued = list.filter((item) => !item.dealValueHidden);
+  const unvalued = list.length - valued.length;
+  const unvaluedNote = unvalued ? ` · value hidden for your role in ${unvalued === 1 ? "1 company" : `${unvalued} companies`}` : "";
   // A tile opens the page behind its figure, in the same period.
   const to = (view: string, extra = "") => `/portfolio?view=${view}${period.key === "month" ? "" : `&period=${period.key}`}${extra}`;
   const upcoming = list.flatMap((item) => item.compliance.filter((due) => due.status === "upcoming" || due.status === "due_soon").map((due) => ({ ...due, company: item }))).sort((a, b) => a.dueOn.localeCompare(b.dueOn)).slice(0, 8);
@@ -44,8 +48,8 @@ export function Overview({ list, period }: { list: PortfolioCompany[]; owner: bo
     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
       <Kpi label="Companies needing you" value={`${needYou} of ${list.length}`} detail={needYou ? "Open to see which, and why" : "None is red"} href={to("companies", needYou ? "&health=red" : "")} />
       {money ? <Kpi label="Sales" value={inr(sales)} detail={`${change(sales, groupBefore.sales)} · group, before GST`} delta={<Delta now={sales} before={groupBefore.sales} compact />} href={to("finance")} /> : <Kpi label="Leads in" value={String(leads)} detail={change(leads, leadsBefore)} delta={<Delta now={leads} before={leadsBefore} format={String} compact />} href={to("analytics")} />}
-      {money ? <Kpi label={after.salaries ? "Profit after salaries" : "Profit before salaries"} value={inr(after.salaries ? after.profit : profit)} detail={after.salaries ? `Estimate · ${inr(profit)} before ${inr(after.salaries)} of salaries${after.unknown ? `; salaries unknown for ${after.unknown}` : ""}` : "Salaries not on record: add employees in HR"} href={to("finance")} /> : <Kpi label="Deals won" value={String(total(list, "current", (figures) => figures.wonDeals))} detail={`Worth ${inr(total(list, "current", (figures) => figures.wonValue))}`} />}
-      {money ? <Kpi label="Past due from customers" value={inr(pastDue)} detail={pastDue ? "Open to chase it in the Work inbox" : "Nothing past due"} tone={pastDue ? "danger" : undefined} href={to("work", pastDue ? "&kind=collect" : "")} /> : <Kpi label="Open pipeline" value={inr(sum((item) => n(item.crm.pipelineValue)))} detail={`${sum((item) => item.crm.openDeals)} open deals`} />}
+      {money ? <Kpi label={after.salaries ? "Profit after salaries" : "Profit before salaries"} value={inr(after.salaries ? after.profit : profit)} detail={after.salaries ? `Estimate · ${inr(profit)} before ${inr(after.salaries)} of salaries${after.unknown ? `; salaries unknown for ${after.unknown}` : ""}` : "Salaries not on record: add employees in HR"} href={to("finance")} /> : <Kpi label="Deals won" value={String(total(list, "current", (figures) => figures.wonDeals))} detail={valued.length ? `Worth ${inr(total(valued, "current", (figures) => figures.wonValue))}${unvaluedNote}` : "Value hidden for your role"} />}
+      {money ? <Kpi label="Past due from customers" value={inr(pastDue)} detail={pastDue ? "Open to chase it in the Work inbox" : "Nothing past due"} tone={pastDue ? "danger" : undefined} href={to("work", pastDue ? "&kind=collect" : "")} /> : <Kpi label="Open pipeline" value={valued.length ? inr(valued.reduce((acc, item) => acc + n(item.crm.pipelineValue), 0)) : HIDDEN_FOR_ROLE} detail={`${sum((item) => item.crm.openDeals)} open deals${valued.length ? unvaluedNote : ""}`} />}
       <Kpi label="To do" value={String(work.length)} detail={urgent.length ? `${urgent.length} urgent: open them` : "Nothing urgent"} href={to("work", urgent.length ? "&filter=urgent" : "")} />
     </div>
 
@@ -97,7 +101,7 @@ function CompanyRows({ list, money, period }: { list: PortfolioCompany[]; money:
     profit: profitOf,
     pastDue: (item) => n(item.money?.overdue),
     leads: (item) => item.period.current.leads,
-    pipeline: (item) => n(item.crm.pipelineValue),
+    pipeline: (item) => item.dealValueHidden ? -1 : n(item.crm.pipelineValue),
     win: (item) => winRate(item) ?? -1,
     filings: (item) => item.compliance.filter((due) => due.status === "overdue").length,
   };
@@ -115,11 +119,11 @@ function CompanyRows({ list, money, period }: { list: PortfolioCompany[]; money:
       <td className="py-2.5 pr-3"><Link className="font-medium text-accent hover:underline" href={`/portfolio?view=companies&company=${item.id}`}>{item.name}</Link>{item.current && <span className="ml-1 text-xs text-muted-foreground">· open now</span>}</td>
       <td className="px-3 py-2.5">{item.health ? <><Badge variant={healthTone[item.health.status]} title={item.health.reasons.join("\n") || undefined}>{healthName[item.health.status]}</Badge>{item.health.reasons[0] && <p className="mt-1 max-w-[260px] text-xs text-muted-foreground">{item.health.reasons[0]}{item.health.reasons.length > 1 ? ` (+${item.health.reasons.length - 1})` : ""}</p>}</> : "—"}</td>
       {money ? <>
-        <td className="px-3 py-2.5 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales · {businessName(item).toLowerCase()}</span> : item.books ? <>{inr(n(item.books.current.netSales))} <span className="text-xs text-muted-foreground" title="Change in sales to customers outside the group">{pct(outsideSales(item, "current"), outsideSales(item, "previous"))}</span>{n(item.intercompany?.sales) > 0 && <p className="text-[11px] text-muted-foreground">{inr(n(item.intercompany?.sales))} to your own companies</p>}</> : "—"}</td>
-        <td className="px-3 py-2.5 tabular-nums">{item.books ? (() => { const pay = payrollFor(item, period); const before = n(item.books.current.profitBeforePayroll); return pay === null ? <>{inr(before)}<p className="text-[11px] text-muted-foreground">before salaries</p></> : <span className={before - pay < 0 ? "text-danger" : ""}>{inr(before - pay)}<p className="text-[11px] text-muted-foreground">after salaries, est.</p></span>; })() : "—"}</td>
-        <td className={`px-3 py-2.5 tabular-nums ${n(item.money?.overdue) ? "text-danger" : ""}`}>{item.money ? inr(n(item.money.overdue)) : "—"}</td>
+        <td className="px-3 py-2.5 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales · {businessName(item).toLowerCase()}</span> : item.books ? <>{inrExact(n(item.books.current.netSales))} <span className="text-xs text-muted-foreground" title="Change in sales to customers outside the group">{pct(outsideSales(item, "current"), outsideSales(item, "previous"))}</span>{n(item.intercompany?.sales) > 0 && <p className="text-[11px] text-muted-foreground">{inrExact(n(item.intercompany?.sales))} to your own companies</p>}</> : "—"}</td>
+        <td className="px-3 py-2.5 tabular-nums">{item.books ? (() => { const pay = payrollFor(item, period); const before = n(item.books.current.profitBeforePayroll); return pay === null ? <>{inrExact(before)}<p className="text-[11px] text-muted-foreground">before salaries</p></> : <span className={before - pay < 0 ? "text-danger" : ""}>{inrExact(before - pay)}<p className="text-[11px] text-muted-foreground">after salaries, est.</p></span>; })() : "—"}</td>
+        <td className={`px-3 py-2.5 tabular-nums ${n(item.money?.overdue) ? "text-danger" : ""}`}>{item.money ? inrExact(n(item.money.overdue)) : "—"}</td>
       </> : <td className="px-3 py-2.5 tabular-nums">{item.period.current.leads} <span className="text-xs text-muted-foreground">{pct(item.period.current.leads, item.period.previous.leads)}</span></td>}
-      <td className="px-3 py-2.5 tabular-nums">{inr(n(item.crm.pipelineValue))}</td>
+      <td className="px-3 py-2.5 tabular-nums">{dealMoney(item, n(item.crm.pipelineValue), inrExact)}</td>
       <td className="px-3 py-2.5 tabular-nums">{winRateText(item)}</td>
       <td className={`px-3 py-2.5 ${filings ? "text-danger" : "text-muted-foreground"}`}>{filings ? `${filings} past due` : item.complianceSetUp ? "Up to date" : <span className="text-warning">Not set up</span>}</td>
       <td className="py-2.5 pl-3 text-right">{owns(item) && <Button size="sm" variant="ghost" className="print:hidden" onClick={() => openIn(item)}>Open<ArrowRight className="ml-1 size-3.5" /></Button>}</td>

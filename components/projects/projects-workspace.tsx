@@ -25,6 +25,7 @@ import { repairMissingProjects } from "@/lib/project-records";
 import { mirrorMilestone, mirrorMilestoneStatus, mirrorNewProject, mirrorTask, mirrorTaskStatus, refreshMilestones, refreshProjectRecords, refreshTasks, setProjectRecordStatus } from "@/lib/project-records";
 import { message } from "@/lib/api/client";
 import { formatMoney } from "@/lib/format";
+import { ownValue } from "@/lib/utils";
 
 const money = (value: number) => formatMoney(value);
 const selectClass = "h-9 w-full rounded-md border border-input bg-surface px-3 text-sm";
@@ -65,18 +66,19 @@ export function ProjectsWorkspace() {
   }, []);
   const titles: Record<string, string> = { overview: "Delivery overview", timesheets: "Timesheets", resources: "Resource allocation", reports: "Project profitability", calendar: "Project calendar", projects: "Projects", milestones: "Milestones & billing", tasks: "Tasks", changes: "Change requests", "client-delivery": "Client delivery", timeline: "Project Timeline" };
 
-  if (view in comingSoon) {
+  const soon = ownValue(comingSoon, view);
+  if (soon) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Coming soon" description="Projects & Delivery" />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{comingSoon[view]}</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{soon}</CardContent></Card></div>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col">
-      <PageHeader title={titles[view] ?? "Delivery overview"} description="Projects draw their budget from a fund allocation. Milestones bill on acceptance. Delivery health is computed from dates and open work." />
+      <PageHeader title={ownValue(titles, view) ?? "Delivery overview"} description="Projects draw their budget from a fund allocation. Milestones bill on acceptance. Delivery health is computed from dates and open work." />
       <div className="flex flex-col gap-4 px-6 pb-10">
         {!checked ? <p className="py-8 text-center text-sm text-muted-foreground" role="status">Loading projects…</p> : null}
         {checked ? (

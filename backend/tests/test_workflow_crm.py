@@ -217,6 +217,19 @@ async def test_crm_steps_and_branches_run_in_the_worker_as_the_manager_who_publi
         id=int(lead["id"]),
     )
     assert (kind, subject, str(assigned)) == ("call", "Call Buyer walk-1", priya["user_id"])
+    # The customer's journey credits the automation that scheduled the call, not the manager it
+    # runs as, and says whose call it is.
+    [(contact_id,)] = await _sql(
+        admin_engine, "SELECT contact_id FROM leads WHERE id = :id", id=int(lead["id"])
+    )
+    journey = (await client.get(f"/v1/contacts/{contact_id}/journey", headers=owner.headers)).json()
+    [made] = [event for event in journey if event["action"] == "activity.created"]
+    assert (made["title"], made["userName"], made["userId"]) == (
+        "Task scheduled by automation",
+        "Walk-in leads",
+        None,
+    )
+    assert made["detail"] == f"Call: Call Buyer walk-1 (for {priya['name']})"
 
 
 async def test_a_lead_can_only_be_moved_to_real_lead_stages(

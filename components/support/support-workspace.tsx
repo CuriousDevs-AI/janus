@@ -36,7 +36,7 @@ import { useFinanceStore, dueAmount } from "@/lib/stores/finance-store";
 import { customerHealth } from "@/lib/customer-health";
 import { usePeople } from "@/lib/people-directory";
 import { useCrmLinkOptions } from "@/lib/record-links";
-import { formatRelativeTime, cn } from "@/lib/utils";
+import { formatRelativeTime, cn, ownValue } from "@/lib/utils";
 import type { Ticket, TicketPriority, TicketStatus } from "@/lib/types";
 import { todayIso } from "@/lib/today";
 import { formatMoney } from "@/lib/format";
@@ -62,18 +62,19 @@ export function SupportWorkspace() {
   const view = searchParams.get("view") ?? "overview";
   const titles: Record<string, string> = { overview: "Support overview", tickets: "Tickets", queues: "Queues & assignments", sla: "SLA management", renewals: "Renewals & contracts", feedback: "Customer feedback", reports: "Support reports" };
 
-  if (view in comingSoon) {
+  const soon = ownValue(comingSoon, view);
+  if (soon) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Coming soon" description="Customer Support & Success" />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{comingSoon[view]}</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{soon}</CardContent></Card></div>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col">
-      <PageHeader title={titles[view] ?? "Support overview"} description="Customer support tickets, SLA tracking, queues and customer success — all in one workspace." />
+      <PageHeader title={ownValue(titles, view) ?? "Support overview"} description="Customer support tickets, SLA tracking, queues and customer success — all in one workspace." />
       <div className="flex flex-col gap-4 px-6 pb-10">
         {view === "tickets" ? <TicketsView /> : view === "queues" ? <QueuesView /> : view === "sla" ? <SlaView /> : view === "renewals" ? <RenewalsView /> : view === "feedback" ? <FeedbackView /> : view === "reports" ? <SupportReportsView /> : <OverviewView />}
       </div>
@@ -445,12 +446,11 @@ function TicketsView() {
 
   const rows = tickets
     .map((t) => ({ ticket: t, customer: customers.find((c) => c.id === t.customerId) }))
-    .filter((r) => r.customer)
     .filter((r) => status === "all" || r.ticket.status === status)
     .filter((r) => {
       if (!query) return true;
       const q = query.toLowerCase();
-      return r.ticket.subject.toLowerCase().includes(q) || r.customer!.name.toLowerCase().includes(q) || r.ticket.number.includes(q);
+      return r.ticket.subject.toLowerCase().includes(q) || (r.customer?.name.toLowerCase().includes(q) ?? false) || r.ticket.number.includes(q);
     })
     .sort((a, b) => (a.ticket.updatedAt < b.ticket.updatedAt ? 1 : -1));
 
@@ -542,13 +542,13 @@ function TicketsView() {
                     <TableRow key={ticket.id} className="cursor-pointer" onClick={() => router.push(`/tickets/${ticket.id}?workspace=customer-support`)}>
                       <TableCell className="font-mono text-foreground">{ticket.number}</TableCell>
                       <TableCell>
-                        <div className="flex items-center gap-2">
-                          <CustomerAvatar name={customer!.name} color={customer!.avatarColor} size="sm" />
+                        {customer ? <div className="flex items-center gap-2">
+                          <CustomerAvatar name={customer.name} color={customer.avatarColor} size="sm" />
                           <div>
-                            <p className="font-medium text-foreground leading-tight">{customer!.name}</p>
-                            <p className="text-[11px] leading-tight text-muted-foreground">{customer!.companyId}</p>
+                            <p className="font-medium text-foreground leading-tight">{customer.name}</p>
+                            <p className="text-[11px] leading-tight text-muted-foreground">{customer.companyId}</p>
                           </div>
-                        </div>
+                        </div> : <span className="text-muted-foreground">Not recorded</span>}
                       </TableCell>
                       <TableCell className="max-w-[240px] truncate text-muted-foreground">{ticket.subject}</TableCell>
                       <TableCell><TicketPriorityBadge priority={ticket.priority} /></TableCell>

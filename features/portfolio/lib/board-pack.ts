@@ -1,17 +1,17 @@
 import { groupBooks, payrollFor } from "@/features/portfolio/lib/companies";
-import { healthName } from "@/features/portfolio/lib/format";
+import { healthName, HIDDEN_FOR_ROLE } from "@/features/portfolio/lib/format";
 import type { PortfolioCompany, PortfolioPeriod } from "@/features/portfolio/types";
 
 /** The board pack: the P&L first, then the rest, one row per measure and a column per company and
  * one for the group, as a CSV any spreadsheet opens. Money is blank where the role lacks it. */
 export function boardPack(list: PortfolioCompany[], period: PortfolioPeriod) {
   const money = (value: string | number | null | undefined) => (value === null || value === undefined ? "" : typeof value === "number" ? value.toFixed(2) : value);
-  const books = (item: PortfolioCompany, side: "current" | "previous", key: "netSales" | "costs" | "profitBeforePayroll" | "moneyIn" | "moneyOut") => money(item.books?.[side][key]);
+  const books = (item: PortfolioCompany, side: "current" | "previous", key: "netSales" | "costs" | "profitBeforePayroll" | "moneyIn" | "moneyOut" | "paidToSuppliers") => money(item.books?.[side][key]);
   const salaries = (item: PortfolioCompany) => { const pay = item.books ? payrollFor(item, period) : null; return pay === null ? "" : pay.toFixed(2); };
   const after = (item: PortfolioCompany) => { const pay = item.books ? payrollFor(item, period) : null; return pay === null ? "" : (Number(item.books!.current.profitBeforePayroll) - pay).toFixed(2); };
   const anyMoney = list.some((item) => item.books);
   const group = groupBooks(list, "current"), before = groupBooks(list, "previous");
-  const total = (side: "current" | "previous", key: "moneyIn" | "moneyOut") => list.reduce((sum, item) => sum + Number(item.books?.[side][key] ?? 0), 0);
+  const total = (side: "current" | "previous", key: "moneyIn" | "moneyOut" | "paidToSuppliers") => list.reduce((sum, item) => sum + Number(item.books?.[side][key] ?? 0), 0);
   const groupSalaries = list.reduce((sum, item) => sum + (item.books ? payrollFor(item, period) ?? 0 : 0), 0);
   // The group column, for the rows that add up across companies (sales between them taken out).
   const groupColumn: Record<string, string> = anyMoney ? {
@@ -25,8 +25,10 @@ export function boardPack(list: PortfolioCompany[], period: PortfolioPeriod) {
     "Profit after salaries (estimate)": groupSalaries ? (group.profit - groupSalaries).toFixed(2) : "",
     [`Money in from customers (${period.label})`]: total("current", "moneyIn").toFixed(2),
     "Money in from customers (same days before)": total("previous", "moneyIn").toFixed(2),
-    [`Money out to suppliers (${period.label})`]: total("current", "moneyOut").toFixed(2),
-    "Money out to suppliers (same days before)": total("previous", "moneyOut").toFixed(2),
+    [`Money out (${period.label})`]: total("current", "moneyOut").toFixed(2),
+    "Money out (same days before)": total("previous", "moneyOut").toFixed(2),
+    [`Of it, paid to suppliers (${period.label})`]: total("current", "paidToSuppliers").toFixed(2),
+    "Of it, paid to suppliers (same days before)": total("previous", "paidToSuppliers").toFixed(2),
   } : {};
   const rows: [string, (item: PortfolioCompany) => string | number][] = [
     [`Sales before GST (${period.label})`, (item) => books(item, "current", "netSales")],
@@ -39,14 +41,16 @@ export function boardPack(list: PortfolioCompany[], period: PortfolioPeriod) {
     ["Profit after salaries (estimate)", after],
     [`Money in from customers (${period.label})`, (item) => books(item, "current", "moneyIn")],
     ["Money in from customers (same days before)", (item) => books(item, "previous", "moneyIn")],
-    [`Money out to suppliers (${period.label})`, (item) => books(item, "current", "moneyOut")],
-    ["Money out to suppliers (same days before)", (item) => books(item, "previous", "moneyOut")],
+    [`Money out (${period.label})`, (item) => books(item, "current", "moneyOut")],
+    ["Money out (same days before)", (item) => books(item, "previous", "moneyOut")],
+    [`Of it, paid to suppliers (${period.label})`, (item) => books(item, "current", "paidToSuppliers")],
+    ["Of it, paid to suppliers (same days before)", (item) => books(item, "previous", "paidToSuppliers")],
     ["Sales to your other companies", (item) => money(item.intercompany?.sales)],
     ["Health", (item) => item.health ? healthName[item.health.status] : ""],
     [`Leads in (${period.label})`, (item) => item.period.current.leads],
     [`Leads in (same days before)`, (item) => item.period.previous.leads],
-    [`Value won (${period.label})`, (item) => item.period.current.wonValue],
-    ["Open pipeline", (item) => item.crm.pipelineValue],
+    [`Value won (${period.label})`, (item) => item.dealValueHidden ? HIDDEN_FOR_ROLE : money(item.period.current.wonValue)],
+    ["Open pipeline", (item) => item.dealValueHidden ? HIDDEN_FOR_ROLE : money(item.crm.pipelineValue)],
     ["Open deals", (item) => item.crm.openDeals],
     ["Customers owe", (item) => money(item.money?.receivable)],
     ["Overdue", (item) => money(item.money?.overdue)],

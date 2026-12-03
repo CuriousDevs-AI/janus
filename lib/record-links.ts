@@ -4,6 +4,7 @@ import * as React from "react";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
+import { mayOpenWorkspace } from "@/lib/access";
 import { customersFromLeads } from "@/lib/customers-from-leads";
 import { useAppStore } from "@/lib/stores/app-store";
 import { syncSupportTickets } from "@/lib/ticket-records";
@@ -22,7 +23,8 @@ const closedTicket = (status: string) => status === "resolved" || status === "cl
 export function useCrmLinkOptions() {
   const session = useSession();
   const canReadLeads = can(session, "leads:read_own") || can(session, "leads:read_team");
-  const canReadTickets = can(session, "support:read") || can(session, "support:manage");
+  // Tickets are read by whoever may open Customer Support (the support API's own check).
+  const canReadTickets = mayOpenWorkspace("customer-support", session.permissions);
   const tickets = useAppStore((state) => state.tickets);
   const leads = useApi<Lead[]>(canReadLeads ? "/leads?limit=100&after_id=0" : null);
   const deals = useApi<{ id: string; name: string; customerName: string }[]>(canReadLeads ? "/deals?limit=100&after_id=0" : null);

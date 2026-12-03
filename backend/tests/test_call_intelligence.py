@@ -670,3 +670,43 @@ def test_segment_times_follow_words_and_sound_and_made_up_lines_go() -> None:
     assert (
         words_for_today.startswith("Monday 2026-11-30") and "Friday 2026-12-04" in words_for_today
     )
+
+
+async def test_call_insights_count_connected_calls_as_sales_analytics_does(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """Connected means every outcome in analytics.CONNECTED_OUTCOMES, not only "connected"; talk
+    time is the logged time of those calls."""
+    owner = await signup(client, mailbox)
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "insights-connected"},
+        json={"name": "Meena Fabrics", "phone": "9001100231"},
+    )
+    assert lead.status_code in (200, 201), lead.text
+    for outcome, seconds in (
+        ("interested", 120),
+        ("connected", 60),
+        ("follow_up", 30),
+        ("call_back_later", 360),
+        ("no_answer", None),
+    ):
+        logged = await client.post(
+            "/v1/activities",
+            headers=owner.headers,
+            json={
+                "kind": "call",
+                "subject": outcome,
+                "leadId": lead.json()["id"],
+                "contactId": lead.json()["customerId"],
+                "done": True,
+                "outcome": outcome,
+                "durationSeconds": seconds,
+            },
+        )
+        assert logged.status_code == 201, logged.text
+    totals = (await client.get("/v1/call-intel/insights?days=7", headers=owner.headers)).json()[
+        "totals"
+    ]
+    assert (totals["calls"], totals["connected"], totals["connectRate"]) == (5, 3, 60)
+    assert totals["talkSeconds"] == 210

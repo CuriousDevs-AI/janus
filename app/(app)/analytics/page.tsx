@@ -24,7 +24,8 @@ import { api, message } from "@/lib/api/client";
 import { toast } from "sonner";
 import { usePortfolioApi } from "@/features/portfolio";
 
-type Summary = { leads: number; openDeals: number; wonDeals: number; pipelineValue: string };
+// pipelineValue is null where the asker's CRM role hides deal value.
+type Summary = { leads: number; openDeals: number; wonDeals: number; pipelineValue: string | null };
 type ReportTab = "library" | "my" | "scheduled";
 export default function AnalyticsPage() {
   const { workspaceId } = useWorkspace();
@@ -155,7 +156,7 @@ function ReportView({ definition, found, readable, periodLabel, periodKey, loadi
   // Without the company's records (a role without Portfolio access), the two sales reports read the CRM summary.
   const sales = useApi<Summary>(!readable && definition.endpoint === "/business/reports/summary" ? definition.endpoint : null);
   const summaryData = sales.data;
-  const legacy = summaryData && definition.id === "sales-summary" ? [["Leads", String(summaryData.leads)], ["Open deals", String(summaryData.openDeals)], ["Won deals", String(summaryData.wonDeals)], ["Pipeline", summaryData.pipelineValue]] : summaryData && definition.id === "sales-pipeline" ? [["Open deals", String(summaryData.openDeals)], ["Pipeline", summaryData.pipelineValue]] : null;
+  const legacy = summaryData && definition.id === "sales-summary" ? [["Leads", String(summaryData.leads)], ["Open deals", String(summaryData.openDeals)], ["Won deals", String(summaryData.wonDeals)], ["Pipeline", summaryData.pipelineValue ?? "Hidden for your role"]] : summaryData && definition.id === "sales-pipeline" ? [["Open deals", String(summaryData.openDeals)], ["Pipeline", summaryData.pipelineValue ?? "Hidden for your role"]] : null;
   const shown: ReportFigures | null = fromRecords ?? (legacy ? { covers: "now", rows: legacy.map(([label, value]) => ({ label, value })) } : null);
   const waiting = !shown && (loading || sales.loading);
   const hasBefore = Boolean(shown?.rows.some((row) => row.before !== undefined));

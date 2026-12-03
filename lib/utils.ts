@@ -6,6 +6,12 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** What a plain object holds under its own key, never what every object inherits ("constructor",
+ * "toString"): for keys that come from an address, such as ?view=. */
+export function ownValue<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 /** Money in the company's currency (rupees); compact by default: ₹4.2L, ₹1.30Cr, ₹12.5K. */
 export function formatCurrencyINR(amount: number, compact = true): string {
   if (!compact) return formatMoney(amount);

@@ -29,7 +29,7 @@ import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
 import { coIcon, type CustomObject } from "@/lib/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
-import { managesBusiness, mayOpenWorkspace, PORTFOLIO_ROLES } from "@/lib/access";
+import { managesBusiness, mayOpenWorkspace, seesPortfolio } from "@/lib/access";
 import { TeamChatSidebarList } from "@/components/team/chat-list";
 import {
   DropdownMenu,
@@ -387,7 +387,7 @@ export function SidebarNav({
       </nav>}
 
       {/* A real account sees the switcher once it can go somewhere: a second company, or a Portfolio. Hide it until setup is done. */}
-      {setupComplete && (session.tenants.length > 1 || session.tenants.some((item) => PORTFOLIO_ROLES.includes(item.role))) && <LiveCompanySwitcher inPortfolio={workspaceId === "portfolio"} collapsed={collapsed} />}
+      {setupComplete && (session.tenants.length > 1 || seesPortfolio(session.tenants)) && <LiveCompanySwitcher inPortfolio={workspaceId === "portfolio"} collapsed={collapsed} />}
 
     </>
   );

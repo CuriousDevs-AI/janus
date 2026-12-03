@@ -227,7 +227,9 @@ class Deal(Base):
     won_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deal_type: Mapped[str] = mapped_column(String(20), default="new", server_default="new")
-    forecast_category: Mapped[str] = mapped_column(String(20), default="pipeline", server_default="pipeline")
+    forecast_category: Mapped[str] = mapped_column(
+        String(20), default="pipeline", server_default="pipeline"
+    )
     forecast_category_locked: Mapped[bool] = mapped_column(default=False, server_default="false")
     next_step: Mapped[str | None] = mapped_column(String(500))
     version: Mapped[int] = mapped_column(Integer, default=1)
@@ -271,11 +273,22 @@ class Activity(Base):
         Index("ix_crm_activities_tenant_contact", "tenant_id", "contact_id"),
         Index("ix_crm_activities_tenant_lead", "tenant_id", "lead_id"),
         Index("ix_crm_activities_tenant_deal", "tenant_id", "deal_id"),
-        Index("ix_crm_activities_tenant_assigned_open", "tenant_id", "assigned_to", "completed_at", "due_at"),
+        Index(
+            "ix_crm_activities_tenant_assigned_open",
+            "tenant_id",
+            "assigned_to",
+            "completed_at",
+            "due_at",
+        ),
         Index("ix_crm_activities_tenant_due", "tenant_id", "due_at"),
-        CheckConstraint("kind IN ('call', 'meeting', 'email', 'task', 'note')", name="ck_crm_activities_kind"),
+        CheckConstraint(
+            "kind IN ('call', 'meeting', 'email', 'task', 'note')", name="ck_crm_activities_kind"
+        ),
         CheckConstraint("priority IN ('low', 'normal', 'high')", name="ck_crm_activities_priority"),
-        CheckConstraint("source IN ('manual', 'follow_up', 'sequence', 'automation', 'ai', 'import')", name="ck_crm_activities_source"),
+        CheckConstraint(
+            "source IN ('manual', 'follow_up', 'sequence', 'automation', 'ai', 'import')",
+            name="ck_crm_activities_source",
+        ),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
     kind: Mapped[str] = mapped_column(String(20))
@@ -302,7 +315,9 @@ class Activity(Base):
     source_key: Mapped[str | None] = mapped_column(String(120))
     reschedule_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
-    next_activity_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("crm_activities.id", ondelete="SET NULL"))
+    next_activity_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("crm_activities.id", ondelete="SET NULL")
+    )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     crm_id: Mapped[int | None] = mapped_column(BigInteger)
     location: Mapped[str] = mapped_column(String(500), default="", server_default="")
@@ -417,6 +432,12 @@ class DealItem(Base):
     )
     # Unit of quantity (UQC) shown on the quote: NOS, KGS, HRS…
     unit: Mapped[str | None] = mapped_column(String(10))
+    # The price book's price for this product and quantity (migration 0470). A unit price below
+    # it counts as a discount. None: the line was not priced from a book.
+    list_price_paise: Mapped[int | None] = mapped_column(BigInteger)
+    price_book_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("crm_price_books.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from janus_api.crm.overview import OVERDUE_FOLLOW_UPS
 from janus_api.portfolio import schemas as portfolio
 from janus_api.portfolio.periods import inr
 
@@ -124,23 +125,26 @@ def findings(company: portfolio.CompanySummary) -> list[Finding]:  # noqa: C901
         )
     if money and company.wonNotInvoiced > 0:
         count, value = company.wonNotInvoiced, _n(company.wonNotInvoicedValue)
+        # Deal value hidden for the reader's CRM role: the deals are counted, not valued.
+        valued = company.wonNotInvoicedValue is not None
+        worth = f", worth {inr(value)}," if valued else ""
         out.append(
             Finding(
                 id="won-not-invoiced",
                 area="money",
                 severity="high",
                 title="Won deals are not invoiced",
-                sees=f"{_plural(count, 'deal')} won this period, worth {inr(value)}, {'has' if count == 1 else 'have'} no invoice raised against {'it' if count == 1 else 'them'}.",
+                sees=f"{_plural(count, 'deal')} won this period{worth} {'has' if count == 1 else 'have'} no invoice raised against {'it' if count == 1 else 'them'}.",
                 matters="Until it is invoiced, won work is not a sale: nobody owes you for it, no GST is accounted, and the clock to get paid has not started.",
                 action="Open each won deal and choose Raise the invoice.",
                 href=_crm("/deals"),
                 plan="Invoice every won deal within a day of winning it.",
                 measure=Measure(
                     label="won but not invoiced",
-                    now=float(value),
+                    now=float(value) if valued else count,
                     target=0,
                     better="lower",
-                    money=True,
+                    money=valued,
                 ),
             )
         )
@@ -302,10 +306,10 @@ def findings(company: portfolio.CompanySummary) -> list[Finding]:  # noqa: C901
                 area="sales",
                 severity="high" if overdue >= 3 else "medium",
                 title="Follow-ups are overdue",
-                sees=f"{_plural(overdue, 'lead')} {'was' if overdue == 1 else 'were'} promised a follow-up on a day that has passed.",
+                sees=f"{_plural(overdue, 'follow-up')} {'is' if overdue == 1 else 'are'} past the day promised: calls, meetings and tasks not done, and leads past their follow-up date with no task.",
                 matters='A buyer who was told "I\'ll call you Tuesday" and did not hear back starts talking to someone else.',
-                action="Call each overdue lead today and log what was said, with the next date.",
-                href=_crm("/leads"),
+                action="Open the overdue follow-ups, call each one today and log what was said, with the next date.",
+                href=OVERDUE_FOLLOW_UPS,
                 plan="Every follow-up happens on the day it was promised.",
                 measure=Measure(label="overdue follow-ups", now=overdue, target=0, better="lower"),
             )

@@ -110,6 +110,12 @@ async def test_an_approved_run_carries_out_its_steps_and_records_each_one(
     run = await client.post(f"/v1/business/automations/{workflow}/run", headers=owner.headers)
     assert run.status_code == 202, run.text
     assert run.json()["status"] == "pending_approval"
+    # Approvals and the Portfolio send the approver to the run itself, on the Workflows page.
+    summary = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    waiting = [a for a in summary["companies"][0]["approvals"] if a["kind"] == "workflow_runs"]
+    assert [(a["count"], a["to"]) for a in waiting] == [
+        (1, "/automations?workspace=business#approvals")
+    ]
     # Nothing happens before someone approves the run.
     assert await run_once(worker) is False
     assert await _messages(client, owner, space) == []

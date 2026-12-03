@@ -41,7 +41,7 @@ const todayIst = () => companyDay();
 const COLUMN_PAGE = 20;
 
 type ViewMode = "board" | "table";
-type StageTotal = { stage: string; count: number; amount: string };
+type StageTotal = { stage: string; count: number; amount: string; unassignedCount: number; unassignedAmount?: string };
 
 // Every filter is in the page link: shareable, and Back returns to the filters before.
 const DEAL_FILTERS = {
@@ -125,6 +125,9 @@ export default function DealsPage() {
   const openKeys = [...totals.keys()].filter((k) => k !== "won" && k !== "lost");
   const openCount = count(openKeys);
   const openValue = sum(openKeys);
+  // Deals nobody owns are in this view but not in a person's own pipeline on Overview and Analytics.
+  const unassignedCount = openKeys.reduce((s, k) => s + (totals.get(k)?.unassignedCount ?? 0), 0);
+  const unassignedValue = openKeys.reduce((s, k) => s + Number(totals.get(k)?.unassignedAmount ?? 0), 0);
   const weighted = openKeys.reduce((s, k) => s + Number(totals.get(k)?.amount ?? 0) * (stageMap.get(k)?.probability ?? 0) / 100, 0);
   const won = count(["won"]);
   const lost = count(["lost"]);
@@ -251,13 +254,17 @@ export default function DealsPage() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
-                <ArrowUpDown className="size-3" />{SORTS.find(([k]) => k === filters.sort)?.[1] ?? "Recently changed"}
+                <ArrowUpDown className="size-3" />{valueHidden && filters.sort === "amount"
+                  // The server lists these in the usual order: by value would tell what the role hides.
+                  ? "Recently changed · deal value hidden for your role"
+                  : SORTS.find(([k]) => k === filters.sort)?.[1] ?? "Recently changed"}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {SORTS.filter(([k]) => !valueHidden || k !== "amount").map(([k, l]) => (
                 <DropdownMenuItem key={k} onSelect={() => setFilters({ sort: k })} className={filters.sort === k ? "font-semibold" : ""}>{l}</DropdownMenuItem>
               ))}
+              {valueHidden && <p className="max-w-[220px] px-2 py-1.5 text-[11px] text-muted-foreground">Sorting by deal value is not offered: deal value is hidden for your role.</p>}
             </DropdownMenuContent>
           </DropdownMenu>
           <div className="hidden h-4 w-px bg-border sm:block" />
@@ -272,6 +279,7 @@ export default function DealsPage() {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[11px] tabular-nums text-muted-foreground sm:px-6">
           <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open deals</span>
           {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>}
+          {unassignedCount > 0 && <span>includes {formatNumber(unassignedCount)} unassigned {unassignedCount === 1 ? "deal" : "deals"}{valueHidden ? "" : ` (${formatCurrencyINR(unassignedValue)})`}</span>}
           {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(weighted)}</span> weighted by stage</span>}
           {winRate !== null && <span><span className="font-semibold text-foreground">{winRate}%</span> won of {formatNumber(won + lost)} closed</span>}
         </div>

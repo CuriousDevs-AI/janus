@@ -1,5 +1,6 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -15,8 +16,14 @@ from janus_api.main import app
 @dataclass
 class Mailbox:
     messages: list[tuple[str, str, str]] = field(default_factory=list)
+    # The files on each message, by its place in `messages` (only messages that carried files).
+    files: dict[int, list[email.Attachment]] = field(default_factory=dict)
 
-    async def send(self, recipient: str, subject: str, body: str) -> None:
+    async def send(
+        self, recipient: str, subject: str, body: str, attachments: Sequence[Any] = ()
+    ) -> None:
+        if attachments:
+            self.files[len(self.messages)] = list(attachments)
         self.messages.append((recipient, subject, body))
 
     def token(self, recipient: str, kind: str) -> str:

@@ -108,20 +108,24 @@ def validate_whatsapp(data: dict) -> ValidationResult:
         expected = len(positions)
         provided = len([p for p in parameters if not p.get("param_name", "").startswith("header_")])
         if provided and provided != expected:
-            r.warnings.append(f"Body has {expected} variable(s) but {provided} parameter(s) are defined.")
+            r.warnings.append(
+                f"Body has {expected} variable(s) but {provided} parameter(s) are defined."
+            )
     else:
         named_vars = re.findall(r"\{\{([a-z_]+)\}\}", body)
         for vname in named_vars:
             if "." in vname:
                 r.errors.append(
                     f"Named parameter '{vname}' contains a dot. "
-                    "Meta named parameters use underscores only (e.g. first_name, not contact.first_name)."
+                    "Meta named parameters use underscores only "
+                    "(e.g. first_name, not contact.first_name)."
                 )
 
     for param in parameters:
         if not param.get("sample_value"):
             r.errors.append(
-                f"Sample value is required for parameter '{param.get('param_name', param.get('position', '?'))}'."
+                "Sample value is required for parameter "
+                f"'{param.get('param_name', param.get('position', '?'))}'."
                 " Meta requires sample values for every variable."
             )
 
@@ -146,9 +150,7 @@ def _validate_auth_template(
             "Remove marketing language from the body."
         )
     if not copy_code and not otp_buttons:
-        r.errors.append(
-            "Authentication templates require a copy-code or OTP button."
-        )
+        r.errors.append("Authentication templates require a copy-code or OTP button.")
     footer = components.get("footer", "")
     if isinstance(footer, str) and footer:
         expire_match = re.search(r"(\d+)", footer)
@@ -182,7 +184,8 @@ def validate_email(data: dict) -> ValidationResult:
             )
         if "{{company_address}}" not in body_html:
             r.warnings.append(
-                "Marketing emails should include the company physical address ({{company_address}})."
+                "Marketing emails should include the company physical address "
+                "({{company_address}})."
             )
 
     body_text = data.get("bodyText", "")

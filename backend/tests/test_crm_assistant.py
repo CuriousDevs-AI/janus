@@ -223,3 +223,44 @@ def test_a_report_table_in_the_model_text_is_dropped() -> None:
     )
     assert assistant.without_table(text) == "Here is your pipeline.\n\nMost value sits in New."
     assert assistant.without_table("| a | b |") == "| a | b |"
+
+
+async def test_invoice_questions_get_finance_figures_or_where_to_look_never_none(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from janus_api.crm import assistant
+
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    raised = await client.post(
+        "/v1/finance/invoices",
+        headers={**owner.headers, "Idempotency-Key": "ask-inv-1"},
+        json={
+            "customer": "Kavya Rao",
+            "customer_company": "",
+            "invoice_date": "2026-10-01",
+            "due_date": "2026-10-31",
+            "same_state": True,
+            "lines": [
+                {"item": "Sarees", "hsn": "5007", "qty": 2, "rate_paise": 500000, "gst_rate": 0}
+            ],
+        },
+    )
+    assert raised.status_code == 201, raised.text
+    number = raised.json()["number"]
+
+    # A role with money: the invoice, what is owed and since when, from Finance.
+    asked = await _ask(
+        client, owner.headers, "Which customers have unpaid invoices and how much do they owe?"
+    )
+    assert asked["mode"] == "rules" and asked["intent"] == "invoices"
+    assert asked["answer"] == "1 invoice unpaid, ₹10,000 in all; 1 is past due, ₹10,000.", asked
+    assert [(i["label"], i["detail"]) for i in asked["items"]] == [
+        (f"{number} · Kavya Rao", "₹10,000 due since 31 Oct 2026")
+    ]
+    # A role without it: where to look, never "no overdue invoices".
+    told = await _ask(client, rep, "Which of my customers have overdue invoices?")
+    assert told["answer"] == assistant.NO_INVOICES_FOR_ROLE and told["items"] == []
+    # Overdue follow-ups are still the CRM's own question.
+    assert assistant.intent_of("overdue follow-ups per rep") == "followups"
+    assert not assistant.INVOICE_WORDS.search("what follow-ups are overdue today")

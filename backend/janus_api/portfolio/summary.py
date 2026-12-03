@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.business import overview as business
-from janus_api.core.db import session_factory
+from janus_api.business import service as business_service
+from janus_api.core.db import side_session_factory
 from janus_api.core.names import party_key
 from janus_api.core.tenancy import set_context
 from janus_api.crm import overview as crm
@@ -24,7 +25,7 @@ from janus_api.it import overview as it
 from janus_api.operations import overview as operations
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
-from janus_api.portfolio import attention, customers, documents, preferences, schemas
+from janus_api.portfolio import attention, cache, customers, documents, preferences, schemas
 from janus_api.portfolio.access import readable_companies
 from janus_api.portfolio.compliance import plan as compliance_plan
 from janus_api.portfolio.compliance.plan import compliance_view
@@ -49,7 +50,13 @@ HR = "/workspace/hr-people"
 FINANCE = "/workspace/finance-accounting"
 # Each kind of approval: its name for many and for one, and where it is decided.
 APPROVALS: dict[str, tuple[str, str, str]] = {
-    "leave": ("Leave requests", "Leave request", f"{HR}?view=approvals&workspace=hr-people"),
+    # The leave list's open requests, with who waits on whom: HR's Approvals view is the
+    # signed-in person's own queue, empty for anyone who is not the approver.
+    "leave": (
+        "Leave requests",
+        "Leave request",
+        f"{HR}?view=leave&workspace=hr-people&status=open",
+    ),
     "claims": ("Expense claims", "Expense claim", f"{HR}?view=expenses&workspace=hr-people"),
     "funds": (
         "Fund requests",
@@ -86,7 +93,12 @@ APPROVALS: dict[str, tuple[str, str, str]] = {
         "IT change",
         "/workspace/it-infrastructure?workspace=it-infrastructure",
     ),
-    "workflow_runs": ("Workflow runs", "Workflow run", "/approvals"),
+    # The Workflows page lists each waiting run with Approve and Turn down (#approvals).
+    "workflow_runs": (
+        "Workflow runs",
+        "Workflow run",
+        "/automations?workspace=business#approvals",
+    ),
 }
 
 
@@ -366,8 +378,15 @@ async def company_summary(
     out.complianceSetUp = compliance_plan.set_up(comp_plan_obj, reg)
     out.unfiledCount = sum(due.status == "overdue" for due in everything)
     out.unfiledSince = since.isoformat()
-    if money and comp_plan_obj.gstFiling != "none":
-        out.gst = await gst_position(db, tenant_id, today, comp_plan_obj.gstin)
+    if money:
+        # GST charged on invoices is owed whether or not the returns are set up in Compliance. A
+        # company with no filing set up that charged none (input credit alone is not claimable
+        # without registering) has no position to show.
+        gst = await gst_position(db, tenant_id, today, comp_plan_obj.gstin)
+        if comp_plan_obj.gstFiling != "none" or any(
+            Decimal(month.output) for month in (gst.lastMonth, gst.thisMonth)
+        ):
+            out.gst = gst
     if money and comp_plan_obj.tds:
         out.tds = await tds_month(db, tenant_id, today, everything)
     if not out.complianceSetUp and (staff.headcount or sales.leads or out.money):
@@ -375,16 +394,23 @@ async def company_summary(
             out.attention,
             "high" if staff.headcount else "medium",
             "Compliance not set up: no filings are tracked"
-            + (f" for {staff.headcount} people on the payroll" if staff.headcount else ""),
+            + (
+                f" for {staff.headcount} {'person' if staff.headcount == 1 else 'people'}"
+                " on the payroll"
+                if staff.headcount
+                else ""
+            ),
             "/portfolio?view=compliance",
         )
     leads_page = "/leads?workspace=crm-sales"
     if overdue:
+        # Follow-ups as CRM counts them (calls, meetings and tasks past their day, and leads past
+        # their date with no task), opening CRM's own list of them.
         out.attention = attention.with_line(
             out.attention,
             "high" if overdue >= 3 else "medium",
-            f"{overdue} lead follow-up{'s are' if overdue != 1 else ' is'} overdue",
-            leads_page,
+            f"{overdue} follow-up{'s are' if overdue != 1 else ' is'} overdue",
+            crm.OVERDUE_FOLLOW_UPS,
         )
     if quiet_count >= 3:
         out.attention = attention.with_line(
@@ -597,6 +623,7 @@ async def books_for(db: AsyncSession, tenant_id: int, start: date, end: date) ->
         profitBeforePayroll=rupees(kept.net_sales - kept.costs, paise=True),
         moneyIn=rupees(flow.collected, paise=True),
         moneyOut=rupees(kept.paid_out, paise=True),
+        paidToSuppliers=rupees(kept.paid_suppliers, paise=True),
     )
 
 
@@ -649,7 +676,7 @@ async def _read_company(
     so the parallel sessions stay read-only and cannot deadlock via FK-check ShareLock waits.
     """
     local_trade: dict[int, Trade] = {}
-    async with session_factory()() as conn:
+    async with side_session_factory()() as conn:
         await set_context(conn, user_id=user_id, tenant_id=tenant_id)
         result = await company_summary(
             conn,
@@ -664,21 +691,43 @@ async def _read_company(
             limits=limits,
             own=own,
         )
+        if await business_service.deal_value_hidden(conn, tenant_id, user_id):
+            result = without_deal_value(result)
     return result, tenant_id, local_trade.get(tenant_id)
 
 
-_summary_cache: dict[str, tuple[float, schemas.PortfolioSummary]] = {}
+def without_deal_value(company: schemas.CompanySummary) -> schemas.CompanySummary:
+    """The company with every CRM deal-value figure removed, for a person whose CRM role hides deal
+    value there (field-level security). Counts stay; the page says "Hidden for your role".
+    Removed before the summary is kept, and the cache is per person, so it never reaches another."""
+    out = company.model_copy(deep=True)
+    out.dealValueHidden = True
+    out.crm.pipelineValue = None
+    out.crm.wonValue = None
+    for reason in out.crm.lostReasons:
+        reason.value = None
+    out.period.current.wonValue = None
+    out.period.previous.wonValue = None
+    if out.sales is not None:
+        for ratios in (out.sales.current, out.sales.previous):
+            ratios.wonValue = None
+            ratios.avgDealSize = None
+    for rep in out.reps:
+        rep.wonValue = None
+    out.wonNotInvoicedValue = None
+    return out
+
+
 _summary_locks: dict[str, asyncio.Lock] = {}
 _SUMMARY_TTL = 15
-_SUMMARY_MAX = 200
 
 
 def invalidate_summary(user_id: int) -> None:
-    """Drop every cached summary for this user so the next read is fresh."""
-    stale = [k for k in _summary_cache if k.startswith(f"{user_id}:")]
-    for k in stale:
-        _summary_cache.pop(k, None)
-        _summary_locks.pop(k, None)
+    """Drop every cached summary for this user so the next read is fresh.
+
+    A committed change to a company already drops every summary that reads it (see cache), so
+    this is only for a change that is not audited."""
+    cache.drop(users=[user_id])
 
 
 # Each recently active person, when they last asked and which company they had open, so the
@@ -690,7 +739,12 @@ def _cache_key(
     user_id: int, current_tenant: int | None, period_key: str, detail: bool, only_current: bool
 ) -> str:
     # The open company is part of the answer (it is marked current), so it is part of the key.
-    return f"{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}"
+    return f"summary:{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}"
+
+
+def _keep(cache_key: str, user_id: int, result: schemas.PortfolioSummary, since: int) -> None:
+    tenants = [int(company.id) for company in result.companies]
+    cache.put(cache_key, user_id, tenants, result, since, _SUMMARY_TTL)
 
 
 _WARM_INTERVAL = 60
@@ -714,8 +768,9 @@ async def summary(
     Each is read on its own connection, in parallel, never across companies. Money is included
     only where the person's role there holds portfolio:finance.
 
-    Results are cached for 15 seconds per person, open company and period so concurrent requests
-    coalesce. A summary for another day (`today` or `as_of`, as reports use) is never cached.
+    Results are kept for 15 seconds per person, open company and period so concurrent requests
+    coalesce, and dropped as soon as any company in them changes (see cache). A summary for
+    another day (`today` or `as_of`, as reports use) is never kept.
     With only_current, only the open company is read: Business Management shows one company and
     should not pay for every other one the person can see.
     """
@@ -734,16 +789,15 @@ async def summary(
     if not only_current:
         _warm_users[user_id] = (time.monotonic(), current_tenant)
     cache_key = _cache_key(user_id, current_tenant, period_key, detail, only_current)
-    now = time.monotonic()
-    cached = _summary_cache.get(cache_key)
-    if cached and now - cached[0] < _SUMMARY_TTL:
-        return cached[1]
-    if cache_key not in _summary_locks:
-        _summary_locks[cache_key] = asyncio.Lock()
-    async with _summary_locks[cache_key]:
-        cached = _summary_cache.get(cache_key)
-        if cached and time.monotonic() - cached[0] < _SUMMARY_TTL:
-            return cached[1]
+    cached = cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary)
+    if cached is not None:
+        return cached
+    lock = _summary_locks.setdefault(cache_key, asyncio.Lock())
+    async with lock:
+        cached = cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary)
+        if cached is not None:
+            return cached
+        since = cache.generation()
         result = await _summary_uncached(
             db,
             user_id,
@@ -755,17 +809,10 @@ async def summary(
             as_of=as_of,
             only_current=only_current,
         )
-        _summary_cache[cache_key] = (time.monotonic(), result)
-        expired = [k for k, (t, _) in _summary_cache.items() if now - t > _SUMMARY_TTL * 4]
-        for k in expired:
-            _summary_cache.pop(k, None)
-            _summary_locks.pop(k, None)
-        if len(_summary_cache) > _SUMMARY_MAX:
-            by_age = sorted(_summary_cache, key=lambda k: _summary_cache[k][0])
-            for k in by_age[: len(_summary_cache) - _SUMMARY_MAX]:
-                _summary_cache.pop(k, None)
-                _summary_locks.pop(k, None)
-        return result
+        _keep(cache_key, user_id, result, since)
+    if not lock.locked():
+        _summary_locks.pop(cache_key, None)
+    return result
 
 
 async def _summary_uncached(
@@ -790,10 +837,12 @@ async def _summary_uncached(
     # closed before the parallel reads, so it cannot hold a transaction lock they wait on.
     resolved: list[tuple[int, org.Company, list[str]]] = []  # (tenant_id, company, permissions)
     names: set[str] = set()
-    async with session_factory()() as setup:
+    async with side_session_factory()() as setup:
         await set_context(setup, user_id=user_id, tenant_id=current_tenant)
         limits = (await preferences.read(setup, user_id)).thresholds
-        readable = await readable_companies(setup, user_id)
+        # Business Management inside a sandbox reads that sandbox; the Portfolio never does.
+        keep = current_tenant if only_current else None
+        readable = await readable_companies(setup, user_id, keep)
         for tenant_id in readable:
             await set_context(setup, user_id=user_id, tenant_id=tenant_id)
             _, role = await org_service.membership(setup, user_id, tenant_id)
@@ -826,7 +875,10 @@ async def _summary_uncached(
         )
     )
     companies = []
-    for item, tid, trade_item in results:
+    for (item, tid, trade_item), (_, _, perms) in zip(results, resolved, strict=True):
+        # Opening balances become Finance invoices and bills, so only a role that records bills
+        # there is offered them (portfolio/history.py).
+        item.recordsBills = "billing:manage" in perms
         companies.append(item)
         if trade_item is not None:
             trade[tid] = trade_item
@@ -858,13 +910,13 @@ async def _warm_loop() -> None:
             _warm_users.pop(uid, None)
         for user_id, (_, tenant) in list(_warm_users.items()):
             for period_key in ("month",):
-                cache_key = _cache_key(user_id, tenant, period_key, True)
-                cached = _summary_cache.get(cache_key)
-                if cached and now - cached[0] < _SUMMARY_TTL:
+                cache_key = _cache_key(user_id, tenant, period_key, True, False)
+                if cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary) is not None:
                     continue
                 try:
+                    since = cache.generation()
                     result = await _summary_uncached(None, user_id, tenant, None, period_key)
-                    _summary_cache[cache_key] = (time.monotonic(), result)
+                    _keep(cache_key, user_id, result, since)
                 except Exception:
                     log.debug("portfolio warm-up failed for user %s", user_id, exc_info=True)
 

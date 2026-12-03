@@ -28,8 +28,8 @@ import { cn, formatDateTime } from "@/lib/utils";
 import { LEAD_STAGES as stages, stageLabel as label, stageBadgeVariant } from "@/lib/lead-stages";
 import { SourceBadge } from "@/components/shared/source-badge";
 import { followUpWords, isDue } from "@/components/crm/follow-up";
+import { phoneParts } from "@/lib/phone";
 import { LeadScoreBadge } from "./lead-score-badge";
-import { phoneParts } from "./lead-helpers";
 import type { Row, OptionalColumn, SortKey } from "./types";
 
 function EditableValue({

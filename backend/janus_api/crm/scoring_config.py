@@ -103,8 +103,16 @@ def _model_out(active: ActiveModel) -> dict[str, Any]:
 
 def _learned_out(row: ScoringLearned | None) -> dict[str, Any]:
     if row is None:
-        return {"status": "waiting", "won": 0, "lost": 0, "trainedAt": None, "requested": False,
-                "minWon": scoring_learn.MIN_WON, "minLost": scoring_learn.MIN_LOST, "metrics": {}}
+        return {
+            "status": "waiting",
+            "won": 0,
+            "lost": 0,
+            "trainedAt": None,
+            "requested": False,
+            "minWon": scoring_learn.MIN_WON,
+            "minLost": scoring_learn.MIN_LOST,
+            "metrics": {},
+        }
     return {
         "status": row.status,
         "won": row.won,
@@ -214,9 +222,7 @@ async def history(db: AsyncSession, tenant_id: int, raw_key: str) -> list[dict[s
         )
     ).all()
     names = await _user_names(db, {r.created_by for r in rows if r.created_by})
-    return [
-        {**(_version_out(r, names) or {}), "rules": r.rules} for r in rows
-    ]
+    return [{**(_version_out(r, names) or {}), "rules": r.rules} for r in rows]
 
 
 def _candidate(key: int, data: ModelIn, resolver: Resolver, version: int) -> ActiveModel:

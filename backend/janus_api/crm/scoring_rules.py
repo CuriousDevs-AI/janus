@@ -317,9 +317,7 @@ def evaluate(
     keep = fade(rules.decay, days)
     if keep < 1.0 and rules.decay is not None:
         faded = [
-            p
-            for p in parts
-            if p.points > 0 and (rules.decay.appliesTo == "all" or p.engagement)
+            p for p in parts if p.points > 0 and (rules.decay.appliesTo == "all" or p.engagement)
         ]
         lost = sum(p.points for p in faded) * (1.0 - keep)
         if lost:
@@ -358,9 +356,7 @@ def grade_for(score: int, hot_at: int, warm_at: int) -> Grade:
 def top_reasons(parts: list[Contribution], n: int = 3) -> list[dict[str, object]]:
     """The few biggest pushes up or down, largest first: "why this score"."""
     ranked = sorted(parts, key=lambda p: (-abs(p.points), p.key))
-    return [
-        {"key": p.key, "label": p.label, "points": round(p.points, 1)} for p in ranked[:n]
-    ]
+    return [{"key": p.key, "label": p.label, "points": round(p.points, 1)} for p in ranked[:n]]
 
 
 SOURCE_WORDS = {

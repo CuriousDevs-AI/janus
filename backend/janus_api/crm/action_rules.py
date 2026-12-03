@@ -607,6 +607,20 @@ async def _choose(
     what: str,
 ) -> tuple[acts.Rec | None, Plan | None]:
     """The one record meant, or the plan that asks which (or says none was found)."""
+    from janus_api.crm.field_security import current
+
+    if (
+        "deal" in kinds
+        and "amount" in current().hidden
+        and not REF.search(q)
+        and BIGGEST_DEAL.search(q)
+    ):
+        # Picking the biggest deal would tell its value's rank to a role that may not see it.
+        return None, Plan(
+            "Deal value is hidden for your role, so I can't tell which deal is biggest. Tell me"
+            " the deal by name, or as “deal #12”.",
+            None,
+        )
     found, named = await resolve(db, asker, q, words, kinds)
     if len(found) == 1:
         return found[0], None

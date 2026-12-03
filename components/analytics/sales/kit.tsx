@@ -310,7 +310,8 @@ function DrillSheet({ target, onClose }: { target: DrillTarget | null; onClose: 
   const words = data ? KIND_WORDS[data.kind] : ["record", "records"];
   const range = target?.range ?? filters;
   const sum = state.rows.reduce((acc, r) => acc + (r.amount ? Number(r.amount) : 0), 0);
-  const showsMoney = state.rows.some((r) => r.amount !== null);
+  // A role that hides deal value gets no amount at all (the server leaves it out).
+  const showsMoney = state.rows.some((r) => r.amount != null);
   return (
     <Sheet open={target !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="sm:max-w-lg">
@@ -333,7 +334,7 @@ function DrillSheet({ target, onClose }: { target: DrillTarget | null; onClose: 
                     <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{[row.detail, row.stage, row.owner].filter(Boolean).join(" · ")}</p>
                     <p className="mt-0.5 text-[11px] text-muted-foreground">{istTime(row.at)}{row.minutes !== null && row.kind === "lead" ? ` · first contact after ${minutes(row.minutes)}` : row.minutes !== null && row.kind === "chat" ? ` · waited ${minutes(row.minutes)}` : ""}</p>
                   </div>
-                  {row.amount !== null && <span className="shrink-0 text-sm font-semibold tabular-nums">{inr(row.amount)}</span>}
+                  {row.amount != null && <span className="shrink-0 text-sm font-semibold tabular-nums">{inr(row.amount)}</span>}
                 </Link>
               </li>
             ))}

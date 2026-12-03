@@ -28,6 +28,7 @@ import { linkedLabel, useCrmLinkOptions } from "@/lib/record-links";
 import { RecordDocuments } from "@/components/shared/record-documents";
 import { TrailPanel } from "@/components/shared/audit-trail-panel";
 import { formatMoney } from "@/lib/format";
+import { ownValue } from "@/lib/utils";
 
 const money = (value: number) => formatMoney(value);
 const selectClass = "h-9 w-full rounded-md border border-input bg-surface px-3 text-sm";
@@ -49,18 +50,19 @@ export function OperationsWorkspace() {
   const me = session.user.name ?? session.user.email ?? "You";
   const titles: Record<string, string> = { overview: "Operations overview", products: "Products & stock", inventory: "Inventory by location", orders: "Dispatch & returns", warehouses: "Warehouses & locations", "purchase-orders": "Purchase orders", vendors: "Vendors", procurement: "Requisitions", counts: "Physical count", transfers: "Transit transfers", reports: "Operations reports", workflows: "Workflows" };
 
-  if (view in comingSoon) {
+  const soon = ownValue(comingSoon, view);
+  if (soon) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Coming soon" description="Operations & Inventory" />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{comingSoon[view]}</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{soon}</CardContent></Card></div>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col">
-      <PageHeader title={titles[view] ?? "Operations overview"} description="Items, stock by location and batch, dispatches and returns. Stock never goes negative." />
+      <PageHeader title={ownValue(titles, view) ?? "Operations overview"} description="Items, stock by location and batch, dispatches and returns. Stock never goes negative." />
       <div className="flex flex-col gap-4 px-6 pb-10">
         {view === "products" && <ProductsView />}
         {view === "inventory" && <InventoryView me={me} />}

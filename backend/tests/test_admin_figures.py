@@ -25,4 +25,5 @@ async def test_an_admin_reads_the_company_figures_but_does_not_share_them(
 
     # An agent still has no figures.
     agent = await accept_new(client, await invite(client, mailbox, owner, "agent@example.com"))
-    assert not (await client.get("/v1/portfolio/summary", headers=agent)).json()["companies"]
+    # No Portfolio permission: the summary is refused outright, as the menu hides it.
+    assert (await client.get("/v1/portfolio/summary", headers=agent)).status_code == 403

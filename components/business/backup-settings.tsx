@@ -28,7 +28,7 @@ type Overview = { backups: Backup[]; schedule: Schedule; leftOut: { group: strin
 type Job = {
   id: string; kind: string; status: "queued" | "running" | "done" | "failed"; targetCompanyId: string; targetCompanyName: string;
   backupId: string | null; sample: boolean; rowsDone: number; tablesDone: number; tablesTotal: number;
-  result: { rows_restored?: number; rows_left_out?: number; files?: number }; error: string | null; createdAt: string; finishedAt: string | null;
+  result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number }; error: string | null; createdAt: string; finishedAt: string | null;
 };
 type SandboxState = {
   isSandbox: boolean;
@@ -264,6 +264,7 @@ function JobsCard({ jobs }: { jobs: Job[] }) {
         {when(job.createdAt)}
         {job.status === "done" && job.result.rows_restored !== undefined ? ` · ${job.result.rows_restored.toLocaleString("en-IN")} records${job.result.files ? `, ${job.result.files} files` : ""}` : ""}
         {job.status === "done" && job.result.rows_left_out ? ` · ${job.result.rows_left_out.toLocaleString("en-IN")} left out (they pointed at something not in the backup)` : ""}
+        {job.status === "done" && job.result.links_cleared ? ` · ${job.result.links_cleared.toLocaleString("en-IN")} ${job.result.links_cleared === 1 ? "setting" : "settings"} in workflows, layouts or reports cleared (they named something not in the backup)` : ""}
         {job.status === "failed" ? ` · ${job.error ?? "It did not finish; nothing was changed."}` : ""}
       </span>
     </li>)}</ul>
@@ -292,14 +293,23 @@ function SandboxCard({ state, loading, error, onChange }: { state: SandboxState 
     <SelectContent><SelectItem value="sample">A sample of records</SelectItem><SelectItem value="all">All records</SelectItem></SelectContent>
   </Select>;
   const box = state.sandbox;
+  // The newest copy into the sandbox (made or reset): it is ready only once that copy is done.
+  const copy = box ? state.jobs.find((job) => job.targetCompanyId === box.id && (job.kind === "sandbox_copy" || job.kind === "sandbox_reset")) : undefined;
+  const reset = () => act("/business/sandbox/reset", "POST", "Copying into the sandbox again.", { records });
   return <SectionCard title="Sandbox" description={description}>
     {box ? <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border border-warning/40 bg-warning-muted p-3 text-sm">
         <span><span className="flex items-center gap-2 font-medium"><FlaskConical className="size-3.5" />{box.name}</span><span className="text-xs text-muted-foreground">{box.copy === "all" ? "All records" : "A sample of records"} · made {when(box.createdAt)}{box.resetAt ? ` · reset ${when(box.resetAt)}` : ""}</span></span>
-        <Button size="sm" onClick={() => void open(box.id, box.name)}>Open sandbox</Button>
+        {copy?.status === "failed" ? null
+          : copy && copy.status !== "done" ? <span className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" aria-hidden />Copying, {copy.tablesDone} of {copy.tablesTotal || "…"} kinds of records</span>
+          : <Button size="sm" onClick={() => void open(box.id, box.name)}>Open sandbox</Button>}
       </div>
+      {copy?.status === "failed" && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border border-danger/40 bg-danger-muted p-3 text-sm">
+        <span><span className="font-medium">The copy into the sandbox failed.</span> <span className="text-muted-foreground">{copy.error ?? "It did not finish."} The sandbox is empty until a copy finishes.</span></span>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void reset()}><RotateCcw />Try again</Button>
+      </div>}
       <SettingRow label="Reset" description="Throw away everything in the sandbox and copy this company into it again.">
-        <div className="flex flex-wrap gap-2">{recordChoice}<Button size="sm" variant="outline" disabled={busy} onClick={() => { if (window.confirm("Reset the sandbox? Everything done in it is replaced with a fresh copy.")) void act("/business/sandbox/reset", "POST", "Resetting the sandbox.", { records }); }}><RotateCcw />Reset</Button></div>
+        <div className="flex flex-wrap gap-2">{recordChoice}<Button size="sm" variant="outline" disabled={busy} onClick={() => { if (window.confirm("Reset the sandbox? Everything done in it is replaced with a fresh copy.")) void reset(); }}><RotateCcw />Reset</Button></div>
       </SettingRow>
       <SettingRow label="Delete" description="Nobody can open it any more and its records are removed. This company is not touched.">
         <Button size="sm" variant="destructive" disabled={busy} onClick={() => { if (window.confirm(`Delete “${box.name}”? It cannot be brought back.`)) void act("/business/sandbox", "DELETE", "Sandbox deleted."); }}><Trash2 />Delete sandbox</Button>

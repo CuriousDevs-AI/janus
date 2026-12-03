@@ -5,29 +5,67 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-
 Channel = Literal["email", "whatsapp", "instagram"]
 TemplateStatus = Literal[
-    "draft", "active", "ready", "submitted", "pending_review",
-    "approved", "rejected", "paused", "disabled", "archived",
+    "draft",
+    "active",
+    "ready",
+    "submitted",
+    "pending_review",
+    "approved",
+    "rejected",
+    "paused",
+    "disabled",
+    "archived",
 ]
 
 WHATSAPP_CATEGORIES = ("marketing", "utility", "authentication")
 EMAIL_CATEGORIES = (
-    "follow_up", "introduction", "proposal", "thank_you", "reminder",
-    "welcome", "onboarding", "invoice", "meeting", "support", "general",
+    "follow_up",
+    "introduction",
+    "proposal",
+    "thank_you",
+    "reminder",
+    "welcome",
+    "onboarding",
+    "invoice",
+    "meeting",
+    "support",
+    "general",
 )
 INSTAGRAM_CATEGORIES = ("quick_reply", "greeting", "follow_up", "general")
 
 SUPPORTED_LANGUAGES = {
-    "en": "English", "en_US": "English (US)", "en_GB": "English (UK)",
-    "hi": "Hindi", "es": "Spanish", "fr": "French", "de": "German",
-    "pt_BR": "Portuguese (BR)", "ar": "Arabic", "zh_CN": "Chinese (Simplified)",
-    "ja": "Japanese", "ko": "Korean", "it": "Italian", "nl": "Dutch",
-    "ru": "Russian", "tr": "Turkish", "id": "Indonesian", "ms": "Malay",
-    "th": "Thai", "vi": "Vietnamese", "pl": "Polish", "uk": "Ukrainian",
-    "ta": "Tamil", "te": "Telugu", "bn": "Bengali", "mr": "Marathi",
-    "gu": "Gujarati", "kn": "Kannada", "ml": "Malayalam", "pa": "Punjabi",
+    "en": "English",
+    "en_US": "English (US)",
+    "en_GB": "English (UK)",
+    "hi": "Hindi",
+    "es": "Spanish",
+    "fr": "French",
+    "de": "German",
+    "pt_BR": "Portuguese (BR)",
+    "ar": "Arabic",
+    "zh_CN": "Chinese (Simplified)",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "it": "Italian",
+    "nl": "Dutch",
+    "ru": "Russian",
+    "tr": "Turkish",
+    "id": "Indonesian",
+    "ms": "Malay",
+    "th": "Thai",
+    "vi": "Vietnamese",
+    "pl": "Polish",
+    "uk": "Ukrainian",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "bn": "Bengali",
+    "mr": "Marathi",
+    "gu": "Gujarati",
+    "kn": "Kannada",
+    "ml": "Malayalam",
+    "pa": "Punjabi",
 }
 
 CRM_VARIABLES = [
@@ -52,6 +90,7 @@ CRM_VARIABLES = [
 
 # --- WhatsApp component schemas ---
 
+
 class WhatsAppButton(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["quick_reply", "url", "phone_number"]
@@ -75,6 +114,7 @@ class WhatsAppComponents(BaseModel):
 
 
 # --- Create/Update schemas ---
+
 
 class TemplateCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -121,6 +161,7 @@ class TemplateUpdateIn(BaseModel):
 
 
 # --- Output schemas ---
+
 
 class TemplateOut(BaseModel):
     id: str

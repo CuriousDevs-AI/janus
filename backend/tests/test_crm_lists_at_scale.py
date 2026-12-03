@@ -21,6 +21,17 @@ async def _lead(client: httpx.AsyncClient, headers: dict[str, str], name: str, p
     return created.json()
 
 
+def test_a_phone_is_found_as_people_type_it() -> None:
+    from janus_api.core.phones import phone_like
+
+    for typed in ("98765 41201", "+91 98765-41201", "098765 41201", "91 9876541201"):
+        assert phone_like(typed) == "%9876541201%", typed
+    assert phone_like("(98765) 412") == "%98765412%"
+    assert phone_like("+44 20 7946 0958") == "%442079460958%"
+    # Names and short text are matched as typed.
+    assert phone_like("Meera") == "%Meera%" and phone_like("12") == "%12%"
+
+
 async def test_lead_list_counts_filters_and_sorts_on_the_server(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
@@ -65,6 +76,19 @@ async def test_lead_list_counts_filters_and_sorts_on_the_server(
     ] == "4"
     searched = await client.get("/v1/leads?q=meera", headers=owner.headers)
     assert searched.headers["X-Total-Count"] == "1"
+    # A phone as Janus shows it or as people type it finds the lead; so does part of it.
+    for typed, found in (
+        ("98765 43202", "1"),
+        ("+91 98765-43202", "1"),
+        ("098765 43202", "1"),
+        ("98765 432", "5"),
+    ):
+        by_phone = await client.get("/v1/leads", params={"q": typed}, headers=owner.headers)
+        assert by_phone.headers["X-Total-Count"] == found, typed
+    customers = await client.get(
+        "/v1/customers", params={"q": "+91 98765 43202"}, headers=owner.headers
+    )
+    assert [c["name"] for c in customers.json()] == ["Meera"]
     assert (await client.get("/v1/leads?follow_up=bad", headers=owner.headers)).status_code == 422
 
     options = (await client.get("/v1/leads/filter-options", headers=owner.headers)).json()
@@ -121,7 +145,28 @@ async def test_deals_board_totals_paging_and_bulk_changes(
     # Recently changed first.
     assert listed.json()[0]["id"] == deals[-1]["id"]
     board = (await client.get("/v1/deals/board", headers=owner.headers)).json()
-    assert board == [{"stage": "new", "count": 3, "amount": "3900.50"}]
+    assert board == [
+        {
+            "stage": "new",
+            "count": 3,
+            "amount": "3900.50",
+            "unassignedCount": 0,
+            "unassignedAmount": "0.00",
+        }
+    ]
+    # A deal nobody owns is in the board's totals and said apart, as a rep's own pipeline omits it.
+    pooled = await client.post(
+        "/v1/leads/assign",
+        headers=owner.headers,
+        json={"leadIds": [deals[1]["leadId"]], "ownerId": None},
+    )
+    assert pooled.status_code == 200, pooled.text
+    board = (await client.get("/v1/deals/board", headers=owner.headers)).json()
+    assert (board[0]["count"], board[0]["unassignedCount"], board[0]["unassignedAmount"]) == (
+        3,
+        1,
+        "2500.50",
+    )
     assert (await client.get("/v1/deals?q=order 1", headers=owner.headers)).headers[
         "X-Total-Count"
     ] == "1"
@@ -130,7 +175,8 @@ async def test_deals_board_totals_paging_and_bulk_changes(
 
     ids = [d["id"] for d in deals]
     moved = await client.post(
-        "/v1/deals/bulk", headers=owner.headers,
+        "/v1/deals/bulk",
+        headers=owner.headers,
         json={"ids": ids[:2], "action": "stage", "stage": "qualified"},
     )
     assert moved.status_code == 200 and moved.json() == {"changed": 2, "failed": []}
@@ -138,7 +184,8 @@ async def test_deals_board_totals_paging_and_bulk_changes(
     board = {b["stage"]: b for b in totals}
     assert board["qualified"]["count"] == 2 and board["new"]["amount"] == "400.00"
     dated = await client.post(
-        "/v1/deals/bulk", headers=owner.headers,
+        "/v1/deals/bulk",
+        headers=owner.headers,
         json={"ids": ids, "action": "close_date", "expectedCloseAt": "2020-01-31"},
     )
     assert dated.json()["changed"] == 3

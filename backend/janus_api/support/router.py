@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import BigInteger, cast, func, select, text
 
 from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
@@ -33,7 +33,8 @@ CLOSED = {"resolved", "closed"}
 
 class TicketCreate(BaseModel):
     external_key: str = Field(min_length=1, max_length=64)
-    number: str = Field(min_length=2, max_length=20)
+    # Ignored: the server gives the number (next_number), so no two tickets share one.
+    number: str | None = Field(default=None, max_length=20)
     subject: str = Field(min_length=3, max_length=200)
     description: str | None = Field(default=None, max_length=5000)
     priority: Priority
@@ -92,6 +93,20 @@ async def _ticket(db: Db, tenant_id: int, key: str, *, lock: bool = False) -> Su
     return row
 
 
+async def next_number(db: Db, tenant_id: int) -> str:
+    """The company's next ticket number, one above its highest (#1001 for the first). Taken under
+    a lock per company, so two tickets opened at once never get the same one."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"support-ticket-number:{tenant_id}"},
+    )
+    digits = func.nullif(func.regexp_replace(SupportTicket.number, r"\D", "", "g"), "")
+    top = await db.scalar(
+        select(func.max(cast(digits, BigInteger))).where(SupportTicket.tenant_id == tenant_id)
+    )
+    return f"#{max(int(top or 0), 1000) + 1}"
+
+
 @router.get("/tickets", response_model=list[TicketOut])
 async def list_tickets(
     actor: Work,
@@ -128,7 +143,7 @@ async def create_ticket(
     row = SupportTicket(
         tenant_id=tenant_id,
         external_key=data.external_key,
-        number=data.number,
+        number=await next_number(db, tenant_id),
         subject=data.subject.strip(),
         description=(data.description or "").strip() or None,
         priority=data.priority,

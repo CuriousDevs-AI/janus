@@ -1,19 +1,21 @@
-from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 
 from janus_api.ai import service as ai
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
+from janus_api.finance.bills import BillOut
+from janus_api.finance.records import InvoiceOut
 from janus_api.portfolio import (
     access,
     activity,
     ai_keys,
     alerts,
     bank,
+    cache,
     companies,
     customers,
     digest,
@@ -25,6 +27,7 @@ from janus_api.portfolio import (
     logos,
     payroll,
     preferences,
+    registers,
     schemas,
     summary,
     targets,
@@ -42,7 +45,6 @@ async def _portfolio_guard(actor: CurrentActor, db: Db) -> None:
         raise ApiError("forbidden", "You do not have access to the Portfolio.", 403)
 
 
-_digest_cache: dict[int, tuple[datetime, schemas.DigestPreview]] = {}
 _DIGEST_TTL = 300
 
 router = APIRouter(
@@ -120,13 +122,17 @@ async def set_digest(
 
 @router.get("/digest/preview", response_model=schemas.DigestPreview)
 async def digest_preview(actor: CurrentActor, db: Db) -> schemas.DigestPreview:
-    cached = _digest_cache.get(actor.user.id)
-    if cached and (datetime.now(UTC) - cached[0]).total_seconds() < _DIGEST_TTL:
-        return cached[1]
+    # Kept a few minutes, and dropped as soon as any company in it changes.
+    key = f"digest:{actor.user.id}:{actor.session.tenant_id}"
+    cached = cache.get(key, _DIGEST_TTL, schemas.DigestPreview)
+    if cached is not None:
+        return cached
+    since = cache.generation()
+    tenants = await readable_companies(db, actor.user.id)
     message = await digest.build(db, actor.user.id, actor.user.name, actor.session.tenant_id, None)
     if message is None:
         raise ApiError("not_found", "There is no company in your Portfolio yet.", 404)
-    _digest_cache[actor.user.id] = (datetime.now(UTC), message)
+    cache.put(key, actor.user.id, tenants, message, since, _DIGEST_TTL)
     return message
 
 
@@ -687,6 +693,28 @@ async def payroll_run(
     company_id: str, month: schemas.MonthKey, actor: CurrentActor, db: Db
 ) -> schemas.PayrollRunOut:
     return await payroll.preview(db, actor.user.id, actor.session.tenant_id, company_id, month)
+
+
+RegisterLimit = Annotated[int, Query(ge=1, le=200)]
+AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
+
+
+@router.get("/companies/{company_id}/invoices", response_model=list[InvoiceOut])
+async def company_invoices(
+    company_id: str, actor: CurrentActor, db: Db, limit: RegisterLimit = 50, after_id: AfterId = 0
+) -> list[InvoiceOut]:
+    return await registers.invoices(
+        db, actor.user.id, actor.session.tenant_id, company_id, limit, after_id
+    )
+
+
+@router.get("/companies/{company_id}/bills", response_model=list[BillOut])
+async def company_bills(
+    company_id: str, actor: CurrentActor, db: Db, limit: RegisterLimit = 50, after_id: AfterId = 0
+) -> list[BillOut]:
+    return await registers.bills(
+        db, actor.user.id, actor.session.tenant_id, company_id, limit, after_id
+    )
 
 
 @router.post(

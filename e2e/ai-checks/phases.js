@@ -1,4 +1,3 @@
-const { open } = require('./lib');
 const B = (process.env.JANUS_URL || 'http://localhost:3000').replace(/\/$/, '');
 const results = [];
 const check = (phase, name, ok, detail = '') => { results.push({ phase, name, ok, detail: String(detail).replace(/\s+/g, ' ').slice(0, 220) }); console.log(`${ok === null ? 'BLOCKED' : ok ? 'PASS' : 'FAIL'} [${phase}] ${name} — ${String(detail).replace(/\s+/g, ' ').slice(0, 220)}`); };
@@ -18,7 +17,9 @@ const shellOk = async (page, eyebrow, title) => {
 };
 
 (async () => {
-  require('fs').mkdirSync(process.env.SHOTS || 'e2e/.state/ai-shots', { recursive: true });
+  const { open } = (await import('./lib.js')).default;
+  const fs = await import('node:fs');
+  fs.mkdirSync(process.env.SHOTS || 'e2e/.state/ai-shots', { recursive: true });
   const { browser, ctx, page, errors } = await open();
   const want = (p) => !process.env.ONLY || process.env.ONLY.split(',').some((x) => p.startsWith(x));
   const step = async (phase, name, fn) => { if (!want(phase)) return; try { await fn(); } catch (e) { check(phase, name, false, 'threw: ' + e.message); await page.screenshot({ path: `${process.env.SHOTS || 'e2e/.state/ai-shots'}/fail_${phase}_${name.replace(/\W+/g, '_').slice(0, 40)}.png` }).catch(() => {}); } };
@@ -276,7 +277,8 @@ const shellOk = async (page, eyebrow, title) => {
   });
   if (!process.env.SKIP_BACKEND_DOWN) await step('P10', 'backend down', async () => {
     await go(page, '/ai?workspace=crm-sales');
-    const pid = require('child_process').execSync("pgrep -f '.venv/bin/uvicorn janus_api'").toString().trim().split('\n')[0]; process.kill(Number(pid), 'SIGSTOP');
+    const { execSync } = await import('node:child_process');
+    const pid = execSync("pgrep -f '.venv/bin/uvicorn janus_api'").toString().trim().split('\n')[0]; process.kill(Number(pid), 'SIGSTOP');
     try {
       await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: 'This financial year' }).click();
       await page.waitForTimeout(12000);
@@ -339,7 +341,7 @@ const shellOk = async (page, eyebrow, title) => {
   });
 
   console.log('\nconsole/page errors:', [...new Set(errors)].slice(0, 15).join('\n'));
-  require('fs').writeFileSync((process.env.SHOTS || 'e2e/.state/ai-shots') + '/results.json', JSON.stringify(results, null, 1));
+  fs.writeFileSync((process.env.SHOTS || 'e2e/.state/ai-shots') + '/results.json', JSON.stringify(results, null, 1));
   const c = (v) => results.filter((r) => r.ok === v).length;
   console.log(`\nSUMMARY pass=${c(true)} fail=${c(false)} blocked=${c(null)}`);
   await browser.close();

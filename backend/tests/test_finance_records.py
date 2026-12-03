@@ -88,6 +88,27 @@ async def test_other_state_invoices_charge_igst(
     assert created.json()["cgst_paise"] == 0 and created.json()["sgst_paise"] == 0
 
 
+async def test_the_invoices_of_given_deals_are_listed_for_the_new_invoice_dialog(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    await _invoice(client, owner, "no-deal")
+    billed = await client.post(
+        "/v1/finance/invoices",
+        headers={**owner.headers, **_key("deal-7")},
+        json={**INVOICE, "deal_ref": "7"},
+    )
+    assert billed.status_code == 201, billed.text
+    listed = (await client.get("/v1/finance/invoices?deals=7,8", headers=owner.headers)).json()
+    assert [(i["number"], i["deal_ref"], i["due_paise"]) for i in listed] == [
+        (billed.json()["number"], "7", TOTAL)
+    ]
+    assert (await client.get("/v1/finance/invoices?deals=8", headers=owner.headers)).json() == []
+    assert len((await client.get("/v1/finance/invoices", headers=owner.headers)).json()) == 2
+    bad = await client.get("/v1/finance/invoices?deals=7;drop", headers=owner.headers)
+    assert bad.status_code == 422
+
+
 async def test_payments_reduce_what_is_due_and_a_retry_books_once(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
@@ -292,3 +313,38 @@ async def test_another_company_cannot_see_or_pay_the_invoice(
     assert paid.status_code == 404
     listed = (await client.get("/v1/finance/invoices", headers=owner.headers)).json()
     assert listed[0]["paid_paise"] == 0
+
+
+async def test_petty_cash_pays_an_expense_with_its_gst(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    topped = await client.post(
+        "/v1/finance/petty-cash",
+        headers=owner.headers,
+        json={"date": "2026-10-01", "amount": "1000"},
+    )
+    assert topped.status_code == 201, topped.text
+    expense = {
+        "date": "2026-10-02",
+        "category": "Travel",
+        "payee": "Auto fare",
+        "gstRate": 18,
+        "paidFrom": "petty cash",
+    }
+    # ₹900 with 18% GST is ₹1,062 out of the till: more than the ₹1,000 float.
+    short = await client.post(
+        "/v1/finance/expenses", headers=owner.headers, json={**expense, "amount": "900"}
+    )
+    assert short.status_code == 422, short.text
+    assert "₹1,062.00" in short.json()["error"]["message"]
+    paid = await client.post(
+        "/v1/finance/expenses", headers=owner.headers, json={**expense, "amount": "500"}
+    )
+    assert paid.status_code == 201, paid.text
+    # ₹590 left the till, so ₹410 is in hand and ₹400 with GST no longer fits.
+    again = await client.post(
+        "/v1/finance/expenses", headers=owner.headers, json={**expense, "amount": "400"}
+    )
+    assert again.status_code == 422, again.text
+    assert "Petty cash has ₹410.00" in again.json()["error"]["message"]

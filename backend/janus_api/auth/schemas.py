@@ -162,6 +162,12 @@ class SessionOut(BaseModel):
     current: bool
 
 
+class Sessions(BaseModel):
+    # The most recently used, the current one first; `total` counts every live one.
+    items: list[SessionOut]
+    total: int
+
+
 class Message(BaseModel):
     message: str
 

@@ -140,9 +140,7 @@ def current_period(
     return Period(key=label, label=label, start=s, end=e, kind="fy")
 
 
-def period_containing(
-    d: date, kind: str, fiscal_year_start: str = "04-01"
-) -> Period:
+def period_containing(d: date, kind: str, fiscal_year_start: str = "04-01") -> Period:
     """The period (month/quarter/fy) that contains a given date."""
     fm, _ = _parse_fy_start(fiscal_year_start)
     if kind == "month":

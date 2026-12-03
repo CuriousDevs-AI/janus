@@ -10,6 +10,8 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
+from janus_api.portfolio import schemas
+from janus_api.portfolio.attention import attention
 from janus_api.portfolio.compliance.due_dates import Profile, dues, status
 from janus_api.portfolio.digest import day, next_due
 from janus_api.portfolio.digest import run_once as digest_once
@@ -330,6 +332,57 @@ async def test_group_finance_sees_money_and_a_co_owner_stays_on_removal(
     view = (await client.get("/v1/portfolio/summary", headers=finance)).json()["companies"]
     assert view[0]["money"]["receivable"] == "0.00"
 
+    # Group finance sees money and changes nothing: every write is refused before it is made.
+    url = f"/v1/portfolio/companies/{owner.tenant_id}"
+    last = (today_ist().replace(day=1) - timedelta(days=1)).replace(day=1)
+    doc = await client.post(
+        f"{url}/documents", headers=owner.headers, json={"kind": "licence", "name": "Licence"}
+    )
+    document = f"{url}/documents/{doc.json()['id']}"
+    writes: list[tuple[str, str, dict[str, Any]]] = [
+        ("PUT", f"{url}/registration", {"json": {}}),
+        ("PUT", f"{url}/compliance", {"json": {"gstFiling": "monthly"}}),
+        ("PUT", f"{url}/filings/gstr3b_{last:%Y-%m}", {"json": {"filedOn": f"{last:%Y-%m}-20"}}),
+        ("DELETE", f"{url}/filings/gstr3b_{last:%Y-%m}", {}),
+        ("POST", f"{url}/payroll", {"json": {"month": f"{last:%Y-%m}"}}),
+        (
+            "POST",
+            f"{url}/bank-statement",
+            {"json": {"account": "HDFC", "rows": [{"date": f"{last:%Y-%m}-02", "amount": "1"}]}},
+        ),
+        (
+            "POST",
+            f"{url}/history",
+            {"json": {"source": "tally", "months": [{"month": f"{last:%Y-%m}", "sales": "1"}]}},
+        ),
+        (
+            "POST",
+            f"{url}/history/customers",
+            {
+                "json": {
+                    "source": "tally",
+                    "rows": [{"month": f"{last:%Y-%m}", "customer": "Sai", "sales": "1"}],
+                }
+            },
+        ),
+        ("POST", f"{url}/documents", {"json": {"kind": "licence", "name": "Other"}}),
+        ("PUT", document, {"json": {"kind": "licence", "name": "Renamed"}}),
+        ("PUT", f"{document}/file", {"files": {"file": ("a.pdf", b"%PDF-1.4", "application/pdf")}}),
+        ("DELETE", f"{document}/file", {}),
+        ("DELETE", document, {}),
+        ("PUT", f"{url}/logo", {"files": {"file": ("l.png", b"\x89PNG\r\n\x1a\n", "image/png")}}),
+        ("DELETE", f"{url}/logo", {}),
+    ]
+    for method, path, body in writes:
+        refused = await client.request(method, path, headers=finance, **body)
+        assert refused.status_code == 403, (method, path, refused.text)
+    after = (await client.get("/v1/portfolio/summary", headers=finance)).json()["companies"][0]
+    assert after["registration"] is None and after["complianceSetUp"] is False
+    assert [item["name"] for item in after["documents"]] == ["Licence"]
+    # Reading what a payroll would post stays open to her.
+    preview = await client.get(f"{url}/payroll/{last:%Y-%m}", headers=finance)
+    assert preview.status_code == 200, preview.text
+
     await client.post(
         "/v1/portfolio/access",
         headers=owner.headers,
@@ -438,6 +491,31 @@ async def test_the_period_counts_what_happened_in_it(
     assert figures["period"]["current"]["invoiced"] is None
     assert figures["period"]["current"]["leads"] == 1
 
+    # Group finance traces the figures to the documents behind them, and changes none of them.
+    await client.post(
+        "/v1/portfolio/access",
+        headers=owner.headers,
+        json={"email": "cfo@example.com", "role": "group_finance"},
+    )
+    finance = await _join(client, mailbox, "cfo@example.com")
+    company = f"/v1/portfolio/companies/{owner.tenant_id}"
+    invoices = await client.get(f"{company}/invoices?limit=10", headers=finance)
+    assert invoices.status_code == 200, invoices.text
+    assert [(row["number"], row["due_paise"]) for row in invoices.json()] == [
+        (invoice.json()["number"], 75000)
+    ]
+    assert (await client.get(f"{company}/invoices?after_id=1", headers=finance)).json() == []
+    bills = await client.get(f"{company}/bills", headers=finance)
+    assert bills.status_code == 200 and bills.json() == []
+    for path in ("invoices", "bills"):
+        assert (await client.get(f"{company}/{path}", headers=analyst)).status_code == 403
+    refused = await client.post(
+        f"/v1/finance/invoices/{invoice.json()['id']}/payments",
+        headers={**finance, "Idempotency-Key": "p-pay-cfo"},
+        json={"amount_paise": 100, "method": "UPI", "reference": "x", "paid_on": str(today)},
+    )
+    assert refused.status_code == 403
+
 
 def test_the_digest_goes_out_on_monday_morning_in_india() -> None:
     ist = ZoneInfo("Asia/Kolkata")
@@ -463,7 +541,9 @@ async def test_the_digest_setting_and_what_it_says(
     owner = await signup(client, mailbox)
     agent = await accept_new(client, await invite(client, mailbox, owner, "agent@example.com"))
     assert (await client.get("/v1/portfolio/digest", headers=agent)).status_code == 403
-    assert (await client.put("/v1/portfolio/digest", headers=agent, json={"enabled": True})).status_code == 403
+    assert (
+        await client.put("/v1/portfolio/digest", headers=agent, json={"enabled": True})
+    ).status_code == 403
 
     off = (await client.get("/v1/portfolio/digest", headers=owner.headers)).json()
     assert off == {"enabled": False, "eligible": True, "nextDueAt": None, "lastSentAt": None}
@@ -568,6 +648,31 @@ def test_the_compliance_calendar_follows_the_statutory_dates() -> None:
     assert status(date(2026, 10, 20), True, date(2026, 11, 2)) == "filed"
 
 
+def test_approvals_of_several_kinds_open_the_approvals_page() -> None:
+    def lines(*kinds: tuple[str, int]) -> list[str]:
+        waiting = [
+            schemas.Approval(kind=kind, label=kind, one=kind, count=count, to=f"/{kind}")
+            for kind, count in kinds
+        ]
+        quiet = schemas.Delivery(
+            activeProjects=0,
+            lateProjects=0,
+            overdueMilestones=0,
+            overdueTasks=0,
+            awaitingAcceptance=0,
+            awaitingAcceptanceValue="0.00",
+        )
+        support = schemas.Support(open=0, urgent=0, escalated=0, olderThanWeek=0)
+        stock = schemas.Stock(
+            items=0, belowReorder=0, expiringBatches=0, dispatchesInTransit=0, stockValue=None
+        )
+        return [item.to for item in attention(None, waiting, quiet, support, stock, [])]
+
+    # One kind opens its own list; several open the page that lists every kind.
+    assert lines(("leave", 1)) == ["/leave"]
+    assert lines(("leave", 1), ("workflow_runs", 2)) == ["/approvals?workspace=business"]
+
+
 async def test_the_operating_view_attention_and_health(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
@@ -612,7 +717,25 @@ async def test_the_operating_view_attention_and_health(
                         "from": "2026-12-10",
                         "to": "2026-12-11",
                         "status": "pending",
-                    }
+                    },
+                    {
+                        "id": "leave-2",
+                        "employeeId": "emp-002",
+                        "from": today.isoformat(),
+                        "to": today.isoformat(),
+                        "status": "approved",
+                    },
+                    # Left behind for someone with no employee record: counted nowhere.
+                    *(
+                        {
+                            "id": f"leave-{status}",
+                            "employeeId": "emp-013",
+                            "from": today.isoformat(),
+                            "to": today.isoformat(),
+                            "status": status,
+                        }
+                        for status in ("approved", "pending")
+                    ),
                 ],
             }
         },
@@ -716,7 +839,7 @@ async def test_the_operating_view_attention_and_health(
     ][0]
     assert company["people"] == {
         "headcount": 2,
-        "onLeaveToday": 0,
+        "onLeaveToday": 1,
         "pendingLeave": 1,
         "pendingClaims": 0,
         "monthlyPayroll": "80000.00",
@@ -740,6 +863,9 @@ async def test_the_operating_view_attention_and_health(
     assert any("urgent" in text for text in texts)
     assert company["attention"][0]["severity"] == "high"
     assert "1 approval waiting: 1 leave request" in texts
+    # One kind waiting opens its own list: leave opens HR's open requests, not a personal queue.
+    line = next(item for item in company["attention"] if "approval waiting" in item["text"])
+    assert line["to"] == "/workspace/hr-people?view=leave&workspace=hr-people&status=open"
     # Every overdue filing is one line, not one line each.
     filing_lines = [text for text in texts if "not recorded as filed, the oldest" in text]
     assert len(filing_lines) == 1 and filing_lines[0].startswith(f"{len(overdue)} filing")
@@ -851,6 +977,17 @@ async def test_books_profit_and_sales_between_own_companies(
         },
     )
     assert bill.status_code == 201, bill.text
+    # Money out is everything that left the bank; only the bill payment went to a supplier.
+    settled = await client.post(
+        f"/v1/finance/bills/{bill.json()['id']}/payments",
+        headers={**owner.headers, "Idempotency-Key": "ic-bill-pay"},
+        json={"amount_paise": 10000, "method": "UPI", "reference": "UPI-78", "paid_on": today},
+    )
+    assert settled.status_code == 201, settled.text
+    topped = await client.post(
+        "/v1/finance/petty-cash", headers=owner.headers, json={"date": today, "amount": "500"}
+    )
+    assert topped.status_code == 201, topped.text
 
     companies = {
         item["name"]: item
@@ -865,7 +1002,8 @@ async def test_books_profit_and_sales_between_own_companies(
         "costs": "300.00",
         "profitBeforePayroll": "1200.00",
         "moneyIn": "200.00",
-        "moneyOut": "0.00",
+        "moneyOut": "600.00",
+        "paidToSuppliers": "100.00",
         "salariesPosted": "0.00",
         "salariesMonths": [],
         "salariesComplete": False,
@@ -1161,6 +1299,17 @@ async def test_a_company_with_no_filings_set_up_is_not_up_to_date(
     line = next(item for item in first["attention"] if item["text"].startswith("Compliance not"))
     assert line["severity"] == "medium" and line["to"] == "/portfolio?view=compliance"
     assert first["health"]["status"] == "amber"
+
+    one = {"id": "emp-001", "name": "Owner", "email": "owner@example.com", "status": "active"}
+    seeded = await client.post(
+        "/v1/hr/records/seed",
+        headers=owner.headers,
+        json={"records": {"employee": [{**one, "title": "Owner", "department": "Sales"}]}},
+    )
+    assert seeded.status_code == 200, seeded.text
+    staffed = await company()
+    line = next(item for item in staffed["attention"] if item["text"].startswith("Compliance not"))
+    assert line["text"].endswith("for 1 person on the payroll") and line["severity"] == "high"
 
     plan = await client.put(
         f"/v1/portfolio/companies/{owner.tenant_id}/compliance",
@@ -2150,6 +2299,12 @@ async def test_six_portfolio_roles_and_who_may_give_them(
     # A Portfolio administrator sees money and shares the Portfolio, without owning the company.
     seen = (await client.get("/v1/portfolio/summary", headers=administrator)).json()
     assert seen["companies"][0]["money"] is not None
+    # Opening balances are Finance invoices and bills: offered only where the role records bills.
+    assert seen["companies"][0]["recordsBills"] is False
+    openings = f"/v1/portfolio/companies/{company}/opening-balances"
+    assert (await client.get(openings, headers=administrator)).status_code == 403
+    mine = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    assert mine["companies"][0]["recordsBills"] is True
     analyst = await client.post(
         "/v1/portfolio/access",
         headers=administrator,
@@ -2181,9 +2336,8 @@ async def test_six_portfolio_roles_and_who_may_give_them(
         assert refused.json()["done"] == []
         assert refused.json()["skipped"][0]["reason"] == "Only its Owner can give that role."
     cfo = await _join(client, mailbox, "cfo@example.com")
-    assert (await client.get("/v1/portfolio/summary", headers=cfo)).json()["companies"][0][
-        "money"
-    ] is not None
+    cfo_sees = (await client.get("/v1/portfolio/summary", headers=cfo)).json()["companies"][0]
+    assert cfo_sees["money"] is not None and cfo_sees["recordsBills"] is True
     # Nobody gives more than they hold: the administrator manages members, but cannot invite a
     # Company administrator, who can do more.
     over = await client.post(

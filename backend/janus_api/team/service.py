@@ -8,6 +8,7 @@ message they answer. Sends are idempotent on the Idempotency-Key, so a retry nev
 import base64
 import hashlib
 import hmac
+import logging
 import re
 import time
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,7 @@ from janus_api.auth.service import Actor
 from janus_api.core.config import get_settings
 from janus_api.core.deps import Db
 from janus_api.core.errors import ApiError
+from janus_api.hr import overview as hr
 from janus_api.org import service as org_service
 from janus_api.team import schemas
 from janus_api.team.models import (
@@ -41,6 +43,7 @@ from janus_api.team.models import (
     TeamVoicePresence,
 )
 
+log = logging.getLogger(__name__)
 PREVIEW_CHARS = 80
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_BODY_CHARS = 4000
@@ -2635,9 +2638,7 @@ async def flush_scheduled(db: Db) -> int:
     from janus_api.core.tenancy import set_context
 
     now = _now()
-    tenants = (
-        await db.scalars(text("SELECT public.tenants_with_due_scheduled_messages()"))
-    ).all()
+    tenants = (await db.scalars(text("SELECT public.tenants_with_due_scheduled_messages()"))).all()
     count = 0
     for tenant_id in tenants:
         await set_context(db, tenant_id=tenant_id)
@@ -2758,3 +2759,38 @@ def fetch_link_preview(url: str) -> dict[str, str]:
         oldest = next(iter(_link_cache))
         _link_cache.pop(oldest, None)
     return result
+
+
+async def sync_department_channels(db: Db, tenant_id: int, actor_user_id: int) -> None:
+    """A channel for each active HR department, its members the people working there who have a
+    Janus login. Run after an HR save, as a background task, so the save is never slowed down."""
+    departments = await hr.departments(db, tenant_id)
+    if not departments:
+        return
+    users = (await db.scalars(select(User))).all()
+    user_by_email: dict[str, User] = {u.email.lower(): u for u in users if u.email}
+    for dept in departments:
+        try:
+            await ensure_source_channel(
+                db, tenant_id, actor_user_id, "department", dept.id, dept.name
+            )
+            user_ids = {user_by_email[e].id for e in dept.emails if e in user_by_email}
+            if user_ids:
+                await sync_source_members(db, tenant_id, "department", dept.id, user_ids)
+        except Exception:
+            log.debug("department channel sync failed for %s", dept.id, exc_info=True)
+
+    await db.commit()
+
+
+async def sync_project_channel(
+    db: Db, tenant_id: int, actor_user_id: int, project_key: str, project_name: str
+) -> None:
+    """A channel for a new project, with its creator in it. Run as a background task."""
+    try:
+        await ensure_source_channel(
+            db, tenant_id, actor_user_id, "project", project_key, project_name
+        )
+        await db.commit()
+    except Exception:
+        log.debug("project channel sync failed for %s", project_key, exc_info=True)

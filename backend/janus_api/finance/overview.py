@@ -69,11 +69,9 @@ def months_before(day: date, months: int) -> date:
     )
 
 
-async def money(db: AsyncSession, tenant_id: int, today: date) -> Money:
-    """What customers owe and what is owed to suppliers.
-
-    An approved credit note reduces what a customer owes; a pending one does not yet.
-    """
+def _paid_and_credited(tenant_id: int) -> tuple[Any, Any]:
+    """Per invoice, what was paid and what approved credit notes took off (a pending note does
+    not reduce what is owed yet): subqueries with invoice_id and paise."""
     paid = (
         select(FinancePayment.invoice_id, func.sum(FinancePayment.amount_paise).label("paise"))
         .where(FinancePayment.tenant_id == tenant_id)
@@ -88,6 +86,15 @@ async def money(db: AsyncSession, tenant_id: int, today: date) -> Money:
         .group_by(FinanceCreditNote.invoice_id)
         .subquery()
     )
+    return paid, credited
+
+
+async def money(db: AsyncSession, tenant_id: int, today: date) -> Money:
+    """What customers owe and what is owed to suppliers.
+
+    An approved credit note reduces what a customer owes; a pending one does not yet.
+    """
+    paid, credited = _paid_and_credited(tenant_id)
     invoices = (
         await db.execute(
             select(
@@ -208,8 +215,11 @@ class Books:
     net_sales: int
     # Supplier bills before the GST recorded in them, plus approved write-offs.
     costs: int
-    # What was paid to suppliers.
+    # Money that left the bank: supplier bill payments, expenses paid from the bank (with their
+    # GST) and petty-cash top-ups.
     paid_out: int
+    # Of it, what was paid against supplier bills.
+    paid_suppliers: int
 
 
 async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Books:
@@ -303,6 +313,7 @@ async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Boo
         net_sales=int(taxable or 0) - credit_taxable,
         costs=int(bills or 0) + write_offs + expenses,
         paid_out=int(paid or 0) + from_bank + int(topped or 0),
+        paid_suppliers=int(paid or 0),
     )
 
 
@@ -948,20 +959,7 @@ async def customer_account(
         matches.append(and_(FinanceInvoice.contact_id.is_(None), or_(*unlinked)))
     if not matches:
         return None
-    paid = (
-        select(FinancePayment.invoice_id, func.sum(FinancePayment.amount_paise).label("paise"))
-        .where(FinancePayment.tenant_id == tenant_id)
-        .group_by(FinancePayment.invoice_id)
-        .subquery()
-    )
-    credited = (
-        select(
-            FinanceCreditNote.invoice_id, func.sum(FinanceCreditNote.amount_paise).label("paise")
-        )
-        .where(FinanceCreditNote.tenant_id == tenant_id, FinanceCreditNote.status == "approved")
-        .group_by(FinanceCreditNote.invoice_id)
-        .subquery()
-    )
+    paid, credited = _paid_and_credited(tenant_id)
     rows = (
         await db.execute(
             select(
@@ -1016,6 +1014,67 @@ async def customer_account(
         oldest_overdue_days=oldest,
         last_invoice_on=rows[0][2],
         latest=latest,
+    )
+
+
+@dataclass(frozen=True)
+class UnpaidInvoice:
+    id: int
+    number: str
+    # The person billed, and their company when the invoice names one ("" otherwise).
+    customer: str
+    company: str
+    due_date: date
+    due: int
+
+
+@dataclass(frozen=True)
+class Unpaid:
+    """Invoices still owed, oldest due date first: how many in all and the first `limit`."""
+
+    count: int
+    invoices: list[UnpaidInvoice]
+
+
+async def unpaid_invoices(db: AsyncSession, tenant_id: int, limit: int) -> Unpaid:
+    """The invoices customers still owe on (as `money` counts them), oldest due date first."""
+    paid, credited = _paid_and_credited(tenant_id)
+    balance = (
+        FinanceInvoice.total_paise
+        - func.coalesce(paid.c.paise, 0)
+        - func.coalesce(credited.c.paise, 0)
+    )
+    rows = (
+        await db.execute(
+            select(
+                FinanceInvoice.id,
+                FinanceInvoice.number,
+                FinanceInvoice.customer,
+                FinanceInvoice.customer_company,
+                FinanceInvoice.due_date,
+                balance,
+                func.count().over(),
+            )
+            .outerjoin(paid, paid.c.invoice_id == FinanceInvoice.id)
+            .outerjoin(credited, credited.c.invoice_id == FinanceInvoice.id)
+            .where(FinanceInvoice.tenant_id == tenant_id, balance > 0)
+            .order_by(FinanceInvoice.due_date, FinanceInvoice.id)
+            .limit(limit)
+        )
+    ).all()
+    return Unpaid(
+        count=int(rows[0][6]) if rows else 0,
+        invoices=[
+            UnpaidInvoice(
+                id=int(row_id),
+                number=str(number),
+                customer=str(customer),
+                company=str(company or ""),
+                due_date=due_on,
+                due=int(due),
+            )
+            for row_id, number, customer, company, due_on, due, _ in rows
+        ],
     )
 
 

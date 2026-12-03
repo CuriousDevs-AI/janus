@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { Eye, ShieldAlert } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { useSession } from "@/components/auth/session-provider";
-import { PORTFOLIO_ROLES, roleLabel } from "@/lib/access";
+import { homeForPermissions, roleLabel, seesPortfolio } from "@/lib/access";
 import { PageHeader } from "@/components/shared/page-header";
 import { Portfolio } from "@/features/portfolio/components/portfolio";
 
@@ -18,7 +20,7 @@ const ROLE_DESCRIPTIONS: [string, string, string][] = [
 
 export function PortfolioPage() {
   const session = useSession();
-  const allowed = session.tenants.some((item) => PORTFOLIO_ROLES.includes(item.role) && item.status === "active");
+  const allowed = seesPortfolio(session.tenants);
   if (!allowed) {
     const companies = session.tenants.filter((item) => item.status === "active");
     return <div className="mx-auto flex max-w-[1000px] flex-col pb-10">
@@ -30,6 +32,7 @@ export function PortfolioPage() {
             <div className="flex flex-col gap-1">
               <h2 className="text-base font-semibold">Portfolio access has not been shared with you</h2>
               <p className="text-sm text-muted-foreground">The Portfolio shows every company side by side: their leads, deals, people, money and compliance. An Owner shares it from the Portfolio&apos;s Access page.</p>
+              <Button asChild size="sm" className="mt-3 self-start"><Link href={homeForPermissions(session.permissions)}>Back to {session.tenant.name}</Link></Button>
             </div>
           </div>
         </div>

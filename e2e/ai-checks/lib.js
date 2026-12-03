@@ -1,5 +1,5 @@
-const { chromium } = require('playwright');
-exports.open = async () => {
+module.exports.open = async () => {
+  const { chromium } = await import('playwright');
   if (!process.env.JANUS_LOGIN || !process.env.JANUS_PASSWORD) throw new Error('Set JANUS_LOGIN and JANUS_PASSWORD to an Owner test account.');
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ['clipboard-read','clipboard-write'] });

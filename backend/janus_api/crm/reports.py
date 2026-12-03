@@ -425,8 +425,10 @@ async def summary(
                 "_key": "on_track",
                 "measure": "On track for",
                 "count": None,
-                "amount": rp.num(target.on_track),
-                "note": f"by {rp.day_label(target.month_end)}, at this month's pace",
+                "amount": rp.num(target.on_track) if target.on_track is not None else None,
+                "note": f"by {rp.day_label(target.month_end)}, at this month's pace"
+                if target.on_track is not None
+                else "too early in the month to project",
             }
         )
     b = _before(c, p)

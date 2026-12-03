@@ -92,6 +92,21 @@ async def test_rules_brief_without_a_key_and_its_next_step_is_only_a_proposal(
     done = await _approve(client, rep, card["id"])
     assert done["status"] == "done"
     assert await _activities(admin_engine) == before + 1
+    # Pressing "Create this task" again finds the open task instead of making a second one; a
+    # different time is a new task.
+    task = {"kind": step["taskKind"], "title": step["taskTitle"], "dueAt": step["dueAt"]}
+    twice = await client.post(f"{BASE}/lead/{lead['id']}/task", headers=rep, json=task)
+    second = await _approve(client, rep, twice.json()["id"])
+    assert second["status"] == "done" and "already on the list" in second["result"]["label"]
+    assert second["result"]["recordId"] == done["result"]["recordId"]
+    assert await _activities(admin_engine) == before + 1
+    later = {
+        **task,
+        "dueAt": (datetime.fromisoformat(step["dueAt"]) + timedelta(hours=2)).isoformat(),
+    }
+    other = await client.post(f"{BASE}/lead/{lead['id']}/task", headers=rep, json=later)
+    assert (await _approve(client, rep, other.json()["id"]))["status"] == "done"
+    assert await _activities(admin_engine) == before + 2
 
     # The task is now the next step: no "no next step" flag, and no second task offered.
     again = (await client.get(f"{BASE}/lead/{lead['id']}/brief", headers=rep)).json()
@@ -378,3 +393,31 @@ async def test_asking_about_a_record_pins_it_and_only_proposes(
     assert what["mode"] == "ai" and what["proposals"] == []
     names = {t["function"]["name"] for t in sent[0]["tools"]}
     assert not any(n.startswith("propose_") for n in names)
+
+
+def test_record_facts_give_india_dates() -> None:
+    """A lead made at 01:24 on 1 Dec India time was made on 1 Dec, though it is 30 Nov in UTC."""
+    from datetime import UTC
+    from decimal import Decimal
+
+    from janus_api.crm.ai_record import Facts, facts_data
+    from janus_api.crm.models import Contact, Deal, Lead
+
+    made = datetime(2026, 11, 30, 19, 54, tzinfo=UTC)  # 1 Dec 01:24 IST
+    lead = Lead(id=1, stage="new", source="manual", requirement="", created_at=made)
+    deal = Deal(id=2, name="Cotton", stage="new", amount=Decimal("1000"), updated_at=made)
+    facts = Facts(
+        kind="deal",
+        id=2,
+        title="Cotton",
+        href="/deals/2",
+        contact=Contact(name="Kavya", company="", do_not_contact=False, whatsapp_opt_in=False),
+        tz="Asia/Kolkata",
+        now=datetime(2026, 12, 1, 9, 0, tzinfo=IST),
+        owner="Priya",
+        lead=lead,
+        deal=deal,
+    )
+    data = facts_data(facts)
+    assert data["lead"]["created"] == "2026-12-01"
+    assert data["deal"]["updated"].startswith("2026-12-01T01:24")

@@ -2,6 +2,16 @@ import { currencySymbol, formatMoney, formatNumber, formatSettings } from "@/lib
 /** How Sales Analytics writes numbers: the company's grouping (lakh and crore for en-IN), rupees, minutes as h/m, honest dashes. */
 
 export const DASH = "—";
+/** Where a money figure is left out because the person's role hides Deal value (field access). */
+export const HIDDEN_FOR_ROLE = "Hidden for your role";
+
+/** What a person's or team's pipeline counts, so it reconciles with the Deals board (whole deals,
+ * including nobody's); empty when the figures are the company's. */
+export function pipelineBasis(scope: "own" | "team" | "company" | undefined): string {
+  if (scope === "own") return "Your share of split deals; unassigned deals not included.";
+  if (scope === "team") return "Your team's share of split deals; unassigned deals not included.";
+  return "";
+}
 
 export function inr(value: string | number | null | undefined, compact = false): string {
   if (value === null || value === undefined || value === "") return DASH;

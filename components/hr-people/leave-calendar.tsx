@@ -50,6 +50,7 @@ export function HrLeaveCalendarView({ role, actorId }: { role: HrDemoRole; actor
   const busiest = Array.from({ length }, (_, index) => { const date = iso(year, month, index + 1); return { date, count: new Set(visible.filter((item) => covers(item, date) && isWorkingDay(date, settings.workWeek) && !closed.has(date)).map((item) => item.employeeId)).size }; }).sort((a, b) => b.count - a.count || a.date.localeCompare(b.date))[0];
   const upcoming = visible.filter((item) => item.to >= today).sort((a, b) => a.from.localeCompare(b.from)).slice(0, 6);
   const dayRequests = openDay ? visible.filter((item) => covers(item, openDay)) : [];
+  const dayHoliday = openDay ? holidays.find((item) => item.date === openDay) : undefined;
 
   function move(delta: number) {
     const next = new Date(year, month + delta, 1, 12);
@@ -67,18 +68,21 @@ export function HrLeaveCalendarView({ role, actorId }: { role: HrDemoRole; actor
       <Button size="sm" variant="outline" onClick={() => { setYear(Number(today.slice(0, 4))); setMonth(Number(today.slice(5, 7)) - 1); }}>Today</Button>
     </div>}>
       <div className="flex flex-wrap gap-4 border-b border-border px-5 py-2 text-[11px] text-muted-foreground"><span className="flex items-center gap-1.5"><i className="size-2.5 bg-success" />Approved</span><span className="flex items-center gap-1.5"><i className="size-2.5 bg-warning" />Pending</span><span className="flex items-center gap-1.5"><i className="size-2.5 border border-border bg-surface-2" />Weekly off or company holiday</span><span className="flex items-center gap-1.5"><i className="size-2.5 bg-info-muted" />Holiday name</span><span className="flex items-center gap-1.5"><i className="size-2.5 ring-2 ring-accent" />Today</span></div>
-      <div className="overflow-x-auto p-3"><table className="w-full min-w-[620px] table-fixed border-separate border-spacing-1 text-xs"><caption className="sr-only">Leave calendar for {monthTitle(year, month)}</caption>
+      <div className="p-1 sm:overflow-x-auto sm:p-3"><table className="w-full table-fixed border-separate border-spacing-1 text-xs sm:min-w-[620px]"><caption className="sr-only">Leave calendar for {monthTitle(year, month)}</caption>
         <thead><tr>{heads.map((head) => <th key={head} scope="col" className="p-1 text-center font-semibold text-muted-foreground">{head}</th>)}</tr></thead>
         <tbody>{weeks.map((week, row) => <tr key={row}>{week.map((day, column) => {
-          if (!day) return <td key={column} className="h-20" />;
+          if (!day) return <td key={column} className="h-14 sm:h-20" />;
           const date = iso(year, month, day);
           const here = visible.filter((item) => covers(item, date));
           const holiday = holidays.find((item) => item.date === date);
           const off = !isWorkingDay(date, settings.workWeek) || closed.has(date);
           const isToday = date === today;
-          return <td key={column} className={`h-20 align-top border p-1 ${off ? "border-border bg-surface-2" : "border-border bg-surface"} ${isToday ? "ring-2 ring-accent" : ""}`}>
-            <div className="flex items-start justify-between"><span className={`font-medium ${off ? "text-muted-foreground" : ""}`}>{day}</span>{here.length > 0 && <button type="button" onClick={() => setOpenDay(date)} className="text-[10px] text-accent hover:underline" aria-label={`${here.length} on leave on ${hrDate(date)}. Open details`}>{here.length > 3 ? `+${here.length - 3}` : "View"}</button>}</div>
-            {holiday && <span className="mt-1 block truncate bg-info-muted px-1 text-[10px] text-info" title={`${holiday.name} · ${holiday.kind === "company" ? "Company holiday" : "Optional holiday"}`}>{holiday.name}</span>}<div className="mt-1 space-y-0.5">{here.slice(0, holiday ? 2 : 3).map((item) => <button type="button" key={item.id} onClick={() => setOpenDay(date)} title={`${item.employeeName} · ${types.name(item.type)} · ${stepLabel(item)}`} className={`block w-full truncate px-1 text-left text-[10px] ${item.status === "approved" ? "bg-success-muted text-success" : "bg-warning-muted text-warning"}`}>{item.employeeName.split(" ")[0]}</button>)}</div>
+          const phoneCell = <><span className={`font-medium ${off ? "text-muted-foreground" : ""}`}>{day}</span>{holiday && <i className="block h-1 w-full bg-info-muted" />}{here.length > 0 && <span className={`px-0.5 text-[10px] ${here.some((item) => item.status !== "approved") ? "bg-warning-muted text-warning" : "bg-success-muted text-success"}`}>{here.length} off</span>}</>;
+          return <td key={column} className={`h-14 align-top border p-1 sm:h-20 ${off ? "border-border bg-surface-2" : "border-border bg-surface"} ${isToday ? "ring-2 ring-accent" : ""}`}>
+            {/* On a phone the whole month fits: each day shows how many are off and a tap opens it. */}
+            {here.length || holiday ? <button type="button" onClick={() => setOpenDay(date)} className="flex h-full w-full flex-col items-start justify-between text-left sm:hidden" aria-label={`${hrDate(date)}${holiday ? `, ${holiday.name}` : ""}${here.length ? `, ${here.length} on leave` : ""}. Open details`}>{phoneCell}</button> : <div className="flex h-full flex-col sm:hidden">{phoneCell}</div>}
+            <div className="hidden items-start justify-between sm:flex"><span className={`font-medium ${off ? "text-muted-foreground" : ""}`}>{day}</span>{here.length > 0 && <button type="button" onClick={() => setOpenDay(date)} className="text-[10px] text-accent hover:underline" aria-label={`${here.length} on leave on ${hrDate(date)}. Open details`}>{here.length > 3 ? `+${here.length - 3}` : "View"}</button>}</div>
+            {holiday && <span className="mt-1 hidden truncate bg-info-muted px-1 text-[10px] text-info sm:block" title={`${holiday.name} · ${holiday.kind === "company" ? "Company holiday" : "Optional holiday"}`}>{holiday.name}</span>}<div className="mt-1 hidden space-y-0.5 sm:block">{here.slice(0, holiday ? 2 : 3).map((item) => <button type="button" key={item.id} onClick={() => setOpenDay(date)} title={`${item.employeeName} · ${types.name(item.type)} · ${stepLabel(item)}`} className={`block w-full truncate px-1 text-left text-[10px] ${item.status === "approved" ? "bg-success-muted text-success" : "bg-warning-muted text-warning"}`}>{item.employeeName.split(" ")[0]}</button>)}</div>
           </td>;
         })}</tr>)}</tbody></table></div>
     </HrPanel>
@@ -88,7 +92,7 @@ export function HrLeaveCalendarView({ role, actorId }: { role: HrDemoRole; actor
         <div className="grid gap-3 p-5 sm:grid-cols-3">{types.limited.map((type) => { const balance = types.balance(actor.id, type.id); return <div key={type.id} className="border border-border p-3"><p className="text-xs text-muted-foreground">{type.name}</p><p className="mt-1 text-xl font-semibold">{balance.remaining}<span className="text-xs font-normal text-muted-foreground"> / {balance.total}</span></p></div>; })}</div>
       </HrPanel>}
     </div>
-    {openDay && <HrModal open onOpenChange={(value) => !value && setOpenDay(null)} title={hrDate(openDay)} description={`${dayRequests.length} on leave${isWorkingDay(openDay, settings.workWeek) ? "" : " · weekly off"}`}>
+    {openDay && <HrModal open onOpenChange={(value) => !value && setOpenDay(null)} title={hrDate(openDay)} description={`${dayRequests.length} on leave${isWorkingDay(openDay, settings.workWeek) ? "" : " · weekly off"}${dayHoliday ? ` · ${dayHoliday.name}` : ""}`}>
       {dayRequests.length ? <ul className="divide-y divide-border border border-border text-sm">{dayRequests.map((item) => <li key={item.id} className="space-y-1 px-4 py-3"><div className="flex items-center justify-between gap-2"><p className="font-medium">{item.employeeName}</p><HrStatus status={item.status} /></div><p className="text-xs text-muted-foreground">{types.name(item.type)} · {hrDate(item.from)}{item.to !== item.from ? ` – ${hrDate(item.to)}` : ""} · {item.days} {item.days === 1 ? "day" : "days"} · {stepLabel(item)}</p><p className="text-xs">{item.reason}</p></li>)}</ul> : <HrEmpty>Nobody is on leave this day.</HrEmpty>}
     </HrModal>}
   </div>;

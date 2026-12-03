@@ -64,9 +64,9 @@ export function clock(seconds: number | null | undefined) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-export function CallStatus({ call }: { call: Pick<CallBrief, "status" | "statusLabel" | "working"> }) {
+export function CallStatus({ call }: { call: { status: string; statusLabel: string; working: boolean } }) {
   return (
-    <Badge variant={TONE[call.status] ?? "neutral"} className="gap-1 text-[10px]">
+    <Badge variant={TONE[call.status as Status] ?? "neutral"} className="gap-1 text-[10px]">
       {call.working && <Loader2 className="size-3 animate-spin" aria-hidden />}{call.statusLabel}
     </Badge>
   );
@@ -89,7 +89,7 @@ export function CallRecordings({ leadId, dealId, contactId, className }: { leadI
     <section className={cn("border border-border bg-surface p-5 shadow-sm", className)} aria-label="Recorded calls">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">Recorded calls</h2>
-        <span className="text-[11px] text-muted-foreground">Transcripts and summaries from your call provider&apos;s recordings</span>
+        <span className="text-[11px] text-muted-foreground">Transcripts and summaries from your call provider&apos;s recordings and recorded browser calls</span>
       </div>
       <ul className="mt-3 divide-y divide-border border border-border">
         {calls.data.map((call) => (
@@ -117,7 +117,8 @@ export function CallRecordings({ leadId, dealId, contactId, className }: { leadI
   );
 }
 
-function CallView({ id, onChanged }: { id: string; onChanged: () => void }) {
+/** One call: status, player, transcript, summary, insights and follow-ups (also on Activities). */
+export function CallView({ id, onChanged }: { id: string; onChanged: () => void }) {
   const detail = useApi<CallDetail>(`/call-intel/calls/${id}`);
   const call = detail.data;
   const audioRef = React.useRef<HTMLAudioElement | null>(null);

@@ -15,6 +15,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  SearchX,
   ShieldCheck,
   Eye,
   UserPlus,
@@ -27,6 +28,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/shared/page-header";
+import { EmptyState } from "@/components/shared/empty-state";
 import { SectionCard } from "@/components/settings/section-ui";
 import { HrPerformanceView } from "@/components/hr-people/performance";
 import { HrReportsView } from "@/components/hr-people/reports";
@@ -68,6 +70,7 @@ import { useHrServerSync } from "@/lib/stores/hr-server-sync";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import type { HrDemoRole, HrEmployee } from "@/lib/types";
 import { companyDay, formatDate, formatMoney } from "@/lib/format";
+import { ownValue } from "@/lib/utils";
 
 const hrMoneyWhole = (value: number) => formatMoney(value, { decimals: 0 });
 const dateLabel = (value: string) => formatDate(value);
@@ -123,7 +126,7 @@ export function HrPeopleWorkspace() {
         actions={<div className="flex flex-wrap items-center gap-2"></div>}
       />
       <div className="px-6 pb-10">
-        {!synced ? <p className="py-10 text-center text-sm text-muted-foreground" role="status">Loading HR records…</p> : blocked ? <AccessNotice role={role} /> : (
+        {!synced ? <p className="py-10 text-center text-sm text-muted-foreground" role="status">Loading HR records…</p> : !Object.hasOwn(VIEW_TITLES, shown) ? <UnknownView home={landing ?? "overview"} /> : blocked ? <AccessNotice role={role} /> : (
           <>
             {shown === "my-home" && <HrHomeView role={role} actorId={demoActorId(role)} />}
             {shown === "engage" && <HrEngageView role={role} actorId={demoActorId(role)} />}
@@ -172,9 +175,16 @@ export function HrPeopleWorkspace() {
   );
 }
 
+/** Every HR page, by its ?view= name. */
+const VIEW_TITLES: Record<string, string> = { overview: "HR Overview", employees: "Employees", attendance: "Attendance", leave: "Leave Management", "leave-calendar": "Leave Calendar", "my-requests": "My requests", documents: "Documents", "my-documents": "My documents", onboarding: "Onboarding", "my-onboarding": "My onboarding", offboarding: "Offboarding", recruitment: "Recruitment", payroll: "Payroll", "my-payslips": "Payslips", team: "My Team", approvals: "Pending Approvals", "my-profile": "My profile", performance: "Performance & Reviews", training: "Training & Development", assets: "My Assets & Requests", loans: "Loans & Advances", ctc: "CTC & Salary Structure", shifts: "Shift & Roster Management", reports: "HR Reports", expenses: "Expenses & Reimbursements", compliance: "HR Compliance", signatures: "Signature & Audit", settings: "HR Settings", "policy-qa": "Ask about policy", promotions: "Promotions & changes", organization: "Departments & roles", "my-home": "Home", engage: "Engage", "leave-apply": "Leave Apply", "leave-balances": "Leave Balances", "holiday-calendar": "Holiday Calendar", "attendance-info": "Attendance Info", "my-regularization": "Regularization & Permission", "document-center": "Document Center", statutory: "Statutory Compliance" };
+
 function viewTitle(view: string) {
-  const titles: Record<string, string> = { overview: "HR Overview", employees: "Employees", attendance: "Attendance", leave: "Leave Management", "leave-calendar": "Leave Calendar", "my-requests": "My requests", documents: "Documents", "my-documents": "My documents", onboarding: "Onboarding", "my-onboarding": "My onboarding", offboarding: "Offboarding", recruitment: "Recruitment", payroll: "Payroll", "my-payslips": "Payslips", team: "My Team", approvals: "Pending Approvals", "my-profile": "My profile", performance: "Performance & Reviews", training: "Training & Development", assets: "My Assets & Requests", loans: "Loans & Advances", ctc: "CTC & Salary Structure", shifts: "Shift & Roster Management", reports: "HR Reports", expenses: "Expenses & Reimbursements", compliance: "HR Compliance", signatures: "Signature & Audit", settings: "HR Settings", "policy-qa": "Ask about policy", promotions: "Promotions & changes", organization: "Departments & roles", "my-home": "Home", engage: "Engage", "leave-apply": "Leave Apply", "leave-balances": "Leave Balances", "holiday-calendar": "Holiday Calendar", "attendance-info": "Attendance Info", "my-regularization": "Regularization & Permission", "document-center": "Document Center", statutory: "Statutory Compliance" };
-  return titles[view] ?? "HR & People";
+  return ownValue(VIEW_TITLES, view) ?? "HR & People";
+}
+
+/** An address with a ?view= that is no HR page (an old or mistyped link): say so, and where to go. */
+function UnknownView({ home }: { home: string }) {
+  return <EmptyState icon={SearchX} title="This HR page does not exist" description="The link may be old or mistyped." action={<Button asChild size="sm"><Link href={`/workspace/hr-people?view=${home}&workspace=hr-people`}>Go to {viewTitle(home)}</Link></Button>} />;
 }
 
 function AccessNotice({ role }: { role: HrDemoRole }) {
@@ -188,17 +198,14 @@ function Overview({ role, employees, onNavigate }: { role: HrDemoRole; employees
   const allOnboarding = useHrPeopleStore((state) => state.onboardingTasks);
   const candidates = useHrPeopleStore((state) => state.candidates);
   const expenseClaims = useHrPeopleStore((state) => state.expenseClaims);
+  // Only records of people on this person's employee list, for every role, as the Leave,
+  // Attendance and Onboarding pages show them: a leave or task left behind for someone with no
+  // employee record is counted nowhere (hr/overview.py does the same on the server).
   const visibleIds = new Set(employees.map((employee) => employee.id));
-  const scoped = role === "owner" || role === "hr_manager" ? (() => ({ leaveRequests: allLeaveRequests, attendance: allAttendance, issues: allIssues, onboarding: allOnboarding }))() : {
-    leaveRequests: allLeaveRequests.filter((request) => visibleIds.has(request.employeeId)),
-    attendance: allAttendance.filter((record) => visibleIds.has(record.employeeId)),
-    issues: allIssues.filter((issue) => visibleIds.has(issue.employeeId)),
-    onboarding: allOnboarding.filter((task) => visibleIds.has(task.employeeId)),
-  };
-  const leaveRequests = scoped.leaveRequests;
-  const attendance = scoped.attendance;
-  const issues = scoped.issues;
-  const onboarding = scoped.onboarding;
+  const leaveRequests = allLeaveRequests.filter((request) => visibleIds.has(request.employeeId));
+  const attendance = allAttendance.filter((record) => visibleIds.has(record.employeeId));
+  const issues = allIssues.filter((issue) => visibleIds.has(issue.employeeId));
+  const onboarding = allOnboarding.filter((task) => visibleIds.has(task.employeeId));
   const canShowIndividualAttention = role === "owner" || role === "hr_manager" || role === "reporting_manager" || role === "payroll_admin";
   const pendingLeave = leaveRequests.filter((request) => request.status === "pending" || request.status === "needs_clarification").length;
   const todayIst = companyDay();
@@ -216,7 +223,7 @@ function Overview({ role, employees, onNavigate }: { role: HrDemoRole; employees
   const empTypes = { full_time: 0, part_time: 0, contract: 0 };
   employees.forEach((e) => { empTypes[e.employmentType] = (empTypes[e.employmentType] ?? 0) + 1; });
   const activeCandidates = candidates.filter((c) => !["accepted", "rejected"].includes(c.stage)).length;
-  const pendingExpenses = expenseClaims.filter((c) => !["paid", "rejected"].includes(c.status)).length;
+  const pendingExpenses = expenseClaims.filter((c) => visibleIds.has(c.employeeId) && !["paid", "rejected"].includes(c.status)).length;
   const outToday = leaveRequests.filter((r) => r.status === "approved" && r.from <= todayIst && todayIst <= r.to).length;
   return <div className="flex flex-col gap-5">
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

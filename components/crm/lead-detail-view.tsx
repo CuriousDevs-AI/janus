@@ -21,6 +21,7 @@ import { ActivityForm } from "@/components/crm/activity-form";
 import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { LayoutFormSections, leadBuiltins, usePageArrangement } from "@/components/crm/layout-details";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
 import { lastActivity, trackingDetail, trackingLine, useTrackedEmails } from "@/components/crm/email-tracking";
 import { DealItemsEditor } from "@/components/crm/deal-items";
@@ -44,6 +45,9 @@ import { lostWords } from "@/lib/lost-reasons";
 import { LEAD_STAGES as stages, TERMINAL_LEAD_STAGES, stageLabel as label, stageBadgeVariant as stageVariant } from "@/lib/lead-stages";
 import { cn, formatCurrencyINR, formatDateTime } from "@/lib/utils";
 import { formatDate, formatNumber } from "@/lib/format";
+import { notesCursor, useOlderNotes } from "@/lib/hooks/use-older-notes";
+import { LoadOlderNotes } from "@/components/crm/load-older-notes";
+import { formatPhone } from "@/lib/phone";
 
 /** Links inside CRM & Sales keep the workspace. */
 const IN_CRM = "workspace=crm-sales";
@@ -160,12 +164,12 @@ function FollowUpActions({ contact }: { contact: Contact }) {
           )}
           {phone && !contact.doNotContact && (
             <Button asChild size="sm" variant="secondary" className="w-full justify-start">
-              <a href={`tel:${phone}`}><Phone className="size-3.5" /> Call externally · {contact.phone}</a>
+              <a href={`tel:${phone}`}><Phone className="size-3.5" /> Call externally · {formatPhone(contact.phone)}</a>
             </Button>
           )}
           {phone && !contact.doNotContact && (
             <Button asChild size="sm" variant="secondary" className="w-full justify-start">
-              <a href={`sms:${phone}`}><MessageSquareText className="size-3.5" /> SMS externally · {contact.phone}</a>
+              <a href={`sms:${phone}`}><MessageSquareText className="size-3.5" /> SMS externally · {formatPhone(contact.phone)}</a>
             </Button>
           )}
           {!phone && !email && (
@@ -231,11 +235,14 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   const session = useSession();
   const writable = can(session, "leads:write");
   const fields = useFieldAccess();
+  // CRM Management → Page Layouts: built-in fields moved into sections or left off the page.
+  const arrange = usePageArrangement("lead");
   const lead = useApi<Lead>(`/leads/${id}`);
   const deal = useApi<Deal>(lead.data?.dealId ? `/deals/${encodeURIComponent(lead.data.dealId)}` : null);
   const dealEvents = useApi<DealEvent[]>(deal.data ? `/deals/${encodeURIComponent(deal.data.id)}/events?limit=50` : null);
   // The lead's notes, its deal's and its customer's: one store, shown on every record they concern.
   const notes = useApi<LeadNote[]>(`/leads/${id}/notes`);
+  const olderNotes = useOlderNotes<LeadNote>(`/leads/${id}/notes`, notesCursor(notes.data));
   // Everyone's tasks on this lead that this person may see (a manager sees the reps'), not only theirs.
   const leadActivities = useApi<Activity[]>(`/activities?lead_id=${id}&scope=all&limit=20`);
   const leadEvents = useApi<LeadEvent[]>(`/leads/${id}/events?limit=50`);
@@ -333,7 +340,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   const explained = (notes.data ?? []).some((note) => Math.abs(Date.parse(note.createdAt) - Date.parse(leadData.lastActivityAt)) < 5000);
   const hasRecentActivity = leadData.lastActivityAt !== leadData.createdAt && !explained;
   const timeline = [
-    ...(notes.data ?? []).map((note) => ({
+    ...[...(notes.data ?? []), ...olderNotes.older].map((note) => ({
       key: `note-${note.id}`,
       at: note.createdAt,
       node: (
@@ -375,12 +382,13 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           detail={dealChangeDetail(event)} time={formatDateTime(event.createdAt)} tone="accent" />
       ),
     })),
-    ...(leadEvents.data ?? []).filter((e) => e.action === "lead.updated").map((event) => ({
+    // A typed lead that renamed the customer the team already had shows what it changed.
+    ...(leadEvents.data ?? []).filter((e) => e.action === "lead.updated" || (e.action === "lead.captured" && (e.details.from_name !== undefined || e.details.from_company !== undefined))).map((event) => ({
       key: `lead-event-${event.id}`,
       at: event.createdAt,
       node: (
         <TimelineItem key={`lead-event-${event.id}`} icon={<ChevronRight className="size-4" />}
-          title={event.details.from_stage !== event.details.to_stage ? "Stage changed" : "Lead updated"}
+          title={event.action === "lead.captured" ? "Customer details changed" : event.details.from_stage !== event.details.to_stage ? "Stage changed" : "Lead updated"}
           detail={leadChangeDetail(event)} time={formatDateTime(event.createdAt)} tone="info" />
       ),
     })),
@@ -427,9 +435,9 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
             </div>
             <h1 className={cn("mt-1 break-words font-semibold tracking-tight text-foreground", drawer ? "text-lg" : "text-xl sm:text-2xl")}>{displayName}</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              {contactData.company && <span className="inline-flex items-center gap-1"><Building2 className="size-3" />{contactData.company}</span>}
-              {contactData.phone && <span className="inline-flex items-center gap-1"><Phone className="size-3" />{contactData.phone}</span>}
-              {contactData.email && <span className="inline-flex items-center gap-1 break-all"><Mail className="size-3" />{contactData.email}</span>}
+              {contactData.company && !arrange.off("company") && <span className="inline-flex items-center gap-1"><Building2 className="size-3" />{contactData.company}</span>}
+              {contactData.phone && !arrange.off("phone") && <span className="inline-flex items-center gap-1"><Phone className="size-3" />{formatPhone(contactData.phone)}</span>}
+              {contactData.email && !arrange.off("email") && <span className="inline-flex items-center gap-1 break-all"><Mail className="size-3" />{contactData.email}</span>}
             </div>
           </div>
         </div>
@@ -529,6 +537,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         {timeline.map((item, i) => (
           <div key={item.key}>{cloneElement(item.node as React.ReactElement<{ isLast?: boolean }>, { isLast: i === timeline.length - 1 })}</div>
         ))}
+        <LoadOlderNotes notes={olderNotes} />
         {dealEvents.loading && <p className="pl-11 text-xs text-muted-foreground">Loading deal history…</p>}
         {dealEvents.error && <p role="alert" className="pl-11 text-xs text-danger">Unable to load deal history: {dealEvents.error}</p>}
       </div>
@@ -539,15 +548,15 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
     <Section title="Customer">
       <div className="mt-3 space-y-2.5 text-sm">
         <div className="flex items-start justify-between gap-2"><span className="text-xs text-muted-foreground">Name</span><span className="text-right text-xs font-medium">{displayName}</span></div>
-        {!fields.hidden("phone") && <div className="flex items-start justify-between gap-2">
+        {!fields.hidden("phone") && arrange.home("phone") && <div className="flex items-start justify-between gap-2">
           <span className="flex items-center gap-1 text-xs text-muted-foreground">Mobile{fields.readOnly("phone") && <FieldLock label="Phone number" />}</span>
-          {contactData.phone ? <a href={`tel:${contactData.phone.replace(/[^\d+]/g, "")}`} className="text-xs font-medium text-accent hover:underline">{contactData.phone}</a> : <span className="text-xs text-muted-foreground">—</span>}
+          {contactData.phone ? <a href={`tel:${contactData.phone.replace(/[^\d+]/g, "")}`} className="text-xs font-medium text-accent hover:underline">{formatPhone(contactData.phone)}</a> : <span className="text-xs text-muted-foreground">—</span>}
         </div>}
-        {!fields.hidden("email") && <div className="flex items-start justify-between gap-2">
+        {!fields.hidden("email") && arrange.home("email") && <div className="flex items-start justify-between gap-2">
           <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</span>
           {contactData.email ? <a href={`mailto:${encodeURIComponent(contactData.email)}`} className="break-all text-right text-xs font-medium text-accent hover:underline">{contactData.email}</a> : <span className="text-xs text-muted-foreground">—</span>}
         </div>}
-        {contactData.company && <div className="flex items-start justify-between gap-2"><span className="text-xs text-muted-foreground">Company</span><span className="text-right text-xs font-medium">{contactData.company}</span></div>}
+        {contactData.company && arrange.home("company") && <div className="flex items-start justify-between gap-2"><span className="text-xs text-muted-foreground">Company</span><span className="text-right text-xs font-medium">{contactData.company}</span></div>}
       </div>
       <Button size="sm" variant="secondary" asChild className="mt-4 w-full">
         <Link href={`/customers/${contactData.id}?${IN_CRM}`}>Open customer record<ChevronRight className="ml-auto size-3.5" /></Link>
@@ -555,44 +564,48 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
     </Section>
   );
 
+  // Claim, reassign or just the owner's name: in Lead details, or in a layout section it was moved to.
+  const ownerControl = !can(session, "leads:assign") || fields.readOnly("owner") ? (
+    leadData.ownerId ? <span className="font-medium">{owner}</span>
+      // Claiming sets the owner: not offered when the role may not change it (server refuses too).
+      : writable && !fields.readOnly("owner") ? <button type="button" disabled={busy} onClick={() => void claim()} className="border border-accent/40 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-50">Claim</button>
+      : <span className="text-muted-foreground">Unassigned</span>
+  ) : (
+    <Select value={leadData.ownerId ?? "unassigned"} onValueChange={(v) => void assignOwner(v === "unassigned" ? null : v)} disabled={busy}>
+      <SelectTrigger className="h-6 w-auto min-w-[100px] text-xs font-medium"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value="unassigned">Unassigned</SelectItem>
+        {leadData.ownerId && !team.some((t) => t.user_id === leadData.ownerId) && <SelectItem value={leadData.ownerId}>{owner}</SelectItem>}
+        {team.map((t) => <SelectItem key={t.user_id} value={t.user_id}>{t.name}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+  // Built-in fields as a layout section shows them, when the layout moved them into one.
+  const leadBuiltinValues = { ...leadBuiltins(leadData), owner: { label: "Owner", value: ownerControl, access: "owner" as const } };
+
   const details = (
     <Section title="Lead details">
       <dl className="mt-3 space-y-2.5 text-xs">
-        <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Source</dt><dd><SourceBadge source={leadData.source} /></dd></div>
-        {!fields.hidden("owner") && <div className="flex items-start justify-between gap-3">
+        {arrange.home("source") && <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Source</dt><dd><SourceBadge source={leadData.source} /></dd></div>}
+        {!fields.hidden("owner") && arrange.home("owner") && <div className="flex items-start justify-between gap-3">
           <dt className="flex items-center gap-1 text-muted-foreground">Owner{fields.readOnly("owner") && <FieldLock label="Owner" />}</dt>
-          <dd>
-            {!can(session, "leads:assign") || fields.readOnly("owner") ? (
-              leadData.ownerId ? <span className="font-medium">{owner}</span>
-                : writable ? <button type="button" disabled={busy} onClick={() => void claim()} className="border border-accent/40 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-50">Claim</button>
-                : <span className="text-muted-foreground">Unassigned</span>
-            ) : (
-              <Select value={leadData.ownerId ?? "unassigned"} onValueChange={(v) => void assignOwner(v === "unassigned" ? null : v)} disabled={busy}>
-                <SelectTrigger className="h-6 w-auto min-w-[100px] text-xs font-medium"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="unassigned">Unassigned</SelectItem>
-                  {leadData.ownerId && !team.some((t) => t.user_id === leadData.ownerId) && <SelectItem value={leadData.ownerId}>{owner}</SelectItem>}
-                  {team.map((t) => <SelectItem key={t.user_id} value={t.user_id}>{t.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            )}
-          </dd>
+          <dd>{ownerControl}</dd>
         </div>}
         <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Created</dt><dd className="text-right font-medium">{formatDateTime(leadData.createdAt)}</dd></div>
         <div className="flex items-start justify-between gap-3">
           <dt className="text-muted-foreground">Lead age</dt>
           <dd className="text-right font-medium">{leadAge(leadData.createdAt)}</dd>
         </div>
-        <div className="flex items-start justify-between gap-3">
+        {arrange.home("next_follow_up") && <div className="flex items-start justify-between gap-3">
           <dt className="text-muted-foreground">Next follow-up</dt>
           <dd className={`text-right font-medium ${leadData.nextFollowUpOn && followUpWords(leadData.nextFollowUpOn).includes("overdue") ? "text-warning" : ""}`}>
             {leadData.nextFollowUpOn ? followUpWords(leadData.nextFollowUpOn) : <span className="text-muted-foreground">Not set</span>}
           </dd>
-        </div>
+        </div>}
         {leadData.lastActivityAt && leadData.lastActivityAt !== leadData.createdAt && (
           <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Last activity</dt><dd className="text-right font-medium">{formatDateTime(leadData.lastActivityAt)}</dd></div>
         )}
-        {leadData.campaign && <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Campaign</dt><dd className="text-right font-medium">{leadData.campaign}</dd></div>}
+        {leadData.campaign && arrange.home("campaign") && <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Campaign</dt><dd className="text-right font-medium">{leadData.campaign}</dd></div>}
       </dl>
       {leadData.recordingUrl && /^https?:\/\//.test(leadData.recordingUrl) && (
         <Button size="sm" variant="secondary" asChild className="mt-4 w-full">
@@ -641,7 +654,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
     </Section>
   );
 
-  const requirement = (
+  const requirement = arrange.home("requirement") && (
     <Section title="Requirement">
       <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">{leadData.requirement || "No requirement recorded yet."}</p>
     </Section>
@@ -705,7 +718,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         {requirement}
         {tagsCard}
         {documents}
-        <CustomFieldsCard entity="lead" id={String(leadData.id)} />
+        <CustomFieldsCard entity="lead" id={String(leadData.id)} builtins={leadBuiltinValues} />
         <RelatedRecords kind="lead" id={String(leadData.id)} label={displayName} />
         {customer}
         {editDialog}
@@ -731,7 +744,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           <CustomerCalls contactId={leadData.customerId} />
           {requirement}
           {documents}
-          <CustomFieldsCard entity="lead" id={String(leadData.id)} />
+          <CustomFieldsCard entity="lead" id={String(leadData.id)} builtins={leadBuiltinValues} />
           <RelatedRecords kind="lead" id={String(leadData.id)} label={displayName} />
         </div>
         <aside className="flex min-w-0 flex-col gap-5">
@@ -761,8 +774,46 @@ function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team, canAssig
   const [requirement, setRequirement] = useState(lead.requirement);
   const [ownerId, setOwnerId] = useState(lead.ownerId ?? "unassigned");
   const fields = useFieldAccess();
-  const mayChange = (key: "phone" | "email") => !fields.hidden(key) && !fields.readOnly(key);
-  const mayAssign = canAssign && !fields.hidden("owner") && !fields.readOnly("owner");
+  // The page layout can move these into named sections or leave some off; left off, a field's
+  // value is not sent, so it stays as it is.
+  const arrange = usePageArrangement("lead");
+  const mayChange = (key: "phone" | "email") => !fields.hidden(key) && !fields.readOnly(key) && !arrange.off(key);
+  const mayAssign = canAssign && !fields.hidden("owner") && !fields.readOnly("owner") && !arrange.off("owner");
+  const { home } = arrange;
+  const controls: Record<string, React.ReactNode> = {
+    name: <div className="flex flex-col gap-1.5">
+      <Label htmlFor="le-name">Name</Label>
+      <Input id="le-name" value={name} onChange={(e) => setName(e.target.value)} required />
+    </div>,
+    phone: !fields.hidden("phone") && !arrange.off("phone") && <div className="flex flex-col gap-1.5">
+      <Label htmlFor="le-phone" className="flex items-center gap-1">Phone{fields.readOnly("phone") && <FieldLock label="Phone number" />}</Label>
+      <Input id="le-phone" type="tel" value={phone} disabled={fields.readOnly("phone")} onChange={(e) => setPhone(e.target.value)} />
+    </div>,
+    email: !fields.hidden("email") && !arrange.off("email") && <div className="flex flex-col gap-1.5">
+      <Label htmlFor="le-email" className="flex items-center gap-1">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</Label>
+      <Input id="le-email" type="email" value={email} disabled={fields.readOnly("email")} onChange={(e) => setEmail(e.target.value)} />
+    </div>,
+    company: !arrange.off("company") && <div className="flex flex-col gap-1.5">
+      <Label htmlFor="le-company">Company</Label>
+      <Input id="le-company" value={company} onChange={(e) => setCompany(e.target.value)} />
+    </div>,
+    owner: mayAssign && (
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="le-owner">Owner</Label>
+        <Select value={ownerId} onValueChange={setOwnerId}>
+          <SelectTrigger id="le-owner"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="unassigned">Unassigned</SelectItem>
+            {team.map((t) => <SelectItem key={t.user_id} value={t.user_id}>{t.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+    ),
+    requirement: !arrange.off("requirement") && <div className="flex flex-col gap-1.5">
+      <Label htmlFor="le-req">Requirement</Label>
+      <Textarea id="le-req" value={requirement} onChange={(e) => setRequirement(e.target.value)} rows={3} />
+    </div>,
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -774,46 +825,21 @@ function LeadEditDialog({ open, onOpenChange, lead, busy, onSave, team, canAssig
             name: name.trim(),
             ...(mayChange("phone") ? { phone: phone.trim() || null } : {}),
             ...(mayChange("email") ? { email: email.trim() || null } : {}),
-            company: company.trim(),
-            requirement: requirement.trim(),
+            ...(arrange.off("company") ? {} : { company: company.trim() }),
+            ...(arrange.off("requirement") ? {} : { requirement: requirement.trim() }),
             // The owner is sent only when someone who may assign changed it.
             ...(mayAssign && ownerId !== (lead.ownerId ?? "unassigned") ? { _ownerId: ownerId === "unassigned" ? null : ownerId } : {}),
           });
         }}>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="le-name">Name</Label>
-            <Input id="le-name" value={name} onChange={(e) => setName(e.target.value)} required />
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {!fields.hidden("phone") && <div className="flex flex-col gap-1.5">
-              <Label htmlFor="le-phone" className="flex items-center gap-1">Phone{fields.readOnly("phone") && <FieldLock label="Phone number" />}</Label>
-              <Input id="le-phone" type="tel" value={phone} disabled={fields.readOnly("phone")} onChange={(e) => setPhone(e.target.value)} />
-            </div>}
-            {!fields.hidden("email") && <div className="flex flex-col gap-1.5">
-              <Label htmlFor="le-email" className="flex items-center gap-1">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</Label>
-              <Input id="le-email" type="email" value={email} disabled={fields.readOnly("email")} onChange={(e) => setEmail(e.target.value)} />
-            </div>}
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="le-company">Company</Label>
-            <Input id="le-company" value={company} onChange={(e) => setCompany(e.target.value)} />
-          </div>
-          {mayAssign && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="le-owner">Owner</Label>
-              <Select value={ownerId} onValueChange={setOwnerId}>
-                <SelectTrigger id="le-owner"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="unassigned">Unassigned</SelectItem>
-                  {team.map((t) => <SelectItem key={t.user_id} value={t.user_id}>{t.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="le-req">Requirement</Label>
-            <Textarea id="le-req" value={requirement} onChange={(e) => setRequirement(e.target.value)} rows={3} />
-          </div>
+          {home("name") && controls.name}
+          {(home("phone") || home("email")) && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {home("phone") && controls.phone}
+            {home("email") && controls.email}
+          </div>}
+          {home("company") && controls.company}
+          {home("owner") && controls.owner}
+          {home("requirement") && controls.requirement}
+          <LayoutFormSections arrangement={arrange} controls={controls} />
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" disabled={busy || !name.trim()}>{busy ? "Saving…" : "Save"}</Button>

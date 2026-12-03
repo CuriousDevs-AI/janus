@@ -6,8 +6,8 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from janus_api.core import gst
 from janus_api.core.errors import ApiError
-from janus_api.crm import gst
 from janus_api.crm.accounts import check_billing
 from janus_api.crm.schemas import AccountIn, ContactUpdate
 from tests.conftest import Mailbox

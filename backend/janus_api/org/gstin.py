@@ -6,7 +6,7 @@ letter), "Z", and a check character computed from the first 14 (mod 36, alternat
 
 import re
 
-from janus_api.crm.gst import STATES
+from janus_api.core.gst import STATES
 
 CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SHAPE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")

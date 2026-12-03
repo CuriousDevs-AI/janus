@@ -1,7 +1,7 @@
 "use client";
 
 import { PageHeader } from "@/components/shared/page-header";
-import { Plan } from "@/features/portfolio/components/plan";
+import { Plan } from "@/features/portfolio";
 
 /**
  * Plan & billing in Business Management: the same account plan the Portfolio shows (one plan per

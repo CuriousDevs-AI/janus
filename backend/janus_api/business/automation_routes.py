@@ -26,6 +26,7 @@ from janus_api.business.models import (
 from janus_api.business.templates import TEMPLATES
 from janus_api.core.deps import Db, request_ip, require, require_any
 from janus_api.core.errors import ApiError
+from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 
 router = APIRouter(tags=["Workflows"])  # Included under /v1 by business/router.py.
@@ -558,9 +559,7 @@ async def automation_catalog(
                 for k, v in {**engine.LEAD_STAGES, "converted": "Converted"}.items()
             ],
             "leadStageTargets": [{"value": k, "label": v} for k, v in engine.LEAD_STAGES.items()],
-            "lead.grade": [
-                {"value": k, "label": k.capitalize()} for k in ("hot", "warm", "cold")
-            ],
+            "lead.grade": [{"value": k, "label": k.capitalize()} for k in ("hot", "warm", "cold")],
             "deal.stage": [
                 {"value": str(s["key"]), "label": str(s.get("label") or s["key"])}
                 for s in deal_stages
@@ -798,7 +797,7 @@ async def automation_records(
                 or_(
                     Contact.name.ilike(like),
                     Contact.company.ilike(like),
-                    Contact.phone_e164.ilike(like),
+                    Contact.phone_e164.ilike(phone_like(term)),
                 )
             )
         return [
@@ -870,7 +869,7 @@ async def automation_records(
             chat_query = chat_query.where(
                 or_(
                     Contact.name.ilike(like),
-                    Contact.phone_e164.ilike(like),
+                    Contact.phone_e164.ilike(phone_like(term)),
                     Contact.email.ilike(like),
                 )
             )

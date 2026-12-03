@@ -41,6 +41,7 @@ from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.core.db import Base
 from janus_api.core.errors import ApiError
+from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm.custom_fields import EMAIL, _options
 from janus_api.crm.models import Contact, Deal, Lead
@@ -73,6 +74,9 @@ class CustomRecord(Base):
     object_id: Mapped[int] = mapped_column(BigInteger)
     title: Mapped[str] = mapped_column(String(300), default="")
     values: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # Why the record needs someone to look at it, e.g. a required link whose record was deleted
+    # (migration 0530). Cleared when the record is next saved.
+    attention: Mapped[str | None] = mapped_column(String(300))
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -199,6 +203,7 @@ class RecordOut(BaseModel):
     title: str
     values: dict[str, Any]
     links: dict[str, LinkOut] = {}
+    attention: str | None = None
     createdBy: str | None = None
     updatedBy: str | None = None
     createdAt: datetime
@@ -440,7 +445,7 @@ async def create_object(db: AsyncSession, actor: Actor, data: ObjectIn) -> Objec
     )
     if same_name is not None:
         raise ApiError("duplicate_object", f"There is already a record type called {name}.", 409)
-    taken.add("manage")  # a path of its own (/custom-objects/manage)
+    taken.add("manage")  # a path of its own (/custom-objects/manage and /manage/removed)
     base = slug(name)
     key, n = base, 2
     while key in taken:
@@ -547,6 +552,220 @@ async def delete_object(db: AsyncSession, actor: Actor, key: str) -> None:
         tenant_id=obj.tenant_id,
         details={"object": obj.key, "name": obj.name},
     )
+
+
+# ---------------------------------------------------------------------------
+# Removed record types: restore, or delete for good
+# ---------------------------------------------------------------------------
+
+
+class RemovedObjectOut(BaseModel):
+    key: str
+    name: str
+    plural: str
+    icon: str
+    description: str
+    records: int
+    removedAt: datetime
+    # Other record types (active or removed) whose lookup fields point at this one; while any do,
+    # it cannot be deleted for good.
+    linkedBy: list[str]
+
+
+class PurgeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # The record type's plural name, typed again, so it is not deleted by a slip.
+    confirm: str = Field(max_length=60)
+
+
+async def _removed(db: AsyncSession, tenant_id: int, key: str) -> CustomObject:
+    obj = await db.scalar(
+        select(CustomObject).where(
+            CustomObject.tenant_id == tenant_id,
+            CustomObject.key == key,
+            CustomObject.active.is_(False),
+        )
+    )
+    if obj is None:
+        raise ApiError("not_found", "There is no removed record type by that name.", 404)
+    return obj
+
+
+async def _linked_by(db: AsyncSession, obj: CustomObject) -> list[str]:
+    """Names of the other record types, active or removed, with a lookup field to this one."""
+    others = (
+        await db.scalars(
+            select(CustomObject).where(
+                CustomObject.tenant_id == obj.tenant_id, CustomObject.id != obj.id
+            )
+        )
+    ).all()
+    return sorted(
+        o.plural + ("" if o.active else " (removed)")
+        for o in others
+        if any((f.get("lookup") or {}).get("objectKey") == obj.key for f in o.fields)
+    )
+
+
+async def removed_objects(db: AsyncSession, actor: Actor) -> list[RemovedObjectOut]:
+    tenant_id = actor.session.tenant_id
+    rows = (
+        await db.scalars(
+            select(CustomObject)
+            .where(CustomObject.tenant_id == tenant_id, CustomObject.active.is_(False))
+            .order_by(CustomObject.updated_at.desc())
+        )
+    ).all()
+    if not rows:
+        return []
+    counts = dict(
+        (
+            await db.execute(
+                select(CustomRecord.object_id, func.count())
+                .where(
+                    CustomRecord.tenant_id == tenant_id,
+                    CustomRecord.object_id.in_([o.id for o in rows]),
+                )
+                .group_by(CustomRecord.object_id)
+            )
+        ).all()
+    )
+    return [
+        RemovedObjectOut(
+            key=o.key,
+            name=o.name,
+            plural=o.plural,
+            icon=o.icon,
+            description=o.description,
+            records=int(counts.get(o.id, 0)),
+            removedAt=o.updated_at,
+            linkedBy=await _linked_by(db, o),
+        )
+        for o in rows
+    ]
+
+
+async def _count_records(db: AsyncSession, obj: CustomObject) -> int:
+    return int(
+        await db.scalar(
+            select(func.count()).where(
+                CustomRecord.tenant_id == obj.tenant_id, CustomRecord.object_id == obj.id
+            )
+        )
+        or 0
+    )
+
+
+async def restore_object(db: AsyncSession, actor: Actor, key: str) -> ObjectOut:
+    """Brings a removed record type back with its records, as they were when it was removed."""
+    tenant_id = actor.session.tenant_id
+    obj = await _removed(db, tenant_id, key)
+    active = int(
+        await db.scalar(
+            select(func.count()).where(
+                CustomObject.tenant_id == tenant_id, CustomObject.active.is_(True)
+            )
+        )
+        or 0
+    )
+    if active >= MAX_OBJECTS:
+        raise ApiError("too_many_objects", f"A company can have up to {MAX_OBJECTS}.", 422)
+    same_name = await db.scalar(
+        select(CustomObject.id).where(
+            CustomObject.tenant_id == tenant_id,
+            func.lower(CustomObject.name) == obj.name.lower(),
+            CustomObject.active.is_(True),
+        )
+    )
+    if same_name is not None:
+        raise ApiError(
+            "duplicate_object",
+            f"There is already a record type called {obj.name}. Rename that one first.",
+            409,
+        )
+    obj.active = True
+    obj.updated_at = now()
+    await db.flush()
+    await db.refresh(obj)
+    records = await _count_records(db, obj)
+    record(
+        db,
+        "crm.custom_object.restored",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        details={"object": obj.key, "name": obj.name, "records": records},
+    )
+    return object_out(obj, actor, manage=True, records=records)
+
+
+async def purge_object(db: AsyncSession, actor: Actor, key: str, data: PurgeIn) -> int:
+    """Deletes a removed record type for good, with every one of its records and their links.
+    Refused while another record type, or a record of one, still links to it."""
+    from janus_api.crm.page_layouts import PageLayout
+
+    tenant_id = actor.session.tenant_id
+    obj = await _removed(db, tenant_id, key)
+    if _clean(data.confirm).lower() != obj.plural.lower():
+        raise ApiError(
+            "confirm_required", f"Type {obj.plural} to delete it and its records for good.", 422
+        )
+    using = await _linked_by(db, obj)
+    if using:
+        raise ApiError(
+            "object_in_use",
+            f"{', '.join(using)} links to {obj.plural}. Remove that field first.",
+            409,
+        )
+    own = select(CustomRecord.id).where(
+        CustomRecord.tenant_id == tenant_id, CustomRecord.object_id == obj.id
+    )
+    pointed_at = int(
+        await db.scalar(
+            select(func.count()).where(
+                CustomRecordLink.tenant_id == tenant_id,
+                CustomRecordLink.target_type == "record",
+                CustomRecordLink.target_id.in_(own),
+                CustomRecordLink.record_id.not_in(own),
+            )
+        )
+        or 0
+    )
+    if pointed_at:
+        raise ApiError(
+            "object_in_use",
+            f"{pointed_at} record{'s' if pointed_at > 1 else ''} of other types still "
+            f"link{'' if pointed_at > 1 else 's'} to {obj.plural}. Remove those links first.",
+            409,
+        )
+    records = await _count_records(db, obj)
+    # Links between this type's own records go with them; its outgoing links cascade.
+    await db.execute(
+        delete(CustomRecordLink).where(
+            CustomRecordLink.tenant_id == tenant_id,
+            CustomRecordLink.target_type == "record",
+            CustomRecordLink.target_id.in_(own),
+        )
+    )
+    await db.execute(
+        delete(PageLayout).where(
+            PageLayout.tenant_id == tenant_id, PageLayout.record_type == f"object-{obj.key}"
+        )
+    )
+    await db.execute(
+        delete(CustomRecord).where(
+            CustomRecord.tenant_id == tenant_id, CustomRecord.object_id == obj.id
+        )
+    )
+    await db.delete(obj)
+    await db.flush()
+    record(
+        db,
+        "crm.custom_object.deleted",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        details={"object": obj.key, "name": obj.name, "records": records},
+    )
+    return records
 
 
 # ---------------------------------------------------------------------------
@@ -817,6 +1036,7 @@ async def _outputs(
                 title=r.title,
                 values=r.values,
                 links=links,
+                attention=r.attention,
                 createdBy=people.get(r.created_by) if r.created_by else None,
                 updatedBy=people.get(r.updated_by) if r.updated_by else None,
                 createdAt=r.created_at,
@@ -1000,6 +1220,7 @@ async def update_record(
     changed = sorted(k for k in set(values) | set(rec.values) if values.get(k) != rec.values.get(k))
     rec.values = values
     rec.title = title_of(obj, values)
+    rec.attention = None  # saved with every required field filled, so nothing is waiting
     rec.updated_by = actor.user.id
     rec.updated_at = now()
     await db.flush()
@@ -1144,7 +1365,7 @@ async def search_targets(
                 *scope.leads(),
                 or_(
                     Contact.name.ilike(like),
-                    Contact.phone_e164.ilike(like),
+                    Contact.phone_e164.ilike(phone_like(q)),
                     Contact.company.ilike(like),
                 ),
             )
@@ -1176,7 +1397,7 @@ async def search_targets(
                 visible.exists(),
                 or_(
                     Contact.name.ilike(like),
-                    Contact.phone_e164.ilike(like),
+                    Contact.phone_e164.ilike(phone_like(q)),
                     Contact.company.ilike(like),
                 ),
             )
@@ -1201,3 +1422,98 @@ async def search_targets(
         )
         return [{"id": str(i), "label": t or f"{obj.name} {i}", "detail": ""} for i, t in rows]
     raise ApiError("invalid_target", "Pick what to search.", 422)
+
+
+# ---------------------------------------------------------------------------
+# Keeping links whole when what they point at goes away
+# ---------------------------------------------------------------------------
+
+# A link's target kinds, as other parts of the CRM name what they delete.
+LinkKind = Literal["lead", "deal", "customer", "record"]
+
+
+async def unlink_targets(db: AsyncSession, tenant_id: int, kind: LinkKind, ids: list[int]) -> int:
+    """Lookups that point at leads, deals, customers or custom records being deleted or erased
+    are cleared. A record whose cleared lookup was required is not refused or left pointing at
+    nothing: it is marked as needing attention, and its next save asks for a new link.
+    Returns how many links were removed."""
+    if not ids:
+        return 0
+    links = (
+        await db.scalars(
+            select(CustomRecordLink).where(
+                CustomRecordLink.tenant_id == tenant_id,
+                CustomRecordLink.target_type == kind,
+                CustomRecordLink.target_id.in_(ids),
+            )
+        )
+    ).all()
+    if not links:
+        return 0
+    by_record: dict[int, list[str]] = {}
+    for link in links:
+        by_record.setdefault(link.record_id, []).append(link.field_key)
+    rows = (
+        await db.execute(
+            select(CustomRecord, CustomObject)
+            .join(
+                CustomObject,
+                (CustomObject.id == CustomRecord.object_id)
+                & (CustomObject.tenant_id == CustomRecord.tenant_id),
+            )
+            .where(CustomRecord.tenant_id == tenant_id, CustomRecord.id.in_(list(by_record)))
+        )
+    ).all()
+    for rec, obj in rows:
+        fields = {f["key"]: f for f in obj.fields}
+        keys = by_record[rec.id]
+        rec.values = {k: v for k, v in rec.values.items() if k not in keys}
+        required = [fields[k]["label"] for k in keys if (fields.get(k) or {}).get("required")]
+        if required:
+            rec.attention = (
+                f"The {kind} linked in {', '.join(required)} was deleted. Pick another one."
+            )[:300]
+    await db.execute(
+        delete(CustomRecordLink).where(
+            CustomRecordLink.tenant_id == tenant_id,
+            CustomRecordLink.id.in_([link.id for link in links]),
+        )
+    )
+    await db.flush()
+    return len(links)
+
+
+async def repoint_targets(
+    db: AsyncSession, tenant_id: int, kind: LinkKind, old_ids: list[int], new_id: int
+) -> int:
+    """Lookups that point at merged-away records point at the record they were merged into.
+    Returns how many links moved."""
+    old = [i for i in old_ids if i != new_id]
+    if not old:
+        return 0
+    links = (
+        await db.scalars(
+            select(CustomRecordLink).where(
+                CustomRecordLink.tenant_id == tenant_id,
+                CustomRecordLink.target_type == kind,
+                CustomRecordLink.target_id.in_(old),
+            )
+        )
+    ).all()
+    if not links:
+        return 0
+    by_record: dict[int, list[str]] = {}
+    for link in links:
+        link.target_id = new_id
+        by_record.setdefault(link.record_id, []).append(link.field_key)
+    recs = (
+        await db.scalars(
+            select(CustomRecord).where(
+                CustomRecord.tenant_id == tenant_id, CustomRecord.id.in_(list(by_record))
+            )
+        )
+    ).all()
+    for rec in recs:
+        rec.values = {**rec.values, **{k: str(new_id) for k in by_record[rec.id]}}
+    await db.flush()
+    return len(links)

@@ -21,6 +21,7 @@ from janus_api.auth.models import User
 from janus_api.channels.models import SuppressionEntry, WhatsAppRateCard
 from janus_api.channels.variables import VARIABLE_CATALOGUE
 from janus_api.core.errors import ApiError
+from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import sequences_schemas as s
 from janus_api.crm import sequences_send as send
@@ -1304,7 +1305,7 @@ async def enrollments(
                 Contact.name.ilike(term),
                 Contact.company.ilike(term),
                 Contact.email.ilike(term),
-                Contact.phone_e164.ilike(term),
+                Contact.phone_e164.ilike(phone_like(q[:100])),
             )
         )
     total = await db.scalar(

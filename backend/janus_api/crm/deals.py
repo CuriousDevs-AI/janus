@@ -16,9 +16,10 @@ from janus_api.auth.service import Actor
 from janus_api.business.service import enqueue_event
 from janus_api.core import paging
 from janus_api.core.errors import ApiError
+from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
-from janus_api.crm.field_security import searchable
+from janus_api.crm.field_security import safe_sort, searchable
 from janus_api.crm.models import Activity, Contact, Deal, DealHistory, DealItem, DealSplit, Lead
 from janus_api.crm.service import set_lost, visible_owners
 
@@ -37,15 +38,26 @@ FORECAST_CATEGORY_FROM_STAGE: dict[str, str] = {
 
 
 def _record_history(
-    db: AsyncSession, tenant_id: int, deal_id: int, user_id: int, field: str,
-    old: str | None, new: str | None,
+    db: AsyncSession,
+    tenant_id: int,
+    deal_id: int,
+    user_id: int,
+    field: str,
+    old: str | None,
+    new: str | None,
 ) -> None:
     if old == new:
         return
-    db.add(DealHistory(
-        tenant_id=tenant_id, deal_id=deal_id, field=field,
-        old_value=old, new_value=new, changed_by=user_id,
-    ))
+    db.add(
+        DealHistory(
+            tenant_id=tenant_id,
+            deal_id=deal_id,
+            field=field,
+            old_value=old,
+            new_value=new,
+            changed_by=user_id,
+        )
+    )
 
 
 def set_amount(
@@ -112,7 +124,9 @@ def output(deal: Deal, lead: Lead, contact: Contact, owner: User | None = None) 
             customerName=contact.name or contact.phone_e164 or contact.email or "Customer",
             company=contact.company,
             phone=contact.phone_e164,
-            ownerId=str(deal.owner_id or lead.owner_id) if (deal.owner_id or lead.owner_id) else None,
+            ownerId=str(deal.owner_id or lead.owner_id)
+            if (deal.owner_id or lead.owner_id)
+            else None,
             ownerName=owner.name if owner else None,
             name=deal.name,
             amount=format(deal.amount, ".2f"),
@@ -194,16 +208,14 @@ def _deal_where(f: DealFilters, today: date, at: datetime) -> list[Any]:
                 or_(Activity.completed_at >= since, Activity.created_at >= since),
             )
         )
-        where.append(
-            or_(Deal.expected_close_at < today, and_(Deal.updated_at < since, ~touched))
-        )
+        where.append(or_(Deal.expected_close_at < today, and_(Deal.updated_at < since, ~touched)))
     if f.search:
         pattern = f"%{f.search}%"
         where.append(
             Deal.name.ilike(pattern)
             | Contact.name.ilike(pattern)
             | Contact.company.ilike(pattern)
-            | (Contact.phone_e164.ilike(pattern) if searchable("phone") else false())
+            | (Contact.phone_e164.ilike(phone_like(f.search)) if searchable("phone") else false())
             | (Contact.email.ilike(pattern) if searchable("email") else false())
         )
     return where
@@ -222,7 +234,9 @@ async def filtered(
 
 
 def _deal_sort(sort: str | None) -> list[paging.SortKey]:
-    """Recently changed first by default, so today's work is on the first page."""
+    """Recently changed first by default, so today's work is on the first page. By value only
+    when the asker may see it (field access): otherwise the order would tell it."""
+    sort = safe_sort(sort)
     if sort == "newest":
         return [paging.SortKey(Deal.id, descending=True)]
     if sort == "oldest":
@@ -277,17 +291,28 @@ async def board(db: AsyncSession, actor: Actor, f: DealFilters) -> list[schemas.
     """How many deals and how much money in each stage, over every deal that matches — not
     just the cards on screen."""
     query = await filtered(db, actor, f)
-    sub = query.with_only_columns(Deal.stage, Deal.amount).subquery()
+    sub = query.with_only_columns(Deal.stage, Deal.amount, Deal.owner_id).subquery()
+    pool = sub.c.owner_id.is_(None)
     rows = (
         await db.execute(
-            select(sub.c.stage, func.count(), func.coalesce(func.sum(sub.c.amount), 0)).group_by(
-                sub.c.stage
-            )
+            select(
+                sub.c.stage,
+                func.count(),
+                func.coalesce(func.sum(sub.c.amount), 0),
+                func.count().filter(pool),
+                func.coalesce(func.sum(sub.c.amount).filter(pool), 0),
+            ).group_by(sub.c.stage)
         )
     ).all()
     return [
-        schemas.DealStageTotal(stage=stage, count=int(n), amount=format(total, ".2f"))
-        for stage, n, total in rows
+        schemas.DealStageTotal(
+            stage=stage,
+            count=int(n),
+            amount=format(total, ".2f"),
+            unassignedCount=int(pool_n),
+            unassignedAmount=format(pool_total, ".2f"),
+        )
+        for stage, n, total, pool_n, pool_total in rows
     ]
 
 
@@ -383,6 +408,9 @@ async def create(
     lead.stage, lead.last_activity_at = "converted", ts
     set_lost(deal, data.stage, data.lostCategory, data.lostReason, ts)
     await db.flush()
+    from janus_api.crm.activities import lead_converted
+
+    await lead_converted(db, tenant_id, lead_id, deal.id)
     record(
         db,
         "deal.created",
@@ -455,9 +483,9 @@ async def apply_update(
         data.amount = deal.amount
     if not amount_from_quote and format(data.amount, ".2f") != format(deal.amount, ".2f"):
         has_items = await db.scalar(
-            select(DealItem.id).where(
-                DealItem.tenant_id == deal.tenant_id, DealItem.deal_id == deal.id
-            ).limit(1)
+            select(DealItem.id)
+            .where(DealItem.tenant_id == deal.tenant_id, DealItem.deal_id == deal.id)
+            .limit(1)
         )
         if has_items is not None:
             raise ApiError(
@@ -482,8 +510,12 @@ async def apply_update(
         data.lostReason,
     )
     sent = data.model_fields_set
-    details_before = (deal.deal_type, deal.next_step, deal.forecast_category,
-                      deal.forecast_category_locked)
+    details_before = (
+        deal.deal_type,
+        deal.next_step,
+        deal.forecast_category,
+        deal.forecast_category_locked,
+    )
     if "dealType" in sent and data.dealType:
         deal.deal_type = data.dealType
     if "nextStep" in sent:
@@ -494,21 +526,38 @@ async def apply_update(
             deal.forecast_category = FORECAST_CATEGORY_FROM_STAGE.get(data.stage, "pipeline")
         else:
             deal.forecast_category, deal.forecast_category_locked = data.forecastCategory, True
-    details_after = (deal.deal_type, deal.next_step, deal.forecast_category,
-                     deal.forecast_category_locked)
+    details_after = (
+        deal.deal_type,
+        deal.next_step,
+        deal.forecast_category,
+        deal.forecast_category_locked,
+    )
     details_changed = details_before != details_after
     if details_changed:
         uid, tid = user_id, tenant_id
         for field, i in (("deal_type", 0), ("next_step", 1), ("forecast_category", 2)):
             old_v, new_v = details_before[i], details_after[i]
-            _record_history(db, tid, deal.id, uid, field,
-                            str(old_v) if old_v else None, str(new_v) if new_v else None)
-        record(db, "deal.details_changed", user_id=uid, tenant_id=tid, details={
-            "deal_id": deal.id,
-            "deal_type": deal.deal_type,
-            "next_step": deal.next_step or "",
-            "forecast_category": deal.forecast_category,
-        })
+            _record_history(
+                db,
+                tid,
+                deal.id,
+                uid,
+                field,
+                str(old_v) if old_v else None,
+                str(new_v) if new_v else None,
+            )
+        record(
+            db,
+            "deal.details_changed",
+            user_id=uid,
+            tenant_id=tid,
+            details={
+                "deal_id": deal.id,
+                "deal_type": deal.deal_type,
+                "next_step": deal.next_step or "",
+                "forecast_category": deal.forecast_category,
+            },
+        )
     if before == after:
         if details_changed:
             deal.version += 1
@@ -588,25 +637,55 @@ async def apply_update(
     record(db, "deal.updated", user_id=user_id, tenant_id=tenant_id, details=changes)
 
     if stage_changed:
-        record(db, "deal.stage_changed", user_id=user_id, tenant_id=tenant_id,
-               details={"deal_id": deal.id, "from": old_stage, "to": deal.stage})
+        record(
+            db,
+            "deal.stage_changed",
+            user_id=user_id,
+            tenant_id=tenant_id,
+            details={"deal_id": deal.id, "from": old_stage, "to": deal.stage},
+        )
         if deal.stage == "won":
-            record(db, "deal.won", user_id=user_id, tenant_id=tenant_id,
-                   details={"deal_id": deal.id, "amount": new_amount})
+            record(
+                db,
+                "deal.won",
+                user_id=user_id,
+                tenant_id=tenant_id,
+                details={"deal_id": deal.id, "amount": new_amount},
+            )
         elif deal.stage == "lost":
-            record(db, "deal.lost", user_id=user_id, tenant_id=tenant_id,
-                   details={"deal_id": deal.id, "reason": deal.lost_category or ""})
+            record(
+                db,
+                "deal.lost",
+                user_id=user_id,
+                tenant_id=tenant_id,
+                details={"deal_id": deal.id, "reason": deal.lost_category or ""},
+            )
         elif old_stage in ("won", "lost"):
-            record(db, "deal.reopened", user_id=user_id, tenant_id=tenant_id,
-                   details={"deal_id": deal.id, "from": old_stage})
+            record(
+                db,
+                "deal.reopened",
+                user_id=user_id,
+                tenant_id=tenant_id,
+                details={"deal_id": deal.id, "from": old_stage},
+            )
 
     if old_close != new_close:
-        record(db, "deal.close_date_changed", user_id=user_id, tenant_id=tenant_id,
-               details={"deal_id": deal.id, "from": old_close, "to": new_close})
+        record(
+            db,
+            "deal.close_date_changed",
+            user_id=user_id,
+            tenant_id=tenant_id,
+            details={"deal_id": deal.id, "from": old_close, "to": new_close},
+        )
 
     if old_amount != new_amount:
-        record(db, "deal.amount_changed", user_id=user_id, tenant_id=tenant_id,
-               details={"deal_id": deal.id, "from": old_amount, "to": new_amount})
+        record(
+            db,
+            "deal.amount_changed",
+            user_id=user_id,
+            tenant_id=tenant_id,
+            details={"deal_id": deal.id, "from": old_amount, "to": new_amount},
+        )
 
     await db.flush()
 
@@ -638,15 +717,28 @@ async def events(
         .outerjoin(User, User.id == AuditLog.user_id)
         .where(
             AuditLog.tenant_id == actor.session.tenant_id,
-            AuditLog.action.in_([
-                "deal.created", "deal.updated", "deal.stage_changed",
-                "deal.won", "deal.lost", "deal.reopened",
-                "deal.close_date_changed", "deal.amount_changed",
-                "deal.details_changed", "deal.owner_changed", "deal.splits_changed",
-                "quote.created", "quote.status_changed", "quote.revised",
-                "quote.hsn_corrected", "quote.approval_requested", "quote.approved",
-                "quote.approval_rejected",
-            ]),
+            AuditLog.action.in_(
+                [
+                    "deal.created",
+                    "deal.updated",
+                    "deal.stage_changed",
+                    "deal.won",
+                    "deal.lost",
+                    "deal.reopened",
+                    "deal.close_date_changed",
+                    "deal.amount_changed",
+                    "deal.details_changed",
+                    "deal.owner_changed",
+                    "deal.splits_changed",
+                    "quote.created",
+                    "quote.status_changed",
+                    "quote.revised",
+                    "quote.hsn_corrected",
+                    "quote.approval_requested",
+                    "quote.approved",
+                    "quote.approval_rejected",
+                ]
+            ),
             AuditLog.details["deal_id"].astext == str(deal_id),
         )
     )
@@ -721,8 +813,13 @@ async def owner_changed(
             details={"deal_id": deal.id, "from": "split", "to": "all to the new owner"},
         )
     _record_history(
-        db, deal.tenant_id, deal.id, user_id, "owner",
-        str(old_owner) if old_owner else None, str(new_owner) if new_owner else None,
+        db,
+        deal.tenant_id,
+        deal.id,
+        user_id,
+        "owner",
+        str(old_owner) if old_owner else None,
+        str(new_owner) if new_owner else None,
     )
     record(
         db,

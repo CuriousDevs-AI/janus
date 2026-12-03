@@ -418,6 +418,8 @@ export interface Activity {
   crmId: string | null;
   location: string;
   createdAt: string;
+  /** The call's recording (call transcription), when Janus has one. */
+  recording?: { id: string; status: string; statusLabel: string; working: boolean } | null;
 }
 export interface ActivitySummary {
   overdue: number;
@@ -488,10 +490,20 @@ export interface DealItem {
   unitPrice: string;
   discountPct: string;
   hsn?: string | null;
+  unit?: string | null;
   gstRate?: GstSlab;
   /** Taxable value: after discount, before GST. */
   lineTotal: string;
   createdAt: string;
+  /** The price book's price the line is measured against; null when no book priced it. */
+  listPrice?: string | null;
+  priceBookId?: string | null;
+  priceBookName?: string | null;
+  /** The line's discount from the book price (or its own discount without a book). */
+  bookDiscountPct?: string | null;
+  /** Above the deal owner's discount limit: the quote made from the deal needs approval. */
+  needsApproval?: boolean;
+  limitPct?: string | null;
 }
 
 export interface CrmQuote {
@@ -637,6 +649,8 @@ export interface ContactDetail {
   notes: CustomerNote[];
   activities: Activity[];
   leadNotes: LeadNoteWithLead[];
+  /** after_id for older notes (GET /contacts/{id}/notes), or null when these are all. */
+  notesAfterId?: string | null;
   tags: CrmTag[];
   totalDealValue: string;
   openDealValue: string;

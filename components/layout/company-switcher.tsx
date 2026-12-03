@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { useSession } from "@/components/auth/session-provider";
 import { message } from "@/lib/api/client";
 import { switchTenant } from "@/lib/live-company";
-import { PORTFOLIO_ROLES, roleLabel } from "@/lib/access";
+import { roleLabel, seesPortfolio } from "@/lib/access";
 import { readPortfolioLogo } from "@/features/portfolio";
 
 
@@ -76,7 +76,7 @@ export function LiveCompanySwitcher({ inPortfolio, collapsed }: { inPortfolio: b
   const session = useSession();
   const [busy, setBusy] = React.useState(false);
   const owner = session.tenants.some((item) => item.role === "owner" && item.status === "active");
-  const portfolio = session.tenants.some((item) => PORTFOLIO_ROLES.includes(item.role) && item.status === "active");
+  const portfolio = seesPortfolio(session.tenants);
   const companies = session.tenants.filter((item) => item.status === "active");
   const open = async (id: string) => {
     setBusy(true);

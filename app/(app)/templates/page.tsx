@@ -39,6 +39,11 @@ const CHANNEL_ICONS: Record<TemplateChannel, typeof Mail> = {
   instagram: Camera,
 };
 
+function ChannelIcon({ channel }: { channel: TemplateChannel }) {
+  const Icon = CHANNEL_ICONS[channel];
+  return <Icon className="size-3.5" />;
+}
+
 export default function TemplatesPage() {
   const session = useSession();
   const canWrite = can(session, "templates:manage");
@@ -177,11 +182,6 @@ export default function TemplatesPage() {
       setBusy(false);
     }
   }
-
-  const ChannelIcon = ({ channel }: { channel: TemplateChannel }) => {
-    const Icon = CHANNEL_ICONS[channel];
-    return <Icon className="size-3.5" />;
-  };
 
   return (
     <div className="flex h-full flex-col">
@@ -547,6 +547,7 @@ export default function TemplatesPage() {
 
       {/* Template editor */}
       <TemplateEditorDialog
+        key={`${editingTemplate?.id ?? "new"}-${editorOpen}`}
         open={editorOpen}
         template={editingTemplate}
         channels={channels}

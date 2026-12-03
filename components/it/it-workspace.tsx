@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
@@ -18,6 +19,7 @@ import { completeITChange, decideITChange, requestITChange, syncITChanges } from
 import { addDays } from "@/lib/stores/projects-store";
 import { ACCESS_LEVELS, ASSET_KINDS, ASSET_LOCATIONS, CUSTOM_FIELD_TYPES, HELPDESK_CATEGORIES, HELPDESK_PRIORITIES, ONBOARDING_ITEMS, TODAY, renewalSoon, useITStore, type CustomField, type ITChange, type Incident, type KbArticle, type SoftwareRequest, type ITVendorContract, type NetworkItem, type OnboardingChecklist, type ITPolicy, type Problem } from "@/lib/stores/it-store";
 import { formatMoney } from "@/lib/format";
+import { ownValue } from "@/lib/utils";
 
 /** People from the directory, with IT-offboarded people removed. */
 function useITPeople() {
@@ -66,18 +68,19 @@ export function ITWorkspace() {
     "it-settings": "Custom ticket fields, SLA targets, categories and defaults for the IT workspace.",
   };
 
-  if (view in comingSoon) {
+  const soon = ownValue(comingSoon, view);
+  if (soon) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
         <PageHeader title="Coming soon" description="IT & Infrastructure" />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{comingSoon[view]}</CardContent></Card></div>
+        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">{soon}</CardContent></Card></div>
       </div>
     );
   }
 
   return (
     <div className="mx-auto flex max-w-[1200px] flex-col">
-      <PageHeader title={titles[view] ?? "IT overview"} description={descriptions[view]} />
+      <PageHeader title={ownValue(titles, view) ?? "IT overview"} description={ownValue(descriptions, view)} />
       <div className="flex flex-col gap-4 px-6 pb-10">
         {view === "assets" ? <AssetsView /> : view === "access" ? <AccessView /> : view === "licenses" ? <LicensesView /> : view === "helpdesk" ? <HelpdeskView /> : view === "incidents" ? <IncidentsView /> : view === "changes" ? <ChangesView /> : view === "reports" ? <ITReportsView /> : view === "monitoring" ? <MonitoringView /> : view === "kb" ? <KnowledgeBaseView /> : view === "software-requests" ? <SoftwareRequestsView /> : view === "vendor-contracts" ? <VendorContractsView /> : view === "network" ? <NetworkView /> : view === "onboarding-checklists" ? <OnboardingChecklistsView /> : view === "it-policies" ? <ITPoliciesView /> : view === "problems" ? <ProblemsView /> : view === "it-settings" ? <ITSettingsView /> : <OverviewView />}
       </div>
@@ -630,7 +633,7 @@ function AssetsView() {
       {(pendingFromHr.length > 0 || processing.length > 0) && <Card>
         <CardHeader><CardTitle className="text-base">Asset requests from HR</CardTitle></CardHeader>
         <CardContent className="grid gap-3 text-sm">
-          <p className="text-xs text-muted-foreground">Requests approved by manager / HR. Process them here and mark as issued once the asset is handed over. Employees request assets in <a href="/workspace/hr-people?view=assets" className="font-medium text-accent hover:underline">HR → My Assets & Requests</a>.</p>
+          <p className="text-xs text-muted-foreground">Requests approved by manager / HR. Process them here and mark as issued once the asset is handed over. Employees request assets in <Link href="/workspace/hr-people?view=assets" className="font-medium text-accent hover:underline">HR → My Assets & Requests</Link>.</p>
           {[...pendingFromHr, ...processing].map((r) => (
             <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 last:border-0">
               <span>

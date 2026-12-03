@@ -99,9 +99,7 @@ def _out(note: PersonalNote) -> NoteOut:
 
 async def _room(db: Db, user_id: int, adding: int) -> None:
     count = int(
-        await db.scalar(
-            select(func.count(PersonalNote.id)).where(PersonalNote.user_id == user_id)
-        )
+        await db.scalar(select(func.count(PersonalNote.id)).where(PersonalNote.user_id == user_id))
         or 0
     )
     if count + adding > MAX_NOTES:

@@ -48,9 +48,14 @@ async def logout_all(actor: CurrentActor, db: Db, request: Request) -> schemas.M
     return await service.logout(db, actor, request_ip(request), all_sessions=True)
 
 
-@router.get("/auth/sessions", response_model=list[schemas.SessionOut])
-async def sessions(actor: CurrentActor, db: Db) -> list[schemas.SessionOut]:
+@router.get("/auth/sessions", response_model=schemas.Sessions)
+async def sessions(actor: CurrentActor, db: Db) -> schemas.Sessions:
     return await service.list_sessions(db, actor)
+
+
+@router.delete("/auth/sessions", response_model=schemas.Message)
+async def sign_out_others(actor: CurrentActor, db: Db, request: Request) -> schemas.Message:
+    return await service.sign_out_others(db, actor, request_ip(request))
 
 
 @router.delete("/auth/sessions/{session_id}", response_model=schemas.Message)

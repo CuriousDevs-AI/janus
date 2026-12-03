@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from sqlalchemy import Numeric, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from janus_api.hr.models import HrRecord
 
@@ -40,12 +41,22 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         or_(joining.is_(None), joining <= today_text),
     )
     headcount = await db.scalar(select(func.count(HrRecord.id)).where(active))
+    # Leave and claims count only for people on the employee list (not archived), as HR's own
+    # pages show them: one left behind for someone with no employee record is counted nowhere.
+    staff = aliased(HrRecord)
+    status = staff.data["status"].astext
+    listed = select(staff.key).where(
+        staff.tenant_id == tenant_id,
+        staff.kind == "employee",
+        or_(status.is_(None), status != "archived"),
+    )
+    of_listed = HrRecord.data["employeeId"].astext.in_(listed)
     payroll = await db.scalar(
         select(
             func.coalesce(func.sum(cast(HrRecord.data["salaryMonthly"].astext, Numeric)), 0)
         ).where(active)
     )
-    leave = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "leave")
+    leave = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "leave", of_listed)
     pending_leave = await db.scalar(
         select(func.count(HrRecord.id)).where(leave, field.in_(PENDING_LEAVE))
     )
@@ -58,7 +69,10 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         )
     )
     claims = and_(
-        HrRecord.tenant_id == tenant_id, HrRecord.kind == "expense", field.in_(PENDING_CLAIMS)
+        HrRecord.tenant_id == tenant_id,
+        HrRecord.kind == "expense",
+        field.in_(PENDING_CLAIMS),
+        of_listed,
     )
     claim_count, claim_value = (
         await db.execute(
@@ -76,3 +90,44 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         monthly_payroll=Decimal(payroll or 0),
         claims_value=Decimal(claim_value),
     )
+
+
+@dataclass(frozen=True)
+class Department:
+    id: str
+    name: str
+    # The work emails (lower case) of the people in it who are not archived.
+    emails: frozenset[str]
+
+
+async def departments(db: AsyncSession, tenant_id: int) -> list[Department]:
+    """The company's active departments (HR's org.departments setting), each with its people."""
+    config = await db.scalar(
+        select(HrRecord).where(
+            HrRecord.tenant_id == tenant_id,
+            HrRecord.kind == "config",
+            HrRecord.key == "org.departments",
+        )
+    )
+    listed: list[dict[str, object]] = ((config.data if config else None) or {}).get("value", [])
+    if not listed:
+        return []
+    employees = (
+        await db.scalars(
+            select(HrRecord).where(HrRecord.tenant_id == tenant_id, HrRecord.kind == "employee")
+        )
+    ).all()
+    emails: dict[str, set[str]] = {}
+    for employee in employees:
+        data = employee.data or {}
+        name = data.get("department", "")
+        email = (data.get("email") or "").lower()
+        if data.get("status", "active") == "archived" or not name or not email:
+            continue
+        emails.setdefault(name, set()).add(email)
+    found = []
+    for item in listed:
+        dept_id, name = str(item.get("id", "")), str(item.get("name", ""))
+        if item.get("active", True) and dept_id and name:
+            found.append(Department(dept_id, name, frozenset(emails.get(name, set()))))
+    return found

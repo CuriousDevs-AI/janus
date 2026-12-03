@@ -12,6 +12,11 @@ One place decides and enforces it, so no screen can forget:
   response model reads: exports drop hidden columns, the AI tools and record facts drop hidden
   keys (`redact_keys`) before a model sees them, chat answers lose hidden figures from their text
   and reports (`scrub_text`, `redact_report`), and list search does not match on a hidden field.
+- Sales Analytics and the forecast lose their money figures with Deal value hidden (counts stay),
+  and a sort by a hidden field falls back to the list's usual order (`safe_sort`). Claiming a lead
+  needs an Owner field the asker may change (`refuse_claim`).
+- Worker jobs (morning summary, Sales Morning Agent, scheduled reports, Portfolio digest) read
+  each recipient's own access with `hidden_for` / `member_policy`.
 """
 
 import functools
@@ -196,6 +201,12 @@ async def policy_for(db: AsyncSession, actor: Actor) -> FieldPolicy:
 async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozenset[str]:
     """Fields hidden from this person by their role, outside a request (report builder, worker).
     The Owner has everything."""
+    return (await member_policy(db, tenant_id, user_id)).hidden
+
+
+async def member_policy(db: AsyncSession, tenant_id: int, user_id: int) -> FieldPolicy:
+    """This person's field access from their role in this company, without a signed-in Actor.
+    The Owner has everything."""
     row = (
         await db.execute(
             select(Membership.role_id, Role.name)
@@ -208,9 +219,9 @@ async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozense
         )
     ).first()
     if row is None or row.name == "owner":
-        return frozenset()
+        return OPEN
     rules = await rules_of(db, tenant_id, int(row.role_id))
-    return frozenset(k for k, v in rules.items() if v == "hidden")
+    return FieldPolicy(rules) if rules else OPEN
 
 
 # ── Removing hidden fields from typed responses ──
@@ -219,11 +230,41 @@ _DROP = object()
 
 def _registry() -> dict[type, dict[str, str]]:
     """Response models and which of their attributes belong to which field."""
+    from janus_api.crm import analytics_router as ar
     from janus_api.crm import quote_schemas as qs
     from janus_api.crm import schemas as s
 
     owner = {"ownerId": "owner", "ownerName": "owner"}
+
+    def money(*names: str) -> dict[str, str]:
+        return dict.fromkeys(names, "amount")
+
     return {
+        # Sales Analytics and the forecast: every money figure goes, counts stay. A share of a
+        # target goes with the target, so the won value cannot be worked back from it.
+        ar.PeriodFigures: money("wonValue", "avgDeal"),
+        ar.NowFigures: money("openValue", "weightedValue"),
+        ar.StageOut: money("value", "weighted"),
+        ar.SourceOut: money("wonValue", "avgWon", "revenue"),
+        ar.RepOut: money("wonValue", "openValue", "target", "attainmentPct"),
+        ar.LossOut: money("value"),
+        ar.TargetOut: money(
+            "won",
+            "target",
+            "pctOfTarget",
+            "onTrack",
+            "onTrackPct",
+            "neededPerDay",
+            "closingValue",
+            "closingWeighted",
+        ),
+        ar.DrillRowOut: money("amount"),
+        s.StageBreakdownItem: money("value", "weightedValue"),
+        s.ForecastBucket: money("value"),
+        s.ForecastOut: money(
+            "targetAmount", "weightedPipeline", "wonToDate", "gap", "commit", "bestCase"
+        ),
+        s.RepAttainmentOut: money("targetAmount", "wonAmount", "attainmentPct", "weightedPipeline"),
         s.LeadOut: {
             "phone": "phone",
             "email": "email",
@@ -241,13 +282,24 @@ def _registry() -> dict[type, dict[str, str]]:
         s.CustomerListRow: {"phone": "phone", "email": "email", "dealValue": "amount", **owner},
         s.ContactLeadSummary: {"dealAmount": "amount"},
         s.ContactDetailOut: {"totalDealValue": "amount", "openDealValue": "amount"},
-        s.DealStageTotal: {"amount": "amount"},
+        s.CustomerSummaryOut: {"openDealValue": "amount"},
+        s.DealStageTotal: {"amount": "amount", "unassignedAmount": "amount"},
         s.SplitOut: {"amount": "amount"},
         s.ForecastDeal: {"amount": "amount", "owner": "owner"},
         s.DealItemOut: {
             "unitPrice": "amount",
             "lineTotal": "amount",
+            "listPrice": "amount",
             "discountPct": "discount",
+            "bookDiscountPct": "discount",
+            "needsApproval": "discount",
+            "limitPct": "discount",
+        },
+        s.DealPriceOut: {
+            "unitPrice": "amount",
+            "listPrice": "amount",
+            "catalogPrice": "amount",
+            "limitPct": "discount",
         },
         s.LeadScoreOut: {
             "score": "score",
@@ -258,6 +310,7 @@ def _registry() -> dict[type, dict[str, str]]:
         s.AccountRow: {"gstin": "gstin", "openValue": "amount", "wonValue": "amount", **owner},
         s.AccountOut: {"placeOfSupply": "address"},
         s.AccountContact: {"phone": "phone", "email": "email"},
+        s.ActivityOut: {"contactPhone": "phone"},
         qs.PartyOut: {
             "phone": "phone",
             "email": "email",
@@ -320,7 +373,8 @@ EVENT_ACTIONS = {
 
 
 def _text_models() -> tuple[type, ...]:
-    """Answers written in words (AI and rules): hidden figures are taken out of their text."""
+    """Text written for people (AI, rules, timelines, task subjects): hidden figures are taken out
+    of their words."""
     from janus_api.crm import ai_record
     from janus_api.crm import schemas as s
 
@@ -329,11 +383,13 @@ def _text_models() -> tuple[type, ...]:
         ai_record.AskOut,
         ai_record.DraftOut,
         s.JourneyEvent,
+        # Task subjects written by automations and AI can carry the deal's value ("… (₹7,50,000)").
+        s.ActivityOut,
     ]
     try:
-        from janus_api.crm.analytics_router import AssistantOut
+        from janus_api.crm.analytics_router import AssistantOut, DrillRowOut, HighlightOut
 
-        found.append(AssistantOut)
+        found += [AssistantOut, DrillRowOut, HighlightOut]
     except ImportError:  # pragma: no cover - the router always defines it
         pass
     return tuple(found)
@@ -574,7 +630,30 @@ EXPORT_COLUMNS = {
 }
 
 
+# ── Sorting by a field ──
+# A list sorted by a field the asker cannot see still tells its order ("biggest first"), so that
+# sort falls back to the list's usual order. Screens say so beside the sort menu.
+SORT_FIELDS = {"amount": "amount", "value": "amount", "biggest": "amount", "score": "score"}
+
+
+def safe_sort(sort: str | None) -> str | None:
+    """`sort`, or None (the list's usual order) when it orders by a field hidden from the asker."""
+    if sort and SORT_FIELDS.get(sort) in current().hidden:
+        return None
+    return sort
+
+
 # ── Rejecting changes to read-only fields ──
+def refuse_claim() -> ApiError:
+    """Taking a lead makes the asker its owner: not for a role whose Owner field is locked."""
+    return ApiError(
+        "field_read_only",
+        "Your role can't take leads, because who owns a lead is read only for you. Ask your"
+        " manager to assign it to you.",
+        403,
+    )
+
+
 def refuse(key: str) -> ApiError:
     return ApiError(
         "field_read_only",
@@ -724,6 +803,19 @@ def _find(kwargs: dict[str, Any], kind: type) -> Any:
     return next((v for v in kwargs.values() if isinstance(v, kind)), None)
 
 
+def _actor_of(kwargs: dict[str, Any]) -> Actor | None:
+    """The person asking, or the person a non-human caller acts as (an API key's maker:
+    developers/keys.KeyPrincipal.actor), so a key sees no more than they would."""
+    actor = _find(kwargs, Actor)
+    if isinstance(actor, Actor):
+        return actor
+    for value in kwargs.values():
+        principal_actor = getattr(value, "actor", None)
+        if isinstance(principal_actor, Actor):
+            return principal_actor
+    return None
+
+
 def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callable[..., Any]:
     is_async = inspect.iscoroutinefunction(endpoint)
 
@@ -734,16 +826,25 @@ def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callabl
 
     @functools.wraps(endpoint)
     async def guarded(**kwargs: Any) -> Any:
-        actor, db = _find(kwargs, Actor), _find(kwargs, AsyncSession)
-        if actor is None or db is None:
+        actor, db = _actor_of(kwargs), _find(kwargs, AsyncSession)
+        if db is None:
             return await call(**kwargs)
-        policy = await policy_for(db, actor)
+        if actor is not None:
+            policy = await policy_for(db, actor)
+        else:
+            # Sales Analytics routes take the asker's analytics context, not the Actor.
+            from janus_api.crm.analytics import Ctx
+
+            c = _find(kwargs, Ctx)
+            if c is None:
+                return await call(**kwargs)
+            policy = await member_policy(db, c.tenant_id, c.scope.user_id)
         if policy.open:
             return await call(**kwargs)
         with use(policy):
             path = {k: v for k, v in kwargs.items() if k.endswith("_id") and isinstance(v, int)}
             for value in kwargs.values():
-                if isinstance(value, BaseModel):
+                if actor is not None and isinstance(value, BaseModel):
                     await check_write(db, actor, policy, value, path)
             result = await call(**kwargs)
             route = holder.get("route")

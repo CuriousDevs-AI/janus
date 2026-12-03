@@ -1,5 +1,6 @@
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
+import { sessionCookieNames } from "@/lib/session-cookies";
 
 /**
  * The customer's link talks to the API from the web server, outside the signed-in bridge. The
@@ -15,6 +16,11 @@ export async function upstream(path: string, init: RequestInit = {}) {
   if (forwarded) out.set("X-Forwarded-For", forwarded);
   const ip = clientIp((name) => incoming.get(name));
   if (ip) out.set(CLIENT_IP_HEADER, ip);
+  // Someone signed in to Janus (a salesperson checking their own link) goes as themselves, so the
+  // API does not count them as the customer opening it.
+  const { accessCookie } = sessionCookieNames(`http://${incoming.get("host") ?? "localhost"}`);
+  const access = (await cookies()).get(accessCookie)?.value;
+  if (access) out.set("Authorization", `Bearer ${access}`);
   const origin = process.env.JANUS_API_URL || "http://127.0.0.1:8000";
   return fetch(`${origin}/v1/public/quotes/${path}`, { ...init, headers: out, cache: "no-store", signal: AbortSignal.timeout(30000) });
 }

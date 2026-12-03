@@ -39,9 +39,7 @@ def _months_back(day: date, months: int) -> date:
     return date(index // 12, index % 12 + 1, 1)
 
 
-def period_for(
-    key: str, today: date, fiscal_year_start: str = DEFAULT_FY_START
-) -> schemas.Period:
+def period_for(key: str, today: date, fiscal_year_start: str = DEFAULT_FY_START) -> schemas.Period:
     """The period to date, and the same number of days at the start of the period before it.
 
     Quarters and years follow the tenant's fiscal year (default: 1 April). Comparing to date

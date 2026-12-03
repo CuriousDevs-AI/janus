@@ -4,9 +4,10 @@ A key is a non-human principal for one company:
 
 - Its secret (`janus_sk_...`) is shown once. Only its SHA-256 and the first characters (to tell
   keys apart on the page) are kept.
-- It holds scopes: read or write for leads, deals and customers. A route asks for one scope; the
-  key's CRM permissions are only those its scopes need, and never more than the person who made
-  it (acts_for) holds today. When that person leaves the company the key stops working.
+- It holds scopes: read or write for leads, deals, customers, tasks and quotes. A route asks for
+  one scope; the key's CRM permissions are only those its scopes need, and never more than the
+  person who made it (acts_for) holds today. When that person leaves the company the key stops
+  working.
 - It may expire, and may be revoked at any time; either refuses it at once.
 - Requests are counted per key per minute (the same windowed counter as public forms) and
   refused over the limit with 429.
@@ -45,6 +46,10 @@ Scope = Literal[
     "deals:write",
     "customers:read",
     "customers:write",
+    "tasks:read",
+    "tasks:write",
+    "quotes:read",
+    "quotes:write",
 ]
 SCOPES: tuple[str, ...] = (
     "leads:read",
@@ -53,6 +58,10 @@ SCOPES: tuple[str, ...] = (
     "deals:write",
     "customers:read",
     "customers:write",
+    "tasks:read",
+    "tasks:write",
+    "quotes:read",
+    "quotes:write",
 )
 TOKEN = re.compile(r"janus_sk_[A-Za-z0-9_-]{43}")
 # The CRM permissions each kind of scope needs (Janus keeps one permission set for all of CRM;

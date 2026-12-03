@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Trash2, Lock } from "lucide-react";
+import { Plus, Trash2, Lock, BookOpen, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import type { CrmProduct, DealItem } from "@/lib/api/types";
-import { CHECK_RATES, GST_RATES, UNITS, rupees, toPaise } from "@/lib/api/quotes-types";
+import { CHECK_RATES, GST_RATES, UNITS, rupees, toPaise, type DealLinePrice } from "@/lib/api/quotes-types";
 import { useApi } from "@/lib/api/use-api";
+import { useFieldAccess } from "@/lib/field-access";
 import { CatalogueLink } from "@/components/crm/catalogue-link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,6 +34,20 @@ interface LineItem {
   hsn: string;
   unit: string;
   gstRate: string;
+  /** The price book's price for this product and quantity (the server works it out). */
+  listPrice: string | null;
+  priceBookName: string | null;
+  /** The deal owner's discount limit, when one applies. */
+  limitPct: string | null;
+}
+
+/** How far the line sells below its book price, in percent (its own discount without a book). */
+function belowBook(l: LineItem) {
+  if (!l.listPrice) return parseFloat(l.discountPct) || 0;
+  const atList = Math.round((parseFloat(l.quantity) || 0) * toPaise(l.listPrice));
+  if (atList <= 0) return 0;
+  const taxable = Math.round(lineTotal(l.quantity, l.unitPrice, l.discountPct) * 100);
+  return Math.max(0, Math.round(((atList - taxable) * 10000) / atList) / 100);
 }
 
 function fromItem(i: DealItem): LineItem {
@@ -44,8 +59,11 @@ function fromItem(i: DealItem): LineItem {
     unitPrice: i.unitPrice,
     discountPct: i.discountPct,
     hsn: i.hsn ?? "",
-    unit: (i as DealItem & { unit?: string | null }).unit ?? "",
+    unit: i.unit ?? "",
     gstRate: String(Number(i.gstRate ?? 18)),
+    listPrice: i.listPrice ?? null,
+    priceBookName: i.priceBookName ?? null,
+    limitPct: i.limitPct ?? null,
   };
 }
 
@@ -75,12 +93,40 @@ export function DealItemsEditor({
   const [lines, setLines] = useState<LineItem[]>(items.map(fromItem));
   const [busy, setBusy] = useState(false);
   const locked = readOnly || closed;
+  const fields = useFieldAccess();
+  const discountSeen = !fields.hidden("discount");
 
   function addLine() {
     setLines([
       ...lines,
-      { productId: CUSTOM, description: "", quantity: "1", unitPrice: "0", discountPct: "0", hsn: "", unit: "", gstRate: "18" },
+      { productId: CUSTOM, description: "", quantity: "1", unitPrice: "0", discountPct: "0", hsn: "", unit: "", gstRate: "18", listPrice: null, priceBookName: null, limitPct: null },
     ]);
+  }
+
+  /**
+   * The price book price for a catalogue line at its quantity (deal's book, else the customer's,
+   * else the default, else the catalogue). With `onlyIfAtBook`, a typed price is left alone.
+   */
+  async function bookPrice(idx: number, productId: string, quantity: string, onlyIfAtBook: boolean) {
+    const qty = parseFloat(quantity);
+    if (productId === CUSTOM || !(qty > 0)) return;
+    try {
+      const p = await api<DealLinePrice>(`/deals/${dealId}/line-price?productId=${encodeURIComponent(productId)}&quantity=${qty}`);
+      setLines((current) => current.map((l, i) => {
+        if (i !== idx || l.productId !== productId) return l;
+        const atBook = l.listPrice !== null && toPaise(l.unitPrice || "0") === toPaise(l.listPrice);
+        const keepTyped = onlyIfAtBook && !atBook;
+        return {
+          ...l,
+          unitPrice: keepTyped || p.unitPrice === undefined ? l.unitPrice : p.unitPrice,
+          listPrice: p.listPrice ?? null,
+          priceBookName: p.priceBookName,
+          limitPct: p.limitPct ?? l.limitPct,
+        };
+      }));
+    } catch {
+      // The catalogue price already filled in stands; the server prices the line again on save.
+    }
   }
 
   function updateLine<K extends keyof LineItem>(idx: number, field: K, value: LineItem[K]) {
@@ -97,11 +143,34 @@ export function DealItemsEditor({
           hsn: product.hsn ?? "",
           unit: product.unit && product.unit !== "unit" ? product.unit.toUpperCase().slice(0, 10) : "",
           gstRate: (GST_RATES as readonly string[]).includes(rate) ? rate : "18",
+          listPrice: null,
+          priceBookName: null,
         };
+        void bookPrice(idx, product.id, updated[idx].quantity, false);
       }
+    } else if (field === "productId") {
+      updated[idx] = { ...updated[idx], listPrice: null, priceBookName: null };
     }
     setLines(updated);
   }
+
+  async function applyBookPrices() {
+    setBusy(true);
+    try {
+      await api(`/deals/${dealId}/items/book-prices`, { method: "POST" });
+      toast.success("Catalogue lines now carry the price book's prices");
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+      onChanged?.();
+    }
+  }
+
+  const limit = lines.find((l) => l.limitPct)?.limitPct ?? null;
+  const overLimit = discountSeen && limit !== null ? lines.filter((l) => belowBook(l) > Number(limit)).length : 0;
+  const dirty = lines.length !== items.length || lines.some((l, i) => !l.id || l.id !== items[i]?.id || !same(l, fromItem(items[i])));
+  const savedBooked = items.some((i) => i.productId);
 
   const grandTotal = lines.reduce((sum, l) => sum + lineTotal(l.quantity, l.unitPrice, l.discountPct), 0);
   const badHsn = lines.some((l) => l.hsn && !/^\d{4,8}$/.test(l.hsn));
@@ -197,6 +266,7 @@ export function DealItemsEditor({
                   {locked ? line.description : (
                     <Input aria-label="Description" className="h-8 min-w-[9rem] text-xs" value={line.description} onChange={(e) => updateLine(idx, "description", e.target.value)} />
                   )}
+                  <BookNote line={line} discountSeen={discountSeen} />
                 </TableCell>
                 <TableCell>
                   {locked ? (line.hsn || <span className="text-warning">Missing</span>) : (
@@ -212,7 +282,7 @@ export function DealItemsEditor({
                 </TableCell>
                 <TableCell>
                   {locked ? line.quantity : (
-                    <Input aria-label="Quantity" className="h-8 min-w-[4rem] text-xs" type="number" min="0.01" step="any" value={line.quantity} onChange={(e) => updateLine(idx, "quantity", e.target.value)} />
+                    <Input aria-label="Quantity" className="h-8 min-w-[4rem] text-xs" type="number" min="0.01" step="any" value={line.quantity} onChange={(e) => updateLine(idx, "quantity", e.target.value)} onBlur={() => void bookPrice(idx, line.productId, line.quantity, true)} />
                   )}
                 </TableCell>
                 <TableCell>
@@ -272,14 +342,52 @@ export function DealItemsEditor({
         </p>
       )}
       {badHsn && <p className="text-xs text-danger">An HSN/SAC code has 4 to 8 digits.</p>}
+      {overLimit > 0 && (
+        <p role="status" className="text-xs text-warning">
+          {overLimit} line{overLimit === 1 ? " sells" : "s sell"} more than {Number(limit)}% below the price book, the deal owner&apos;s discount limit. A quote made from this deal will need a manager&apos;s approval before it is sent.
+        </p>
+      )}
       {!locked && (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" onClick={addLine} className="gap-1">
             <Plus className="size-3.5" /> Add line
           </Button>
           <Button size="sm" onClick={() => void save()} disabled={busy || badHsn}>{busy ? "Saving…" : "Save pricing"}</Button>
+          {savedBooked && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="gap-1"
+              onClick={() => void applyBookPrices()}
+              disabled={busy || dirty}
+              title={dirty ? "Save or undo your changes first" : "Set every catalogue line to the price book's price for its quantity"}
+            >
+              <RefreshCw className="size-3.5" /> Use book prices
+            </Button>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+/** Under a line's description: which price book priced it and how far below the book it sells. */
+function BookNote({ line, discountSeen }: { line: LineItem; discountSeen: boolean }) {
+  if (line.productId === CUSTOM) return null;
+  if (!line.listPrice) {
+    return <p className="mt-1 text-[11px] text-muted-foreground">Catalogue price (no price book)</p>;
+  }
+  const off = belowBook(line);
+  const over = line.limitPct !== null && off > Number(line.limitPct);
+  return (
+    <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground">
+      <BookOpen className="size-3" aria-hidden />
+      <span>{line.priceBookName ?? "Price book"}: {rupees(Number(line.listPrice))}</span>
+      {discountSeen && off > 0 && (
+        <span className={over ? "font-medium text-warning" : undefined}>
+          · {off}% below book{over ? ", needs approval" : ""}
+        </span>
+      )}
+    </p>
   );
 }

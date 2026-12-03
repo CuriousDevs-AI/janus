@@ -14,10 +14,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
-from janus_api.core import paging
+from janus_api.core import gst, paging
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import gst, schemas
+from janus_api.crm import schemas
 from janus_api.crm.crm_access import CrmScope
 from janus_api.crm.models import Contact, CrmAccount, Deal, Lead
 

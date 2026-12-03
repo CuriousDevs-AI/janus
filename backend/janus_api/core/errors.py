@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -35,9 +36,7 @@ def install_errors(app: FastAPI) -> None:
             }
             if scim_type := getattr(error, "scim_type", None):
                 scim["scimType"] = scim_type
-            return JSONResponse(
-                scim, status_code=error.status, media_type="application/scim+json"
-            )
+            return JSONResponse(scim, status_code=error.status, media_type="application/scim+json")
         body: dict[str, object] = {"code": error.code, "message": error.message}
         if error.detail:
             body["detail"] = error.detail
@@ -45,9 +44,7 @@ def install_errors(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
-        return JSONResponse(
-            {"error": {"code": "validation_error", "message": "Invalid request."}}, status_code=422
-        )
+        return JSONResponse({"error": _first_problem(error)}, status_code=422)
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, error: HTTPException) -> JSONResponse:
@@ -84,6 +81,29 @@ def install_errors(app: FastAPI) -> None:
             {"error": {"code": "internal_error", "message": "An unexpected error occurred."}},
             status_code=500,
         )
+
+
+def _first_problem(error: RequestValidationError) -> dict[str, object]:
+    """The first thing wrong with a request, in words the screen can show: a validator's own
+    sentence (a ValueError it raised), else which field to check. The input is never echoed."""
+    problems = error.errors()
+    if not problems:
+        return {"code": "validation_error", "message": "Check what you entered and try again."}
+    first = problems[0]
+    # loc[0] says where (body, query, path…); the field is the last name after it, and may
+    # itself be called "body" (a note's text).
+    names = [part for part in tuple(first.get("loc", ()))[1:] if isinstance(part, str)]
+    field = names[-1] if names else ""
+    if first.get("type") == "value_error":
+        message = str(first.get("msg", "")).removeprefix("Value error, ")
+    elif field:
+        message = f"Check {re.sub(r'(?<!^)(?=[A-Z])', ' ', field).replace('_', ' ').lower()}."
+    else:
+        message = "Check what you entered and try again."
+    body: dict[str, object] = {"code": "validation_error", "message": message}
+    if field:
+        body["detail"] = {"field": field}
+    return body
 
 
 class ProcessingError(Exception):

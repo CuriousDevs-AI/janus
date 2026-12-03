@@ -112,6 +112,10 @@ CHANNEL_TASK = (
     "Decide which is the salesperson (agent) and which is the customer."
 )
 CHANNEL_KEYS = '  "speakers": {"S1": "agent or customer", "S2": "agent or customer"},\n'
+KNOWN_TASK = (
+    "Each line is marked with who spoke: Agent (the salesperson) or Customer. This is known "
+    "from the recording; do not change it."
+)
 LINE_TASK = (
     "The lines are not marked with who spoke. Decide for each numbered line whether the "
     "salesperson (A) or the customer (C) said it."
@@ -159,6 +163,8 @@ def parse(text: str, segments: list[dict[str, Any]], today: date) -> tuple[dict[
     if data is None or not isinstance(data.get("summary"), str):
         raise ApiError("ai_unreadable", "The AI's answer could not be read.", 502)
     method = "none"
+    # Speakers already known (a browser call's channels) are kept whatever the model says.
+    known = bool(segments) and all(s.get("speaker") in ("agent", "customer") for s in segments)
     speakers = data.get("speakers")
     if isinstance(speakers, dict) and any(s.get("speaker") in ("S1", "S2") for s in segments):
         roles = {k: v for k, v in speakers.items() if v in ("agent", "customer")}
@@ -167,7 +173,7 @@ def parse(text: str, segments: list[dict[str, Any]], today: date) -> tuple[dict[
                 seg["speaker"] = roles.get(seg.get("speaker"))
             method = "channels"
     labels = data.get("labels")
-    if method == "none" and isinstance(labels, list) and labels:
+    if method == "none" and not known and isinstance(labels, list) and labels:
         names = {"A": "agent", "C": "customer"}
         for seg, label in zip(segments, labels, strict=False):
             seg["speaker"] = names.get(str(label).strip().upper()[:1])
@@ -219,11 +225,13 @@ async def write(
         raise ApiError("ai_not_configured", "No AI key for summaries.", 409)
     await check_budget(db)
     by_channel = any(s.get("speaker") in ("S1", "S2") for s in segments)
+    # A browser call's channels already say who spoke (jobs.BROWSER_CHANNELS).
+    known = not by_channel and all(s.get("speaker") in ("agent", "customer") for s in segments)
     lines = transcript_lines(segments)
     system = SYSTEM.format(
         today=today_words(today),
-        speaker_task=CHANNEL_TASK if by_channel else LINE_TASK,
-        speaker_keys=CHANNEL_KEYS if by_channel else LINE_KEYS,
+        speaker_task=KNOWN_TASK if known else CHANNEL_TASK if by_channel else LINE_TASK,
+        speaker_keys="" if known else CHANNEL_KEYS if by_channel else LINE_KEYS,
         language=LANGUAGES.get(language, LANGUAGES["en"]),
     )
     reply = await ai.complete(

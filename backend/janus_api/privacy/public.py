@@ -28,6 +28,16 @@ from janus_api.org.models import Tenant
 from janus_api.privacy.models import PrivacyRequest, PrivacySettings
 from janus_api.privacy.service import KINDS, match_person, settings_row, today
 
+# What the person asked for, in the confirmation email's own words to them ("You asked X for …"):
+# the form's labels speak as the requester ("Access my data").
+ASKED_FOR = {
+    "access": "a copy of your data",
+    "correction": "a correction to your data",
+    "erasure": "your data to be erased",
+    "grievance": "your grievance to be looked into",
+    "nominee": "your nominee to be recorded",
+}
+
 KEY = re.compile(r"^[A-Za-z0-9_-]{16,40}$")
 TOKEN = re.compile(r"^[A-Za-z0-9_-]{30,80}$")
 PER_IP_HOUR = 5
@@ -130,7 +140,7 @@ async def submit(db: AsyncSession, key: str, data: PublicRequestIn, ip: str) -> 
         email,
         f"Confirm your privacy request to {company}",
         f"Hello {data.name.strip()},\n\n"
-        f"You asked {company} to {KINDS[data.kind].lower()} (request DPR-{r.id:05d}).\n"
+        f"You asked {company} for {ASKED_FOR[data.kind]} (request DPR-{r.id:05d}).\n"
         f"Confirm it is you by opening this link within {VERIFY_HOURS} hours:\n{link}\n\n"
         "If you did not ask for this, ignore this email and nothing will happen.\n",
     )

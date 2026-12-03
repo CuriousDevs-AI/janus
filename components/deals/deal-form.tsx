@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { can } from "@/lib/permissions";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -10,10 +10,12 @@ import { dealStageOrder, dealStageMeta } from "@/lib/status-meta";
 import { useSession } from "@/components/auth/session-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/shared/money-input";
 import { Label } from "@/components/ui/label";
 import { LostReasonFields } from "@/components/crm/lost-reason-fields";
 import { FieldLock } from "@/components/crm/field-lock";
 import { useFieldAccess } from "@/lib/field-access";
+import { LayoutFormSections, usePageArrangement } from "@/components/crm/layout-details";
 import type { LostCategory } from "@/lib/lost-reasons";
 import {
   Dialog,
@@ -58,9 +60,104 @@ export function DealForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const fields = useFieldAccess();
+  // CRM Management → Page Layouts arranges a saved deal's form: fields moved into named sections
+  // show under them; a field left off is not shown and not changed. A new deal keeps every field.
+  const arrange = usePageArrangement(deal ? "deal" : null);
+  const { home, off } = arrange;
   // A saved deal's value the person's role hides or locks is left out of the save (unchanged).
-  const valueHidden = Boolean(deal) && fields.hidden("amount");
+  const valueHidden = Boolean(deal) && (fields.hidden("amount") || off("amount"));
   const valueLocked = Boolean(deal) && fields.readOnly("amount");
+  const controls: Record<string, ReactNode> = {
+    name: (
+      <div className="space-y-1.5">
+        <Label htmlFor="deal-name">Deal name</Label>
+        <Input
+          id="deal-name"
+          name="name"
+          required
+          maxLength={200}
+          defaultValue={deal?.name ?? customerName ?? ""}
+        />
+      </div>
+    ),
+    amount: !valueHidden && <div className="space-y-1.5">
+      <Label htmlFor="deal-amount" className="flex items-center gap-1">Value (₹){valueLocked && <FieldLock label="Deal value" />}</Label>
+      <MoneyInput
+        id="deal-amount"
+        name="amount"
+        required={!valueLocked}
+        disabled={valueLocked}
+        readOnly={amountFromItems}
+        aria-describedby={amountFromItems ? "deal-amount-note" : undefined}
+        defaultValue={deal?.amount ? String(Number(deal.amount)) : ""}
+        placeholder="0.00"
+      />
+      {amountFromItems && (
+        <p id="deal-amount-note" className="text-xs text-muted-foreground">From the deal&apos;s pricing, before GST.</p>
+      )}
+    </div>,
+    expected_close: !off("expected_close") && (
+      <div className="space-y-1.5">
+        <Label htmlFor="deal-close">Expected close</Label>
+        <Input
+          id="deal-close"
+          name="expectedCloseAt"
+          type="date"
+          defaultValue={deal?.expectedCloseAt ?? ""}
+        />
+      </div>
+    ),
+    stage: (
+      <div className="space-y-1.5">
+        <Label htmlFor="deal-stage">Stage</Label>
+        <select
+          id="deal-stage"
+          value={stage}
+          onChange={(event) => setStage(event.target.value as DealStage)}
+          className="h-8 w-full rounded-md border border-input bg-surface-2 px-2 text-sm focus:ring-2 focus:ring-ring"
+        >
+          {dealStageOrder.map((value) => (
+            <option key={value} value={value}>
+              {dealStageMeta[value].label}
+            </option>
+          ))}
+        </select>
+      </div>
+    ),
+    next_step: deal && !off("next_step") && (
+      <div className="space-y-1.5">
+        <Label htmlFor="deal-next-step">Next step</Label>
+        <Input
+          id="deal-next-step"
+          name="nextStep"
+          maxLength={500}
+          defaultValue={deal.nextStep ?? ""}
+          placeholder="Send revised rates by Friday"
+        />
+      </div>
+    ),
+    deal_type: deal && !off("deal_type") && (
+      <div className="space-y-1.5">
+        <Label htmlFor="deal-type">Type</Label>
+        <select id="deal-type" name="dealType" defaultValue={deal.dealType ?? "new"} className={FIELD}>
+          {DEAL_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+        </select>
+      </div>
+    ),
+    forecast: deal && !off("forecast") && (
+      <div className="space-y-1.5">
+        <Label htmlFor="deal-forecast">Forecast</Label>
+        <select
+          id="deal-forecast"
+          name="forecastCategory"
+          defaultValue={deal.forecastCategoryLocked ? deal.forecastCategory : "auto"}
+          className={FIELD}
+        >
+          {FORECAST.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+        </select>
+      </div>
+    ),
+  };
   return (
     <form
       onSubmit={async (event) => {
@@ -77,15 +174,17 @@ export function DealForm({
                 name: data.get("name"),
                 ...(valueHidden || valueLocked ? {} : { amount: data.get("amount") }),
                 stage,
-                expectedCloseAt: data.get("expectedCloseAt") || null,
+                // Left off the form by the layout: sent as it is, so it does not change.
+                expectedCloseAt: off("expected_close") ? deal?.expectedCloseAt ?? null : data.get("expectedCloseAt") || null,
                 lostCategory: stage === "lost" ? lostCategory || null : null,
                 lostReason: stage === "lost" ? lostReason : "",
                 ...(deal
                   ? {
                       version: deal.version,
-                      dealType: data.get("dealType"),
-                      nextStep: String(data.get("nextStep") ?? "").trim() || null,
-                      forecastCategory: data.get("forecastCategory"),
+                      // Not sent means unchanged.
+                      ...(off("deal_type") ? {} : { dealType: data.get("dealType") }),
+                      ...(off("next_step") ? {} : { nextStep: String(data.get("nextStep") ?? "").trim() || null }),
+                      ...(off("forecast") ? {} : { forecastCategory: data.get("forecastCategory") }),
                     }
                   : {}),
               }),
@@ -100,95 +199,22 @@ export function DealForm({
       }}
     >
       <fieldset disabled={busy} className="flex flex-col gap-4">
-        <div className="space-y-1.5">
-          <Label htmlFor="deal-name">Deal name</Label>
-          <Input
-            id="deal-name"
-            name="name"
-            required
-            maxLength={200}
-            defaultValue={deal?.name ?? customerName ?? ""}
-          />
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          {!valueHidden && <div className="space-y-1.5">
-            <Label htmlFor="deal-amount" className="flex items-center gap-1">Value (₹){valueLocked && <FieldLock label="Deal value" />}</Label>
-            <Input
-              id="deal-amount"
-              name="amount"
-              type="number"
-              min="0"
-              max="999999999999.99"
-              step="0.01"
-              required={!valueLocked}
-              disabled={valueLocked}
-              readOnly={amountFromItems}
-              aria-describedby={amountFromItems ? "deal-amount-note" : undefined}
-              defaultValue={deal?.amount ? String(Number(deal.amount)) : ""}
-              placeholder="0.00"
-            />
-            {amountFromItems && (
-              <p id="deal-amount-note" className="text-xs text-muted-foreground">From the deal&apos;s pricing, before GST.</p>
-            )}
-          </div>}
-          <div className="space-y-1.5">
-            <Label htmlFor="deal-close">Expected close</Label>
-            <Input
-              id="deal-close"
-              name="expectedCloseAt"
-              type="date"
-              defaultValue={deal?.expectedCloseAt ?? ""}
-            />
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="deal-stage">Stage</Label>
-          <select
-            id="deal-stage"
-            value={stage}
-            onChange={(event) => setStage(event.target.value as DealStage)}
-            className="h-8 w-full rounded-md border border-input bg-surface-2 px-2 text-sm focus:ring-2 focus:ring-ring"
-          >
-            {dealStageOrder.map((value) => (
-              <option key={value} value={value}>
-                {dealStageMeta[value].label}
-              </option>
-            ))}
-          </select>
-        </div>
+        {home("name") && controls.name}
+        {(home("amount") || home("expected_close")) && <div className="grid grid-cols-2 gap-3">
+          {home("amount") && controls.amount}
+          {home("expected_close") && controls.expected_close}
+        </div>}
+        {home("stage") && controls.stage}
         {deal && (
           <>
-            <div className="space-y-1.5">
-              <Label htmlFor="deal-next-step">Next step</Label>
-              <Input
-                id="deal-next-step"
-                name="nextStep"
-                maxLength={500}
-                defaultValue={deal.nextStep ?? ""}
-                placeholder="Send revised rates by Friday"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="deal-type">Type</Label>
-                <select id="deal-type" name="dealType" defaultValue={deal.dealType ?? "new"} className={FIELD}>
-                  {DEAL_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="deal-forecast">Forecast</Label>
-                <select
-                  id="deal-forecast"
-                  name="forecastCategory"
-                  defaultValue={deal.forecastCategoryLocked ? deal.forecastCategory : "auto"}
-                  className={FIELD}
-                >
-                  {FORECAST.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-                </select>
-              </div>
-            </div>
+            {home("next_step") && controls.next_step}
+            {(home("deal_type") || home("forecast")) && <div className="grid grid-cols-2 gap-3">
+              {home("deal_type") && controls.deal_type}
+              {home("forecast") && controls.forecast}
+            </div>}
           </>
         )}
+        <LayoutFormSections arrangement={arrange} controls={controls} />
         {stage === "lost" && (
           <LostReasonFields
             id="deal-loss"

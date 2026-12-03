@@ -305,6 +305,65 @@ async def test_saved_template_maps_the_next_file_and_duplicates_merge_or_skip(
     assert await count(admin_engine, "SELECT count(*) FROM leads") == 1
 
 
+async def test_a_row_joining_someone_by_another_name_says_whom_and_keeps_its_name(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    rows = [["Name", "Phone", "Company"], ["Asha", "9811122334", "Asha Textiles"]]
+    first = await upload(client, owner, csv_bytes(rows))
+    await drain(worker)
+    await settle(client, owner, worker, first["id"])
+    await run(client, owner, worker, first["id"])
+
+    second = await upload(
+        client,
+        owner,
+        csv_bytes(
+            [
+                ["Name", "Phone", "Company"],
+                ["Anil Bansal", "+91 98111 22334", "Bansal Hosiery"],
+                ["asha", "9811122334", "Asha Textiles"],
+            ]
+        ),
+    )
+    await drain(worker)
+    ready = await settle(client, owner, worker, second["id"], dedupe="merge")
+    assert ready["preview"][0]["merged"] == 2
+    issues = (await client.get(f"/v1/imports/{second['id']}/issues", headers=owner.headers)).json()
+    # Only the row under another name is flagged; the exact repeat merges quietly.
+    assert [(i["rowNumber"], i["severity"]) for i in issues] == [(2, "warning")]
+    assert issues[0]["message"] == (
+        "Joins Asha (Asha Textiles) by phone, but the row says Anil Bansal, Bansal Hosiery; "
+        "kept on the lead's note."
+    )
+    await run(client, owner, worker, second["id"])
+    async with admin_engine.connect() as db:
+        notes = (
+            (await db.execute(text("SELECT description FROM crm_activities WHERE kind = 'note'")))
+            .scalars()
+            .all()
+        )
+        asha = (await db.execute(text("SELECT name, company FROM contacts"))).one()
+    assert tuple(asha) == ("Asha", "Asha Textiles")
+    assert any("Imported as Anil Bansal, Bansal Hosiery." in n for n in notes)
+
+    # A customer file is held to the same rule.
+    customers = await upload(
+        client, owner, csv_bytes([["Name", "Phone"], ["Ravi", "9811122334"]]), obj="customers"
+    )
+    await drain(worker)
+    await settle(client, owner, worker, customers["id"], dedupe="merge")
+    issues = (
+        await client.get(f"/v1/imports/{customers['id']}/issues", headers=owner.headers)
+    ).json()
+    assert [i["message"] for i in issues] == [
+        "Joins Asha (Asha Textiles) by phone, but the row says Ravi; kept on the customer's note."
+    ]
+
+
 async def test_undo_keeps_what_the_team_worked_on(
     client: httpx.AsyncClient,
     mailbox: Mailbox,

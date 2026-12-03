@@ -18,7 +18,42 @@ from tests.helpers import accept_new, invite, signup
 from tests.test_ai import provider_transport
 from tests.test_ai_actions import _said, _tool_call
 
+LAST_MONTH = (
+    "((date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') - interval '1 month')"
+    " + interval '12 hours') AT TIME ZONE 'Asia/Kolkata'"
+)
+
 H = dict[str, str]
+
+
+def test_a_company_loss_is_not_read_as_deals_lost() -> None:
+    """A company that made a loss gets the profit answer on the page; losing deals is the CRM's
+    losses by reason."""
+    from janus_api.portfolio.reports import kind_of
+
+    for question in (
+        "Which company made a loss this quarter?",
+        "Are we in the red?",
+        "Is any company losing money?",
+        "Show me the profit and loss",
+    ):
+        assert kind_of(question) is None, question
+    assert kind_of("why are we losing deals?") == "losses"
+
+
+def test_profit_by_company_is_not_answered_with_sales_by_company() -> None:
+    """Janus's own chip "Compare profit across companies" gets the profit answer on the page."""
+    from janus_api.portfolio.reports import kind_of
+
+    for question in (
+        "Compare profit across companies",
+        "Profit by company",
+        "margin by company",
+        "Which company is loss-making, company-wise?",
+    ):
+        assert kind_of(question) is None, question
+    for question in ("Sales by company", "sales across companies"):
+        assert kind_of(question) == "sales_by_workspace", question
 
 
 # ── Periods ──
@@ -163,17 +198,16 @@ async def _world(
     lost_lead = await _lead(client, owner.headers, "Qureshi Rayon", "9811100005", "manual")
     lost = await _deal(client, owner.headers, lost_lead, "15000", "proposal")
     await _lead(client, priya, "Das Traders", "9811100003", "website")
-    # Last month's win, and the lost deal.
+    # Last month's win, and the lost deal. Noon on the 1st of last month (India time): inside
+    # "the same days last month" whatever today's date is (on the 1st that is the 1st alone).
     await _sql(
         admin,
-        "UPDATE leads SET created_at = date_trunc('month', now()) - interval '20 days'"
-        " WHERE id = :l",
+        f"UPDATE leads SET created_at = {LAST_MONTH} WHERE id = :l",
         l=int(older),
     )
     await _sql(
         admin,
-        "UPDATE deals SET won_at = date_trunc('month', now()) - interval '20 days',"
-        " created_at = date_trunc('month', now()) - interval '20 days' WHERE id = :d",
+        f"UPDATE deals SET won_at = {LAST_MONTH}, created_at = {LAST_MONTH} WHERE id = :d",
         d=old_deal,
     )
     await _sql(
@@ -282,7 +316,9 @@ async def test_each_report_matches_sales_analytics_in_the_askers_scope(
     assert rows["won"]["count"] == summary["current"]["dealsWon"]
     assert rows["leads"]["count"] == summary["current"]["leadsIn"]
     assert rows["target"]["amount"] == _money(target["target"]) == 100000
-    assert rows["on_track"]["amount"] == _money(target["onTrack"])
+    # Before the month's 7th day there is no pace to project, in the report as on /target.
+    on_track = target["onTrack"]
+    assert rows["on_track"]["amount"] == (_money(on_track) if on_track is not None else None)
     assert rows["open"]["amount"] == _money(summary["now"]["openValue"])
 
     # Losses by reason: the same as /losses.

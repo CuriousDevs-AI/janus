@@ -30,6 +30,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { fetchIceConfig } from "@/components/team/voice-call";
+import { canRecord, forgetRecording, startRecording, uploadRecording, type CallRecorder } from "@/components/calls/call-recorder";
 
 export interface CustomerCall {
   id: string;
@@ -46,7 +47,12 @@ export interface CustomerCall {
   startedAt: string | null;
   endedAt: string | null;
   createdAt: string;
+  /** Browser calls: off (not recorded), asked (waiting for the customer), agreed or declined. */
+  recording?: RecordingState;
+  recordingId?: string | null;
 }
+
+export type RecordingState = "off" | "asked" | "agreed" | "declined";
 
 export type CallOutcome = "connected" | "no_answer" | "busy" | "voicemail" | "wrong_number";
 
@@ -385,6 +391,11 @@ function BrowserCallDialog({
             <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
               <span className="size-2 animate-pulse rounded-full bg-warning" /> Waiting for {name} to open the link
             </p>
+            {call.recording === "asked" ? (
+              <p className="border border-border bg-surface-2 px-3 py-2 text-xs">
+                <span className="font-medium">This call will be recorded.</span> {name} sees a notice and must agree before joining; if they say no, you still talk but nothing is recorded.
+              </p>
+            ) : null}
           </div>
         ) : null}
 
@@ -403,12 +414,21 @@ function BrowserCallDialog({
               </Button>
             </div>
             {call.micBlocked ? <p className="text-xs text-muted-foreground">Microphone blocked: they cannot hear you.</p> : null}
+            <RecordingLine state={call.recording} live={call.recordingLive} />
           </div>
         ) : null}
 
         {ended ? (
           <div className="space-y-3">
             {call.result ? <p className="text-sm text-muted-foreground">{callSummary(call.result)}</p> : null}
+            {call.recording === "declined" ? <p className="text-xs text-muted-foreground">Not recorded: customer declined.</p> : null}
+            {call.upload ? (
+              <p role="status" className={cn("text-xs", call.upload.state === "failed" ? "text-warning" : "text-muted-foreground")}>
+                {call.upload.state === "uploading" ? "Saving the recording…" :
+                  call.upload.state === "saved" ? "Recording saved. Its transcript and summary appear under Recorded calls once ready." :
+                  call.upload.message}
+              </p>
+            ) : null}
             <OutcomePicker value={outcome} onChange={setOutcome} />
             <Textarea aria-label="Call notes" rows={3} maxLength={2000} placeholder="What was agreed, and what happens next" value={notes} onChange={(event) => setNotes(event.target.value)} />
           </div>
@@ -427,6 +447,20 @@ function BrowserCallDialog({
   );
 }
 
+/** What the agent is told about recording during the call. */
+function RecordingLine({ state, live }: { state: RecordingState; live: boolean }) {
+  if (live) {
+    return (
+      <p className="flex items-center gap-2 text-xs font-medium text-danger" role="status">
+        <span className="size-2.5 animate-pulse rounded-full bg-danger" aria-hidden /> Recording
+      </p>
+    );
+  }
+  if (state === "declined") return <p className="text-xs text-muted-foreground" role="status">Not recorded: customer declined.</p>;
+  if (state === "agreed" && !canRecord()) return <p className="text-xs text-warning" role="status">The customer agreed, but this browser cannot record calls.</p>;
+  return null;
+}
+
 interface SignalMessage {
   id: string;
   kind: "offer" | "answer" | "ice" | "bye";
@@ -435,7 +469,15 @@ interface SignalMessage {
 
 /** The agent's side of a browser call: make the link, then offer audio each time the customer opens it. */
 function useAgentCall(contactId: string, audioRef: React.RefObject<HTMLAudioElement | null>) {
+  const session = useSession();
+  const owner = `${session.tenant.id}:${session.user.id}`;
   const [stage, setStage] = React.useState<Stage>("starting");
+  const [recording, setRecording] = React.useState<RecordingState>("off");
+  const [recordingLive, setRecordingLive] = React.useState(false);
+  const [upload, setUpload] = React.useState<{ state: "uploading" | "saved" | "failed"; message: string } | null>(null);
+  const recorderRef = React.useRef<CallRecorder | null>(null);
+  const remoteRef = React.useRef<MediaStream | null>(null);
+  const recordingRef = React.useRef<RecordingState>("off");
   const [link, setLink] = React.useState<string | null>(null);
   const [callId, setCallId] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<CustomerCall | null>(null);
@@ -452,14 +494,56 @@ function useAgentCall(contactId: string, audioRef: React.RefObject<HTMLAudioElem
   const pendingRef = React.useRef<RTCIceCandidateInit[]>([]);
   const started = React.useRef(false);
 
+  // Records once the customer agreed and their audio has arrived (left: agent, right: customer).
+  const maybeRecord = React.useCallback((callId: string) => {
+    const remote = remoteRef.current;
+    if (recordingRef.current !== "agreed" || !remote || recorderRef.current || !canRecord()) return;
+    try {
+      recorderRef.current = startRecording(callId, owner, micRef.current, remote);
+      setRecordingLive(true);
+    } catch {
+      setRecordingLive(false);
+    }
+  }, [owner]);
+
+  // Ends the recording and sends it; kept in this browser for a later try when it cannot be sent.
+  const saveRecording = React.useCallback(async () => {
+    const recorder = recorderRef.current;
+    if (!recorder) return;
+    recorderRef.current = null;
+    setRecordingLive(false);
+    const blob = await recorder.stop();
+    if (!blob.size) {
+      await forgetRecording(recorder.callId);
+      return;
+    }
+    setUpload({ state: "uploading", message: "" });
+    const sent = await uploadRecording(recorder.callId, blob);
+    if (sent.ok || sent.final) await forgetRecording(recorder.callId);
+    setUpload(
+      sent.ok ? { state: "saved", message: "" } :
+      sent.final ? { state: "failed", message: `The recording was not saved: ${sent.message}` } :
+      { state: "failed", message: `The recording could not be sent (${sent.message}). It is kept in this browser and sent the next time you open Janus.` },
+    );
+  }, []);
+
   const stop = React.useCallback(() => {
+    void saveRecording();
     sourceRef.current?.close();
     sourceRef.current = null;
     pcRef.current?.close();
     pcRef.current = null;
     micRef.current?.getTracks().forEach((track) => track.stop());
     micRef.current = null;
+    remoteRef.current = null;
     setConnected(false);
+  }, [saveRecording]);
+
+  // If the tab closes mid-call, the part recorded so far is kept for the next visit.
+  React.useEffect(() => {
+    const keep = () => recorderRef.current?.flush();
+    window.addEventListener("pagehide", keep);
+    return () => window.removeEventListener("pagehide", keep);
   }, []);
 
   React.useEffect(() => {
@@ -486,7 +570,11 @@ function useAgentCall(contactId: string, audioRef: React.RefObject<HTMLAudioElem
       micRef.current?.getTracks().forEach((track) => pc.addTrack(track, micRef.current!));
       if (!micRef.current) pc.addTransceiver("audio", { direction: "recvonly" });
       pc.ontrack = (event) => {
-        if (audioRef.current) audioRef.current.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+        const remote = event.streams[0] ?? new MediaStream([event.track]);
+        if (audioRef.current) audioRef.current.srcObject = remote;
+        remoteRef.current = remote;
+        if (recorderRef.current) recorderRef.current.setRemote(remote);
+        else maybeRecord(id);
       };
       let batch: RTCIceCandidateInit[] = [];
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -526,6 +614,8 @@ function useAgentCall(contactId: string, audioRef: React.RefObject<HTMLAudioElem
           { method: "POST" },
         );
         id = made.call.id;
+        recordingRef.current = made.call.recording ?? "off";
+        setRecording(recordingRef.current);
         setCallId(id);
         setLink(made.link);
         setStage("ringing");
@@ -537,7 +627,18 @@ function useAgentCall(contactId: string, audioRef: React.RefObject<HTMLAudioElem
         const source = new EventSource(`/api/backend/calls/${id}/stream`);
         sourceRef.current = source;
         source.addEventListener("state", (event) => {
-          const state = JSON.parse((event as MessageEvent).data) as { status: string; guestJoinedAt?: string | null };
+          const state = JSON.parse((event as MessageEvent).data) as { status: string; guestJoinedAt?: string | null; recording?: RecordingState };
+          if (state.recording && state.recording !== recordingRef.current) {
+            recordingRef.current = state.recording;
+            setRecording(state.recording);
+            if (state.recording === "declined" && recorderRef.current) {
+              // The customer took back their consent (they rejoined and said no): nothing is kept.
+              const dropped = recorderRef.current;
+              recorderRef.current = null;
+              setRecordingLive(false);
+              void dropped.discard();
+            } else if (state.recording === "agreed") maybeRecord(id);
+          }
           if (state.status === "live") {
             setStage("live");
             setLiveSince((since) => since ?? Date.now());
@@ -561,7 +662,7 @@ function useAgentCall(contactId: string, audioRef: React.RefObject<HTMLAudioElem
         setStage("ended");
       }
     })();
-  }, [contactId, stop, audioRef]);
+  }, [contactId, stop, audioRef, maybeRecord]);
 
   React.useEffect(() => stop, [stop]);
 
@@ -587,6 +688,9 @@ function useAgentCall(contactId: string, audioRef: React.RefObject<HTMLAudioElem
     stage,
     link,
     result,
+    recording,
+    recordingLive,
+    upload,
     connected,
     muted,
     micBlocked,
@@ -642,6 +746,14 @@ export function CustomerCalls({ contactId }: { contactId: string }) {
                 <span className="text-sm">{callSummary(row)}</span>
                 <span className="text-[11px] text-muted-foreground">{row.agentName} · {formatDateTime(row.createdAt)}</span>
               </div>
+              {row.method === "browser" && row.recording && row.recording !== "off" ? (
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  {row.recordingId ? "Recorded with the customer's consent (see Recorded calls)" :
+                    row.recording === "declined" ? "Not recorded: customer declined" :
+                    row.recording === "agreed" ? "Customer agreed to recording; no recording was saved" :
+                    "Recording was asked; the customer did not answer"}
+                </p>
+              ) : null}
               {row.notes ? <p className="mt-0.5 whitespace-pre-wrap text-xs text-muted-foreground">{row.notes}</p> : null}
             </li>
           ))}

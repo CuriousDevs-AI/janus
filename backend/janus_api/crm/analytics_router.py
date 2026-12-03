@@ -21,14 +21,12 @@ from janus_api.core.reports import Report
 from janus_api.crm import analytics as engine
 from janus_api.crm.ai_actions import ActionOut
 from janus_api.crm.crm_access import crm_scope
-from janus_api.crm.field_security import FieldSecureRoute
+from janus_api.crm.field_security import FieldSecureRoute, current, scrub_text
 from janus_api.crm.models import Lead
 from janus_api.crm.schemas import _SOURCE_LABELS
 from janus_api.org.overview import company_calendar
 
-router = APIRouter(
-    prefix="/v1/crm/analytics", tags=["CRM analytics"], route_class=FieldSecureRoute
-)
+router = APIRouter(prefix="/v1/crm/analytics", tags=["CRM analytics"], route_class=FieldSecureRoute)
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 CHANNELS = ("whatsapp", "email")
 
@@ -355,6 +353,10 @@ class SourceOut(BaseModel):
 
 @router.get("/sources", response_model=list[SourceOut])
 async def sources(c: Context, db: Db) -> list[SourceOut]:
+    lines = await engine.sources(db, c)
+    if "amount" in current().hidden:
+        # Ties are broken by revenue otherwise; with deal value hidden, by name.
+        lines = sorted(lines, key=lambda s: (-s.leads, s.source))
     return [
         SourceOut(
             source=s.source,
@@ -374,7 +376,7 @@ async def sources(c: Context, db: Db) -> list[SourceOut]:
             open=s.open,
             revenue=engine.money(s.revenue),
         )
-        for s in await engine.sources(db, c)
+        for s in lines
     ]
 
 
@@ -441,6 +443,9 @@ def _rep(line: engine.RepLine, kind: Literal["person", "unassigned", "median"]) 
 async def reps(actor: Reader, c: Context, db: Db) -> RepsOut:
     own_only = c.scope.owners is not None and list(c.scope.owners) == [actor.user.id]
     lines = await engine.reps(db, c)
+    if "amount" in current().hidden:
+        # Ranked by money won otherwise; with deal value hidden the order must not tell it.
+        lines = sorted(lines, key=lambda r: (r.owner_id is None, -r.won, -r.leads, r.name))
     rows = [_rep(line, "person" if line.owner_id is not None else "unassigned") for line in lines]
     if own_only:
         # A rep sees their own row and the middle of their team, with no names.
@@ -476,6 +481,8 @@ class LossOut(BaseModel):
 @router.get("/losses", response_model=list[LossOut])
 async def losses(c: Context, db: Db) -> list[LossOut]:
     lines = await engine.losses(db, c)
+    if "amount" in current().hidden:
+        lines = sorted(lines, key=lambda r: (-(r.deals + r.leads), r.category))
     total = sum(line.deals + line.leads for line in lines)
     return [
         LossOut(
@@ -615,17 +622,20 @@ class TrendOut(BaseModel):
     metric: str
     bucket: str
     points: list[TrendPoint]
+    # True when the metric is money and the asker's role hides deal value: no points are sent.
+    hidden: bool = False
 
 
 TrendMetric = Literal[
     "leads", "contacted_fast", "won_deals", "won_value", "win_rate", "avg_deal", "cycle"
 ]
+MONEY_METRICS = ("won_value", "avg_deal")
 
 
 def _fmt(metric: str, value: Decimal | None) -> str | None:
     if value is None:
         return None
-    if metric in ("won_value", "avg_deal"):
+    if metric in MONEY_METRICS:
         return engine.money(value)
     if metric in ("contacted_fast", "win_rate", "cycle"):
         return format(Decimal(value).quantize(Decimal("0.1")), "f")
@@ -642,6 +652,8 @@ async def trend(
 ) -> TrendOut:
     if bucket == "day" and c.f.days > 186:
         raise ApiError("too_many_points", "Show a period this long by week or month.", 422)
+    if metric in MONEY_METRICS and "amount" in current().hidden:
+        return TrendOut(metric=metric, bucket=bucket, points=[], hidden=True)
     now = await engine.trend(db, c, metric, bucket)
     before_f = c.f.compared(compare)
     before = await engine.trend(db, c.at(before_f), metric, bucket) if before_f else []
@@ -829,7 +841,19 @@ async def highlights(c: Context, db: Db, compare: CompareQ = "previous") -> list
     """Up to five plain sentences on what changed and what needs attention, worst first."""
     before_f = c.f.compared(compare)
     found = await engine.highlights(db, c, c.at(before_f) if before_f else None, source_label)
-    return [HighlightOut(tone=h.tone, text=h.text, metric=h.metric, bucket=h.bucket) for h in found]
+    hidden = current().hidden
+    if "amount" in hidden:
+        # Deal value hidden for this role: no line about money won, and no "worth ₹…".
+        found = [h for h in found if h.metric not in MONEY_METRICS]
+    return [
+        HighlightOut(
+            tone=h.tone,
+            text=scrub_text(h.text, hidden).replace(" worth ₹ (hidden)", ""),
+            metric=h.metric,
+            bucket=h.bucket,
+        )
+        for h in found
+    ]
 
 
 # ── This month ──
@@ -844,7 +868,8 @@ class TargetOut(BaseModel):
     pctOfTarget: float | None
     daysTotal: int
     daysGone: int
-    onTrack: str
+    # None until the month's 7th day (too early to project a pace).
+    onTrack: str | None
     onTrackPct: float | None
     neededPerDay: str | None
     closingDeals: int
@@ -871,8 +896,8 @@ async def target(c: Context, db: Db) -> TargetOut:
         pctOfTarget=share(t.won),
         daysTotal=t.days_total,
         daysGone=t.days_gone,
-        onTrack=engine.money(t.on_track),
-        onTrackPct=share(t.on_track),
+        onTrack=engine.money(t.on_track) if t.on_track is not None else None,
+        onTrackPct=share(t.on_track) if t.on_track is not None else None,
         neededPerDay=engine.money(t.needed_per_day) if t.needed_per_day is not None else None,
         closingDeals=t.closing_deals,
         closingValue=engine.money(t.closing_value),

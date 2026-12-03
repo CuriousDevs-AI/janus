@@ -17,9 +17,11 @@ from janus_api.business.report_figures import (
     ALL_NAMES,
     SALES_REPORTS,
     Figures,
+    deal_value_hidden,
     figures,
     sales_for,
     with_books,
+    without_deal_value,
 )
 from janus_api.core import email
 from janus_api.core.config import get_settings
@@ -202,6 +204,10 @@ async def deliver(db: AsyncSession, row: ReportSchedule, recipients: list[dict[s
         if found is None:
             problems.append(f"{person['name']}: their role does not include these figures")
             continue
+        if await deal_value_hidden(db, row.tenant_id, int(person["id"])):
+            # Their CRM role hides deal value: won value and pipeline say so; counts stay.
+            found = without_deal_value(found)
+            assert found is not None
         label = seen[1].label if seen else ""
         subject, body = message(person["name"], name, row.report, row.period, found, label)
         try:

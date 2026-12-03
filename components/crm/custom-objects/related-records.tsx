@@ -9,7 +9,7 @@ import { useApi } from "@/lib/api/use-api";
 import { Button } from "@/components/ui/button";
 import { CoIcon } from "@/components/crm/custom-objects/co-icon";
 import { RecordFormDialog } from "@/components/crm/custom-objects/record-form";
-import { type CustomObject, type RelatedGroup } from "@/lib/custom-objects";
+import { inSentence, type CustomObject, type RelatedGroup } from "@/lib/custom-objects";
 import { formatDate } from "@/lib/format";
 
 /**
@@ -55,7 +55,7 @@ export function RelatedRecords({ kind, id, label, className }: {
               )}
             </div>
             {group.records.length === 0 ? (
-              <p className="mt-2 text-xs text-muted-foreground">No {group.objectPlural.toLowerCase()} linked yet.</p>
+              <p className="mt-2 text-xs text-muted-foreground">No {inSentence(group.objectPlural)} linked yet.</p>
             ) : (
               <ul className="mt-2 divide-y divide-border">
                 {group.records.map((r) => (
@@ -68,7 +68,7 @@ export function RelatedRecords({ kind, id, label, className }: {
             )}
             {group.total > group.records.length && (
               <Link href={`/records/${group.objectKey}?workspace=crm-sales`} className="mt-2 inline-block text-xs text-accent hover:underline">
-                See all {group.objectPlural.toLowerCase()}
+                See all {inSentence(group.objectPlural)}
               </Link>
             )}
           </section>

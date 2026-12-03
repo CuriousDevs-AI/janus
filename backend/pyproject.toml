@@ -26,6 +26,8 @@ dependencies = [
   "openpyxl>=3.1,<4",
   "fpdf2>=2.8,<3",
   "signxml>=4,<5",
+  # Text shaping for PDFs (fpdf2): Devanagari conjuncts and matras print joined, not as loose letters.
+  "uharfbuzz>=0.57,<1",
 ]
 [dependency-groups]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.9,<1", "mypy>=1.14,<2"]

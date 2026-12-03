@@ -1,4 +1,6 @@
 import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
@@ -81,6 +83,77 @@ async def test_an_agent_can_add_a_lead_and_the_same_phone_is_not_taken_twice(
     )
     assert second.status_code == 201, second.text
     assert second.json()["customerId"] == first.json()["customerId"]
+
+
+async def test_a_typed_lead_that_renames_the_customer_records_it_and_moves_the_company(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    first = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, **_key("rename-1")},
+        json={"name": "Asha Kapoor", "company": "Kapoor Linen", "phone": "9000000011"},
+    )
+    assert first.status_code == 201, first.text
+    second = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, **_key("rename-2")},
+        json={
+            "name": "Asha Verma",
+            "company": "Verma Silks",
+            "phone": "9000000011",
+            "skipDuplicateCheck": True,
+        },
+    )
+    assert second.status_code == 201, second.text
+    events = (
+        await client.get(f"/v1/leads/{second.json()['id']}/events", headers=owner.headers)
+    ).json()
+    captured = next(item for item in events if item["action"] == "lead.captured")
+    assert captured["details"]["result"] == "merged"
+    assert captured["details"]["from_name"] == "Asha Kapoor"
+    assert captured["details"]["to_name"] == "Asha Verma"
+    assert captured["details"]["from_company"] == "Kapoor Linen"
+    assert captured["details"]["to_company"] == "Verma Silks"
+    # The person now works at the company typed, so they move to that company's account.
+    async with admin_engine.connect() as db:
+        account = await db.scalar(
+            text(
+                "SELECT a.name FROM contacts c JOIN crm_accounts a ON a.id = c.account_id"
+                " WHERE c.id = :id"
+            ),
+            {"id": int(second.json()["customerId"])},
+        )
+    assert account == "Verma Silks"
+
+
+async def test_follow_up_counts_equal_what_their_filters_list(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    for index, days in enumerate((-2, 0, 1)):
+        created = await client.post(
+            "/v1/leads",
+            headers={**owner.headers, **_key(f"due-{index}")},
+            json={"name": f"Due {index}", "phone": f"900000002{index}"},
+        )
+        assert created.status_code == 201, created.text
+        async with admin_engine.begin() as db:
+            await db.execute(
+                text(
+                    "UPDATE leads SET next_follow_up_on = (now() AT TIME ZONE 'Asia/Kolkata')::date"
+                    " + CAST(:days AS integer) WHERE id = :id"
+                ),
+                {"days": days, "id": int(created.json()["id"])},
+            )
+    summary = (await client.get("/v1/leads/summary", headers=owner.headers)).json()
+    for follow_up, count in (
+        ("overdue", summary["overdue"]),
+        ("due", summary["overdue"] + summary["dueToday"]),
+    ):
+        listed = await client.get(f"/v1/leads?follow_up={follow_up}", headers=owner.headers)
+        assert len(listed.json()) == count == int(listed.headers["X-Total-Count"])
+    assert (summary["overdue"], summary["dueToday"]) == (1, 1)
 
 
 async def test_the_sources_list_leaves_out_the_manual_entry_connection(
