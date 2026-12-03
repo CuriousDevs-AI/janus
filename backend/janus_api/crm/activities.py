@@ -6,7 +6,7 @@ leads.next_follow_up_on is derived from the earliest open activity, by the datab
 0533), so tasks made anywhere (automations, booking links, calls, AI) keep it.
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import and_, case, func, literal_column, or_, select, text, update
@@ -29,7 +29,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 def _ist_today() -> datetime:
     """Start of today in IST, as a UTC datetime."""
     n = datetime.now(IST)
-    return datetime(n.year, n.month, n.day, tzinfo=IST).astimezone(timezone.utc)
+    return datetime(n.year, n.month, n.day, tzinfo=IST).astimezone(UTC)
 
 
 async def check_assignable(
@@ -111,7 +111,7 @@ def _check_reminder(due_at: datetime | None, remind_at: datetime | None) -> None
 
 def ist_day_start(day: date) -> datetime:
     """Midnight at the start of an India day, as a UTC datetime."""
-    return datetime(day.year, day.month, day.day, tzinfo=IST).astimezone(timezone.utc)
+    return datetime(day.year, day.month, day.day, tzinfo=IST).astimezone(UTC)
 
 
 def _ist_tomorrow() -> datetime:
@@ -176,24 +176,34 @@ def _base_query():
     owner = aliased(User, flat=True)
     assignee = aliased(User, flat=True)
     c = aliased(Contact, flat=True)
-    l = aliased(Lead, flat=True)
+    lead_alias = aliased(Lead, flat=True)
     d = aliased(Deal, flat=True)
     return (
-        select(
-            Activity,
-            owner.name.label("owner_name"),
-            c.name.label("contact_name"),
-            c.phone_e164.label("contact_phone"),
-            l.requirement.label("lead_name"),
-            d.name.label("deal_name"),
-            assignee.name.label("assignee_name"),
-        )
-        .outerjoin(owner, owner.id == Activity.owner_id)
-        .outerjoin(assignee, assignee.id == Activity.assigned_to)
-        .outerjoin(c, and_(c.id == Activity.contact_id, c.tenant_id == Activity.tenant_id))
-        .outerjoin(l, and_(l.id == Activity.lead_id, l.tenant_id == Activity.tenant_id))
-        .outerjoin(d, and_(d.id == Activity.deal_id, d.tenant_id == Activity.tenant_id))
-    ), owner, assignee, c, l, d
+        (
+            select(
+                Activity,
+                owner.name.label("owner_name"),
+                c.name.label("contact_name"),
+                c.phone_e164.label("contact_phone"),
+                lead_alias.requirement.label("lead_name"),
+                d.name.label("deal_name"),
+                assignee.name.label("assignee_name"),
+            )
+            .outerjoin(owner, owner.id == Activity.owner_id)
+            .outerjoin(assignee, assignee.id == Activity.assigned_to)
+            .outerjoin(c, and_(c.id == Activity.contact_id, c.tenant_id == Activity.tenant_id))
+            .outerjoin(
+                lead_alias,
+                and_(lead_alias.id == Activity.lead_id, lead_alias.tenant_id == Activity.tenant_id),
+            )
+            .outerjoin(d, and_(d.id == Activity.deal_id, d.tenant_id == Activity.tenant_id))
+        ),
+        owner,
+        assignee,
+        c,
+        lead_alias,
+        d,
+    )
 
 
 def _apply_scope(query, tenant_id: int, owners: list[int] | None):
@@ -374,9 +384,11 @@ def _parse_cursor(cursor: str) -> tuple[datetime | None, int]:
             return None, row_id
         stamp = datetime.fromisoformat(ts_text.replace("Z", "+00:00"))
     except ValueError as error:
-        raise ApiError("invalid_cursor", "This page link is not valid. Reload the list.", 422) from error
+        raise ApiError(
+            "invalid_cursor", "This page link is not valid. Reload the list.", 422
+        ) from error
     if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
+        stamp = stamp.replace(tzinfo=UTC)
     return stamp, row_id
 
 
@@ -401,9 +413,7 @@ async def activity_summary(
     tomorrow_start = _ist_tomorrow()
     week_end = _ist_week_end()
 
-    base = select(Activity).where(
-        Activity.tenant_id == tenant_id, Activity.deleted_at.is_(None)
-    )
+    base = select(Activity).where(Activity.tenant_id == tenant_id, Activity.deleted_at.is_(None))
     if owners is not None:
         base = base.where(Activity.assigned_to.in_(owners))
     if crm_id is not None:
@@ -480,9 +490,9 @@ async def analysis(
         filters.append(Activity.crm_id == crm_id)
     start = _ist_today() - timedelta(days=days - 1)
     ts = now()
-    due_day_end = func.date_trunc(
-        "day", func.timezone("Asia/Kolkata", Activity.due_at)
-    ) + text("interval '1 day'")
+    due_day_end = func.date_trunc("day", func.timezone("Asia/Kolkata", Activity.due_at)) + text(
+        "interval '1 day'"
+    )
     done_local = func.timezone("Asia/Kolkata", Activity.completed_at)
     planned = and_(
         Activity.due_at.is_not(None),
@@ -592,7 +602,9 @@ async def team_stats(
                 .filter(Activity.completed_at.is_(None), Activity.due_at < today_start)
                 .label("overdue_count"),
                 func.count(Activity.id)
-                .filter(Activity.completed_at >= today_start, Activity.completed_at < tomorrow_start)
+                .filter(
+                    Activity.completed_at >= today_start, Activity.completed_at < tomorrow_start
+                )
                 .label("done_today"),
                 func.count(Activity.id)
                 .filter(Activity.completed_at >= week_start)
@@ -674,15 +686,23 @@ async def _enrich(db: AsyncSession, a: Activity) -> schemas.ActivityOut:
     """Load names for a single activity."""
     owner = await db.get(User, a.owner_id) if a.owner_id else None
     assignee = await db.get(User, a.assigned_to) if a.assigned_to else None
-    contact = await db.scalar(
-        select(Contact).where(Contact.id == a.contact_id, Contact.tenant_id == a.tenant_id)
-    ) if a.contact_id else None
-    lead = await db.scalar(
-        select(Lead).where(Lead.id == a.lead_id, Lead.tenant_id == a.tenant_id)
-    ) if a.lead_id else None
-    deal = await db.scalar(
-        select(Deal).where(Deal.id == a.deal_id, Deal.tenant_id == a.tenant_id)
-    ) if a.deal_id else None
+    contact = (
+        await db.scalar(
+            select(Contact).where(Contact.id == a.contact_id, Contact.tenant_id == a.tenant_id)
+        )
+        if a.contact_id
+        else None
+    )
+    lead = (
+        await db.scalar(select(Lead).where(Lead.id == a.lead_id, Lead.tenant_id == a.tenant_id))
+        if a.lead_id
+        else None
+    )
+    deal = (
+        await db.scalar(select(Deal).where(Deal.id == a.deal_id, Deal.tenant_id == a.tenant_id))
+        if a.deal_id
+        else None
+    )
     out = _out(
         a,
         owner_name=owner.name if owner else None,
@@ -771,9 +791,12 @@ async def create_activity(
         user_id=user_id,
         tenant_id=tenant_id,
         details={
-            "activity_id": a.id, "kind": a.kind,
-            "subject": a.subject, "contact_id": contact_id,
-            "assigned_to": assigned_to, "done": done,
+            "activity_id": a.id,
+            "kind": a.kind,
+            "subject": a.subject,
+            "contact_id": contact_id,
+            "assigned_to": assigned_to,
+            "done": done,
         },
     )
     if a.lead_id:
@@ -831,7 +854,10 @@ async def update_activity(
 
     await db.flush()
     record(
-        db, "activity.updated", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "activity.updated",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"activity_id": a.id, "fields": list(fields)},
     )
     await calendar_changed(db, tenant_id, a.id)
@@ -872,7 +898,6 @@ async def complete_activity(
         if lead:
             lead.last_activity_at = now()
 
-    next_out: schemas.ActivityOut | None = None
     if data.next:
         next_a = Activity(
             tenant_id=tenant_id,
@@ -895,16 +920,23 @@ async def complete_activity(
         await db.flush()
         a.next_activity_id = next_a.id
         record(
-            db, "activity.created", user_id=user_id, tenant_id=tenant_id,
+            db,
+            "activity.created",
+            user_id=user_id,
+            tenant_id=tenant_id,
             details={"activity_id": next_a.id, "kind": next_a.kind, "from_complete": a.id},
         )
         await calendar_changed(db, tenant_id, next_a.id)
 
     await db.flush()
     record(
-        db, "activity.completed", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "activity.completed",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={
-            "activity_id": a.id, "outcome": a.outcome or "",
+            "activity_id": a.id,
+            "outcome": a.outcome or "",
             "next_activity_id": a.next_activity_id,
         },
     )
@@ -940,7 +972,10 @@ async def reschedule_activity(
     await db.flush()
 
     record(
-        db, "activity.rescheduled", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "activity.rescheduled",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={
             "activity_id": a.id,
             "from": str(old_due) if old_due else None,
@@ -973,7 +1008,10 @@ async def reopen_activity(
     a.completed_by = None
     await db.flush()
     record(
-        db, "activity.reopened", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "activity.reopened",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"activity_id": a.id},
     )
 
@@ -996,7 +1034,10 @@ async def delete_activity(
     a.deleted_at = now()
     await db.flush()
     record(
-        db, "activity.deleted", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "activity.deleted",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"activity_id": activity_id},
     )
     await calendar_changed(db, tenant_id, activity_id)
@@ -1014,14 +1055,18 @@ async def bulk_action(
 ) -> dict:
     ids = [int(i) for i in data.ids]
     activities = (
-        await db.execute(
-            select(Activity).where(
-                Activity.tenant_id == tenant_id,
-                Activity.id.in_(ids),
-                Activity.deleted_at.is_(None),
+        (
+            await db.execute(
+                select(Activity).where(
+                    Activity.tenant_id == tenant_id,
+                    Activity.id.in_(ids),
+                    Activity.deleted_at.is_(None),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     done = 0
     completed_now: list[int] = []
@@ -1053,7 +1098,10 @@ async def bulk_action(
 
     await db.flush()
     record(
-        db, f"activity.bulk_{data.action}", user_id=user_id, tenant_id=tenant_id,
+        db,
+        f"activity.bulk_{data.action}",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"ids": ids, "done": done},
     )
     if data.action in ("reassign", "reschedule", "delete"):
@@ -1144,9 +1192,16 @@ async def _sync_lead_follow_up(db: AsyncSession, tenant_id: int, lead_id: int) -
 
 
 _FIELD_WORDS = {
-    "subject": "subject", "description": "details", "dueAt": "due time", "allDay": "all day",
-    "priority": "priority", "outcome": "outcome", "durationSeconds": "duration",
-    "remindAt": "reminder", "location": "location", "contactId": "customer",
+    "subject": "subject",
+    "description": "details",
+    "dueAt": "due time",
+    "allDay": "all day",
+    "priority": "priority",
+    "outcome": "outcome",
+    "durationSeconds": "duration",
+    "remindAt": "reminder",
+    "location": "location",
+    "contactId": "customer",
     "assignedTo": "who it is for",
 }
 
@@ -1246,7 +1301,10 @@ async def set_morning_summary(
         )
     )
     record(
-        db, "activity.morning_summary_set", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "activity.morning_summary_set",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"enabled": data.enabled},
     )
     return schemas.MorningSummaryOut(enabled=data.enabled)

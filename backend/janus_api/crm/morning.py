@@ -124,8 +124,7 @@ async def send(db: AsyncSession, claim: Any) -> None:
 
     hidden = await field_security.hidden_for(db, claim.tenant_id, claim.user_id)
     items = [
-        (field_security.scrub_text(str(s), hidden), str(c or ""), d, bool(a))
-        for s, c, d, a in rows
+        (field_security.scrub_text(str(s), hidden), str(c or ""), d, bool(a)) for s, c, d, a in rows
     ]
     subject, body = compose(claim.name, overdue, due_today, items)
     try:

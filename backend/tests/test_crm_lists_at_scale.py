@@ -175,7 +175,8 @@ async def test_deals_board_totals_paging_and_bulk_changes(
 
     ids = [d["id"] for d in deals]
     moved = await client.post(
-        "/v1/deals/bulk", headers=owner.headers,
+        "/v1/deals/bulk",
+        headers=owner.headers,
         json={"ids": ids[:2], "action": "stage", "stage": "qualified"},
     )
     assert moved.status_code == 200 and moved.json() == {"changed": 2, "failed": []}
@@ -183,7 +184,8 @@ async def test_deals_board_totals_paging_and_bulk_changes(
     board = {b["stage"]: b for b in totals}
     assert board["qualified"]["count"] == 2 and board["new"]["amount"] == "400.00"
     dated = await client.post(
-        "/v1/deals/bulk", headers=owner.headers,
+        "/v1/deals/bulk",
+        headers=owner.headers,
         json={"ids": ids, "action": "close_date", "expectedCloseAt": "2020-01-31"},
     )
     assert dated.json()["changed"] == 3

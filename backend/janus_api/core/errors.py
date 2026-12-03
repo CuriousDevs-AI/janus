@@ -36,9 +36,7 @@ def install_errors(app: FastAPI) -> None:
             }
             if scim_type := getattr(error, "scim_type", None):
                 scim["scimType"] = scim_type
-            return JSONResponse(
-                scim, status_code=error.status, media_type="application/scim+json"
-            )
+            return JSONResponse(scim, status_code=error.status, media_type="application/scim+json")
         body: dict[str, object] = {"code": error.code, "message": error.message}
         if error.detail:
             body["detail"] = error.detail

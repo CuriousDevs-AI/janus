@@ -109,7 +109,9 @@ async def test_saved_pipeline(
     assert len(saves) == 7 and history[-1]["action"] == "deal.created"
     assert saves[1]["details"]["lost_reason"] == "Budget deferred"
     assert [h["action"] for h in history[:3]] == [
-        "deal.reopened", "deal.stage_changed", "deal.updated"
+        "deal.reopened",
+        "deal.stage_changed",
+        "deal.updated",
     ]
     assert history[-1]["details"]["name"] == values["name"]
     assert history[-1]["details"]["lead_id"] == lead["id"]

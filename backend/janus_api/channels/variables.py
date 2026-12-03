@@ -12,25 +12,50 @@ import re
 VARIABLE_CATALOGUE: list[dict[str, str]] = [
     {"key": "contact.first_name", "label": "First Name", "group": "Contact", "sample": "Priya"},
     {"key": "contact.last_name", "label": "Last Name", "group": "Contact", "sample": "Sharma"},
-    {"key": "contact.full_name", "label": "Full Name", "group": "Contact", "sample": "Priya Sharma"},
+    {
+        "key": "contact.full_name",
+        "label": "Full Name",
+        "group": "Contact",
+        "sample": "Priya Sharma",
+    },
     {"key": "contact.email", "label": "Email", "group": "Contact", "sample": "priya@example.com"},
     {"key": "contact.phone", "label": "Phone", "group": "Contact", "sample": "+919876543210"},
     {"key": "contact.company", "label": "Company", "group": "Contact", "sample": "Acme Corp"},
     {"key": "company.name", "label": "Company Name", "group": "Company", "sample": "Acme Corp"},
-    {"key": "company.address", "label": "Company Address", "group": "Company", "sample": "123 Main St, Mumbai"},
+    {
+        "key": "company.address",
+        "label": "Company Address",
+        "group": "Company",
+        "sample": "123 Main St, Mumbai",
+    },
     {"key": "deal.name", "label": "Deal Name", "group": "Deal", "sample": "Enterprise License"},
     {"key": "deal.value", "label": "Deal Value", "group": "Deal", "sample": "50,000"},
-    {"key": "deal.expected_close", "label": "Expected Close Date", "group": "Deal", "sample": "2026-12-15"},
+    {
+        "key": "deal.expected_close",
+        "label": "Expected Close Date",
+        "group": "Deal",
+        "sample": "2026-12-15",
+    },
     {"key": "deal.stage", "label": "Deal Stage", "group": "Deal", "sample": "Proposal"},
     {"key": "lead.stage", "label": "Lead Stage", "group": "Lead", "sample": "Qualified"},
     {"key": "lead.source", "label": "Lead Source", "group": "Lead", "sample": "Website"},
     {"key": "owner.name", "label": "Owner Name", "group": "Team", "sample": "Pankaj Kumar"},
     {"key": "owner.email", "label": "Owner Email", "group": "Team", "sample": "pankaj@janus.app"},
     {"key": "owner.phone", "label": "Owner Phone", "group": "Team", "sample": "+919876543210"},
-    {"key": "invoice.number", "label": "Invoice Number", "group": "Invoice", "sample": "INV-2026-001"},
+    {
+        "key": "invoice.number",
+        "label": "Invoice Number",
+        "group": "Invoice",
+        "sample": "INV-2026-001",
+    },
     {"key": "invoice.amount", "label": "Invoice Amount", "group": "Invoice", "sample": "25,000"},
     {"key": "invoice.due_date", "label": "Due Date", "group": "Invoice", "sample": "2026-12-01"},
-    {"key": "invoice.link", "label": "Invoice Link", "group": "Invoice", "sample": "https://janus.app/pay/abc"},
+    {
+        "key": "invoice.link",
+        "label": "Invoice Link",
+        "group": "Invoice",
+        "sample": "https://janus.app/pay/abc",
+    },
 ]
 
 VARIABLE_BY_KEY = {v["key"]: v for v in VARIABLE_CATALOGUE}
@@ -115,32 +140,40 @@ def build_meta_components(
         _, param_values, missing = render_positional(body_text, body_params, context)
         all_missing.extend(missing)
         if param_values:
-            meta_components.append({
-                "type": "body",
-                "parameters": [{"type": "text", "text": v} for v in param_values],
-            })
+            meta_components.append(
+                {
+                    "type": "body",
+                    "parameters": [{"type": "text", "text": v} for v in param_values],
+                }
+            )
     else:
         _, param_map, missing = render_named(body_text, body_params, context)
         all_missing.extend(missing)
         if param_map:
-            meta_components.append({
-                "type": "body",
-                "parameters": [
-                    {"type": "text", "parameter_name": k, "text": v}
-                    for k, v in param_map.items()
-                ],
-            })
+            meta_components.append(
+                {
+                    "type": "body",
+                    "parameters": [
+                        {"type": "text", "parameter_name": k, "text": v}
+                        for k, v in param_map.items()
+                    ],
+                }
+            )
 
     header = template_components.get("header", {})
     if isinstance(header, dict) and header.get("type") == "text":
         header_params = [p for p in parameters if p.get("param_name", "").startswith("header_")]
         if header_params:
             if parameter_format == "positional":
-                _, hvals, hmissing = render_positional(header.get("text", ""), header_params, context)
+                _, hvals, hmissing = render_positional(
+                    header.get("text", ""), header_params, context
+                )
                 all_missing.extend(hmissing)
-                meta_components.append({
-                    "type": "header",
-                    "parameters": [{"type": "text", "text": v} for v in hvals],
-                })
+                meta_components.append(
+                    {
+                        "type": "header",
+                        "parameters": [{"type": "text", "text": v} for v in hvals],
+                    }
+                )
 
     return meta_components, all_missing

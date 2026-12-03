@@ -18,7 +18,6 @@ from janus_api.core.errors import ApiError
 
 
 class SESProvider:
-
     async def send(
         self,
         *,
@@ -30,9 +29,7 @@ class SESProvider:
         try:
             import aioboto3
         except ImportError as error:
-            raise ApiError(
-                "ses_unavailable", "SES provider requires aioboto3.", 503
-            ) from error
+            raise ApiError("ses_unavailable", "SES provider requires aioboto3.", 503) from error
 
         config = json.loads(connection_token)
         session = aioboto3.Session()

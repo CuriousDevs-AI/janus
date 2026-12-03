@@ -7,11 +7,8 @@ means swapping the provider, not changing any flow code.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import secrets
-from collections import defaultdict
 
 from janus_api.channels.provider import (
     SendResult,
@@ -46,35 +43,44 @@ def sandbox_drain_webhooks() -> list[dict]:
 def sandbox_trigger_template_status(
     waba_id: str, template_name: str, status: str, reason: str | None = None
 ) -> None:
-    _pending_webhooks.append({
-        "field": "message_template_status_update",
-        "value": {
-            "event": "APPROVED" if status == "APPROVED" else "REJECTED",
-            "message_template_id": _template_store.get(f"{waba_id}:{template_name}", {}).get("id", "0"),
-            "message_template_name": template_name,
-            "message_template_language": _template_store.get(f"{waba_id}:{template_name}", {}).get("language", "en"),
-            "reason": reason,
-        },
-    })
+    _pending_webhooks.append(
+        {
+            "field": "message_template_status_update",
+            "value": {
+                "event": "APPROVED" if status == "APPROVED" else "REJECTED",
+                "message_template_id": _template_store.get(f"{waba_id}:{template_name}", {}).get(
+                    "id", "0"
+                ),
+                "message_template_name": template_name,
+                "message_template_language": _template_store.get(
+                    f"{waba_id}:{template_name}", {}
+                ).get("language", "en"),
+                "reason": reason,
+            },
+        }
+    )
 
 
 def sandbox_trigger_message_status(message_id: str, status: str) -> None:
     msg = _message_store.get(message_id, {})
-    _pending_webhooks.append({
-        "field": "messages",
-        "value": {
-            "statuses": [{
-                "id": message_id,
-                "status": status,
-                "timestamp": "1700000000",
-                "recipient_id": msg.get("to", ""),
-            }],
-        },
-    })
+    _pending_webhooks.append(
+        {
+            "field": "messages",
+            "value": {
+                "statuses": [
+                    {
+                        "id": message_id,
+                        "status": status,
+                        "timestamp": "1700000000",
+                        "recipient_id": msg.get("to", ""),
+                    }
+                ],
+            },
+        }
+    )
 
 
 class SandboxProvider:
-
     async def submit_template(
         self,
         *,
@@ -98,7 +104,9 @@ class SandboxProvider:
             "parameter_format": parameter_format,
         }
         if status == "REJECTED":
-            sandbox_trigger_template_status(waba_id, name, "REJECTED", "Sandbox: name is in rejection list")
+            sandbox_trigger_template_status(
+                waba_id, name, "REJECTED", "Sandbox: name is in rejection list"
+            )
         else:
             sandbox_trigger_template_status(waba_id, name, "APPROVED")
         return SubmitResult(provider_template_id=tid, status=status)

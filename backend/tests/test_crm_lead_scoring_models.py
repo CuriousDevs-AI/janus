@@ -72,7 +72,8 @@ def _rules(**over: object) -> Rules:
         ],
         "decay": Decay(afterDays=10, fadeDays=20, appliesTo="engagement"),
         "negatives": Negatives(
-            spamWords=["lottery"], jobSeekerWords=["resume", "job"],
+            spamWords=["lottery"],
+            jobSeekerWords=["resume", "job"],
             competitorDomains=["rival.co.in"],
         ),
     }
@@ -127,14 +128,16 @@ def test_engagement_points_fade_after_the_quiet_days() -> None:
     fresh = evaluate(rules, busy, NOW)
     assert "decay" not in {p.key for p in fresh.contributions}
     # 20 days quiet: 10 days past the 10 before fading, over 20 days, so half of 10 points go.
-    quiet = evaluate(rules, _facts(signals={"call": 2}, last_activity_at=NOW - timedelta(days=20)),
-                     NOW)
+    quiet = evaluate(
+        rules, _facts(signals={"call": 2}, last_activity_at=NOW - timedelta(days=20)), NOW
+    )
     decay = next(p for p in quiet.contributions if p.key == "decay")
     assert decay.points == -5 and decay.label == "Quiet for 20 days"
     assert quiet.score == fresh.score - 5
     # Long gone: all engagement points faded, the rest stays.
-    gone = evaluate(rules, _facts(signals={"call": 2}, last_activity_at=NOW - timedelta(days=90)),
-                    NOW)
+    gone = evaluate(
+        rules, _facts(signals={"call": 2}, last_activity_at=NOW - timedelta(days=90)), NOW
+    )
     assert next(p.points for p in gone.contributions if p.key == "decay") == -10
     # Applied to everything: every positive point fades.
     everything = _rules(decay=Decay(afterDays=10, fadeDays=20, appliesTo="all"))
@@ -169,12 +172,15 @@ def test_custom_field_rules() -> None:
         ]
     )
     facts = _facts(custom={"7": "distributor", "8": "250000", "9": "", "10": "Pune East"})
-    got = {p.key: p.points for p in evaluate(rules, facts, NOW, None, {"7": "Buyer type"})
-           .contributions}
+    got = {
+        p.key: p.points
+        for p in evaluate(rules, facts, NOW, None, {"7": "Buyer type"}).contributions
+    }
     assert got["custom:7:is"] == 12 and got["custom:8:at_least"] == 8
     assert got["custom:10:contains"] == 4 and "custom:9:filled" not in got
     label = next(
-        p.label for p in evaluate(rules, facts, NOW, None, {"7": "Buyer type"}).contributions
+        p.label
+        for p in evaluate(rules, facts, NOW, None, {"7": "Buyer type"}).contributions
         if p.key == "custom:7:is"
     )
     assert label == "Buyer type is Distributor"
@@ -518,9 +524,7 @@ async def _history_in_db(
     for i in range(won + lost):
         is_won = i < won
         email = (rng.random() < (0.9 if is_won else 0.2)) and f"buyer{i}@shop.in"
-        lead = await _lead(
-            client, headers, f"h{i}", **({"email": email} if email else {})
-        )
+        lead = await _lead(client, headers, f"h{i}", **({"email": email} if email else {}))
         (ids_won if is_won else ids_lost).append(int(lead["id"]))
     async with admin_engine.begin() as db:
         if ids_won:
@@ -559,9 +563,9 @@ async def test_learned_model_is_honest_about_too_little_history(
     asked = await client.post("/v1/crm/lead-scoring/company/retrain", headers=owner.headers)
     assert asked.status_code == 202
     await _learn(worker)
-    learned = (await client.get("/v1/crm/lead-scoring", headers=owner.headers)).json()[
-        "models"
-    ][0]["learned"]
+    learned = (await client.get("/v1/crm/lead-scoring", headers=owner.headers)).json()["models"][0][
+        "learned"
+    ]
     assert learned["status"] == "not_enough"
     assert (learned["won"], learned["lost"]) == (5, 8)
     assert (learned["minWon"], learned["minLost"]) == (30, 30)
@@ -589,9 +593,9 @@ async def test_learned_model_trains_from_won_and_lost_and_scores_leads(
         json=_model(mode="blend", blendLearned=50),
     )
     await _learn(worker)
-    learned = (await client.get("/v1/crm/lead-scoring", headers=owner.headers)).json()[
-        "models"
-    ][0]["learned"]
+    learned = (await client.get("/v1/crm/lead-scoring", headers=owner.headers)).json()["models"][0][
+        "learned"
+    ]
     assert learned["status"] == "ready", learned
     assert (learned["won"], learned["lost"]) == (34, 36)
     factors = {f["key"]: f for f in learned["metrics"]["factors"]}

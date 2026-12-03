@@ -245,9 +245,7 @@ FIELDS: dict[str, dict[str, FieldDef]] = {
             FieldDef("customer", "Customer", "text", _customer_name()),
             FieldDef("amount", "Amount", "money", Deal.amount, group=False),
             FieldDef("stage", "Stage", "enum", Deal.stage, "stage"),
-            FieldDef(
-                "owner", "Owner", "person", func.coalesce(Deal.owner_id, Lead.owner_id)
-            ),
+            FieldDef("owner", "Owner", "person", func.coalesce(Deal.owner_id, Lead.owner_id)),
             FieldDef("source", "Lead source", "enum", Lead.source, "source"),
             FieldDef("deal_type", "Deal type", "enum", Deal.deal_type, DEAL_TYPES),
             FieldDef("forecast", "Forecast category", "enum", Deal.forecast_category, FORECAST),
@@ -309,9 +307,7 @@ FIELDS: dict[str, dict[str, FieldDef]] = {
             FieldDef("title", "Title", "text", CrmQuote.title, group=False),
             FieldDef("customer", "Customer", "text", _customer_name()),
             FieldDef("status", "Status", "enum", CrmQuote.status, QUOTE_STATUSES),
-            FieldDef(
-                "owner", "Owner", "person", func.coalesce(CrmQuote.owner_id, Deal.owner_id)
-            ),
+            FieldDef("owner", "Owner", "person", func.coalesce(CrmQuote.owner_id, Deal.owner_id)),
             FieldDef("taxable", "Before GST", "money", CrmQuote.taxable, group=False),
             FieldDef("total", "Total with GST", "money", CrmQuote.total, group=False),
             FieldDef("issued_on", "Issued", "date", CrmQuote.issued_on),
@@ -470,11 +466,9 @@ def _from(source: str) -> Any:
     if source == "leads":
         return Lead.__table__.join(Contact.__table__, lead_contact)
     if source == "deals":
-        return (
-            Deal.__table__.join(
-                Lead.__table__, and_(Lead.id == Deal.lead_id, Lead.tenant_id == Deal.tenant_id)
-            ).join(Contact.__table__, lead_contact)
-        )
+        return Deal.__table__.join(
+            Lead.__table__, and_(Lead.id == Deal.lead_id, Lead.tenant_id == Deal.tenant_id)
+        ).join(Contact.__table__, lead_contact)
     if source == "customers":
         return Contact.__table__
     if source == "activities":
@@ -522,9 +516,7 @@ def _href_parts(source: str) -> tuple[str, Any]:
 def visible_where(viewer: Viewer, source: str) -> list[Any]:
     """The records of `source` this viewer may see today, with the tenant named explicitly."""
     scope, t = viewer.scope, viewer.tenant_id
-    seen_contact = exists(
-        select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads())
-    )
+    seen_contact = exists(select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads()))
     if source == "leads":
         return [*scope.leads(), Contact.tenant_id == t]
     if source == "deals":
@@ -592,8 +584,13 @@ async def lookups(db: AsyncSession, viewer: Viewer) -> Lookups:
 
 
 # ── Periods ──
-def period_for(preset: str, today: date, fy_start: str = "04-01", start: date | None = None,
-               end: date | None = None) -> AskedPeriod | None:
+def period_for(
+    preset: str,
+    today: date,
+    fy_start: str = "04-01",
+    start: date | None = None,
+    end: date | None = None,
+) -> AskedPeriod | None:
     """The days a preset covers, in the company's calendar; None for all time."""
     if preset == "all":
         return None
@@ -746,13 +743,17 @@ def _condition(f: FieldDef, flt: FilterIn, lk: Lookups) -> Any:
     # Dates
     if flt.op == "in_period":
         raw = v if isinstance(v, dict) else {"preset": v}
-        p = period_for(
-            str(raw.get("preset") or ""),
-            lk.today,
-            lk.fy_start,
-            _day(raw["start"], f.label) if raw.get("start") else None,
-            _day(raw["end"], f.label) if raw.get("end") else None,
-        ) if str(raw.get("preset") or "") in PRESET_LABELS else None
+        p = (
+            period_for(
+                str(raw.get("preset") or ""),
+                lk.today,
+                lk.fy_start,
+                _day(raw["start"], f.label) if raw.get("start") else None,
+                _day(raw["end"], f.label) if raw.get("end") else None,
+            )
+            if str(raw.get("preset") or "") in PRESET_LABELS
+            else None
+        )
         if p is None:
             raise ApiError("invalid_report", f"Pick a period for “{f.label}”.", 422)
         return and_(*_within(f, p, lk))
@@ -850,9 +851,7 @@ def plan(viewer: Viewer, spec: Spec, lk: Lookups) -> Plan:
     for key in spec.columns or DEFAULT_COLUMNS[source]:
         f = FIELDS[source].get(key)
         if f is None:
-            raise ApiError(
-                "invalid_report", f"{SOURCE_LABELS[source]} have no field “{key}”.", 422
-            )
+            raise ApiError("invalid_report", f"{SOURCE_LABELS[source]} have no field “{key}”.", 422)
         if can_see_field(viewer, source, key):
             if f not in columns:
                 columns.append(f)
@@ -879,8 +878,11 @@ def plan(viewer: Viewer, spec: Spec, lk: Lookups) -> Plan:
         if f.type in ("date", "datetime"):
             bucket = bucket or "month"
             if bucket not in BUCKET_LABELS:
-                raise ApiError("invalid_report", "Group dates by day, week, month, quarter or"
-                               " financial year.", 422)
+                raise ApiError(
+                    "invalid_report",
+                    "Group dates by day, week, month, quarter or financial year.",
+                    422,
+                )
         elif bucket:
             raise ApiError("invalid_report", f"“{f.label}” is not a date.", 422)
         if any(g[0] == key for g in groups):
@@ -929,16 +931,15 @@ def _title(p: Plan) -> str:
     return title
 
 
-async def run(
-    db: AsyncSession, viewer: Viewer, spec: Spec, *, title: str | None = None
-) -> RunOut:
+async def run(db: AsyncSession, viewer: Viewer, spec: Spec, *, title: str | None = None) -> RunOut:
     """The report as this viewer may see it today."""
     lk = await lookups(db, viewer)
     p = plan(viewer, spec, lk)
     source = spec.source
     matched = int(
         await db.scalar(
-            select(func.count(func.distinct(_id(source)))).select_from(_from(source))
+            select(func.count(func.distinct(_id(source))))
+            .select_from(_from(source))
             .where(*p.where)
         )
         or 0
@@ -1057,7 +1058,8 @@ async def _listed(db: AsyncSession, p: Plan, lk: Lookups) -> tuple[Any, ...]:
     if figures and rows:
         sums = (
             await db.execute(
-                select(*[func.sum(f.expr) for f in figures]).select_from(_from(source))
+                select(*[func.sum(f.expr) for f in figures])
+                .select_from(_from(source))
                 .where(*p.where)
             )
         ).one()
@@ -1122,8 +1124,9 @@ async def _grouped(db: AsyncSession, p: Plan, lk: Lookups) -> tuple[Any, ...]:
             }
         )
     totals_raw = (
-        await db.execute(select(*[a.element for a in aggs]).select_from(_from(source))
-                         .where(*p.where))
+        await db.execute(
+            select(*[a.element for a in aggs]).select_from(_from(source)).where(*p.where)
+        )
     ).one()
     totals_figures = [figure(i, v) for i, v in enumerate(totals_raw)]
     _order(records, p, lk, skeys)
@@ -1159,8 +1162,12 @@ async def _grouped(db: AsyncSession, p: Plan, lk: Lookups) -> tuple[Any, ...]:
         columns.append(ReportColumn(key="reached", label="At this stage or later", type="number"))
         chart = ReportChart(type="funnel", x="g0", y=skeys[0])  # type: ignore[arg-type]
     elif spec.chart in ("bar", "line", "pie"):
-        chart = ReportChart(type=spec.chart, x="g0", y=skeys[0],
-                            series=skeys if spec.chart == "bar" and len(skeys) > 1 else None)
+        chart = ReportChart(
+            type=spec.chart,
+            x="g0",
+            y=skeys[0],
+            series=skeys if spec.chart == "bar" and len(skeys) > 1 else None,
+        )
     return rows, columns, totals if rows else None, chart, truncated
 
 
@@ -1198,10 +1205,16 @@ def _order(records: list[dict[str, Any]], p: Plan, lk: Lookups, skeys: list[str]
             i = names.index(key)
             records.sort(key=lambda r: natural(r)[i], reverse=spec.sort.desc)
             return
-    if first_bucket or first_field.type in ("date", "datetime") or first_field.options in (
-        "stage",
-        "lead_stage",
-    ) or spec.chart == "funnel":
+    if (
+        first_bucket
+        or first_field.type in ("date", "datetime")
+        or first_field.options
+        in (
+            "stage",
+            "lead_stage",
+        )
+        or spec.chart == "funnel"
+    ):
         records.sort(key=natural)
         return
     if skeys:
@@ -1357,6 +1370,7 @@ async def catalog(db: AsyncSession, viewer: Viewer) -> CatalogOut:
 
 # ── Chat reports opened here ──
 
+
 def spec_from_chat(kind: str, period: str | None) -> Spec | None:
     """The builder report for a Janus Intelligence chat report, where one says the same thing;
     None where the chat's report is worked out in a way the builder cannot repeat."""
@@ -1381,8 +1395,9 @@ def spec_from_chat(kind: str, period: str | None) -> Spec | None:
             dateRange=DateRangeIn(field="won_at", preset=preset),
             chart="bar",
         ),
-        "leads_by_source": Spec(source="leads", groupBy=["source"], summaries=[count],
-                                dateRange=when, chart="bar"),
+        "leads_by_source": Spec(
+            source="leads", groupBy=["source"], summaries=[count], dateRange=when, chart="bar"
+        ),
         "losses_by_reason": Spec(
             source="deals",
             groupBy=["lost_reason"],
@@ -1395,4 +1410,3 @@ def spec_from_chat(kind: str, period: str | None) -> Spec | None:
         "leads_list": Spec(source="leads", dateRange=when),
     }
     return specs.get(kind)
-

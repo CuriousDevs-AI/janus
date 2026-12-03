@@ -142,9 +142,7 @@ async def test_hidden_deal_value_leaves_no_money_in_analytics_forecast_or_sortin
     # A sort by value falls back to the usual order (recently changed first).
     usual = [d["id"] for d in (await client.get("/v1/deals", headers=rep)).json()]
     assert usual == [small["id"], big["id"]]
-    hidden_sort = [
-        d["id"] for d in (await client.get("/v1/deals?sort=amount", headers=rep)).json()
-    ]
+    hidden_sort = [d["id"] for d in (await client.get("/v1/deals?sort=amount", headers=rep)).json()]
     assert hidden_sort == usual
     # Asking Janus for "my biggest open deal" does not pick one by its hidden value.
     asked = await client.post(
@@ -230,9 +228,7 @@ async def test_morning_emails_leave_out_what_the_role_hides(
 
     owner = await signup(client, mailbox)
     rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
-    await accept_new(
-        client, await invite(client, mailbox, owner, "manager@example.com", "manager")
-    )
+    await accept_new(client, await invite(client, mailbox, owner, "manager@example.com", "manager"))
     lead = await _lead(client, rep, "Ravi Textiles", "9000000901")
     # Past its close date: "going quiet" on the morning list, with its value.
     await _deal(client, rep, lead["id"], "45000.00", date.today() - timedelta(days=3))

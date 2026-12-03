@@ -20,7 +20,9 @@ PROVIDERS = {
 }
 
 
-def get_provider(provider_key: str) -> MetaCloudProvider | SandboxProvider | SMTPProvider | SESProvider:
+def get_provider(
+    provider_key: str,
+) -> MetaCloudProvider | SandboxProvider | SMTPProvider | SESProvider:
     p = PROVIDERS.get(provider_key)
     if p is None:
         raise ValueError(f"Unknown channel provider: {provider_key}")

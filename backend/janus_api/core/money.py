@@ -4,7 +4,7 @@ All money on the server is either Decimal (CRM: rupees with 2 decimals) or int (
 Never float. Convert only through this module.
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 
 
 def inr_exact(paise: int) -> str:

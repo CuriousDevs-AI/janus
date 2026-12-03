@@ -70,14 +70,18 @@ async def test_a_new_follow_up_replaces_the_open_one(
 
     async with admin_engine.connect() as db:
         open_due = (
-            await db.execute(
-                text(
-                    "SELECT (due_at AT TIME ZONE 'Asia/Kolkata')::date FROM crm_activities"
-                    " WHERE lead_id = :id AND source = 'follow_up' AND completed_at IS NULL"
-                ),
-                {"id": int(lead["id"])},
+            (
+                await db.execute(
+                    text(
+                        "SELECT (due_at AT TIME ZONE 'Asia/Kolkata')::date FROM crm_activities"
+                        " WHERE lead_id = :id AND source = 'follow_up' AND completed_at IS NULL"
+                    ),
+                    {"id": int(lead["id"])},
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         follow_up_on = await db.scalar(
             text("SELECT next_follow_up_on FROM leads WHERE id = :id"), {"id": int(lead["id"])}
         )

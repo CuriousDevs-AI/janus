@@ -37,9 +37,7 @@ def parse_rows(body: bytes, mapping: list[dict[str, str]]) -> list[tuple[int, di
             raise ValueError("Use 1–64 unique, non-empty column headers (up to 200 characters).")
         if not any(m["mapsTo"] in {"phone", "email"} and m["rawField"] in headers for m in mapping):
             raise ValueError("Map a CSV column to phone or email before uploading.")
-        contact_columns = {
-            m["rawField"] for m in mapping if m["mapsTo"] in {"phone", "email"}
-        }
+        contact_columns = {m["rawField"] for m in mapping if m["mapsTo"] in {"phone", "email"}}
         rows: list[tuple[int, dict[str, object]]] = []
         for number, cells in enumerate(reader, start=2):
             if not cells:

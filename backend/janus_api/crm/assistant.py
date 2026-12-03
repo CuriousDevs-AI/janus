@@ -903,11 +903,7 @@ async def on_last_report(db: AsyncSession, c: engine.Ctx, action: rp.ReportActio
 def without_table(text: str) -> str:
     """The model sometimes repeats the report as a markdown table although Janus draws it under the
     answer; keep its sentences and drop the copy."""
-    kept = [
-        line
-        for line in text.splitlines()
-        if not re.match(r"^\s*\|.*\|\s*$", line)
-    ]
+    kept = [line for line in text.splitlines() if not re.match(r"^\s*\|.*\|\s*$", line)]
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
     return out or text
 

@@ -6,6 +6,7 @@
  */
 export { PortfolioPage } from "@/features/portfolio/portfolio-page";
 export { ChoosePlan } from "@/features/portfolio/components/choose-plan";
+export { Plan } from "@/features/portfolio/components/plan";
 export type { PortfolioAsked, PortfolioCompany, PortfolioPeriod, PortfolioPeriodKey, PortfolioRetention, PortfolioSummary, PortfolioTrends } from "@/features/portfolio/types";
 // Business Management shows one company with the Portfolio's figures and words for them.
 export { change, day, dealMoney, healthName, healthTone, HIDDEN_FOR_ROLE, inr, todayIst } from "@/features/portfolio/lib/format";

@@ -70,9 +70,7 @@ async def brief(
                 rows.append(Row(label=f"  {label}", value=detail, href=frontend + item.href))
                 facts.append(f"- {label}: {detail}")
     note = await _written(db, facts)
-    return Figures(
-        covers="now", rows=rows, note=fs.scrub_text(note, hidden) if note else None
-    )
+    return Figures(covers="now", rows=rows, note=fs.scrub_text(note, hidden) if note else None)
 
 
 async def _written(db: AsyncSession, facts: list[str]) -> str | None:

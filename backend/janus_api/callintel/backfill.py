@@ -165,10 +165,12 @@ async def _find(
     for act in acts:
         parts = (act.source_key or "").split(":")
         provider = parts[1] if len(parts) > 2 else ""
-        event = events.get((provider, parts[2])) if len(parts) > 2 else None
-        call: dict[str, Any] = dict(event.payload.get("call") or {}) if event else {}  # type: ignore[call-overload]
-        url = str(call.get("recording_url") or "") or None
-        ref = str(call.get("recording_ref") or "")[:500] or None
+        selected_event = events.get((provider, parts[2])) if len(parts) > 2 else None
+        call_data = selected_event.payload.get("call") if selected_event else None
+        if not isinstance(call_data, dict):
+            call_data = {}
+        url = str(call_data.get("recording_url") or "") or None
+        ref = str(call_data.get("recording_ref") or "")[:500] or None
         if not url and not ref:
             url, ref = _from_text(act.description)
         lead = leads.get(act.lead_id or 0)
@@ -178,18 +180,14 @@ async def _find(
         if not url and not ref:
             continue
         missed = act.subject.startswith("Call back:")
-        direction = str(call.get("direction") or "") or (
+        direction = str(call_data.get("direction") or "") or (
             "outbound" if act.subject.startswith("Outgoing") else "inbound"
         )
-        given = call.get("answered")
+        given = call_data.get("answered")
         answered = (
-            given
-            if isinstance(given, bool)
-            else False
-            if missed
-            else act.outcome == "connected"
+            given if isinstance(given, bool) else False if missed else act.outcome == "connected"
         )
-        duration = call.get("duration")
+        duration = call_data.get("duration")
         found.append(
             Found(
                 activity=act,
@@ -199,15 +197,15 @@ async def _find(
                 direction=direction,
                 answered=answered,
                 seconds=duration if isinstance(duration, int) else act.duration_seconds,
-                plugin_connection_id=event.plugin_connection_id if event else None,
+                plugin_connection_id=(
+                    selected_event.plugin_connection_id if selected_event else None
+                ),
             )
         )
     return found, too_many
 
 
-def _sort(
-    settings: CallIntelSettings | None, found: list[Found]
-) -> tuple[list[Found], int, int]:
+def _sort(settings: CallIntelSettings | None, found: list[Found]) -> tuple[list[Found], int, int]:
     """(calls to file, calls with only a file name, calls the settings skip)."""
     queue, no_link, skipped = [], 0, 0
     for item in found:
@@ -321,4 +319,3 @@ async def run(db: AsyncSession, actor: Actor, data: RangeIn, ip: str) -> dict[st
     out = await preview(db, actor, data)
     out["queued"] = queued
     return out
-

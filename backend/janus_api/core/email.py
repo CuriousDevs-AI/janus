@@ -50,7 +50,10 @@ class ConsoleEmailSender:
     ) -> None:
         _check(attachments)
         event: dict[str, object] = {
-            "event": "dev_email", "to": recipient, "subject": subject, "body": body
+            "event": "dev_email",
+            "to": recipient,
+            "subject": subject,
+            "body": body,
         }
         if attachments:
             # Listed, not printed: the name, type and size of each file.
@@ -79,7 +82,9 @@ class SMTPEmailSender:
         def deliver() -> None:
             ctx = ssl.create_default_context()
             if settings.smtp_ssl:
-                conn = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=10, context=ctx)
+                conn = smtplib.SMTP_SSL(
+                    settings.smtp_host, settings.smtp_port, timeout=10, context=ctx
+                )
             else:
                 conn = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10)
             with conn as smtp:

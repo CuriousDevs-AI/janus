@@ -32,7 +32,7 @@ def indian(value: float) -> str:
     """12345678.5 as 1,23,45,678.50: rupees grouped the Indian way."""
     whole, _, paise = f"{abs(value):.2f}".partition(".")
     head, tail = whole[:-3], whole[-3:]
-    groups = []
+    groups: list[str] = []
     while len(head) > 2:
         groups.insert(0, head[-2:])
         head = head[:-2]
@@ -152,9 +152,12 @@ class _Pdf(FPDF):
         self.set_font(self.janus_font, "", 7)
         self.set_text_color(110)
         self.cell(
-            0, 4,
-            _t(f"{self.report_title} | Generated {self.stamp} by Janus"
-               f" | Page {self.page_no()} of {{nb}}"),
+            0,
+            4,
+            _t(
+                f"{self.report_title} | Generated {self.stamp} by Janus"
+                f" | Page {self.page_no()} of {{nb}}"
+            ),
             align="C",
         )
         self.set_text_color(0)

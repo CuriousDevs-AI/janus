@@ -7,7 +7,6 @@ import hmac
 import json
 
 from janus_api.channels.provider import (
-    ChannelProvider,
     SendResult,
     SubmitResult,
     TemplateSync,
@@ -18,7 +17,6 @@ from janus_api.whatsapp.meta import request
 
 
 class MetaCloudProvider:
-
     async def submit_template(
         self,
         *,
@@ -57,9 +55,7 @@ class MetaCloudProvider:
             "components": components,
             "parameter_format": parameter_format.upper(),
         }
-        result = await request(
-            "POST", provider_template_id, connection_token, payload=payload
-        )
+        result = await request("POST", provider_template_id, connection_token, payload=payload)
         return SubmitResult(
             provider_template_id=provider_template_id,
             status=str(result.get("status", "PENDING")),
@@ -87,7 +83,10 @@ class MetaCloudProvider:
         waba_id: str,
     ) -> list[TemplateSync]:
         params = {
-            "fields": "id,name,language,status,category,quality_score,rejected_reason,components,parameter_format",
+            "fields": (
+                "id,name,language,status,category,quality_score,rejected_reason,components,"
+                "parameter_format"
+            ),
             "limit": "250",
         }
         data = await request("GET", f"{waba_id}/message_templates", connection_token, params=params)
@@ -168,9 +167,7 @@ class MetaCloudProvider:
         raise ApiError("meta_unknown_result", "Meta did not confirm the send.", 502)
 
     async def parse_webhook(self, *, body: bytes, signature: str, secret: str) -> dict:
-        expected = "sha256=" + hmac.new(
-            secret.encode(), body, hashlib.sha256
-        ).hexdigest()
+        expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected.encode(), signature.encode()):
             raise ApiError("invalid_signature", "Invalid WhatsApp signature.", 401)
         return json.loads(body)

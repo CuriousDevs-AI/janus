@@ -151,8 +151,13 @@ async def _get(
     return saved
 
 
-async def _out(db: AsyncSession, actor: Actor, saved: BuilderReport,
-               names: dict[int, str] | None = None, pins: set[int] | None = None) -> SavedOut:
+async def _out(
+    db: AsyncSession,
+    actor: Actor,
+    saved: BuilderReport,
+    names: dict[int, str] | None = None,
+    pins: set[int] | None = None,
+) -> SavedOut:
     from janus_api.crm import analytics as engine
 
     names = names if names is not None else await engine.names(db)
@@ -197,8 +202,14 @@ async def _viewer(db: AsyncSession, actor: Actor) -> rb.Viewer:
     return await rb.viewer_for(db, actor.session.tenant_id, actor.user.id, actor.permissions)
 
 
-def _audit(db: AsyncSession, actor: Actor, request: Request, action: str,
-           saved: BuilderReport, **extra: str | int | bool) -> None:
+def _audit(
+    db: AsyncSession,
+    actor: Actor,
+    request: Request,
+    action: str,
+    saved: BuilderReport,
+    **extra: str | int | bool,
+) -> None:
     record(
         db,
         action,
@@ -284,9 +295,7 @@ async def export(
     if format == "csv":
         body, media = rbx.to_csv(out), "text/csv; charset=utf-8"
     else:
-        company = await db.scalar(
-            select(Tenant.name).where(Tenant.id == actor.session.tenant_id)
-        )
+        company = await db.scalar(select(Tenant.name).where(Tenant.id == actor.session.tenant_id))
         body, media = rbx.to_pdf(out, str(company or "")), "application/pdf"
     return Response(
         content=body,
@@ -463,8 +472,14 @@ async def schedule_report(
     saved.last_problem = None
     await db.flush()
     _audit(
-        db, actor, request, "crm.report.scheduled", saved,
-        frequency=data.frequency, recipients=len(wanted), attach=data.attach,
+        db,
+        actor,
+        request,
+        "crm.report.scheduled",
+        saved,
+        frequency=data.frequency,
+        recipients=len(wanted),
+        attach=data.attach,
     )
     return await _out(db, actor, saved)
 

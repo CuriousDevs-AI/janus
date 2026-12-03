@@ -2638,9 +2638,7 @@ async def flush_scheduled(db: Db) -> int:
     from janus_api.core.tenancy import set_context
 
     now = _now()
-    tenants = (
-        await db.scalars(text("SELECT public.tenants_with_due_scheduled_messages()"))
-    ).all()
+    tenants = (await db.scalars(text("SELECT public.tenants_with_due_scheduled_messages()"))).all()
     count = 0
     for tenant_id in tenants:
         await set_context(db, tenant_id=tenant_id)

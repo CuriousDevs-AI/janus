@@ -42,9 +42,7 @@ async def test_older_calls_are_counted_filed_once_and_audited(
     owner = world.owner.headers
     await world.call("old-long", seconds=90)
     await world.call("old-short", seconds=10, CallFrom="09811100000")
-    await world.call(
-        "old-nolink", seconds=80, CallFrom="09811100001", RecordingUrl=""
-    )
+    await world.call("old-nolink", seconds=80, CallFrom="09811100001", RecordingUrl="")
     await drain(worker)
     await _forget_recordings(admin_engine)
     assert await _rows(admin_engine, "SELECT id FROM call_recordings") == []
@@ -72,9 +70,7 @@ async def test_older_calls_are_counted_filed_once_and_audited(
     assert refused.status_code == 409
 
     await world.settings(minSeconds=30)
-    shown = (
-        await client.get("/v1/call-intel/backfill", params=_range(), headers=owner)
-    ).json()
+    shown = (await client.get("/v1/call-intel/backfill", params=_range(), headers=owner)).json()
     assert shown["withRecording"] == 2  # the call without a link carries no recording
     assert shown["toQueue"] == 1 and shown["skippedBySettings"] == 1
     assert shown["audioMinutes"] == 2 and shown["monthlyBudgetUsd"]
@@ -119,9 +115,7 @@ async def test_older_calls_without_their_webhook_use_the_activity_link(
     await world.call("gone-event", seconds=45)
     await drain(worker)
     await _forget_recordings(admin_engine, events_too=True)
-    ran = await client.post(
-        "/v1/call-intel/backfill", json=_range(), headers=world.owner.headers
-    )
+    ran = await client.post("/v1/call-intel/backfill", json=_range(), headers=world.owner.headers)
     assert ran.json()["queued"] == 1
     assert await _rows(admin_engine, "SELECT source_url, call_seconds FROM call_recordings") == [
         ("https://recordings.exotel.com/gone-event.mp3", 45)

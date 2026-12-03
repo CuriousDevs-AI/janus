@@ -264,9 +264,7 @@ def _registry() -> dict[type, dict[str, str]]:
         s.ForecastOut: money(
             "targetAmount", "weightedPipeline", "wonToDate", "gap", "commit", "bestCase"
         ),
-        s.RepAttainmentOut: money(
-            "targetAmount", "wonAmount", "attainmentPct", "weightedPipeline"
-        ),
+        s.RepAttainmentOut: money("targetAmount", "wonAmount", "attainmentPct", "weightedPipeline"),
         s.LeadOut: {
             "phone": "phone",
             "email": "email",
@@ -809,11 +807,13 @@ def _actor_of(kwargs: dict[str, Any]) -> Actor | None:
     """The person asking, or the person a non-human caller acts as (an API key's maker:
     developers/keys.KeyPrincipal.actor), so a key sees no more than they would."""
     actor = _find(kwargs, Actor)
-    if actor is not None:
+    if isinstance(actor, Actor):
         return actor
-    return next(
-        (v.actor for v in kwargs.values() if isinstance(getattr(v, "actor", None), Actor)), None
-    )
+    for value in kwargs.values():
+        principal_actor = getattr(value, "actor", None)
+        if isinstance(principal_actor, Actor):
+            return principal_actor
+    return None
 
 
 def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callable[..., Any]:

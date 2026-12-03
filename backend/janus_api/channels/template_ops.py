@@ -37,7 +37,8 @@ async def submit_to_provider(
     if t.status not in ("draft", "rejected"):
         raise ApiError(
             "invalid_status",
-            f"Cannot submit a template with status '{t.status}'. Only draft or rejected templates can be submitted.",
+            f"Cannot submit a template with status '{t.status}'. "
+            "Only draft or rejected templates can be submitted.",
             422,
         )
 
@@ -58,7 +59,9 @@ async def submit_to_provider(
         language=t.language,
         category=t.category or "utility",
         components=meta_components,
-        parameter_format=t.components.get("parameter_format", "positional") if t.components else "positional",
+        parameter_format=t.components.get("parameter_format", "positional")
+        if t.components
+        else "positional",
     )
 
     old_status = t.status
@@ -112,7 +115,9 @@ async def edit_on_provider(
         connection_token=_decrypt_token(conn),
         provider_template_id=t.provider_template_id,
         components=meta_components,
-        parameter_format=t.components.get("parameter_format", "positional") if t.components else "positional",
+        parameter_format=t.components.get("parameter_format", "positional")
+        if t.components
+        else "positional",
     )
 
     old_status = t.status
@@ -125,7 +130,12 @@ async def edit_on_provider(
     edits_month = (t.components or {}).get("_edits_month", 0) + 1
     if t.components is None:
         t.components = {}
-    t.components = {**t.components, "_edits_today": edits_today, "_edits_month": edits_month, "_last_edit_at": now().isoformat()}
+    t.components = {
+        **t.components,
+        "_edits_today": edits_today,
+        "_edits_month": edits_month,
+        "_last_edit_at": now().isoformat(),
+    }
 
     _record_status_change(db, tenant_id, t.id, old_status, t.status, "api")
     record(
@@ -343,12 +353,16 @@ async def _load_template(db: AsyncSession, tenant_id: int, template_id: int) -> 
 
 async def _load_params(db: AsyncSession, template_id: int) -> list[TemplateParameter]:
     rows = (
-        await db.execute(
-            select(TemplateParameter)
-            .where(TemplateParameter.template_id == template_id)
-            .order_by(TemplateParameter.position)
+        (
+            await db.execute(
+                select(TemplateParameter)
+                .where(TemplateParameter.template_id == template_id)
+                .order_by(TemplateParameter.position)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return list(rows)
 
 
@@ -433,9 +447,7 @@ def _build_meta_components(t: MessageTemplate, params: list[TemplateParameter]) 
             meta_header["text"] = header.get("text", "")
             header_params = [p for p in params if p.param_name.startswith("header_")]
             if header_params:
-                meta_header["example"] = {
-                    "header_text": [p.sample_value for p in header_params]
-                }
+                meta_header["example"] = {"header_text": [p.sample_value for p in header_params]}
         elif header["type"] in ("image", "video", "document"):
             meta_header["format"] = header["type"].upper()
             if header.get("sample_handle"):
@@ -447,9 +459,7 @@ def _build_meta_components(t: MessageTemplate, params: list[TemplateParameter]) 
         meta_body: dict = {"type": "BODY", "text": body_text}
         body_params = [p for p in params if not p.param_name.startswith("header_")]
         if body_params:
-            meta_body["example"] = {
-                "body_text": [[p.sample_value for p in body_params]]
-            }
+            meta_body["example"] = {"body_text": [[p.sample_value for p in body_params]]}
         meta.append(meta_body)
 
     footer = comp.get("footer", "")

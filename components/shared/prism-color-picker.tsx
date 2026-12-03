@@ -28,16 +28,18 @@ function hslToHex(h: number, s: number, l: number): string {
 }
 
 export function PrismColorPicker({ label, value, swatches, onChange }: { label: string; value: string; swatches: string[]; onChange: (color: string) => void }) {
-  const [hsl, setHsl] = React.useState(() => hexToHsl(value));
+  const hsl = hexToHsl(value);
   const spectrumRef = React.useRef<HTMLDivElement>(null);
   const satLightRef = React.useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = React.useState<"spectrum" | "satlight" | null>(null);
   const [hexInput, setHexInput] = React.useState(value);
-
-  React.useEffect(() => { setHsl(hexToHsl(value)); setHexInput(value); }, [value]);
+  const [previousValue, setPreviousValue] = React.useState(value);
+  if (value !== previousValue) {
+    setPreviousValue(value);
+    setHexInput(value);
+  }
 
   const commit = React.useCallback((h: number, s: number, l: number) => {
-    setHsl([h, s, l]);
     const hex = hslToHex(h, s, l);
     setHexInput(hex);
     onChange(hex);

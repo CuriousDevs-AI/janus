@@ -1185,6 +1185,7 @@ async def list_routes(
 
 async def route_summaries(db: AsyncSession, tenant_id: int) -> list[schemas.RouteSummaryOut]:
     """The routes switched on in CRM & Sales, readable by anyone who works leads."""
+
     def shown(route: schemas.RouteOut) -> bool:
         # Importers and sources outside CRM & Sales are not switched on per CRM: not listed.
         spec = registry.PLUGINS.get(route.plugin)

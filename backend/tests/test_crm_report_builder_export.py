@@ -60,8 +60,9 @@ async def test_csv_and_pdf_downloads_are_the_report_as_the_viewer_sees_it(
     owner = await signup(client, mailbox)
     rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
     for n, amount in enumerate(("120000.00", "30000.50")):
-        await _deal(client, owner.headers, await _lead(client, owner.headers, f"Own {n}", n),
-                    amount)
+        await _deal(
+            client, owner.headers, await _lead(client, owner.headers, f"Own {n}", n), amount
+        )
     await _deal(client, rep, await _lead(client, rep, "Rep lead", 9), "45000.00")
     await _hide_amount_from_agents(client, owner.headers)
 
@@ -85,14 +86,19 @@ async def test_csv_and_pdf_downloads_are_the_report_as_the_viewer_sees_it(
     assert about["Filters"].startswith("Stage is ")
     assert "Generated" in about and "Note" not in about
     header = rows.index(["Deal", "Amount (Rs)", "Stage"])
-    table = rows[header + 1:]
+    table = rows[header + 1 :]
     assert len(table) == 4 and all(r[0].startswith("Deal ") for r in table[:-1])
     assert table[-1][0] == "Total" and float(table[-1][1]) == pytest.approx(195000.5)
 
     # The rep's file: only the rep's deal, no amount column, and a note saying why.
-    rep_csv = await client.post(f"{EXPORT}?format=csv", headers=rep, json={
-        "title": "Open deals", "spec": {**body["spec"], "summaries": []},
-    })
+    rep_csv = await client.post(
+        f"{EXPORT}?format=csv",
+        headers=rep,
+        json={
+            "title": "Open deals",
+            "spec": {**body["spec"], "summaries": []},
+        },
+    )
     assert rep_csv.status_code == 200, rep_csv.text
     rep_rows = _rows(rep_csv.content)
     assert ["Note", "Hidden for your role: Amount"] in rep_rows
@@ -104,9 +110,14 @@ async def test_csv_and_pdf_downloads_are_the_report_as_the_viewer_sees_it(
     assert pdf.status_code == 200, pdf.text
     assert pdf.headers["content-type"] == "application/pdf"
     assert pdf.content.startswith(b"%PDF")
-    rep_pdf = await client.post(f"{EXPORT}?format=pdf", headers=rep, json={
-        "title": "Open deals", "spec": {**body["spec"], "summaries": []},
-    })
+    rep_pdf = await client.post(
+        f"{EXPORT}?format=pdf",
+        headers=rep,
+        json={
+            "title": "Open deals",
+            "spec": {**body["spec"], "summaries": []},
+        },
+    )
     assert rep_pdf.status_code == 200 and rep_pdf.content.startswith(b"%PDF")
 
     # A sum over a field the rep's role hides is refused, not quietly dropped.
@@ -124,20 +135,26 @@ async def test_scheduled_attachments_are_built_for_each_recipient(
     rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
     rep_id = int((await client.get("/v1/me", headers=rep)).json()["user"]["id"])
     for n in range(2):
-        await _deal(client, owner.headers, await _lead(client, owner.headers, f"Own {n}", n),
-                    "50000.00")
+        await _deal(
+            client, owner.headers, await _lead(client, owner.headers, f"Own {n}", n), "50000.00"
+        )
     await _deal(client, rep, await _lead(client, rep, "Rep lead", 9), "45000.00")
     await _hide_amount_from_agents(client, owner.headers)
 
     saved = await client.post(
-        "/v1/crm/report-builder/reports", headers=owner.headers,
-        json={"name": "All deals", "visibility": "company",
-              "spec": {"source": "deals", "columns": ["name", "amount", "stage"]}},
+        "/v1/crm/report-builder/reports",
+        headers=owner.headers,
+        json={
+            "name": "All deals",
+            "visibility": "company",
+            "spec": {"source": "deals", "columns": ["name", "amount", "stage"]},
+        },
     )
     assert saved.status_code == 201, saved.text
     rid = saved.json()["id"]
     scheduled = await client.put(
-        f"/v1/crm/report-builder/reports/{rid}/schedule", headers=owner.headers,
+        f"/v1/crm/report-builder/reports/{rid}/schedule",
+        headers=owner.headers,
         json={"frequency": "daily", "recipients": [owner.user_id, rep_id], "attach": "both"},
     )
     assert scheduled.status_code == 200, scheduled.text
@@ -157,8 +174,7 @@ async def test_scheduled_attachments_are_built_for_each_recipient(
         await engine.dispose()
 
     by_person = {
-        to: (body, mailbox.files.get(i, []))
-        for i, (to, _, body) in enumerate(mailbox.messages)
+        to: (body, mailbox.files.get(i, [])) for i, (to, _, body) in enumerate(mailbox.messages)
     }
     assert set(by_person) == {"owner@example.com", "rep@example.com"}
     for to, (body, files) in by_person.items():
@@ -176,7 +192,7 @@ async def test_scheduled_attachments_are_built_for_each_recipient(
     assert len([r for r in rep_csv if r and r[0].startswith("Deal ")]) == 1
     assert "45000" not in by_person["rep@example.com"][1][0].data.decode("utf-8-sig")
 
-    after = (await client.get(f"/v1/crm/report-builder/reports/{rid}", headers=owner.headers))
+    after = await client.get(f"/v1/crm/report-builder/reports/{rid}", headers=owner.headers)
     assert after.json()["schedule"]["lastProblem"] is None
 
 
@@ -206,11 +222,15 @@ async def test_attachments_over_the_cap_are_refused_and_the_email_says_so(
 
     out = rb.RunOut(
         report=Report(
-            kind="builder_leads", title="Leads", period=None,
+            kind="builder_leads",
+            title="Leads",
+            period=None,
             columns=[ReportColumn(key="name", label="Customer")],
-            rows=[{"name": f"Customer {n}"} for n in range(20)], asOf=datetime.now(UTC),
+            rows=[{"name": f"Customer {n}"} for n in range(20)],
+            asOf=datetime.now(UTC),
         ),
-        matched=20, truncated=False,
+        matched=20,
+        truncated=False,
     )
     saved = BuilderReport(id=1, name="Leads", schedule_attach="csv")
     files, lines = rbm.attachments_for(out, saved, "Acme")
@@ -219,8 +239,9 @@ async def test_attachments_over_the_cap_are_refused_and_the_email_says_so(
     monkeypatch.setattr(email, "MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024)
     files, lines = rbm.attachments_for(out, saved, "Acme")
     assert [f.filename.endswith(".csv") for f in files] == [True]
-    assert rbm.attachments_for(out, BuilderReport(id=1, name="L", schedule_attach="none"),
-                               "Acme") == ([], [])
+    assert rbm.attachments_for(
+        out, BuilderReport(id=1, name="L", schedule_attach="none"), "Acme"
+    ) == ([], [])
 
 
 async def test_smtp_sends_attachments_as_mime_parts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,7 +264,8 @@ async def test_smtp_sends_attachments_as_mime_parts(monkeypatch: pytest.MonkeyPa
     message = smtp.send_message.call_args.args[0]
     parts = list(message.iter_attachments())
     assert [(p.get_filename(), p.get_content_type()) for p in parts] == [
-        ("leads.csv", "text/csv"), ("leads.pdf", "application/pdf")
+        ("leads.csv", "text/csv"),
+        ("leads.pdf", "application/pdf"),
     ]
     assert parts[1].get_content() == b"%PDF-1.4 test"
     assert message.get_body(("plain",)).get_content().strip() == "Body text"

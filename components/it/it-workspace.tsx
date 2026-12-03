@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
@@ -632,7 +633,7 @@ function AssetsView() {
       {(pendingFromHr.length > 0 || processing.length > 0) && <Card>
         <CardHeader><CardTitle className="text-base">Asset requests from HR</CardTitle></CardHeader>
         <CardContent className="grid gap-3 text-sm">
-          <p className="text-xs text-muted-foreground">Requests approved by manager / HR. Process them here and mark as issued once the asset is handed over. Employees request assets in <a href="/workspace/hr-people?view=assets" className="font-medium text-accent hover:underline">HR → My Assets & Requests</a>.</p>
+          <p className="text-xs text-muted-foreground">Requests approved by manager / HR. Process them here and mark as issued once the asset is handed over. Employees request assets in <Link href="/workspace/hr-people?view=assets" className="font-medium text-accent hover:underline">HR → My Assets & Requests</Link>.</p>
           {[...pendingFromHr, ...processing].map((r) => (
             <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 last:border-0">
               <span>

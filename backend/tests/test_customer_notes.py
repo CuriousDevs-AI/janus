@@ -131,9 +131,7 @@ async def test_customer_notes_pagination(
     assert all_notes[0]["body"] == "Third note"
 
     # Fetch with limit=2.
-    resp = await client.get(
-        f"/v1/contacts/{contact_id}/notes?limit=2", headers=owner.headers
-    )
+    resp = await client.get(f"/v1/contacts/{contact_id}/notes?limit=2", headers=owner.headers)
     page1 = resp.json()
     assert len(page1) == 2
     assert page1[0]["body"] == "Third note"

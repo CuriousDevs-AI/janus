@@ -149,7 +149,7 @@ export function VerifyWaiting({ email }: { email: string }) {
       {!verified && (
         <div className="rounded-md border border-border bg-surface-2 px-3 py-2.5 text-[12px] leading-5 text-muted-foreground">
           <p className="font-medium text-foreground">Not in your inbox?</p>
-          <p>Look in Spam or Promotions, and search your mail for "Janus". The link works for 24 hours.</p>
+          <p>Look in Spam or Promotions, and search your mail for &quot;Janus&quot;. The link works for 24 hours.</p>
         </div>
       )}
 

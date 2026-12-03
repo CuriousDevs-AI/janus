@@ -26,9 +26,7 @@ from janus_api.crm.models import Lead
 from janus_api.crm.schemas import _SOURCE_LABELS
 from janus_api.org.overview import company_calendar
 
-router = APIRouter(
-    prefix="/v1/crm/analytics", tags=["CRM analytics"], route_class=FieldSecureRoute
-)
+router = APIRouter(prefix="/v1/crm/analytics", tags=["CRM analytics"], route_class=FieldSecureRoute)
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 CHANNELS = ("whatsapp", "email")
 

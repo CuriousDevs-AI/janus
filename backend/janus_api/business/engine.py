@@ -265,9 +265,7 @@ SCHEDULE_MATCHES: dict[str, dict[str, str]] = {
         "no_close_date": "Open deals with no close date",
     },
 }
-EVENT_TRIGGERS = tuple(
-    key for key in TRIGGERS if key != "manual" and key not in TIME_TRIGGERS
-)
+EVENT_TRIGGERS = tuple(key for key in TRIGGERS if key != "manual" and key not in TIME_TRIGGERS)
 # The id an event carries for each record.
 RECORD_KEYS = {
     "lead": "lead_id",
@@ -1272,9 +1270,7 @@ async def start_run(
 ) -> AutomationExecution:
     """One run of a workflow's live version, queued for the worker (or waiting for approval)."""
     refused = bool(refusals(version.actions or []))
-    status = (
-        "refused" if refused else "pending_approval" if version.requires_approval else "queued"
-    )
+    status = "refused" if refused else "pending_approval" if version.requires_approval else "queued"
     run = AutomationExecution(
         tenant_id=workflow.tenant_id,
         workflow_id=workflow.id,

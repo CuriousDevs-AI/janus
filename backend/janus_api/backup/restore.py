@@ -539,13 +539,13 @@ class Restorer:
                 if isinstance(item, dict) and item.get("type") == "lookup"
             }
         for row in await self._restored_rows(records, ["object_id", "values"]):
-            fields = lookups.get(int(row.object_id), {})
+            field_targets = lookups.get(int(row.object_id), {})
             values = row._mapping["values"]
-            if not fields or not isinstance(values, dict):
+            if not field_targets or not isinstance(values, dict):
                 continue
             new = dict(values)
             removed = 0
-            for key, kind in fields.items():
+            for key, kind in field_targets.items():
                 raw = new.get(key)
                 if raw is None or raw == "" or not str(raw).isdigit():
                     continue

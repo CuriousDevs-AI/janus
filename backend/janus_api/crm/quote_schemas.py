@@ -7,8 +7,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from janus_api.core.gst import GstSlab
 from janus_api.core.ids import IdText
-from janus_api.crm.schemas import GstSlab, Hsn
+from janus_api.crm.schemas import Hsn
 
 QuoteStatus = Literal["draft", "sent", "accepted", "rejected", "expired", "cancelled"]
 SupplyType = Literal[

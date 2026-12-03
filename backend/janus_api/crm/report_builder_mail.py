@@ -54,8 +54,11 @@ def message(
     for row in report.rows[:MAIL_ROWS]:
         first, *rest = report.columns
         parts = [f"{c.label}: {_cell(row.get(c.key), c.type)}" for c in rest]
-        lines.append(f"  {_cell(row.get(first.key), first.type)}" + (" · " if parts else "")
-                     + " · ".join(parts))
+        lines.append(
+            f"  {_cell(row.get(first.key), first.type)}"
+            + (" · " if parts else "")
+            + " · ".join(parts)
+        )
     if len(report.rows) > MAIL_ROWS:
         lines.append(f"  … and {len(report.rows) - MAIL_ROWS} more rows in Janus.")
     if report.totals:
@@ -86,9 +89,7 @@ async def _company_name(db: AsyncSession, tenant_id: int) -> str:
     return str(await db.scalar(select(Tenant.name).where(Tenant.id == tenant_id)) or "")
 
 
-async def report_for(
-    db: AsyncSession, saved: BuilderReport, user_id: int
-) -> rb.RunOut | None:
+async def report_for(db: AsyncSession, saved: BuilderReport, user_id: int) -> rb.RunOut | None:
     """The saved report as this member's role sees it now; None when their role has no CRM."""
     from janus_api.org.service import membership, permissions_of
 
@@ -169,9 +170,7 @@ async def deliver(db: AsyncSession, saved: BuilderReport, recipients: list[dict[
 async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     """Sends one due report. The claimed row stays locked until it is rescheduled."""
     async with factory() as db, db.begin():
-        claim = (
-            await db.execute(text("SELECT * FROM public.claim_crm_report_schedule()"))
-        ).first()
+        claim = (await db.execute(text("SELECT * FROM public.claim_crm_report_schedule()"))).first()
         if claim is None:
             return False
         await set_context(db, tenant_id=claim.tenant_id)

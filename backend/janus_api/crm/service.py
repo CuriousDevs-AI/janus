@@ -1868,7 +1868,9 @@ def _journey_detail(action: str, details: dict) -> str:
             return f"Deal: {from_s.replace('_', ' ').title()} → {to_s.replace('_', ' ').title()}"
         return f"Deal stage: {to_s or details.get('stage', '—')}"
     if action == "deal.stage_changed":
-        return f"{details.get('from', '—').replace('_', ' ').title()} → {details.get('to', '—').replace('_', ' ').title()}"
+        from_stage = details.get("from", "—").replace("_", " ").title()
+        to_stage = details.get("to", "—").replace("_", " ").title()
+        return f"{from_stage} → {to_stage}"
     if action == "deal.won":
         return f"Amount: {_journey_money(details.get('amount'))}"
     if action == "deal.lost":
@@ -2419,7 +2421,7 @@ async def lead_detail(
 
     lead_out = await get_lead(db, tenant_id, user_id, permissions, lead_id)
     notes = await list_notes(db, tenant_id, user_id, permissions, lead_id, limit=50)
-    # Everything this person may see on the record (their own, their team's, or all), not only theirs.
+    # Everything this person may see on the record, not only their own.
     # Notes are listed above, so they are not repeated as activities.
     activities_list = [
         a
@@ -2544,7 +2546,7 @@ async def contact_detail(
         if lead_ids
         else {}
     )
-    # Everything this person may see on the record (their own, their team's, or all), not only theirs.
+    # Everything this person may see on the record, not only their own.
     # Notes are listed above, so they are not repeated as activities.
     activities_list = [
         a

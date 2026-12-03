@@ -70,6 +70,7 @@ async def set_targets(
         record(db, "portfolio.targets_set", user_id=user_id, tenant_id=tenant_id, ip=ip)
         await db.flush()
         from janus_api.portfolio.summary import invalidate_summary
+
         invalidate_summary(user_id)
         result = await targets_view(db, tenant_id, money=True)
     finally:

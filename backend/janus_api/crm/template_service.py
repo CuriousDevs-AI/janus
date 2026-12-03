@@ -1,7 +1,6 @@
 """Unified template CRUD and lifecycle management."""
 
 import re
-from datetime import datetime, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -116,11 +115,7 @@ async def get_summary(db: AsyncSession, tenant_id: int) -> TemplateSummary:
     total = len(rows)
     active = sum(1 for r in rows if r.status in ("active", "approved"))
     draft = sum(1 for r in rows if r.status == "draft")
-    pending = sum(
-        1
-        for r in rows
-        if r.status in ("ready", "submitted", "pending_review")
-    )
+    pending = sum(1 for r in rows if r.status in ("ready", "submitted", "pending_review"))
     rejected = sum(1 for r in rows if r.status == "rejected")
     archived = sum(1 for r in rows if r.status == "archived")
     by_channel: dict[str, int] = {}
@@ -238,7 +233,8 @@ async def update_template(
         if t.channel == "whatsapp" and data.status in ("approved", "paused", "disabled"):
             raise ApiError(
                 "status_from_provider",
-                "WhatsApp template status can only be set by Meta. Submit the template to Meta for approval.",
+                "WhatsApp template status can only be set by Meta. "
+                "Submit the template to Meta for approval.",
                 422,
             )
         t.status = data.status

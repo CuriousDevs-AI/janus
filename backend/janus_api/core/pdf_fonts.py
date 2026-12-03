@@ -51,7 +51,7 @@ def unicode() -> bool:
 def shaping() -> bool:
     """Whether text shaping is available (uharfbuzz installed)."""
     try:
-        import uharfbuzz  # noqa: F401
+        import uharfbuzz  # type: ignore[import-untyped]  # noqa: F401
     except ImportError:
         return False
     return True

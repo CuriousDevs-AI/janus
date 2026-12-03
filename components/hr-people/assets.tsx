@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -81,7 +82,7 @@ export function HrAssetsView({ role, actorId }: { role: HrDemoRole; actorId: str
 
   return <div className="space-y-5">
     <div className="border border-info/30 bg-info-muted px-4 py-2.5 text-xs text-info">
-      Asset inventory and issuance is managed by the IT team. <a href="/workspace/it-infrastructure?view=assets" className="font-medium underline underline-offset-2">Go to IT Assets →</a>
+      Asset inventory and issuance is managed by the IT team. <Link href="/workspace/it-infrastructure?view=assets" className="font-medium underline underline-offset-2">Go to IT Assets →</Link>
     </div>
 
     <HrStats items={[
@@ -113,7 +114,7 @@ export function HrAssetsView({ role, actorId }: { role: HrDemoRole; actorId: str
           <td className={hrCell}><HrStatus status={r.status === "issued" ? "approved" : r.status === "rejected" ? "rejected" : r.status === "requested" ? "pending" : "review"} /><p className="mt-0.5 text-[10px] text-muted-foreground">{statusLabel[r.status]}</p></td>
           <td className={hrCell}>{hrDate(r.requestedAt)}</td>
         </tr>)}
-      </HrTable> : <HrEmpty>You haven't requested any assets. Click "New request" to submit one.</HrEmpty>}
+      </HrTable> : <HrEmpty>You have not requested any assets. Click &quot;New request&quot; to submit one.</HrEmpty>}
     </HrPanel>
 
     {hr && <HrPanel title="Approval queue" description="Asset requests pending manager or HR approval. Approved requests are forwarded to IT for issuance.">

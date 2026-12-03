@@ -331,9 +331,7 @@ class AIAction(Base):
     it, and only as they could make it themselves (migration 0280: private to its asker)."""
 
     __tablename__ = "ai_actions"
-    tenant_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("tenants.id", ondelete="CASCADE")
-    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id", ondelete="CASCADE"))
     user_id: Mapped[int] = mapped_column(BigInteger)
     workspace: Mapped[str] = mapped_column(String(40), default="crm-sales")
     kind: Mapped[str] = mapped_column(String(40))
