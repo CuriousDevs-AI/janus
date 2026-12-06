@@ -34,9 +34,7 @@ async def process_template_status_update(
     }
     new_status = status_map.get(event, event)
     if name and language:
-        await apply_webhook_status(
-            db, tenant_id, name, language, new_status, reason=reason
-        )
+        await apply_webhook_status(db, tenant_id, name, language, new_status, reason=reason)
 
 
 async def process_template_quality_update(
@@ -48,9 +46,7 @@ async def process_template_quality_update(
     language = value.get("message_template_language", "")
     quality = value.get("new_quality_score", "")
     if name and language:
-        await apply_webhook_status(
-            db, tenant_id, name, language, "", quality_score=quality
-        )
+        await apply_webhook_status(db, tenant_id, name, language, "", quality_score=quality)
 
 
 async def process_category_update(
@@ -62,9 +58,7 @@ async def process_category_update(
     language = value.get("message_template_language", "")
     new_category = value.get("new_category", "")
     if name and language and new_category:
-        await apply_webhook_status(
-            db, tenant_id, name, language, "", new_category=new_category
-        )
+        await apply_webhook_status(db, tenant_id, name, language, "", new_category=new_category)
 
 
 async def _number(db: AsyncSession, tenant_id: int, value: dict) -> WhatsAppConnection | None:

@@ -243,9 +243,11 @@ class ReportSummary(BaseModel):
     leads: int
     openDeals: int
     wonDeals: int
-    pipelineValue: str
+    # None where deal value is hidden for the asker's CRM role (dealValueHidden); counts stay.
+    pipelineValue: str | None
     dataSources: list[str]
     unavailable: list[str]
+    dealValueHidden: bool = False
 
 
 class PublishPayload(BaseModel):

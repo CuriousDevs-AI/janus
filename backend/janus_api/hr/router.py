@@ -7,7 +7,7 @@ from janus_api.core.db import session_factory
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.tenancy import set_context
 from janus_api.hr import schemas, service
-from janus_api.team import hooks as team_hooks
+from janus_api.team import service as team
 
 router = APIRouter(prefix="/v1/hr", tags=["HR"])
 Key = Annotated[str, Path(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")]
@@ -21,7 +21,7 @@ async def records(actor: CurrentActor, db: Db) -> schemas.RecordsOut:
 async def _sync_dept_channels(tenant_id: int, user_id: int) -> None:
     async with session_factory()() as db:
         await set_context(db, tenant_id=tenant_id, user_id=user_id)
-        await team_hooks.sync_department_channels(db, tenant_id, user_id)
+        await team.sync_department_channels(db, tenant_id, user_id)
 
 
 @router.put("/records/{kind}/{key}", response_model=schemas.RecordOut)

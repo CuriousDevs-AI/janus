@@ -25,6 +25,8 @@ from janus_api.core.security import now
 from janus_api.crm.models import Activity, Deal
 
 About = Literal["lead", "deal", "customer"]
+# One page of notes, newest first; older pages follow with after_id.
+PAGE = 50
 
 
 def about(a: Activity) -> About:
@@ -69,7 +71,7 @@ async def read(
     condition: ColumnElement[bool],
     *,
     after_id: int = 0,
-    limit: int = 50,
+    limit: int = PAGE,
 ) -> list[tuple[Activity, str | None]]:
     """Newest first, with each author's name; after_id pages past an earlier page's last note."""
     q = (

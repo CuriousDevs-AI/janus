@@ -1,6 +1,8 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -20,6 +22,7 @@ import { formatDateTime } from "@/lib/format";
 
 const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const dayText = (days: number) => `${days} day${days === 1 ? "" : "s"}`;
+const isOpen = (request: HrLeaveRequest) => request.status === "pending" || request.status === "needs_clarification";
 type Decision = { request: HrLeaveRequest; kind: "approve" | "reject" | "clarify"; mode: NonNullable<ReturnType<typeof canDecide>["mode"]> };
 
 export function HrLeaveView({ role, actorId, personal = false }: { role: HrDemoRole; actorId: string; personal?: boolean }) {
@@ -41,6 +44,10 @@ export function HrLeaveView({ role, actorId, personal = false }: { role: HrDemoR
   const scopeIds = new Set(employees.filter((item) => personal ? item.id === actorId : wide || isTeamOf(item, actorId)).map((item) => item.id));
   const requests = leaveRequests.filter((item) => scopeIds.has(item.employeeId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const waiting = requests.filter((item) => canDecide(item, actorId, role, settings, today).allowed);
+  // ?status=open, from "N leave requests waiting": the open requests and who each waits on.
+  const statusParam = useSearchParams().get("status");
+  const openOnly = !personal && statusParam === "open";
+  const listed = openOnly ? requests.filter(isOpen) : requests;
   const onLeaveToday = requests.filter((item) => item.status === "approved" && item.from <= today && item.to >= today).length;
 
   function decide(request: HrLeaveRequest, kind: Decision["kind"], mode: Decision["mode"], reason: string) {
@@ -61,10 +68,10 @@ export function HrLeaveView({ role, actorId, personal = false }: { role: HrDemoR
   }
 
   return <div className="space-y-5">
-    {personal && actor ? <BalanceCards employeeId={actor.id} /> : <HrStats items={[{ label: "Waiting for you", value: waiting.length, hint: "Requests you can decide" }, { label: "Open requests", value: requests.filter((item) => item.status === "pending" || item.status === "needs_clarification").length, hint: "Pending or in clarification" }, { label: "On leave today", value: onLeaveToday, hint: "Approved leave covering today" }, { label: "Approval chain", value: settings.approvalChain === "manager_hr" ? "Manager → HR" : "Manager", hint: "Set in HR Settings" }]} />}
-    <HrPanel title={personal ? "My leave requests" : "Leave requests"} description={personal ? "Requests go to your reporting manager, then HR if the policy needs it." : "Approve, reject or ask for clarification. Every decision is recorded."} actions={<div className="flex gap-2">{hrAdmin && <Button size="sm" variant="outline" onClick={() => setRecording(true)}>Record leave for someone</Button>}{actor && <Button size="sm" onClick={() => setRequesting(true)}><Plus className="mr-1 size-3.5" />Request leave</Button>}</div>}>
-      {requests.length ? <HrTable headings={["Employee", "Type", "Dates", "Days", "Reason", "Status", "Actions"]}>
-        {requests.map((request) => { const verdict = canDecide(request, actorId, role, settings, today); const mine = request.employeeId === actorId; return <tr key={request.id}>
+    {personal && actor ? <BalanceCards employeeId={actor.id} /> : <HrStats items={[{ label: "Waiting for you", value: waiting.length, hint: "Requests you can decide" }, { label: "Open requests", value: requests.filter(isOpen).length, hint: "Pending or in clarification" }, { label: "On leave today", value: onLeaveToday, hint: "Approved leave covering today" }, { label: "Approval chain", value: settings.approvalChain === "manager_hr" ? "Manager → HR" : "Manager", hint: "Set in HR Settings" }]} />}
+    <HrPanel title={personal ? "My leave requests" : openOnly ? "Open leave requests" : "Leave requests"} description={personal ? "Requests go to your reporting manager, then HR if the policy needs it." : "Approve, reject or ask for clarification. Every decision is recorded."} actions={<div className="flex gap-2">{openOnly && <Button size="sm" variant="ghost" asChild><Link href="/workspace/hr-people?view=leave&workspace=hr-people">Show all requests</Link></Button>}{hrAdmin && <Button size="sm" variant="outline" onClick={() => setRecording(true)}>Record leave for someone</Button>}{actor && <Button size="sm" onClick={() => setRequesting(true)}><Plus className="mr-1 size-3.5" />Request leave</Button>}</div>}>
+      {listed.length ? <HrTable headings={["Employee", "Type", "Dates", "Days", "Reason", "Status", "Actions"]}>
+        {listed.map((request) => { const verdict = canDecide(request, actorId, role, settings, today); const mine = request.employeeId === actorId; return <tr key={request.id}>
           <td className={hrCell}><p className="font-medium">{request.employeeName}</p><p className="text-xs text-muted-foreground">Approver: {request.managerName}</p></td>
           <td className={hrCell}>{types.name(request.type)}</td>
           <td className={`${hrCell} whitespace-nowrap`}>{hrDate(request.from)}{request.to !== request.from && ` – ${hrDate(request.to)}`}</td>
@@ -77,7 +84,7 @@ export function HrLeaveView({ role, actorId, personal = false }: { role: HrDemoR
             {mine && (request.status === "pending" || request.status === "needs_clarification") && <Button size="sm" variant="ghost" onClick={() => { updateLeave(request.id, "rejected", request.step); log({ recordId: request.id, actorId, action: "withdrawn", reason: "Withdrawn by the employee" }); toast.success("Request withdrawn"); }}>Withdraw</Button>}
             {hrAdmin && !mine && ["pending", "needs_clarification", "approved"].includes(request.status) && <Button size="sm" variant="ghost" onClick={() => setCancelling(request)}>Cancel leave</Button>}<Button size="sm" variant="ghost" onClick={() => setHistory(request)}>History</Button>
           </div></td></tr>; })}
-      </HrTable> : <HrEmpty>{personal ? "You haven't requested leave yet." : "No leave requests in your scope."}</HrEmpty>}
+      </HrTable> : <HrEmpty>{personal ? "You haven't requested leave yet." : openOnly ? "No open leave requests in your scope." : "No leave requests in your scope."}</HrEmpty>}
     </HrPanel>
     {!personal && (wide || role === "reporting_manager") && <TeamBalances employeeIds={[...scopeIds]} onAdjust={hrAdmin ? setAdjusting : undefined} />}
     {requesting && actor && <RequestDialog employeeId={actor.id} onClose={() => setRequesting(false)} />}
@@ -127,7 +134,7 @@ export function LeaveRequestForm({ employeeId, initial, onDone, onCreated }: { e
   const balance = types.balance(employeeId, type);
   const oldest = new Date(`${today}T12:00:00`); oldest.setDate(oldest.getDate() - 30);
   const overlap = from && to && to >= from ? findOverlap(leaveRequests, employeeId, from, to) : undefined;
-  const error = !config ? "No leave types are available. Ask HR." : !from || !to ? "Choose the dates." : to < from ? "The end date can't be before the start date." : from < oldest.toLocaleDateString("en-CA") ? "Leave can be backdated by 30 days at most." : days === 0 ? "Those dates are weekly offs or company holidays, so no leave is needed." : overlap ? `This overlaps your ${types.name(overlap.type).toLowerCase()} on ${hrDate(overlap.from)}.` : limited && days > balance.remaining ? `You have ${balance.remaining} ${config.name.toLowerCase()} day${balance.remaining === 1 ? "" : "s"} left. Choose fewer days or another leave type.` : reason.trim().length < 5 ? "Give a short reason (at least 5 characters)." : "";
+  const error = !config ? "No leave types are available. Ask HR." : !from || !to ? "Choose the dates." : to < from ? "The end date can't be before the start date." : from < oldest.toLocaleDateString("en-CA") ? "Leave can be backdated by 30 days at most." : employee.joiningDate > today ? `Leave can be requested from the joining day, ${hrDate(employee.joiningDate)}.` : from < employee.joiningDate ? `Leave can't start before the joining day, ${hrDate(employee.joiningDate)}.` : days === 0 ? "Those dates are weekly offs or company holidays, so no leave is needed." : overlap ? `This overlaps your ${types.name(overlap.type).toLowerCase()} on ${hrDate(overlap.from)}.` : limited && days > balance.remaining ? `You have ${balance.remaining} ${config.name.toLowerCase()} day${balance.remaining === 1 ? "" : "s"} left. Choose fewer days or another leave type.` : reason.trim().length < 5 ? "Give a short reason (at least 5 characters)." : "";
   const showError = Boolean(error) && (reason.length > 0 || !error.startsWith("Give a short"));
   function submit(event: React.FormEvent) {
     event.preventDefault();

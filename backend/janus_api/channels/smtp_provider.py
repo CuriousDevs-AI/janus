@@ -15,7 +15,6 @@ from janus_api.core.errors import ApiError
 
 
 class SMTPProvider:
-
     async def send(
         self,
         *,

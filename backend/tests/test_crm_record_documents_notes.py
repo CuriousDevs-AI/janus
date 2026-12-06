@@ -1,4 +1,4 @@
-"""Documents and notes on CRM records (audit of 30 Nov 2026, items 1 and 6, "notes in three places").
+"""Documents and notes on CRM records (audit of 30 Nov 2026, items 1 and 6).
 
 Links on a lead, deal or customer are crm_attachments rows under the record's access rules, not a
 company-wide browser store; the links saved in that store move over (migration 0182). Notes are
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import Mailbox
 from tests.helpers import signup
-from tests.test_crm_security import Crew, clear_company_lists, crew  # noqa: F401
+from tests.test_crm_security import Crew, clear_company_lists  # noqa: F401
 
 VERSIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
 
@@ -103,17 +103,47 @@ def test_store_split_moves_only_crm_links() -> None:
     data = {
         "state": {
             "documents": [
-                {"id": "doc-1", "recordKind": "lead", "recordId": "12", "name": "Proposal v2",
-                 "kind": "Proposal", "link": "https://drive.example.com/p", "notes": " v2 ",
-                 "addedBy": "Asha Rao", "date": "2026-10-03"},
-                {"id": "doc-2", "recordKind": "customer", "recordId": "7", "name": "GST cert",
-                 "kind": "Other", "link": "", "notes": "", "addedBy": "CRM", "date": "2026-10-04"},
-                {"id": "doc-3", "recordKind": "invoice", "recordId": "INV-1", "name": "Copy",
-                 "kind": "Invoice copy", "link": "https://x.example.com", "notes": "",
-                 "addedBy": "A", "date": "2026-10-05"},
+                {
+                    "id": "doc-1",
+                    "recordKind": "lead",
+                    "recordId": "12",
+                    "name": "Proposal v2",
+                    "kind": "Proposal",
+                    "link": "https://drive.example.com/p",
+                    "notes": " v2 ",
+                    "addedBy": "Asha Rao",
+                    "date": "2026-10-03",
+                },
+                {
+                    "id": "doc-2",
+                    "recordKind": "customer",
+                    "recordId": "7",
+                    "name": "GST cert",
+                    "kind": "Other",
+                    "link": "",
+                    "notes": "",
+                    "addedBy": "CRM",
+                    "date": "2026-10-04",
+                },
+                {
+                    "id": "doc-3",
+                    "recordKind": "invoice",
+                    "recordId": "INV-1",
+                    "name": "Copy",
+                    "kind": "Invoice copy",
+                    "link": "https://x.example.com",
+                    "notes": "",
+                    "addedBy": "A",
+                    "date": "2026-10-05",
+                },
                 {"id": "doc-4", "recordKind": "deal", "recordId": "demo-3", "name": "Bad id"},
-                {"id": "doc-5", "recordKind": "deal", "recordId": "5", "name": "Bad link",
-                 "link": "ftp://old"},
+                {
+                    "id": "doc-5",
+                    "recordKind": "deal",
+                    "recordId": "5",
+                    "name": "Bad link",
+                    "link": "ftp://old",
+                },
                 "not a document",
             ]
         },
@@ -131,7 +161,10 @@ def test_store_split_moves_only_crm_links() -> None:
     assert moves[1]["url"] is None  # a document named without a link keeps its name and note
     # Finance's entry, and CRM entries that cannot be placed, stay in the store untouched.
     assert [d["id"] if isinstance(d, dict) else d for d in kept] == [
-        "doc-3", "doc-4", "doc-5", "not a document",
+        "doc-3",
+        "doc-4",
+        "doc-5",
+        "not a document",
     ]
     rebuilt = m.with_documents(data, kept)
     assert rebuilt["version"] == 1 and rebuilt["state"]["documents"] == kept
@@ -154,15 +187,39 @@ async def test_store_links_move_to_their_records(
     store = {
         "state": {
             "documents": [
-                {"id": "d1", "recordKind": "lead", "recordId": lead["id"], "name": "Brochure",
-                 "kind": "Presentation", "link": "https://example.com/brochure.pdf",
-                 "notes": "Shared on WhatsApp", "addedBy": me["name"], "date": "2026-11-01"},
-                {"id": "d2", "recordKind": "lead", "recordId": "999999", "name": "Gone lead",
-                 "kind": "Other", "link": "https://example.com/gone", "notes": "",
-                 "addedBy": "X", "date": "2026-11-01"},
-                {"id": "d3", "recordKind": "dispatch", "recordId": "DC-9", "name": "Challan",
-                 "kind": "Delivery challan", "link": "", "notes": "", "addedBy": "X",
-                 "date": "2026-11-01"},
+                {
+                    "id": "d1",
+                    "recordKind": "lead",
+                    "recordId": lead["id"],
+                    "name": "Brochure",
+                    "kind": "Presentation",
+                    "link": "https://example.com/brochure.pdf",
+                    "notes": "Shared on WhatsApp",
+                    "addedBy": me["name"],
+                    "date": "2026-11-01",
+                },
+                {
+                    "id": "d2",
+                    "recordKind": "lead",
+                    "recordId": "999999",
+                    "name": "Gone lead",
+                    "kind": "Other",
+                    "link": "https://example.com/gone",
+                    "notes": "",
+                    "addedBy": "X",
+                    "date": "2026-11-01",
+                },
+                {
+                    "id": "d3",
+                    "recordKind": "dispatch",
+                    "recordId": "DC-9",
+                    "name": "Challan",
+                    "kind": "Delivery challan",
+                    "link": "",
+                    "notes": "",
+                    "addedBy": "X",
+                    "date": "2026-11-01",
+                },
             ]
         },
         "version": 0,
@@ -297,9 +354,7 @@ async def test_every_note_shows_on_the_lead_its_deal_and_its_customer(
     # Paging: the second page carries on after the first page's last note.
     page1 = (await client.get(f"/v1/leads/{lead_id}/notes?limit=2", headers=h)).json()
     page2 = (
-        await client.get(
-            f"/v1/leads/{lead_id}/notes?limit=2&after_id={page1[-1]['id']}", headers=h
-        )
+        await client.get(f"/v1/leads/{lead_id}/notes?limit=2&after_id={page1[-1]['id']}", headers=h)
     ).json()
     assert {n["id"] for n in page1}.isdisjoint({n["id"] for n in page2})
     assert len(page1) + len(page2) == 4

@@ -16,6 +16,7 @@ class SupportTicket(Base):
     __tablename__ = "support_tickets"
     __table_args__ = (
         UniqueConstraint("tenant_id", "external_key", name="uq_support_tickets_key"),
+        UniqueConstraint("tenant_id", "number", name="uq_support_tickets_number"),
         CheckConstraint(
             "priority IN ('low', 'medium', 'high', 'urgent')", name="ck_support_tickets_priority"
         ),

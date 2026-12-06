@@ -263,3 +263,56 @@ async def test_one_company_never_sees_anothers_webhooks(
     assert await outbound.deliver_once(worker)
     assert len(receiver.calls) == 1
     assert json.loads(receiver.calls[0].content)["data"]["customer"]["phone"] == "+919811166602"
+
+
+async def test_a_refused_address_says_why_and_which_field(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """A 422 carries the validator's own sentence and the field, not a bare "Invalid request."."""
+    owner = await signup(client, mailbox)
+    refused = await client.post(
+        "/v1/developers/webhooks",
+        headers=owner.headers,
+        json={"url": "http://localhost:5555", "description": "", "events": ["lead.created"]},
+    )
+    assert refused.status_code == 422
+    error = refused.json()["error"]
+    assert error["code"] == "validation_error"
+    assert error["message"].startswith("Janus cannot call this address: ")
+    assert error["detail"] == {"field": "url"}
+    no_events = await client.post(
+        "/v1/developers/webhooks",
+        headers=owner.headers,
+        json={"url": "https://hooks.example.com/janus", "events": []},
+    )
+    assert no_events.json()["error"]["message"] == "Check events."
+
+
+async def test_a_field_called_body_is_named_and_broken_json_is_not(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """pydantic puts "body" first in every body error's location; a field that is itself called
+    body (a note's text) is still the field to check."""
+    owner = await signup(client, mailbox)
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "body-field"},
+        json={"name": "Asha Traders", "phone": "9876543210", "requirement": "40 cartons"},
+    )
+    assert lead.status_code == 201, lead.text
+    short = await client.post(
+        f"/v1/leads/{lead.json()['id']}/notes", headers=owner.headers, json={"body": "x"}
+    )
+    assert short.status_code == 422
+    assert short.json()["error"]["message"] == "Check body."
+    assert short.json()["error"]["detail"] == {"field": "body"}
+    broken = await client.post(
+        "/v1/developers/webhooks",
+        headers={**owner.headers, "Content-Type": "application/json"},
+        content=b'{"url": ',
+    )
+    assert broken.status_code == 422
+    assert broken.json()["error"] == {
+        "code": "validation_error",
+        "message": "Check what you entered and try again.",
+    }

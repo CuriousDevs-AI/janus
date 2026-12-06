@@ -1,13 +1,15 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
+import { companyTimeToIso } from "@/lib/format";
 import { useAppStore } from "@/lib/stores/app-store";
 import type { Ticket, TicketPriority, TicketStatus } from "@/lib/types";
 
 /**
  * Support ticket number, status, assignee and resolution are recorded on the server, which checks who
- * may change them and writes the audit row. Conversations, handoffs and SLA timers stay on the screen.
- * Each change goes to the server first and reaches the screen only when the server accepts it.
+ * may change them, gives each ticket its number and writes the audit row. Conversations, handoffs and
+ * SLA timers stay on the screen. Each change goes to the server first and reaches the screen only when
+ * the server accepts it.
  */
 
 interface ServerTicket {
@@ -28,15 +30,34 @@ type NewTicket = { customerId: string; subject: string; description: string; pri
 const pathFor = (id: string, step?: string) =>
   step ? `/support/tickets/${encodeURIComponent(id)}/${step}` : "/support/tickets";
 
-/** Copies the server's status, assignee, description and resolution onto the screen's ticket with the same key. */
-function applyServerState(row: ServerTicket) {
-  useAppStore.setState((state) => ({
-    tickets: state.tickets.map((ticket) =>
-      ticket.id === row.external_key
-        ? { ...ticket, status: row.status, assigneeId: row.assignee ?? undefined, description: row.description ?? ticket.description, closedReason: row.resolution ?? undefined }
-        : ticket,
-    ),
-  }));
+/** A ticket the server has and this screen does not (opened in another browser, by API or by a workflow):
+ * no customer or conversation is recorded with it on the server, so it shows without them. */
+function fromServer(row: ServerTicket): Ticket {
+  // The server keeps only the day it was raised: the start of that day in the company.
+  const raised = companyTimeToIso(row.raised_on, "00:00");
+  return {
+    id: row.external_key, number: row.number, customerId: "", subject: row.subject, description: row.description ?? "",
+    priority: row.priority, status: row.status, assigneeId: row.assignee ?? undefined, closedReason: row.resolution ?? undefined,
+    knowledgeUsed: [], actions: [], slaMinutesRemaining: null, createdAt: raised, updatedAt: raised, conversationId: "",
+  };
+}
+
+/** Copies the server's number, status, assignee, description and resolution onto the screen's tickets, and
+ * adds those the screen does not have, so the screen lists every ticket the company has. */
+function applyServerState(rows: ServerTicket[]) {
+  useAppStore.setState((state) => {
+    const byKey = new Map(rows.map((row) => [row.external_key, row]));
+    const tickets = state.tickets.map((ticket) => {
+      const row = byKey.get(ticket.id);
+      // One that came from the server (it has no conversation here) is taken from it whole.
+      if (row && !ticket.conversationId) return fromServer(row);
+      return row
+        ? { ...ticket, number: row.number, status: row.status, assigneeId: row.assignee ?? undefined, description: row.description ?? ticket.description, closedReason: row.resolution ?? undefined }
+        : ticket;
+    });
+    const known = new Set(state.tickets.map((ticket) => ticket.id));
+    return { tickets: [...tickets, ...rows.filter((row) => !known.has(row.external_key)).map(fromServer)] };
+  });
 }
 
 function bookTicket(ticket: Ticket): Promise<ServerTicket> {
@@ -44,7 +65,6 @@ function bookTicket(ticket: Ticket): Promise<ServerTicket> {
     method: "POST",
     body: JSON.stringify({
       external_key: ticket.id,
-      number: ticket.number,
       subject: ticket.subject,
       description: ticket.description || null,
       priority: ticket.priority,
@@ -55,7 +75,7 @@ function bookTicket(ticket: Ticket): Promise<ServerTicket> {
 
 /**
  * Loads the company's tickets and books any screen ticket the server does not have yet, so a ticket is
- * never kept only in this browser. Tickets opened in another browser appear once they exist on screen here.
+ * never kept only in this browser, and every ticket the server has is on the screen.
  */
 export function syncSupportTickets(): Promise<void> {
   // A second caller while a sync runs waits for it, so the same tickets are not sent twice.
@@ -85,7 +105,7 @@ async function loadSupportTickets(): Promise<void> {
   const missing = useAppStore.getState().tickets.filter((ticket) => !known.has(ticket.id));
   const booked: ServerTicket[] = [];
   for (const ticket of missing) booked.push(await bookTicket(ticket));
-  [...all, ...booked].forEach(applyServerState);
+  applyServerState([...all, ...booked]);
 }
 
 /**
@@ -97,7 +117,7 @@ export async function createSupportTicket(input: NewTicket): Promise<{ id: strin
   const ticket = useAppStore.getState().tickets.find((item) => item.id === id);
   if (!ticket) return { id, error: null };
   try {
-    applyServerState(await bookTicket(ticket));
+    applyServerState([await bookTicket(ticket)]);
     return { id, error: null };
   } catch (error: unknown) {
     return { id, error: `${message(error)} It is kept here and sent with the next sync.` };

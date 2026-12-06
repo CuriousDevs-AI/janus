@@ -144,3 +144,19 @@ async def goal_for(
         )
     )
     return Decimal(g) if g else Decimal(0)
+
+
+async def set_company_monthly(
+    db: AsyncSession, tenant_id: int, user_id: int, metric: str, amount: Decimal | None
+) -> None:
+    """Sets the company's own monthly goal for one metric, or clears it (amount None)."""
+    if amount is not None:
+        data = schemas.GoalIn(
+            metric=metric, subjectKind="company", subjectId=None, periodKey="monthly", amount=amount
+        )
+        await upsert(db, tenant_id, user_id, data)
+        return
+    for goal in await list_goals(
+        db, tenant_id, metric=metric, subject_kind="company", period_key="monthly"
+    ):
+        await delete_goal(db, tenant_id, user_id, int(goal.id))

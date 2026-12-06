@@ -17,8 +17,8 @@ export const crmRoutes: RegExp[] = [
   /^contacts\/bulk-(assign|stage|tag)$/,
   /^crm\/views(\/\d+)?$/,
   // CRM & Sales → Reports: the field catalog, the live preview, chat reports opened here, and saved
-  // reports (duplicate, run, email schedule, pin to the CRM Overview).
-  /^crm\/report-builder\/(catalog|run|from-chat|reports(\/\d{1,18}(\/(duplicate|run|schedule|pin))?)?)$/,
+  // reports (duplicate, run, email schedule, pin to the CRM Overview), and the report as a CSV or PDF.
+  /^crm\/report-builder\/(catalog|run|from-chat|export|reports(\/\d{1,18}(\/(duplicate|run|schedule|pin))?)?)$/,
   // Janus Intelligence's proposed changes: the person's own list (?ids= / ?status=), approve, cancel.
   /^ai\/actions(\/\d{1,18}\/(approve|reject))?$/,
   // Janus Intelligence on one lead, deal or customer: its brief, drafts, a task or logged
@@ -29,4 +29,6 @@ export const crmRoutes: RegExp[] = [
 /** CRM list exports, passed through to the browser as files rather than JSON. */
 export const crmDownloads: RegExp[] = [
   /^crm\/exports\/(leads|deals|customers|activities|quotes)$/,
+  // Sent as a POST, as the report being looked at may not be saved yet (its definition is the body).
+  /^crm\/report-builder\/export$/,
 ];

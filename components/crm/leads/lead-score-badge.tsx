@@ -25,14 +25,20 @@ function points(value: number) {
   return `${rounded > 0 ? "+" : rounded < 0 ? "−" : ""}${Math.abs(rounded)}`;
 }
 
-/** "Why this score": the three biggest pushes up or down, largest first. */
-export function ScoreReasons({ reasons, className }: { reasons: ScoreReason[]; className?: string }) {
+/** "Why this score": the three biggest pushes up or down, largest first. With every factor
+ * (`factors`, as stored with the score) the rest are added up on one line, so the points shown
+ * account for all of them. */
+export function ScoreReasons({ reasons, factors, className }: { reasons: ScoreReason[]; factors?: Record<string, number>; className?: string }) {
   if (!reasons.length) return <p className={cn("text-xs text-muted-foreground", className)}>Nothing about this lead adds or takes points yet.</p>;
+  const shown = new Set(reasons.map((reason) => reason.key));
+  const others = Object.entries(factors ?? {}).filter(([key, value]) => !shown.has(key) && value !== 0);
+  const rest = others.reduce((sum, [, value]) => sum + value, 0);
+  const rows = others.length ? [...reasons, { key: "_rest", label: `${others.length} more ${others.length === 1 ? "signal" : "signals"}`, points: rest }] : reasons;
   return (
     <ul className={cn("space-y-1", className)}>
-      {reasons.map((reason) => (
+      {rows.map((reason) => (
         <li key={reason.key} className="flex items-baseline justify-between gap-3 text-xs">
-          <span className="min-w-0 break-words text-foreground">{reason.label}</span>
+          <span className={cn("min-w-0 break-words", reason.key === "_rest" ? "text-muted-foreground" : "text-foreground")}>{reason.label}</span>
           <span className={cn("shrink-0 font-semibold tabular-nums", reason.points > 0 ? "text-success" : reason.points < 0 ? "text-danger" : "text-muted-foreground")}>{points(reason.points)}</span>
         </li>
       ))}
@@ -52,7 +58,7 @@ function ScoreDetail({ leadId, known }: { leadId: string; known?: LeadScore }) {
       </div>
       <div>
         <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Why this score</p>
-        <ScoreReasons reasons={data.reasons} />
+        <ScoreReasons reasons={data.reasons} factors={data.factors} />
       </div>
       <p className="border-t border-border pt-2 text-[11px] text-muted-foreground">
         {METHOD_WORDS[data.method]}{data.method === "blend" && data.rulesScore !== null && data.learnedScore !== null ? ` (rules ${data.rulesScore}, learned ${data.learnedScore})` : ""}.

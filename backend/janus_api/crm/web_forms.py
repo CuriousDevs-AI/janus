@@ -179,9 +179,7 @@ async def submit_form(
         )
     )
     source = await db.scalar(
-        select(SourceConnection)
-        .where(SourceConnection.id == owner.connection_id)
-        .with_for_update()
+        select(SourceConnection).where(SourceConnection.id == owner.connection_id).with_for_update()
     )
     if not f or source is None or source.status != "connected":
         raise ApiError("form_not_found", "Form not found or inactive", 404)
@@ -209,8 +207,7 @@ async def submit_form(
     key = (
         event_key(idempotency_key)
         if idempotency_key
-        else "wf:"
-        + hashlib.sha256(body + now().strftime("%Y%m%d%H%M").encode()).hexdigest()
+        else "wf:" + hashlib.sha256(body + now().strftime("%Y%m%d%H%M").encode()).hexdigest()
     )
     receipt = await store_event(db, source, payload, body, key)
     if not receipt.duplicate:

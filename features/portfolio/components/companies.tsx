@@ -19,9 +19,9 @@ import { DocumentsCard } from "@/features/portfolio/components/documents";
 import { BusinessModelSelect, CompanyEditor, entityNames, PeopleList } from "@/features/portfolio/components/company-editor";
 import { TargetsForm } from "@/features/portfolio/components/targets";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
-import { businessModels, businessName, businessOrder, focus, sells, type Measure } from "@/features/portfolio/lib/business";
+import { businessLine, businessModels, businessName, businessOrder, focus, sells, suggestedModel, type Measure } from "@/features/portfolio/lib/business";
 import { openIn, payrollFor, useRoles, winRateText } from "@/features/portfolio/lib/companies";
-import { healthName, healthTone, inr } from "@/features/portfolio/lib/format";
+import { dealMoney, healthName, healthTone, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { Billing, BusinessModel, PortfolioCompany, PortfolioPeriod } from "@/features/portfolio/types";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
@@ -69,7 +69,7 @@ function CompanyTable({ list, period, onAdd, onOpen, onEdit, canEdit }: { list: 
     .sort((a, b) => sort === "name" ? a.name.localeCompare(b.name)
       : sort === "health" ? (healthOrder[a.health?.status ?? "green"] - healthOrder[b.health?.status ?? "green"]) || a.name.localeCompare(b.name)
       : sort === "sales" ? n(b.books?.current.netSales) - n(a.books?.current.netSales)
-      : sort === "pipeline" ? n(b.crm.pipelineValue) - n(a.crm.pipelineValue)
+      : sort === "pipeline" ? (b.dealValueHidden ? -1 : n(b.crm.pipelineValue)) - (a.dealValueHidden ? -1 : n(a.crm.pipelineValue))
       : (b.people?.headcount ?? 0) - (a.people?.headcount ?? 0));
   const toggle = (id: string) => setCompare((items) => items.includes(id) ? items.filter((item) => item !== id) : items.length >= 4 ? items : [...items, id]);
   return <>
@@ -84,10 +84,10 @@ function CompanyTable({ list, period, onAdd, onOpen, onEdit, canEdit }: { list: 
         <thead className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground"><tr><th className="w-8 py-2"><span className="sr-only">Compare</span></th><th className="py-2 pr-3">Company</th><th className="px-3 py-2">Health</th>{money && <th className="px-3 py-2">Sales</th>}<th className="px-3 py-2">Open pipeline</th><th className="px-3 py-2">People</th><th className="px-3 py-2">Filings past due</th><th className="py-2 pl-3" /></tr></thead>
         <tbody>{shown.map((item) => <tr key={item.id} onClick={(event) => { if (!(event.target as HTMLElement).closest("a,button,input,label")) onOpen(item.id); }} className="cursor-pointer border-b border-border transition-colors last:border-0 hover:bg-surface-2">
           <td className="py-2.5"><input type="checkbox" aria-label={`Compare ${item.name}`} checked={compare.includes(item.id)} disabled={!compare.includes(item.id) && compare.length >= 4} onChange={() => toggle(item.id)} /></td>
-          <td className="py-2.5 pr-3"><button type="button" className="text-left font-medium text-accent hover:underline" onClick={() => onOpen(item.id)}>{item.name}</button><p className="text-xs text-muted-foreground">{businessName(item)}{item.industry ? ` · ${item.industry}` : ""}{item.current ? " · open now" : ""}</p></td>
+          <td className="py-2.5 pr-3"><button type="button" className="text-left font-medium text-accent hover:underline" onClick={() => onOpen(item.id)}>{item.name}</button><p className="text-xs text-muted-foreground">{businessLine(item)}{item.current ? " · open now" : ""}</p></td>
           <td className="px-3">{item.health ? <Badge variant={healthTone[item.health.status]} title={item.health.reasons.join("\n") || "Nothing needs attention"}>{healthName[item.health.status]}</Badge> : "—"}</td>
-          {money && <td className="px-3 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales</span> : item.books ? inr(n(item.books.current.netSales)) : "Not shared"}</td>}
-          <td className="px-3 tabular-nums">{inr(n(item.crm.pipelineValue))}</td>
+          {money && <td className="px-3 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales</span> : item.books ? inrExact(n(item.books.current.netSales)) : "Not shared"}</td>}
+          <td className="px-3 tabular-nums">{dealMoney(item, n(item.crm.pipelineValue), inrExact)}</td>
           <td className="px-3 tabular-nums">{item.people?.headcount ?? 0}</td>
           <td className={`px-3 tabular-nums ${pastDue(item) ? "text-danger" : item.complianceSetUp ? "" : "text-warning"}`}>{pastDue(item) || (item.complianceSetUp ? 0 : "Not set up")}</td>
           <td className="py-2.5 pl-3"><div className="flex justify-end gap-1">
@@ -107,13 +107,13 @@ function Compare({ list, period, onClear }: { list: PortfolioCompany[]; period: 
   const rows: [string, (item: PortfolioCompany) => string][] = [
     ["Kind of business", businessName],
     ["Health", (item) => item.health ? healthName[item.health.status] : "—"],
-    ["Sales this period", (item) => !sells(item) ? "No sales" : item.books ? inr(n(item.books.current.netSales)) : "Not shared"],
-    ["Profit before salaries", (item) => item.books ? inr(n(item.books.current.profitBeforePayroll)) : "Not shared"],
-    ["Profit after salaries (est.)", (item) => { const pay = payrollFor(item, period); return !item.books ? "Not shared" : pay === null ? "Salaries unknown" : inr(n(item.books.current.profitBeforePayroll) - pay); }],
-    ["Customers owe", (item) => item.money ? inr(n(item.money.receivable)) : "Not shared"],
+    ["Sales this period", (item) => !sells(item) ? "No sales" : item.books ? inrExact(n(item.books.current.netSales)) : "Not shared"],
+    ["Profit before salaries", (item) => item.books ? inrExact(n(item.books.current.profitBeforePayroll)) : "Not shared"],
+    ["Profit after salaries (est.)", (item) => { const pay = payrollFor(item, period); return !item.books ? "Not shared" : pay === null ? "Salaries unknown" : inrExact(n(item.books.current.profitBeforePayroll) - pay); }],
+    ["Customers owe", (item) => item.money ? inrExact(n(item.money.receivable)) : "Not shared"],
     ["Leads this period", (item) => String(item.period.current.leads)],
-    ["Won this period", (item) => inr(n(item.period.current.wonValue))],
-    ["Open pipeline", (item) => inr(n(item.crm.pipelineValue))],
+    ["Won this period", (item) => dealMoney(item, n(item.period.current.wonValue), inrExact)],
+    ["Open pipeline", (item) => dealMoney(item, n(item.crm.pipelineValue), inrExact)],
     ["Win rate (won ÷ closed, all time)", (item) => winRateText(item)],
     ["People", (item) => String(item.people?.headcount ?? 0)],
     ["Approvals waiting", (item) => String(item.approvals.reduce((sum, entry) => sum + entry.count, 0))],
@@ -151,7 +151,7 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
       <CompanyLogo company={{ id: item.id, name: item.name, logo: readPortfolioLogo(item.id) }} size={56} className="rounded-xl" />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-semibold">{item.name}</h2>{item.health && <Badge variant={healthTone[item.health.status]}>{healthName[item.health.status]}</Badge>}{item.current && <Badge variant="neutral">Open now</Badge>}</div>
-        <p className="mt-0.5 text-sm text-muted-foreground">{[reg?.legalName && reg.legalName !== item.name ? reg.legalName : null, reg?.entityType ? entityNames[reg.entityType] : null, businessName(item), item.industry || null, item.companySize || null, reg?.incorporatedOn ? `founded ${reg.incorporatedOn.slice(0, 4)}` : null].filter(Boolean).join(" · ")}</p>
+        <p className="mt-0.5 text-sm text-muted-foreground">{[reg?.legalName && reg.legalName !== item.name ? reg.legalName : null, reg?.entityType ? entityNames[reg.entityType] : null, businessLine(item), item.companySize || null, reg?.incorporatedOn ? `founded ${reg.incorporatedOn.slice(0, 4)}` : null].filter(Boolean).join(" · ")}</p>
         <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-sm">{contact.some(([, text]) => text) ? contact.filter(([, text]) => text).map(([icon, text, href], index) => <li key={index} className="flex items-center gap-1.5">{icon}{href ? <a className="text-accent hover:underline" href={href} target={href.startsWith("http") ? "_blank" : undefined} rel="noreferrer">{text}</a> : text}</li>) : <li className="text-muted-foreground/70">No contact details recorded yet</li>}</ul>
         {reg?.registeredAddress && <p className="mt-2 text-xs text-muted-foreground">Registered office: {reg.registeredAddress}</p>}
       </div>
@@ -163,9 +163,9 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
       ...(item.books && sells(item) ? [payroll !== null
         ? { label: "Profit after salaries", value: inr(n(item.books.current.profitBeforePayroll) - payroll), detail: `Estimate · ${inr(n(item.books.current.profitBeforePayroll))} before ${inr(payroll)} of salaries` }
         : { label: "Profit before salaries", value: inr(n(item.books.current.profitBeforePayroll)), detail: "Salaries unknown: no salaries in HR" }] : []),
-      ...(!item.books ? [{ label: "Leads this period", value: String(item.period.current.leads), detail: `${item.period.previous.leads} in the same days before` }, { label: "Deals won this period", value: String(item.period.current.wonDeals), detail: `Worth ${inr(n(item.period.current.wonValue))}` }] : []),
-      ...(item.crm.openDeals ? [{ label: "Open pipeline", value: inr(n(item.crm.pipelineValue)), detail: `${item.crm.openDeals} open deals · win rate ${winRateText(item)}` }] : []),
-    ]} period={period} />
+      ...(!item.books ? [{ label: "Leads this period", value: String(item.period.current.leads), detail: `${item.period.previous.leads} in the same days before` }, { label: "Deals won this period", value: String(item.period.current.wonDeals), detail: item.dealValueHidden ? "Value hidden for your role" : `Worth ${inr(n(item.period.current.wonValue))}` }] : []),
+      ...(item.crm.openDeals ? [{ label: "Open pipeline", value: dealMoney(item, n(item.crm.pipelineValue)), detail: `${item.crm.openDeals} open deals · win rate ${winRateText(item)}` }] : []),
+    ]} period={period} onChoose={owns(item) ? onEdit : undefined} />
 
     <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
       <SectionCard title="Founders and directors" description="Who started and runs the company." action={onEdit && <Button size="sm" variant="ghost" onClick={onEdit}><Pencil className="size-3.5" />Edit</Button>}>
@@ -177,13 +177,13 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
           <div><dt className="flex items-center gap-1.5 text-xs text-muted-foreground"><Building2 className="size-3.5" />Using Janus</dt><dd className="text-2xl font-semibold tabular-nums">{item.members}</dd><dd className="text-xs text-muted-foreground">Active logins</dd></div>
           <div><dt className="text-xs text-muted-foreground">On leave today</dt><dd className="font-semibold tabular-nums">{item.people?.onLeaveToday ?? 0}</dd></div>
           <div><dt className="text-xs text-muted-foreground">Waiting on a decision</dt><dd className="font-semibold tabular-nums">{(item.people?.pendingLeave ?? 0) + (item.people?.pendingClaims ?? 0)} leave and claims</dd></div>
-          {handlesMoney(item) && n(item.people?.monthlyPayroll) > 0 && <div className="col-span-2"><dt className="text-xs text-muted-foreground">Monthly salaries on record</dt><dd className="font-semibold tabular-nums">{inr(n(item.people?.monthlyPayroll))}</dd></div>}
+          {handlesMoney(item) && n(item.people?.monthlyPayroll) > 0 && <div className="col-span-2"><dt className="text-xs text-muted-foreground">Monthly salaries on record</dt><dd className="font-semibold tabular-nums">{inrExact(n(item.people?.monthlyPayroll))}</dd></div>}
         </dl>
       </SectionCard>
     </div>
 
     {item.customers.length > 0 && <SectionCard title="Biggest customers" description="Sales before GST in the period, and in the same days before.">
-      <ul className="divide-y divide-border">{item.customers.map((customer) => <li key={customer.name} className="flex justify-between gap-3 py-2 text-sm"><span>{customer.name}</span><span className="tabular-nums text-muted-foreground">{inr(n(customer.current))} <span className="text-xs">({inr(n(customer.previous))} before)</span></span></li>)}</ul>
+      <ul className="divide-y divide-border">{item.customers.map((customer) => <li key={customer.name} className="flex justify-between gap-3 py-2 text-sm"><span>{customer.name}</span><span className="tabular-nums text-muted-foreground">{inrExact(n(customer.current))} <span className="text-xs">({inrExact(n(customer.previous))} before)</span></span></li>)}</ul>
     </SectionCard>}
 
     <SectionCard title="Registration and filings" description="Its legal identity, and what it must file.">
@@ -199,11 +199,12 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
 }
 
 /** The measures that fit this kind of business, and what Janus does not record for it. */
-function FocusCard({ item, extra, period }: { item: PortfolioCompany; extra: Measure[]; period: PortfolioPeriod }) {
+function FocusCard({ item, extra, period, onChoose }: { item: PortfolioCompany; extra: Measure[]; period: PortfolioPeriod; onChoose?: () => void }) {
   const { measures, notRecorded } = focus(item);
+  const suggested = suggestedModel(item.industry);
   // Without money, the measures that need it read "—" and are left out; leads and deals lead instead.
   const shown = [...(item.books ? measures : measures.filter((measure) => measure.value !== "—")), ...extra];
-  return <SectionCard title={item.businessModel ? `What matters for ${businessModels[item.businessModel].name.toLowerCase()}` : "What matters for this business"} description={item.businessModel ? businessModels[item.businessModel].hint : "The kind of business is not chosen yet, so these are the measures for trading."}>
+  return <SectionCard title={item.businessModel ? `What matters for ${businessModels[item.businessModel].name.toLowerCase()}` : "What matters for this business"} description={item.businessModel ? businessModels[item.businessModel].hint : `${onChoose ? "Choose" : "The Owner has not chosen"} the kind of business${suggested ? ` (${businessModels[suggested].name.toLowerCase()} fits ${item.industry})` : ""} to see the measures that fit it; until then these are the measures for trading.`} action={!item.businessModel && onChoose ? <Button size="sm" variant="outline" onClick={onChoose}>Choose kind of business</Button> : undefined}>
     <p className="mb-3 text-xs text-muted-foreground">{period.label}, against the same days before where a figure has one.</p>
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">{shown.map((measure) => <Kpi key={measure.label} label={measure.label} value={measure.value} detail={measure.detail} />)}</div>
     {notRecorded.length > 0 && <ul className="mt-3 grid gap-1 text-xs text-muted-foreground">{notRecorded.map((text) => <li key={text}>{text}</li>)}</ul>}

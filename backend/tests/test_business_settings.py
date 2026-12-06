@@ -29,8 +29,6 @@ async def test_saved_hours_come_back_and_bad_times_are_refused(
         assert refused.status_code == 422, wrong
 
 
-
-
 async def test_finished_setup_steps_do_not_break_the_company_profile(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

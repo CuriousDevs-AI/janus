@@ -320,7 +320,10 @@ async def test_the_model_is_told_follow_ups_due_and_won_deals_not_invoiced(
     [company] = view.companies
     name = company.name
     lines = [source.text for source in facts_for(view)]
-    assert f"{name} lead follow-ups due today: 0; overdue (date passed): 0." in lines
+    assert (
+        f"{name} follow-ups (calls, meetings and tasks) due today: 0; overdue (day passed, with"
+        " leads past their follow-up date and no task): 0." in lines
+    )
     assert f"{name} deals won this period with no invoice raised yet: 0, worth ₹0." in lines
 
     busy = company.model_copy(
@@ -343,9 +346,17 @@ async def test_the_model_is_told_follow_ups_due_and_won_deals_not_invoiced(
         for source in facts_for(view.model_copy(update={"companies": [busy]}))
     }
     assert (
-        f"{name} lead follow-ups due today: 8; overdue (date passed): 1."
+        f"{name} follow-ups (calls, meetings and tasks) due today: 8; overdue (day passed, with"
+        " leads past their follow-up date and no task): 1."
         " Earliest due: Overflow Lead (2026-11-30)." in texts
     )
+    # The Advisor says the same count with the same noun, and opens CRM's overdue list.
+    from janus_api.business.advisor import findings
+    from janus_api.crm.overview import OVERDUE_FOLLOW_UPS
+
+    [late] = [f for f in findings(busy) if f.id == "follow-ups-overdue"]
+    assert late.sees.startswith("1 follow-up is past the day promised")
+    assert late.href == OVERDUE_FOLLOW_UPS and late.measure.now == 1
     won = f"{name} deals won this period with no invoice raised yet: 3, worth ₹11.7L."
     # Numbered like every other fact, so the model can cite it.
     assert re.fullmatch(r"F\d+", texts[won])

@@ -70,19 +70,80 @@ async def test_a_new_follow_up_replaces_the_open_one(
 
     async with admin_engine.connect() as db:
         open_due = (
-            await db.execute(
-                text(
-                    "SELECT (due_at AT TIME ZONE 'Asia/Kolkata')::date FROM crm_activities"
-                    " WHERE lead_id = :id AND source = 'follow_up' AND completed_at IS NULL"
-                ),
-                {"id": int(lead["id"])},
+            (
+                await db.execute(
+                    text(
+                        "SELECT (due_at AT TIME ZONE 'Asia/Kolkata')::date FROM crm_activities"
+                        " WHERE lead_id = :id AND source = 'follow_up' AND completed_at IS NULL"
+                    ),
+                    {"id": int(lead["id"])},
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         follow_up_on = await db.scalar(
             text("SELECT next_follow_up_on FROM leads WHERE id = :id"), {"id": int(lead["id"])}
         )
     assert [str(d) for d in open_due] == ["2026-12-03"]
     assert str(follow_up_on) == "2026-12-03"
+
+
+async def test_a_follow_up_withdraws_the_automatic_contact_tasks(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    """The automation's and the AI's call or email is withdrawn, not counted as a call made: the
+    note completes only the follow-up it replaces, so it is one call in the figures. A meeting
+    the rep planned by hand stays open, and the lead's date is the one the rep chose."""
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "p0-auto-follow")
+    lead_id = int(lead["id"])
+    async with admin_engine.begin() as db:
+        for kind, source, due in (
+            ("call", "automation", "2026-12-01 18:00+05:30"),
+            ("email", "ai", "2026-12-02 09:00+05:30"),
+            ("meeting", "manual", "2026-12-10 11:00+05:30"),
+            ("call", "follow_up", "2026-12-02 10:00+05:30"),
+        ):
+            await db.execute(
+                text(
+                    "INSERT INTO crm_activities (tenant_id, kind, subject, lead_id, source,"
+                    " due_at) SELECT tenant_id, :kind, :kind, id, :source,"
+                    " CAST(CAST(:due AS text) AS timestamptz) FROM leads WHERE id = :id"
+                ),
+                {"kind": kind, "source": source, "due": due, "id": lead_id},
+            )
+    sent = await client.post(
+        f"/v1/leads/{lead_id}/notes",
+        headers=owner.headers,
+        json={
+            "body": "Asked for the rate card, call back Thursday",
+            "nextFollowUpOn": "2026-12-03",
+        },
+    )
+    assert sent.status_code == 201, sent.text
+
+    async with admin_engine.connect() as db:
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT source, completed_at IS NOT NULL, deleted_at IS NOT NULL, outcome,"
+                    " outcome_note FROM crm_activities"
+                    " WHERE lead_id = :id AND kind <> 'note' ORDER BY id"
+                ),
+                {"id": lead_id},
+            )
+        ).all()
+    note = "Asked for the rate card, call back Thursday"
+    assert [tuple(r) for r in rows] == [
+        ("automation", False, True, "cancelled", note),
+        ("ai", False, True, "cancelled", note),
+        ("manual", False, False, None, ""),
+        ("follow_up", True, False, "completed", note),
+        ("follow_up", False, False, None, ""),
+    ]
+    got = await client.get(f"/v1/leads/{lead_id}", headers=owner.headers)
+    assert got.json()["nextFollowUpOn"] == "2026-12-03"
 
 
 async def test_customer_and_lead_detail_load_with_their_activities(

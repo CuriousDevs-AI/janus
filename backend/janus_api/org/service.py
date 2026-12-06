@@ -147,9 +147,9 @@ async def create_workspace(db: AsyncSession, user_id: int, name: str) -> int:
     from janus_api.business.service import ensure_crm_workspace
 
     await ensure_crm_workspace(db, tenant_id, user_id)
-    from janus_api.crm.crm_workspace import ensure_default_crm
+    from janus_api.crm import service as crm
 
-    await ensure_default_crm(db, tenant_id, user_id)
+    await crm.ensure_default_crm(db, tenant_id, user_id)
     return tenant_id
 
 
@@ -173,7 +173,7 @@ async def membership(db: AsyncSession, user_id: int, tenant_id: int) -> tuple[Me
 async def list_workspaces(
     db: AsyncSession, user_id: int, current_tenant: int | None
 ) -> list[TenantOut]:
-    from janus_api.backup.sandbox import is_sandbox
+    from janus_api.backup.service import is_sandbox
 
     memberships = list(
         (
@@ -788,9 +788,7 @@ async def update_role(
     if data.name is not None:
         role.name = await _check_role_name(db, tenant_id, data.name, exclude_id=role.id)
     if data.permissions is not None:
-        role.permissions = await _check_role_permissions(
-            db, tenant_id, actor_id, data.permissions
-        )
+        role.permissions = await _check_role_permissions(db, tenant_id, actor_id, data.permissions)
     await db.flush()
     record(
         db,
@@ -1464,13 +1462,15 @@ async def reports_under(
     """
     if direct_only:
         return list(
-            (await db.scalars(
-                select(Membership.user_id).where(
-                    Membership.tenant_id == tenant_id,
-                    Membership.manager_id == membership_id,
-                    Membership.status == "active",
+            (
+                await db.scalars(
+                    select(Membership.user_id).where(
+                        Membership.tenant_id == tenant_id,
+                        Membership.manager_id == membership_id,
+                        Membership.status == "active",
+                    )
                 )
-            )).all()
+            ).all()
         )
 
     # BFS to walk the full reporting tree
@@ -1478,13 +1478,15 @@ async def reports_under(
     queue = [membership_id]
     seen: set[int] = {membership_id}
     while queue:
-        children = (await db.execute(
-            select(Membership.id, Membership.user_id).where(
-                Membership.tenant_id == tenant_id,
-                Membership.manager_id.in_(queue),
-                Membership.status == "active",
+        children = (
+            await db.execute(
+                select(Membership.id, Membership.user_id).where(
+                    Membership.tenant_id == tenant_id,
+                    Membership.manager_id.in_(queue),
+                    Membership.status == "active",
+                )
             )
-        )).all()
+        ).all()
         queue = []
         for mid, uid in children:
             result.append(uid)
@@ -1494,9 +1496,7 @@ async def reports_under(
     return result
 
 
-async def manager_chain(
-    db: AsyncSession, tenant_id: int, membership_id: int
-) -> list[int]:
+async def manager_chain(db: AsyncSession, tenant_id: int, membership_id: int) -> list[int]:
     """Membership IDs from the given member's manager up to the top of the chain."""
     chain: list[int] = []
     current = membership_id
@@ -1518,9 +1518,9 @@ async def manager_chain(
 
 async def team_tree(db: AsyncSession, tenant_id: int) -> dict[int, list[int]]:
     """Map of team_id -> child team_ids, using Team.parent_id."""
-    rows = (await db.execute(
-        select(Team.id, Team.parent_id).where(Team.tenant_id == tenant_id)
-    )).all()
+    rows = (
+        await db.execute(select(Team.id, Team.parent_id).where(Team.tenant_id == tenant_id))
+    ).all()
     tree: dict[int, list[int]] = {}
     for tid, pid in rows:
         if pid is not None:
@@ -1528,9 +1528,7 @@ async def team_tree(db: AsyncSession, tenant_id: int) -> dict[int, list[int]]:
     return tree
 
 
-async def membership_for_user(
-    db: AsyncSession, tenant_id: int, user_id: int
-) -> int | None:
+async def membership_for_user(db: AsyncSession, tenant_id: int, user_id: int) -> int | None:
     """The membership ID for a user in a tenant, or None."""
     return await db.scalar(
         select(Membership.id).where(

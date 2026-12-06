@@ -190,7 +190,9 @@ DEFINITIONS: dict[str, tuple[str, str]] = {
     "open_pipeline": (
         "Open pipeline",
         "Deals not yet won or lost, as of now, at their full value before GST. Weighted is "
-        "each deal's value × its stage's probability in its workspace's pipeline.",
+        "each deal's value × its stage's probability in its workspace's pipeline. For one "
+        "person or a team, a deal split between people counts only their share and deals "
+        "nobody owns are left out, so it can be less than the Deals board.",
     ),
     "overdue_activities": (
         "Overdue tasks",
@@ -1637,6 +1639,10 @@ async def trend(
 
 
 # ── This month: target and what is closing ──
+# The day of the month from which this month's pace is projected to its end.
+PACE_FROM_DAY = 7
+
+
 @dataclass
 class Target:
     month_start: date
@@ -1648,7 +1654,8 @@ class Target:
     target_of: str  # "person", "people", "workspace", "company" or "" when none is set
     days_total: int
     days_gone: int
-    on_track: Decimal
+    # None in the month's first days: one early deal is no pace to project (PACE_FROM_DAY).
+    on_track: Decimal | None
     needed_per_day: Decimal | None
     closing_deals: int
     closing_value: Decimal
@@ -1678,7 +1685,11 @@ async def target(db: AsyncSession, c: Ctx, st: Stages | None = None) -> Target:
     won_value = await _won_value(db, m, won)
     goal, of = await _goal(db, m, cal.month_key(start))
     days_total, days_gone = (end - start).days + 1, (c.today - start).days + 1
-    on_track = (won_value / days_gone * days_total).quantize(Decimal("0.01"))
+    on_track = (
+        (won_value / days_gone * days_total).quantize(Decimal("0.01"))
+        if days_gone >= PACE_FROM_DAY
+        else None
+    )
     left = days_total - days_gone + 1  # today still counts
     needed = (
         (max(goal - won_value, Decimal(0)) / left).quantize(Decimal("0.01"))

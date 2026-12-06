@@ -63,7 +63,7 @@ export function workFor(list: PortfolioCompany[]): WorkItem[] {
 
     if (!company.complianceSetUp && company.attention.some((entry) => entry.text.startsWith("Compliance not set up"))) {
       const people = company.people?.headcount ?? 0;
-      add({ kind: "file", priority: people ? "high" : "medium", title: "Set up which filings apply", detail: people ? `${people} people on the payroll, but no GST, TDS, PF or ESI filings are tracked.` : "No filings are tracked, so nothing can be called up to date.", due: null, to: "/portfolio?view=compliance" });
+      add({ kind: "file", priority: people ? "high" : "medium", title: "Set up which filings apply", detail: people ? `${people} ${people === 1 ? "person" : "people"} on the payroll, but no GST, TDS, PF or ESI filings are tracked.` : "No filings are tracked, so nothing can be called up to date.", due: null, to: "/portfolio?view=compliance" });
     }
     // Past due filings are one item per company, so a company that has just set up its calendar
     // does not bury everything else; each due this week is its own item.

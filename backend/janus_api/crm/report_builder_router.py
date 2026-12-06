@@ -9,8 +9,9 @@ deletes it. Saving, sharing, scheduling and deleting are written to the audit lo
 
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
+from urllib.parse import quote as urlquote
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,7 @@ router = APIRouter(prefix="/v1/crm/report-builder", tags=["CRM"])
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Visibility = Literal["private", "team", "company"]
 Frequency = Literal["daily", "weekly", "monthly"]
+Attach = Literal["none", "csv", "pdf", "both"]
 MAX_REPORTS = 200
 MAX_RECIPIENTS = 50
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -56,6 +58,8 @@ class ScheduleIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     frequency: Frequency | None
     recipients: list[Identifier] = Field(default_factory=list, max_length=MAX_RECIPIENTS)
+    # The report as a file on each email, made for each recipient's own role.
+    attach: Attach = "none"
 
 
 class PinIn(BaseModel):
@@ -78,6 +82,7 @@ class FromChatIn(BaseModel):
 class ScheduleOut(BaseModel):
     frequency: Frequency
     recipients: list[str]
+    attach: Attach
     nextDueAt: datetime | None
     lastSentAt: datetime | None
     lastProblem: str | None
@@ -146,8 +151,13 @@ async def _get(
     return saved
 
 
-async def _out(db: AsyncSession, actor: Actor, saved: BuilderReport,
-               names: dict[int, str] | None = None, pins: set[int] | None = None) -> SavedOut:
+async def _out(
+    db: AsyncSession,
+    actor: Actor,
+    saved: BuilderReport,
+    names: dict[int, str] | None = None,
+    pins: set[int] | None = None,
+) -> SavedOut:
     from janus_api.crm import analytics as engine
 
     names = names if names is not None else await engine.names(db)
@@ -167,6 +177,7 @@ async def _out(db: AsyncSession, actor: Actor, saved: BuilderReport,
         schedule = ScheduleOut(
             frequency=saved.schedule_frequency,  # type: ignore[arg-type]
             recipients=[str(i) for i in saved.schedule_recipients or []],
+            attach=saved.schedule_attach or "none",  # type: ignore[arg-type]
             nextDueAt=saved.next_due_at,
             lastSentAt=saved.last_sent_at,
             lastProblem=saved.last_problem,
@@ -191,8 +202,14 @@ async def _viewer(db: AsyncSession, actor: Actor) -> rb.Viewer:
     return await rb.viewer_for(db, actor.session.tenant_id, actor.user.id, actor.permissions)
 
 
-def _audit(db: AsyncSession, actor: Actor, request: Request, action: str,
-           saved: BuilderReport, **extra: str | int | bool) -> None:
+def _audit(
+    db: AsyncSession,
+    actor: Actor,
+    request: Request,
+    action: str,
+    saved: BuilderReport,
+    **extra: str | int | bool,
+) -> None:
     record(
         db,
         action,
@@ -244,6 +261,53 @@ async def from_chat(data: FromChatIn, actor: Reader, db: Db) -> dict[str, Any]:
     if custom is not None:
         spec.dateRange.start, spec.dateRange.end = custom
     return {"spec": spec.model_dump(mode="json")}
+
+
+@router.post("/export")
+async def export(
+    data: RunIn,
+    actor: Reader,
+    db: Db,
+    request: Request,
+    format: Literal["csv", "pdf"] = "csv",
+) -> Response:
+    """The report as this person sees it, as a CSV or PDF file: the same rows, totals and notes,
+    with any column their role hides left out and named. Written to the audit log, like every
+    CRM list export."""
+    from janus_api.crm import report_builder_export as rbx
+    from janus_api.org.models import Tenant
+
+    out = await rb.run(db, await _viewer(db, actor), data.spec, title=data.title or None)
+    record(
+        db,
+        "crm.report.exported",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={
+            "name": out.report.title,
+            "source": data.spec.source,
+            "format": format,
+            "rows": len(out.report.rows),
+        },
+    )
+    name = rbx.filename(out.report.title, format, out.report.asOf)
+    if format == "csv":
+        body, media = rbx.to_csv(out), "text/csv; charset=utf-8"
+    else:
+        company = await db.scalar(select(Tenant.name).where(Tenant.id == actor.session.tenant_id))
+        body, media = rbx.to_pdf(out, str(company or "")), "application/pdf"
+    return Response(
+        content=body,
+        media_type=media,
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{name}\"; filename*=UTF-8''{urlquote(name)}"
+            ),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 # ── Saved reports ──
@@ -380,6 +444,7 @@ async def schedule_report(
     saved = await _get(db, actor, report_id, edit=True)
     if data.frequency is None:
         saved.schedule_frequency, saved.schedule_recipients = None, []
+        saved.schedule_attach = "none"
         saved.next_due_at, saved.last_problem = None, None
         _audit(db, actor, request, "crm.report.unscheduled", saved)
         await db.flush()
@@ -402,12 +467,19 @@ async def schedule_report(
         raise ApiError("invalid_schedule", "Send it only to active members of this business.", 422)
     saved.schedule_frequency = data.frequency
     saved.schedule_recipients = wanted
+    saved.schedule_attach = data.attach
     saved.next_due_at = next_due(data.frequency, now())
     saved.last_problem = None
     await db.flush()
     _audit(
-        db, actor, request, "crm.report.scheduled", saved,
-        frequency=data.frequency, recipients=len(wanted),
+        db,
+        actor,
+        request,
+        "crm.report.scheduled",
+        saved,
+        frequency=data.frequency,
+        recipients=len(wanted),
+        attach=data.attach,
     )
     return await _out(db, actor, saved)
 

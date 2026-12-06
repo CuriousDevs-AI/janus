@@ -74,7 +74,9 @@ EVENTS: dict[str, tuple[str, str]] = {
     "business.workspace_created": ("Setup", "switched on a workspace"),
     "business.automation_published": ("Setup", "published a workflow"),
     "company.rules_changed": ("Setup", "changed the company's rules"),
-    "portfolio.company_created": ("Portfolio", "added a company"),
+    "portfolio.company_created": ("Portfolio", "added this company"),
+    "portfolio.company_updated": ("Portfolio", "changed the company's name or details"),
+    "portfolio.targets_set": ("Portfolio", "set monthly targets"),
     "portfolio.compliance_plan_set": ("Compliance", "changed which filings apply"),
     "portfolio.registration_set": ("Compliance", "updated the registration details"),
     "portfolio.filing_marked": ("Compliance", "recorded a filing as done"),
@@ -102,6 +104,7 @@ PLURAL: dict[str, str] = {
 CHANGES = {
     "membership.updated",
     "company.rules_changed",
+    "portfolio.company_updated",
     "portfolio.compliance_plan_set",
     "portfolio.registration_set",
     "project.status_changed",

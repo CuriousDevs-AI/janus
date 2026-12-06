@@ -2,15 +2,15 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { CheckCircle2, Loader2, Plus, Save, ShieldAlert, Trash2, TriangleAlert } from "lucide-react";
+import { CheckCircle2, History, Loader2, Plus, Save, ShieldAlert, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { can } from "@/lib/permissions";
 import { formatDateTime } from "@/lib/format";
+import { istDay } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
 import { EmptyState } from "@/components/shared/empty-state";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -18,8 +18,9 @@ import { Switch } from "@/components/ui/switch";
 
 /**
  * CRM Management → Call Transcription (/v1/call-intel/settings, settings:manage): switch it on,
- * which calls, the spoken language, the summary language, how long audio is kept, and trackers.
- * Recording in-app browser calls is shown as coming: Janus does not record them yet.
+ * which calls, the spoken language, the summary language, how long audio is kept, trackers, and
+ * whether in-app browser calls are recorded (always with the customer's consent, asked on the call
+ * page; see backend/janus_api/calls/recording.py).
  */
 
 interface Tracker { name: string; phrases: string[] }
@@ -29,6 +30,11 @@ interface SettingsOut {
   updatedAt: string | null; speech: { ready: boolean; provider: string | null; model: string | null; message: string | null };
   summaryProvider: string | null; canSplitAudio: boolean; last30Days: Record<string, number>; monthlyBudgetUsd: string;
   requeued?: number;
+}
+interface BackfillOut {
+  from: string; to: string; enabled: boolean; speechReady: boolean; speechMessage: string | null; withRecording: number;
+  toQueue: number; noLink: number; skippedBySettings: number; audioMinutes: number; unknownLength: number; tooMany: boolean;
+  maxCalls: number; monthlyBudgetUsd: string; spentThisMonthUsd: string; queued?: number;
 }
 interface Draft extends Omit<SettingsOut, "trackers"> { trackers: { name: string; phrases: string }[] }
 
@@ -92,7 +98,7 @@ export function CallTranscriptionSettings() {
         method: "PUT",
         body: JSON.stringify({
           enabled: draft.enabled, whichCalls: draft.whichCalls, minSeconds: draft.minSeconds, language: draft.language,
-          summaryLanguage: draft.summaryLanguage, keepAudioDays: draft.keepAudioDays, recordBrowserCalls: false, trackers,
+          summaryLanguage: draft.summaryLanguage, keepAudioDays: draft.keepAudioDays, recordBrowserCalls: draft.recordBrowserCalls, trackers,
         }),
       });
       setDraft(toDraft(saved));
@@ -180,10 +186,13 @@ export function CallTranscriptionSettings() {
             </SelectContent>
           </Select>
         </Row>
-        <Row title="Record in-app browser calls" hint="Calls your team makes from Janus in the browser.">
+        <Row title="Record in-app browser calls" hint="Calls your team makes from Janus in the browser (Call → Call in the browser).">
           <div className="flex items-start gap-2">
-            <Switch checked={false} disabled aria-label="Record in-app browser calls (coming)" />
-            <p className="text-[11px] text-muted-foreground"><Badge variant="neutral" className="mr-1 text-[10px]">Coming</Badge>Janus does not record browser calls yet. When it does, both sides will be told the call is recorded and the customer will be asked first.</p>
+            <Switch checked={draft.recordBrowserCalls} onCheckedChange={(v) => set({ recordBrowserCalls: v })} aria-label="Record in-app browser calls" />
+            <p className="text-[11px] text-muted-foreground">
+              Both sides are told. Your rep sees &ldquo;This call will be recorded&rdquo;; the customer reads a notice and must tick &ldquo;I agree&rdquo; before joining, or joins without recording. Their answer goes in the consent log.
+              {draft.recordBrowserCalls && !draft.enabled ? " Recordings are kept but transcribed only while transcription is on." : ""}
+            </p>
           </div>
         </Row>
       </section>
@@ -217,6 +226,8 @@ export function CallTranscriptionSettings() {
         {current.updatedAt && <span className="text-[11px] text-muted-foreground">Last changed {formatDateTime(current.updatedAt)}</span>}
       </div>
 
+      <OlderCalls savedOn={current.enabled} onQueued={loaded.reload} />
+
       <section className="border border-border bg-surface px-4 py-3">
         <h2 className="text-sm font-semibold">Last 30 days</h2>
         <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 text-xs sm:grid-cols-4">
@@ -226,5 +237,78 @@ export function CallTranscriptionSettings() {
         </dl>
       </section>
     </div>
+  );
+}
+
+const MAX_BACK = 90;
+
+/** Older telephony calls (logged before transcription was on) filed for transcription, by date. */
+function OlderCalls({ savedOn, onQueued }: { savedOn: boolean; onQueued: () => void }) {
+  const today = istDay();
+  const earliest = istDay(new Date(), -MAX_BACK);
+  const [from, setFrom] = React.useState(istDay(new Date(), -30));
+  const [to, setTo] = React.useState(today);
+  const [busy, setBusy] = React.useState(false);
+  const valid = Boolean(from && to && from <= to && from >= earliest && to <= today);
+  const preview = useApi<BackfillOut>(valid ? `/call-intel/backfill?from=${from}&to=${to}` : null);
+  const p = preview.data;
+
+  async function run() {
+    if (!p || !window.confirm(`File ${p.toQueue} older call(s) for transcription? They use your AI key and this month's call AI budget.`)) return;
+    setBusy(true);
+    try {
+      const done = await api<BackfillOut>("/call-intel/backfill", { method: "POST", body: JSON.stringify({ from, to }) });
+      toast.success(done.queued ? `${done.queued} call(s) will be transcribed in turn.` : "No calls to file: they are already filed.");
+      preview.reload();
+      onQueued();
+    } catch (error) {
+      toast.error(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="border border-border bg-surface">
+      <div className="border-b border-border px-4 py-3">
+        <h2 className="text-sm font-semibold">Transcribe older calls</h2>
+        <p className="text-[11px] text-muted-foreground">Calls your telephony plugin logged with a recording before transcription was on. Pick the days (up to {MAX_BACK} days back); each call is filed once, with the same rules as new calls.</p>
+      </div>
+      <div className="flex flex-col gap-3 px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1"><span className="text-muted-foreground">From</span>
+            <Input type="date" min={earliest} max={to || today} value={from} onChange={(e) => setFrom(e.target.value)} className="h-8 w-40 rounded-none text-xs" />
+          </label>
+          <label className="flex flex-col gap-1"><span className="text-muted-foreground">To</span>
+            <Input type="date" min={from || earliest} max={today} value={to} onChange={(e) => setTo(e.target.value)} className="h-8 w-40 rounded-none text-xs" />
+          </label>
+        </div>
+        {!valid && <p role="alert" className="text-danger">Pick days between {earliest} and today, the first not after the last.</p>}
+        {preview.error && <p role="alert" className="text-danger">{preview.error}</p>}
+        {valid && !p && !preview.error && <p className="flex items-center gap-1.5 text-muted-foreground"><Loader2 className="size-3.5 animate-spin" aria-hidden />Counting calls…</p>}
+        {p && (
+          <>
+            <p>
+              <span className="font-semibold tabular-nums">{p.toQueue}</span> call(s) will be transcribed
+              {p.toQueue > 0 ? ` (about ${p.audioMinutes} minutes of audio${p.unknownLength ? `, ${p.unknownLength} of unknown length` : ""})` : ""}.
+              {p.withRecording > p.toQueue && (
+                <span className="text-muted-foreground"> Not filed: {p.skippedBySettings} the rules above skip (not connected or too short), {p.noLink} whose provider gives no recording link.</span>
+              )}
+            </p>
+            {p.tooMany && <p className="text-warning">More than {p.maxCalls} calls in these days: only the first {p.maxCalls} are counted. Pick fewer days and run it again for the rest.</p>}
+            <p className="text-muted-foreground">
+              AI budget: speech to text runs on your own AI key and is billed by your provider. Calls share a monthly budget of ${p.monthlyBudgetUsd} (${p.spentThisMonthUsd} used this month); when it runs out, transcripts wait and summaries stop until the 1st.
+            </p>
+            {!p.speechReady && <p className="text-warning">{p.speechMessage} Calls filed now will wait for a speech key.</p>}
+            {!savedOn && <p className="text-warning">Switch transcription on and save before filing older calls.</p>}
+          </>
+        )}
+        <div>
+          <Button size="sm" variant="secondary" className="gap-1.5" disabled={busy || !p || !savedOn || p.toQueue === 0} onClick={() => void run()}>
+            {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <History className="size-3.5" aria-hidden />}Transcribe older calls
+          </Button>
+        </div>
+      </div>
+    </section>
   );
 }

@@ -145,8 +145,10 @@ export function formatDateTime(value: When, options: DateOptions & TimeOptions =
   return `${writeDate(at.date, at.zone, dateOptions)}, ${writeTime(at.date, at.zone, { hour, minute, second, hour12, timeStyle })}`;
 }
 
-/** "just now", "5m ago", "3h ago", "2d ago" (and "in 5m" ahead); older than a week, the day. */
+/** "just now", "5m ago", "3h ago", "2d ago" (and "in 5m" ahead); older than a week, the day. A bare
+ * day ("2026-12-01") has no time, so it is counted in the company's days: "today", "yesterday", "3d ago". */
 export function formatRelative(value: When, now: Date = new Date()): string {
+  if (typeof value === "string" && DAY_ONLY.test(value)) return relativeDay(value, now);
   const at = resolve(value);
   if (!at) return "";
   const diffMin = Math.round((now.getTime() - at.date.getTime()) / 60000);
@@ -160,6 +162,16 @@ export function formatRelative(value: When, now: Date = new Date()): string {
   const days = Math.round(hours / 24);
   if (days < 7) return say(days, "d");
   return formatDate(at.date, { day: "numeric", month: "short", year: at.date.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
+function relativeDay(day: string, now: Date): string {
+  const utc = (value: string) => { const [y, m, d] = value.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+  const days = Math.round((utc(companyDay(now)) - utc(day)) / 86400000);
+  if (days === 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days === -1) return "tomorrow";
+  if (Math.abs(days) < 7) return days > 0 ? `${days}d ago` : `in ${-days}d`;
+  return formatDate(day, { day: "numeric", month: "short", year: day.slice(0, 4) === companyDay(now).slice(0, 4) ? undefined : "numeric" });
 }
 
 /** A plain number with the company's grouping (12,34,567 for en-IN). */

@@ -30,9 +30,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
+from janus_api.core import gst
 from janus_api.core.errors import ProcessingError
 from janus_api.core.security import now
-from janus_api.crm import gst
 from janus_api.crm.accounts import name_key
 from janus_api.crm.crm_workspace import DEFAULT_STAGES
 from janus_api.crm.deals import FORECAST_CATEGORY_FROM_STAGE
@@ -597,6 +597,39 @@ def link(
     )
 
 
+def joins_another_name(
+    ctx: Ctx,
+    existing: Contact | bool | None,
+    by_id: bool,
+    phone: str | None,
+    name: str,
+    company: str | None,
+    warnings: list[str],
+    kept_on: str,
+) -> str:
+    """A row that joins a customer under another name may be a different person sharing a
+    number: warn whom it joins and by what, and return the row's differing name and company
+    for the note ("" when they agree; an empty field on the customer is filled, no difference)."""
+    if not isinstance(existing, Contact):
+        return ""
+    imported_as = ", ".join(
+        mine
+        for mine, theirs in ((name, existing.name), (company, existing.company))
+        if mine and theirs and mine.casefold() != theirs.casefold()
+    )
+    if imported_as:
+        key = (
+            f"its ID in {ctx.system_name}"
+            if by_id
+            else ("phone" if phone and existing.phone_e164 == phone else "email")
+        )
+        warnings.append(
+            f"Joins {existing.name}{f' ({existing.company})' if existing.company else ''} by "
+            f"{key}, but the row says {imported_as}; kept on the {kept_on}'s note."
+        )
+    return imported_as
+
+
 def fill(record: Any, changes: dict[str, Any]) -> dict[str, list[Any]]:
     """Fills only empty fields; returns {field: [old, new]} for what changed (for undo)."""
     filled: dict[str, list[Any]] = {}
@@ -831,6 +864,11 @@ async def do_lead(
         existing = await find_contact(ctx, phone, email)
     if existing is not None and not ctx.merge:
         raise RowSkip(f"Already in Janus ({phone or email}); skipped as you chose.")
+    name = person_name(values)
+    company = clean(values.get("company"), 200)
+    imported_as = joins_another_name(
+        ctx, existing, bool(linked.get("contacts")), phone, name, company, warnings, "lead"
+    )
     stage_value = values.get("stage")
     if stage_value:
         ctx.stat(part).stages[stage_value.strip()[:80]] += 1
@@ -851,8 +889,6 @@ async def do_lead(
     remember(ctx, phone, email, ext)
     if not ctx.apply:
         return "merged" if existing is not None else "created"
-    name = person_name(values)
-    company = clean(values.get("company"), 200)
     created = existing is None
     if isinstance(existing, Contact):
         contact = existing
@@ -865,8 +901,10 @@ async def do_lead(
             link(ctx, "leads", "contacts", contact.id, ext, created=False)
         open_lead = await lead_in_crm(ctx, contact.id, open_only=True)
         if open_lead is not None:
-            body = f"Imported again from {ctx.system_name}." + (
-                f" {requirement}" if requirement else ""
+            body = (
+                f"Imported again from {ctx.system_name}."
+                + (f" Imported as {imported_as}." if imported_as else "")
+                + (f" {requirement}" if requirement else "")
             )
             await lead_note(ctx, "leads", open_lead.id, body)
             if ext:
@@ -898,6 +936,8 @@ async def do_lead(
         external_id=ext,
     )
     await import_consent(ctx, contact, values)
+    if imported_as:
+        await lead_note(ctx, "leads", lead.id, f"Imported from {ctx.system_name} as {imported_as}.")
     if values.get("notes"):
         await lead_note(ctx, "leads", lead.id, values["notes"])
     return "created" if created else "merged"
@@ -956,6 +996,9 @@ async def do_customer(
     owner_id = resolve_owner(ctx, part, values.get("owner"), warnings)
     company = clean(values.get("company"), 200)
     company_ext = values.get("company_external_id")
+    imported_as = joins_another_name(
+        ctx, existing, bool(linked.get("contacts")), phone, name, company, warnings, "customer"
+    )
     remember(ctx, phone, email, ext)
     if not ctx.apply:
         if company_ext and not await find_external(ctx, company_ext):
@@ -1026,6 +1069,7 @@ async def do_customer(
     extra = "\n".join(
         p
         for p in (
+            f"Imported from {ctx.system_name} as {imported_as}." if imported_as else "",
             f"Address: {values['address']}" if values.get("address") else "",
             f"City: {values['city']}" if values.get("city") else "",
             values.get("notes", ""),

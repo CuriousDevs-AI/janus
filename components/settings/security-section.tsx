@@ -25,33 +25,35 @@ const fmtSignedIn = (iso: string) => {
 
 export function SecuritySection() {
   const session = useSession();
-  const live = useApi<Device[]>("/auth/sessions");
-  const activeSessions = live.data ?? [];
-  const others = activeSessions.filter((s) => !s.current);
+  const live = useApi<{ items: Device[]; total: number }>("/auth/sessions");
+  const activeSessions = live.data?.items ?? [];
+  // Every other live session, not only those listed (the list shows the most recent).
+  const others = Math.max(0, (live.data?.total ?? 0) - (activeSessions.some((s) => s.current) ? 1 : 0));
 
   const [busy, setBusy] = React.useState<string | null>(null);
 
-  async function signOutSessions(ids: string[]) {
-    setBusy(ids.length > 1 ? "others" : ids[0]);
+  /** Signs out one device, or with no id every other device in one call; the server says how many. */
+  async function signOut(id: string | null) {
+    setBusy(id ?? "others");
     try {
-      for (const id of ids) await api(`/auth/sessions/${id}`, { method: "DELETE" });
+      const result = await api<{ message: string }>(id ? `/auth/sessions/${id}` : "/auth/sessions", { method: "DELETE" });
       live.reload();
-      toast.success(ids.length > 1 ? `Signed out of ${ids.length} other devices.` : "That device is signed out.");
+      toast.success(id ? "That device is signed out." : result.message);
     } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
   }
 
   return <div className="flex flex-col gap-4">
     <PasswordCard />
     <TwoStepCard />
-    <SectionCard title="Where you are signed in" description="Every browser and phone signed in as you, most recently used first. Sign out any you do not recognise, then change your password." action={others.length > 0 ? <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => { if (window.confirm(`Sign out of ${others.length} other ${others.length === 1 ? "device" : "devices"}? This one stays signed in.`)) void signOutSessions(others.map((item) => item.id)); }}>{busy === "others" ? <Loader2 className="size-3.5 animate-spin" /> : <LogOut className="size-3.5" />}Sign out all others</Button> : undefined}>
+    <SectionCard title="Where you are signed in" description="Every browser and phone signed in as you, most recently used first. Sign out any you do not recognise, then change your password." action={others > 0 ? <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => { if (window.confirm(`Sign out of ${others} other ${others === 1 ? "device" : "devices"}? This one stays signed in.`)) void signOut(null); }}>{busy === "others" ? <Loader2 className="size-3.5 animate-spin" /> : <LogOut className="size-3.5" />}Sign out all others</Button> : undefined}>
       {live.loading ? <p className="text-sm text-muted-foreground">Loading your devices…</p>
         : live.error ? <p className="text-sm text-danger">{live.error}</p>
-        : <LiveSessionList devices={activeSessions} busy={busy} onSignOut={(id) => void signOutSessions([id])} />}
+        : <LiveSessionList devices={activeSessions} total={live.data?.total ?? 0} busy={busy} onSignOut={(id) => void signOut(id)} />}
     </SectionCard>
   </div>;
 }
 
-function LiveSessionList({ devices, busy, onSignOut }: { devices: Device[]; busy: string | null; onSignOut: (id: string) => void }) {
+function LiveSessionList({ devices, total, busy, onSignOut }: { devices: Device[]; total: number; busy: string | null; onSignOut: (id: string) => void }) {
   const sorted = [...devices].sort((a, b) => Number(b.current) - Number(a.current) || b.last_used_at.localeCompare(a.last_used_at));
   const [showAll, setShowAll] = React.useState(false);
   const visible = showAll ? sorted : sorted.slice(0, 20);
@@ -65,7 +67,8 @@ function LiveSessionList({ devices, busy, onSignOut }: { devices: Device[]; busy
       </div>
       {!item.current && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => onSignOut(item.id)}>{busy === item.id ? <Loader2 className="size-3.5 animate-spin" /> : <LogOut className="size-3.5" />}Sign out</Button>}
     </li>;
-  })}</ul>{!showAll && sorted.length > 20 && <Button size="sm" variant="ghost" className="mt-2" onClick={() => setShowAll(true)}>Show all {sorted.length} devices</Button>}</>;
+  })}</ul>{!showAll && sorted.length > 20 && <Button size="sm" variant="ghost" className="mt-2" onClick={() => setShowAll(true)}>Show all {sorted.length} devices</Button>}
+    {total > visible.length && <p className="mt-2 text-xs text-muted-foreground">Showing the {visible.length} most recent of {total}. Sign out all others ends every one of them.</p>}</>;
 }
 
 function PasswordCard() {

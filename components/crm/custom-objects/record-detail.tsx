@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { CoIcon } from "@/components/crm/custom-objects/co-icon";
 import { RecordFormDialog, useLayoutSections } from "@/components/crm/custom-objects/record-form";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
-import { linkHref, shownValue, type CoRecord, type CustomObject } from "@/lib/custom-objects";
+import { inSentence, linkHref, shownValue, type CoRecord, type CustomObject } from "@/lib/custom-objects";
 import { formatDateTime } from "@/lib/format";
 
 /** One custom record: its fields in the page layout's sections, who added and changed it, and
@@ -38,7 +38,7 @@ export function RecordDetail({ objectKey, recordId }: { objectKey: string; recor
   const record = rec.data;
 
   async function remove() {
-    if (!window.confirm(`Delete this ${obj!.name.toLowerCase()}? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete this ${inSentence(obj!.name)}? This cannot be undone.`)) return;
     setBusy(true);
     try {
       await api(`/custom-objects/${objectKey}/records/${record.id}`, { method: "DELETE" });
@@ -53,7 +53,7 @@ export function RecordDetail({ objectKey, recordId }: { objectKey: string; recor
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-5 p-4 sm:p-6">
       <Link href={`/records/${objectKey}?workspace=crm-sales`} className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
-        <ArrowLeft className="size-3.5" /> Back to {obj.plural.toLowerCase()}
+        <ArrowLeft className="size-3.5" /> Back to {inSentence(obj.plural)}
       </Link>
       <header className="flex flex-wrap items-start justify-between gap-3 border border-border bg-surface p-5 shadow-sm">
         <div className="min-w-0">
@@ -69,6 +69,13 @@ export function RecordDetail({ objectKey, recordId }: { objectKey: string; recor
           {obj.access.includes("delete") && <Button size="sm" variant="destructive" disabled={busy} onClick={() => void remove()}><Trash2 className="size-3.5" />Delete</Button>}
         </div>
       </header>
+      {record.attention && (
+        <div role="status" className="flex flex-wrap items-start gap-2 border border-warning/30 bg-warning-muted px-4 py-3 text-sm">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+          <p className="min-w-0 flex-1">{record.attention}</p>
+          {obj.access.includes("edit") && <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>Fix it</Button>}
+        </div>
+      )}
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="flex min-w-0 flex-col gap-5">
           {sections.map((section) => (

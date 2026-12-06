@@ -204,9 +204,7 @@ async def test_admin_sees_and_ends_members_sessions(
     small = await client.get("/v1/security/sessions?limit=1", headers=owner.headers)
     assert len(small.json()["items"]) == 1 and small.json()["nextBefore"]
 
-    ended = await client.delete(
-        f"/v1/security/sessions/{theirs[0]['id']}", headers=owner.headers
-    )
+    ended = await client.delete(f"/v1/security/sessions/{theirs[0]['id']}", headers=owner.headers)
     assert ended.status_code == 200, ended.text
     assert (await client.get("/v1/me", headers=agent)).status_code == 401
 

@@ -138,7 +138,7 @@ export async function createInvoice(input: NewInvoice, by: string): Promise<{ nu
         invoice_date: input.date,
         due_date: input.dueDate,
         same_state: input.sameState,
-        lines: input.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate_paise: toPaise(line.rate), gst_rate: line.gstRate })),
+        lines: input.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate_paise: toPaise(line.rate), gst_rate: line.gstRate, discount_paise: toPaise(line.discount ?? 0), unit: line.unit || null })),
       }),
     });
     apply(row, trailEntry("finance", input.date, by, `Created invoice ${row.number} for ${input.customer} · ${shown(rupees(row.total_paise))}`));

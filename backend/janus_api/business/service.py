@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.business import access, schemas
+from janus_api.business.access import ensure_on as ensure_on
 from janus_api.business.engine import enqueue_event as enqueue_event
 from janus_api.business.models import AutomationWorkflow, BusinessWorkspace
 from janus_api.core.errors import ApiError
@@ -427,3 +428,11 @@ async def structure(db: AsyncSession, tenant_id: int) -> schemas.StructureOut:
         ],
         unplaced=sum(int(count) for name, count in counts.items() if name not in known),
     )
+
+
+async def deal_value_hidden(db: AsyncSession, tenant_id: int, user_id: int) -> bool:
+    """Whether deal value is hidden from this person by their role (field-level security), for
+    other modules that report CRM money (the weekly Portfolio digest)."""
+    from janus_api.business.report_figures import deal_value_hidden as hidden
+
+    return await hidden(db, tenant_id, user_id)

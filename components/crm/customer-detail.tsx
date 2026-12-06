@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ConsentDialog } from "@/components/crm/consent-dialog";
 import { TrackedEmails } from "@/components/crm/email-tracking";
 import Link from "next/link";
@@ -14,7 +14,9 @@ import {
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { Activity, ContactDetail, CustomerAccount, JourneyEvent, RequirementStatus, ContactEntry } from "@/lib/api/types";
+import type { Activity, ContactDetail, CustomerAccount, CustomerNote, JourneyEvent, RequirementStatus, ContactEntry } from "@/lib/api/types";
+import { useOlderNotes } from "@/lib/hooks/use-older-notes";
+import { LoadOlderNotes } from "@/components/crm/load-older-notes";
 import { leadStageMeta } from "@/lib/status-meta";
 import type { LeadStage } from "@/lib/types";
 import { formatCurrencyINR, formatRelativeTime, cn } from "@/lib/utils";
@@ -30,6 +32,8 @@ import { ActivityForm } from "./activity-form";
 import { TagsManager } from "./tags-manager";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { BILLING_KEYS, LayoutFormSections, customerBuiltins, usePageArrangement } from "@/components/crm/layout-details";
+import { CustomerPriceBook } from "@/components/crm/customer-price-book";
 import { FieldLock } from "@/components/crm/field-lock";
 import { useFieldAccess } from "@/lib/field-access";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
@@ -39,6 +43,8 @@ import { can } from "@/lib/permissions";
 import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { CallRecordings } from "@/components/calls/call-recordings";
 import { formatDate } from "@/lib/format";
+import { sourceLabel } from "@/lib/lead-sources";
+import { formatPhone } from "@/lib/phone";
 
 const ACTIVITY_ICON: Record<string, typeof Phone> = {
   call: Phone, meeting: Video, email: Mail, task: ClipboardList, note: StickyNote,
@@ -369,6 +375,7 @@ export function CustomerDetailPanel({
   // A customer can be deleted only once its leads are gone, and deleting leads is an assigner's.
   const canDelete = can(useSession(), "leads:assign");
   const detail = useApi<ContactDetail>(`/contacts/${contactId}/detail`);
+  const olderNotes = useOlderNotes<CustomerNote>(`/contacts/${contactId}/notes`, detail.data?.notesAfterId ?? null);
   const account = useApi<CustomerAccount>(`/contacts/${contactId}/account`);
   const journey = useApi<JourneyEvent[]>(`/contacts/${contactId}/journey`);
   const feedbackEntries = useApi<ContactEntry[]>(`/contacts/${contactId}/entries?entry_type=feedback`);
@@ -384,7 +391,9 @@ export function CustomerDetailPanel({
   const [actionLoading, setActionLoading] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const fields = useFieldAccess();
-  const mayChange = (key: "phone" | "email") => !fields.hidden(key) && !fields.readOnly(key);
+  // CRM Management → Page Layouts: built-in fields moved into sections or left off the page and form.
+  const arrange = usePageArrangement("customer");
+  const mayChange = (key: "phone" | "email") => !fields.hidden(key) && !fields.readOnly(key) && !arrange.off(key);
   const [editForm, setEditForm] = useState({ name: "", phone: "", email: "", company: "" });
   // The billing profile: the company's for a person in one (shared by everyone there), else the
   // individual customer's own. Only what changed is sent.
@@ -418,8 +427,9 @@ export function CustomerDetailPanel({
   const totalDealValue = Number(detail.data?.totalDealValue ?? 0);
   const openDealValue = Number(detail.data?.openDealValue ?? 0);
   const activities = detail.data?.activities ?? [];
-  const leadNotes = detail.data?.leadNotes ?? [];
-  const notes = detail.data?.notes ?? [];
+  // Notes past the first page are read on demand; each goes with the customer's or the lead's notes.
+  const leadNotes = [...(detail.data?.leadNotes ?? []), ...olderNotes.older.filter((n) => n.about !== "customer")];
+  const notes = [...(detail.data?.notes ?? []), ...olderNotes.older.filter((n) => n.about === "customer")];
   const name = c.name || c.phone || c.email || "Customer";
   const initials = name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
   const latestLead = leads[0];
@@ -535,7 +545,7 @@ export function CustomerDetailPanel({
           name: editForm.name.trim(),
           ...(mayChange("phone") ? { phone: editForm.phone.trim() || null } : {}),
           ...(mayChange("email") ? { email: editForm.email.trim() || null } : {}),
-          company: editForm.company.trim(),
+          ...(arrange.off("company") ? {} : { company: editForm.company.trim() }),
           ...billingChanged,
         }),
       });
@@ -571,7 +581,7 @@ export function CustomerDetailPanel({
                     : lc.label}
                 </span>
               </div>
-              {c.company && (
+              {c.company && !arrange.off("company") && (
                 <p className="mt-0.5 flex items-center gap-1 text-sm text-muted-foreground">
                   <Building2 className="size-3.5" />
                   {c.accountId ? (
@@ -582,12 +592,12 @@ export function CustomerDetailPanel({
                 </p>
               )}
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                {c.phone && (
+                {c.phone && !arrange.off("phone") && (
                   <a href={`tel:${c.phone}`} className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground">
-                    <Phone className="size-3.5" /> {c.phone}
+                    <Phone className="size-3.5" /> {formatPhone(c.phone)}
                   </a>
                 )}
-                {c.email && (
+                {c.email && !arrange.off("email") && (
                   <a href={`mailto:${c.email}`} className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground">
                     <Mail className="size-3.5" /> {c.email}
                   </a>
@@ -764,7 +774,7 @@ export function CustomerDetailPanel({
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
                               <span className="text-sm font-semibold">Lead #{activeLead.id}</span>
-                              <span className="text-xs text-muted-foreground capitalize">{activeLead.source.replace("_", " ")}</span>
+                              <span className="text-xs text-muted-foreground">{sourceLabel(activeLead.source)}</span>
                             </div>
                             {activeLead.requirement && (
                               <p className="mt-0.5 truncate text-xs text-muted-foreground">{activeLead.requirement}</p>
@@ -803,7 +813,7 @@ export function CustomerDetailPanel({
                       )}
                       {latestLead?.source && (
                         <span className="text-[10px] text-muted-foreground">
-                          Source <strong className="font-semibold text-foreground capitalize">{latestLead.source.replace("_", " ")}</strong>
+                          Source <strong className="font-semibold text-foreground">{sourceLabel(latestLead.source)}</strong>
                         </span>
                       )}
                       {leads.length > 0 && (
@@ -886,7 +896,7 @@ export function CustomerDetailPanel({
                             <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-border">
                               <div className={cn("h-full rounded-full transition-all", rs.bar)} style={{ width: `${rs.progress}%` }} />
                             </div>
-                            <span className="text-[10px] text-muted-foreground capitalize">{l.source.replace("_", " ")}</span>
+                            <span className="text-[10px] text-muted-foreground">{sourceLabel(l.source)}</span>
                           </div>
                         </div>
                       );
@@ -1008,7 +1018,8 @@ export function CustomerDetailPanel({
                 )}
               </div>
             </div>
-            <div className="mt-5"><CustomFieldsCard entity="contact" id={contactId} /></div>
+            <div className="mt-5"><CustomFieldsCard entity="contact" id={contactId} builtins={customerBuiltins(c)} /></div>
+            <CustomerPriceBook contactId={contactId} />
             <div className="mt-5 flex flex-col gap-4 empty:hidden"><RelatedRecords kind="customer" id={contactId} label={name} className="border border-border bg-surface p-4" /></div>
           </TabsContent>
 
@@ -1180,6 +1191,7 @@ export function CustomerDetailPanel({
                       })}
                     </div>
                   )}
+                  <LoadOlderNotes notes={olderNotes} />
                 </div>
               );
             })()}
@@ -1238,11 +1250,11 @@ export function CustomerDetailPanel({
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                   {([
                     ["Invoices", String(account.data.invoices), "Total sent", "bg-accent"],
-                    ["Invoiced", account.data.invoiced ? formatCurrencyINR(Number(account.data.invoiced)) : "—", "Lifetime value", "bg-blue-500"],
-                    ["Paid", account.data.paid ? formatCurrencyINR(Number(account.data.paid)) : "—", "Received", "bg-emerald-500"],
-                    ["Credited", account.data.credited ? formatCurrencyINR(Number(account.data.credited)) : "—", "Credit notes", "bg-violet-500"],
-                    ["Due", account.data.due ? formatCurrencyINR(Number(account.data.due)) : "—", "Outstanding", "bg-amber-500"],
-                  ] as const).map(([label, value, desc, dot]) => (
+                    ["Invoiced", account.data.invoiced ? formatCurrencyINR(Number(account.data.invoiced), false) : "—", "Lifetime value", "bg-blue-500"],
+                    ["Paid", account.data.paid ? formatCurrencyINR(Number(account.data.paid), false) : "—", "Received", "bg-emerald-500"],
+                    ["Credited", account.data.credited ? formatCurrencyINR(Number(account.data.credited), false) : "—", "Credit notes", "bg-violet-500"],
+                    ["Due", account.data.due ? formatCurrencyINR(Number(account.data.due), false) : "—", "Outstanding", "bg-amber-500"],
+                  ] as const).filter(([label]) => account.data?.full || label === "Invoices").map(([label, value, desc, dot]) => (
                     <div key={label} className="rounded-lg border border-border bg-surface px-4 py-3.5">
                       <div className="flex items-center gap-1.5">
                         <span className={cn("size-1.5 rounded-full", dot)} />
@@ -1253,6 +1265,9 @@ export function CustomerDetailPanel({
                     </div>
                   ))}
                 </div>
+                {!account.data.full && (
+                  <p className="text-xs text-muted-foreground">Amounts need Finance access, so they are not shown here. Ask Finance whether {name} has paid.</p>
+                )}
 
                 {/* Overdue alert */}
                 {account.data.overdueInvoices > 0 && (
@@ -1265,7 +1280,7 @@ export function CustomerDetailPanel({
                       <span className="text-xs text-muted-foreground">· oldest {account.data.oldestOverdueDays} days ago</span>
                     </div>
                     {account.data.overdue && Number(account.data.overdue) > 0 && (
-                      <div className="mt-1 text-lg font-bold tabular-nums text-danger">{formatCurrencyINR(Number(account.data.overdue))} overdue</div>
+                      <div className="mt-1 text-lg font-bold tabular-nums text-danger">{formatCurrencyINR(Number(account.data.overdue), false)} overdue</div>
                     )}
                   </div>
                 )}
@@ -1283,14 +1298,14 @@ export function CustomerDetailPanel({
                     )}
                   </div>
                   <div className="grid gap-px sm:grid-cols-2">
-                    <div className="flex items-center gap-3 px-4 py-3 border-b border-border sm:border-r">
+                    {!arrange.off("payment_terms") && <div className="flex items-center gap-3 px-4 py-3 border-b border-border sm:border-r">
                       <CreditCard className="size-4 text-muted-foreground" />
                       <div>
                         <p className="text-[10px] text-muted-foreground">Payment terms</p>
                         <p className="text-sm font-medium">{c.paymentTerms || "Not set"}</p>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-3 px-4 py-3 border-b border-border">
+                    </div>}
+                    {!arrange.off("credit_limit") && <div className="flex items-center gap-3 px-4 py-3 border-b border-border">
                       <IndianRupee className="size-4 text-muted-foreground" />
                       <div>
                         <p className="text-[10px] text-muted-foreground">Credit limit</p>
@@ -1303,15 +1318,15 @@ export function CustomerDetailPanel({
                           )}
                         </p>
                       </div>
-                    </div>
-                    {!fields.hidden("gstin") && <div className="flex items-center gap-3 px-4 py-3 border-b border-border sm:border-b-0 sm:border-r">
+                    </div>}
+                    {!fields.hidden("gstin") && !arrange.off("gstin") && <div className="flex items-center gap-3 px-4 py-3 border-b border-border sm:border-b-0 sm:border-r">
                       <Building2 className="size-4 text-muted-foreground" />
                       <div>
                         <p className="flex items-center gap-1 text-[10px] text-muted-foreground">GSTIN{fields.readOnly("gstin") && <FieldLock label="GSTIN" />}</p>
                         <p className="text-sm font-medium font-mono">{c.gstin || "Not provided"}</p>
                       </div>
                     </div>}
-                    {!fields.hidden("address") && <div className="flex items-center gap-3 px-4 py-3">
+                    {!fields.hidden("address") && !arrange.off("place_of_supply") && <div className="flex items-center gap-3 px-4 py-3">
                       <Settings className="size-4 text-muted-foreground" />
                       <div>
                         <p className="flex items-center gap-1 text-[10px] text-muted-foreground">Place of supply{fields.readOnly("address") && <FieldLock label="Address" />}</p>
@@ -1413,27 +1428,49 @@ export function CustomerDetailPanel({
             <DialogDescription>Update customer details and billing information.</DialogDescription>
           </DialogHeader>
           <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void saveContact(); }}>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="edit-name">Name</Label>
-                <Input id="edit-name" value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="edit-company">Company</Label>
-                <Input id="edit-company" value={editForm.company} onChange={(e) => setEditForm({ ...editForm, company: e.target.value })} />
-              </div>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {!fields.hidden("phone") && <div className="space-y-1.5">
-                <Label htmlFor="edit-phone" className="flex items-center gap-1">Phone{fields.readOnly("phone") && <FieldLock label="Phone number" />}</Label>
-                <Input id="edit-phone" value={editForm.phone} disabled={fields.readOnly("phone")} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} />
-              </div>}
-              {!fields.hidden("email") && <div className="space-y-1.5">
-                <Label htmlFor="edit-email" className="flex items-center gap-1">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</Label>
-                <Input id="edit-email" type="email" value={editForm.email} disabled={fields.readOnly("email")} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} />
-              </div>}
-            </div>
-            <div className="border-t border-border pt-3">
+            {(() => {
+              // The page layout can move these into named sections (drawn below) or leave some off.
+              const { home } = arrange;
+              const billingRow = (key: keyof BillingForm) => (
+                <BillingFields idPrefix="edit" only={[key]} value={billing} onChange={setBilling} errors={billingProblems}
+                  gstinHint={editForm.company.trim() ? undefined : "Add the company or trade name first to record a GSTIN."}
+                  access={{ gstin: fields.access("gstin"), placeOfSupply: fields.access("address") }} />
+              );
+              const controls: Record<string, ReactNode> = {
+                name: <div className="space-y-1.5">
+                  <Label htmlFor="edit-name">Name</Label>
+                  <Input id="edit-name" value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
+                </div>,
+                company: !arrange.off("company") && <div className="space-y-1.5">
+                  <Label htmlFor="edit-company">Company</Label>
+                  <Input id="edit-company" value={editForm.company} onChange={(e) => setEditForm({ ...editForm, company: e.target.value })} />
+                </div>,
+                phone: !fields.hidden("phone") && !arrange.off("phone") && <div className="space-y-1.5">
+                  <Label htmlFor="edit-phone" className="flex items-center gap-1">Phone{fields.readOnly("phone") && <FieldLock label="Phone number" />}</Label>
+                  <Input id="edit-phone" value={editForm.phone} disabled={fields.readOnly("phone")} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} />
+                </div>,
+                email: !fields.hidden("email") && !arrange.off("email") && <div className="space-y-1.5">
+                  <Label htmlFor="edit-email" className="flex items-center gap-1">Email{fields.readOnly("email") && <FieldLock label="Email address" />}</Label>
+                  <Input id="edit-email" type="email" value={editForm.email} disabled={fields.readOnly("email")} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} />
+                </div>,
+                gstin: !arrange.off("gstin") && !fields.hidden("gstin") && billingRow("gstin"),
+                place_of_supply: !arrange.off("place_of_supply") && !fields.hidden("address") && billingRow("placeOfSupply"),
+                payment_terms: !arrange.off("payment_terms") && billingRow("paymentTerms"),
+                credit_limit: !arrange.off("credit_limit") && billingRow("creditLimit"),
+              };
+              return <>
+                {(home("name") || home("company")) && <div className="grid gap-3 sm:grid-cols-2">
+                  {home("name") && controls.name}
+                  {home("company") && controls.company}
+                </div>}
+                {(home("phone") || home("email")) && <div className="grid gap-3 sm:grid-cols-2">
+                  {home("phone") && controls.phone}
+                  {home("email") && controls.email}
+                </div>}
+                <LayoutFormSections arrangement={arrange} controls={controls} />
+              </>;
+            })()}
+            {BILLING_KEYS.some(([key]) => arrange.home(key)) && <div className="border-t border-border pt-3">
               <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
                 {c.billingOn === "company" && c.company ? `Billing for ${c.company}` : "Billing"}
               </p>
@@ -1444,13 +1481,14 @@ export function CustomerDetailPanel({
               </p>
               <BillingFields
                 idPrefix="edit"
+                only={BILLING_KEYS.filter(([key]) => arrange.home(key)).map(([, field]) => field)}
                 value={billing}
                 onChange={setBilling}
                 errors={billingProblems}
                 gstinHint={editForm.company.trim() ? undefined : "Add the company or trade name first to record a GSTIN."}
                 access={{ gstin: fields.access("gstin"), placeOfSupply: fields.access("address") }}
               />
-            </div>
+            </div>}
             <DialogFooter>
               <Button type="button" variant="ghost" onClick={() => setEditOpen(false)}>Cancel</Button>
               <Button type="submit" disabled={editSaving || billingBlocked}>{editSaving ? "Saving…" : "Save changes"}</Button>

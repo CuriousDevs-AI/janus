@@ -157,6 +157,8 @@ class RequestIn(BaseModel):
     requesterPhone: str = Field(default="", max_length=20)
     details: str = Field(default="", max_length=4000)
     contactId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
+    # Why the customer is the person asking although their email and phone differ (see _link).
+    linkReason: str | None = Field(default=None, max_length=500)
     verified: bool = False
     assigneeId: str | None = Field(default=None, pattern=r"^\d{1,18}$")
 
@@ -165,6 +167,7 @@ class RequestPatch(BaseModel):
     status: str | None = Field(default=None, pattern=r"^(open|in_progress|completed|rejected)$")
     assigneeId: str | None = Field(default=None, pattern=r"^(\d{1,18}|none)$")
     contactId: str | None = Field(default=None, pattern=r"^(\d{1,18}|none)$")
+    linkReason: str | None = Field(default=None, max_length=500)
     verified: bool | None = None
     dueOn: date | None = None
     resolution: str | None = Field(default=None, max_length=2000)
@@ -345,17 +348,56 @@ async def match_person(db: AsyncSession, tenant_id: int, email: str, phone: str)
     return None
 
 
+async def _link(
+    db: AsyncSession,
+    tenant_id: int,
+    contact_id: int,
+    requester: tuple[str, str, str],
+    reason: str | None,
+) -> tuple[Contact, str]:
+    """The customer a request is linked to, and the words for its history. A customer with
+    neither the requester's email nor their phone is linked only with a reason, which goes into
+    the history: otherwise one click would hand one person's data to another."""
+    from janus_api.crm.service import normalize_phone
+
+    contact = await _contact(db, tenant_id, contact_id)
+    name, email, phone = requester
+    given = [
+        ("email", email.strip().lower(), (contact.email or "").strip().lower()),
+        ("phone", normalize_phone(phone) if phone.strip() else "", contact.phone_e164 or ""),
+    ]
+    given = [item for item in given if item[1]]
+    words = f"linked to {contact.name or 'a customer'}"
+    if not given or any(theirs == asked for _, asked, theirs in given):
+        return contact, words
+    differs = [what for what, _, _ in given]
+    if " ".join(name.casefold().split()) != " ".join((contact.name or "").casefold().split()):
+        differs.insert(0, "name")
+    what = ", ".join(differs[:-1]) + f" and {differs[-1]}" if len(differs) > 1 else differs[0]
+    what += " differ" if len(differs) > 1 else " differs"
+    if not (reason and reason.strip()):
+        raise ApiError(
+            "link_mismatch",
+            f"{contact.name or 'This customer'} does not match the person asking: the {what}."
+            " Link them only if you are sure it is the same person, and say how you know.",
+            409,
+        )
+    return contact, f"{words} although the {what}: {reason.strip()}"
+
+
 async def create_request(
     db: AsyncSession, tenant_id: int, user: User, data: RequestIn, ip: str | None
 ) -> dict[str, Any]:
     settings = await settings_row(db, tenant_id)
+    email = str(data.requesterEmail).lower() if data.requesterEmail else ""
     contact_id = int(data.contactId) if data.contactId else None
+    linked = ""
     if contact_id is not None:
-        await _contact(db, tenant_id, contact_id)
+        requester = (data.requesterName, email, data.requesterPhone)
+        linked = (await _link(db, tenant_id, contact_id, requester, data.linkReason))[1]
     assignee = int(data.assigneeId) if data.assigneeId else None
     if assignee is not None:
         await _member(db, tenant_id, assignee)
-    email = str(data.requesterEmail).lower() if data.requesterEmail else ""
     r = PrivacyRequest(
         tenant_id=tenant_id,
         kind=data.kind,
@@ -373,7 +415,8 @@ async def create_request(
         created_by=user.id,
         notes=[],
     )
-    _note(r, user.id, user.name, f"Logged by {user.name}.", "event")
+    logged = f"Logged by {user.name}; {linked}." if linked else f"Logged by {user.name}."
+    _note(r, user.id, user.name, logged, "event")
     db.add(r)
     await db.flush()
     await db.refresh(r)
@@ -420,9 +463,8 @@ async def update_request(
     if data.contactId is not None:
         contact_id = None if data.contactId == "none" else int(data.contactId)
         if contact_id is not None:
-            words.append(
-                f"linked to {(await _contact(db, tenant_id, contact_id)).name or 'a customer'}"
-            )
+            requester = (r.requester_name, r.requester_email, r.requester_phone)
+            words.append((await _link(db, tenant_id, contact_id, requester, data.linkReason))[1])
         else:
             words.append("unlinked from the customer")
         r.contact_id = contact_id
@@ -686,8 +728,70 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             ["channel", "reason", "created_at"],
         ),
         "consentHistory": await consent_log.history(db, tenant_id, c.id),
+        "callRecordings": await _call_recordings(db, tenant_id, c.id, lead_ids),
     }
     return data
+
+
+AUDIO_NOTE = (
+    "The audio of these calls is not in this file. Ask us and we will send the recordings "
+    "we still hold."
+)
+
+
+async def _call_recordings(
+    db: AsyncSession, tenant_id: int, contact_id: int, lead_ids: list[int]
+) -> dict[str, Any]:
+    """The person's recorded calls (callintel): when, how long, the transcript and the summary.
+    The same calls erasure deletes (erasure_plan: call_recordings)."""
+    from janus_api.callintel.models import CallRecording
+
+    rows = (
+        await db.scalars(
+            select(CallRecording)
+            .where(
+                CallRecording.tenant_id == tenant_id,
+                or_(
+                    CallRecording.contact_id == contact_id,
+                    CallRecording.lead_id.in_(lead_ids or [0]),
+                ),
+            )
+            .order_by(CallRecording.id)
+        )
+    ).all()
+    speakers = {"agent": "Agent", "customer": "Customer", "S1": "Speaker 1", "S2": "Speaker 2"}
+    calls = []
+    for r in rows:
+        said = dict(r.summary or {})
+        said.pop("provider", None)
+        calls.append(
+            {
+                "id": str(r.id),
+                "recordedAt": _iso(r.created_at),
+                "provider": r.provider or ("browser" if r.source == "browser" else ""),
+                "direction": r.direction,
+                "answered": r.answered,
+                "callSeconds": r.call_seconds,
+                "status": r.status,
+                "language": r.language,
+                "audio": "held"
+                if r.storage_key
+                else "deleted"
+                if r.audio_deleted_at
+                else "not held",
+                "transcript": [
+                    {
+                        "start": s.get("start"),
+                        "end": s.get("end"),
+                        "speaker": speakers.get(str(s.get("speaker"))),
+                        "text": s.get("text"),
+                    }
+                    for s in r.segments or []
+                ],
+                "summary": said or None,
+            }
+        )
+    return {"note": AUDIO_NOTE if calls else None, "calls": calls}
 
 
 async def export_request(
@@ -732,6 +836,7 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
     from janus_api.calendars.models import Booking
     from janus_api.callintel.models import CallRecording
     from janus_api.calls.models import CustomerCall
+    from janus_api.crm.custom_objects import CustomRecordLink
     from janus_api.crm.models import CrmAttachment
     from janus_api.crm.quote_models import CrmQuote
     from janus_api.finance.models import FinanceInvoice
@@ -904,6 +1009,25 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             "delete",
         ),
         (
+            "custom_record_links",
+            "Links from custom records to the person, their leads and deals",
+            await _count(
+                db,
+                select(CustomRecordLink.id).where(
+                    CustomRecordLink.tenant_id == tenant_id,
+                    or_(
+                        (CustomRecordLink.target_type == "customer")
+                        & (CustomRecordLink.target_id == c.id),
+                        (CustomRecordLink.target_type == "lead")
+                        & CustomRecordLink.target_id.in_(leads0),
+                        (CustomRecordLink.target_type == "deal")
+                        & CustomRecordLink.target_id.in_(deal_ids or [0]),
+                    ),
+                ),
+            ),
+            "delete",
+        ),
+        (
             "lead_forms",
             "Original form submissions and imported rows",
             await _count(
@@ -969,6 +1093,7 @@ async def erase(
     from janus_api.core import blobstore
     from janus_api.crm.ai_record import RecordBrief
     from janus_api.crm.attachments import UPLOAD_DIR
+    from janus_api.crm.custom_objects import unlink_targets
     from janus_api.crm.email_tracking import EmailTracking
     from janus_api.crm.models import CrmAttachment
     from janus_api.crm.quote_models import CrmQuote
@@ -1190,6 +1315,11 @@ async def erase(
             ),
         )
     )
+    # Custom records stop pointing at the person, their leads and deals; a record that needed
+    # that link is marked for someone to look at.
+    await unlink_targets(db, tenant_id, "customer", [c.id])
+    await unlink_targets(db, tenant_id, "lead", lead_ids)
+    await unlink_targets(db, tenant_id, "deal", deal_ids)
     await db.execute(
         update(EmailTracking)
         .where(EmailTracking.tenant_id == tenant_id, EmailTracking.contact_id == c.id)

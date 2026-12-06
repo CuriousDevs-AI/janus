@@ -17,7 +17,26 @@ export const businessModels: Record<Chosen, { name: string; hint: string; sales:
 };
 export const businessOrder = Object.keys(businessModels) as Chosen[];
 
-export const businessName = (item: PortfolioCompany) => item.businessModel ? businessModels[item.businessModel].name : "Kind of business not set";
+/** A company's kind of business; while none is chosen, the industry the Owner gave. */
+export const businessName = (item: PortfolioCompany) => item.businessModel ? businessModels[item.businessModel].name : item.industry || "Kind of business not chosen";
+
+/** What a company is, in one line: "Manufacturing · Textile manufacturing", the industry alone
+ * while no kind of business is chosen. */
+export const businessLine = (item: PortfolioCompany) => [item.businessModel ? businessModels[item.businessModel].name : null, item.industry || null].filter(Boolean).join(" · ") || "Kind of business not chosen";
+
+/** Words in an industry that say which kind of business it is ("Textile manufacturing" is manufacturing). */
+const industryWords: [RegExp, Chosen][] = [
+  [/\b(manufactur|factory|mills?\b|production|fabricat)/i, "manufacturing"],
+  [/\b(import|export)/i, "import_export"],
+  [/\b(retail|shops?\b|stores?\b|e-?commerce)/i, "retail"],
+  [/\b(warehous|storage|cold chain)/i, "warehousing"],
+  [/\b(holding|investment)/i, "holding"],
+  [/\b(trad(e|ing)|distribut|wholesale|dealer|stockist)/i, "trading"],
+  // "IT" only as a word: as letters it is in "Biscuit", "Fruit" and "Hospitality".
+  [/\b(service|agency|consult|software|it\b|information technology|staffing|logistics|marketing)/i, "services"],
+];
+/** The kind of business an industry suggests, to start the choice from; "" when none fits. */
+export const suggestedModel = (industry: string): BusinessModel => industryWords.find(([words]) => words.test(industry))?.[1] ?? "";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
 
@@ -77,7 +96,8 @@ export function focus(item: PortfolioCompany): { measures: Measure[]; notRecorde
     };
     default: return {
       measures: [m.sales(), m.margin(), m.owed(), m.stock()],
-      notRecorded: item.businessModel ? [] : ["Choose what kind of business this is (Edit details), and the measures that fit it will lead here."],
+      // With no kind chosen, the company page's own description asks for it.
+      notRecorded: [],
     };
   }
 }

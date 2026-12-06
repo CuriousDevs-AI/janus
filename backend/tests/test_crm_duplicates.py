@@ -78,7 +78,8 @@ async def test_same_person_twice_is_found_and_merged_into_one(
     # Opening the page finds nothing new and writes nothing: the worker looks.
     assert (await client.get("/v1/duplicates/contact", headers=owner.headers)).json() == []
     async with admin_engine.begin() as db:
-        assert await db.scalar(text("SELECT count(*) FROM crm_duplicate_groups")) == 0
+        mine = text("SELECT count(*) FROM crm_duplicate_groups WHERE tenant_id = :t")
+        assert await db.scalar(mine, {"t": owner.tenant_id}) == 0
     groups = await _scan(client, owner, worker)
     assert len(groups) == 1 and groups[0]["matchField"] == "name_company"
     ids = {e["id"] for e in groups[0]["entities"]}

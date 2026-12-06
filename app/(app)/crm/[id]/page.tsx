@@ -23,6 +23,7 @@ import { MetricCard } from "@/components/shared/metric-card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useFieldAccess } from "@/lib/field-access";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
@@ -43,6 +44,8 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
   const team = useApi<Person[]>(canManage ? "/members/directory" : null);
   const stats = useApi<AnalyticsSummary>(`/crm/analytics/summary?crm_id=${id}&cmp=none`);
   const pipeline = useApi<AnalyticsPipeline>(`/crm/analytics/pipeline?crm_id=${id}`);
+  // A role that hides deal value gets counts only; the server sends no money.
+  const valueHidden = useFieldAccess().hidden("amount");
 
   const [editingGeneral, setEditingGeneral] = useState(false);
   const [editingStages, setEditingStages] = useState(false);
@@ -188,9 +191,9 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
           delta={s ? `+${s.current.leadsIn} this month` : undefined}
           trend={s && s.current.leadsIn > 0 ? "up" : undefined} />
         <MetricCard label="Open deals" value={String(s?.now.openDeals ?? ws.dealCount ?? 0)}
-          delta={s ? `${formatCurrencyINR(Number(s.now.openValue))} pipeline` : undefined} />
+          delta={s ? (valueHidden ? "Value hidden for your role" : `${formatCurrencyINR(Number(s.now.openValue))} pipeline`) : undefined} />
         <MetricCard label="Won this month" value={String(s?.current.dealsWon ?? 0)}
-          delta={s ? formatCurrencyINR(Number(s.current.wonValue)) : undefined} trend={s && Number(s.current.wonValue) > 0 ? "up" : undefined} />
+          delta={s ? (valueHidden ? "Value hidden for your role" : formatCurrencyINR(Number(s.current.wonValue))) : undefined} trend={s && s.current.dealsWon > 0 ? "up" : undefined} />
         <MetricCard label="Win rate this month" value={s?.current.winRate != null ? `${s.current.winRate}%` : "—"}
           delta={s?.current.cycleMedianDays != null ? `${Math.round(s.current.cycleMedianDays)}d median cycle` : undefined} />
       </div>
@@ -243,7 +246,7 @@ export default function CrmDetailPage({ params }: { params: Promise<{ id: string
                       />
                     </div>
                     <span className="w-6 text-right text-[11px] font-medium tabular-nums">{line.deals}</span>
-                    <span className="w-16 text-right text-[9px] text-muted-foreground tabular-nums">{formatCurrencyINR(Number(line.value))}</span>
+                    {!valueHidden && <span className="w-16 text-right text-[9px] text-muted-foreground tabular-nums">{formatCurrencyINR(Number(line.value))}</span>}
                   </Link>
                 );
               })}

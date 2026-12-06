@@ -17,7 +17,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.portfolio import schemas
-from janus_api.portfolio.access import enter_company
+from janus_api.portfolio.access import EDITS_MONEY, enter_company
 from janus_api.portfolio.models import CompanyDocument, CompanyDocumentFile
 
 SOON = 30
@@ -145,7 +145,7 @@ async def save(
     if data.issuedOn and data.expiresOn and data.expiresOn < data.issuedOn:
         raise ApiError("invalid_dates", "A document cannot expire before it was issued.", 422)
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         if document_id is None:
             since = datetime.now(UTC) - timedelta(hours=1)
             recent = await db.scalar(
@@ -194,7 +194,7 @@ async def remove(
     ip: str | None,
 ) -> None:
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         row = await db.get(CompanyDocument, int(document_id)) if document_id.isdigit() else None
         if row is None or row.tenant_id != tenant_id:
             raise ApiError("not_found", "Document not found.", 404)
@@ -232,7 +232,7 @@ async def attach_file(
     stem = base.rsplit(".", 1)[0] if "." in base else base
     name = f"{(stem or 'document')[: 200 - len(extension)]}{extension}"
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         row = await _document(db, tenant_id, document_id)
         await db.execute(
             delete(CompanyDocumentFile).where(CompanyDocumentFile.document_id == row.id)
@@ -294,7 +294,7 @@ async def remove_file(
     ip: str | None,
 ) -> None:
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         row = await _document(db, tenant_id, document_id)
         if row.id not in await _files(db, [row.id]):
             raise ApiError("not_found", "This document has no file.", 404)

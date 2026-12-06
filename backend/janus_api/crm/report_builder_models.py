@@ -27,6 +27,8 @@ class BuilderReport(Base):
     # Emailed daily, weekly (Mondays) or monthly (the 1st) at 9 in the morning in India.
     schedule_frequency: Mapped[str | None] = mapped_column(String(10))
     schedule_recipients: Mapped[list[int]] = mapped_column(JSONB, default=list)
+    # What each emailed copy carries as a file: none, csv, pdf or both (built per recipient).
+    schedule_attach: Mapped[str] = mapped_column(String(4), default="none", server_default="none")
     next_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_problem: Mapped[str | None] = mapped_column(String(500))

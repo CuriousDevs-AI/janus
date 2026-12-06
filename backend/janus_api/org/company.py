@@ -43,9 +43,8 @@ from janus_api.org.schemas import (
     business_hours_of as _hours,
 )
 from janus_api.org.service import membership
-from janus_api.portfolio import schemas as portfolio
-from janus_api.portfolio.compliance import plan as compliance
-from janus_api.portfolio.models import CompanyRegistration, ComplianceProfile
+from janus_api.portfolio import overview as portfolio
+from janus_api.portfolio import service as portfolio_service
 
 router = APIRouter(tags=["Company profile"])
 SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
@@ -144,44 +143,14 @@ class CompanyProfileUpdate(BaseModel):
         return value
 
 
-async def _registration_row(db: AsyncSession, tenant_id: int) -> CompanyRegistration | None:
-    row: CompanyRegistration | None = await db.scalar(
-        select(CompanyRegistration).where(CompanyRegistration.tenant_id == tenant_id)
-    )
-    return row
-
-
-async def _gstin_and_missing(
-    db: AsyncSession, tenant_id: int, registration: portfolio.Registration | None
-) -> tuple[str | None, list[str]]:
-    """The GSTIN on the filing plan and what this one company's record lacks. Only this company is
-    read: the Portfolio summary computes every company and is far too heavy for this page."""
-    profile = await db.scalar(
-        select(ComplianceProfile).where(ComplianceProfile.tenant_id == tenant_id)
-    )
-    plan = (
-        portfolio.CompliancePlan(
-            gstin=profile.gstin,
-            gstFiling=profile.gst_filing,
-            tds=profile.tds,
-            pfEsi=profile.pf_esi,
-            company=profile.company,
-        )
-        if profile
-        else portfolio.CompliancePlan()
-    )
-    gaps = compliance.gaps(plan, registration, 0, False)
-    return plan.gstin, [gap.text for gap in gaps if gap.kind == "missing"]
-
-
 async def read_profile(db: AsyncSession, actor: Actor) -> CompanyProfileOut:
     tenant_id = actor.session.tenant_id
     tenant = await db.get(Tenant, tenant_id)
     if tenant is None:
         raise ApiError("not_found", "Company not found.", 404)
     can_edit = "settings:manage" in actor.permissions
-    registration = compliance.registration_out(await _registration_row(db, tenant_id))
-    gstin, missing = await _gstin_and_missing(db, tenant_id, registration)
+    registration = await portfolio.registration(db, tenant_id)
+    gstin, missing = await portfolio.filing_gaps(db, tenant_id, registration)
     return CompanyProfileOut(
         id=str(tenant.id),
         name=tenant.name,
@@ -238,19 +207,7 @@ async def update_profile(
         tenant.business_hours = {**(tenant.business_hours or {}), **data.businessHours.model_dump()}
         changed.append("businessHours")
     if data.registration is not None:
-        reg = data.registration
-        row = await _registration_row(db, tenant_id)
-        if row is None:
-            row = CompanyRegistration(tenant_id=tenant_id, updated_by=user_id, directors=[])
-            db.add(row)
-        row.entity_type, row.legal_name, row.cin = reg.entityType, reg.legalName, reg.cin
-        row.pan, row.tan, row.epf_code, row.esi_code = reg.pan, reg.tan, reg.epfCode, reg.esiCode
-        row.pt_state, row.udyam, row.incorporated_on = reg.ptState, reg.udyam, reg.incorporatedOn
-        row.registered_address = reg.registeredAddress
-        row.website, row.email, row.phone = reg.website, reg.email, reg.phone
-        row.city, row.state = reg.city, reg.state
-        row.directors = [item.model_dump() for item in reg.directors]
-        row.updated_by, row.updated_at = user_id, now()
+        await portfolio_service.save_registration(db, tenant_id, user_id, data.registration)
         changed.append("registration")
     if changed:
         record(
@@ -270,10 +227,8 @@ async def update_profile(
                 ip=request_ip(request),
                 details={"name": tenant.name},
             )
+    # The audit rows above drop every kept Portfolio summary that shows this company.
     await db.flush()
-    from janus_api.portfolio.summary import invalidate_summary
-
-    invalidate_summary(user_id)
     return await read_profile(db, actor)
 
 

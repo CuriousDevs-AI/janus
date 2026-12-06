@@ -18,6 +18,7 @@ import { useAutoAway, useCallStatus, useStatusExpiry } from "@/lib/hooks/use-aut
 import { useProfileStore } from "@/lib/stores/profile-store";
 import { loadAndApplyAppearance } from "@/lib/appearance";
 import { PwaRuntime } from "@/components/pwa/pwa-runtime";
+import { PendingCallUploads } from "@/components/calls/call-recorder";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
@@ -148,6 +149,7 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
       <AnnouncementWatcher />
       <StatusAutoManager />
       <PwaRuntime />
+      <PendingCallUploads />
     </div>
   );
 }

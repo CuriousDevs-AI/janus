@@ -25,7 +25,7 @@ from janus_api.audit.service import record
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
-from janus_api.knowledge.areas import COMPANY, TOPIC_AREA
+from janus_api.knowledge.overview import COMPANY, TOPIC_AREA
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
 from janus_api.portfolio import ai_keys, knowledge, schemas
@@ -241,8 +241,9 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
             )
             add(
                 n,
-                f"{n} money in from customers {inr(now.moneyIn)}, out to suppliers"
-                f" {inr(now.moneyOut)} this period.",
+                f"{n} money in from customers {inr(now.moneyIn)}; money out {inr(now.moneyOut)}"
+                f" this period, of which {inr(now.paidToSuppliers)} paid to suppliers against"
+                " bills and the rest expenses paid from the bank and petty-cash top-ups.",
             )
         if c.gst:
             last = c.gst.lastMonth
@@ -311,22 +312,30 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
         )
         add(
             n,
-            f"{n} open deals: {c.crm.openDeals} worth {inr(c.crm.pipelineValue)}; won all time"
-            f" {c.crm.wonDeals} worth {inr(c.crm.wonValue)}.",
+            f"{n} open deals: {c.crm.openDeals}; won all time {c.crm.wonDeals}. Deal value is"
+            " hidden for your role, so no rupee figure for deals is given."
+            if c.dealValueHidden
+            else f"{n} open deals: {c.crm.openDeals} worth {inr(c.crm.pipelineValue)}; won all"
+            f" time {c.crm.wonDeals} worth {inr(c.crm.wonValue)}.",
         )
         crm = c.crm
         earliest = "; ".join(f"{item.name} ({item.on})" for item in crm.followUpList[:5])
         add(
             n,
-            f"{n} lead follow-ups due today: {crm.followUpsToday}; overdue (date passed):"
+            f"{n} follow-ups (calls, meetings and tasks) due today: {crm.followUpsToday}; overdue"
+            f" (day passed, with leads past their follow-up date and no task):"
             f" {crm.followUpsOverdue}" + (f". Earliest due: {earliest}" if earliest else "") + ".",
         )
         if c.money is not None:
             # Worked out only for a role with money; without it the count is not known.
             add(
                 n,
-                f"{n} deals won this period with no invoice raised yet: {c.wonNotInvoiced},"
-                f" worth {inr(c.wonNotInvoicedValue)}.",
+                f"{n} deals won this period with no invoice raised yet: {c.wonNotInvoiced}"
+                + (
+                    "."
+                    if c.wonNotInvoicedValue is None
+                    else f", worth {inr(c.wonNotInvoicedValue)}."
+                ),
             )
         for customer in c.customers[:3]:
             add(

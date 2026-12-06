@@ -103,7 +103,10 @@ export function GroupLine({ money, color, onOpen }: { money: boolean; color: Map
   // Twice the range: the second half is now, the first half the same range before.
   const data = usePortfolioApi<PortfolioTrends>(`/portfolio/trends?unit=${unit}&count=${count * 2}`, { keepPrevious: true });
   const pick = (point: Point | undefined) => point ? money ? n(point.netSales) : n(point.wonValue) : 0;
-  const companies = data.data?.companies ?? [];
+  // Value won is left out for a company whose deal value this person's CRM role hides.
+  const all = data.data?.companies ?? [];
+  const companies = money ? all : all.filter((company) => !company.dealValueHidden);
+  const unvalued = all.length - companies.length;
   const on = companies.filter((company) => !off.includes(company.id));
   const rows = data.data ? data.data.labels.slice(count).map((label, index) => ({
     label,
@@ -119,7 +122,7 @@ export function GroupLine({ money, color, onOpen }: { money: boolean; color: Map
   const stretch = ({ "1M": "last 30 days", "3M": "last 13 weeks", "6M": "last 6 months", "1Y": "last 12 months" } as Record<string, string>)[range[0]];
   return <SectionCard title={money ? "Group sales" : "Group value won"} description={`${money ? "Invoiced before GST, every company as it recorded them (sales between your companies included)" : "Deals won, all companies together"}, over the ${stretch}, against the same stretch just before (the dashed marks). Not the period chosen above.`} action={<div role="group" aria-label="Range" className="flex gap-1">{ranges.map((entry) => <Button key={entry[0]} size="sm" variant={range[0] === entry[0] ? "default" : "outline"} aria-pressed={range[0] === entry[0]} onClick={() => setRange(entry)}>{entry[0]}</Button>)}</div>}>
     {data.loading ? <div role="status" aria-label="Loading" className="h-[316px] animate-pulse rounded-md bg-surface-2" /> : data.error ? <p role="alert" className="text-sm text-danger">{data.error}</p> : <div className={`transition-opacity ${data.stale ? "opacity-50" : ""}`}>
-      <div className="mb-3 flex flex-wrap items-baseline gap-3"><span className="text-2xl font-semibold tabular-nums">{inr(now)}</span><Delta now={now} before={before} />{off.length > 0 && <span className="text-xs text-muted-foreground">{on.length} of {companies.length} companies</span>}{leader && nowOf(leader.id) > 0 && <button type="button" className="text-xs text-accent hover:underline" onClick={() => onOpen?.(leader.id)}>Most from {leader.name}</button>}</div>
+      <div className="mb-3 flex flex-wrap items-baseline gap-3"><span className="text-2xl font-semibold tabular-nums">{inr(now)}</span><Delta now={now} before={before} />{off.length > 0 && <span className="text-xs text-muted-foreground">{on.length} of {companies.length} companies</span>}{unvalued > 0 && <span className="text-xs text-muted-foreground">Leaves out {unvalued === 1 ? "1 company" : `${unvalued} companies`} where deal value is hidden for your role</span>}{leader && nowOf(leader.id) > 0 && <button type="button" className="text-xs text-accent hover:underline" onClick={() => onOpen?.(leader.id)}>Most from {leader.name}</button>}</div>
       <div role="group" aria-label="Companies in the chart" className="mb-3 flex flex-wrap gap-1.5">{companies.map((company) => { const shown = !off.includes(company.id); return <button key={company.id} type="button" aria-pressed={shown} title={shown ? "Leave this company out" : "Bring this company back"} onClick={() => toggle(company.id)} className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${shown ? "border-border bg-surface hover:bg-surface-2" : "border-dashed border-border text-muted-foreground line-through opacity-70 hover:opacity-100"}`}>
         <span aria-hidden className="size-2 rounded-full" style={{ background: shown ? color.get(company.id) ?? palette[0] : "var(--muted-foreground)" }} />{company.name}<span className="tabular-nums text-muted-foreground">{inr(nowOf(company.id))}</span>
       </button>; })}</div>

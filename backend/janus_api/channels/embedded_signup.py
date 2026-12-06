@@ -16,9 +16,7 @@ from janus_api.whatsapp.meta import request
 def is_embedded_signup_enabled() -> bool:
     s = get_settings()
     return bool(
-        getattr(s, "meta_app_id", "")
-        and s.meta_secret
-        and getattr(s, "meta_es_config_id", "")
+        getattr(s, "meta_app_id", "") and s.meta_secret and getattr(s, "meta_es_config_id", "")
     )
 
 
@@ -27,7 +25,8 @@ def get_embedded_signup_config() -> dict:
     if not is_embedded_signup_enabled():
         raise ApiError(
             "embedded_signup_unavailable",
-            "Embedded Signup is not configured. Set META_APP_ID, META_APP_SECRET and META_ES_CONFIG_ID.",
+            "Embedded Signup is not configured. Set META_APP_ID, META_APP_SECRET, "
+            "and META_ES_CONFIG_ID.",
             503,
         )
     return {
@@ -92,12 +91,14 @@ async def exchange_code(code: str) -> dict:
         )
         for p in phones.get("data", []):
             if isinstance(p, dict):
-                phone_numbers.append({
-                    "id": p.get("id", ""),
-                    "displayPhone": p.get("display_phone_number", ""),
-                    "verifiedName": p.get("verified_name", ""),
-                    "qualityRating": p.get("quality_rating", ""),
-                })
+                phone_numbers.append(
+                    {
+                        "id": p.get("id", ""),
+                        "displayPhone": p.get("display_phone_number", ""),
+                        "verifiedName": p.get("verified_name", ""),
+                        "qualityRating": p.get("quality_rating", ""),
+                    }
+                )
 
     return {
         "accessToken": access_token,

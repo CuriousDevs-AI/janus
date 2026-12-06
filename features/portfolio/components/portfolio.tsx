@@ -112,8 +112,10 @@ export function Portfolio() {
     return () => window.removeEventListener("janus:setup-changed", refresh);
   }, [setupStatus.reload]);
   const effectiveView = view === "companies" && !setupDone && owner ? "setup" : view;
-  const [title, base] = titles[effectiveView] ?? titles.overview;
-  const description = !owner && view === "overview" ? "Every company shared with you, at a glance." : base;
+  // A view the Portfolio does not have shows the Overview, with the Overview's words for this person.
+  const shownView = Object.hasOwn(titles, effectiveView) ? effectiveView : "overview";
+  const [title, base] = titles[shownView];
+  const description = !owner && shownView === "overview" ? "Every company shared with you, at a glance." : base;
   const list = (summary.data?.companies ?? []).map((item) => preview === "group_analyst" ? withoutMoney(item) : item);
   const withMoney = list.filter((item): item is WithMoney => item.money !== null);
 

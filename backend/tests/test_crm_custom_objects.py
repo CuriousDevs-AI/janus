@@ -503,3 +503,85 @@ async def test_page_layouts(client: httpx.AsyncClient, mailbox: Mailbox) -> None
     assert (await client.get("/v1/page-layouts/object-nothing", headers=h)).status_code == 404
     events = (await client.get("/v1/audit/events?area=sales", headers=h)).json()["events"]
     assert {"crm.page_layout.updated", "crm.page_layout.reset"} <= {e["action"] for e in events}
+
+
+async def test_page_layouts_arrange_built_in_fields(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    h = owner.headers
+    made = await client.post(
+        "/v1/custom-fields",
+        headers=h,
+        json={"entityType": "contact", "fieldName": "Fabric", "fieldType": "text"},
+    )
+    fabric = made.json()["id"]
+
+    # The default is today's page: built-in fields all in their usual place, none hidden.
+    default = (await client.get("/v1/page-layouts/customer", headers=rep)).json()
+    assert default["isDefault"] is True
+    assert [f["label"] for f in default["sections"][0]["fields"]] == ["Fabric"]
+    assert default["hidden"] == []
+    standard = {f["ref"]: f for f in default["standard"]}
+    assert {"bi:name", "bi:phone", "bi:gstin", "bi:place_of_supply"} <= set(standard)
+    assert standard["bi:name"]["required"] is True and standard["bi:gstin"]["builtin"] is True
+    deal = (await client.get("/v1/page-layouts/deal", headers=rep)).json()
+    assert {"bi:amount", "bi:expected_close", "bi:stage"} <= {f["ref"] for f in deal["standard"]}
+
+    # Built-in fields sit in sections beside custom ones; one is hidden from the page.
+    body = {
+        "sections": [
+            {"title": "Billing", "fields": ["bi:gstin", f"cf:{fabric}", "bi:place_of_supply"]},
+            {"title": "Reach", "fields": ["bi:phone"]},
+        ],
+        "hidden": ["bi:credit_limit"],
+    }
+    by_rep = await client.put("/v1/page-layouts/customer", headers=rep, json=body)
+    assert by_rep.status_code == 403
+    saved = await client.put("/v1/page-layouts/customer", headers=h, json=body)
+    assert saved.status_code == 200, saved.text
+    got = (await client.get("/v1/page-layouts/customer", headers=rep)).json()
+    assert got["isDefault"] is False
+    assert [[f["ref"] for f in s["fields"]] for s in got["sections"]] == [
+        ["bi:gstin", f"cf:{fabric}", "bi:place_of_supply"],
+        ["bi:phone"],
+    ]
+    assert [f["ref"] for f in got["hidden"]] == ["bi:credit_limit"]
+    rest = {f["ref"] for f in got["standard"]}
+    assert "bi:email" in rest and "bi:gstin" not in rest and "bi:credit_limit" not in rest
+
+    async def refused(record_type: str, layout: dict) -> bool:
+        put = await client.put(f"/v1/page-layouts/{record_type}", headers=h, json=layout)
+        return put.status_code == 422
+
+    empty = [{"title": "X", "fields": []}]
+    # A built-in field of another record type, or one Janus does not have, is refused.
+    assert await refused("customer", {"sections": [{"title": "X", "fields": ["bi:amount"]}]})
+    assert await refused("customer", {"sections": [{"title": "X", "fields": ["bi:nothing"]}]})
+    # Required fields cannot be hidden; only built-in fields can be; a field is hidden or placed.
+    assert await refused("customer", {"sections": empty, "hidden": ["bi:name"]})
+    assert await refused("deal", {"sections": empty, "hidden": ["bi:stage"]})
+    assert await refused("customer", {"sections": empty, "hidden": [f"cf:{fabric}"]})
+    both = {"sections": [{"title": "X", "fields": ["bi:phone"]}], "hidden": ["bi:phone"]}
+    assert await refused("customer", both)
+    # The refused saves changed nothing.
+    again = (await client.get("/v1/page-layouts/customer", headers=h)).json()
+    assert [f["ref"] for f in again["hidden"]] == ["bi:credit_limit"]
+    # A custom object has no built-in fields to place or hide.
+    assert (await client.post("/v1/custom-objects", headers=h, json=SITE_VISIT)).status_code == 201
+    obj = (await client.get("/v1/page-layouts/object-site_visit", headers=h)).json()
+    assert obj["standard"] == [] and obj["hidden"] == []
+    assert await refused("object-site_visit", {"sections": empty, "hidden": ["bi:phone"]})
+
+    # Required built-ins can still be moved; resetting brings back today's page.
+    moved = {"sections": [{"title": "Who", "fields": ["bi:name"]}], "hidden": ["bi:email"]}
+    lead = await client.put("/v1/page-layouts/lead", headers=h, json=moved)
+    assert lead.status_code == 200, lead.text
+    assert [f["ref"] for f in lead.json()["sections"][0]["fields"]] == ["bi:name"]
+    reset = (await client.delete("/v1/page-layouts/customer", headers=h)).json()
+    assert reset["isDefault"] is True and reset["hidden"] == []
+    assert [f["ref"] for f in reset["standard"]] == [f["ref"] for f in default["standard"]]
+    events = (await client.get("/v1/audit/events?area=sales", headers=h)).json()["events"]
+    updates = [e for e in events if e["action"] == "crm.page_layout.updated"]
+    assert any("Credit limit" in str(e.get("details")) for e in updates)

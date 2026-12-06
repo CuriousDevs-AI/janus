@@ -11,6 +11,17 @@ export interface HrPayslip {
   bankLast4: string; paymentReference: string | null;
 }
 
+/** On the payroll today: not archived and already joined. The same rule as the server's HR figures
+ * (backend/janus_api/hr/overview.py, people()), so headcount and monthly payroll agree on every screen. */
+export function onPayroll(employee: HrEmployee, today: string) {
+  return employee.status !== "archived" && (!employee.joiningDate || employee.joiningDate <= today);
+}
+
+/** The full monthly pay, before deductions, of these people: what Business Overview calls payroll a month. */
+export function monthlyPayroll(employees: HrEmployee[]) {
+  return employees.reduce((sum, item) => sum + (Number(item.salaryMonthly) || 0), 0);
+}
+
 /** The monthly pay in force for a month, using the revision history when there is one. */
 export function salaryFor(employee: HrEmployee, month: string) {
   const history = [...(employee.salaryHistory ?? [])].sort((a, b) => a.from.localeCompare(b.from));

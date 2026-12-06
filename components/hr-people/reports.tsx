@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrLifecycleStore } from "@/lib/stores/hr-lifecycle-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
-import { buildPayslip } from "@/lib/hr-payroll";
+import { buildPayslip, monthlyPayroll, onPayroll } from "@/lib/hr-payroll";
 import { HrEmpty, HrPanel, HrStats, HrTable, downloadHrCsv, hrCell, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDate } from "@/lib/format";
@@ -27,16 +27,16 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
   const { reviews } = useHrOperationsStore();
   const today = hrToday();
   const showPay = role === "owner" || role === "hr_manager" || role === "payroll_admin";
-  const people = employees.filter((item) => item.status !== "archived");
+  // Joiners still to start are onboarding, not yet headcount or payroll.
+  const staff = employees.filter((item) => item.status !== "archived");
+  const people = staff.filter((item) => onPayroll(item, today));
   const since = new Date(`${today}T12:00:00`); since.setDate(since.getDate() - 30);
   const from = since.toLocaleDateString("en-CA");
   const recent = attendance.filter((item) => item.date >= from && item.date <= today && (item.status === "present" || item.status === "late" || item.status === "absent"));
   const quarterStart = `${today.slice(0, 4)}-${String(Math.floor((Number(today.slice(5, 7)) - 1) / 3) * 3 + 1).padStart(2, "0")}-01`;
   const joined = people.filter((item) => item.joiningDate >= quarterStart && item.joiningDate <= today).length;
-  const month = payrollRuns[0] ? payrollRuns[0].id.replace(/^pay-/, "") : today.slice(0, 7);
-  const monthLabel = formatDate(`${month}-01`, { month: "long", year: "numeric" });
-  const gross = people.reduce((sum, item) => sum + (buildPayslip(item, month)?.gross ?? 0), 0);
-  const onboarding = people.filter((item) => item.status === "onboarding");
+  const payroll = monthlyPayroll(people);
+  const onboarding = staff.filter((item) => item.status === "onboarding");
   const openExits = exits.filter((item) => !["completed", "cancelled"].includes(item.status)).length;
   const doneExits = exits.filter((item) => item.status === "completed").length;
   const [tab, setTab] = React.useState<"overview" | "attendance" | "leave" | "recruitment" | "payroll">("overview");
@@ -60,8 +60,8 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
     const ids = new Set(team.map((item) => item.id));
     const att = recent.filter((item) => ids.has(item.employeeId));
     const actions = leaveRequests.filter((item) => ids.has(item.employeeId) && (item.status === "pending" || item.status === "needs_clarification")).length + payrollIssues.filter((item) => ids.has(item.employeeId) && item.status === "open").length + onboardingTasks.filter((item) => ids.has(item.employeeId) && item.status !== "done").length;
-    const pay = team.reduce((sum, item) => sum + (buildPayslip(item, month)?.gross ?? 0), 0);
-    return { department, people: team.length, attendance: pct(att.filter((item) => item.status !== "absent").length, att.length), attPresent: att.filter((a) => a.status === "present").length, attLate: att.filter((a) => a.status === "late").length, attAbsent: att.filter((a) => a.status === "absent").length, attTotal: att.length, actions, share: pct(pay, gross), pay };
+    const pay = monthlyPayroll(team);
+    return { department, people: team.length, attendance: pct(att.filter((item) => item.status !== "absent").length, att.length), attPresent: att.filter((a) => a.status === "present").length, attLate: att.filter((a) => a.status === "late").length, attAbsent: att.filter((a) => a.status === "absent").length, attTotal: att.length, actions, share: pct(pay, payroll), pay };
   });
   const headings = ["Department", "People", "Attendance (30 days)", "Open actions", ...(showPay ? ["Payroll share"] : [])];
 
@@ -131,7 +131,7 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
   const tabs = [["overview", "Overview"], ["attendance", "Attendance"], ["leave", "Leave"], ["recruitment", "Recruitment"], ...(showPay ? [["payroll", "Payroll & Cost"]] : [])] as const;
 
   return <div className="space-y-5">
-    <HrStats items={[{ label: "Headcount", value: people.length, hint: `${joined} joined this quarter` }, { label: "Attendance, last 30 days", value: pct(recent.filter((item) => item.status !== "absent").length, recent.length), hint: recent.length ? `${recent.length} records` : "No attendance records yet" }, ...(showPay ? [{ label: `Gross payroll, ${monthLabel}`, value: hrMoney(gross), hint: "Before approval" }] : []), { label: "Open candidates", value: candidates.filter((item) => !["accepted", "rejected"].includes(item.stage)).length, hint: "Screening to offer" }, { label: "Onboarding now", value: onboarding.length, hint: onboarding.length ? `${Math.round(onboarding.reduce((sum, item) => sum + item.onboardingPercent, 0) / onboarding.length)}% average progress` : "Nobody onboarding" }, { label: "Exits", value: `${openExits} open`, hint: `${doneExits} completed` }]} />
+    <HrStats items={[{ label: "Headcount", value: people.length, hint: `${joined} joined this quarter` }, { label: "Attendance, last 30 days", value: pct(recent.filter((item) => item.status !== "absent").length, recent.length), hint: recent.length ? `${recent.length} records` : "No attendance records yet" }, ...(showPay ? [{ label: "Monthly payroll", value: hrMoney(payroll), hint: "Full monthly pay, before deductions" }] : []), { label: "Open candidates", value: candidates.filter((item) => !["accepted", "rejected"].includes(item.stage)).length, hint: "Screening to offer" }, { label: "Onboarding now", value: onboarding.length, hint: onboarding.length ? `${Math.round(onboarding.reduce((sum, item) => sum + item.onboardingPercent, 0) / onboarding.length)}% average progress` : "Nobody onboarding" }, { label: "Exits", value: `${openExits} open`, hint: `${doneExits} completed` }]} />
 
     <div role="tablist" aria-label="Reports" className="flex w-fit gap-1 border border-border bg-surface-2 p-1">
       {tabs.map(([key, label]) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key as typeof tab)} className={`px-5 py-2 text-sm ${tab === key ? "bg-accent text-white" : "text-muted-foreground"}`}>{label}</button>)}
@@ -247,19 +247,19 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
 
     {tab === "payroll" && showPay && <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MiniStat label={`Gross payroll`} value={hrMoney(gross)} hint={monthLabel} />
+        <MiniStat label="Monthly payroll" value={hrMoney(payroll)} hint={`${people.length} people, full monthly pay`} />
         <MiniStat label="Expenses claimed" value={hrMoney(totalExpenses)} hint={`${expenseClaims.length} claims`} />
         <MiniStat label="Expenses paid" value={hrMoney(paidExpenses)} hint={totalExpenses ? `${pct(paidExpenses, totalExpenses)} of total` : "No claims"} />
         <MiniStat label="Pending settlement" value={hrMoney(pendingExpenses)} hint="Awaiting approval or payment" />
       </div>
 
       <div className="grid gap-5 xl:grid-cols-2">
-        <HrPanel title="Payroll cost by department" description={monthLabel}>
-          {deptRows.filter((r) => r.pay > 0).length ? <div className="space-y-3 px-5 py-4">{deptRows.filter((r) => r.pay > 0).sort((a, b) => b.pay - a.pay).map((r) => <div key={r.department} className="flex items-center gap-3"><span className="w-28 truncate text-xs text-muted-foreground">{r.department}</span><div className="h-5 flex-1 bg-surface-2"><div className="h-5 bg-accent" style={{ width: `${pctN(r.pay, gross)}%` }} /></div><span className="w-20 text-right text-xs font-medium">{hrMoney(r.pay)}</span></div>)}</div> : <HrEmpty>No payroll data.</HrEmpty>}
+        <HrPanel title="Payroll cost by department" description="Full monthly pay of the people on the payroll today">
+          {deptRows.filter((r) => r.pay > 0).length ? <div className="space-y-3 px-5 py-4">{deptRows.filter((r) => r.pay > 0).sort((a, b) => b.pay - a.pay).map((r) => <div key={r.department} className="flex items-center gap-3"><span className="w-28 truncate text-xs text-muted-foreground">{r.department}</span><div className="h-5 flex-1 bg-surface-2"><div className="h-5 bg-accent" style={{ width: `${pctN(r.pay, payroll)}%` }} /></div><span className="w-20 text-right text-xs font-medium">{hrMoney(r.pay)}</span></div>)}</div> : <HrEmpty>No payroll data.</HrEmpty>}
         </HrPanel>
 
         <HrPanel title="Payroll run history" description="Recent months">
-          {payrollRuns.length ? <HrTable headings={["Month", "Status", "Payslips"]}>{payrollRuns.slice(0, 6).map((run) => { const key = run.id.replace(/^pay-/, ""); return <tr key={run.id}><td className={`${hrCell} font-medium`}>{formatDate(`${key}-01`, { month: "long", year: "numeric" })}</td><td className={hrCell}><Badge variant={run.status === "locked" ? "success" : run.status === "approved" ? "accent" : "warning"} className="rounded-none capitalize">{run.status}</Badge></td><td className={hrCell}>{people.filter((e) => buildPayslip(e, key)).length}</td></tr>; })}</HrTable> : <HrEmpty>No payroll runs yet.</HrEmpty>}
+          {payrollRuns.length ? <HrTable headings={["Month", "Status", "Payslips"]}>{payrollRuns.slice(0, 6).map((run) => { const key = run.id.replace(/^pay-/, ""); return <tr key={run.id}><td className={`${hrCell} font-medium`}>{formatDate(`${key}-01`, { month: "long", year: "numeric" })}</td><td className={hrCell}><Badge variant={run.status === "locked" ? "success" : run.status === "approved" ? "accent" : "warning"} className="rounded-none capitalize">{run.status}</Badge></td><td className={hrCell}>{staff.filter((e) => buildPayslip(e, key)).length}</td></tr>; })}</HrTable> : <HrEmpty>No payroll runs yet.</HrEmpty>}
         </HrPanel>
       </div>
     </>}

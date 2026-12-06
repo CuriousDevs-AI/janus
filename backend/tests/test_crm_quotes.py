@@ -19,8 +19,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from janus_api.core import blobstore
-from janus_api.crm import gst
+from janus_api.core import blobstore, gst
 from janus_api.crm.quotes import fy_label
 from janus_api.crm.quotes import today as ist_today
 from janus_api.crm.quotes_jobs import expire_once, remind_once
@@ -915,6 +914,11 @@ async def test_the_customer_accepts_on_the_link_with_evidence(
     assert stored and stored != token and found == 0
 
     base = f"/v1/public/quotes/{token}"
+    # The seller checking their own link, signed in, is not the customer opening it.
+    own = await client.get(base, headers=owner.headers)
+    assert own.status_code == 200, own.text
+    unseen = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
+    assert unseen["viewCount"] == 0 and unseen["firstViewedAt"] is None
     first = await client.get(base)
     assert first.status_code == 200, first.text
     view = first.json()

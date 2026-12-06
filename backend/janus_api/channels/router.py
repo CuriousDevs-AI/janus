@@ -46,40 +46,38 @@ async def submit_template(template_id: int, actor: Writer, db: Db) -> dict:
 
 @router.post("/channels/templates/{template_id}/edit-on-provider")
 async def edit_template_on_provider(template_id: int, actor: Writer, db: Db) -> dict:
-    t = await template_ops.edit_on_provider(
-        db, actor.session.tenant_id, actor.user.id, template_id
-    )
+    t = await template_ops.edit_on_provider(db, actor.session.tenant_id, actor.user.id, template_id)
     return {"status": t.status}
 
 
 @router.delete("/channels/templates/{template_id}/provider")
-async def delete_template_on_provider(
-    template_id: int, actor: Writer, db: Db
-) -> dict:
-    await template_ops.delete_on_provider(
-        db, actor.session.tenant_id, actor.user.id, template_id
-    )
+async def delete_template_on_provider(template_id: int, actor: Writer, db: Db) -> dict:
+    await template_ops.delete_on_provider(db, actor.session.tenant_id, actor.user.id, template_id)
     return {"status": "deleted"}
 
 
 @router.post("/channels/templates/sync")
 async def sync_templates(actor: Writer, db: Db) -> SyncResult:
-    count = await template_ops.sync_from_provider(
-        db, actor.session.tenant_id, actor.user.id
-    )
+    count = await template_ops.sync_from_provider(db, actor.session.tenant_id, actor.user.id)
     return SyncResult(updated=count)
 
 
 @router.get("/channels/templates/{template_id}/parameters")
 async def get_parameters(template_id: int, actor: Reader, db: Db) -> list[dict]:
     rows = (
-        await db.execute(
-            select(TemplateParameter).where(
-                TemplateParameter.template_id == template_id,
-                TemplateParameter.tenant_id == actor.session.tenant_id,
-            ).order_by(TemplateParameter.position)
+        (
+            await db.execute(
+                select(TemplateParameter)
+                .where(
+                    TemplateParameter.template_id == template_id,
+                    TemplateParameter.tenant_id == actor.session.tenant_id,
+                )
+                .order_by(TemplateParameter.position)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [
         {
             "id": str(p.id),
@@ -147,13 +145,19 @@ async def set_parameters(
 @router.get("/channels/templates/{template_id}/status-history")
 async def get_status_history(template_id: int, actor: Reader, db: Db) -> list[dict]:
     rows = (
-        await db.execute(
-            select(TemplateStatusHistory).where(
-                TemplateStatusHistory.template_id == template_id,
-                TemplateStatusHistory.tenant_id == actor.session.tenant_id,
-            ).order_by(TemplateStatusHistory.created_at.desc())
+        (
+            await db.execute(
+                select(TemplateStatusHistory)
+                .where(
+                    TemplateStatusHistory.template_id == template_id,
+                    TemplateStatusHistory.tenant_id == actor.session.tenant_id,
+                )
+                .order_by(TemplateStatusHistory.created_at.desc())
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [
         {
             "id": str(h.id),
@@ -168,18 +172,20 @@ async def get_status_history(template_id: int, actor: Reader, db: Db) -> list[di
 
 
 @router.get("/channels/templates/{template_id}/analytics")
-async def get_template_analytics(
-    template_id: int, actor: Reader, db: Db
-) -> TemplateAnalytics:
+async def get_template_analytics(template_id: int, actor: Reader, db: Db) -> TemplateAnalytics:
     tenant_id = actor.session.tenant_id
     rows = (
-        await db.execute(
-            select(OutboundMessage).where(
-                OutboundMessage.tenant_id == tenant_id,
-                OutboundMessage.template_id == template_id,
+        (
+            await db.execute(
+                select(OutboundMessage).where(
+                    OutboundMessage.tenant_id == tenant_id,
+                    OutboundMessage.template_id == template_id,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     sent = sum(1 for r in rows if r.status in ("sent", "delivered", "read"))
     delivered = sum(1 for r in rows if r.status in ("delivered", "read"))
     read = sum(1 for r in rows if r.status == "read")
@@ -197,12 +203,16 @@ async def list_variables(actor: Reader, db: Db) -> list[dict]:
 @router.get("/channels/suppression")
 async def list_suppression(actor: Admin, db: Db) -> list[SuppressionEntryOut]:
     rows = (
-        await db.execute(
-            select(SuppressionEntry).where(
-                SuppressionEntry.tenant_id == actor.session.tenant_id
-            ).order_by(SuppressionEntry.created_at.desc())
+        (
+            await db.execute(
+                select(SuppressionEntry)
+                .where(SuppressionEntry.tenant_id == actor.session.tenant_id)
+                .order_by(SuppressionEntry.created_at.desc())
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [
         SuppressionEntryOut(
             id=str(s.id),

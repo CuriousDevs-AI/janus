@@ -148,7 +148,7 @@ class AutomationExecution(Base):
 
 
 class BusinessSettings(Base):
-    """Persisted per-tenant settings by category (ai, knowledge, automation, notifications, etc.)."""
+    """Persist settings per tenant and category (AI, knowledge, automation, notifications, etc.)."""
 
     __tablename__ = "business_settings"
     __table_args__ = (

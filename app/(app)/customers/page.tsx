@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   Archive,
   ArrowUpDown,
+  BookOpen,
   FileSpreadsheet,
   ArrowUp,
   ArrowDown,
@@ -58,7 +59,10 @@ import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-pag
 import { useCrmLabel } from "@/components/crm/crm-picker";
 import { SavedViews } from "@/components/crm/saved-views";
 import { CustomerDetailPanel } from "@/components/crm/customer-detail";
+import type { PriceBook } from "@/lib/api/quotes-types";
 import { formatNumber } from "@/lib/format";
+import { SourceBadge } from "@/components/shared/source-badge";
+import { formatPhone } from "@/lib/phone";
 
 type Filter = "all" | "active" | "won" | "needs_attention";
 type TypeFilter = "all" | "leads_only" | "has_deals";
@@ -95,7 +99,8 @@ interface CustomerSummary {
   overdueFollowUps: number;
   dueToday: number;
   openDeals: number;
-  openDealValue: string;
+  /** Left out when the person's role hides Deal value. */
+  openDealValue?: string;
   needsAttention: number;
   unassigned: number;
 }
@@ -117,10 +122,12 @@ interface CustomerRow {
   nextFollowUpOn: string | null;
   source: string | null;
   tags: CrmTag[];
+  /** The customer's own price book, if a manager gave them one. */
+  priceBookName?: string | null;
 }
 
 function displayName(row: CustomerRow) {
-  return row.name || row.phone || row.email || `Customer #${row.contactId}`;
+  return row.name || formatPhone(row.phone) || row.email || `Customer #${row.contactId}`;
 }
 
 function followUpStatus(dateStr: string | null): { label: string; cls: string } {
@@ -135,7 +142,7 @@ function followUpStatus(dateStr: string | null): { label: string; cls: string } 
 }
 
 // Every filter is in the page link: shareable, and Back returns to the filters before.
-const CUSTOMER_FILTERS = { q: "", filter: "all", deals: "all", tag: "all", owner: "all", archived: "", sort: "recent" };
+const CUSTOMER_FILTERS = { q: "", filter: "all", deals: "all", tag: "all", book: "all", owner: "all", archived: "", sort: "recent" };
 const SERVER_SORT: Partial<Record<SortKey, string>> = { name: "name", value: "value", followUp: "follow_up", lastActivity: "recent" };
 
 export default function CustomersPage() {
@@ -158,6 +165,7 @@ export default function CustomersPage() {
   const sortKey = (Object.entries(SERVER_SORT).find(([, v]) => v === filters.sort)?.[0] ?? "lastActivity") as SortKey;
   const setTypeFilterUrl = (deals: TypeFilter) => setFilters({ deals });
   const setTagFilterUrl = (tag: string) => setFilters({ tag });
+  const bookFilter = filters.book;
   const [query, setQuery] = useState(filters.q);
   const [linkQuery, setLinkQuery] = useState(filters.q);
   if (linkQuery !== filters.q) { setLinkQuery(filters.q); setQuery(filters.q); }
@@ -209,6 +217,9 @@ export default function CustomersPage() {
 
   const tags = useApi<CrmTag[]>("/tags");
   const tagList = useMemo(() => tags.data ?? [], [tags.data]);
+  // Price books, to filter customers by the book they buy from (Quotes → Price books).
+  const priceBooks = useApi<PriceBook[]>("/price-books");
+  const bookList = priceBooks.data ?? [];
 
   const [perPage, setPerPage] = useState<10 | 25 | 50 | 100>(() => {
     try {
@@ -231,6 +242,7 @@ export default function CustomersPage() {
     filter: filter !== "all" ? filter : null,
     has_deals: typeFilter === "has_deals" ? "true" : typeFilter === "leads_only" ? "false" : null,
     tag_id: tagFilter !== "all" ? tagFilter : null,
+    price_book_id: bookFilter !== "all" ? bookFilter : null,
     owner: filters.owner !== "all" ? filters.owner : null,
     include_archived: showArchived,
     crm_id: multiCrm && crmId ? crmId : null,
@@ -372,6 +384,7 @@ export default function CustomersPage() {
               Import
             </Button>
           )}
+          {valueHidden && filters.sort === "value" && <span className="text-[11px] text-muted-foreground">Sorted by recent activity: deal value is hidden for your role.</span>}
           <ExportMenu kind="customers" query={`${apiFilters}${sortParam}`} total={loadedPage?.total} />
           <Button
             size="sm"
@@ -417,7 +430,7 @@ export default function CustomersPage() {
           </div>
           <div className="rounded-lg border border-border bg-surface px-3 py-2.5 sm:p-4">
             <p className="text-[10px] uppercase tracking-wide text-muted-foreground sm:text-[11px]">Pipeline value</p>
-            <p className="mt-0.5 text-xl font-semibold sm:mt-1 sm:text-2xl">{formatCurrencyINR(stats.totalRev)}</p>
+            {valueHidden ? <p className="mt-1 text-sm text-muted-foreground sm:mt-2">Hidden for your role</p> : <p className="mt-0.5 text-xl font-semibold sm:mt-1 sm:text-2xl">{formatCurrencyINR(stats.totalRev)}</p>}
             <p className="mt-0.5 text-[10px] text-muted-foreground sm:text-xs">
               {stats.totalDeals} deal{stats.totalDeals !== 1 ? "s" : ""} open
             </p>
@@ -601,6 +614,34 @@ export default function CustomersPage() {
           </DropdownMenu>
         )}
 
+        {/* Price book filter */}
+        {bookList.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors",
+                  bookFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <BookOpen className="size-3" />
+                {bookFilter === "all" ? "Price book" : bookList.find((b) => b.id === bookFilter)?.name ?? "Price book"}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={() => setFilters({ book: "all" })} className={bookFilter === "all" ? "font-semibold" : ""}>
+                All customers
+              </DropdownMenuItem>
+              {bookList.map((b) => (
+                <DropdownMenuItem key={b.id} onSelect={() => setFilters({ book: b.id })} className={bookFilter === b.id ? "font-semibold" : ""}>
+                  {b.name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+
         {/* At risk shortcut */}
         <button
           type="button"
@@ -717,7 +758,7 @@ export default function CustomersPage() {
                 <button type="button" onClick={() => setSelectedContactId(row.contactId)} className="flex w-full items-start justify-between gap-3 py-3 text-left">
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">{name}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{[row.company, row.phone || row.email].filter(Boolean).join(" · ") || "—"}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{[row.company, formatPhone(row.phone) || row.email, row.priceBookName ? `${row.priceBookName} prices` : null].filter(Boolean).join(" · ") || "—"}</span>
                     <span className="mt-1 block truncate text-[11px] text-muted-foreground">{(hasDeals && row.dealStage ? row.dealStage : row.stage).replaceAll("_", " ")}{ownerHidden ? "" : ` · ${row.ownerName || "Unassigned"}`}{row.nextFollowUpOn ? <> · <span className={fu.cls}>{fu.label}</span></> : null}</span>
                   </span>
                   {val > 0 && <span className="shrink-0 text-sm tabular-nums">{formatCurrencyINR(val)}</span>}
@@ -811,6 +852,7 @@ export default function CustomersPage() {
                     >
                       <Checkbox
                         checked={selected}
+                        aria-label={`Select ${name}`}
                         onCheckedChange={() => toggleSelect(row.contactId)}
                       />
                     </td>
@@ -824,14 +866,15 @@ export default function CustomersPage() {
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-foreground">
+                            {/* The row opens on a click; the name is its button for the keyboard and screen readers. */}
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); setSelectedContactId(row.contactId); }}
+                              className="truncate text-left text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                            >
                               {name}
-                            </span>
-                            {row.source && (
-                              <span className="hidden shrink-0 rounded bg-surface-2 px-1.5 py-px text-[9px] font-medium uppercase tracking-wide text-muted-foreground sm:inline">
-                                {row.source}
-                              </span>
-                            )}
+                            </button>
+                            {row.source && <SourceBadge source={row.source} className="hidden shrink-0 sm:inline-flex" />}
                             {row.tags?.length > 0 && (
                               <span className="hidden shrink-0 items-center gap-0.5 sm:inline-flex">
                                 {row.tags.slice(0, 3).map((t) => (
@@ -846,7 +889,7 @@ export default function CustomersPage() {
                             )}
                           </div>
                           <p className="truncate text-[10px] text-muted-foreground">
-                            {[row.company, row.phone || row.email].filter(Boolean).join(" · ") || "—"}
+                            {[row.company, formatPhone(row.phone) || row.email, row.priceBookName ? `${row.priceBookName} prices` : null].filter(Boolean).join(" · ") || "—"}
                           </p>
                         </div>
                       </div>
@@ -906,10 +949,12 @@ export default function CustomersPage() {
                       className="py-2.5"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <div className="flex items-center gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
+                      <div className="flex items-center gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100 sm:focus-within:opacity-100">
                         <button
+                          type="button"
                           className="inline-flex size-7 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"
                           title="Chat"
+                          aria-label={`Chat with ${name}`}
                           onClick={() => void openChat(row.contactId)}
                         >
                           <MessageCircle className="size-3.5" />
@@ -917,8 +962,9 @@ export default function CustomersPage() {
                         {canWrite && !showArchived && (
                           <button
                             className="inline-flex size-7 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"
+                            type="button"
                             title="Archive"
-                            aria-label={`Archive ${row.name}`}
+                            aria-label={`Archive ${name}`}
                             onClick={() => { setSelectedIds(new Set([row.contactId])); setBulkAction("archive"); }}
                           >
                             <Archive className="size-3.5" />

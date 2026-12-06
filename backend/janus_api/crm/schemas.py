@@ -15,26 +15,18 @@ from pydantic import (
     model_validator,
 )
 
-from janus_api.crm import gst
+from janus_api.core import gst
+from janus_api.core.gst import GstSlab
+from janus_api.core.ids import IdText
 
 # ---------------------------------------------------------------------------
 # CRM Workspaces
 # ---------------------------------------------------------------------------
 
 
-# HSN (goods) or SAC (services): 4 to 8 digits. GST rates as Finance accepts them (crm/gst.py).
+# HSN (goods) or SAC (services): 4 to 8 digits. GST rates as Finance accepts them (core/gst.py).
 Hsn = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{4,8}$")]
 
-
-def _gst_rate(value: Decimal) -> Decimal:
-    from janus_api.crm.gst import RATES
-
-    if value not in RATES:
-        raise ValueError("Choose a GST rate: 0, 0.1, 0.25, 1.5, 3, 5, 6, 12, 18, 28 or 40.")
-    return value.quantize(Decimal("0.01"))
-
-
-GstSlab = Annotated[Decimal, AfterValidator(_gst_rate)]
 
 class CrmBrief(BaseModel):
     id: str
@@ -409,6 +401,9 @@ class DealStageTotal(BaseModel):
     stage: str
     count: int
     amount: str
+    # Of these, the deals nobody owns yet, which a person's own pipeline figures leave out.
+    unassignedCount: int = 0
+    unassignedAmount: str = "0.00"
 
 
 class DealBulkIn(BaseModel):
@@ -564,8 +559,8 @@ class AssignIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    leadIds: list[str] = Field(min_length=1, max_length=100)
-    ownerId: str | None = None
+    leadIds: list[IdText] = Field(min_length=1, max_length=100)
+    ownerId: IdText | None = None
 
 
 class AssignOut(BaseModel):
@@ -592,6 +587,8 @@ class CustomerListRow(BaseModel):
     nextFollowUpOn: date | None = None
     source: str | None = None
     tags: list["TagOut"] = []
+    # The customer's own price book (Quotes, Price books), if a manager gave them one.
+    priceBookName: str | None = None
 
 
 class AccountInvoiceOut(BaseModel):
@@ -658,9 +655,9 @@ class ActivityIn(BaseModel):
     kind: ActivityKind
     subject: str = Field(max_length=500)
     description: str = Field(default="", max_length=5000)
-    leadId: str | None = None
-    dealId: str | None = None
-    contactId: str | None = None
+    leadId: IdText | None = None
+    dealId: IdText | None = None
+    contactId: IdText | None = None
     dueAt: datetime | None = None
     allDay: bool = False
     priority: ActivityPriority = "normal"
@@ -669,7 +666,7 @@ class ActivityIn(BaseModel):
     durationSeconds: int | None = Field(default=None, ge=0, le=86400)
     remindAt: datetime | None = None
     location: str = Field(default="", max_length=500)
-    crmId: str | None = None
+    crmId: IdText | None = None
     # It already happened (a call made, a meeting held): logged as done, not added as a to-do.
     # Notes are always logged.
     done: bool = False
@@ -690,7 +687,7 @@ class ActivityUpdate(BaseModel):
     durationSeconds: int | None = Field(default=None, ge=0, le=86400)
     remindAt: datetime | None = None
     location: str | None = Field(default=None, max_length=500)
-    contactId: str | None = None
+    contactId: IdText | None = None
 
 
 class ActivityCompleteIn(BaseModel):
@@ -711,10 +708,19 @@ class ActivityBulkIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ids: list[str] = Field(min_length=1, max_length=200)
     action: Literal["complete", "reassign", "reschedule", "delete"]
-    assigneeId: str | None = None
+    assigneeId: IdText | None = None
     dueAt: datetime | None = None
     allDay: bool = False
     outcome: ActivityOutcome | None = None
+
+
+class ActivityRecording(BaseModel):
+    """The call's recording (callintel), when Janus has one: opens the call view."""
+
+    id: str
+    status: str
+    statusLabel: str
+    working: bool
 
 
 class ActivityOut(BaseModel):
@@ -749,6 +755,7 @@ class ActivityOut(BaseModel):
     crmId: str | None = None
     location: str = ""
     createdAt: datetime
+    recording: ActivityRecording | None = None
 
 
 class ActivitySummaryOut(BaseModel):
@@ -833,7 +840,7 @@ class TagOut(BaseModel):
 
 class TagAttach(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    tagId: str
+    tagId: IdText
 
 
 # ---------------------------------------------------------------------------
@@ -909,10 +916,11 @@ class ProductBulkActiveOut(BaseModel):
 
 class DealItemIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    productId: str | None = None
+    productId: IdText | None = None
     description: str = Field(default="", max_length=500)
     quantity: Decimal = Field(default=Decimal(1), gt=0, max_digits=10, decimal_places=2)
-    unitPrice: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    # Not sent on a catalogue line: the price book's price for the quantity, else the catalogue's.
+    unitPrice: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     discountPct: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=5, decimal_places=2)
     # Not sent: the product's (or 18% and no code).
     hsn: Hsn | None = None
@@ -944,6 +952,33 @@ class DealItemOut(BaseModel):
     gstRate: str = "18.00"
     lineTotal: str
     createdAt: datetime
+    # The price book's price this line is measured against (None: not priced from a book), the
+    # book, and the line's discount from it (a unit price below the book's counts as discount).
+    listPrice: str | None = None
+    priceBookId: str | None = None
+    priceBookName: str | None = None
+    bookDiscountPct: str | None = None
+    # Above the deal owner's discount limit: the quote made from this deal needs approval.
+    needsApproval: bool = False
+    limitPct: str | None = None
+
+
+class DealPriceOut(BaseModel):
+    """The price a new catalogue line on this deal starts at, and where it came from."""
+
+    productId: str
+    quantity: str
+    unitPrice: str
+    listPrice: str | None
+    catalogPrice: str
+    priceBookId: str | None
+    priceBookName: str | None
+    # deal, customer, default or catalogue.
+    source: str
+    minQty: str | None
+    note: str | None = None
+    # The deal owner's discount limit: a line further below the book needs approval on the quote.
+    limitPct: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -953,7 +988,7 @@ class DealItemOut(BaseModel):
 
 class BulkStageIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    leadIds: list[str] = Field(min_length=1, max_length=100)
+    leadIds: list[IdText] = Field(min_length=1, max_length=100)
     stage: LeadStage
     lostCategory: LostCategory | None = None
     lostReason: LostNote = ""
@@ -968,12 +1003,12 @@ class BulkStageIn(BaseModel):
 
 class BulkDeleteIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    leadIds: list[str] = Field(min_length=1, max_length=100)
+    leadIds: list[IdText] = Field(min_length=1, max_length=100)
 
 
 class ContactBulkStageIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    contactIds: list[str] = Field(min_length=1, max_length=100)
+    contactIds: list[IdText] = Field(min_length=1, max_length=100)
     stage: LeadStage
     lostCategory: LostCategory | None = None
     lostReason: LostNote = ""
@@ -988,8 +1023,8 @@ class ContactBulkStageIn(BaseModel):
 
 class ContactBulkAssignIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    contactIds: list[str] = Field(min_length=1, max_length=100)
-    ownerId: str | None = None
+    contactIds: list[IdText] = Field(min_length=1, max_length=100)
+    ownerId: IdText | None = None
 
 
 class ContactBulkTagIn(BaseModel):
@@ -1063,6 +1098,9 @@ class ContactDetailOut(BaseModel):
     notes: list[CustomerNoteOut] = []
     activities: list[ActivityOut] = []
     leadNotes: list[LeadNoteWithLead] = []
+    # The cursor (after_id for GET /contacts/{id}/notes) of older notes than these, or None when
+    # notes and leadNotes are all there is.
+    notesAfterId: str | None = None
     tags: list[TagOut] = []
     totalDealValue: str = "0.00"
     openDealValue: str = "0.00"
@@ -1130,7 +1168,7 @@ class BulkScoreResult(BaseModel):
 
 class TargetIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ownerId: str | None = None
+    ownerId: IdText | None = None
     period: str = Field(pattern=r"^\d{4}-\d{2}$")
     targetAmount: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
 
@@ -1402,7 +1440,7 @@ class DuplicateScanOut(BaseModel):
 
 class MergeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    winnerId: str
+    winnerId: IdText
 
 
 class MergeResult(BaseModel):
@@ -1461,7 +1499,6 @@ class LeadSummaryOut(BaseModel):
     lost: int
     overdue: int
     dueToday: int
-    dueSoon: int
     unassigned: int
     qualifyRate: int
     conversionRate: int
@@ -1491,7 +1528,7 @@ class AccountIn(BaseModel):
     creditLimit: int | None = Field(default=None, ge=0)
     industry: str | None = Field(default=None, max_length=80)
     website: str | None = Field(default=None, max_length=200)
-    ownerId: str | None = None
+    ownerId: IdText | None = None
 
     @field_validator("gstin")
     @classmethod
@@ -1535,4 +1572,4 @@ class AccountOut(AccountRow):
 
 class ContactAccountLink(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    accountId: str | None = None
+    accountId: IdText | None = None

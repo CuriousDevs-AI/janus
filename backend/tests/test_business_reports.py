@@ -246,3 +246,39 @@ async def test_the_funnel_and_rep_reports_count_leads_by_how_far_they_got_and_wh
         await engine.dispose()
     body = mailbox.messages[-1][2]
     assert "Owner" in body and "₹12,500 won" in body and "Nobody yet" in body
+
+
+async def test_the_gst_summary_shows_gst_charged_before_the_returns_are_set_up(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from janus_api.portfolio.periods import today_ist
+
+    owner = await signup(client, mailbox)
+
+    async def gst_summary() -> dict | None:
+        found = await client.get("/v1/business/reports/figures?period=month", headers=owner.headers)
+        figures: dict = found.json()["figures"]
+        return figures.get("gst-summary")
+
+    # Nothing invoiced and no returns set up: nothing to show.
+    assert await gst_summary() is None
+    today = today_ist().isoformat()
+    invoice = await client.post(
+        "/v1/finance/invoices",
+        headers={**owner.headers, "Idempotency-Key": "gst-report-1"},
+        json={
+            "customer": "Kavita Rao",
+            "invoice_date": today,
+            "due_date": today,
+            "same_state": True,
+            "lines": [
+                {"item": "Cloth", "hsn": "5208", "qty": 1, "rate_paise": 8500000, "gst_rate": 5}
+            ],
+        },
+    )
+    assert invoice.status_code == 201, invoice.text
+    report = await gst_summary()
+    assert report is not None
+    rows = {row["label"]: row["value"] for row in report["rows"]}
+    assert rows["GST on sales"] == "₹4,250" and rows["GST to pay"] == "₹4,250", rows
+    assert "GST returns are not set up for Mumbai Traders" in report["note"]

@@ -86,12 +86,8 @@ class MessageTemplate(Base):
     active: Mapped[bool] = mapped_column(Boolean, server_default="true")
     created_by: Mapped[int] = mapped_column(BigInteger)
     updated_by: Mapped[int | None] = mapped_column(BigInteger)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -99,9 +95,7 @@ class TemplateVersion(Base):
     """Tracks historical versions of a template for audit and rollback."""
 
     __tablename__ = "template_versions"
-    __table_args__ = (
-        Index("ix_template_versions_template", "template_id"),
-    )
+    __table_args__ = (Index("ix_template_versions_template", "template_id"),)
 
     template_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("message_templates.id", ondelete="CASCADE")
@@ -110,6 +104,4 @@ class TemplateVersion(Base):
     version: Mapped[int] = mapped_column(Integer)
     snapshot: Mapped[dict[str, object]] = mapped_column(JSONB)
     changed_by: Mapped[int] = mapped_column(BigInteger)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -13,7 +13,7 @@ import { Section, SectionNav } from "@/features/portfolio/components/section-nav
 import { groupBooks, openIn, payrollFor, salariesRecorded, useRoles, type WithMoney } from "@/features/portfolio/lib/companies";
 import { parseStatement } from "@/features/portfolio/lib/bank-csv";
 import { parseOpening, type OpeningRow } from "@/features/portfolio/lib/history-csv";
-import { change, day, inr, todayIst } from "@/features/portfolio/lib/format";
+import { change, day, inr, inrExact, todayIst } from "@/features/portfolio/lib/format";
 import type { PortfolioBooksAmount, PortfolioIntercompanyLink, PortfolioPeriod } from "@/features/portfolio/types";
 import { formatMoney } from "@/lib/format";
 
@@ -30,6 +30,7 @@ export function Finance({ list, hidden, period, onChanged }: { list: WithMoney[]
   const costs = sumBooks(list, "current", "costs");
   const moneyIn = sumBooks(list, "current", "moneyIn");
   const moneyOut = sumBooks(list, "current", "moneyOut");
+  const toSuppliers = sumBooks(list, "current", "paidToSuppliers");
   const group = groupBooks(list, "current");
   const groupBefore = groupBooks(list, "previous");
   const { internalSales, internalBills } = group;
@@ -55,7 +56,7 @@ export function Finance({ list, hidden, period, onChanged }: { list: WithMoney[]
       <Kpi label="Sales" value={inr(groupSales)} detail={`Group, before GST, sales between your companies taken out. ${change(groupSales, groupBefore.sales)}`} delta={<Delta now={groupSales} before={groupBefore.sales} compact />} href={`/portfolio?view=analytics${period.key === "month" ? "" : `&period=${period.key}`}`} />
       {payroll ? <Kpi label="Profit after salaries" value={inr(groupSales - groupCosts - payroll)} detail={`${recorded ? "Salaries posted" : "Estimate"} · ${inr(groupSales - groupCosts)} before ${inr(payroll)} of salaries (margin ${margin(groupSales - groupCosts, groupSales)} before)`} />
         : <Kpi label="Profit before salaries" value={inr(groupSales - groupCosts)} detail={`Margin ${margin(groupSales - groupCosts, groupSales)} · salaries not on record`} />}
-      <Kpi label="Money in − money out" value={inr(moneyIn - moneyOut)} detail={`${inr(moneyIn)} from customers, ${inr(moneyOut)} to suppliers`} href="#finance-cash" />
+      <Kpi label="Money in − money out" value={inr(moneyIn - moneyOut)} detail={`${inr(moneyIn)} from customers; ${inr(moneyOut)} out: ${inr(toSuppliers)} to suppliers, ${inr(moneyOut - toSuppliers)} expenses and petty cash`} href="#finance-cash" />
       <Kpi label="Customers owe" value={inr(owed)} detail={overdue ? `${inr(overdue)} of it past due: open to chase it` : "Nothing past due"} href={overdue ? "/portfolio?view=work&kind=collect" : undefined} />
     </div>
     {mode === "group" && <SectionCard title="From sales to profit" description={`${steps.who}, ${period.label}: sales before GST, less supplier bills, less salaries where they are in HR (an estimate).${one ? " Each company as it recorded them, sales to your other companies included." : ""}`}>
@@ -66,11 +67,11 @@ export function Finance({ list, hidden, period, onChanged }: { list: WithMoney[]
       <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-sm">
         <thead className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground"><tr><th className="py-2 pr-4">Measure</th><th className="px-3 py-2">All companies</th><th className="px-3 py-2">Between your companies</th><th className="px-3 py-2">Group</th></tr></thead>
         <tbody>
-          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Sales<Basis /></td><td className="px-3 tabular-nums">{inr(sales)}</td><td className="px-3 tabular-nums text-muted-foreground">{internalSales ? `−${inr(internalSales)}` : inr(0)}</td><td className="px-3 font-semibold tabular-nums">{inr(groupSales)}</td></tr>
-          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Costs<Basis /></td><td className="px-3 tabular-nums">{inr(costs)}</td><td className="px-3 tabular-nums text-muted-foreground">{internalBills ? `−${inr(internalBills)}` : inr(0)}</td><td className="px-3 font-semibold tabular-nums">{inr(groupCosts)}</td></tr>
-          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Profit before salaries<Basis /></td><td className="px-3 tabular-nums">{inr(sales - costs)}</td><td className="px-3" /><td className="px-3 font-semibold tabular-nums">{inr(groupSales - groupCosts)}</td></tr>
-          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Salaries for the period<Basis estimate={!recorded} title={recorded ? "Salaries posted to the books for every month of the period" : "Monthly salaries on record, scaled to the days in the period; not posted for every month"} /></td><td className="px-3 tabular-nums">{payroll ? inr(payroll) : "—"}</td><td className="px-3" /><td className="px-3 tabular-nums">{payroll ? inr(payroll) : "—"}</td></tr>
-          <tr><td className="py-2.5 pr-4 font-medium">Profit after salaries<Basis estimate={!recorded} /></td><td className="px-3 tabular-nums">{payroll ? inr(sales - costs - payroll) : "—"}</td><td className="px-3" /><td className="px-3 font-semibold tabular-nums">{payroll ? inr(groupSales - groupCosts - payroll) : "—"}</td></tr>
+          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Sales<Basis /></td><td className="px-3 tabular-nums">{inrExact(sales)}</td><td className="px-3 tabular-nums text-muted-foreground">{internalSales ? `−${inrExact(internalSales)}` : inrExact(0)}</td><td className="px-3 font-semibold tabular-nums">{inrExact(groupSales)}</td></tr>
+          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Costs<Basis /></td><td className="px-3 tabular-nums">{inrExact(costs)}</td><td className="px-3 tabular-nums text-muted-foreground">{internalBills ? `−${inrExact(internalBills)}` : inrExact(0)}</td><td className="px-3 font-semibold tabular-nums">{inrExact(groupCosts)}</td></tr>
+          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Profit before salaries<Basis /></td><td className="px-3 tabular-nums">{inrExact(sales - costs)}</td><td className="px-3" /><td className="px-3 font-semibold tabular-nums">{inrExact(groupSales - groupCosts)}</td></tr>
+          <tr className="border-b border-border"><td className="py-2.5 pr-4 font-medium">Salaries for the period<Basis estimate={!recorded} title={recorded ? "Salaries posted to the books for every month of the period" : "Monthly salaries on record, scaled to the days in the period; not posted for every month"} /></td><td className="px-3 tabular-nums">{payroll ? inrExact(payroll) : "—"}</td><td className="px-3" /><td className="px-3 tabular-nums">{payroll ? inrExact(payroll) : "—"}</td></tr>
+          <tr><td className="py-2.5 pr-4 font-medium">Profit after salaries<Basis estimate={!recorded} /></td><td className="px-3 tabular-nums">{payroll ? inrExact(sales - costs - payroll) : "—"}</td><td className="px-3" /><td className="px-3 font-semibold tabular-nums">{payroll ? inrExact(groupSales - groupCosts - payroll) : "—"}</td></tr>
         </tbody>
       </table></div>
       <p className="mt-3 text-xs text-muted-foreground">{internalSales || internalBills
@@ -92,30 +93,77 @@ export function Finance({ list, hidden, period, onChanged }: { list: WithMoney[]
 
 function ByCompany({ list, period }: { list: WithMoney[]; period: PortfolioPeriod }) {
   const { owns } = useRoles();
+  const [documents, setDocuments] = React.useState<string | null>(null);
   const rows: [React.ReactNode, (item: WithMoney) => string][] = [
-    [<>Sales<Basis /></>, (item) => `${inr(n(item.books?.current.netSales))} (${inr(n(item.books?.previous.netSales))} before)`],
-    [<>Costs<Basis /></>, (item) => inr(n(item.books?.current.costs))],
-    [<>Profit before salaries<Basis /></>, (item) => inr(n(item.books?.current.profitBeforePayroll))],
+    [<>Sales<Basis /></>, (item) => `${inrExact(n(item.books?.current.netSales))} (${inrExact(n(item.books?.previous.netSales))} before)`],
+    [<>Costs<Basis /></>, (item) => inrExact(n(item.books?.current.costs))],
+    [<>Profit before salaries<Basis /></>, (item) => inrExact(n(item.books?.current.profitBeforePayroll))],
     ["Margin", (item) => margin(n(item.books?.current.profitBeforePayroll), n(item.books?.current.netSales))],
-    [<>Salaries for the period<Basis estimate={!salariesRecorded(list)} /></>, (item) => { const pay = payrollFor(item, period); return pay === null ? "Unknown: no salaries in HR" : `${inr(pay)}${item.books?.current.salariesComplete ? " · posted" : " · estimate"}`; }],
-    [<>Profit after salaries<Basis estimate={!salariesRecorded(list)} /></>, (item) => { const pay = payrollFor(item, period); return pay === null ? "—" : inr(n(item.books?.current.profitBeforePayroll) - pay); }],
-    ["Money in", (item) => inr(n(item.books?.current.moneyIn))],
-    ["Money out", (item) => inr(n(item.books?.current.moneyOut))],
+    [<>Salaries for the period<Basis estimate={!salariesRecorded(list)} /></>, (item) => { const pay = payrollFor(item, period); return pay === null ? "Unknown: no salaries in HR" : `${inrExact(pay)}${item.books?.current.salariesComplete ? " · posted" : " · estimate"}`; }],
+    [<>Profit after salaries<Basis estimate={!salariesRecorded(list)} /></>, (item) => { const pay = payrollFor(item, period); return pay === null ? "—" : inrExact(n(item.books?.current.profitBeforePayroll) - pay); }],
+    ["Money in", (item) => inrExact(n(item.books?.current.moneyIn))],
+    ["Money out", (item) => inrExact(n(item.books?.current.moneyOut))],
     ["Biggest customer", (item) => { const top = item.customers[0]; const total = n(item.books?.current.netSales); return top && n(top.current) > 0 ? `${top.name} · ${total > 0 ? Math.round((n(top.current) / total) * 100) : 0}% of sales` : "—"; }],
-    ["Sales to your other companies", (item) => item.intercompany && n(item.intercompany.sales) ? `${inr(n(item.intercompany.sales))} · ${item.intercompany.partners.join(", ")}` : "None"],
-    ["Customers owe", (item) => inr(n(item.money.receivable))],
-    ["Past due", (item) => item.money.overdueInvoices ? `${inr(n(item.money.overdue))} · ${item.money.overdueInvoices} invoice${item.money.overdueInvoices === 1 ? "" : "s"}` : "None"],
-    ["Late 1–30 days", (item) => inr(n(item.money.ageing.days0to30))],
-    ["Late 31–60 days", (item) => inr(n(item.money.ageing.days31to60))],
-    ["Late over 60 days", (item) => inr(n(item.money.ageing.over60))],
-    ["You owe suppliers", (item) => inr(n(item.money.payable))],
-    ["Bills already late", (item) => n(item.money.payableLate) ? inr(n(item.money.payableLate)) : "None"],
-    ["Bills due in the next 7 days", (item) => inr(Math.max(0, n(item.money.payableDueThisWeek) - n(item.money.payableLate)))],
+    ["Sales to your other companies", (item) => item.intercompany && n(item.intercompany.sales) ? `${inrExact(n(item.intercompany.sales))} · ${item.intercompany.partners.join(", ")}` : "None"],
+    ["Customers owe", (item) => inrExact(n(item.money.receivable))],
+    ["Past due", (item) => item.money.overdueInvoices ? `${inrExact(n(item.money.overdue))} · ${item.money.overdueInvoices} invoice${item.money.overdueInvoices === 1 ? "" : "s"}` : "None"],
+    ["Late 1–30 days", (item) => inrExact(n(item.money.ageing.days0to30))],
+    ["Late 31–60 days", (item) => inrExact(n(item.money.ageing.days31to60))],
+    ["Late over 60 days", (item) => inrExact(n(item.money.ageing.over60))],
+    ["You owe suppliers", (item) => inrExact(n(item.money.payable))],
+    ["Bills already late", (item) => n(item.money.payableLate) ? inrExact(n(item.money.payableLate)) : "None"],
+    ["Bills due in the next 7 days", (item) => inrExact(Math.max(0, n(item.money.payableDueThisWeek) - n(item.money.payableLate)))],
   ];
   return <>
     <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-sm"><thead className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground"><tr><th className="py-2 pr-4">Measure</th>{list.map((item) => <th key={item.id} className="px-3 py-2">{item.name}</th>)}</tr></thead><tbody>{rows.map(([label, value], index) => <tr key={index} className="border-b border-border last:border-0"><td className="py-2.5 pr-4 font-medium">{label}</td>{list.map((item) => <td key={item.id} className="px-3 py-2.5 tabular-nums">{value(item)}</td>)}</tr>)}</tbody></table></div>
-    <div className="mt-3 flex flex-wrap gap-2">{list.filter(owns).map((item) => <Button key={item.id} size="sm" variant="outline" onClick={() => openIn(item, "/workspace/finance-accounting?workspace=finance-accounting")}>Open {item.name} Finance</Button>)}</div>
+    <div className="mt-3 flex flex-wrap gap-2">
+      {list.map((item) => <Button key={`documents-${item.id}`} size="sm" variant="ghost" aria-expanded={documents === item.id} onClick={() => setDocuments(documents === item.id ? null : item.id)}>{documents === item.id ? "Hide" : "See"} {item.name} invoices and bills</Button>)}
+      {list.filter(owns).map((item) => <Button key={item.id} size="sm" variant="outline" onClick={() => openIn(item, "/workspace/finance-accounting?workspace=finance-accounting")}>Open {item.name} Finance</Button>)}
+    </div>
+    {documents && <Registers key={documents} companyId={documents} />}
   </>;
+}
+
+type RegisterInvoice = { id: string; number: string; customer: string; customer_company: string; invoice_date: string; due_date: string; total_paise: number; due_paise: number; opening: boolean };
+type RegisterBill = { id: string; number: string; vendor: string; vendor_bill_no: string; bill_date: string; due_date: string; amount_paise: number; due_paise: number; opening: boolean };
+const REGISTER_PAGE = 50;
+const rupees = (paise: number) => formatMoney(paise / 100);
+
+/** A company's invoices or bills, newest first, so a figure above can be traced to its documents.
+ * Read only: anyone who sees the company's money may read them; changes stay in its Finance. */
+function Registers({ companyId }: { companyId: string }) {
+  const [kind, setKind] = React.useState<"invoices" | "bills">("invoices");
+  const [cursors, setCursors] = React.useState<string[]>([]);
+  const path = `/portfolio/companies/${companyId}/${kind}?limit=${REGISTER_PAGE}${cursors.length ? `&after_id=${cursors.at(-1)}` : ""}`;
+  const page = usePortfolioApi<(RegisterInvoice | RegisterBill)[]>(path);
+  const rows = page.data ?? [];
+  const show = (next: "invoices" | "bills") => { setKind(next); setCursors([]); };
+  const party = (row: RegisterInvoice | RegisterBill) => "vendor" in row ? `${row.vendor}${row.vendor_bill_no ? ` · their no. ${row.vendor_bill_no}` : ""}` : row.customer_company || row.customer;
+  return <div className="mt-3 rounded-md border border-border bg-surface-2 p-3 text-xs">
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <Button size="sm" variant={kind === "invoices" ? "default" : "outline"} aria-pressed={kind === "invoices"} onClick={() => show("invoices")}>Invoices</Button>
+      <Button size="sm" variant={kind === "bills" ? "default" : "outline"} aria-pressed={kind === "bills"} onClick={() => show("bills")}>Bills</Button>
+      <span className="text-muted-foreground">Newest first, with what is still owed. Read only.</span>
+    </div>
+    {page.error ? <p className="text-danger">{page.error}</p>
+      : !page.data ? <p className="text-muted-foreground" role="status">Loading {kind}…</p>
+      : rows.length === 0 ? <p className="text-muted-foreground">{cursors.length ? `No older ${kind}.` : `No ${kind} yet.`}</p>
+      : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left tabular-nums">
+        <thead><tr className="text-muted-foreground"><th className="py-1 pr-2 font-normal">Number</th><th className="pr-2 font-normal">{kind === "invoices" ? "Customer" : "Supplier"}</th><th className="pr-2 font-normal">Dated</th><th className="pr-2 font-normal">Due</th><th className="pr-2 text-right font-normal">{kind === "invoices" ? "Total" : "Amount"}</th><th className="text-right font-normal">Still owed</th></tr></thead>
+        <tbody>{rows.map((row) => <tr key={row.id} className="border-t border-border">
+          <td className="py-1 pr-2 font-medium">{row.number}{row.opening && <span className="ml-1 text-muted-foreground">(opening balance)</span>}</td>
+          <td className="pr-2">{party(row)}</td>
+          <td className="pr-2">{day("vendor" in row ? row.bill_date : row.invoice_date)}</td>
+          <td className="pr-2">{day(row.due_date)}</td>
+          <td className="pr-2 text-right">{rupees("vendor" in row ? row.amount_paise : row.total_paise)}</td>
+          <td className="text-right">{row.due_paise > 0 ? rupees(row.due_paise) : "Paid"}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    {(cursors.length > 0 || rows.length === REGISTER_PAGE) && <div className="mt-2 flex gap-2">
+      <Button size="sm" variant="ghost" disabled={cursors.length === 0} onClick={() => setCursors(cursors.slice(0, -1))}>Newer</Button>
+      <Button size="sm" variant="ghost" disabled={rows.length < REGISTER_PAGE} onClick={() => setCursors([...cursors, rows[rows.length - 1].id])}>Older</Button>
+    </div>}
+  </div>;
 }
 
 
@@ -165,7 +213,7 @@ function IntercompanyCard({ onRecorded }: { onRecorded?: () => void }) {
 type PayrollRun = { month: string; label: string; kept: boolean; headcount: number; gross: string; pf: string; esi: string; pt: string; tds: string; net: string; notes: string[]; people: { name: string; paidDays: number; totalDays: number; gross: string; pf: string; esi: string; pt: string; tds: string | null; net: string; note: string | null }[] | null };
 
 /** Exact rupees for payslips: ₹1,50,000, not ₹1.5L. */
-const exact = (value: string) => formatMoney(Math.round(Number(value)));
+const exact = (value: string) => inrExact(Number(value));
 
 /** The month's payroll for one company: totals, notes, and each person's pay where the viewer manages HR. */
 function PayrollDetail({ companyId, month }: { companyId: string; month: string }) {
@@ -267,7 +315,7 @@ function TdsCard({ list }: { list: WithMoney[] }) {
  * like any other, never sales or costs. */
 function OpeningCard({ list }: { list: WithMoney[] }) {
   const { handlesMoney } = useRoles();
-  const editable = list.filter((item) => handlesMoney(item));
+  const editable = list.filter((item) => handlesMoney(item) && item.recordsBills);
   const [companyId, setCompanyId] = React.useState(editable[0]?.id ?? "");
   const [asOf, setAsOf] = React.useState("");
   const [rows, setRows] = React.useState<{ customers: OpeningRow[]; suppliers: OpeningRow[] }>({ customers: [], suppliers: [] });

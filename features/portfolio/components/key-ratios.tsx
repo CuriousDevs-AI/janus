@@ -1,7 +1,7 @@
 "use client";
 
 import { StatTile } from "@/components/shared/stat-tile";
-import { inr } from "@/features/portfolio/lib/format";
+import { HIDDEN_FOR_ROLE, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { CustomerFigures, PortfolioCompany, SalesRatios } from "@/features/portfolio/types";
 import { formatDate } from "@/lib/format";
 
@@ -41,17 +41,18 @@ export function KeyRatios({ company, financeHref, crmHref }: { company: Portfoli
         <StatTile label="Largest customer" value={pct(kept.topShare)} detail={kept.topCustomer ? `of sales: ${kept.topCustomer} · five largest ${pct(kept.top5Share)}` : "No sales yet"} tone={concentrated(kept) ? "warning" : undefined} href={financeHref} />
       </div>
     </div>}
-    {sales && <SalesTiles now={sales.current} before={sales.previous} href={crmHref} />}
+    {sales && <SalesTiles now={sales.current} before={sales.previous} href={crmHref} hidden={Boolean(company.dealValueHidden)} />}
   </div>;
 }
 
-function SalesTiles({ now, before, href }: { now: SalesRatios; before: SalesRatios; href: string }) {
+function SalesTiles({ now, before, href, hidden }: { now: SalesRatios; before: SalesRatios; href: string; hidden: boolean }) {
   const avgBefore = before.avgDealSize ? n(before.avgDealSize) : null;
   return <div>
     <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Deals closed this period</h3>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <StatTile label="Win rate" value={pct(now.winRate)} detail={`${now.won} won, ${now.lost} lost${was(now.winRate, before.winRate)}`} tone={now.winRate != null && before.winRate != null && now.winRate <= before.winRate - 15 ? "warning" : undefined} href={href} />
-      <StatTile label="Average deal won" value={now.avgDealSize ? inr(n(now.avgDealSize)) : "—"} detail={`${inr(n(now.wonValue))} won${avgBefore != null ? ` · was ${inr(avgBefore)}` : ""}`} href={href} />
+      {hidden ? <StatTile label="Average deal won" value={HIDDEN_FOR_ROLE} detail={`${now.won} won · deal value is hidden for your role`} href={href} />
+        : <StatTile label="Average deal won" value={now.avgDealSize ? inr(n(now.avgDealSize)) : "—"} detail={`${inr(n(now.wonValue))} won${avgBefore != null ? ` · was ${inr(avgBefore)}` : ""}`} href={href} />}
       <StatTile label="Days to win" value={now.cycleDays == null ? "—" : String(now.cycleDays)} detail={`From enquiry to won, on average${was(now.cycleDays, before.cycleDays, " days")}`} href={href} />
       <StatTile label="Lost" value={String(now.lost)} detail={`Closed without a sale${before.lost ? ` · ${before.lost} in the same days before` : ""}`} href={href} />
     </div>
@@ -76,10 +77,10 @@ export function KeyRatiosTable({ list }: { list: PortfolioCompany[] }) {
           <td className="px-3 py-2 text-right tabular-nums">{kept ? kept.customers : "—"}</td>
           <td className={`px-3 py-2 text-right tabular-nums ${kept && churnHigh(kept) ? "font-semibold text-warning" : ""}`}>{pct(kept?.churnRate)}</td>
           <td className="px-3 py-2 text-right tabular-nums">{pct(kept?.repeatRate)}</td>
-          <td className="px-3 py-2 text-right tabular-nums">{kept?.revenuePerCustomer ? inr(n(kept.revenuePerCustomer)) : "—"}</td>
+          <td className="px-3 py-2 text-right tabular-nums">{kept?.revenuePerCustomer ? inrExact(n(kept.revenuePerCustomer)) : "—"}</td>
           <td className={`px-3 py-2 text-right tabular-nums ${kept && concentrated(kept) ? "font-semibold text-warning" : ""}`} title={kept?.topCustomer ?? undefined}>{pct(kept?.topShare)}</td>
           <td className="px-3 py-2 text-right tabular-nums">{pct(now?.winRate)}</td>
-          <td className="px-3 py-2 text-right tabular-nums">{now?.avgDealSize ? inr(n(now.avgDealSize)) : "—"}</td>
+          <td className="px-3 py-2 text-right tabular-nums">{item.dealValueHidden ? HIDDEN_FOR_ROLE : now?.avgDealSize ? inrExact(n(now.avgDealSize)) : "—"}</td>
           <td className="py-2 pl-3 text-right tabular-nums">{now?.cycleDays ?? "—"}</td>
         </tr>;
       })}</tbody>

@@ -7,7 +7,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from janus_api.crm.schemas import GstSlab, Hsn
+from janus_api.core.gst import GstSlab
+from janus_api.core.ids import IdText
+from janus_api.crm.schemas import Hsn
 
 QuoteStatus = Literal["draft", "sent", "accepted", "rejected", "expired", "cancelled"]
 SupplyType = Literal[
@@ -54,7 +56,7 @@ class PartyOut(BaseModel):
 class QuoteLineIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["item", "charge"] = "item"
-    productId: str | None = None
+    productId: IdText | None = None
     description: str = Field(min_length=1, max_length=500)
     details: str = Field(default="", max_length=2000)
     hsn: Hsn | None = None
@@ -320,7 +322,7 @@ class DocumentOut(BaseModel):
 class SendIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     channel: Literal["email", "whatsapp", "manual"]
-    numberId: str | None = None
+    numberId: IdText | None = None
     subject: str = Field(default="", max_length=300)
     message: str = Field(default="", max_length=4000)
     templateName: str | None = Field(default=None, max_length=512)

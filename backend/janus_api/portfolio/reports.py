@@ -18,6 +18,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.business import service as business_service
 from janus_api.core import calendar as cal
 from janus_api.core import reports as rp
 from janus_api.core.reports import AskedPeriod, Report, ReportChart, ReportColumn
@@ -51,6 +52,17 @@ BY_WORKSPACE = re.compile(
     r"|\b(workspace|company|business)[\s-]?wise\b"
 )
 TOP_N = re.compile(r"\btop\s+(\d{1,2})\b")
+# A company's money loss ("which company made a loss", "are we in the red"), not deals lost: the
+# profit answer on the page, not the CRM's losses by reason.
+MONEY_LOSS = re.compile(
+    r"\b(made|make|makes|making|run(s|ning)?|post(ed)?|book(ed)?)\s+an?\s+loss\b"
+    r"|\bloss[\s-]?making\b|\blosing money\b|\bin the red\b|\bprofit (and|or|&) loss\b"
+)
+# Profit, margin or loss as the measure ("compare profit across companies", "margin by
+# company"): the page's profit answer, never a table of sales by company.
+PROFIT = re.compile(
+    r"\bprofit\w*|\bmargins?\b|\bloss(es)?\b|\blosing\b|\bin the red\b|\blost money\b"
+)
 CRM_INTENTS = ("stages", "reps", "sources", "leads_in", "losses")
 
 
@@ -60,16 +72,16 @@ def _q(text: str) -> str:
 
 def kind_of(question: str) -> str | None:
     """Which Business report the question asks for, or None."""
-    from janus_api.crm.assistant import intent_of
-
     q = _q(question)
     if TOP_CUSTOMERS.search(q):
         return "top_customers"
     if COLLECTED_VS_OWED.search(q) or (BY_MONTH.search(q) and re.search(rf"\b({MONEY_WORDS})", q)):
         return "collections_by_month"
     if BY_WORKSPACE.search(q):
-        return "sales_by_workspace"
-    intent = intent_of(question)
+        return None if PROFIT.search(q) else "sales_by_workspace"
+    if MONEY_LOSS.search(q):
+        return None
+    intent = crm.question_intent(question)
     return intent if intent in CRM_INTENTS else None
 
 
@@ -78,6 +90,9 @@ class Company:
     tenant_id: int
     name: str
     money: bool
+    # Deal value hidden by the person's CRM role there (field-level security): deals are counted,
+    # not valued.
+    deal_value_hidden: bool = False
 
 
 async def _companies(db: AsyncSession, user_id: int, company_id: str | None) -> list[Company]:
@@ -92,8 +107,58 @@ async def _companies(db: AsyncSession, user_id: int, company_id: str | None) -> 
         company = await org.company(db, tenant_id)
         if company is None or "portfolio:read" not in role.permissions:
             continue
-        out.append(Company(tenant_id, company.name, "portfolio:finance" in role.permissions))
+        hidden = await business_service.deal_value_hidden(db, tenant_id, user_id)
+        out.append(
+            Company(tenant_id, company.name, "portfolio:finance" in role.permissions, hidden)
+        )
     return out
+
+
+HIDDEN = "Hidden for your role"
+HIDDEN_NOTE = "Deal value is hidden for your role, so deals are counted, not valued."
+
+
+def without_deal_value(report: Report, keep: frozenset[str] = frozenset()) -> Report:
+    """The report without its deal-value columns (every money column but those in `keep`, which
+    come from the books), for a person whose CRM role hides deal value. Counts stay."""
+    drop = {c.key for c in report.columns if c.type == "money" and c.key not in keep}
+    if not drop:
+        return report
+    gone = drop | {f"prev_{k}" for k in drop} | {f"chg_{k}" for k in drop}
+
+    def rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{k: v for k, v in row.items() if k not in gone} for row in items]
+
+    def totals(items: dict[str, Any] | None) -> dict[str, Any] | None:
+        return None if items is None else {k: v for k, v in items.items() if k not in gone}
+
+    columns = [c for c in report.columns if c.key not in drop]
+    chart = report.chart
+    if chart is not None and chart.y in drop:
+        counts = [c.key for c in columns if c.type == "number"]
+        chart = chart.model_copy(update={"y": counts[0], "series": None}) if counts else None
+    elif chart is not None and chart.series:
+        chart = chart.model_copy(update={"series": [s for s in chart.series if s not in drop]})
+    compare = report.compare
+    if compare is not None:
+        compare = compare.model_copy(
+            update={
+                "columns": [c for c in compare.columns if c.key not in gone],
+                "rows": rows(compare.rows),
+                "totals": totals(compare.totals),
+            }
+        )
+    note = f"{report.note} {HIDDEN_NOTE}" if report.note else HIDDEN_NOTE
+    return report.model_copy(
+        update={
+            "columns": columns,
+            "rows": rows(report.rows),
+            "totals": totals(report.totals),
+            "chart": chart,
+            "compare": compare,
+            "note": note,
+        }
+    )
 
 
 def default_period(key: str, today: date) -> AskedPeriod:
@@ -275,7 +340,10 @@ async def _sales_by_unit(
     by_company = len(companies) > 1
     money = by_company and any(c.money for c in companies)
 
-    async def line(key: str, name: str, tenant_id: int, crm_id: int | None) -> None:
+    async def line(
+        key: str, name: str, tenant_id: int, crm_id: int | None, hidden: bool = False
+    ) -> None:
+        # A company whose deal value the person's role hides: its deals counted, not valued.
         now = await crm.activity(db, tenant_id, p.start, p.end, crm_id)
         was = await crm.activity(db, tenant_id, b.start, b.end, crm_id)
         pipe = await crm.pipeline(db, tenant_id, crm_id)
@@ -285,8 +353,8 @@ async def _sales_by_unit(
                 "unit": name,
                 "leads": now.leads,
                 "won": now.won_deals,
-                "won_value": rp.num(now.won_value),
-                "open_value": rp.num(pipe.pipeline_value),
+                "won_value": None if hidden else rp.num(now.won_value),
+                "open_value": None if hidden else rp.num(pipe.pipeline_value),
             }
         )
         before_rows.append(
@@ -294,33 +362,34 @@ async def _sales_by_unit(
                 "_key": key,
                 "leads": was.leads,
                 "won": was.won_deals,
-                "won_value": rp.num(was.won_value),
+                "won_value": None if hidden else rp.num(was.won_value),
             }
         )
 
     for c in companies:
         await set_context(db, user_id=user_id, tenant_id=c.tenant_id)
         if by_company:
-            await line(str(c.tenant_id), c.name, c.tenant_id, None)
+            await line(str(c.tenant_id), c.name, c.tenant_id, None, c.deal_value_hidden)
             if money:
                 flow = await finance.flow(db, c.tenant_id, p.start, p.end) if c.money else None
                 rows[-1]["invoiced"] = _rupees(flow.invoiced) if flow else None
             continue
         spaces = await crm.workspaces(db, c.tenant_id)
         for crm_id, name in spaces:
-            await line(f"w{crm_id}", name, c.tenant_id, crm_id)
+            await line(f"w{crm_id}", name, c.tenant_id, crm_id, c.deal_value_hidden)
         # Records in no workspace (older ones): the company's figures less the workspaces'.
         whole = await crm.activity(db, c.tenant_id, p.start, p.end, None)
-        rest = whole.won_value - sum((Decimal(str(r["won_value"])) for r in rows), Decimal(0))
+        rest = whole.won_value - sum((Decimal(str(r["won_value"] or 0)) for r in rows), Decimal(0))
         rest_leads = whole.leads - sum(r["leads"] for r in rows)
-        if spaces and (rest > 0 or rest_leads > 0):
+        rest_won = whole.won_deals - sum(r["won"] for r in rows)
+        if spaces and (rest > 0 or rest_leads > 0 or rest_won > 0):
             rows.append(
                 {
                     "_key": "none",
                     "unit": "Not in a workspace",
                     "leads": rest_leads,
-                    "won": whole.won_deals - sum(r["won"] for r in rows),
-                    "won_value": rp.num(rest),
+                    "won": rest_won,
+                    "won_value": None if c.deal_value_hidden else rp.num(rest),
                     "open_value": None,
                 }
             )
@@ -336,6 +405,10 @@ async def _sales_by_unit(
         columns.append(Col(key="invoiced", label="Invoiced", type="money"))
     keys = ["leads", "won", "won_value"]
     totals = {"unit": "Total", **{k: _sum(rows, k) for k in [*keys, "open_value"]}}
+    hidden = [c for c in companies if c.deal_value_hidden]
+    if hidden:
+        # A total of only the companies shown would read as the group's: no money total.
+        totals["won_value"] = totals["open_value"] = None
     if money:
         totals["invoiced"] = _sum(rows, "invoiced")
     report = Report(
@@ -362,6 +435,21 @@ async def _sales_by_unit(
     )
     if not rows:
         return "There is no CRM workspace with figures yet.", report
+    if len(hidden) == len(companies):
+        report = without_deal_value(report, frozenset({"invoiced"}))
+        won = sum(r["won"] for r in rows)
+        return (
+            f"Sales by {unit.lower()}, {p.label}: {won} {'deal' if won == 1 else 'deals'} won."
+            f" {HIDDEN_NOTE}",
+            report,
+        )
+    if hidden:
+        report = report.model_copy(
+            update={
+                "note": f"{report.note} Deal value is hidden for your role in"
+                f" {', '.join(c.name for c in hidden)}: deals there are counted, not valued."
+            }
+        )
     best = max(rows, key=lambda r: r["won_value"] or 0)
     text = (
         f"Sales by {unit.lower()}, {p.label}: {best['unit']} won the most,"
@@ -377,45 +465,29 @@ async def _sales_by_unit(
 async def _crm(
     db: AsyncSession, company: Company, intent: str, p: AskedPeriod, question: str
 ) -> tuple[str, Report | None]:
-    from dataclasses import replace
-
-    from janus_api.crm import analytics as engine
-    from janus_api.crm import reports as crm_reports
-
-    clock = await org.company_calendar(db, company.tenant_id)
-    c = engine.context(
-        engine.company_scope(company.tenant_id),
-        clock,
-        engine.Filters(start=p.start, end=p.end),
-        may_assign=True,
-    )
-    c = c.at(replace(c.f, start=p.start, end=p.end))
-    compare_on = rp.wants_compare(question)
+    report = await crm.company_report(db, company.tenant_id, intent, p, question)
+    if company.deal_value_hidden:
+        # Every money figure in the CRM's reports is deal value: dropped, counts stay.
+        report = without_deal_value(report)
+    total = report.totals or {}
+    if intent == "stages" and company.deal_value_hidden:
+        return (
+            f"{company.name} has {total.get('deals', 0)} open deals, by stage. {HIDDEN_NOTE}",
+            report,
+        )
     if intent == "stages":
-        lines, slipped, undated = await engine.pipeline(db, c)
-        report = await crm_reports.pipeline_by_stage(c, lines, slipped, undated)
-        total = report.totals or {}
         text = (
             f"{company.name} has {inr(Decimal(str(total.get('value') or 0)))} open in"
             f" {total.get('deals', 0)} deals, by stage."
         )
         return text, report
     if intent == "reps":
-        report = await crm_reports.sales_by_rep(
-            db, c, p, await engine.reps(db, c), compare_on=compare_on
-        )
         return f"Sales by person at {company.name}, {p.label}.", report
     if intent in ("sources", "leads_in"):
-        conversion = bool(re.search(r"\b(conver\w*|win rate|won)\b", _q(question)))
-        report = await crm_reports.by_source(
-            db, c, p, await engine.sources(db, c), conversion=conversion, compare_on=compare_on
-        )
-        total = report.totals or {}
         return (
             f"{total.get('leads', 0)} leads came in {p.label} at {company.name}, by source.",
             report,
         )
-    report = await crm_reports.losses(db, c, p, await engine.losses(db, c), compare_on=compare_on)
     return f"Losses by reason at {company.name}, {p.label}.", report
 
 

@@ -346,6 +346,21 @@ export interface LinePrice {
   note: string | null;
 }
 
+/** A new deal pricing line's price, plus the deal owner's discount limit. */
+export interface DealLinePrice extends LinePrice { limitPct?: string | null }
+
+/** A customer's own price book, and which book prices their deals unless a deal has its own. */
+export interface CustomerPriceBook {
+  contactId: string;
+  customerBook: PriceBookLink | null;
+  defaultBookId: string | null;
+  defaultBookName: string | null;
+  effectiveBookId: string | null;
+  effectiveBookName: string | null;
+  source: "customer" | "default" | "none";
+  canAssign: boolean;
+}
+
 export interface DiscountLimits {
   companyPct: string | null;
   limits: { role: string; label: string; maxPct: string | null; canApprove: boolean }[];
@@ -412,7 +427,10 @@ export const UNITS = ["NOS", "PCS", "KGS", "LTR", "MTR", "SQM", "BOX", "SET", "H
  * in Indian grouping, the same on screen, in print and on the customer's link.
  */
 export const rupees = (value: string | number | null | undefined) =>
-  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value ?? 0));
+  value === undefined ? HIDDEN_FOR_ROLE : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value ?? 0));
+
+/** The server leaves a money field out when the person's role hides Deal value (field access). */
+export const HIDDEN_FOR_ROLE = "Hidden for your role";
 
 /** Paise from a typed rupee amount, without floating-point drift. */
 export function toPaise(value: string): number {

@@ -11,7 +11,10 @@ Run under the target company's context, in one transaction: if anything fails no
 4. Insert each table, parents first. Every id is new, so each link is translated from the old id
    to the new one; a link to something not restored is emptied, or the row is left out when it
    cannot be empty (counted in the result). Links that loop back are filled in at the end.
-5. Store each file again under the new company.
+5. Store each file again under the new company, once however many columns hold its key.
+6. Translate ids kept inside JSON (plan.JSON_REFS: a workflow's template and CRM workspace, a page
+   layout's custom fields, a scoring rule's field) and custom records' lookups. An id that points
+   at nothing restored is removed and counted, never left pointing at another company's record.
 """
 
 import asyncio
@@ -55,6 +58,9 @@ class Outcome:
     files: int = 0
     new_file_keys: list[str] = field(default_factory=list)
     old_file_keys: list[str] = field(default_factory=list)
+    # Ids inside JSON (a workflow's template, a layout's custom field) that pointed at something not
+    # restored and were removed, by "table.column".
+    links_cleared: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         restored = sum(item["restored"] for item in self.tables.values())
@@ -63,6 +69,8 @@ class Outcome:
             "rows_restored": restored,
             "rows_left_out": left,
             "files": self.files,
+            "links_cleared": sum(self.links_cleared.values()),
+            "links_cleared_in": self.links_cleared,
             "tables": self.tables,
             "skipped_tables": self.skipped_tables,
         }
@@ -135,6 +143,7 @@ class Restorer:
         self.roles: dict[int, int] = {}
         self.members: dict[int, int] = {}
         self.files: dict[str, str] = {}
+        self.stored: dict[str, str | None] = {}  # old file key -> new key, each file stored once
         self.outcome = outcome if outcome is not None else Outcome()
         self.deferred: list[tuple[Table, int, str, str, int]] = []
         self.rows = 0
@@ -200,15 +209,18 @@ class Restorer:
     async def clear(self, tables: list[Table]) -> None:
         await self.db.execute(text("SELECT set_config('janus.purge', 'on', true)"))
         wiped = {table.name for table in tables if table.name not in KEEP}
+        known = set(self.outcome.old_file_keys)
         for table in reversed(tables):
             if table.name not in wiped:
                 continue
-            column = plan.FILE_COLUMNS.get(table.name)
-            if column:
+            for column in plan.FILE_COLUMNS.get(table.name, ()):
                 keys = await self.db.scalars(
                     select(table.c[column]).where(table.c.tenant_id == self.tenant_id)
                 )
-                self.outcome.old_file_keys.extend(str(key) for key in keys if key)
+                for key in keys:
+                    if key and str(key) not in known:
+                        known.add(str(key))
+                        self.outcome.old_file_keys.append(str(key))
             await self._clear_links(table.name, wiped, set())
             await self.db.execute(delete(table).where(table.c.tenant_id == self.tenant_id))
 
@@ -271,6 +283,8 @@ class Restorer:
             return ("ok", new) if new is not None else ("missing", None)
         if reference.kind == "role":
             return "ok", self.roles.get(int(old), old)
+        if old == 0:
+            return "ok", 0  # a column without a foreign key where 0 means none
         mapped = self.ids.get(reference.table, {}).get(int(old))
         if mapped is not None:
             return "ok", mapped
@@ -279,6 +293,13 @@ class Restorer:
         return "missing", None
 
     async def _store_file(self, key: str) -> str | None:
+        """Stores the archive's copy of a file once, however many columns hold its key."""
+        if key in self.stored:
+            return self.stored[key]
+        self.stored[key] = new_key = await self._store_new(key)
+        return new_key
+
+    async def _store_new(self, key: str) -> str | None:
         name = self.files.get(key)
         if name is None:
             return None
@@ -334,7 +355,7 @@ class Restorer:
         decoders = {name: _decoder(column) for name, column in columns.items()}
         has_id = "id" in table.columns and "id" in header
         position = {name: index for index, name in enumerate(header)}
-        file_column = plan.FILE_COLUMNS.get(table.name)
+        file_columns = plan.FILE_COLUMNS.get(table.name, ())
         polymorphic = plan.POLYMORPHIC.get(table.name)
         mapping = self.ids.setdefault(table.name, {})
         for start in range(0, len(rows), BATCH):
@@ -372,8 +393,8 @@ class Restorer:
                     stats["left_out"] += 1
                     continue
                 if polymorphic:
-                    kind_column, id_column = polymorphic
-                    target = plan.ENTITY_TABLES.get(str(row.get(kind_column) or "").lower())
+                    kind_column, id_column, kinds = polymorphic
+                    target = kinds.get(str(row.get(kind_column) or "").lower())
                     old_ref = row.get(id_column)
                     if target and old_ref is not None:
                         new_ref = self.ids.get(target, {}).get(int(old_ref))
@@ -381,10 +402,11 @@ class Restorer:
                             stats["left_out"] += 1
                             continue
                         row[id_column] = new_ref
-                if file_column and row.get(file_column):
-                    stored = await self._store_file(str(row[file_column]))
-                    empty = None if table.c[file_column].nullable else ""
-                    row[file_column] = stored or empty
+                for file_column in file_columns:
+                    if row.get(file_column):
+                        stored = await self._store_file(str(row[file_column]))
+                        empty = None if table.c[file_column].nullable else ""
+                        row[file_column] = stored or empty
                 batch.append(row)
                 olds.append(int(values[position["id"]]) if has_id else None)
                 later.append(waits)
@@ -450,8 +472,95 @@ class Restorer:
                 await self.db.execute(
                     update(table).where(table.c.id == new_id).values({column: mapped})
                 )
+        by_name = {table.name: table for table in restoring}
+        await self._remap_json(by_name)
+        await self._remap_lookups(by_name)
         await self.progress(total, total, self.rows)
         return self.outcome
+
+    # --- ids inside JSON ---------------------------------------------------------------------
+
+    def _translate(self, target: str, old: int) -> int | None:
+        return self.ids.get(target, {}).get(old)
+
+    def _cleared(self, table: str, column: str, count: int) -> None:
+        if count:
+            name = f"{table}.{column}"
+            self.outcome.links_cleared[name] = self.outcome.links_cleared.get(name, 0) + count
+
+    async def _restored_rows(self, table: Table, columns: list[str]) -> list[Any]:
+        """The rows this restore inserted into the table (by their new ids)."""
+        new_ids = sorted(self.ids.get(table.name, {}).values())
+        found: list[Any] = []
+        for start in range(0, len(new_ids), BATCH):
+            chunk = new_ids[start : start + BATCH]
+            rows = await self.db.execute(
+                select(table.c.id, *[table.c[name] for name in columns]).where(
+                    table.c.tenant_id == self.tenant_id, table.c.id.in_(chunk)
+                )
+            )
+            found.extend(rows)
+        return found
+
+    async def _remap_json(self, tables: dict[str, Table]) -> None:
+        """Ids kept inside JSON (plan.JSON_REFS): translated now every id is known; one that
+        points at something not restored is removed and counted, never left pointing at another
+        company's record."""
+        for (name, column), refs in plan.JSON_REFS.items():
+            table = tables.get(name)
+            if table is None or column not in table.columns or "id" not in table.columns:
+                continue
+            for row in await self._restored_rows(table, [column]):
+                value = row._mapping[column]
+                if value is None:
+                    continue
+                new, removed = plan.remap_json(value, refs, self._translate)
+                self._cleared(name, column, removed)
+                if new != value:
+                    await self.db.execute(
+                        update(table).where(table.c.id == row.id).values({column: new})
+                    )
+
+    async def _remap_lookups(self, tables: dict[str, Table]) -> None:
+        """A custom record's lookup fields keep the linked record's id in `values`."""
+        records, objects = tables.get("crm_custom_records"), tables.get("crm_custom_objects")
+        if records is None or objects is None:
+            return
+        lookups: dict[int, dict[str, str]] = {}
+        for row in await self._restored_rows(objects, ["fields"]):
+            fields = row.fields if isinstance(row.fields, list) else []
+            lookups[int(row.id)] = {
+                str(item.get("key")): (
+                    "record"
+                    if (item.get("lookup") or {}).get("target") == "object"
+                    else str((item.get("lookup") or {}).get("target") or "lead")
+                )
+                for item in fields
+                if isinstance(item, dict) and item.get("type") == "lookup"
+            }
+        for row in await self._restored_rows(records, ["object_id", "values"]):
+            field_targets = lookups.get(int(row.object_id), {})
+            values = row._mapping["values"]
+            if not field_targets or not isinstance(values, dict):
+                continue
+            new = dict(values)
+            removed = 0
+            for key, kind in field_targets.items():
+                raw = new.get(key)
+                if raw is None or raw == "" or not str(raw).isdigit():
+                    continue
+                target = plan.LOOKUP_TABLES.get(kind)
+                mapped = self._translate(target, int(str(raw))) if target else None
+                if mapped is None:
+                    del new[key]
+                    removed += 1
+                else:
+                    new[key] = mapped if isinstance(raw, int) else str(mapped)
+            self._cleared("crm_custom_records", "values", removed)
+            if new != values:
+                await self.db.execute(
+                    update(records).where(records.c.id == row.id).values({"values": new})
+                )
 
 
 async def restore(

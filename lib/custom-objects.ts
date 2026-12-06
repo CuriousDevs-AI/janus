@@ -43,16 +43,41 @@ export interface CoRecord {
   title: string;
   values: Record<string, unknown>;
   links: Record<string, CoLink>;
+  /** Why the record needs someone to look at it, e.g. a required link whose record was deleted. */
+  attention: string | null;
   createdBy: string | null;
   updatedBy: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+/** A record type an admin removed: hidden from everyone, its records kept until restored or deleted for good. */
+export interface RemovedObject {
+  key: string;
+  name: string;
+  plural: string;
+  icon: string;
+  description: string;
+  records: number;
+  removedAt: string;
+  /** Other record types whose lookup fields point at this one; while any do, it cannot be deleted for good. */
+  linkedBy: string[];
+}
+
 export interface CoRecordPage { items: CoRecord[]; total: number; page: number; size: number }
 
-export interface LayoutField { ref: string; label: string; type: string; required: boolean }
-export interface PageLayout { recordType: string; isDefault: boolean; sections: { title: string; fields: LayoutField[] }[]; updatedAt: string | null }
+/** A field on a page layout: a custom field ("cf:<id>"), a built-in one ("bi:<key>", `builtin`) or a custom object's own (its key). */
+export interface LayoutField { ref: string; label: string; type: string; required: boolean; builtin?: boolean }
+export interface PageLayout {
+  recordType: string;
+  isDefault: boolean;
+  sections: { title: string; fields: LayoutField[] }[];
+  /** Built-in fields left in their usual place on the page (leads, deals and customers only). */
+  standard?: LayoutField[];
+  /** Built-in fields left off the page and its edit form. */
+  hidden?: LayoutField[];
+  updatedAt: string | null;
+}
 
 export interface RelatedGroup {
   objectKey: string;
@@ -137,4 +162,10 @@ export function shownValue(field: CoField, value: unknown, link?: CoLink): strin
     case "lookup": return link?.label ?? "";
     default: return String(value);
   }
+}
+
+/** A type's name as it reads inside a sentence ("New site visit", "No QA Site visits yet"): as
+ * the admin typed it, with only a leading capital lowered, and an acronym ("QA", "PO") kept. */
+export function inSentence(name: string): string {
+  return /^[A-Z][A-Z0-9]/.test(name) ? name : name.charAt(0).toLowerCase() + name.slice(1);
 }

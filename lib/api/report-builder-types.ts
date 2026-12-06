@@ -15,6 +15,8 @@ export type Preset = "all" | "today" | "yesterday" | "this_week" | "last_week" |
 export type Bucket = "day" | "week" | "month" | "quarter" | "fy";
 export type Visibility = "private" | "team" | "company";
 export type Frequency = "daily" | "weekly" | "monthly";
+/** What each scheduled email carries as a file, made for each recipient's own role. */
+export type Attach = "none" | "csv" | "pdf" | "both";
 
 export interface Option { value: string; label: string }
 export interface FieldInfo { key: string; label: string; type: FieldType; ops: FilterOp[]; groupable: boolean; summable: boolean; options?: Option[] | null }
@@ -47,7 +49,14 @@ export interface ReportSpec {
   limit?: number;
 }
 
-export interface RunOut { report: Report; matched: number; truncated: boolean }
+export interface RunOut {
+  report: Report;
+  matched: number;
+  truncated: boolean;
+  /** The filters in words, and the columns left out because this person's role hides them. */
+  filters?: string[];
+  hidden?: string[];
+}
 
 export interface SavedReport {
   id: string;
@@ -60,7 +69,7 @@ export interface SavedReport {
   mine: boolean;
   canEdit: boolean;
   pinned: boolean;
-  schedule: { frequency: Frequency; recipients: string[]; nextDueAt: string | null; lastSentAt: string | null; lastProblem: string | null } | null;
+  schedule: { frequency: Frequency; recipients: string[]; attach: Attach; nextDueAt: string | null; lastSentAt: string | null; lastProblem: string | null } | null;
   updatedAt: string;
 }
 
@@ -74,6 +83,13 @@ export const FREQUENCY_LABELS: Record<Frequency, string> = {
   daily: "Every day, 9 am",
   weekly: "Every Monday, 9 am",
   monthly: "On the 1st of each month, 9 am",
+};
+
+export const ATTACH_LABELS: Record<Attach, string> = {
+  none: "No file, just the summary and a link",
+  csv: "CSV file, for a spreadsheet",
+  pdf: "PDF file",
+  both: "CSV and PDF",
 };
 
 export const SUMMARY_LABELS: Record<SummaryFn, string> = { count: "Count", sum: "Total", avg: "Average", min: "Lowest", max: "Highest" };

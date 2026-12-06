@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -127,8 +127,9 @@ async def signup(db: AsyncSession, data: schemas.Signup, ip: str) -> schemas.Mes
     user = await create_user(
         db, data.name, str(data.email).casefold(), data.password, username=data.username
     )
-    # The first company gets a placeholder name; the setup wizard renames it.
-    company = (data.business_name or "").strip() or "My Company"
+    # The first company is named after the person until the setup wizard gives it its real name
+    # (docs/decisions.md, 2 November 2026); the wizard knows this name as a placeholder.
+    company = (data.business_name or "").strip() or f"{user.name}'s company"[:160]
     tenant_id = await org.create_workspace(db, user.id, company)
     from janus_api.crm.crm_workspace import ensure_default_crm
 
@@ -256,8 +257,9 @@ async def authenticate(db: AsyncSession, token: str, ip: str | None = None) -> A
     checked too (core/deps.current_actor passes it for every signed-in request)."""
     user_id, tenant_id, session_id = decode_access(token)
     await set_context(db, user_id=user_id, tenant_id=tenant_id)
-    # Lock account before session writes, including concurrent revoke/refresh requests.
-    user = await active_user(db, user_id, lock=True)
+    # No row lock: it would be held for the whole request, so one person's requests would run one
+    # at a time and anyone saving a row that names this person would wait for them.
+    user = await active_user(db, user_id)
     session = await db.scalar(
         select(Session).where(
             Session.id == session_id,
@@ -271,8 +273,25 @@ async def authenticate(db: AsyncSession, token: str, ip: str | None = None) -> A
         raise ApiError("unauthorized", "Invalid or expired session.", 401)
     member, role = await org.membership(db, user_id, tenant_id)
     missing = await two_step.enforce_policy(db, session, user, ip)
-    session.last_used_at = now()
+    await mark_used(db, session)
     return Actor(user, session, role.name, org.permissions_of(member, role), missing)
+
+
+USE_INTERVAL = timedelta(minutes=1)
+
+
+async def mark_used(db: AsyncSession, session: Session) -> None:
+    """Notes when the session was last used (the idle sign-out reads it), at most once a minute and
+    without waiting: if another request of the same session holds the row, that one notes it."""
+    if session.last_used_at > now() - USE_INTERVAL:
+        return
+    free = select(Session.id).where(Session.id == session.id).with_for_update(skip_locked=True)
+    await db.execute(
+        update(Session)
+        .where(Session.id.in_(free.scalar_subquery()))
+        .values(last_used_at=now())
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
@@ -305,11 +324,15 @@ async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
     )
 
 
-async def revoke_sessions(db: AsyncSession, user_id: int, *, except_id: int | None = None) -> None:
-    statement = update(Session).where(Session.user_id == user_id, Session.revoked_at.is_(None))
+async def revoke_sessions(db: AsyncSession, user_id: int, *, except_id: int | None = None) -> int:
+    """Ends the person's live sessions (all but `except_id`) and says how many were live."""
+    statement = update(Session).where(
+        Session.user_id == user_id, Session.revoked_at.is_(None), Session.expires_at > now()
+    )
     if except_id is not None:
         statement = statement.where(Session.id != except_id)
-    await db.execute(statement.values(revoked_at=now()))
+    result = await db.execute(statement.values(revoked_at=now()))
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 async def logout(
@@ -330,20 +353,43 @@ async def logout(
     return schemas.Message(message="Logged out.")
 
 
-async def list_sessions(db: AsyncSession, actor: Actor) -> list[schemas.SessionOut]:
+async def sign_out_others(db: AsyncSession, actor: Actor, ip: str) -> schemas.Message:
+    """Signs out every other device in one go, however many there are (the list shows only the
+    most recent), and says how many it was."""
+    await active_user(db, actor.user.id, lock=True)
+    count = await revoke_sessions(db, actor.user.id, except_id=actor.session.id)
+    record(
+        db,
+        "auth.logout_others",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=ip,
+        details={"count": count},
+    )
+    devices = "device" if count == 1 else "devices"
+    return schemas.Message(message=f"Signed out of {count} other {devices}.")
+
+
+SESSIONS_SHOWN = 50
+
+
+async def list_sessions(db: AsyncSession, actor: Actor) -> schemas.Sessions:
+    live = and_(
+        Session.user_id == actor.user.id,
+        Session.revoked_at.is_(None),
+        Session.expires_at > now(),
+    )
+    total = await db.scalar(select(func.count(Session.id)).where(live))
+    # The current session first, so it is shown however many others were used since.
     sessions = (
         await db.scalars(
             select(Session)
-            .where(
-                Session.user_id == actor.user.id,
-                Session.revoked_at.is_(None),
-                Session.expires_at > now(),
-            )
-            .order_by(Session.last_used_at.desc())
-            .limit(50)
+            .where(live)
+            .order_by((Session.id == actor.session.id).desc(), Session.last_used_at.desc())
+            .limit(SESSIONS_SHOWN)
         )
     ).all()
-    return [
+    items = [
         schemas.SessionOut(
             id=str(s.id),
             tenant_id=str(s.tenant_id),
@@ -355,6 +401,7 @@ async def list_sessions(db: AsyncSession, actor: Actor) -> list[schemas.SessionO
         )
         for s in sessions
     ]
+    return schemas.Sessions(items=items, total=int(total or 0))
 
 
 async def revoke_device(

@@ -3,7 +3,7 @@ on the quote itself.
 
 - Only people who may see the deal see or change its quotes.
 - Lines are held in paise with unit and HSN/SAC; a quote-level discount is shared across the item
-  lines before tax; freight and other charges are taxed lines. GST follows crm/gst.py, the same
+  lines before tax; freight and other charges are taxed lines. GST follows core/gst.py, the same
   maths Finance uses, so an invoice raised from a quote equals it to the paisa.
 - A quote moves draft -> sent -> accepted / rejected / expired (a draft may be accepted or
   rejected by hand: many customers say yes on WhatsApp, and that is recorded with how). Accepted
@@ -30,9 +30,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth.models import Session, User
 from janus_api.auth.service import Actor
+from janus_api.core import gst
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, deal_items, deals, gst, price_books, schemas
+from janus_api.crm import crm_access, deal_items, deals, price_books, schemas
 from janus_api.crm import quote_schemas as qs
 from janus_api.crm.models import Contact, CrmAccount, CrmProduct, Deal, Lead
 from janus_api.crm.quote_models import (
@@ -414,6 +415,9 @@ def _rows_from_deal(quote: CrmQuote, items: list[Any]) -> list[CrmQuoteItem]:
             discount_kind="pct",
             discount_value=i.discount_pct,
             tax_pct=Decimal(i.gst_rate),
+            # A line the deal priced from a book keeps the deal's price (measured from the book).
+            list_price_paise=i.list_price_paise,
+            price_book_id=i.price_book_id,
         )
         for n, i in enumerate(items)
     ]
@@ -1053,7 +1057,7 @@ async def create_quote(
     db.add(quote)
     await db.flush()
     rows = _rows_from_deal(quote, items)
-    await price_books.apply_books(db, quote, rows, reprice=True)
+    await price_books.apply_books(db, quote, rows, reprice=True, keep_booked=True)
     price(quote, rows)
     refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     db.add_all(rows)
@@ -1192,7 +1196,7 @@ async def refresh_from_deal(db: AsyncSession, actor: Actor, quote_id: int) -> qs
         raise ApiError("quote_needs_items", "The deal has no pricing lines to quote.", 422)
     settings = await settings_of(db, quote.tenant_id)
     rows = _rows_from_deal(quote, items)
-    await price_books.apply_books(db, quote, rows, reprice=True)
+    await price_books.apply_books(db, quote, rows, reprice=True, keep_booked=True)
     price(quote, rows)
     refresh_approval(quote, rows, await discount_limit(db, quote, settings))
     await _replace_rows(db, quote, rows)

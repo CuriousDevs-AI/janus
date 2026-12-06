@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -14,6 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+import janus_api.callintel.models  # noqa: F401  (call_recordings, for recording_id)
 from janus_api.core.db import Base
 
 
@@ -43,6 +45,10 @@ class CustomerCall(Base):
         CheckConstraint(
             "(method = 'browser') = (token_hash IS NOT NULL)", name="ck_customer_calls_token"
         ),
+        CheckConstraint(
+            "recording_consent IS NULL OR recording_consent IN ('agreed', 'declined')",
+            name="ck_customer_calls_recording_consent",
+        ),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"), index=True)
     contact_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("contacts.id"), index=True)
@@ -59,6 +65,15 @@ class CustomerCall(Base):
     # Each time the customer opens the link; the agent's browser offers again when it changes.
     guest_joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Recording (migration 0450): asked when the company recorded browser calls as this call was
+    # made; the customer's answer on the call page, when, under which notice; the recording made.
+    recording_asked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    recording_consent: Mapped[str | None] = mapped_column(String(10))
+    recording_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recording_notice_version: Mapped[str | None] = mapped_column(String(40))
+    recording_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("call_recordings.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

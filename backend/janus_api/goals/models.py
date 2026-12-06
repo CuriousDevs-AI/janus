@@ -30,7 +30,11 @@ class Goal(Base):
     __tablename__ = "goals"
     __table_args__ = (
         UniqueConstraint(
-            "tenant_id", "metric", "subject_kind", "subject_id", "period_key",
+            "tenant_id",
+            "metric",
+            "subject_kind",
+            "subject_id",
+            "period_key",
             name="uq_goal_subject_period",
         ),
         Index("ix_goals_tenant_period", "tenant_id", "period_key"),

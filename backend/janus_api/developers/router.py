@@ -34,6 +34,10 @@ SCOPE_LABELS = {
     "deals:write": "Add and change deals",
     "customers:read": "Read customers",
     "customers:write": "Add and change customers",
+    "tasks:read": "Read tasks and activities",
+    "tasks:write": "Add, change and complete tasks",
+    "quotes:read": "Read quotes and their PDFs",
+    "quotes:write": "Draft, change and send quotes",
 }
 Event = Literal[
     "lead.created",

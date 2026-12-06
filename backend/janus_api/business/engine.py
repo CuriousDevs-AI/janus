@@ -265,9 +265,7 @@ SCHEDULE_MATCHES: dict[str, dict[str, str]] = {
         "no_close_date": "Open deals with no close date",
     },
 }
-EVENT_TRIGGERS = tuple(
-    key for key in TRIGGERS if key != "manual" and key not in TIME_TRIGGERS
-)
+EVENT_TRIGGERS = tuple(key for key in TRIGGERS if key != "manual" and key not in TIME_TRIGGERS)
 # The id an event carries for each record.
 RECORD_KEYS = {
     "lead": "lead_id",
@@ -1272,9 +1270,7 @@ async def start_run(
 ) -> AutomationExecution:
     """One run of a workflow's live version, queued for the worker (or waiting for approval)."""
     refused = bool(refusals(version.actions or []))
-    status = (
-        "refused" if refused else "pending_approval" if version.requires_approval else "queued"
-    )
+    status = "refused" if refused else "pending_approval" if version.requires_approval else "queued"
     run = AutomationExecution(
         tenant_id=workflow.tenant_id,
         workflow_id=workflow.id,
@@ -2223,17 +2219,27 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         db.add(activity)
         lead.last_activity_at = ts
         await db.flush()
+        workflow = await db.scalar(
+            select(AutomationWorkflow.name).where(
+                AutomationWorkflow.tenant_id == call.run.tenant_id,
+                AutomationWorkflow.id == call.run.workflow_id,
+            )
+        )
         record(
             db,
             "activity.created",
             user_id=call.who.user_id,
             tenant_id=call.run.tenant_id,
+            # The journey credits the automation, not the person it runs as.
             details={
                 "activity_id": activity.id,
                 "kind": kind,
                 "subject": subject,
                 "lead_id": lead_id,
                 "source": "automation",
+                "workflow": workflow or "",
+                "for": for_whom,
+                "done": logged,
             },
         )
     return {
@@ -2354,6 +2360,9 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     old_stage = lead.stage
     lead.stage, lead.last_activity_at = "converted", ts
     await db.flush()
+    from janus_api.crm.activities import lead_converted
+
+    await lead_converted(db, tenant_id, lead_id, deal.id)
     record(
         db,
         "deal.created",

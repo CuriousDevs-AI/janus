@@ -20,7 +20,8 @@ import type { AnalyticsMeta, AnalyticsPipeline, AnalyticsResponse, AnalyticsSumm
 import { formatRelativeTime, cn } from "@/lib/utils";
 import { VizStyles, BarList } from "@/components/analytics/sales/charts";
 import { filterQuery, presetRange, rangeLabel, type AnalyticsFilters } from "@/components/analytics/sales/filters";
-import { count, inr, minutes, pct } from "@/components/analytics/sales/format";
+import { HIDDEN_FOR_ROLE, count, inr, minutes, pct, pipelineBasis } from "@/components/analytics/sales/format";
+import { useFieldAccess } from "@/lib/field-access";
 import { AnalyticsProvider, Card, Definition, DrillLink, Kpi, type DrillTarget } from "@/components/analytics/sales/kit";
 import { FunnelCard, LossesCard, RepsCard } from "@/components/analytics/sales/sales-analytics";
 import { companyDay } from "@/lib/format";
@@ -41,6 +42,8 @@ export default function DashboardPage() {
   const session = useSession();
   const crm = useCrmContext();
   const meta = useApi<AnalyticsMeta>("/crm/analytics/meta");
+  // A role that hides deal value gets counts only; the server sends no money.
+  const valueHidden = useFieldAccess().hidden("amount");
   const today = meta.data?.today ?? companyDay();
   const [from, to] = presetRange("this_month", today);
   const filters: AnalyticsFilters = React.useMemo(() => ({ from, to, cmp: "none", owner: [], source: [], channel: [] }), [from, to]);
@@ -94,7 +97,7 @@ export default function DashboardPage() {
           <Kpi label="New leads" definition="leads_in" loading={loading} value={count(s?.current.leadsIn)} numeric={s?.current.leadsIn} previous={b?.current.leadsIn} previousText={`${count(b?.current.leadsIn)} (${lastWords})`} drill={{ metric: "leads_in", title: "New leads this month" }} previousRange={{ from: lastFrom, to: lastTo }} />
           <Kpi label="Contacted ≤ 1 h" definition="contacted_fast" loading={loading} value={pct(s?.current.contactedFastPct)} numeric={s?.current.contactedFastPct} previous={b ? b.current.contactedFastPct : undefined} previousText={`${pct(b?.current.contactedFastPct)} (${lastWords})`} drill={{ metric: "contacted_fast", title: "Contacted within 1 hour" }} previousRange={{ from: lastFrom, to: lastTo }} />
           <Kpi label="Deals won" definition="deals_won" loading={loading} value={count(s?.current.dealsWon)} numeric={s?.current.dealsWon} previous={b?.current.dealsWon} previousText={`${count(b?.current.dealsWon)} (${lastWords})`} drill={{ metric: "deals_won", title: "Deals won this month" }} previousRange={{ from: lastFrom, to: lastTo }} />
-          <Kpi label="Won value" definition="won_value" loading={loading} value={inr(s?.current.wonValue)} numeric={s ? Number(s.current.wonValue) : null} previous={b ? Number(b.current.wonValue) : undefined} previousText={`${inr(b?.current.wonValue)} (${lastWords})`} drill={{ metric: "won_value", title: "Won value this month" }} previousRange={{ from: lastFrom, to: lastTo }} />
+          {valueHidden ? <Kpi label="Won value" definition="won_value" loading={loading} value={HIDDEN_FOR_ROLE} detail={s ? `${count(s.current.dealsWon)} won this month` : undefined} drill={{ metric: "won_value", title: "Deals won this month" }} /> : <Kpi label="Won value" definition="won_value" loading={loading} value={inr(s?.current.wonValue)} numeric={s ? Number(s.current.wonValue) : null} previous={b ? Number(b.current.wonValue) : undefined} previousText={`${inr(b?.current.wonValue)} (${lastWords})`} drill={{ metric: "won_value", title: "Won value this month" }} previousRange={{ from: lastFrom, to: lastTo }} />}
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
@@ -132,10 +135,10 @@ export default function DashboardPage() {
               </Link></li>
             ))}</ul>
           </Card>
-          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? `${count(s.now.openDeals)} open deals · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}` : "As of now, before GST."}
+          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? [valueHidden ? `${count(s.now.openDeals)} open deals · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${count(s.now.openDeals)} open deals · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`, pipelineBasis(meta.data?.scope)].filter(Boolean).join(". ") : "As of now, before GST."}
             loading={!pipeline.data && pipeline.loading} error={pipeline.error} onRetry={pipeline.reload} empty={pipeline.data && pipeline.data.stages.length === 0 ? "No open deals right now." : false}
             action={<Button asChild size="sm" variant="ghost"><Link href="/deals?workspace=crm-sales">All deals</Link></Button>}>
-            {pipeline.data && <BarList format={(n) => inr(n, true)} rows={pipeline.data.stages.map((st) => ({ key: st.stage, label: st.label, value: Number(st.value), note: `${count(st.deals)} ${st.deals === 1 ? "deal" : "deals"}`, drill: { metric: "stage", bucket: st.stage, title: `Open at ${st.label}` } }))} />}
+            {pipeline.data && <BarList format={(n) => valueHidden ? count(n) : inr(n, true)} rows={pipeline.data.stages.map((st) => ({ key: st.stage, label: st.label, value: valueHidden ? st.deals : Number(st.value), note: `${count(st.deals)} ${st.deals === 1 ? "deal" : "deals"}`, drill: { metric: "stage", bucket: st.stage, title: `Open at ${st.label}` } }))} />}
           </Card>
         </div>
 

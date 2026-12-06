@@ -15,10 +15,12 @@ import { useSession } from "@/components/auth/session-provider";
 import { ActivityForm } from "@/components/crm/activity-form";
 import { CrmDocuments } from "@/components/crm/crm-documents";
 import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
+import { dealBuiltins, pick, usePageArrangement } from "@/components/crm/layout-details";
 import { FieldLock } from "@/components/crm/field-lock";
 import { useFieldAccess } from "@/lib/field-access";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
 import { DealItemsEditor } from "@/components/crm/deal-items";
+import { PriceBookPanel } from "@/components/crm/price-book-panel";
 import { ContactConversation } from "@/components/chat/contact-conversation";
 import { CustomerCalls } from "@/components/calls/customer-call";
 import { CallRecordings } from "@/components/calls/call-recordings";
@@ -36,6 +38,9 @@ import { TrackedEmails } from "@/components/crm/email-tracking";
 import { barColor, usePipelineConfig, type PipelineStage } from "@/lib/hooks/use-pipeline-config";
 import { cn, formatCurrencyINR, formatDateTime, formatRelativeTime } from "@/lib/utils";
 import { companyDay, companyTimeToIso, formatDate } from "@/lib/format";
+import { notesCursor, useOlderNotes } from "@/lib/hooks/use-older-notes";
+import { LoadOlderNotes } from "@/components/crm/load-older-notes";
+import { formatPhone } from "@/lib/phone";
 
 /** Links inside CRM & Sales keep the workspace. */
 const IN_CRM = "workspace=crm-sales";
@@ -85,10 +90,20 @@ function stageWord(stage: unknown) {
   return dealStageMeta[key]?.label ?? String(stage);
 }
 
+/** Why the server moved a deal's value by itself (deals.set_amount `reason`), in the words the History shows. */
+const VALUE_REASONS: Record<string, string> = { line_items: "the total of the pricing lines" };
+
+/** A value change the server made by itself, not an edit; an edit's change is on its deal.updated. */
+const setByServer = (event: DealEvent) => event.action === "deal.amount_changed" && Boolean(event.details.reason);
+
 function DealChanges({ event }: { event: DealEvent }) {
   const d = event.details;
   const lines: string[] = [];
   const day = (v: unknown) => (v ? formatDate(String(v), undefined, "none") : "none");
+  if (setByServer(event)) {
+    const why = VALUE_REASONS[String(d.reason)];
+    lines.push(`Value changed from ${formatCurrencyINR(Number(d.from), false)} to ${formatCurrencyINR(Number(d.to), false)}${why ? `: ${why}` : ""}`);
+  }
   if (d.from_stage && d.to_stage && d.from_stage !== d.to_stage) lines.push(`Stage changed from ${stageWord(d.from_stage)} to ${stageWord(d.to_stage)}`);
   if (d.from_name && d.to_name && d.from_name !== d.to_name) lines.push(`Name changed from "${d.from_name}" to "${d.to_name}"`);
   if (d.from_amount && d.to_amount && d.from_amount !== d.to_amount)
@@ -108,6 +123,7 @@ function DealChanges({ event }: { event: DealEvent }) {
 
 function eventTitle(event: DealEvent) {
   return event.action === "deal.created" ? "Deal created"
+    : setByServer(event) ? "Value changed"
     : event.details.from_stage !== event.details.to_stage ? `Stage: ${stageWord(event.details.from_stage)} → ${stageWord(event.details.to_stage)}`
     : "Deal updated";
 }
@@ -131,6 +147,8 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   const canWrite = can(session, "leads:write");
   const fields = useFieldAccess();
   const valueHidden = fields.hidden("amount");
+  // CRM Management → Page Layouts: built-in fields moved into sections or left off the page.
+  const arrange = usePageArrangement("deal");
   const drawer = variant === "drawer";
 
   const result = useApi<Deal>(`/deals/${id}`);
@@ -144,7 +162,10 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   // Everyone's tasks on this deal that this person may see (a manager sees the reps'), not only theirs.
   const activities = useApi<Activity[]>(result.data ? `/activities?deal_id=${id}&scope=all&limit=50` : null);
   // The deal's notes, its lead's and its customer's: one store, shown on every record they concern.
-  const notes = useApi<LeadNote[]>(result.data ? `/deals/${id}/notes` : null);
+  // A page of them (shorter in the drawer); older ones on request.
+  const notesPage = drawer ? 10 : 20;
+  const notes = useApi<LeadNote[]>(result.data ? `/deals/${id}/notes?limit=${notesPage}` : null);
+  const olderNotes = useOlderNotes<LeadNote>(`/deals/${id}/notes`, notesCursor(notes.data, notesPage), notesPage);
   const dealItems = useApi<DealItem[]>(result.data ? `/deals/${id}/items` : null);
   const journey = useApi<JourneyEvent[]>(result.data ? `/contacts/${encodeURIComponent(result.data.customerId)}/journey?limit=50` : null);
   const journeyEvents = useMemo(() => journey.data ?? [], [journey.data]);
@@ -249,7 +270,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               {deal.company && ` · ${deal.company}`}
             </Link>
             {deal.ownerName && <span className="flex items-center gap-1"><User className="size-3.5" />{deal.ownerName}</span>}
-            {deal.phone && <span className="flex items-center gap-1 tabular-nums"><Phone className="size-3.5" />{deal.phone}</span>}
+            {deal.phone && <span className="flex items-center gap-1 tabular-nums"><Phone className="size-3.5" />{formatPhone(deal.phone)}</span>}
             {deal.leadId && (
               <Link href={`/leads/${deal.leadId}?${IN_CRM}`} className="flex items-center gap-1 hover:text-accent">
                 <ExternalLink className="size-3.5" /> Lead #{deal.leadId}
@@ -257,11 +278,11 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             )}
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-6">
-            {!valueHidden && deal.amount != null && <div>
+            {!valueHidden && !arrange.off("amount") && deal.amount != null && <div>
               <span className="flex items-center gap-1 text-xs text-muted-foreground">Value{fields.readOnly("amount") && <FieldLock label="Deal value" />}</span>
               <p className="flex items-center gap-1 text-xl font-semibold"><IndianRupee className="size-4" />{formatCurrencyINR(Number(deal.amount), false).replace("₹", "").trim()}</p>
             </div>}
-            {deal.expectedCloseAt && (
+            {deal.expectedCloseAt && !arrange.off("expected_close") && (
               <div>
                 <span className="text-xs text-muted-foreground">Expected close</span>
                 <p className={cn("text-sm font-medium", deal.expectedCloseAt < todayIst() && !isWon && !isLost && "text-warning")}>
@@ -270,7 +291,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 </p>
               </div>
             )}
-            {deal.nextStep && (
+            {deal.nextStep && !arrange.off("next_step") && (
               <div className="max-w-xs">
                 <span className="text-xs text-muted-foreground">Next step</span>
                 <p className="truncate text-sm font-medium">{deal.nextStep}</p>
@@ -371,7 +392,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                   />
                 ) : (
                   <dl className="space-y-3 text-sm">
-                    <div><dt className="text-muted-foreground">Expected close</dt><dd>{deal.expectedCloseAt || "Not set"}</dd></div>
+                    {arrange.home("expected_close") && <div><dt className="text-muted-foreground">Expected close</dt><dd>{deal.expectedCloseAt || "Not set"}</dd></div>}
                     {deal.stage === "lost" && (deal.lostCategory || deal.lostReason) && (
                       <div><dt className="text-muted-foreground">Why it was lost</dt><dd>{lostWords(deal.lostCategory, deal.lostReason)}</dd></div>
                     )}
@@ -380,9 +401,9 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 <p className="mt-4 text-xs text-muted-foreground">Created {formatDateTime(deal.createdAt)} · updated {formatDateTime(deal.updatedAt)}</p>
               </section>
 
-              {!fields.hidden("owner") && <DealCredit deal={deal} canAssign={can(session, "leads:assign") && !fields.readOnly("owner")} onChanged={() => { result.reload(); history.reload(); }} />}
+              {!fields.hidden("owner") && !arrange.off("owner") && <DealCredit deal={deal} canAssign={can(session, "leads:assign") && !fields.readOnly("owner")} onChanged={() => { result.reload(); history.reload(); }} />}
 
-              {deal.requirement && (() => {
+              {deal.requirement && arrange.home("requirement") && (() => {
                 const rs = REQ_STATUS[deal.requirementStatus] ?? REQ_STATUS.received;
                 const StatusIcon = rs.icon;
                 return (
@@ -484,7 +505,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             {!notes.data && !notes.error && <p className="text-sm text-muted-foreground">Loading…</p>}
             {notes.data?.length === 0 && <p className="text-sm text-muted-foreground">No notes yet.</p>}
             <ol className="space-y-3">
-              {(notes.data ?? []).slice(0, drawer ? 10 : 20).map((note) => (
+              {[...(notes.data ?? []), ...olderNotes.older].map((note) => (
                 <li key={note.id} className="border-l-2 border-border pl-3">
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                     <MessageSquareText className="size-3" />
@@ -497,6 +518,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 </li>
               ))}
             </ol>
+            <LoadOlderNotes notes={olderNotes} />
           </section>
 
           <div className={drawer ? "flex flex-col gap-5" : "grid gap-5 md:grid-cols-2"}>
@@ -540,22 +562,25 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               {(history.data?.length ?? 0) > 5 && <button type="button" onClick={() => setTab("history")} className="mt-3 text-xs text-accent hover:underline">View all history →</button>}
             </section>
           </div>
-          <CustomFieldsCard entity="deal" id={deal.id} />
+          {/* People who may edit change built-in fields in the form above; the rest read them here. */}
+          <CustomFieldsCard entity="deal" id={deal.id} builtins={canWrite ? pick(dealBuiltins(deal), ["owner", "requirement"]) : dealBuiltins(deal)} />
           <RelatedRecords kind="deal" id={deal.id} label={deal.name} className="border border-border bg-surface p-4" />
         </div>
       )}
 
       {tab === "pricing" && !valueHidden && (
+        <div className="flex flex-col gap-4">
+        <PriceBookPanel dealId={deal.id} onChanged={() => dealItems.reload()} />
         <section className="border border-border bg-surface p-4">
           <div className="mb-4">
             <h2 className="text-sm font-semibold">Pricing</h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">What this deal is for, line by line: products, services, plans or fees.</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">What this deal is for, line by line: products, services, plans or fees. Catalogue lines start at the price book&apos;s price.</p>
           </div>
           {dealItems.error && <p className="text-sm text-danger">{dealItems.error}</p>}
           {!dealItems.data && !dealItems.error && <p className="text-sm text-muted-foreground">Loading…</p>}
           {dealItems.data && (
             <DealItemsEditor
-              key={dealItems.data.map((i) => `${i.id}:${i.lineTotal}:${i.hsn}:${i.gstRate}`).join("|")}
+              key={dealItems.data.map((i) => `${i.id}:${i.lineTotal}:${i.hsn}:${i.gstRate}:${i.priceBookId ?? ""}:${i.listPrice ?? ""}`).join("|")}
               dealId={deal.id}
               items={dealItems.data}
               onChanged={() => { dealItems.reload(); result.reload(); }}
@@ -564,6 +589,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             />
           )}
         </section>
+        </div>
       )}
 
       {tab === "quotes" && !valueHidden && (

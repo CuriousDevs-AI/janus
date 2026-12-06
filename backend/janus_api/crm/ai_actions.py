@@ -28,7 +28,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.ai.models import AIAction
@@ -41,7 +41,7 @@ from janus_api.core.security import now
 from janus_api.crm import crm_access, crm_workspace, schemas
 from janus_api.crm.analytics import LOST_LABELS
 from janus_api.crm.crm_access import CrmScope
-from janus_api.crm.models import Contact, CrmTag, Deal, Lead
+from janus_api.crm.models import Activity, Contact, CrmTag, Deal, Lead
 
 Kind = Literal[
     "create_task",
@@ -1034,6 +1034,32 @@ async def execute(db: AsyncSession, actor: Actor, row: AIAction, p: Any) -> dict
     if isinstance(p, CreateTask):
         contact_id = p.contact_id or await contact_of(p.lead_id, p.deal_id)
         task_kind = "task" if p.kind == "whatsapp" else p.kind
+        # Pressing "Create this task" again (or the AI proposing it twice) finds the open task
+        # already made for the same record, title and time instead of adding a second one.
+        # A personal to-do (no record) is only this person's.
+        personal = not (p.lead_id or p.deal_id or contact_id)
+        same = await db.scalar(
+            select(Activity)
+            .where(
+                Activity.tenant_id == tenant_id,
+                Activity.completed_at.is_(None),
+                Activity.kind == task_kind,
+                Activity.subject == p.title,
+                Activity.due_at == p.due_at,
+                Activity.lead_id.is_not_distinct_from(p.lead_id),
+                Activity.deal_id.is_not_distinct_from(p.deal_id),
+                Activity.contact_id.is_not_distinct_from(contact_id),
+                Activity.created_by == user_id if personal else true(),
+            )
+            .limit(1)
+        )
+        if same is not None:
+            return {
+                "record_kind": "task",
+                "record_id": same.id,
+                "href": "/activities",
+                "label": f"{same.subject} (already on the list)",
+            }
         made = await activities.create_activity(
             db,
             tenant_id,

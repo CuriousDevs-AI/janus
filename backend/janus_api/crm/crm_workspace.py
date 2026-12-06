@@ -46,14 +46,21 @@ def check_stages(raw: list[dict[str, object]], win_stage: str) -> list[dict[str,
             raise ApiError("invalid_pipeline", "Probability must be between 0 and 100.", 422)
         seen.add(key)
         stages.append(
-            {"key": key, "label": label, "color": str(item.get("color", "")), "probability": probability}
+            {
+                "key": key,
+                "label": label,
+                "color": str(item.get("color", "")),
+                "probability": probability,
+            }
         )
     if win_stage not in seen or "lost" not in seen:
         raise ApiError("invalid_pipeline", "The pipeline must keep its won and lost stages.", 422)
     return stages
 
 
-async def stages_for(db: AsyncSession, tenant_id: int, crm_id: int | None) -> list[dict[str, object]]:
+async def stages_for(
+    db: AsyncSession, tenant_id: int, crm_id: int | None
+) -> list[dict[str, object]]:
     """The pipeline of this workspace, or of the default one; the one source of stage names,
     order and probability for deals, the board and the forecast."""
     query = select(CrmWorkspace.pipeline_stages).where(CrmWorkspace.tenant_id == tenant_id)
@@ -66,7 +73,9 @@ async def stages_for(db: AsyncSession, tenant_id: int, crm_id: int | None) -> li
     return list(stages) if stages else list(DEFAULT_STAGES)
 
 
-async def check_deal_stage(db: AsyncSession, tenant_id: int, crm_id: int | None, stage: str) -> None:
+async def check_deal_stage(
+    db: AsyncSession, tenant_id: int, crm_id: int | None, stage: str
+) -> None:
     keys = {str(s["key"]) for s in await stages_for(db, tenant_id, crm_id)}
     if stage not in keys:
         raise ApiError("invalid_stage", "That stage is not in this pipeline.", 422)
@@ -90,9 +99,7 @@ async def crm_users(db: AsyncSession, tenant_id: int) -> int:
         )
     ).all()
     return sum(
-        1
-        for member, role in rows
-        if {"*", "leads:read_own"} & set(permissions_of(member, role))
+        1 for member, role in rows if {"*", "leads:read_own"} & set(permissions_of(member, role))
     )
 
 
@@ -209,9 +216,7 @@ async def list_crms(
     return out
 
 
-async def list_crms_brief(
-    db: AsyncSession, tenant_id: int
-) -> list[schemas.CrmBrief]:
+async def list_crms_brief(db: AsyncSession, tenant_id: int) -> list[schemas.CrmBrief]:
     rows = (
         await db.execute(
             select(CrmWorkspace.id, CrmWorkspace.name, CrmWorkspace.slug, CrmWorkspace.is_default)
@@ -219,10 +224,7 @@ async def list_crms_brief(
             .order_by(CrmWorkspace.is_default.desc(), CrmWorkspace.name)
         )
     ).all()
-    return [
-        schemas.CrmBrief(id=str(r[0]), name=r[1], slug=r[2], isDefault=r[3])
-        for r in rows
-    ]
+    return [schemas.CrmBrief(id=str(r[0]), name=r[1], slug=r[2], isDefault=r[3]) for r in rows]
 
 
 async def get_crm(
@@ -253,9 +255,7 @@ async def get_crm(
         .scalar_subquery()
     )
     member_count = (
-        select(func.count(CrmMember.id))
-        .where(CrmMember.crm_id == crm_id)
-        .scalar_subquery()
+        select(func.count(CrmMember.id)).where(CrmMember.crm_id == crm_id).scalar_subquery()
     )
     row = (
         await db.execute(
@@ -315,15 +315,16 @@ async def create_crm(
     db.add(ws)
     await db.flush()
     record(
-        db, "crm.workspace.created", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "crm.workspace.created",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"crm_id": ws.id, "name": ws.name},
     )
     return _out(ws)
 
 
-async def _refuse_taken_name(
-    db: AsyncSession, tenant_id: int, name: str, keep: int | None
-) -> None:
+async def _refuse_taken_name(db: AsyncSession, tenant_id: int, name: str, keep: int | None) -> None:
     """Two workspaces with one name cannot be told apart in the switcher or on a lead."""
     clash = await db.scalar(
         select(CrmWorkspace.id).where(
@@ -386,19 +387,26 @@ async def update_crm(
         members = list(dict.fromkeys(int(m) for m in data.assignmentMembers))
         for member in members:
             if not await active_member(db, tenant_id, member):
-                raise ApiError("not_in_company", "Everyone in the rotation must be in this company.", 422)
+                raise ApiError(
+                    "not_in_company", "Everyone in the rotation must be in this company.", 422
+                )
         ws.assignment_members = members
         ws.assignment_cursor = -1
     if data.assignmentMode is not None:
         if data.assignmentMode == "round_robin" and not (
             data.assignmentMembers if data.assignmentMembers is not None else ws.assignment_members
         ):
-            raise ApiError("empty_rotation", "Choose who takes turns before turning round-robin on.", 422)
+            raise ApiError(
+                "empty_rotation", "Choose who takes turns before turning round-robin on.", 422
+            )
         ws.assignment_mode = data.assignmentMode
     ws.updated_at = now()
     await db.flush()
     record(
-        db, "crm.workspace.updated", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "crm.workspace.updated",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"crm_id": ws.id, "fields": sorted(data.model_fields_set)},
     )
     return _out(ws)
@@ -420,7 +428,10 @@ async def archive_crm(
     ws.updated_at = now()
     await db.flush()
     record(
-        db, "crm.workspace.archived", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "crm.workspace.archived",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"crm_id": ws.id},
     )
     return _out(ws)
@@ -431,9 +442,7 @@ async def archive_crm(
 # ---------------------------------------------------------------------------
 
 
-async def list_members(
-    db: AsyncSession, tenant_id: int, crm_id: int
-) -> list[schemas.CrmMemberOut]:
+async def list_members(db: AsyncSession, tenant_id: int, crm_id: int) -> list[schemas.CrmMemberOut]:
     from janus_api.auth.models import User
 
     rows = (
@@ -495,7 +504,10 @@ async def add_member(
     db.add(m)
     await db.flush()
     record(
-        db, "crm.member.added", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "crm.member.added",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"crm_id": crm_id, "membership_id": membership_id},
     )
     return _member_out(m)
@@ -515,13 +527,21 @@ async def remove_member(
         raise ApiError("not_found", "CRM member not found.", 404)
     await db.delete(m)
     record(
-        db, "crm.member.removed", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "crm.member.removed",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"crm_id": crm_id, "member_id": member_id},
     )
 
 
 async def update_member_role(
-    db: AsyncSession, tenant_id: int, user_id: int, crm_id: int, member_id: int, role: str,
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    crm_id: int,
+    member_id: int,
+    role: str,
 ) -> schemas.CrmMemberOut:
     if role not in ("member", "manager"):
         raise ApiError("invalid_role", "Role must be 'member' or 'manager'.", 422)
@@ -537,7 +557,10 @@ async def update_member_role(
     m.role = role
     await db.flush()
     record(
-        db, "crm.member.role_changed", user_id=user_id, tenant_id=tenant_id,
+        db,
+        "crm.member.role_changed",
+        user_id=user_id,
+        tenant_id=tenant_id,
         details={"crm_id": crm_id, "member_id": member_id, "role": role},
     )
     return _member_out(m)
@@ -548,9 +571,7 @@ async def update_member_role(
 # ---------------------------------------------------------------------------
 
 
-async def ensure_default_crm(
-    db: AsyncSession, tenant_id: int, user_id: int
-) -> int:
+async def ensure_default_crm(db: AsyncSession, tenant_id: int, user_id: int) -> int:
     existing = await db.scalar(
         select(CrmWorkspace.id).where(
             CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.is_default.is_(True)

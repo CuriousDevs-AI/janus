@@ -113,9 +113,7 @@ async def test_list_changes_respects_limit_and_after_id(
     assert int(all_rows[0]["id"]) == ids[2]
 
     # Limit to 2.
-    page1 = (
-        await client.get("/v1/it/changes", headers=owner.headers, params={"limit": 2})
-    ).json()
+    page1 = (await client.get("/v1/it/changes", headers=owner.headers, params={"limit": 2})).json()
     assert len(page1) == 2
 
     # Cursor: after_id of the last row on page 1 gives page 2.

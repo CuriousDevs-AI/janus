@@ -26,7 +26,8 @@ async def test_ticket_is_booked_moved_assigned_and_resolved(
     owner = await _setup(client, mailbox)
     url = "/v1/support/tickets/tck-1"
     again = await client.post("/v1/support/tickets", headers=owner.headers, json=TICKET)
-    assert again.status_code == 200 and again.json()["number"] == "#1042"
+    # The server numbers tickets (the first is #1001); the number the screen sent is not kept.
+    assert again.status_code == 200 and again.json()["number"] == "#1001"
 
     moved = await client.post(
         f"{url}/status", headers=owner.headers, json={"status": "in_progress"}
@@ -47,7 +48,7 @@ async def test_ticket_is_booked_moved_assigned_and_resolved(
     assert twice.status_code == 409 and twice.json()["error"]["code"] == "already_resolved"
 
     listed = (await client.get("/v1/support/tickets", headers=owner.headers)).json()
-    assert [t["number"] for t in listed] == ["#1042"]
+    assert [t["number"] for t in listed] == ["#1001"]
     assert listed[0]["status"] == "resolved" and listed[0]["assignee"] == "u-ana"
 
     async with admin_engine.connect() as admin:
@@ -183,9 +184,7 @@ async def test_list_tickets_is_paged(client: httpx.AsyncClient, mailbox: Mailbox
     assert len(all_tickets) == 5
 
     # Explicit limit returns that many.
-    page1 = (
-        await client.get("/v1/support/tickets?limit=2", headers=owner.headers)
-    ).json()
+    page1 = (await client.get("/v1/support/tickets?limit=2", headers=owner.headers)).json()
     assert len(page1) == 2
 
     # Cursor-based pagination returns the next page.
@@ -196,3 +195,16 @@ async def test_list_tickets_is_paged(client: httpx.AsyncClient, mailbox: Mailbox
     assert len(page2) == 2
     assert page2[0]["id"] != page1[0]["id"]
     assert page2[0]["id"] != page1[1]["id"]
+
+
+async def test_two_tickets_never_share_a_number(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await _setup(client, mailbox)
+    # The screen once made numbers up from a hash, so two tickets could arrive with the same one.
+    second = await client.post(
+        "/v1/support/tickets", headers=owner.headers, json={**TICKET, "external_key": "tck-2"}
+    )
+    assert second.status_code == 201, second.text
+    listed = (await client.get("/v1/support/tickets", headers=owner.headers)).json()
+    assert [t["number"] for t in listed] == ["#1002", "#1001"]

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from janus_api.audit.service import record_coalesced
-from janus_api.business.access import ensure_on
+from janus_api.business.service import ensure_on
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
 from janus_api.state.models import WorkspaceState

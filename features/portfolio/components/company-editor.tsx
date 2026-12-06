@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, message } from "@/lib/api/client";
 import { invalidatePortfolioCache } from "@/features/portfolio/lib/use-portfolio-api";
-import { businessModels, businessOrder } from "@/features/portfolio/lib/business";
+import { businessModels, businessOrder, suggestedModel } from "@/features/portfolio/lib/business";
 import { LogoPicker } from "@/components/shared/logo-picker";
 import { readPortfolioLogo, savePortfolioLogo } from "@/features/portfolio/lib/logos";
 import type { BusinessModel, EntityType, LeaderRole, PortfolioCompany, PortfolioPersonRecord, PortfolioRegistration } from "@/features/portfolio/types";
@@ -28,11 +28,12 @@ export function CompanyEditor({ item, basics, onClose, onSaved }: { item: Portfo
   const [name, setName] = React.useState(item.name);
   const [industry, setIndustry] = React.useState(item.industry);
   const [size, setSize] = React.useState(item.companySize);
-  const [model, setModel] = React.useState<BusinessModel>(item.businessModel);
+  // Not chosen yet: start from the kind the industry suggests; saving records it.
+  const [model, setModel] = React.useState<BusinessModel>(item.businessModel || suggestedModel(item.industry));
   const [logo, setLogo] = React.useState<string | undefined>(() => readPortfolioLogo(item.id));
   const [form, setForm] = React.useState<PortfolioRegistration>(() => ({ ...emptyRegistration, ...item.registration, directors: (item.registration?.directors ?? []).map((person) => ({ ...person, roles: person.roles?.length ? person.roles : ["director"] })) }));
   const [saving, setSaving] = React.useState(false);
-  const [initial] = React.useState(() => ({ name: item.name, industry: item.industry, size: item.companySize, model: item.businessModel, logo: readPortfolioLogo(item.id), form: JSON.stringify({ ...emptyRegistration, ...item.registration, directors: (item.registration?.directors ?? []).map((p) => ({ ...p, roles: p.roles?.length ? p.roles : ["director"] })) }) }));
+  const [initial] = React.useState(() => ({ name: item.name, industry: item.industry, size: item.companySize, model: item.businessModel || suggestedModel(item.industry), logo: readPortfolioLogo(item.id), form: JSON.stringify({ ...emptyRegistration, ...item.registration, directors: (item.registration?.directors ?? []).map((p) => ({ ...p, roles: p.roles?.length ? p.roles : ["director"] })) }) }));
   const guardedClose = () => {
     const dirty = name !== initial.name || industry !== initial.industry || size !== initial.size || model !== initial.model || logo !== initial.logo || JSON.stringify(form) !== initial.form;
     if (!dirty || window.confirm("You have unsaved changes. Discard?")) onClose();

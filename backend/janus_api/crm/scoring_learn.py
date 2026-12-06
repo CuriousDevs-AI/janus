@@ -194,8 +194,11 @@ class Model:
         for name, c, v in zip(self.names, self.coef, z, strict=True):
             pull = c * v * slope
             if abs(pull) >= 0.5:
-                parts.append(Contribution(f"learned:{name}", feature_label(name, signal_labels),
-                                          round(pull, 1)))
+                parts.append(
+                    Contribution(
+                        f"learned:{name}", feature_label(name, signal_labels), round(pull, 1)
+                    )
+                )
         return int(round(p * 100)), parts
 
 
@@ -221,9 +224,7 @@ def _matrix(
     raw = [[features(ex.facts, signals).get(n, 0.0) for n in names] for ex in examples]
     k = len(raw) or 1
     mean = [sum(r[j] for r in raw) / k for j in range(len(names))]
-    std = [
-        math.sqrt(sum((r[j] - mean[j]) ** 2 for r in raw) / k) or 1.0 for j in range(len(names))
-    ]
+    std = [math.sqrt(sum((r[j] - mean[j]) ** 2 for r in raw) / k) or 1.0 for j in range(len(names))]
     z = [[(r[j] - mean[j]) / std[j] for j in range(len(names))] for r in raw]
     return z, mean, std
 

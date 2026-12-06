@@ -19,19 +19,23 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDate } from "@/lib/format";
+import { useFieldAccess } from "@/lib/field-access";
 
-/** Open deals that sit outside this month's forecast, largest first, each opening the deal. */
-function DealBucket({ title, hint, bucket }: { title: string; hint: string; bucket: ForecastBucket }) {
+const HIDDEN_FOR_ROLE = "Hidden for your role";
+
+/** Open deals that sit outside this month's forecast, largest first, each opening the deal. A role
+ * that hides deal value gets them by close date, with no amounts (the server sends none). */
+function DealBucket({ title, hint, bucket, valueHidden }: { title: string; hint: string; bucket: ForecastBucket; valueHidden: boolean }) {
   if (!bucket.count) return null;
   return <section className="rounded-lg border border-border bg-surface">
     <header className="border-b border-border px-4 py-3">
-      <h3 className="flex items-baseline justify-between gap-2 text-sm font-semibold">{title}<span className="text-xs font-normal tabular-nums text-muted-foreground">{bucket.count} {bucket.count === 1 ? "deal" : "deals"} · {formatCurrencyINR(Number(bucket.value))}</span></h3>
+      <h3 className="flex items-baseline justify-between gap-2 text-sm font-semibold">{title}<span className="text-xs font-normal tabular-nums text-muted-foreground">{bucket.count} {bucket.count === 1 ? "deal" : "deals"}{valueHidden ? "" : ` · ${formatCurrencyINR(Number(bucket.value))}`}</span></h3>
       <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>
     </header>
     <ul className="divide-y divide-border">{bucket.deals.map((deal) => <li key={deal.id}>
       <Link href={`/deals/${deal.id}`} className="grid gap-x-3 px-4 py-2 text-sm hover:bg-surface-2 sm:grid-cols-[minmax(0,1fr)_auto]">
         <span className="min-w-0 truncate font-medium">{deal.name}</span>
-        <span className="tabular-nums text-muted-foreground">{formatCurrencyINR(Number(deal.amount))}</span>
+        {!valueHidden && <span className="tabular-nums text-muted-foreground">{formatCurrencyINR(Number(deal.amount))}</span>}
         <span className="truncate text-xs text-muted-foreground sm:col-span-2">{[deal.stage, deal.owner, deal.expectedCloseAt ? `was due ${formatDate(deal.expectedCloseAt, { day: "numeric", month: "short" })}` : null].filter(Boolean).join(" · ")}</span>
       </Link>
     </li>)}</ul>
@@ -76,6 +80,8 @@ export default function ForecastPage() {
   const [targetFor, setTargetFor] = useState<string>("");
   const [busy, setBusy] = useState(false);
 
+  // A role that hides deal value gets counts only: the server leaves every amount and total out.
+  const valueHidden = useFieldAccess().hidden("amount");
   const forecast = useApi<ForecastData>(`/forecast?period=${period}`);
   const reps = useApi<RepAttainment[]>(`/forecast/reps?period=${period}`);
   const targets = useApi<SalesTarget[]>(`/targets?period=${period}`);
@@ -146,7 +152,14 @@ export default function ForecastPage() {
       )}
 
       <div className="flex-1 overflow-auto px-6 py-5 space-y-6">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+        {valueHidden ? (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <MetricCard label="Closing this month" value={String((f?.stageBreakdown ?? []).reduce((n, s) => n + s.count, 0))} delta="Open deals expected to close" />
+            <MetricCard label="Slipped" value={String(f?.slipped.count ?? 0)} delta="Close date already passed" />
+            <MetricCard label="No close date" value={String(f?.undated.count ?? 0)} delta="In no month's forecast" />
+            <MetricCard label="Target, won and pipeline" value={HIDDEN_FOR_ROLE} delta="Your role does not include deal value" />
+          </div>
+        ) : <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
           <MetricCard label="Target" value={targetVal > 0 ? formatCurrencyINR(targetVal) : "Not set"} delta={targetVal > 0 ? TARGET_OF[f?.targetOf ?? ""] : undefined} />
           <MetricCard label="Won to date" value={formatCurrencyINR(wonVal)} delta={targetVal > 0 ? `${attainPct}% of target` : undefined} />
           <MetricCard label="Commit" value={formatCurrencyINR(Number(f?.commit ?? 0))} delta="Won + deals marked Commit" />
@@ -154,14 +167,14 @@ export default function ForecastPage() {
           <MetricCard label="Weighted pipeline" value={formatCurrencyINR(pipelineVal)} delta="Closing this month × stage chance" />
           <MetricCard label="Gap to target" value={targetVal <= 0 ? "—" : Number(f?.gap ?? 0) <= 0 ? "On track" : formatCurrencyINR(Number(f?.gap ?? 0))}
             delta={targetVal > 0 && Number(f?.gap ?? 0) > 0 && pipelineVal > 0 ? `Pipeline covers ${Math.round((pipelineVal / Number(f?.gap)) * 100)}%` : undefined} />
-        </div>
-
-        {f && (f.slipped.count > 0 || f.undated.count > 0) && <div className="grid gap-4 lg:grid-cols-2">
-          <DealBucket title="Slipped" hint="Open deals whose close date has passed. Give each a new date, or mark it lost." bucket={f.slipped} />
-          <DealBucket title="No close date" hint="Open deals in no month's forecast until they get a close date." bucket={f.undated} />
         </div>}
 
-        {targetVal > 0 && (
+        {f && (f.slipped.count > 0 || f.undated.count > 0) && <div className="grid gap-4 lg:grid-cols-2">
+          <DealBucket title="Slipped" hint="Open deals whose close date has passed. Give each a new date, or mark it lost." bucket={f.slipped} valueHidden={valueHidden} />
+          <DealBucket title="No close date" hint="Open deals in no month's forecast until they get a close date." bucket={f.undated} valueHidden={valueHidden} />
+        </div>}
+
+        {targetVal > 0 && !valueHidden && (
           <div className="rounded-lg border border-border bg-surface p-4">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Target Progress</h3>
             <div className="mt-3 h-6 overflow-hidden rounded-full bg-surface-3">
@@ -196,10 +209,12 @@ export default function ForecastPage() {
               <TableRow>
                 <TableHead>Stage</TableHead>
                 <TableHead className="text-right">Deals</TableHead>
-                <TableHead className="text-right">Value</TableHead>
+                {!valueHidden && <TableHead className="text-right">Value</TableHead>}
                 <TableHead className="text-right">Weight</TableHead>
-                <TableHead className="text-right">Weighted Value</TableHead>
-                <TableHead className="hidden sm:table-cell">Distribution</TableHead>
+                {valueHidden ? <TableHead className="text-right">Value</TableHead> : <>
+                  <TableHead className="text-right">Weighted Value</TableHead>
+                  <TableHead className="hidden sm:table-cell">Distribution</TableHead>
+                </>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -212,14 +227,14 @@ export default function ForecastPage() {
                   <TableRow key={s.stage}>
                     <TableCell className="capitalize font-medium">{s.stage}</TableCell>
                     <TableCell className="text-right">{s.count}</TableCell>
-                    <TableCell className="text-right">{formatCurrencyINR(Number(s.value))}</TableCell>
+                    {!valueHidden && <TableCell className="text-right">{formatCurrencyINR(Number(s.value))}</TableCell>}
                     <TableCell className="text-right">{s.weight}%</TableCell>
-                    <TableCell className="text-right font-semibold">{formatCurrencyINR(Number(s.weightedValue))}</TableCell>
+                    {valueHidden ? <TableCell className="text-right text-xs text-muted-foreground">{HIDDEN_FOR_ROLE}</TableCell> : <><TableCell className="text-right font-semibold">{formatCurrencyINR(Number(s.weightedValue))}</TableCell>
                     <TableCell className="hidden sm:table-cell">
                       <div className="h-2 w-24 overflow-hidden rounded-full bg-surface-3">
                         <div className="h-full rounded-full bg-accent/60" style={{ width: `${(Number(s.value) / maxVal) * 100}%` }} />
                       </div>
-                    </TableCell>
+                    </TableCell></>}
                   </TableRow>
                 ));
               })()}
@@ -234,6 +249,8 @@ export default function ForecastPage() {
           </div>
           {(reps.data ?? []).length === 0 ? (
             <p className="px-4 py-6 text-sm text-muted-foreground">No rep data for this period.</p>
+          ) : valueHidden ? (
+            <p className="px-4 py-6 text-sm text-muted-foreground">{HIDDEN_FOR_ROLE}: targets, won value and attainment are worked out from deal value, which your role does not include. Sales Analytics shows each person&apos;s deals won and win rate.</p>
           ) : (
             <div className="overflow-x-auto">
             <Table>

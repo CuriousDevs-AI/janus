@@ -570,7 +570,7 @@ def facts_data(f: Facts) -> dict[str, Any]:
             "stage": f.lead.stage,
             "source": f.lead.source_label or f.lead.source,
             "requirement": _short(f.lead.requirement, 500),
-            "created": f.lead.created_at.date().isoformat(),
+            "created": f.local(f.lead.created_at).date().isoformat(),
             "next_follow_up_on": f.lead.next_follow_up_on.isoformat()
             if f.lead.next_follow_up_on
             else None,
@@ -591,7 +591,7 @@ def facts_data(f: Facts) -> dict[str, Any]:
             if f.deal.expected_close_at
             else None,
             "next_step": f.deal.next_step,
-            "updated": f.deal.updated_at.isoformat(),
+            "updated": f.local(f.deal.updated_at).isoformat(),
         }
     data["last_touches"] = [
         {

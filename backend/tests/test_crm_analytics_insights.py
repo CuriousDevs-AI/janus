@@ -138,8 +138,12 @@ async def test_this_month_against_its_target(
     assert (t["target"], t["targetOf"], t["pctOfTarget"]) == ("100000.00", "company", 30.0)
     gone, total = t["daysGone"], t["daysTotal"]
     assert gone == today.day
-    on_track = (Decimal(30000) / gone * total).quantize(Decimal("0.01"), ROUND_HALF_UP)
-    assert Decimal(t["onTrack"]) == on_track
+    # No straight line from one early deal: the pace is projected from the month's 7th day.
+    if gone < 7:
+        assert (t["onTrack"], t["onTrackPct"]) == (None, None)
+    else:
+        on_track = (Decimal(30000) / gone * total).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        assert Decimal(t["onTrack"]) == on_track
     needed = (Decimal(70000) / (total - gone + 1)).quantize(Decimal("0.01"), ROUND_HALF_UP)
     assert Decimal(t["neededPerDay"]) == needed
     # Negotiation is 75% in the default pipeline.

@@ -182,7 +182,9 @@ class ChannelVote(Base):
     __tablename__ = "channel_votes"
     __table_args__ = (
         UniqueConstraint(
-            "tenant_id", "user_id", "channel",
+            "tenant_id",
+            "user_id",
+            "channel",
             name="uq_channel_votes_tenant_user_channel",
         ),
     )

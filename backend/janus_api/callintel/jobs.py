@@ -38,6 +38,7 @@ IST = ZoneInfo("Asia/Kolkata")
 PURGE_EVERY = 600.0
 _next_purge = 0.0
 RETRYABLE = {"ai_rate_limited", "ai_busy", "ai_timeout", "ai_unreachable"}
+BROWSER_CHANNELS = {"S1": "agent", "S2": "customer"}
 
 
 def _event(**fields: object) -> None:
@@ -165,6 +166,7 @@ async def process(
         storage_key, mime = row.storage_key, row.mime_type or "audio/mpeg"
         source_url = row.source_url
         provider = row.provider
+        browser = row.source == "browser"
         choice, no_speech = await speech.speech_choice(db)
         if settings is not None:
             language = None if settings.language == "auto" else settings.language
@@ -223,6 +225,12 @@ async def process(
         await _finish(factory, tenant_id, row_id, "failed", "The stored audio is missing.")
         return
     segments = heard.segments
+    # A Janus browser call is recorded with the agent on the left channel and the customer on the
+    # right (components/calls/customer-call.tsx), so who spoke is known, not guessed.
+    known = browser and heard.method == "channels"
+    if known:
+        for seg in segments:
+            seg["speaker"] = BROWSER_CHANNELS.get(str(seg.get("speaker")))
     await _save(
         factory,
         tenant_id,
@@ -249,15 +257,18 @@ async def process(
                 written, method = await summary.write(
                     db, segments, language=summary_language, today=today
                 )
+            method = "channels" if known else method
         except ApiError as error:
             if error.code in RETRYABLE and attempts < MAX_ATTEMPTS:
                 await _again(factory, tenant_id, row_id, attempts, error.message)
                 return
             note = "Transcribed. The summary could not be written: " + error.message
-            # Two channels stay "Speaker 1" and "Speaker 2"; who is the agent is not known.
-            method = "none"
+            # Two channels stay "Speaker 1" and "Speaker 2"; who is the agent is not known (except
+            # on a browser call, where the channels say it).
+            method = "channels" if known else "none"
     else:
         note = "Transcribed: no speech was heard in this recording."
+        method = "channels" if known else method
     measured = insights.measure(segments, trackers)
     await _finish(
         factory,

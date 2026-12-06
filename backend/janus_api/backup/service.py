@@ -22,7 +22,7 @@ from janus_api.backup import crypto, plan
 from janus_api.backup import schemas as s
 from janus_api.backup.archive import PROFILE
 from janus_api.backup.models import BackupSettings, CompanyBackup, DataJob, Sandbox
-from janus_api.backup.sandbox import is_sandbox
+from janus_api.backup.sandbox import is_sandbox as is_sandbox
 from janus_api.billing import service as billing
 from janus_api.core import blobstore
 from janus_api.core.errors import ApiError

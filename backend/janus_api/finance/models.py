@@ -8,6 +8,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -72,6 +73,7 @@ class FinanceInvoice(Base):
         UniqueConstraint("tenant_id", "number"),
         UniqueConstraint("tenant_id", "idempotency_key"),
         CheckConstraint("taxable_paise >= 0 AND total_paise >= 0", name="ck_invoices_amounts"),
+        Index("ix_finance_invoices_deal_ref", "tenant_id", "deal_ref"),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
     number: Mapped[str] = mapped_column(String(20))
@@ -85,7 +87,7 @@ class FinanceInvoice(Base):
     invoice_date: Mapped[date] = mapped_column(Date)
     due_date: Mapped[date] = mapped_column(Date)
     same_state: Mapped[bool] = mapped_column(Boolean)
-    # How GST applies (crm/gst.py SUPPLY_TYPES), the place of supply and the buyer's GSTIN.
+    # How GST applies (core/gst.py SUPPLY_TYPES), the place of supply and the buyer's GSTIN.
     supply_type: Mapped[str] = mapped_column(String(20), default="b2b", server_default="b2b")
     pos_state_code: Mapped[str | None] = mapped_column(String(2))
     buyer_gstin: Mapped[str | None] = mapped_column(String(15))

@@ -19,13 +19,25 @@ either is unknown a person decides it, never a guess.
 import re
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator
 
 # Every rate that can be charged: the 22 Sep 2025 slabs (5, 18, 40), the legacy 12 and 28 kept
 # for older and special items, nil, and the special rates for precious stones and metals.
 RATES: tuple[Decimal, ...] = tuple(
     Decimal(r) for r in ("0", "0.1", "0.25", "1.5", "3", "5", "6", "12", "18", "28", "40")
 )
+
+
+def _gst_rate(value: Decimal) -> Decimal:
+    if value not in RATES:
+        raise ValueError("Choose a GST rate: 0, 0.1, 0.25, 1.5, 3, 5, 6, 12, 18, 28 or 40.")
+    return value.quantize(Decimal("0.01"))
+
+
+# A GST rate as a form or API accepts it: one of RATES, to two places.
+GstSlab = Annotated[Decimal, AfterValidator(_gst_rate)]
 # The rates most goods and services use since 22 Sep 2025, shown first.
 CURRENT_RATES: tuple[Decimal, ...] = tuple(Decimal(r) for r in ("0", "5", "18", "40"))
 # Still valid for some items, but most moved: worth a second look.

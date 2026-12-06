@@ -16,7 +16,7 @@ from janus_api.finance import service as finance_service
 from janus_api.hr import service as hr
 from janus_api.org import service as org_service
 from janus_api.portfolio import schemas
-from janus_api.portfolio.access import enter_company
+from janus_api.portfolio.access import EDITS_MONEY, enter_company
 from janus_api.portfolio.periods import rupees, today_ist
 
 
@@ -106,7 +106,7 @@ async def post(
     """Runs the month (once) and posts its salaries and their TDS to the books (once)."""
     first = _month(month)
     try:
-        tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
+        tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
         lines = await hr.run_payroll(db, tenant_id, first, user_id)
         if not lines:
             raise ApiError("no_salaries", "No one was on the payroll that month.", 422)
