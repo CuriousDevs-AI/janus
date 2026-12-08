@@ -201,6 +201,8 @@ class NowFigures(BaseModel):
     weightedValue: str
     overdueActivities: int
     overdueFollowUps: int
+    # Whether deals nobody owns are in the open figures (a manager who hands out leads sees them).
+    unassignedIncluded: bool
 
 
 class SummaryOut(BaseModel):
@@ -245,6 +247,7 @@ async def summary(c: Context, db: Db, compare: CompareQ = "previous") -> Summary
             weightedValue=engine.money(now.weighted),
             overdueActivities=now.overdue_activities,
             overdueFollowUps=now.overdue_followups,
+            unassignedIncluded=c.pool,
         ),
     )
 
@@ -309,6 +312,7 @@ class PipelineOut(BaseModel):
     stages: list[StageOut]
     slipped: int
     undated: int
+    unassignedIncluded: bool
 
 
 @router.get("/pipeline", response_model=PipelineOut)
@@ -328,6 +332,7 @@ async def pipeline(c: Context, db: Db) -> PipelineOut:
         ],
         slipped=slipped,
         undated=undated,
+        unassignedIncluded=c.pool,
     )
 
 

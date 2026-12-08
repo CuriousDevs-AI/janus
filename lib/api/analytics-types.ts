@@ -39,7 +39,7 @@ export interface AnalyticsSummary {
   previous: Period | null;
   current: PeriodFigures;
   before: PeriodFigures | null;
-  now: { openDeals: number; openValue?: string; weightedValue?: string; overdueActivities: number; overdueFollowUps: number };
+  now: { openDeals: number; openValue?: string; weightedValue?: string; overdueActivities: number; overdueFollowUps: number; unassignedIncluded: boolean };
 }
 
 export interface FunnelStep { key: string; label: string; count: number; previous: number | null; pctOfLeads: number | null; pctOfPrevious: number | null }
@@ -47,7 +47,7 @@ export interface AnalyticsFunnel { period: Period; previous: Period | null; step
 
 /** inPipeline false: a stage the workspace's pipeline does not have (old data), weighted as zero. */
 export interface StageLine { stage: string; label: string; deals: number; value?: string; weighted?: string; inPipeline: boolean }
-export interface AnalyticsPipeline { stages: StageLine[]; slipped: number; undated: number }
+export interface AnalyticsPipeline { stages: StageLine[]; slipped: number; undated: number; unassignedIncluded: boolean }
 
 export interface SourceLine {
   source: string; label: string; leads: number; contactedFast: number; contactedFastPct: number | null;

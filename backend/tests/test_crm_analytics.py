@@ -508,9 +508,14 @@ async def test_headline_figures_for_owner_manager_and_rep(
         "weightedValue": "174000.00",  # 2,50,000 at Proposal 60% + 60,000 at Demo 40%
         "overdueActivities": 1,
         "overdueFollowUps": 1,
+        "unassignedIncluded": True,
     }
     # The manager: her team and the unassigned pool; the split deal counts whole for the team.
-    team = (await _get(client, mgr, f"summary?{NOV}"))["current"]
+    # The answer says the pool is counted, so the screen's note can say so.
+    managed = await _get(client, mgr, f"summary?{NOV}")
+    assert managed["now"]["unassignedIncluded"] is True
+    assert (await _get(client, mgr, "pipeline"))["unassignedIncluded"] is True
+    team = managed["current"]
     assert (team["leadsIn"], team["contactedFast"], team["notContacted"]) == (9, 3, 3)
     assert (team["dealsWon"], team["wonValue"], team["dealsLost"], team["leadsDropped"]) == (
         1,
@@ -527,6 +532,8 @@ async def test_headline_figures_for_owner_manager_and_rep(
     ) == (4, 2, 0)
     assert (own["current"]["dealsWon"], own["current"]["wonValue"]) == (1, "60000.00")
     assert own["now"]["openValue"] == "60000.00"
+    assert own["now"]["unassignedIncluded"] is False
+    assert (await _get(client, ra, "pipeline"))["unassignedIncluded"] is False
     sneha = (await _get(client, rb, f"summary?{NOV}"))["current"]
     assert (sneha["leadsIn"], sneha["dealsWon"], sneha["wonValue"]) == (3, 1, "40000.00")
 

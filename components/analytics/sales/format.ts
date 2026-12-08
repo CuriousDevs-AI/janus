@@ -6,10 +6,12 @@ export const DASH = "—";
 export const HIDDEN_FOR_ROLE = "Hidden for your role";
 
 /** What a person's or team's pipeline counts, so it reconciles with the Deals board (whole deals,
- * including nobody's); empty when the figures are the company's. */
-export function pipelineBasis(scope: "own" | "team" | "company" | undefined): string {
-  if (scope === "own") return "Your share of split deals; unassigned deals not included.";
-  if (scope === "team") return "Your team's share of split deals; unassigned deals not included.";
+ * including nobody's); empty when the figures are the company's. `unassigned`: whether the
+ * figure counted deals nobody owns, as the API says. */
+export function pipelineBasis(scope: "own" | "team" | "company" | undefined, unassigned: boolean | undefined): string {
+  const pool = unassigned ? "unassigned deals included" : "unassigned deals not included";
+  if (scope === "own") return `Your share of split deals; ${pool}.`;
+  if (scope === "team") return `Your team's share of split deals; ${pool}.`;
   return "";
 }
 

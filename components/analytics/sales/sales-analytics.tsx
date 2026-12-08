@@ -554,7 +554,7 @@ function PipelineTab() {
   const pipeline = usePart<AnalyticsPipeline>("pipeline");
   const p = pipeline.data;
   const valueHidden = useValueHidden();
-  const basis = pipelineBasis(useAnalytics().meta?.scope);
+  const basis = pipelineBasis(useAnalytics().meta?.scope, p?.unassignedIncluded);
   return (
     <div className="flex flex-col gap-4">
       <Card title="Open pipeline by stage" definition="open_pipeline" description={[valueHidden ? `As of now, by number of deals. Values: ${HIDDEN_FOR_ROLE.toLowerCase()}.` : "As of now, before GST. Weighted uses each stage's probability.", basis].filter(Boolean).join(" ")} loading={pipeline.loading && !p} error={pipeline.error} onRetry={pipeline.reload} empty={p && p.stages.length === 0 ? "No open deals right now." : false}
