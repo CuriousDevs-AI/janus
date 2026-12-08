@@ -8,7 +8,8 @@ import {
   type WorkspaceId,
 } from "@/lib/workspace-config";
 import { useSession } from "@/components/auth/session-provider";
-import { homeWorkspace, managesBusiness, seesPortfolio } from "@/lib/access";
+import { homeForPermissions, homeWorkspace, managesBusiness, mayOpenWorkspace, seesPortfolio } from "@/lib/access";
+import { scoped } from "@/lib/company";
 
 interface WorkspaceContextValue {
   workspaceId: WorkspaceId;
@@ -17,6 +18,25 @@ interface WorkspaceContextValue {
 }
 
 const WorkspaceContext = React.createContext<WorkspaceContextValue | null>(null);
+// The workspace this person last worked in, per company and browser: "/" opens it again.
+const LAST_WORKSPACE = "janus.lastWorkspace";
+
+/** A workspace's first page. */
+export function workspaceStart(workspaceId: WorkspaceId) {
+  const target = workspaceId === "portfolio" ? "/portfolio" : workspaceId === "business" ? "/settings?tab=workspace&view=overview" : workspaceId === "crm-sales" ? "/dashboard" : workspaceId === "team-chat" ? "/team" : `/workspace/${workspaceId}`;
+  const params = new URLSearchParams(target.split("?")[1] ?? "");
+  params.set("workspace", workspaceId);
+  return `${target.split("?")[0]}?${params.toString()}`;
+}
+
+/** Where "/" sends someone: the workspace they last worked in if they may still open it, else the
+ * start page of their role. */
+export function startPage(permissions: string[], tenants: { role: string; status: string }[]) {
+  let last: string | null = null;
+  try { last = window.localStorage.getItem(scoped(LAST_WORKSPACE)); } catch { /* storage blocked: the role's start page */ }
+  const open = isWorkspaceId(last) && (last === "portfolio" ? seesPortfolio(tenants) : mayOpenWorkspace(last, permissions));
+  return open ? workspaceStart(last as WorkspaceId) : homeForPermissions(permissions);
+}
 
 function workspaceFromPath(pathname: string): WorkspaceId {
   const moduleMatch = pathname.match(/^\/workspace\/([^/]+)/);
@@ -49,14 +69,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const selectWorkspace = React.useCallback(
     (nextWorkspaceId: WorkspaceId, href?: string) => {
-      const target = href ?? (nextWorkspaceId === "portfolio" ? "/portfolio" : nextWorkspaceId === "business" ? "/settings?tab=workspace&view=overview" : nextWorkspaceId === "crm-sales" ? "/dashboard" : nextWorkspaceId === "team-chat" ? "/team" : `/workspace/${nextWorkspaceId}`);
-      const params = new URLSearchParams(target.split("?")[1] ?? "");
+      if (!href) return router.push(workspaceStart(nextWorkspaceId));
+      const params = new URLSearchParams(href.split("?")[1] ?? "");
       params.set("workspace", nextWorkspaceId);
-      const path = target.split("?")[0];
-      router.push(`${path}?${params.toString()}`);
+      router.push(`${href.split("?")[0]}?${params.toString()}`);
     },
     [router],
   );
+  // "/" only passes through on its way to a start page; any other page is where the person works.
+  React.useEffect(() => {
+    if (pathname === "/" || refused) return;
+    try { window.localStorage.setItem(scoped(LAST_WORKSPACE), workspaceId); } catch { /* storage blocked: "/" uses the role's start page */ }
+  }, [pathname, refused, workspaceId]);
 
   const value = React.useMemo(
     () => ({ workspaceId, workspace: getWorkspaceDefinition(workspaceId), selectWorkspace }),

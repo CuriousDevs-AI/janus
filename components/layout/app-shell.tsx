@@ -42,7 +42,8 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   React.useEffect(() => { loadAndApplyAppearance(workspaceId); }, [workspaceId]);
   // A workspace the role cannot open (Business Management is for owners and admins) sends the
   // person to the workspace they work in, rather than showing its menu with nothing behind it.
-  const isPersonalPage = pathname === "/account" || pathname.startsWith("/account/");
+  // "/" only picks the start page (app/(app)/page.tsx), so it is never sent away from here.
+  const isPersonalPage = pathname === "/" || pathname === "/account" || pathname.startsWith("/account/");
   const blocked = !isPersonalPage && workspaceId !== "portfolio" && !mayOpenWorkspace(workspaceId, session.permissions);
   React.useEffect(() => {
     if (blocked) router.replace(homeForPermissions(session.permissions));
