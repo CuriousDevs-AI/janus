@@ -240,3 +240,46 @@ async def test_date_and_number_style_are_saved_and_reach_the_session(
         "/v1/organization/profile", headers=agent, json={"dateFormat": "MM/DD/YYYY"}
     )
     assert refused.status_code == 403
+
+
+async def test_a_registration_change_is_audited_with_what_it_was_and_became(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    punjab = {"registeredAddress": "4 Mall Road, Ludhiana", "city": "Ludhiana", "state": "Punjab"}
+    gujarat = {
+        "registeredAddress": "9 Ring Road, Surat",
+        "city": "Surat",
+        "state": "Gujarat",
+        "entityType": "llp",
+        "pan": "AAPFU0939F",
+        "website": "https://example.com",
+    }
+    for registration in (punjab, gujarat, gujarat, punjab):
+        saved = await client.patch(
+            "/v1/organization/profile",
+            headers=owner.headers,
+            json={"industry": "Textiles", "registration": registration},
+        )
+        assert saved.status_code == 200, saved.text
+
+    events = (await client.get("/v1/audit/events?area=settings", headers=owner.headers)).json()
+    said = [
+        {d["label"]: d["value"] for d in event["details"]}
+        for event in events["events"]
+        if event["what"] == "Updated the company profile"
+    ]
+    # Newest first; saving the same registration again wrote nothing.
+    assert len(said) == 3
+    back, there, first = said
+    assert first["State"] == "none → Punjab" and "industry" in first["What changed"]
+    assert there["State"] == "Punjab → Gujarat"
+    assert there["City"] == "Ludhiana → Surat"
+    assert there["Registered address"] == "4 Mall Road, Ludhiana → 9 Ring Road, Surat"
+    assert there["Entity type"] == "none → LLP"
+    # A registration number is said to be there, never written out in full.
+    assert there["PAN"] == "none → ending 939F"
+    assert there["Website"] == "changed"
+    assert "AAPFU0939F" not in str(said)
+    assert back["State"] == "Gujarat → Punjab" and back["PAN"] == "ending 939F → none"
+    assert back["What changed"] == ("city, entity type, pan, registered address, state, website")

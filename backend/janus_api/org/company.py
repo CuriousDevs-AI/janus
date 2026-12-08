@@ -44,6 +44,7 @@ from janus_api.org.schemas import (
 )
 from janus_api.org.service import membership
 from janus_api.portfolio import overview as portfolio
+from janus_api.portfolio import schemas as portfolio_schemas
 from janus_api.portfolio import service as portfolio_service
 
 router = APIRouter(tags=["Company profile"])
@@ -52,6 +53,54 @@ SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
 # What only the Owner may change: who the company is.
 OWNER_FIELDS = ("name", "industry", "companySize", "businessModel")
 OWNER_ONLY = "Only the Owner can change the company's name, kind of business, industry and size."
+
+
+# Registration details the audit trail keeps old and new values of: what decides the company's
+# legal standing and its taxes (the state picks CGST and SGST or IGST). Registration numbers are
+# kept only as present or not, with their last four characters; other details are named.
+AUDITED = (
+    "entityType",
+    "legalName",
+    "registeredAddress",
+    "city",
+    "state",
+    "ptState",
+    "incorporatedOn",
+)
+NUMBERS = ("pan", "tan", "cin", "udyam", "epfCode", "esiCode")
+ENTITY_WORDS = {
+    "pvt_ltd": "Private limited",
+    "public_ltd": "Public limited",
+    "opc": "One person company",
+    "llp": "LLP",
+    "partnership": "Partnership",
+    "proprietorship": "Proprietorship",
+    "other": "Other",
+}
+
+
+def _was(key: str, value: object) -> str:
+    if value in (None, "", []):
+        return "none"
+    if key in NUMBERS:
+        return f"ending {str(value)[-4:]}"
+    return ENTITY_WORDS.get(str(value), str(value)) if key == "entityType" else str(value)
+
+
+def registration_changes(
+    before: portfolio_schemas.Registration | None, after: portfolio_schemas.Registration
+) -> dict[str, str]:
+    """Each registration detail that changed, by its field name: "Punjab → Gujarat" for the
+    audited ones and the registration numbers, "changed" for the rest."""
+    old = (before or portfolio_schemas.Registration()).model_dump(mode="json")
+    new = after.model_dump(mode="json")
+    return {
+        key: f"{_was(key, old[key])} → {_was(key, value)}"
+        if key in AUDITED or key in NUMBERS
+        else "changed"
+        for key, value in new.items()
+        if value != old[key]
+    }
 
 
 async def lock_tenant(db: AsyncSession, tenant_id: int) -> Tenant:
@@ -206,9 +255,15 @@ async def update_profile(
     if data.businessHours is not None and data.businessHours != _hours(tenant.business_hours):
         tenant.business_hours = {**(tenant.business_hours or {}), **data.businessHours.model_dump()}
         changed.append("businessHours")
+    registered: dict[str, str] = {}
     if data.registration is not None:
-        await portfolio_service.save_registration(db, tenant_id, user_id, data.registration)
-        changed.append("registration")
+        # The form sends the whole registration on every save: only what differs is saved and said.
+        registered = registration_changes(
+            await portfolio.registration(db, tenant_id), data.registration
+        )
+        if registered:
+            await portfolio_service.save_registration(db, tenant_id, user_id, data.registration)
+            changed.extend(registered)
     if changed:
         record(
             db,
@@ -216,7 +271,7 @@ async def update_profile(
             tenant_id=tenant_id,
             user_id=user_id,
             ip=request_ip(request),
-            details={"fields": ",".join(sorted(changed))},
+            details={"fields": ",".join(sorted(changed)), **registered},
         )
         if "name" in changed:
             record(

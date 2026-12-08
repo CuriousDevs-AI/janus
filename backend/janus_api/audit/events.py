@@ -192,6 +192,14 @@ LABELS = {
     "rows": "Rows",
     "version": "Version",
     "saves": "Saves",
+    # Company registration (org/company.py registration_changes).
+    "pan": "PAN",
+    "tan": "TAN",
+    "cin": "CIN",
+    "udyam": "Udyam number",
+    "epfCode": "EPF code",
+    "esiCode": "ESI code",
+    "ptState": "Professional tax state",
 }
 WORKSPACE_NAMES = {
     "crm_sales": "CRM & Sales",
