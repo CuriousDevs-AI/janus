@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import Mailbox
@@ -406,7 +407,9 @@ def test_record_facts_give_india_dates() -> None:
 
     made = datetime(2026, 11, 30, 19, 54, tzinfo=UTC)  # 1 Dec 01:24 IST
     lead = Lead(id=1, stage="new", source="manual", requirement="", created_at=made)
-    deal = Deal(id=2, name="Cotton", stage="new", amount=Decimal("1000"), updated_at=made)
+    deal = Deal(
+        id=2, name="Cotton", stage="new", amount=Decimal("1000"), created_at=made, updated_at=made
+    )
     facts = Facts(
         kind="deal",
         id=2,
@@ -420,5 +423,40 @@ def test_record_facts_give_india_dates() -> None:
         deal=deal,
     )
     data = facts_data(facts)
-    assert data["lead"]["created"] == "2026-12-01"
+    assert data["lead"]["created"] == data["deal"]["created"] == "1 Dec 2026, 1:24 am"
     assert data["deal"]["updated"].startswith("2026-12-01T01:24")
+
+
+async def test_when_a_record_was_created_is_said_on_the_company_clock(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Ramesh Sharma", "9811122334")
+    # 00:30 in India is the evening before in UTC: the day said is India's.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE leads SET created_at = '2026-12-08 19:00+00' WHERE id = :i"),
+            {"i": int(lead["id"])},
+        )
+    url = f"{BASE}/lead/{lead['id']}/ask"
+    question = {"question": "When was this lead created, date and time?"}
+
+    rules = (await client.post(url, headers=rep, json=question)).json()
+    assert rules["mode"] == "rules"
+    assert rules["answer"] == "This lead was created on 9 Dec 2026, 12:30 am."
+
+    sent: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return _said("It was created on 9 Dec 2026, 12:30 am.")
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+    asked = (await client.post(url, headers=rep, json=question)).json()
+    assert asked["mode"] == "ai", asked
+    facts = sent[0]["messages"][0]["content"]
+    assert '"created": "9 Dec 2026, 12:30 am"' in facts
