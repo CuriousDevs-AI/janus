@@ -13,6 +13,7 @@ from janus_api.core.security import digest, now, random_token
 from janus_api.core.tenancy import set_context
 from janus_api.org import schemas
 from janus_api.org.models import Invitation, Membership, Role, Team, TeamMember, Tenant
+from janus_api.org.overview import my_sandboxes
 from janus_api.org.schemas import TenantOut, date_format, number_locale
 
 PERMISSIONS = {
@@ -1347,8 +1348,10 @@ async def set_workspace_access(
 
 
 async def owner_companies(db: AsyncSession, user_id: int) -> list[tuple[int, str, str]]:
-    """The companies this person owns, active or archived, as (id, name, status), oldest first.
-    Read under the person's own context; each name under its company's."""
+    """The companies this person owns, active or archived, as (id, name, status), oldest first,
+    sandboxes left out (they are not companies of the plan). Read under the person's own context;
+    each name under its company's."""
+    sandboxes = await my_sandboxes(db)
     rows = (
         await db.execute(
             select(Membership.tenant_id, Membership.status)
@@ -1364,6 +1367,8 @@ async def owner_companies(db: AsyncSession, user_id: int) -> list[tuple[int, str
     ).all()
     out = []
     for tenant_id, status in rows:
+        if tenant_id in sandboxes:
+            continue
         await set_context(db, user_id=user_id, tenant_id=tenant_id)
         tenant = await db.get(Tenant, tenant_id)
         out.append((int(tenant_id), tenant.name if tenant else str(tenant_id), str(status)))
