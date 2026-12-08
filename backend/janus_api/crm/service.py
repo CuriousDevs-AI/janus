@@ -25,6 +25,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
@@ -1060,9 +1061,13 @@ async def contact_seen(
 ) -> ColumnElement[bool]:
     """Where a contact has a lead this person may see: one rule for the customers list, the
     customer page and everything on it (own or team leads, and the shared unassigned ones, in
-    their workspaces)."""
+    their workspaces). A customer whose leads were all deleted keeps its history; whoever sees
+    every lead outside a workspace (Owner, Admin) still reaches it."""
     scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
-    return select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads()).exists()
+    seen = select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads()).exists()
+    if scope.owners is None and scope.include_no_crm:
+        return or_(seen, ~select(Lead.id).where(Lead.contact_id == Contact.id).exists())
+    return seen
 
 
 async def get_contact(
@@ -1089,11 +1094,10 @@ async def update_contact(
     contact_id: int,
     data: schemas.ContactUpdate,
 ) -> ContactOut:
-    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads())
+    seen = await contact_seen(db, tenant_id, user_id, permissions)
     contact = await db.scalar(
         select(Contact)
-        .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists())
+        .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
         .with_for_update()
     )
     if contact is None:
@@ -1200,11 +1204,10 @@ async def update_contact_consent(
     contact_id: int,
     data: schemas.ContactConsentUpdate,
 ) -> ContactOut:
-    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads())
+    seen = await contact_seen(db, tenant_id, user_id, permissions)
     contact = await db.scalar(
         select(Contact)
-        .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists())
+        .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
         .with_for_update()
     )
     if contact is None:
@@ -1332,7 +1335,25 @@ async def delete_contact(
     from janus_api.crm.custom_objects import unlink_targets
 
     await unlink_targets(db, tenant_id, "customer", [contact_id])
-    await db.delete(contact)
+    try:
+        async with db.begin_nested():
+            # Withdrawn tasks go with the customer; calls, meetings and notes kept on them stop it.
+            await db.execute(
+                delete(Activity).where(
+                    Activity.tenant_id == tenant_id,
+                    Activity.contact_id == contact_id,
+                    Activity.deleted_at.is_not(None),
+                )
+            )
+            await db.delete(contact)
+            await db.flush()
+    except IntegrityError as error:
+        raise ApiError(
+            "contact_has_history",
+            "This customer's calls, chats or notes are kept on their record, so it can't be "
+            "deleted. Archive the customer instead, or erase them under Privacy & DPDP.",
+            409,
+        ) from error
     record(
         db,
         "contact.deleted",

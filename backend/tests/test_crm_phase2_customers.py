@@ -159,3 +159,48 @@ async def test_a_rep_sees_only_companies_of_people_they_can_see(
     hidden = [c for c in (await client.get("/v1/accounts", headers=owner.headers)).json()]
     owner_co = next(c["id"] for c in hidden if c["name"] == "Owner Co")
     assert (await client.get(f"/v1/accounts/{owner_co}", headers=rep)).status_code == 404
+
+
+async def test_a_customer_whose_leads_were_deleted_still_opens_for_the_owner(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _customer(client, rep, "leadless", "9000001301")
+    contact = lead["customerId"]
+    call = await client.post(
+        "/v1/activities",
+        headers=rep,
+        json={
+            "leadId": lead["id"],
+            "contactId": contact,
+            "kind": "call",
+            "subject": "Called about rates",
+            "done": True,
+            "outcome": "connected",
+        },
+    )
+    assert call.status_code == 201, call.text
+    gone = await client.delete(f"/v1/leads/{lead['id']}", headers=owner.headers)
+    assert gone.status_code == 204, gone.text
+
+    # The Owner reaches the customer and the call kept on it; a rep does not.
+    for path in ("", "/detail", "/journey"):
+        assert (
+            await client.get(f"/v1/contacts/{contact}{path}", headers=owner.headers)
+        ).status_code == 200, path
+        assert (await client.get(f"/v1/contacts/{contact}{path}", headers=rep)).status_code == 404
+    detail = await client.get(f"/v1/contacts/{contact}/detail", headers=owner.headers)
+    assert [a["subject"] for a in detail.json()["activities"]] == ["Called about rates"]
+    edited = await client.patch(
+        f"/v1/contacts/{contact}", headers=owner.headers, json={"company": "Kept Traders"}
+    )
+    assert edited.status_code == 200, edited.text
+    # Its kept history stops a delete, saying what to do instead.
+    kept = await client.delete(f"/v1/contacts/{contact}", headers=owner.headers)
+    assert kept.status_code == 409 and kept.json()["error"]["code"] == "contact_has_history"
+    assert "Archive the customer instead" in kept.json()["error"]["message"]
+    archived = await client.post(f"/v1/contacts/{contact}/archive", headers=owner.headers)
+    assert archived.status_code == 204, archived.text
