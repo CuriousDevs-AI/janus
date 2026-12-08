@@ -199,3 +199,99 @@ async def test_only_company_wide_people_can_ask_for_a_check(
     rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
     assert (await client.post("/v1/duplicates/scan", headers=rep)).status_code == 403
     assert (await client.get("/v1/duplicates/scan", headers=rep)).status_code == 403
+
+
+async def _merge_pair(
+    client: httpx.AsyncClient,
+    owner: Account,
+    admin_engine: AsyncEngine,
+    key: str,
+    kept: dict[str, str],
+    other: dict[str, str],
+) -> tuple[str, str]:
+    """Two leads for one person; returns their customers (the one to keep first)."""
+    ids = []
+    for n, body in enumerate((kept, other)):
+        lead = await _lead(client, owner.headers, f"{key}{n}", company=f"{key} Co", **body)
+        async with admin_engine.begin() as db:
+            ids.append(
+                str(
+                    await db.scalar(
+                        text("SELECT contact_id FROM leads WHERE id = :id"), {"id": int(lead["id"])}
+                    )
+                )
+            )
+    return ids[0], ids[1]
+
+
+async def test_merging_keeps_the_stricter_consent_and_its_history(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "consent",
+        {"name": "Meera Kumar", "phone": "9000002001"},
+        {"name": "Meera Kumar", "phone": "9000002002", "email": "meera@kumar.in"},
+    )
+    # The other record said do not contact; the kept one had opted in to email and WhatsApp.
+    for contact, body in (
+        (other, {"doNotContact": True, "emailOptIn": False, "whatsappOptIn": False}),
+        (
+            kept,
+            {
+                "emailOptIn": True,
+                "whatsappOptIn": True,
+                "doNotContact": False,
+                "consentSource": "Signed order form",
+            },
+        ),
+    ):
+        saved = await client.patch(
+            f"/v1/contacts/{contact}/consent", headers=owner.headers, json=body
+        )
+        assert saved.status_code == 200, saved.text
+    [group] = await _scan(client, owner, worker)
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    detail = (await client.get(f"/v1/contacts/{kept}/detail", headers=owner.headers)).json()[
+        "contact"
+    ]
+    assert detail["email"] == "meera@kumar.in"
+    assert detail["doNotContact"] is True and detail["emailOptIn"] is False
+    async with admin_engine.begin() as db:
+        moved = await db.scalar(
+            text("SELECT count(*) FROM crm_consent_events WHERE contact_id = :o"),
+            {"o": int(other)},
+        )
+        history = await db.scalar(
+            text("SELECT count(*) FROM crm_consent_events WHERE contact_id = :k"),
+            {"k": int(kept)},
+        )
+    assert moved == 0 and history >= 5
+
+    # Two customers who may both be reached stay reachable.
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "open",
+        {"name": "Arun Patel", "phone": "9000002003"},
+        {"name": "Arun Patel", "email": "arun@patel.in"},
+    )
+    [group] = await _scan(client, owner, worker)
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    detail = (await client.get(f"/v1/contacts/{kept}/detail", headers=owner.headers)).json()[
+        "contact"
+    ]
+    assert detail["doNotContact"] is False and detail["email"] == "arun@patel.in"

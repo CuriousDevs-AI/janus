@@ -263,6 +263,7 @@ _MOVE = (
     "contact_entries",
     "finance_invoices",
     "messages_outbound",
+    "crm_consent_events",
 )
 
 
@@ -314,6 +315,50 @@ async def _move_everything(db: AsyncSession, tenant_id: int, loser: int, winner:
     )
 
 
+def _same(mine: str | None, theirs: str | None) -> bool:
+    """Whether the kept customer ends up with the other's address: it had none, or the same."""
+    return bool(theirs) and (not mine or mine.casefold() == (theirs or "").casefold())
+
+
+async def _keep_the_stricter_consent(
+    db: AsyncSession, winner: Contact, loser: Contact, user_id: int
+) -> None:
+    """Both records are one person: the kept one is as hard to reach as the stricter of the two.
+    Do not contact and email tracking opt-out carry over; an opt-out of email or WhatsApp
+    carries over with the address the kept customer takes on. The withdrawal is logged."""
+    from janus_api.privacy import consent as consent_log
+
+    withdraw: list[str] = []
+    if loser.do_not_contact and not winner.do_not_contact:
+        winner.do_not_contact = True
+        withdraw = list(consent_log.PURPOSES)
+    if winner.email_opt_in and not loser.email_opt_in and _same(winner.email, loser.email):
+        withdraw.append("marketing_email")
+    if (
+        winner.whatsapp_opt_in
+        and not loser.whatsapp_opt_in
+        and _same(winner.phone_e164, loser.phone_e164)
+    ):
+        withdraw.append("whatsapp")
+    winner.email_tracking_opt_out = winner.email_tracking_opt_out or loser.email_tracking_opt_out
+    if not withdraw:
+        return
+    await consent_log.record_many(
+        db,
+        winner,
+        list(dict.fromkeys(withdraw)),
+        "withdrawn",
+        "manual",
+        user_id=user_id,
+        note=f"Merged with customer #{loser.id}, who had opted out",
+    )
+    # The log may already end in the other record's withdrawal; the flags follow it either way.
+    if "marketing_email" in withdraw:
+        winner.email_opt_in = False
+    if "whatsapp" in withdraw:
+        winner.whatsapp_opt_in = False
+
+
 async def merge_contacts(
     db: AsyncSession,
     tenant_id: int,
@@ -363,6 +408,7 @@ async def merge_contacts(
         # The kept customer takes what it lacks: a phone, an email, a company. Each is one per
         # customer, so the other record lets go first.
         phone, email = loser.phone_e164, loser.email
+        await _keep_the_stricter_consent(db, winner, loser, user_id)
         loser.phone_e164, loser.email = None, None
         loser.archived_at, loser.archived_by = ts, user_id
         await db.flush()
