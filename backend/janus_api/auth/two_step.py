@@ -16,12 +16,12 @@ from datetime import timedelta
 from urllib.parse import quote
 
 import jwt
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
-from janus_api.auth import schemas
-from janus_api.auth.models import LoginAttempt, Session, User
+from janus_api.auth import attempts, schemas
+from janus_api.auth.models import Session, User
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, digest, now, verify_password
@@ -150,22 +150,6 @@ def _challenge_user(token: str) -> tuple[int, str, int | None]:
         ) from error
 
 
-async def _attempt(db: AsyncSession, address: str, ip: str) -> LoginAttempt:
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"login:{address}:{ip}"},
-    )
-    attempt = await db.scalar(
-        select(LoginAttempt).where(
-            LoginAttempt.email_hash == digest(address), LoginAttempt.ip == ip
-        )
-    )
-    if attempt is None:
-        attempt = LoginAttempt(email_hash=digest(address), ip=ip, failed_count=0)
-        db.add(attempt)
-    return attempt
-
-
 async def complete_login(
     db: AsyncSession, data: schemas.TwoStepLogin, ip: str, device: str
 ) -> schemas.TokenPair:
@@ -181,20 +165,11 @@ async def complete_login(
         raise ApiError(
             "challenge_expired", "That sign-in has expired. Enter your password again.", 401
         )
-    attempt = await _attempt(db, user.email, ip)
-    if attempt.locked_until is not None and attempt.locked_until > now():
-        raise ApiError(
-            "too_many_attempts",
-            "Too many wrong codes. Wait 15 minutes, then sign in again.",
-            429,
-        )
+    attempt = await attempts.for_address(db, user.email, ip)
+    await attempts.check(db, user.email, attempt, "codes")
     used = check_code(user, data.code)
     if used is None:
-        if attempt.locked_until is not None:
-            attempt.failed_count = 0
-        attempt.failed_count += 1
-        attempt.locked_until = now() + timedelta(minutes=15) if attempt.failed_count >= 5 else None
-        attempt.updated_at = now()
+        attempts.failed(attempt)
         user.failed_login_count, user.locked_until = attempt.failed_count, attempt.locked_until
         record(db, "auth.two_step_failed", user_id=user.id, ip=ip)
         raise ApiError(

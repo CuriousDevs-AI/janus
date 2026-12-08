@@ -1,11 +1,11 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import and_, func, select, text, update
+from sqlalchemy import and_, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
-from janus_api.auth import ip_allowlist, schemas, two_step
+from janus_api.auth import attempts, ip_allowlist, schemas, two_step
 from janus_api.auth.models import (
     EmailChange,
     EmailVerification,
@@ -216,33 +216,26 @@ async def login(
         # username, so guessing passwords for it is limited the same way.
         found = await db.scalar(select(User.email).where(User.username == address))
         address = found or address
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"login:{address}:{ip}"},
-    )
-    attempt = await db.scalar(
-        select(LoginAttempt).where(
-            LoginAttempt.email_hash == digest(address), LoginAttempt.ip == ip
-        )
-    )
-    if attempt is None:
-        attempt = LoginAttempt(email_hash=digest(address), ip=ip, failed_count=0)
-        db.add(attempt)
+    attempt = await attempts.for_address(db, address, ip)
     user = await db.scalar(
         select(User).where(User.email == address, User.deleted_at.is_(None)).with_for_update()
     )
     await set_context(db, user_id=user.id if user else None)
+    try:
+        await attempts.check(db, address, attempt, "passwords")
+    except ApiError as error:
+        record(
+            db,
+            "auth.login_failed",
+            user_id=user.id if user else None,
+            ip=ip,
+            details={"email_hash": digest(address), "reason": "too_many_attempts"},
+        )
+        error.commit = True
+        raise
     valid = await verify_password(user.password_hash if user else DUMMY_HASH, data.password)
-    locked = attempt.locked_until is not None and attempt.locked_until > now()
-    if locked or not valid or user is None:
-        if not locked:
-            if attempt.locked_until is not None:
-                attempt.failed_count = 0
-            attempt.failed_count += 1
-            attempt.locked_until = (
-                now() + timedelta(minutes=15) if attempt.failed_count >= 5 else None
-            )
-        attempt.updated_at = now()
+    if not valid or user is None:
+        attempts.failed(attempt)
         if user:
             user.failed_login_count, user.locked_until = attempt.failed_count, attempt.locked_until
         record(
@@ -512,6 +505,9 @@ async def reset_password(db: AsyncSession, data: schemas.ResetPassword, ip: str)
     user.password_hash = await hash_password(data.new_password)
     await invalidate_email_tokens(db, user.id)
     await revoke_sessions(db, user.id)
+    # Wrong guesses by others no longer keep the owner of the email out.
+    await db.execute(delete(LoginAttempt).where(LoginAttempt.email_hash == digest(user.email)))
+    user.failed_login_count, user.locked_until = 0, None
     record(db, "auth.password_reset", user_id=user.id, ip=ip)
     return schemas.Message(message="Password reset. Sign in again.")
 
