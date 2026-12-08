@@ -568,9 +568,10 @@ def bearer(token: str) -> dict[str, str]:
 
 
 async def test_scim_create_filter_and_deactivate_ends_sessions(
-    client: httpx.AsyncClient, mailbox: Mailbox
+    client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]]
 ) -> None:
     owner = await signup(client, mailbox)
+    await add_and_verify(client, owner, dns, "example.com")
     token = await scim_token(client, owner)
     response = await client.post(
         "/scim/v2/Users",
@@ -658,6 +659,61 @@ async def test_scim_create_filter_and_deactivate_ends_sessions(
     )
     assert response.status_code == 200, response.text
     assert response.json()["members"] == []
+
+
+async def test_scim_follows_the_same_rules_as_people_and_access(
+    client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]]
+) -> None:
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    co_owner = await accept_new(
+        client, await invite(client, mailbox, owner, "coowner@acme-test.in", "owner")
+    )
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "hr@acme-test.in", "admin")
+    )
+    await signup(client, mailbox, "someone@other-company.in")
+    await signup(client, mailbox, "own@acme-test.in")
+    await add_and_verify(client, owner, dns, "acme-test.in")
+    made = await client.post(
+        "/v1/security/scim-tokens", headers=admin, json={"label": "Admin's Okta"}
+    )
+    assert made.status_code == 201, made.text
+    admins = made.json()["token"]
+
+    # Only addresses on the company's verified domains, and never an existing account.
+    for address, status in (
+        ("someone@other-company.in", 400),
+        ("ceo@bigbank-test.com", 400),
+        ("own@acme-test.in", 409),
+    ):
+        refused = await client.post(
+            "/scim/v2/Users", headers=bearer(admins), json={"userName": address}
+        )
+        assert refused.status_code == status, (address, refused.text)
+    mine = await login(client, "someone@other-company.in")
+    companies = await client.get("/v1/me", headers=mine.headers)
+    assert "acme" not in companies.text.lower()
+    joined = await client.post(
+        "/scim/v2/Users", headers=bearer(admins), json={"userName": "new@acme-test.in"}
+    )
+    assert joined.status_code == 201, joined.text
+
+    # A token an Admin made cannot switch an Owner off; an Owner's can.
+    off = {"Operations": [{"op": "replace", "value": {"active": False}}]}
+    found = await client.get(
+        '/scim/v2/Users?filter=userName eq "coowner@acme-test.in"', headers=bearer(admins)
+    )
+    co_owner_id = found.json()["Resources"][0]["id"]
+    refused = await client.patch(f"/scim/v2/Users/{co_owner_id}", headers=bearer(admins), json=off)
+    assert refused.status_code == 403, refused.text
+    assert (
+        await client.delete(f"/scim/v2/Users/{co_owner_id}", headers=bearer(admins))
+    ).status_code == 403
+    assert (await client.get("/v1/me", headers=co_owner)).status_code == 200
+    owners = await scim_token(client, owner)
+    switched = await client.patch(f"/scim/v2/Users/{co_owner_id}", headers=bearer(owners), json=off)
+    assert switched.status_code == 200, switched.text
+    assert (await client.get("/v1/me", headers=co_owner)).status_code == 401
 
 
 async def test_scim_tokens_are_per_company_and_revocable(
