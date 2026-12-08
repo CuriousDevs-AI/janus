@@ -170,6 +170,22 @@ async def test_webhooks_health_and_other_companies_are_not_affected(
         assert rules["enabled"] is False
 
 
+async def test_api_keys_are_held_to_the_approved_networks(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from tests.test_public_api import _auth, _key
+
+    owner = await signup(client, mailbox)
+    key = await _key(client, owner, ["leads:read"])
+    await switch_on(client, owner)
+    async with at("203.0.113.8") as inside:
+        assert (await inside.get("/public/v1/leads", headers=_auth(key))).status_code == 200
+    async with at("198.51.100.9") as outside:
+        refused = await outside.get("/public/v1/leads", headers=_auth(key))
+        assert refused.status_code == 403
+        assert refused.json()["error"]["code"] == "network_not_allowed"
+
+
 async def test_support_can_switch_it_off(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
     owner = await signup(client, mailbox)
     await switch_on(client, owner)

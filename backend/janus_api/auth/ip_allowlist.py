@@ -150,6 +150,13 @@ def check(
 async def check_sign_in(db: AsyncSession, tenant_id: int, user_id: int, ip: str) -> None:
     """Before a session for this company is issued (sign-in, two-step, switching company,
     accepting an invitation)."""
+    await check_company(db, tenant_id, user_id, ip, sign_in=True)
+
+
+async def check_company(
+    db: AsyncSession, tenant_id: int, user_id: int, ip: str, *, sign_in: bool = False
+) -> None:
+    """The company's approved networks for one request without a session (an API key's)."""
     row = (
         await db.execute(
             select(Tenant.ip_allowlist_enabled, Tenant.ip_allowlist).where(Tenant.id == tenant_id)
@@ -164,7 +171,7 @@ async def check_sign_in(db: AsyncSession, tenant_id: int, user_id: int, ip: str)
         tenant_id=tenant_id,
         user_id=user_id,
         ip=ip,
-        sign_in=True,
+        sign_in=sign_in,
     )
 
 

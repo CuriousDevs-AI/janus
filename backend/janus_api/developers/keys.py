@@ -29,10 +29,12 @@ from sqlalchemy.orm import Session as OrmSession
 
 from janus_api.audit.models import AuditLog
 from janus_api.audit.service import record
+from janus_api.auth import ip_allowlist
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.business.access import switched_off
 from janus_api.core.config import get_settings
+from janus_api.core.deps import request_ip
 from janus_api.core.errors import ApiError
 from janus_api.core.security import digest, now, random_token
 from janus_api.core.tenancy import set_context
@@ -338,6 +340,8 @@ async def authenticate(db: AsyncSession, request: Request) -> KeyPrincipal:
         raise _invalid()
     await _rate_limit(db, key)
     await set_context(db, tenant_id=tenant_id, user_id=key.acts_for)
+    # A key is held to the company's approved networks, as a signed-in person is.
+    await ip_allowlist.check_company(db, tenant_id, key.acts_for, request_ip(request))
     try:
         member, role = await org.membership(db, key.acts_for, tenant_id)
     except ApiError as error:
