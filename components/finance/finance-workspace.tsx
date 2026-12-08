@@ -3296,6 +3296,9 @@ function InvoicesView({ me }: { me: string }) {
   const [show, setShow] = React.useState<Show>(() => { const asked = params.get("status"); return asked === "unpaid" || asked === "overdue" || asked === "paid" ? asked : "all"; });
   const [aging, setAging] = React.useState(() => params.get("aging") ?? "");
   const [find, setFind] = React.useState(() => params.get("q") ?? "");
+  // "Collected" on the Business Overview opens the invoices with money received in its period.
+  const [received, setReceived] = React.useState(() => { const from = params.get("paidFrom"), to = params.get("paidTo"); return from && to ? { from, to } : null; });
+  const receivedIn = (invoice: Invoice) => received ? invoice.payments.filter((payment) => payment.date >= received.from && payment.date <= received.to) : [];
   const live = invoices.filter((invoice) => !invoice.cancelled);
   const statusOf = (invoice: Invoice) => invoiceStatus(invoice, creditNotes);
   const counts = { all: invoices.length, unpaid: live.filter((invoice) => statusOf(invoice) !== "paid").length, overdue: live.filter((invoice) => statusOf(invoice) === "overdue").length, paid: invoices.filter((invoice) => statusOf(invoice) === "paid").length };
@@ -3306,9 +3309,11 @@ function InvoicesView({ me }: { me: string }) {
     if (show === "overdue" && (status !== "overdue" || invoice.cancelled)) return false;
     if (show === "paid" && status !== "paid") return false;
     if (aging && agingBucket(invoice, creditNotes) !== aging) return false;
+    if (received && receivedIn(invoice).length === 0) return false;
     return !term || `${invoice.number} ${invoice.customer} ${invoice.customerCompany ?? ""}`.toLowerCase().includes(term);
   });
   const shownDue = shown.reduce((sum, invoice) => sum + dueAmount(invoice, creditNotes), 0);
+  const shownReceived = shown.reduce((sum, invoice) => sum + receivedIn(invoice).reduce((paid, payment) => paid + payment.amount, 0), 0);
 
   return (
     <>
@@ -3317,6 +3322,7 @@ function InvoicesView({ me }: { me: string }) {
         <Input aria-label="Find an invoice" placeholder="Find by number or customer" value={find} onChange={(event) => setFind(event.target.value)} className="h-8 w-full max-w-[240px]" />
       </div>
       {aging ? <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Showing invoices {aging === "Current" ? "not yet due" : `${aging} late`}.<button type="button" className="text-accent hover:underline" onClick={() => setAging("")}>Show all ages</button></p> : null}
+      {received ? <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Showing invoices with money received {formatDate(received.from)} – {formatDate(received.to)}: {money(shownReceived)} received.<button type="button" className="text-accent hover:underline" onClick={() => setReceived(null)}>Show all invoices</button></p> : null}
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">Each invoice carries GST: same state splits into CGST and SGST, another state uses IGST.</p>
         <Button size="sm" onClick={() => setCreating(true)}>New invoice</Button>
@@ -3327,7 +3333,7 @@ function InvoicesView({ me }: { me: string }) {
             <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">Invoice</th><th className="px-4 py-2">Customer</th><th className="px-4 py-2">Date</th><th className="px-4 py-2">Due</th><th className="px-4 py-2 text-right">Total</th><th className="px-4 py-2 text-right">Due now</th><th className="px-4 py-2">Status</th><th className="px-4 py-2" /></tr></thead>
             <tbody>
               {invoices.length === 0 ? <tr><td colSpan={8} className="px-4 py-6 text-center text-muted-foreground">No invoices yet.</td></tr> : null}
-              {invoices.length > 0 && shown.length === 0 ? <tr><td colSpan={8} className="px-4 py-6 text-center text-muted-foreground">No invoice matches. <button type="button" className="text-accent hover:underline" onClick={() => { setShow("all"); setAging(""); setFind(""); }}>Show all</button></td></tr> : null}
+              {invoices.length > 0 && shown.length === 0 ? <tr><td colSpan={8} className="px-4 py-6 text-center text-muted-foreground">No invoice matches. <button type="button" className="text-accent hover:underline" onClick={() => { setShow("all"); setAging(""); setFind(""); setReceived(null); }}>Show all</button></td></tr> : null}
               {shown.map((invoice) => {
                 const status = invoiceStatus(invoice, creditNotes);
                 return (
@@ -3344,7 +3350,7 @@ function InvoicesView({ me }: { me: string }) {
                 );
               })}
             </tbody>
-            {shown.length > 1 && (show !== "all" || aging || term) ? <tfoot><tr className="border-t border-border bg-surface-2 text-sm font-medium"><td className="px-4 py-2" colSpan={5}>{shown.length} invoices shown</td><td className="px-4 py-2 text-right tabular-nums">{money(shownDue)}</td><td colSpan={2} /></tr></tfoot> : null}
+            {shown.length > 1 && (show !== "all" || aging || term || received) ? <tfoot><tr className="border-t border-border bg-surface-2 text-sm font-medium"><td className="px-4 py-2" colSpan={5}>{shown.length} invoices shown</td><td className="px-4 py-2 text-right tabular-nums">{money(shownDue)}</td><td colSpan={2} /></tr></tfoot> : null}
           </table>
         </CardContent>
       </Card>

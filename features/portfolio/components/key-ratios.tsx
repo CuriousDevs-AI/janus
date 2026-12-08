@@ -24,8 +24,8 @@ function was(now: number | null, before: number | null, unit = "%") {
 
 /** Customers and closed deals as ratios: churn, repeat buyers, revenue per customer, how much rests
  * on the largest customers, win rate, average deal and days to win. Each tile opens where it is
- * worked on. */
-export function KeyRatios({ company, financeHref, crmHref }: { company: PortfolioCompany; financeHref: string; crmHref: string }) {
+ * worked on; a deals tile opens the period's deals it counts (salesHref of the drill-down). */
+export function KeyRatios({ company, financeHref, salesHref }: { company: PortfolioCompany; financeHref: string; salesHref: (drill?: "deals_won" | "deals_lost") => string }) {
   const kept = company.customerFigures, sales = company.sales;
   // With money but no invoices in a finished month yet, say when the customer figures start.
   const waiting = !kept && company.money != null;
@@ -41,20 +41,20 @@ export function KeyRatios({ company, financeHref, crmHref }: { company: Portfoli
         <StatTile label="Largest customer" value={pct(kept.topShare)} detail={kept.topCustomer ? `of sales: ${kept.topCustomer} · five largest ${pct(kept.top5Share)}` : "No sales yet"} tone={concentrated(kept) ? "warning" : undefined} href={financeHref} />
       </div>
     </div>}
-    {sales && <SalesTiles now={sales.current} before={sales.previous} href={crmHref} hidden={Boolean(company.dealValueHidden)} />}
+    {sales && <SalesTiles now={sales.current} before={sales.previous} href={salesHref} hidden={Boolean(company.dealValueHidden)} />}
   </div>;
 }
 
-function SalesTiles({ now, before, href, hidden }: { now: SalesRatios; before: SalesRatios; href: string; hidden: boolean }) {
+function SalesTiles({ now, before, href, hidden }: { now: SalesRatios; before: SalesRatios; href: (drill?: "deals_won" | "deals_lost") => string; hidden: boolean }) {
   const avgBefore = before.avgDealSize ? n(before.avgDealSize) : null;
   return <div>
     <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Deals closed this period</h3>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <StatTile label="Win rate" value={pct(now.winRate)} detail={`${now.won} won, ${now.lost} lost${was(now.winRate, before.winRate)}`} tone={now.winRate != null && before.winRate != null && now.winRate <= before.winRate - 15 ? "warning" : undefined} href={href} />
-      {hidden ? <StatTile label="Average deal won" value={HIDDEN_FOR_ROLE} detail={`${now.won} won · deal value is hidden for your role`} href={href} />
-        : <StatTile label="Average deal won" value={now.avgDealSize ? inr(n(now.avgDealSize)) : "—"} detail={`${inr(n(now.wonValue))} won${avgBefore != null ? ` · was ${inr(avgBefore)}` : ""}`} href={href} />}
-      <StatTile label="Days to win" value={now.cycleDays == null ? "—" : String(now.cycleDays)} detail={`From enquiry to won, on average${was(now.cycleDays, before.cycleDays, " days")}`} href={href} />
-      <StatTile label="Lost" value={String(now.lost)} detail={`Closed without a sale${before.lost ? ` · ${before.lost} in the same days before` : ""}`} href={href} />
+      <StatTile label="Win rate" value={pct(now.winRate)} detail={`${now.won} won, ${now.lost} lost${was(now.winRate, before.winRate)}`} tone={now.winRate != null && before.winRate != null && now.winRate <= before.winRate - 15 ? "warning" : undefined} href={href()} />
+      {hidden ? <StatTile label="Average deal won" value={HIDDEN_FOR_ROLE} detail={`${now.won} won · deal value is hidden for your role`} href={href("deals_won")} />
+        : <StatTile label="Average deal won" value={now.avgDealSize ? inr(n(now.avgDealSize)) : "—"} detail={`${inr(n(now.wonValue))} won${avgBefore != null ? ` · was ${inr(avgBefore)}` : ""}`} href={href("deals_won")} />}
+      <StatTile label="Days to win" value={now.cycleDays == null ? "—" : String(now.cycleDays)} detail={`From enquiry to won, on average${was(now.cycleDays, before.cycleDays, " days")}`} href={href("deals_won")} />
+      <StatTile label="Lost" value={String(now.lost)} detail={`Closed without a sale${before.lost ? ` · ${before.lost} in the same days before` : ""}`} href={href("deals_lost")} />
     </div>
   </div>;
 }

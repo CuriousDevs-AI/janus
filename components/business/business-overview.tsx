@@ -31,6 +31,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
   const money = company.money, books = company.books?.current;
   const finance = (view: string, extra: Record<string, string> = {}) => workspaceHref("finance-accounting", view, extra);
   const crm = (path: string) => `${path}?workspace=crm-sales`;
+  // Sales Analytics for this period, opened on the records a tile counts (the same figures, from the same server).
+  const sales = (drill?: string) => `/analytics?workspace=crm-sales&from=${period.start}&to=${period.end}${drill ? `&drill=${drill}` : ""}`;
   const hr = (view: string) => workspaceHref("hr-people", view);
   const filings = company.compliance.filter((item) => item.status !== "filed").sort((a, b) => a.dueOn.localeCompare(b.dueOn));
   const late = filings.filter((item) => item.status === "overdue").length;
@@ -105,7 +107,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Money</h3>
       <div className={`grid gap-3 sm:grid-cols-2 ${cash?.total != null ? "lg:grid-cols-3 xl:grid-cols-5" : "xl:grid-cols-4"}`}>
         <StatTile label="Sales" value={inr(n(books.netSales))} detail={`${change(n(books.netSales), n(company.books?.previous.netSales))} · before GST`} href={finance("invoices")} />
-        <StatTile label="Collected" value={inr(n(now.collected))} detail={change(n(now.collected), n(before.collected))} href={finance("invoices", { status: "paid" })} />
+        <StatTile label="Collected" value={inr(n(now.collected))} detail={change(n(now.collected), n(before.collected))} href={finance("invoices", { paidFrom: period.start, paidTo: period.end })} />
         <StatTile label="Customers owe" value={inr(n(money.receivable))} detail={n(money.overdue) > 0 ? `${inr(n(money.overdue))} overdue on ${money.overdueInvoices} invoices` : "Nothing overdue"} tone={n(money.overdue) > 0 ? "warning" : undefined} href={n(money.overdue) > 0 ? finance("invoices", { status: "overdue" }) : finance("receivables")} />
         {profit ? <StatTile label={profit.estimate ? "Profit after salaries, about" : "Profit after salaries"} value={inr(profit.value)} detail={`${inr(n(books.profitBeforePayroll))} before ${profit.estimate ? `about ${inr(profit.salaries)} of salaries, from HR` : `${inr(profit.salaries)} of salaries`}`} tone={profit.value < 0 ? "warning" : undefined} href={finance("profit-loss")} />
           : <StatTile label="Profit before salaries" value={inr(n(books.profitBeforePayroll))} detail={`Sales ${inr(n(books.netSales))} less bills ${inr(n(books.costs))}`} tone={n(books.profitBeforePayroll) < 0 ? "warning" : undefined} href={finance("profit-loss")} />}
@@ -126,8 +128,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
     <div>
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sales and people</h3>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <StatTile label="Leads in" value={String(now.leads)} detail={`${change(now.leads, before.leads)}${topSource?.current ? ` · most from ${sourceWords[topSource.source] ?? topSource.source.replaceAll("_", " ")}` : ""}`} href={crm("/leads")} />
-        <StatTile label="Deals won" value={String(now.wonDeals)} detail={`${company.dealValueHidden ? "Value hidden for your role" : `Worth ${inr(n(now.wonValue))}`}${winRate !== null ? ` · ${winRate}% of closed deals won` : ""}`} href={crm("/deals")} />
+        <StatTile label="Leads in" value={String(now.leads)} detail={`${change(now.leads, before.leads)}${topSource?.current ? ` · most from ${sourceWords[topSource.source] ?? topSource.source.replaceAll("_", " ")}` : ""}`} href={sales("leads_in")} />
+        <StatTile label="Deals won" value={String(now.wonDeals)} detail={`${company.dealValueHidden ? "Value hidden for your role" : `Worth ${inr(n(now.wonValue))}`}${winRate !== null ? ` · ${winRate}% of closed deals won` : ""}`} href={sales("deals_won")} />
         <StatTile label="Open pipeline" value={dealMoney(company, n(company.crm.pipelineValue))} detail={deals(company.crm.openDeals)} href={crm("/deals")} />
         <StatTile label="Follow-ups due" value={String((calls.followUpsToday ?? 0) + (calls.followUpsOverdue ?? 0))} detail={calls.followUpsOverdue ? `${calls.followUpsOverdue} overdue` : "None overdue"} tone={calls.followUpsOverdue ? "warning" : undefined} href={calls.followUpsOverdue ? "/activities?workspace=crm-sales&scope=all&bucket=overdue" : "/activities?workspace=crm-sales&scope=all&bucket=today"} />
         {company.people ? <StatTile label="People" value={String(company.people.headcount)} detail={company.people.onLeaveToday ? `${company.people.onLeaveToday} on leave today` : "Nobody on leave today"} href={hr("employees")} />
@@ -135,7 +137,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       </div>
     </div>
 
-    <KeyRatios company={company} financeHref={finance("receivables")} crmHref={crm("/deals")} />
+    <KeyRatios company={company} financeHref={finance("receivables")} salesHref={sales} />
 
     <div className="grid gap-4 xl:grid-cols-2">
       <section className={card} aria-label="Waiting for a decision">

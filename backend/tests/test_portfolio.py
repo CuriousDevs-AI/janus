@@ -861,6 +861,9 @@ async def test_the_operating_view_attention_and_health(
     )
     assert any("past the end date" in text for text in texts)
     assert any("urgent" in text for text in texts)
+    # The urgent line opens the open urgent and high-priority tickets, not every ticket.
+    urgent = next(item for item in company["attention"] if "urgent" in item["text"])
+    assert urgent["to"].endswith("view=tickets&workspace=customer-support&priority=urgent")
     assert company["attention"][0]["severity"] == "high"
     assert "1 approval waiting: 1 leave request" in texts
     # One kind waiting opens its own list: leave opens HR's open requests, not a personal queue.
