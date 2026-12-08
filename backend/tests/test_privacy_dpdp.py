@@ -521,3 +521,75 @@ def test_form_consent_ticks_are_read_only_when_explicit(
     from janus_api.privacy.consent import purposes_in
 
     assert purposes_in(payload) == expected
+
+
+async def test_erasure_takes_the_customer_off_their_quote_link_copies_and_history(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    from tests.test_crm_quotes import _deal, _item, _quote, _seller, _send_manual
+
+    owner = await signup(client, mailbox)
+    await _seller(admin_engine, owner)
+    deal = await _deal(client, owner.headers, "erase-q", company="Rao Traders", email="asha@rao.in")
+    await _item(client, owner.headers, deal, hsn="998314")
+    quote = await _quote(client, owner.headers, deal, sameState=True)
+    token = await _send_manual(client, owner.headers, quote["id"])
+    link = f"/v1/public/quotes/{token}"
+    seen = await client.get(link, headers={"User-Agent": "AshaPhone"})
+    assert seen.status_code == 200 and "asha@rao.in" in seen.text
+    [(contact,)] = [
+        await _sql(
+            admin_engine,
+            "SELECT contact_id FROM deals d JOIN leads l ON l.id = d.lead_id WHERE d.id = :d",
+            d=int(deal),
+        )
+    ]
+    request = await _request(
+        client,
+        owner,
+        "erasure",
+        contact,
+        requesterName="Ravi erase-q",
+        requesterEmail="asha@rao.in",
+        verified=True,
+    )
+    preview = await client.get(
+        f"/v1/privacy/requests/{request['id']}/erasure-preview", headers=owner.headers
+    )
+    items = {i["key"]: i for i in preview.json()["items"]}
+    assert items["quote_documents"]["count"] == 1 and items["quote_documents"]["action"] == (
+        "anonymise"
+    )
+    done = await client.post(
+        f"/v1/privacy/requests/{request['id']}/erase",
+        headers=owner.headers,
+        json={"confirm": "ERASE"},
+    )
+    assert done.status_code == 200, done.text
+
+    # The link is withdrawn, its PDF with it.
+    assert (await client.get(link)).status_code == 404
+    assert (await client.get(f"{link}/pdf")).status_code == 404
+    copy = await _sql(
+        admin_engine,
+        "SELECT document->'billTo', document->'shipTo', pdf_key FROM crm_quote_versions"
+        " WHERE quote_id = :q",
+        q=int(quote["id"]),
+    )
+    assert copy[0] == {} and copy[1] is None and copy[2] is None
+    views = await _sql(
+        admin_engine,
+        "SELECT count(*) FILTER (WHERE ip IS NOT NULL OR user_agent IS NOT NULL), count(*)"
+        " FROM crm_quote_events WHERE quote_id = :q",
+        q=int(quote["id"]),
+    )
+    assert views[0] == 0 and views[1] >= 2
+    # The history is still append-only outside an erasure.
+    with pytest.raises(Exception, match="append-only"):
+        await _sql(
+            admin_engine,
+            "UPDATE crm_quote_events SET kind = 'viewed' WHERE quote_id = :q",
+            q=int(quote["id"]),
+        )
+    staff = await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)
+    assert "asha@rao.in" not in staff.text and "Rao Traders" not in staff.text

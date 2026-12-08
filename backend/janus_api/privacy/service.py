@@ -838,7 +838,7 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
     from janus_api.calls.models import CustomerCall
     from janus_api.crm.custom_objects import CustomRecordLink
     from janus_api.crm.models import CrmAttachment
-    from janus_api.crm.quote_models import CrmQuote
+    from janus_api.crm.quote_models import CrmQuote, CrmQuoteVersion
     from janus_api.finance.models import FinanceInvoice
     from janus_api.sources.models import RawEvent
     from janus_api.whatsapp.models import Conversation, Message
@@ -1045,6 +1045,19 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             "anonymise",
         ),
         (
+            "quote_documents",
+            "Quote copies sent to them: the quote link, PDFs and their e-signatures",
+            await _count(
+                db,
+                select(CrmQuoteVersion.id).where(
+                    CrmQuoteVersion.tenant_id == tenant_id,
+                    CrmQuoteVersion.quote_id.in_(quotes.where(CrmQuote.id.not_in(invoiced_quotes))),
+                    CrmQuoteVersion.document.is_not(None),
+                ),
+            ),
+            "anonymise",
+        ),
+        (
             "invoiced_quotes",
             "Quotes that became invoices",
             await _count(db, quotes.where(CrmQuote.id.in_(invoiced_quotes))),
@@ -1091,12 +1104,12 @@ async def erase(
     from janus_api.calls.models import CustomerCall
     from janus_api.channels.models import OutboundMessage, SuppressionEntry
     from janus_api.core import blobstore
+    from janus_api.crm import quotes_privacy
     from janus_api.crm.ai_record import RecordBrief
     from janus_api.crm.attachments import UPLOAD_DIR
     from janus_api.crm.custom_objects import unlink_targets
     from janus_api.crm.email_tracking import EmailTracking
     from janus_api.crm.models import CrmAttachment
-    from janus_api.crm.quote_models import CrmQuote
     from janus_api.crm.sequences import stop_for_contact
     from janus_api.finance.models import FinanceInvoice
     from janus_api.sources.models import RawEvent
@@ -1343,23 +1356,7 @@ async def erase(
     invoiced_quotes = select(FinanceInvoice.quote_id).where(
         FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id.is_not(None)
     )
-    if deal_ids:
-        await db.execute(
-            update(CrmQuote)
-            .where(
-                CrmQuote.tenant_id == tenant_id,
-                CrmQuote.deal_id.in_(deal_ids),
-                CrmQuote.id.not_in(invoiced_quotes),
-            )
-            .values(
-                bill_to={},
-                ship_to=None,
-                accepted_by_name=None,
-                accepted_contact=None,
-                acceptance_ip=None,
-                acceptance_ua=None,
-            )
-        )
+    blobs += await quotes_privacy.erase_customer(db, tenant_id, deal_ids, invoiced_quotes)
     erased_at = now()
     r.erasure = {
         "at": erased_at.isoformat(),
