@@ -95,6 +95,24 @@ async def test_opening_stock_is_imported_once(client: httpx.AsyncClient, mailbox
     assert again.status_code == 409 and again.json()["error"]["code"] == "ledger_exists"
 
 
+async def test_an_empty_import_loads_and_records_nothing(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    empty = {"items": [], "batches": [], "purchase_orders": [], "movements": []}
+    for _ in range(2):
+        opened = await client.post("/v1/operations/import", headers=owner.headers, json=empty)
+        assert opened.status_code == 201 and opened.json()["items"] == []
+    async with admin_engine.connect() as admin:
+        imported = await admin.scalar(
+            text("SELECT count(*) FROM audit_log WHERE action = 'operations.ledger_imported'")
+        )
+    assert imported == 0
+    # The real opening import still loads once afterwards.
+    first = await client.post("/v1/operations/import", headers=owner.headers, json=OPENING)
+    assert first.status_code == 201 and len(first.json()["items"]) == len(OPENING["items"])
+
+
 async def test_a_receipt_needs_a_batch_and_expiry_for_a_new_batch(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
