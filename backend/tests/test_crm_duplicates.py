@@ -379,3 +379,40 @@ async def test_after_a_merge_the_kept_customer_holds_everything_for_export_and_e
             {"t": owner.tenant_id},
         )
     assert left == (f"Merged into customer #{kept}", "", 0, 0) and files_left == 0
+
+
+async def test_a_merge_keeps_an_opt_out_from_the_other_records_consent_log(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "calls",
+        {"name": "Meera Kumar", "phone": "9000002101"},
+        {"name": "Meera Kumar", "phone": "9000002102", "email": "meera@kumar.in"},
+    )
+    # The other record withdrew calls and SMS; the kept one granted them later.
+    for contact, action in ((other, "withdrawn"), (kept, "granted")):
+        for purpose in ("calls", "sms"):
+            said = await client.post(
+                f"/v1/privacy/people/{contact}/consent",
+                headers=owner.headers,
+                json={"purpose": purpose, "action": action, "note": "Told us"},
+            )
+            assert said.status_code == 201, said.text
+    [group] = await _scan(client, owner, worker)
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    now = (await client.get(f"/v1/privacy/people/{kept}/consent", headers=owner.headers)).json()
+    for purpose in ("calls", "sms"):
+        assert now["state"][purpose]["action"] == "withdrawn"
+        assert now["state"][purpose]["note"] == f"Merged with customer #{other}, who had opted out"
+    call = await client.post(f"/v1/contacts/{kept}/calls/browser", headers=owner.headers)
+    assert call.status_code == 422, call.text

@@ -9,6 +9,7 @@ from janus_api.core.security import now
 from janus_api.crm import schemas
 from janus_api.crm.custom_objects import repoint_targets
 from janus_api.crm.models import Contact, DuplicateGroup, Lead
+from janus_api.privacy import consent as consent_log
 
 
 def _out(
@@ -362,14 +363,13 @@ def _same(mine: str | None, theirs: str | None) -> bool:
 
 
 async def _keep_the_stricter_consent(
-    db: AsyncSession, winner: Contact, loser: Contact, user_id: int
+    db: AsyncSession, winner: Contact, loser: Contact, loser_said: list[str], user_id: int
 ) -> None:
     """Both records are one person: the kept one is as hard to reach as the stricter of the two.
-    Do not contact and email tracking opt-out carry over; an opt-out of email or WhatsApp
+    Do not contact and email tracking opt-out carry over, and so does every purpose the other
+    record's consent log last withdrew (`loser_said`); an opt-out flag of email or WhatsApp
     carries over with the address the kept customer takes on. The withdrawal is logged."""
-    from janus_api.privacy import consent as consent_log
-
-    withdraw: list[str] = []
+    withdraw: list[str] = list(loser_said)
     if loser.do_not_contact and not winner.do_not_contact:
         winner.do_not_contact = True
         withdraw = list(consent_log.PURPOSES)
@@ -436,6 +436,12 @@ async def merge_contacts(
         )
         if loser is None or loser.archived_at is not None:
             continue
+        # Read before its log moves: on the kept customer a newer grant would decide.
+        loser_said = [
+            purpose
+            for purpose, last in (await consent_log.state(db, tenant_id, loser_id)).items()
+            if last["action"] == "withdrawn"
+        ]
         merged += int(
             await db.scalar(
                 select(func.count(Lead.id)).where(
@@ -449,7 +455,7 @@ async def merge_contacts(
         # The kept customer takes what it lacks: a phone, an email, a company. Each is one per
         # customer, so the other record lets go first.
         phone, email = loser.phone_e164, loser.email
-        await _keep_the_stricter_consent(db, winner, loser, user_id)
+        await _keep_the_stricter_consent(db, winner, loser, loser_said, user_id)
         winner.company = winner.company or loser.company
         winner.gstin = winner.gstin or loser.gstin
         winner.place_of_supply = winner.place_of_supply or loser.place_of_supply
