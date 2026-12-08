@@ -261,3 +261,72 @@ async def test_only_managers_give_tasks_to_others(
     )
     assert stranger.status_code == 422
     assert stranger.json()["error"]["code"] == "not_in_company"
+
+
+async def test_the_forecast_permissions_of_a_role_are_enforced(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner, rep = await _team(client, mailbox)
+
+    async def deal(headers: dict[str, str], key: str, phone: str) -> dict:
+        made = await client.post(
+            f"/v1/leads/{(await _lead(client, headers, key, phone))['id']}/deal",
+            headers=headers,
+            json={
+                "name": "Order",
+                "amount": "50000",
+                "stage": "qualified",
+                "expectedCloseAt": "2026-12-20",
+            },
+        )
+        assert made.status_code == 200, made.text
+        return made.json()
+
+    rep_deal = await deal(rep, "fc-rep", "9000003001")
+    await deal(owner.headers, "fc-own", "9000003002")
+
+    async def member(email: str, role: str, permissions: list[str]) -> dict[str, str]:
+        made = await client.post(
+            "/v1/roles", headers=owner.headers, json={"name": role, "permissions": permissions}
+        )
+        assert made.status_code == 201, made.text
+        headers = await accept_new(client, await invite(client, mailbox, owner, email))
+        members = (await client.get("/v1/members", headers=owner.headers)).json()
+        member_id = next(m["id"] for m in members if m["email"] == email)
+        moved = await client.patch(
+            f"/v1/members/{member_id}", headers=owner.headers, json={"role": role}
+        )
+        assert moved.status_code == 200, moved.text
+        return headers
+
+    none = await member("none@example.com", "No forecast", ["leads:read_own", "leads:write"])
+    own = await member(
+        "own@example.com", "Own forecast", ["leads:read_all", "leads:write", "forecast:submit"]
+    )
+    for path in ("/v1/forecast?period=2026-12", "/v1/forecast/reps?period=2026-12"):
+        assert (await client.get(path, headers=none)).status_code == 403, path
+        assert (await client.get(path, headers=rep)).status_code == 200, path
+    # Without "See every forecast", only their own figures, though they see every lead.
+    mine = (await client.get("/v1/forecast?period=2026-12", headers=own)).json()
+    every = (await client.get("/v1/forecast?period=2026-12", headers=owner.headers)).json()
+    assert mine["weightedPipeline"] == "0.00" != every["weightedPipeline"], (mine, every)
+
+    # Choosing another person's deal's category needs "Adjust the team's forecast"; one's own,
+    # "Submit their own forecast". Sending it unchanged needs neither.
+    def body(category: str) -> dict[str, object]:
+        return {
+            "name": "Order",
+            "amount": "50000",
+            "stage": "qualified",
+            "expectedCloseAt": "2026-12-20",
+            "version": rep_deal["version"],
+            "forecastCategory": category,
+        }
+
+    path = f"/v1/deals/{rep_deal['id']}"
+    refused = await client.put(path, headers=own, json=body("commit"))
+    assert refused.status_code == 403 and "other people's deals" in refused.text
+    unchanged = await client.put(path, headers=own, json=body("auto"))
+    assert unchanged.status_code == 200, unchanged.text
+    rep_deal["version"] = unchanged.json()["version"]
+    assert (await client.put(path, headers=rep, json=body("commit"))).status_code == 200

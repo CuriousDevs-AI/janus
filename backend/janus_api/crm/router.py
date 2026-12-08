@@ -1,6 +1,6 @@
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
@@ -12,7 +12,7 @@ from sqlalchemy import select
 from janus_api.auth.models import User
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
-from janus_api.core.deps import Db, request_ip, require
+from janus_api.core.deps import Db, request_ip, require, require_any
 from janus_api.core.errors import ApiError
 from janus_api.crm import (
     account,
@@ -50,6 +50,10 @@ Writer = Annotated[Actor, Depends(require("leads:write"))]
 # Finding and merging duplicates looks across every rep's customers, so it needs company-wide reach.
 CompanyWide = Annotated[Actor, Depends(require("leads:read_all"))]
 GoalsManager = Annotated[Actor, Depends(require("goals:manage"))]
+# Any of the forecast permissions opens the forecast; "See every forecast" shows others' figures.
+ForecastReader = Annotated[
+    Actor, Depends(require_any("forecast:submit", "forecast:adjust", "forecast:read_all"))
+]
 
 
 async def _company_wide_writer(actor: CompanyWide) -> Actor:
@@ -1243,29 +1247,39 @@ async def score_all_leads(actor: Admin, db: Db) -> schemas.BulkScoreResult:
 # ---------------------------------------------------------------------------
 
 
+async def _forecast_scope(
+    db: Db, actor: Actor, crm_id: int | None
+) -> tuple[crm_access.CrmScope, CompanyCalendar]:
+    """The report scope, narrowed to the person's own deals unless they may see every forecast."""
+    scope, calendar = await _report_scope(db, actor, crm_id)
+    if "forecast:read_all" not in actor.permissions:
+        scope = replace(scope, owners=[actor.user.id])
+    return scope, calendar
+
+
 @router.get("/forecast", response_model=schemas.ForecastOut)
 async def get_forecast(
-    actor: Reader,
+    actor: ForecastReader,
     db: Db,
     period: str = Query(pattern=r"^\d{4}-\d{2}$"),
     crm_id: int | None = None,
 ) -> schemas.ForecastOut:
     return await forecasting.get_forecast(
         db,
-        *await _report_scope(db, actor, crm_id),
+        *await _forecast_scope(db, actor, crm_id),
         period,
-        pool="leads:assign" in actor.permissions,
+        pool={"leads:assign", "forecast:read_all"} <= set(actor.permissions),
     )
 
 
 @router.get("/forecast/reps", response_model=list[schemas.RepAttainmentOut])
 async def forecast_reps(
-    actor: Reader,
+    actor: ForecastReader,
     db: Db,
     period: str = Query(pattern=r"^\d{4}-\d{2}$"),
     crm_id: int | None = None,
 ) -> list[schemas.RepAttainmentOut]:
-    return await forecasting.rep_attainment(db, *await _report_scope(db, actor, crm_id), period)
+    return await forecasting.rep_attainment(db, *await _forecast_scope(db, actor, crm_id), period)
 
 
 @router.post("/targets", response_model=schemas.TargetOut, status_code=201)

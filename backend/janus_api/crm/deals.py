@@ -452,6 +452,7 @@ async def update(
     amount_from_quote: str | None = None,
 ) -> schemas.DealOut:
     deal, lead, contact, owner = await get(db, actor, deal_id, lock=True)
+    _may_forecast(actor, deal, data)
     await apply_update(
         db,
         actor.session.tenant_id,
@@ -462,6 +463,24 @@ async def update(
         amount_from_quote=amount_from_quote,
     )
     return output(deal, lead, contact, owner)
+
+
+def _may_forecast(actor: Actor, deal: Deal, data: schemas.DealUpdate) -> None:
+    """Choosing a deal's forecast category is submitting a forecast: on one's own deal with
+    forecast:submit, on someone else's with forecast:adjust. Sending the category as it is
+    changes nothing and needs neither."""
+    wanted = data.forecastCategory if "forecastCategory" in data.model_fields_set else None
+    now_is = deal.forecast_category if deal.forecast_category_locked else "auto"
+    if not wanted or wanted == now_is:
+        return
+    needed = "forecast:submit" if deal.owner_id == actor.user.id else "forecast:adjust"
+    if needed not in actor.permissions:
+        raise ApiError(
+            "forbidden",
+            "Your role can't change the forecast category of "
+            + ("your deals." if needed == "forecast:submit" else "other people's deals."),
+            403,
+        )
 
 
 async def apply_update(
