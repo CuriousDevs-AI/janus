@@ -154,6 +154,34 @@ async def test_files_feedback_and_custom_values_follow_their_record(crew: Crew) 
     assert [a["id"] for a in mine.json()] == [file_id]
 
 
+async def test_an_uploaded_page_or_drawing_downloads_and_never_runs(crew: Crew) -> None:
+    c, o = crew.client, crew.owner.headers
+    lead = (await crew.lead(crew.rohan, "r9", "9800010009"))["id"]
+    script = b"<script>document.title='ran'</script>"
+    for name, kind, inline in (
+        ("page.html", "text/html", False),
+        ("logo.svg", "image/svg+xml", False),
+        ("notes.txt", "text/plain", False),
+        ("photo.png", "image/png", True),
+        ("quote.pdf", "application/pdf", True),
+    ):
+        made = await c.post(
+            f"/v1/attachments/lead/{lead}", headers=crew.rohan, files={"file": (name, script, kind)}
+        )
+        assert made.status_code == 201, made.text
+        got = await c.get(f"/v1/attachments/{made.json()['id']}/file", headers=o)
+        assert got.status_code == 200
+        assert got.headers["content-security-policy"] == "sandbox"
+        assert got.headers["x-content-type-options"] == "nosniff"
+        if inline:
+            assert got.headers["content-type"] == kind
+            assert got.headers["content-disposition"].startswith("inline;")
+        else:
+            assert got.headers["content-type"] == "application/octet-stream", name
+            assert got.headers["content-disposition"].startswith("attachment;"), name
+        assert got.content == script
+
+
 async def test_company_wide_setup_is_for_managers(crew: Crew) -> None:
     c, o, p = crew.client, crew.owner.headers, crew.priya
     product = await c.post(

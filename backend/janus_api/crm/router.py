@@ -1384,7 +1384,9 @@ async def set_custom_field_value(
 # Attachments
 # ---------------------------------------------------------------------------
 
-IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"}
+# Only these open in the browser. Anything else a colleague uploaded (HTML, SVG, scripts)
+# downloads as plain bytes, so it can never run on the Janus address.
+INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}
 
 
 @router.get("/attachments/{attachment_id}/file")
@@ -1403,18 +1405,16 @@ async def download_attachment(
         return Response(status_code=404)
     with open(full_path, "rb") as f:
         data = f.read()
-    disposition = (
-        "inline"
-        if a.content_type in IMAGE_TYPES or a.content_type == "application/pdf"
-        else "inline"
-    )
+    inline = a.content_type in INLINE_TYPES
+    disposition = "inline" if inline else "attachment"
     name = quote(a.filename)
     return Response(
         content=data,
-        media_type=a.content_type,
+        media_type=a.content_type if inline else "application/octet-stream",
         headers={
             "Content-Disposition": f"{disposition}; filename*=UTF-8''{name}",
             "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
             "Cache-Control": "private, no-cache",
         },
     )

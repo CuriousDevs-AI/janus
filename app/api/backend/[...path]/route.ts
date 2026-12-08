@@ -100,8 +100,9 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
     const bigDownload = /^business\/exports\/\d+\/file$/.test(route) && request.method === "GET";
     const upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "error", signal: streaming || bigDownload ? request.signal : AbortSignal.timeout(45000) });
     // A team file, a company document or the business export is passed through as bytes, with the type and disposition the API chose.
+    // People upload these files, so they open sandboxed: nothing in one can run as the person viewing it.
     if (upstream.ok && request.method === "GET" && /^(team\/attachments\/\d+|attachments\/\d+\/file|portfolio\/companies\/\d+\/documents\/\d+\/file|business\/exports\/\d+\/file|whatsapp\/media\/\d+|imports\/\d+\/errors)$/.test(route)) {
-      return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
+      return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox", "Cache-Control": "private, no-cache" } });
     }
     // A call recording: the bytes (or the part asked for) as the API sent them, for the audio player.
     if (upstream.ok && request.method === "GET" && callAudioRoute(route)) {

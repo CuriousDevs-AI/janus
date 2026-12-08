@@ -39,7 +39,8 @@ function formatSize(bytes: number) {
 
 function Preview({ file }: { file: CrmAttachment }) {
   const url = fileUrl(file.id);
-  if (file.contentType.startsWith("image/")) {
+  // A drawing (SVG) can carry a script, so the server sends it as a download: show it as text.
+  if (file.contentType.startsWith("image/") && file.contentType !== "image/svg+xml") {
     // eslint-disable-next-line @next/next/no-img-element
     return <img src={url} alt={file.filename} className="max-h-80 object-contain" />;
   }
