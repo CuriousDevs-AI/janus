@@ -2938,6 +2938,24 @@ async def plan_of(
     return dict(version.trigger or {}), list(version.actions or []), version
 
 
+# The CRM records whose fields a role can hide.
+CRM_RECORDS = ("lead", "deal", "quote", "contact")
+
+
+async def _keep_hidden_fields_out(
+    db: AsyncSession, tenant_id: int, who: Runner, found: Record
+) -> None:
+    """A run sends no more than the person it acts as may see: fields hidden from their role
+    leave the values steps write with (text, emails, webhooks). If/else still reads `raw`."""
+    from janus_api.crm.field_security import hidden_for, redact_keys
+
+    hidden = await hidden_for(db, tenant_id, who.user_id)
+    if hidden:
+        for name in CRM_RECORDS:
+            if name in found.values:
+                found.values[name] = redact_keys(found.values[name], hidden)
+
+
 async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
     """Carry out a claimed run from where it is until it ends, waits or waits for an approval."""
     workflow = await db.get(AutomationWorkflow, run.workflow_id)
@@ -2980,6 +2998,7 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
     except StepError as error:
         finish("failed", {"code": error.code, "message": error.message})
         return
+    await _keep_hidden_fields_out(db, run.tenant_id, who, found)
     result["acted_as"] = str(who.user_id)
     result["acted_as_name"] = who.name
     # Audit rows, and anything else a step writes, are written as that person.

@@ -29,6 +29,7 @@ from janus_api.audit.service import record
 from janus_api.business import webhooks
 from janus_api.core.security import cipher, now
 from janus_api.core.tenancy import set_context
+from janus_api.crm.field_security import hidden_for, redact_keys
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 from janus_api.crm.quote_models import CrmQuote
 from janus_api.developers.models import WebhookDelivery, WebhookEndpoint
@@ -202,8 +203,8 @@ async def emit(
     try:
         async with db.begin_nested():
             endpoints = (
-                await db.scalars(
-                    select(WebhookEndpoint.id).where(
+                await db.execute(
+                    select(WebhookEndpoint.id, WebhookEndpoint.created_by).where(
                         WebhookEndpoint.tenant_id == tenant_id,
                         WebhookEndpoint.status == "active",
                         WebhookEndpoint.events.contains([event]),
@@ -216,14 +217,19 @@ async def emit(
             if change:
                 data["change"] = {"from": change.get("from"), "to": change.get("to")}
             payload = envelope(event, data)
-            for endpoint_id in endpoints:
+            # Each endpoint gets only what the person who added it may see.
+            hidden: dict[int, frozenset[str]] = {}
+            for endpoint_id, maker in endpoints:
+                if maker and maker not in hidden:
+                    hidden[maker] = await hidden_for(db, tenant_id, maker)
+                hides = hidden.get(maker or 0, frozenset())
                 db.add(
                     WebhookDelivery(
                         tenant_id=tenant_id,
                         endpoint_id=endpoint_id,
                         event=event,
                         event_id=payload["id"],
-                        payload=payload,
+                        payload={**payload, "data": redact_keys(data, hides)},
                     )
                 )
             await db.flush()

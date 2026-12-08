@@ -316,3 +316,37 @@ async def test_a_field_called_body_is_named_and_broken_json_is_not(
         "code": "validation_error",
         "message": "Check what you entered and try again.",
     }
+
+
+async def test_a_webhook_carries_only_what_the_person_who_added_it_may_see(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    receiver: Receiver,
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "admin")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"phone": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+    made = await client.post(
+        "/v1/developers/webhooks",
+        headers=admin,
+        json={"url": "https://hooks.example.com/admin", "events": ["lead.created"]},
+    )
+    assert made.status_code == 201, made.text
+    await _endpoint(client, owner, ["lead.created"])
+    await _lead(client, owner, "+919811144409")
+    while await outbound.deliver_once(worker):
+        pass
+    got = {call.url.path: json.loads(call.content)["data"] for call in receiver.calls}
+    assert "phone" not in got["/admin"]["customer"]
+    assert "+919811144409" not in json.dumps(got["/admin"])
+    assert got["/janus"]["customer"]["phone"] == "+919811144409"

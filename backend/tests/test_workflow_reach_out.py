@@ -488,3 +488,52 @@ async def test_approvers_are_told_in_the_bell_and_it_opens_the_approval(
     assert asked["link"] == f"/automations?workspace=business&approve={run['id']}#approvals"
     # The manager cannot approve, so the bell does not ask him.
     assert [n for n in await _bell(client, manager) if n["kind"] == "workflow_approval"] == []
+
+
+async def test_a_workflow_sends_only_what_its_maker_may_see(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[httpx.Request] = []
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200)
+
+    async def lookup(host: str, port: int) -> list[str]:
+        return [PUBLIC]
+
+    monkeypatch.setattr(webhooks, "TRANSPORT", httpx.MockTransport(receive))
+    monkeypatch.setattr(webhooks, "RESOLVE", lookup)
+    owner = await signup(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}",
+        headers=owner.headers,
+        json={"fields": {"amount": "hidden", "phone": "hidden"}},
+    )
+    assert hidden.status_code == 200, hidden.text
+    deal = await _deal(client, manager, "hook-hidden", amount="345678.90")
+    for name, headers in (("Mine", manager), ("Owner's", owner.headers)):
+        await _flow(
+            client,
+            headers,
+            name,
+            {"type": "deal_stage_changed"},
+            [_step("hook", "call_webhook", {"url": f"https://hooks.example.com/{name[0]}"})],
+        )
+    await _move(client, owner.headers, deal, "proposal")
+    assert await _drain(worker) == 2
+    got = {r.url.path: json.loads(r.content)["record"] for r in calls}
+    # The manager's workflow sends the deal without its value and the lead without its phone.
+    assert "amount" not in got["/M"]["deal"] and "phone" not in got["/M"]["lead"]
+    assert got["/M"]["deal"]["name"] == "Order hook-hidden"
+    assert "345678" not in json.dumps(got["/M"])
+    # The Owner's own workflow still sends everything.
+    assert got["/O"]["deal"]["amount"] == "₹3,45,678.90" and got["/O"]["lead"]["phone"]
