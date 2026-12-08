@@ -179,9 +179,7 @@ async def verify(db: AsyncSession, token: str) -> dict[str, Any]:
         r.verification, r.verified_at = "email_verified", now()
         r.status = "open"
         r.due_on = today() + timedelta(days=settings.due_days)
-        r.contact_id = r.contact_id or await match_person(
-            db, r.tenant_id, r.requester_email, r.requester_phone
-        )
+        r.contact_id = r.contact_id or await match_person(db, r.tenant_id, r.requester_email)
         r.notes = [
             *(r.notes or []),
             {

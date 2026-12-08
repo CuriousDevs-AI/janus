@@ -357,6 +357,52 @@ async def test_a_customer_who_is_not_the_person_asking_is_linked_only_with_a_rea
     assert back.status_code == 200, back.text
 
 
+async def test_a_phone_alone_suggests_a_customer_but_never_links_one(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "Meena Shah", "9800004321", "meena@example.in")
+    contact = await _contact_id(admin_engine, lead["id"])
+    saved = await client.put(
+        "/v1/privacy/settings",
+        headers=owner.headers,
+        json={
+            "publicEnabled": True,
+            "grievanceName": "Priya Menon",
+            "grievanceEmail": "grievance@mumbaitraders.in",
+        },
+    )
+    key = saved.json()["publicUrl"].rsplit("/", 1)[1]
+    sent = await client.post(
+        f"/v1/public/privacy/{key}",
+        json={
+            "kind": "access",
+            "name": "Meena Shah",
+            "email": "someone.else@example.in",
+            "phone": "+91 98000 04321",
+        },
+    )
+    assert sent.status_code == 202, sent.text
+    token = _verify_token(mailbox, "someone.else@example.in")
+    assert (await client.post(f"/v1/public/privacy/verify/{token}")).status_code == 200
+
+    rid = (await client.get("/v1/privacy/requests", headers=owner.headers)).json()[0]["id"]
+    path = f"/v1/privacy/requests/{rid}"
+    detail = (await client.get(path, headers=owner.headers)).json()
+    assert detail["person"] is None and detail["suggestion"]["id"] == str(contact)
+    assert (await client.get(f"{path}/export", headers=owner.headers)).status_code != 200
+    refused = await client.patch(path, headers=owner.headers, json={"contactId": str(contact)})
+    assert refused.status_code == 409 and "the email differs" in refused.text
+    linked = await client.patch(
+        path,
+        headers=owner.headers,
+        json={"contactId": str(contact), "linkReason": "She called from the number on record."},
+    )
+    assert linked.status_code == 200, linked.text
+    notes = (await client.get(path, headers=owner.headers)).json()["notes"]
+    assert any("although the email differs" in n["text"] for n in notes)
+
+
 # ── Tenant isolation and permissions ─────────────────────────────────────────────────────────
 
 

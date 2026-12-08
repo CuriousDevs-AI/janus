@@ -32,7 +32,7 @@ type PrivacyRequest = {
   id: string; reference: string; kind: Kind; kindLabel: string; status: Status; statusLabel: string; channel: "public_form" | "manual";
   requesterName: string; requesterEmail: string; requesterPhone: string; details: string;
   verification: "unverified" | "email_verified" | "manually_verified"; verifiedAt: string | null; dueOn: string | null; overdue: boolean;
-  assigneeId: string | null; assigneeName: string | null; person: Person | null; notes: Note[]; resolution: string;
+  assigneeId: string | null; assigneeName: string | null; person: Person | null; suggestion?: Person | null; notes: Note[]; resolution: string;
   erasure: { at: string; byName: string; items: ErasureItem[]; retainedInvoices: string[] } | null; createdAt: string; closedAt: string | null;
   consent?: Record<string, ConsentEvent>;
 };
@@ -262,8 +262,11 @@ function RequestDetail({ id, onClose, onChanged }: { id: string; onClose: () => 
             </div> : mismatch ? <>
               <MismatchWarning text={mismatch.text} reason={reason} onReason={setReason} />
               <div className="flex gap-2"><Button size="sm" disabled={saving || !reason.trim()} onClick={() => void link(mismatch.person, reason.trim())}>Link anyway</Button><Button size="sm" variant="ghost" onClick={() => { setMismatch(null); setReason(""); }}>Choose someone else</Button></div>
-            </> : <PersonPicker value={null} onChange={(p) => { if (p) void link(p, null); else setLinking(false); }} />}
-            {!r.person && <p className="text-xs text-muted-foreground">{r.channel === "public_form" ? "No customer has this email or phone, or more than one does. Find them by hand, or reply that you hold nothing about them." : "Link the customer to export or erase their data."}</p>}
+            </> : <>
+              {r.suggestion && <div className="flex flex-wrap items-center justify-between gap-2 border border-border px-3 py-2"><span>Same phone as {r.suggestion.name || "a customer"} <span className="text-muted-foreground">{[r.suggestion.email, r.suggestion.phone].filter(Boolean).join(" · ")}</span><span className="block text-xs text-muted-foreground">Only the email was confirmed, and it is not theirs. Link them only if you know it is the same person.</span></span><Button size="sm" variant="secondary" disabled={saving} onClick={() => void link(r.suggestion as Person, null)}>Link…</Button></div>}
+              <PersonPicker value={null} onChange={(p) => { if (p) void link(p, null); else setLinking(false); }} />
+            </>}
+            {!r.person && <p className="text-xs text-muted-foreground">{r.channel === "public_form" ? "No customer has the confirmed email, or more than one does. Find them by hand, or reply that you hold nothing about them." : "Link the customer to export or erase their data."}</p>}
           </div>
 
           {r.consent && Object.keys(r.consent).length > 0 && <div className="flex flex-wrap gap-1.5">{PURPOSES.map(([key, label]) => r.consent?.[key] ? <Badge key={key} variant={r.consent[key].action === "granted" ? "success" : "warning"}>{label}: {r.consent[key].action}</Badge> : null)}</div>}

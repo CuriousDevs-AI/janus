@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.core.config import get_settings
-from janus_api.core.errors import ApiError
+from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
 from janus_api.crm.models import (
     Activity,
@@ -239,8 +239,14 @@ def request_out(
 
 async def _out_one(db: AsyncSession, r: PrivacyRequest) -> dict[str, Any]:
     names = await _names(db, {r.assignee_id})
-    people = await _people(db, r.tenant_id, {r.contact_id})
-    return request_out(r, names, people)
+    # Not linked: the customer with the phone they typed is offered, never linked by itself.
+    suggested = (
+        await phone_match(db, r.tenant_id, r.requester_phone)
+        if r.contact_id is None and r.requester_phone
+        else None
+    )
+    people = await _people(db, r.tenant_id, {r.contact_id, suggested})
+    return {**request_out(r, names, people), "suggestion": _person(people.get(suggested or 0))}
 
 
 async def list_requests(
@@ -326,26 +332,33 @@ def _note(r: PrivacyRequest, by: int | None, by_name: str, text: str, kind: str 
     ]
 
 
-async def match_person(db: AsyncSession, tenant_id: int, email: str, phone: str) -> int | None:
-    """The one CRM person with this email (or else phone), if exactly one."""
+async def _only_one(db: AsyncSession, tenant_id: int, column: Any, value: str) -> int | None:
+    ids = (
+        await db.scalars(
+            select(Contact.id)
+            .where(Contact.tenant_id == tenant_id, column == value, Contact.erased_at.is_(None))
+            .limit(2)
+        )
+    ).all()
+    return int(ids[0]) if len(ids) == 1 else None
+
+
+async def match_person(db: AsyncSession, tenant_id: int, email: str) -> int | None:
+    """The one CRM person with this email, if exactly one. Only the email links a request by
+    itself: it is what the requester proved they hold; a phone number they typed proves nothing."""
+    email = email.strip().lower()
+    return await _only_one(db, tenant_id, func.lower(Contact.email), email) if email else None
+
+
+async def phone_match(db: AsyncSession, tenant_id: int, phone: str) -> int | None:
+    """The one CRM person with this phone, offered to the team as a possible match only."""
     from janus_api.crm.service import normalize_phone
 
-    for column, value in (
-        (func.lower(Contact.email), email.strip().lower()),
-        (Contact.phone_e164, normalize_phone(phone) if phone else None),
-    ):
-        if not value:
-            continue
-        ids = (
-            await db.scalars(
-                select(Contact.id)
-                .where(Contact.tenant_id == tenant_id, column == value, Contact.erased_at.is_(None))
-                .limit(2)
-            )
-        ).all()
-        if len(ids) == 1:
-            return int(ids[0])
-    return None
+    try:
+        e164 = normalize_phone(phone)
+    except ProcessingError:
+        return None
+    return await _only_one(db, tenant_id, Contact.phone_e164, e164) if e164 else None
 
 
 async def _link(
@@ -355,9 +368,10 @@ async def _link(
     requester: tuple[str, str, str],
     reason: str | None,
 ) -> tuple[Contact, str]:
-    """The customer a request is linked to, and the words for its history. A customer with
-    neither the requester's email nor their phone is linked only with a reason, which goes into
-    the history: otherwise one click would hand one person's data to another."""
+    """The customer a request is linked to, and the words for its history. A customer without the
+    requester's email (or, when they gave none, their phone) is linked only with a reason, which
+    goes into the history: otherwise one click would hand one person's data to another. A phone
+    the requester typed does not stand in for an email that differs."""
     from janus_api.crm.service import normalize_phone
 
     contact = await _contact(db, tenant_id, contact_id)
@@ -368,9 +382,10 @@ async def _link(
     ]
     given = [item for item in given if item[1]]
     words = f"linked to {contact.name or 'a customer'}"
-    if not given or any(theirs == asked for _, asked, theirs in given):
+    proof = given[:1]
+    if not proof or proof[0][1] == proof[0][2]:
         return contact, words
-    differs = [what for what, _, _ in given]
+    differs = [what for what, asked, theirs in given if asked != theirs]
     if " ".join(name.casefold().split()) != " ".join((contact.name or "").casefold().split()):
         differs.insert(0, "name")
     what = ", ".join(differs[:-1]) + f" and {differs[-1]}" if len(differs) > 1 else differs[0]
@@ -407,7 +422,7 @@ async def create_request(
         requester_email=email,
         requester_phone=data.requesterPhone.strip(),
         details=data.details.strip(),
-        contact_id=contact_id or await match_person(db, tenant_id, email, data.requesterPhone),
+        contact_id=contact_id or await match_person(db, tenant_id, email),
         verification="manually_verified" if data.verified else "unverified",
         verified_at=now() if data.verified else None,
         due_on=today() + timedelta(days=settings.due_days),
