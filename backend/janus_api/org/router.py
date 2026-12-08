@@ -178,7 +178,7 @@ async def delete_team(
 
 @router.get("/teams/{team_id}/members", response_model=list[schemas.MemberOut])
 async def team_members(
-    team_id: Identifier, actor: CurrentActor, db: Db, after_id: AfterId = 0, limit: Limit = 100
+    team_id: Identifier, actor: MemberManager, db: Db, after_id: AfterId = 0, limit: Limit = 100
 ) -> list[schemas.MemberOut]:
     return await service.list_team_members(db, actor.session.tenant_id, team_id, after_id, limit)
 

@@ -450,3 +450,19 @@ async def test_workspace_access_on_top_of_a_role(
     assert "stock:adjust" not in (await client.get("/v1/me", headers=agent)).json()["permissions"]
     denied = await client.put(url, headers=agent, json={"permissions": []})
     assert denied.status_code == 403
+
+
+async def test_only_people_who_manage_members_read_a_teams_roster(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    agent = await accept_new(client, await invite(client, mailbox, owner, "agent@example.com"))
+    members = (await client.get("/v1/members", headers=owner.headers)).json()
+    member_id = next(m["id"] for m in members if m["email"] == "agent@example.com")
+    team = (await client.post("/v1/teams", headers=owner.headers, json={"name": "Sales"})).json()
+    added = await client.put(f"/v1/teams/{team['id']}/members/{member_id}", headers=owner.headers)
+    assert added.status_code == 204, added.text
+    roster = f"/v1/teams/{team['id']}/members"
+    assert (await client.get(roster, headers=owner.headers)).status_code == 200
+    refused = await client.get(roster, headers=agent)
+    assert refused.status_code == 403 and "agent@example.com" not in refused.text
