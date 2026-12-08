@@ -77,6 +77,36 @@ async def active_user(db: AsyncSession, user_id: int, *, lock: bool = False) -> 
     return user
 
 
+async def reauthenticate(
+    db: AsyncSession,
+    user_id: int,
+    tenant_id: int,
+    password: str,
+    code: str,
+    ip: str,
+    action: str,
+) -> None:
+    """The person's password again, and their 2-step code when they use 2-step sign-in."""
+    user = await active_user(db, user_id, lock=True)
+    ok = await verify_password(user.password_hash, password)
+    if ok and user.totp_enabled_at is not None:
+        if not code.strip():
+            raise ApiError("two_step_code_required", "Enter the code from your authenticator.", 400)
+        ok = two_step.check_code(user, code) is not None
+    if not ok:
+        record(
+            db,
+            "company.reauth_failed",
+            tenant_id=tenant_id,
+            user_id=user_id,
+            ip=ip,
+            details={"for": action},
+        )
+        error = ApiError("invalid_password", "That password or code is not right.", 400)
+        error.commit = True
+        raise error
+
+
 async def create_user(
     db: AsyncSession,
     name: str,
@@ -661,6 +691,14 @@ async def change_email(
 async def switch_tenant(
     db: AsyncSession, actor: Actor, tenant_id: int, ip: str, device: str
 ) -> schemas.TokenPair:
+    if actor.session.via == "sso" and tenant_id != actor.session.tenant_id:
+        # The identity provider vouches for this person in its own company only.
+        raise ApiError(
+            "reauth_required",
+            "You signed in with this company's single sign-on. To open another company, sign"
+            " out and sign in with your Janus password.",
+            403,
+        )
     user = await active_user(db, actor.user.id, lock=True)
     await set_context(db, user_id=user.id, tenant_id=tenant_id)
     await org.membership(db, user.id, tenant_id)

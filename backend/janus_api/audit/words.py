@@ -458,7 +458,7 @@ WORDS: dict[str, str] = {
     "company.backup_downloaded": "Downloaded a backup",
     "company.backup_deleted": "Deleted a backup",
     "company.backup_schedule_changed": "Changed the backup schedule",
-    "company.reauth_failed": "Could not confirm their password for a backup or sandbox",
+    "company.reauth_failed": "Could not confirm their password for a backup or single sign-on",
     "company.restore_requested": "Asked to restore a backup",
     "company.restore_new_done": "Restored a backup into a new company",
     "company.restore_new_failed": "Restoring a backup into a new company failed",

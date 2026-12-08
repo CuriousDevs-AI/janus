@@ -14,6 +14,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from lxml import etree
 from signxml import XMLSigner
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from janus_api.auth.two_step import code_at, current_step
 from janus_api.core.errors import ApiError
@@ -302,13 +304,17 @@ async def test_google_waits_for_janus_client(
     owner = await signup(client, mailbox)
     await add_and_verify(client, owner, dns, "acme-test.in")
     response = await client.patch(
-        "/v1/security/sso", headers=owner.headers, json={"provider": "google"}
+        "/v1/security/sso",
+        headers=owner.headers,
+        json={"provider": "google", "password": PASSWORD},
     )
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["googleReady"] is False
     assert any("waiting for setup" in item for item in body["missing"])
-    response = await client.patch("/v1/security/sso", headers=owner.headers, json={"enabled": True})
+    response = await client.patch(
+        "/v1/security/sso", headers=owner.headers, json={"enabled": True, "password": PASSWORD}
+    )
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "sso_not_ready"
 
@@ -327,7 +333,13 @@ async def setup_saml(
     response = await client.patch(
         "/v1/security/sso",
         headers=owner.headers,
-        json={"provider": "saml", "samlMetadataXml": idp.metadata(), "enabled": True, **extra},
+        json={
+            "provider": "saml",
+            "samlMetadataXml": idp.metadata(),
+            "enabled": True,
+            "password": PASSWORD,
+            **extra,
+        },
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -407,6 +419,91 @@ async def test_saml_sign_in_member_jit_and_required(
     response = await client.get("/v1/me", headers=member_headers)
     assert response.status_code == 401
     assert (await login(client, "owner@acme-test.in")).tenant_id == owner.tenant_id
+
+
+async def test_only_the_owner_with_her_password_chooses_the_identity_provider(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    dns: dict[str, list[str]],
+    idp: FakeIdp,
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    second = await client.post(
+        "/v1/portfolio/companies", headers=owner.headers, json={"name": "Acme Foods"}
+    )
+    assert second.status_code == 201, second.text
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "hr@acme-test.in", "admin")
+    )
+    member = await accept_new(client, await invite(client, mailbox, owner, "asha@acme-test.in"))
+    assert member
+    config = await setup_saml(client, owner, dns, idp)
+
+    # An Admin reads the card and keeps the domains, but cannot swap the identity provider.
+    seen = await client.get("/v1/security/sso", headers=admin)
+    assert seen.status_code == 200 and seen.json()["canRequire"] is False
+    other = FakeIdp()
+    for change in (
+        {"samlMetadataXml": other.metadata()},
+        {"samlMetadataUrl": "https://idp.example.com/metadata"},
+        {"provider": "google"},
+        {"microsoftTenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47"},
+    ):
+        refused = await client.patch(
+            "/v1/security/sso", headers=admin, json={**change, "password": PASSWORD}
+        )
+        assert refused.status_code == 403, (change, refused.text)
+        assert refused.json()["error"]["code"] == "forbidden"
+    # The Owner confirms it is her.
+    unconfirmed = await client.patch(
+        "/v1/security/sso", headers=owner.headers, json={"samlMetadataXml": other.metadata()}
+    )
+    assert unconfirmed.status_code == 403
+    assert unconfirmed.json()["error"]["code"] == "reauth_required"
+    wrong = await client.patch(
+        "/v1/security/sso",
+        headers=owner.headers,
+        json={"samlMetadataXml": other.metadata(), "password": "not-her-password"},
+    )
+    assert wrong.status_code == 400
+    assert wrong.json()["error"]["code"] == "invalid_password"
+    after = await client.get("/v1/security/sso", headers=owner.headers)
+    assert after.json()["saml"]["certificates"] == config["saml"]["certificates"]  # type: ignore[index]
+
+    # A provider no Owner confirmed (one set up before) does not sign an Owner in; members still go.
+    async with admin_engine.begin() as conn:
+        await conn.execute(text("UPDATE sso_settings SET idp_approved_by = NULL"))
+    refused = await saml_sign_in(client, idp, config, "owner@acme-test.in")
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "sso_owner_unconfirmed"
+    signed_in = await saml_sign_in(client, idp, config, "asha@acme-test.in")
+    assert signed_in.status_code == 200, signed_in.text
+
+    # Once the Owner saves it again, she may use it; the session stays in this company.
+    resaved = await client.patch(
+        "/v1/security/sso",
+        headers=owner.headers,
+        json={"samlMetadataXml": idp.metadata(), "password": PASSWORD},
+    )
+    assert resaved.status_code == 200, resaved.text
+    response = await saml_sign_in(client, idp, config, "owner@acme-test.in")
+    assert response.status_code == 200, response.text
+    sso_session = {"Authorization": f"Bearer {response.json()['access_token']}"}
+    switched = await client.post(
+        "/v1/me/switch-tenant",
+        headers=sso_session,
+        json={"tenant_id": int(second.json()["id"])},
+    )
+    assert switched.status_code == 403
+    assert switched.json()["error"]["code"] == "reauth_required"
+    # With her password she moves between her companies as before.
+    switched = await client.post(
+        "/v1/me/switch-tenant",
+        headers=owner.headers,
+        json={"tenant_id": int(second.json()["id"])},
+    )
+    assert switched.status_code == 200, switched.text
 
 
 async def test_saml_finish_is_bound_to_the_browser_and_single_use(
@@ -606,8 +703,9 @@ async def test_sso_still_asks_for_the_two_step_code(
     from tests.test_auth_two_step import _switch_on
 
     owner = await signup(client, mailbox, "owner@acme-test.in")
-    secret, _ = await _switch_on(client, owner)
-    config = await setup_saml(client, owner, dns, idp)
+    secret, recovery = await _switch_on(client, owner)
+    # Choosing the identity provider asks for her password and a code, here a recovery code.
+    config = await setup_saml(client, owner, dns, idp, code=recovery[0])
     response = await saml_sign_in(client, idp, config, "owner@acme-test.in")
     assert response.status_code == 200, response.text
     body = response.json()

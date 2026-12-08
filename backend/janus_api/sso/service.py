@@ -236,6 +236,21 @@ async def _fetch_metadata(url: str) -> bytes:
     return response.content[: saml.MAX_XML_BYTES + 1]
 
 
+def _changes_trust(row: SsoSettings, data: s.SsoSettingsUpdate) -> bool:
+    """Whether this change decides who vouches for sign-ins: the provider, its directory or
+    certificates, or switching single sign-on on."""
+    return (
+        (data.provider is not None and data.provider != row.provider)
+        or (
+            data.microsoftTenantId is not None
+            and data.microsoftTenantId.casefold() != row.microsoft_tenant_id
+        )
+        or bool(data.samlMetadataXml and data.samlMetadataXml.strip())
+        or bool(data.samlMetadataUrl)
+        or (data.enabled is True and not row.enabled)
+    )
+
+
 async def update_settings(
     db: AsyncSession,
     user: User,
@@ -245,11 +260,27 @@ async def update_settings(
     data: s.SsoSettingsUpdate,
     ip: str,
 ) -> s.SsoSettingsOut:
+    from janus_api.auth.service import reauthenticate
     from janus_api.org.service import lock_workspace, resolve_role
 
     await lock_workspace(db, tenant_id, user.id, "settings:manage")
     row = await settings_row(db, tenant_id, lock=True)
     changed: dict[str, str | int | bool] = {}
+    if _changes_trust(row, data):
+        # The identity provider can sign in anyone on the company's domains, the Owner included,
+        # so choosing it is the Owner's, with their password.
+        if role != "owner":
+            raise ApiError(
+                "forbidden",
+                "Only the Owner can change the identity provider or switch single sign-on on.",
+                403,
+            )
+        if not data.password:
+            raise ApiError(
+                "reauth_required", "Confirm your password to change single sign-on.", 403
+            )
+        await reauthenticate(db, user.id, tenant_id, data.password, data.code, ip, "sso_setup")
+        row.idp_approved_by = user.id
     if data.provider is not None and data.provider != row.provider:
         row.provider = data.provider
         changed["provider"] = data.provider
@@ -706,6 +737,11 @@ async def _jit_member(
     return user
 
 
+async def _is_owner(db: AsyncSession, member: Membership) -> bool:
+    role = await db.scalar(select(Role.name).where(Role.id == member.role_id))
+    return role == "owner"
+
+
 async def finish(
     db: AsyncSession, data: s.SsoFinish, ip: str, device: str
 ) -> auth_schemas.TokenPair | auth_schemas.TwoStepChallenge:
@@ -781,6 +817,15 @@ async def finish(
             ApiError(
                 "membership_inactive",
                 "Your access to this company is switched off. Ask your Janus admin.",
+                403,
+            )
+        )
+    if member is not None and row.idp_approved_by is None and await _is_owner(db, member):
+        raise failed(
+            ApiError(
+                "sso_owner_unconfirmed",
+                "An Owner signs in through single sign-on only once an Owner has confirmed the"
+                " identity provider with their password. Sign in with your password.",
                 403,
             )
         )

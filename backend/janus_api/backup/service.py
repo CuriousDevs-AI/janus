@@ -16,8 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
-from janus_api.auth.service import active_user
-from janus_api.auth.two_step import check_code
+from janus_api.auth.service import reauthenticate
 from janus_api.backup import crypto, plan
 from janus_api.backup import schemas as s
 from janus_api.backup.archive import PROFILE
@@ -26,7 +25,7 @@ from janus_api.backup.sandbox import is_sandbox as is_sandbox
 from janus_api.billing import service as billing
 from janus_api.core import blobstore
 from janus_api.core.errors import ApiError
-from janus_api.core.security import digest, now, verify_password
+from janus_api.core.security import digest, now
 from janus_api.core.tenancy import current_tenant, set_context
 from janus_api.org import overview as org_overview
 from janus_api.org import service as org
@@ -189,37 +188,13 @@ async def _backup(db: AsyncSession, tenant_id: int, backup_id: int) -> CompanyBa
     return backup
 
 
-async def reauthenticate(
-    db: AsyncSession, user_id: int, tenant_id: int, data: s.Reauth, ip: str, action: str
-) -> None:
-    """The Owner's password again, and their 2-step code when they use 2-step sign-in."""
-    user = await active_user(db, user_id, lock=True)
-    ok = await verify_password(user.password_hash, data.password)
-    if ok and user.totp_enabled_at is not None:
-        if not data.code.strip():
-            raise ApiError("two_step_code_required", "Enter the code from your authenticator.", 400)
-        ok = check_code(user, data.code) is not None
-    if not ok:
-        record(
-            db,
-            "company.reauth_failed",
-            tenant_id=tenant_id,
-            user_id=user_id,
-            ip=ip,
-            details={"for": action},
-        )
-        error = ApiError("invalid_password", "That password or code is not right.", 400)
-        error.commit = True
-        raise error
-
-
 async def download_pass(
     db: AsyncSession, tenant_id: int, user_id: int, backup_id: int, data: s.Reauth, ip: str
 ) -> s.DownloadPass:
     backup = await _backup(db, tenant_id, backup_id)
     if backup.status != "ready":
         raise ApiError("backup_not_ready", "This backup is not ready.", 409)
-    await reauthenticate(db, user_id, tenant_id, data, ip, "backup_download")
+    await reauthenticate(db, user_id, tenant_id, data.password, data.code, ip, "backup_download")
     ticket = secrets.token_urlsafe(24)
     backup.ticket_hash, backup.ticket_expires_at = digest(ticket), now() + TICKET_FOR
     return s.DownloadPass(ticket=ticket, expiresAt=backup.ticket_expires_at)
