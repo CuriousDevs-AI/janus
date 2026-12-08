@@ -177,6 +177,9 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   const [followBody, setFollowBody] = useState("");
   const [followDate, setFollowDate] = useState<string | null>(() => inDays(3));
   const [followSaving, setFollowSaving] = useState(false);
+  // Losing a deal from Move stage on the full page: the form below asks why before it is saved.
+  const [losing, setLosing] = useState(false);
+  const [moving, setMoving] = useState(false);
 
   async function refresh() {
     setRefreshing(true);
@@ -213,6 +216,29 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
       setFollowSaving(false);
     }
   }
+
+  // The full page moves a stage itself, as the board does: one click, and Lost asks for the reason.
+  async function move(stage: string) {
+    if (!deal || moving || deal.stage === stage) return;
+    if (stage === "lost") {
+      setTab("overview");
+      setLosing(true);
+      toast.info("Choose why the deal was lost, then save.");
+      return;
+    }
+    setMoving(true);
+    try {
+      await api<Deal>(`/deals/${deal.id}`, { method: "PUT", body: JSON.stringify({ name: deal.name, amount: deal.amount, stage, expectedCloseAt: deal.expectedCloseAt, lostReason: "", version: deal.version }) });
+      toast.success(`Moved to ${stages.find((s) => s.key === stage)?.label ?? stage}`);
+      setEventCursors([]);
+      await refresh();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setMoving(false);
+    }
+  }
+  const moveTo = onMove ?? ((stage: string) => void move(stage));
 
   const pipelineStages = stages.filter((s) => s.key !== "lost");
   const currentIdx = pipelineStages.findIndex((s) => s.key === deal?.stage);
@@ -343,13 +369,14 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
         </div>
       )}
 
-      {/* The board's own stage move (it asks for a reason when a deal is lost). */}
-      {onMove && canWrite && !isWon && !isLost && (
+      {/* One-click stage move: the board's own in the drawer, this page's on the full page (both
+          ask for a reason when a deal is lost). */}
+      {canWrite && !isWon && !isLost && (
         <div>
           <p className="mb-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">Move stage</p>
           <div className="flex flex-wrap gap-1.5">
             {stages.filter((s) => s.key !== deal.stage).map((s) => (
-              <button key={s.key} type="button" onClick={() => onMove(s.key)} className="inline-flex items-center gap-1.5 border border-border px-2 py-1 text-[11px] font-medium transition-colors hover:bg-surface-2">
+              <button key={s.key} type="button" disabled={moving} onClick={() => moveTo(s.key)} className="inline-flex items-center gap-1.5 border border-border px-2 py-1 text-[11px] font-medium transition-colors hover:bg-surface-2">
                 <span className={cn("size-2 rounded-full", s.color)} /> {s.label}
               </button>
             ))}
@@ -380,11 +407,12 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 <h2 className="mb-4 text-sm font-semibold">Deal details</h2>
                 {canWrite ? (
                   <DealForm
-                    key={`${deal.id}-${deal.version}-${deal.stage}`}
-                    deal={deal}
+                    key={`${deal.id}-${deal.version}-${deal.stage}-${losing}`}
+                    deal={losing ? { ...deal, stage: "lost" } : deal}
                     amountFromItems={(dealItems.data?.length ?? 0) > 0}
                     onSaved={() => {
                       if (onSaved) return onSaved();
+                      setLosing(false);
                       void refresh();
                       setEventCursors([]);
                       toast.success("Deal saved");
