@@ -55,13 +55,20 @@ export interface NavItem {
   label: string;
   href: string;
   icon: LucideIcon | React.ComponentType<{ className?: string }>;
-  requiredPermission?: string;
+  /** The permission the page checks; with a list, any one of them opens it. */
+  requiredPermission?: string | string[];
   /** Only in the preview; on real accounts this lives elsewhere (Engage is in Team Chat). */
   demoOnly?: boolean;
   /** Always visible in the sidebar — cannot be hidden by the user. */
   essential?: boolean;
   /** Other pages that live under this item and light it (Products under Quote Settings). */
   alsoFor?: string[];
+}
+
+/** Whether someone with these permissions sees a menu item that needs `required`. */
+export function mayOpenItem(required: NavItem["requiredPermission"], permissions: string[]) {
+  if (!required || permissions.includes("*")) return true;
+  return (Array.isArray(required) ? required : [required]).some((permission) => permissions.includes(permission));
 }
 
 export interface NavSection {
@@ -85,7 +92,8 @@ export function aiAutomationSection(workspace: WorkspaceId): NavSection {
       // The server's agent routes require agents:manage.
       { label: "AI Agents", href: at("/agents"), icon: Bot, requiredPermission: "agents:manage" },
       { label: "Knowledge", href: at("/knowledge"), icon: Database },
-      { label: "Workflows", href: at("/automations"), icon: Workflow, requiredPermission: "automations:manage" },
+      // Approvers (approvals:manage) see the runs waiting for them there.
+      { label: "Workflows", href: at("/automations"), icon: Workflow, requiredPermission: ["automations:manage", "approvals:manage"] },
       // Everyone sees their own part of it (how their AI answers did); ai:manage adds the company's.
       { label: "AI Dashboard", href: at("/evaluations"), icon: FlaskConical },
       { label: "AI Usage & Cost", href: at("/usage"), icon: Gauge, requiredPermission: "ai:manage" },

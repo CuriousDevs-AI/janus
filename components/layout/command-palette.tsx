@@ -6,7 +6,7 @@ import { Building2, FileSpreadsheet, Keyboard, LayoutGrid, NotebookPen, Plus } f
 import { businessHome, portfolioHome } from "@/lib/company";
 import { useRouter } from "next/navigation";
 import { useUIStore } from "@/lib/stores/ui-store";
-import { appendWorkspace, getNavSectionsForWorkspace, type NavSection } from "@/lib/nav-config";
+import { appendWorkspace, getNavSectionsForWorkspace, mayOpenItem, type NavSection } from "@/lib/nav-config";
 import type { WorkspaceId } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
 import { useWorkspace } from "@/components/layout/workspace-context";
@@ -61,7 +61,7 @@ export function CommandPalette() {
     .map((section) => ({
       ...section,
       items: section.items.filter(
-        (item) => !item.demoOnly && (!item.requiredPermission || session.permissions.includes("*") || session.permissions.includes(item.requiredPermission)),
+        (item) => !item.demoOnly && mayOpenItem(item.requiredPermission, session.permissions),
       ),
     }))
     .filter((section) => section.items.length > 0);

@@ -129,6 +129,8 @@ export type AiLogEntry = { tool: string; label: string; input: string; status: "
 export type WorkflowRun = {
   id: string;
   workflowId: string;
+  /** On the company-wide list, for people who approve runs but cannot read the workflows. */
+  workflowName?: string | null;
   status: string;
   event: Record<string, unknown>;
   result: Record<string, unknown>;

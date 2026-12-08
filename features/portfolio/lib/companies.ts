@@ -60,7 +60,11 @@ export function useRoles() {
   // Editing registration, documents, salaries and statements; previewing a view role never edits.
   // The same list as MONEY_EDITORS in backend/janus_api/portfolio/access.py.
   const edits = ["owner", "admin", "group_admin", "company_admin", "finance_manager"];
-  return { owns: (item: PortfolioCompany) => role(item) === "owner", shares: (item: PortfolioCompany) => !preview && (role(item) === "owner" || role(item) === "group_admin"), handlesMoney: (item: PortfolioCompany) => !preview && edits.includes(role(item) ?? "") };
+  // Deciding workflow runs (approvals:manage): exact in the company the session is in, where a
+  // member may also have been given it; elsewhere the roles that hold it (SYSTEM_ROLES).
+  const approvers = ["owner", "admin", "company_admin", "finance_manager", "operations_manager"];
+  const approves = (item: PortfolioCompany) => !preview && (item.current ? session.permissions.includes("*") || session.permissions.includes("approvals:manage") : approvers.includes(role(item) ?? ""));
+  return { owns: (item: PortfolioCompany) => role(item) === "owner", shares: (item: PortfolioCompany) => !preview && (role(item) === "owner" || role(item) === "group_admin"), handlesMoney: (item: PortfolioCompany) => !preview && edits.includes(role(item) ?? ""), approves };
 }
 
 /** Opens a screen inside a company, moving the session there first when it is another one. */

@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
-import { getNavSectionsForWorkspace, type NavItem } from "@/lib/nav-config";
+import { getNavSectionsForWorkspace, mayOpenItem, type NavItem } from "@/lib/nav-config";
 import { cn } from "@/lib/utils";
 
 /** The AI pages every workspace has, in the order the sidebar lists them. */
@@ -25,9 +25,8 @@ export function AiPageShell({ page, title, description, actions, children, class
 }) {
   const { workspaceId, workspace } = useWorkspace();
   const { permissions } = useSession();
-  const allowed = (permission?: string) => !permission || permissions.includes("*") || permissions.includes(permission);
   const aiSection = getNavSectionsForWorkspace(workspaceId).find((s) => s.title === "AI" || s.title === "AI & Automation");
-  const items: NavItem[] = (aiSection?.items ?? []).filter((item) => allowed(item.requiredPermission) || pageOf[item.label] === page);
+  const items: NavItem[] = (aiSection?.items ?? []).filter((item) => mayOpenItem(item.requiredPermission, permissions) || pageOf[item.label] === page);
   const current = items.find((item) => pageOf[item.label] === page);
   const Icon = current?.icon;
 

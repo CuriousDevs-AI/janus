@@ -37,9 +37,24 @@ const on = (item: Workflow) => item.status === "active";
 /** Workflows are built and run by people who manage automations; everyone else is told so, plainly. */
 export default function AutomationsPage() {
   const session = useSession();
-  const allowed = session.permissions.includes("*") || session.permissions.includes("automations:manage") || session.permissions.includes("approvals:manage");
-  if (!allowed) return <AiPageShell page="workflows" title="Workflows" description="Work Janus does by itself the moment something happens."><p className="border border-border bg-surface-2 px-4 py-3 text-sm text-muted-foreground">Workflows are set up by the people who manage automations in your company. Ask your manager or an admin if you need one.</p></AiPageShell>;
-  return <WorkflowsPage />;
+  const manages = session.permissions.includes("*") || session.permissions.includes("automations:manage");
+  if (manages) return <WorkflowsPage />;
+  if (session.permissions.includes("approvals:manage")) return <ApprovalsOnly />;
+  return <AiPageShell page="workflows" title="Workflows" description="Work Janus does by itself the moment something happens."><p className="border border-border bg-surface-2 px-4 py-3 text-sm text-muted-foreground">Workflows are set up by the people who manage automations in your company. Ask your manager or an admin if you need one.</p></AiPageShell>;
+}
+
+const NO_NAMES = new Map<string, string>();
+
+/** Someone who approves workflow runs but does not build workflows: only the runs waiting for them. */
+function ApprovalsOnly() {
+  const search = useSearchParams();
+  const waiting = useApi<WorkflowRun[]>("/business/automations/executions?status=pending_approval&limit=50");
+  return <AiPageShell page="workflows" title="Workflow approvals" description="Workflow runs waiting for someone to approve them. Nothing after the approval happens until you decide. The workflows themselves are built by the people who manage automations.">
+    {waiting.error ? <p role="alert" className="border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger">Runs waiting for approval could not be loaded: {waiting.error}</p>
+      : waiting.loading && !waiting.data ? <p className="py-12 text-sm text-muted-foreground">Loading runs waiting for approval…</p>
+      : waiting.data?.length ? <RunsWaiting runs={waiting.data} names={NO_NAMES} canApprove onChanged={waiting.reload} focus={search.get("approve")} max={50} />
+      : <EmptyState icon={WorkflowIcon} title="Nothing is waiting for your approval" description="When a workflow run needs a decision, it shows here and in your bell." />}
+  </AiPageShell>;
 }
 
 function WorkflowsPage() {

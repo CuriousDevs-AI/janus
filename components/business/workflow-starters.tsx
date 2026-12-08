@@ -138,7 +138,7 @@ export function StarterSetup({ starter, catalog, onClose, onDone }: { starter: W
 }
 
 /** Runs that wait for someone to approve them before carrying on. */
-export function RunsWaiting({ runs, names, canApprove, onChanged, focus }: { runs: WorkflowRun[]; names: Map<string, string>; canApprove: boolean; onChanged: () => void; focus?: string | null }) {
+export function RunsWaiting({ runs, names, canApprove, onChanged, focus, max = 5 }: { runs: WorkflowRun[]; names: Map<string, string>; canApprove: boolean; onChanged: () => void; focus?: string | null; max?: number }) {
   // The run a bell notification opened comes first, marked.
   const waiting = runs.filter((run) => run.status === "pending_approval").sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
   const [busy, setBusy] = React.useState<string | null>(null);
@@ -154,14 +154,14 @@ export function RunsWaiting({ runs, names, canApprove, onChanged, focus }: { run
   return <section id="approvals" aria-label="Runs waiting for approval" className="mb-4 scroll-mt-20 border border-warning/40 bg-warning/5 p-3">
     <p className="text-sm font-medium">{waiting.length} {waiting.length === 1 ? "run is" : "runs are"} waiting for approval</p>
     <p className="mt-0.5 text-xs text-muted-foreground">{canApprove ? "Nothing after the approval happens until you decide." : "Someone who approves workflows needs to decide."}</p>
-    <ul className="mt-2 divide-y divide-border">{waiting.slice(0, 5).map((run) => <li key={run.id} aria-current={run.id === focus ? "true" : undefined} className={`flex flex-wrap items-center gap-2 py-2 text-sm ${run.id === focus ? "-mx-2 border-l-2 border-warning bg-warning/10 px-2" : ""}`}>
-      <span className="min-w-0 flex-1"><span className="font-medium">{names.get(run.workflowId) ?? "Workflow"}</span> <span className="text-muted-foreground">· {run.subject ?? "Run"} · {when(run.createdAt)}</span></span>
+    <ul className="mt-2 divide-y divide-border">{waiting.slice(0, max).map((run) => <li key={run.id} aria-current={run.id === focus ? "true" : undefined} className={`flex flex-wrap items-center gap-2 py-2 text-sm ${run.id === focus ? "-mx-2 border-l-2 border-warning bg-warning/10 px-2" : ""}`}>
+      <span className="min-w-0 flex-1"><span className="font-medium">{names.get(run.workflowId) ?? run.workflowName ?? "Workflow"}</span> <span className="text-muted-foreground">· {run.subject ?? "Run"} · {when(run.createdAt)}</span></span>
       <Badge variant="warning">Waiting</Badge>
       {canApprove && <>
         <Button size="sm" disabled={busy !== null} onClick={() => void act(run, "approve")}>{busy === run.id ? <Loader2 className="size-3.5 animate-spin" /> : <ThumbsUp className="size-3.5" />}Approve</Button>
         <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(run, "reject")}><ThumbsDown className="size-3.5" />Turn down</Button>
       </>}
     </li>)}</ul>
-    {waiting.length > 5 && <p className="text-xs text-muted-foreground">And {waiting.length - 5} more: open each workflow&apos;s Runs.</p>}
+    {waiting.length > max && <p className="text-xs text-muted-foreground">And {waiting.length - max} more: open each workflow&apos;s Runs.</p>}
   </section>;
 }
