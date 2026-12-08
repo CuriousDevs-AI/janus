@@ -114,8 +114,11 @@ test.describe("A customer's order moves from Sales to Operations to Finance", ()
     await field(dialog, "Quantity 1").fill("500");
     await field(dialog, "Rate 1").fill("170");
     await choose(dialog, "GST rate 1", /5%/);
-    await dialog.getByRole("button", { name: "Create invoice" }).click();
+    // A double click books one invoice, not two.
+    await dialog.getByRole("button", { name: "Create invoice" }).dblclick();
     await expectToast(vikram.page, /Invoice INV-.* created/);
+    const raised = (await api("vikram", "GET", "/finance/invoices")).filter((item: { customer_company: string }) => item.customer_company === "Agarwal Garments");
+    expect(raised).toHaveLength(1);
 
     await open(vikram.page, workspaceUrl(FIN, "invoices"));
     await expectVisibleText(vikram.page, "Agarwal Garments");

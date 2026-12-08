@@ -121,6 +121,27 @@ export async function syncInvoices(): Promise<void> {
   });
 }
 
+/**
+ * One press is one record. While a save is on its way a second press of the same save joins it, and a
+ * save that failed keeps its Idempotency-Key, so pressing again replays it and the server books it once.
+ * The key is dropped once the server has the record; the next save is a new one.
+ */
+const saves = new Map<string, { key: string; running: Promise<ServerInvoice> | null }>();
+
+function saveOnce(path: string, body: string, done: (row: ServerInvoice) => void): Promise<ServerInvoice> {
+  const id = `${path}\n${body}`;
+  const save = saves.get(id) ?? { key: crypto.randomUUID(), running: null };
+  saves.set(id, save);
+  save.running ??= api<ServerInvoice>(path, { method: "POST", headers: { "Idempotency-Key": save.key }, body })
+    .then((row) => {
+      saves.delete(id);
+      done(row);
+      return row;
+    })
+    .finally(() => { save.running = null; });
+  return save.running;
+}
+
 type NewInvoice = Omit<Invoice, "id" | "number" | "payments" | "createdBy">;
 
 /** Books an invoice on the server and returns its number. The server assigns the number and works out the tax. */
@@ -128,20 +149,18 @@ export async function createInvoice(input: NewInvoice, by: string): Promise<{ nu
   const locked = periodLockProblem(input.date);
   if (locked) return { number: null, error: locked };
   try {
-    const row = await api<ServerInvoice>("/finance/invoices", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        customer: input.customer,
-        customer_company: input.customerCompany,
-        deal_ref: input.dealId ?? null,
-        invoice_date: input.date,
-        due_date: input.dueDate,
-        same_state: input.sameState,
-        lines: input.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate_paise: toPaise(line.rate), gst_rate: line.gstRate, discount_paise: toPaise(line.discount ?? 0), unit: line.unit || null })),
-      }),
+    const body = JSON.stringify({
+      customer: input.customer,
+      customer_company: input.customerCompany,
+      deal_ref: input.dealId ?? null,
+      invoice_date: input.date,
+      due_date: input.dueDate,
+      same_state: input.sameState,
+      lines: input.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate_paise: toPaise(line.rate), gst_rate: line.gstRate, discount_paise: toPaise(line.discount ?? 0), unit: line.unit || null })),
     });
-    apply(row, trailEntry("finance", input.date, by, `Created invoice ${row.number} for ${input.customer} · ${shown(rupees(row.total_paise))}`));
+    const row = await saveOnce("/finance/invoices", body, (saved) =>
+      apply(saved, trailEntry("finance", input.date, by, `Created invoice ${saved.number} for ${input.customer} · ${shown(rupees(saved.total_paise))}`)),
+    );
     return { number: row.number, error: null };
   } catch (error: unknown) {
     return { number: null, error: message(error) };
@@ -153,12 +172,10 @@ export async function recordInvoicePayment(invoiceId: string, payment: Omit<Paym
   const locked = periodLockProblem(payment.date);
   if (locked) return locked;
   try {
-    const row = await api<ServerInvoice>(`/finance/invoices/${encodeURIComponent(invoiceId)}/payments`, {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({ amount_paise: toPaise(payment.amount), method: payment.method, reference: payment.reference, paid_on: payment.date }),
-    });
-    apply(row, trailEntry("finance", payment.date, by, `Payment ${shown(payment.amount)} recorded on ${row.number} (${payment.method})`));
+    const body = JSON.stringify({ amount_paise: toPaise(payment.amount), method: payment.method, reference: payment.reference, paid_on: payment.date });
+    await saveOnce(`/finance/invoices/${encodeURIComponent(invoiceId)}/payments`, body, (row) =>
+      apply(row, trailEntry("finance", payment.date, by, `Payment ${shown(payment.amount)} recorded on ${row.number} (${payment.method})`)),
+    );
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -172,14 +189,12 @@ export async function raiseCreditNote(
 ): Promise<string | null> {
   const kind = input.kind ?? "credit";
   try {
-    const row = await api<ServerInvoice>(`/finance/invoices/${encodeURIComponent(input.invoiceId)}/credit-notes`, {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({ amount_paise: toPaise(input.amount), kind, reason: input.reason, noted_on: input.date, ticket_ref: input.ticketId ?? null }),
-    });
-    const note = row.credit_notes[row.credit_notes.length - 1];
+    const body = JSON.stringify({ amount_paise: toPaise(input.amount), kind, reason: input.reason, noted_on: input.date, ticket_ref: input.ticketId ?? null });
     const label = kind === "write-off" ? "write-off" : "credit note";
-    apply(row, trailEntry("finance", input.date, by, `Requested ${label} ${note.number} of ${shown(input.amount)} against ${row.number}`));
+    await saveOnce(`/finance/invoices/${encodeURIComponent(input.invoiceId)}/credit-notes`, body, (row) => {
+      const note = row.credit_notes[row.credit_notes.length - 1];
+      apply(row, trailEntry("finance", input.date, by, `Requested ${label} ${note.number} of ${shown(input.amount)} against ${row.number}`));
+    });
     return null;
   } catch (error: unknown) {
     return message(error);
