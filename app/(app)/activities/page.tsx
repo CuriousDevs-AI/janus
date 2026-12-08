@@ -455,7 +455,9 @@ function TaskRow({
   return (
     <div
       className={cn(
-        "group flex items-center gap-3 border border-border bg-surface p-3 transition-colors hover:bg-surface-2/50",
+        // On a phone the due date and actions take their own row, so the subject and the
+        // customer keep the card's width.
+        "group flex flex-wrap items-center gap-3 border border-border bg-surface p-3 transition-colors hover:bg-surface-2/50 md:flex-nowrap",
         compact ? "rounded-md" : "rounded-lg",
         a.completedAt && "opacity-50",
       )}
@@ -465,7 +467,7 @@ function TaskRow({
         <Icon className="size-3.5" />
       </div>
       <div className="min-w-0 flex-1 cursor-pointer" onClick={() => onOpen(a)}>
-        <p className={cn("text-sm font-medium truncate", a.completedAt && "line-through")}>{a.subject}</p>
+        <p className={cn("text-sm font-medium break-words md:truncate", a.completedAt && "line-through")}>{a.subject}</p>
         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           {a.contactName && <span className="font-medium text-foreground">{a.contactName}</span>}
           {a.leadName && <span>· {a.leadName}</span>}
@@ -476,14 +478,14 @@ function TaskRow({
           {a.rescheduleCount > 0 && <Badge variant="warning" className="text-[9px] px-1">{a.rescheduleCount}x snoozed</Badge>}
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex w-full items-center gap-1.5 pl-20 md:w-auto md:shrink-0 md:pl-0">
         {a.dueAt && (
           <span className={cn("text-xs whitespace-nowrap", isOverdue ? "font-medium text-danger" : "text-muted-foreground")}>
             {isOverdue ? overdueLabel(a.dueAt) : formatDue(a.dueAt, a.allDay)}
           </span>
         )}
         {!a.completedAt && (
-          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="ml-auto flex items-center gap-0.5 transition-opacity md:ml-0 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
             <ContactActions activity={a} />
             <SnoozeMenu activityId={a.id} onDone={onReschedule} />
           </div>
@@ -655,7 +657,7 @@ function SnoozeMenu({ activityId, onDone }: { activityId: string; onDone: () => 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button className="flex size-7 items-center justify-center rounded-md hover:bg-surface-3" title="Snooze">
+        <button className="flex size-10 items-center justify-center rounded-md hover:bg-surface-3 md:size-7" title="Snooze" aria-label="Snooze">
           <Clock className="size-3.5 text-muted-foreground" />
         </button>
       </PopoverTrigger>
@@ -820,7 +822,7 @@ function ContactActions({ activity: a, labelled }: { activity: Activity; labelle
         type="button"
         onClick={openChat}
         disabled={busy}
-        className="flex size-7 items-center justify-center hover:bg-surface-3"
+        className="flex size-10 items-center justify-center hover:bg-surface-3 md:size-7"
         title={`Chat with ${a.contactName ?? "the customer"}`}
         aria-label={`Chat with ${a.contactName ?? "the customer"}`}
       >
@@ -828,7 +830,7 @@ function ContactActions({ activity: a, labelled }: { activity: Activity; labelle
       </button>
       {a.contactPhone && (
         <span
-          className="flex size-7 cursor-not-allowed items-center justify-center opacity-40"
+          className="flex size-10 cursor-not-allowed items-center justify-center opacity-40 md:size-7"
           title={CALL_SOON}
           aria-label={`Call (${CALL_SOON})`}
           aria-disabled="true"
