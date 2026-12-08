@@ -758,6 +758,14 @@ class ActionOut(BaseModel):
     editable: list[EditableOut] = []
 
 
+def ready_to_approve(proposals: list[ActionOut]) -> str:
+    """The answer for a model's proposals, written from the proposals themselves: nothing has
+    changed until the person approves a card, and the model's own words may say otherwise."""
+    if len(proposals) == 1:
+        return f"Ready for you to approve: {proposals[0].summary}"
+    return "Ready for you to approve:\n" + "\n".join(f"- {p.summary}" for p in proposals)
+
+
 def _lapsed(row: AIAction) -> bool:
     return row.status in ("proposed", "failed") and row.expires_at <= now()
 

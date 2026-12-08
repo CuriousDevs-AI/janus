@@ -1503,7 +1503,11 @@ async def ask(
                 AskItem(label=r.label, detail=_stage(r.stage), href=r.href) for r in found.cited
             ]
             return AskOut(
-                question=question, answer=found.text, mode="ai", items=items, proposals=proposals
+                question=question,
+                answer=acts.ready_to_approve(proposals) if proposals else found.text,
+                mode="ai",
+                items=items,
+                proposals=proposals,
             )
     # Rules: a request for a change, about this record unless it names another.
     ref = "customer" if kind == "customer" else kind

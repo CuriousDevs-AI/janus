@@ -488,23 +488,34 @@ async def test_a_proposal_answer_never_says_the_change_was_made(
     replies: list[httpx.Response] = []
     provider_transport(monkeypatch, lambda request: replies.pop(0))
     await _key(client, owner)
+    # Whatever the model says (done, "1 lead updated", "is now"), the answer is the proposal.
+    for said in (
+        "The email address for Meena Rao has been set to meena@rao.in and is ready for "
+        "your approval. I've updated the lead.",
+        "**Summary:** 1 lead updated.",
+        "Done! The email is now meena@rao.in. I've gone ahead and updated the email address.",
+    ):
+        replies += [
+            _tool_call(
+                "propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1
+            ),
+            _said(said),
+        ]
+        asked = await client.post(
+            f"/v1/crm/ai/records/lead/{lead['id']}/ask",
+            headers=owner.headers,
+            json={"question": "Update the email of this lead to meena@rao.in"},
+        )
+        assert asked.status_code == 200, asked.text
+        found = asked.json()
+        assert found["mode"] == "ai" and [p["kind"] for p in found["proposals"]] == ["update_lead"]
+        assert found["answer"] == "Ready for you to approve: Update Meena Rao: email"
     replies += [
         _tool_call("propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1),
-        _said(
-            "The email address for Meena Rao has been set to meena@rao.in and is ready for "
-            "your approval. I've updated the lead."
-        ),
+        _said("Email changed to meena@rao.in."),
     ]
-    asked = await client.post(
-        f"/v1/crm/ai/records/lead/{lead['id']}/ask",
-        headers=owner.headers,
-        json={"question": "Update the email of this lead to meena@rao.in"},
-    )
-    assert asked.status_code == 200, asked.text
-    found = asked.json()
-    assert found["mode"] == "ai" and [p["kind"] for p in found["proposals"]] == ["update_lead"]
-    assert "has been set" not in found["answer"] and "I've updated" not in found["answer"]
-    assert found["answer"] == "I've prepared this — approve to save it."
+    main = await _ask(client, owner.headers, "Update the email of Meena Rao to meena@rao.in")
+    assert main["answer"] == "Ready for you to approve: Update Meena Rao: email"
     stored = await _rows(
         admin_engine,
         "SELECT c.email FROM leads l JOIN contacts c ON c.id = l.contact_id WHERE l.id = :i",

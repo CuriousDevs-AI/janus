@@ -653,8 +653,6 @@ async def run(
             )
     if not text and not drafts:
         raise ApiError("ai_unfinished", UNFINISHED, 502)
-    if drafts:
-        text = still_to_approve(text)
     cited = [
         rec
         for rec in seen.values()
@@ -663,33 +661,6 @@ async def run(
         or any(d.payload.get(f"{rec.kind}_id") == rec.id for d in drafts)
     ]
     return AgentResult(text=text, drafts=drafts, cited=cited[:10], tools_used=used, looked=looked)
-
-
-# A sentence saying a change already happened: "has been set", "was updated", "I've added".
-_DONE_VERBS = (
-    r"(?:made|set|updated|changed|saved|created|moved|assigned|reassigned|added|scheduled|"
-    r"booked|logged|recorded|marked|edited|deleted|removed|converted|completed)"
-)
-_SAID_DONE = re.compile(
-    r"\b(?:has|have|had|was|were|is|are)\s+(?:now\s+|already\s+)?(?:been\s+)?"
-    rf"(?:successfully\s+)?{_DONE_VERBS}\b"
-    rf"|\bI(?:\s+have|['’]ve)?\s+(?:now\s+|already\s+)?(?:successfully\s+)?{_DONE_VERBS}\b",
-    re.IGNORECASE,
-)
-_SENTENCE = re.compile(r"(?<=[.!?])\s+")
-
-
-def still_to_approve(text: str) -> str:
-    """The answer for proposals: nothing has changed until the person approves a card, so a
-    sentence saying it has is dropped, and the answer says what to do."""
-    kept = [
-        " ".join(s for s in _SENTENCE.split(line) if not _SAID_DONE.search(s))
-        for line in text.split("\n")
-    ]
-    text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
-    if "approv" not in text.casefold():
-        text = (text + "\n\n" if text else "") + rules.PREPARED
-    return text
 
 
 async def _call(
