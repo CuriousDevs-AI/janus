@@ -343,6 +343,66 @@ async def start_restore(
     return (await _jobs_out(db, [job], user_id, tenant_id))[0]
 
 
+async def close_restored_copy(
+    db: AsyncSession, tenant_id: int, user_id: int, copy_id: int, data: s.CloseCopyIn, ip: str
+) -> None:
+    """Closes a company made by restoring a backup into a new company, from it or from the
+    company it was restored from: nobody can open it any more, it leaves the Portfolio, the plan
+    and the company switcher, and its scheduled reports stop (they go only to active members).
+    Its records stay as they are. Only a restored copy can be closed this way."""
+    job = await db.scalar(
+        select(DataJob)
+        .where(
+            DataJob.kind == "restore_new",
+            DataJob.target_tenant_id == copy_id,
+            or_(DataJob.tenant_id == tenant_id, DataJob.target_tenant_id == tenant_id),
+        )
+        .order_by(DataJob.id.desc())
+        .limit(1)
+    )
+    if job is None:
+        raise ApiError("not_found", "That restored company was not found.", 404)
+    if job.status in ("queued", "running"):
+        raise ApiError("job_running", "Wait for the restore to finish first.", 409)
+    await set_context(db, tenant_id=copy_id, user_id=user_id)
+    try:
+        require_owner((await org.membership(db, user_id, copy_id))[1].name)
+        copy = await db.get(Tenant, copy_id)
+        assert copy is not None
+        if data.confirmName.strip() != copy.name.strip():
+            raise ApiError(
+                "confirm_name",
+                "Type the restored company's name exactly as shown to close it.",
+                400,
+            )
+        _, invites = await org.seat_holders(db, copy_id)
+        await org.withdraw_invitations(db, copy_id, [i_id for i_id, _ in invites])
+        await db.execute(
+            update(Membership)
+            .where(Membership.tenant_id == copy_id, Membership.status != "disabled")
+            .values(status="disabled")
+        )
+        record(
+            db,
+            "company.restored_copy_closed",
+            tenant_id=copy_id,
+            user_id=user_id,
+            ip=ip,
+            details={"from_tenant_id": job.tenant_id},
+        )
+    finally:
+        await set_context(db, tenant_id=tenant_id, user_id=user_id)
+    if tenant_id != copy_id:
+        record(
+            db,
+            "company.restored_copy_closed",
+            tenant_id=tenant_id,
+            user_id=user_id,
+            ip=ip,
+            details={"copy_tenant_id": copy_id},
+        )
+
+
 async def _jobs_out(
     db: AsyncSession, jobs: list[DataJob], user_id: int, current: int
 ) -> list[s.JobOut]:
@@ -350,6 +410,7 @@ async def _jobs_out(
     for job in jobs:
         await db.refresh(job)
     names: dict[int, str] = {}
+    owned = set(await org_overview.owned_tenants(db, user_id))
     for job in jobs:
         if job.target_tenant_id not in names:
             names[job.target_tenant_id] = await _company_name(
@@ -372,6 +433,10 @@ async def _jobs_out(
                 error=job.error,
                 createdAt=job.created_at,
                 finishedAt=job.finished_at,
+                closable=job.kind == "restore_new"
+                and job.status in ("done", "failed")
+                and job.target_tenant_id != current
+                and job.target_tenant_id in owned,
             )
         )
     return out

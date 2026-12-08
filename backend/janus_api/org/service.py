@@ -174,6 +174,7 @@ async def membership(db: AsyncSession, user_id: int, tenant_id: int) -> tuple[Me
 async def list_workspaces(
     db: AsyncSession, user_id: int, current_tenant: int | None
 ) -> list[TenantOut]:
+    from janus_api.backup.sandbox import is_restored_copy
     from janus_api.backup.service import is_sandbox
 
     memberships = list(
@@ -202,6 +203,7 @@ async def list_workspaces(
                     locale=number_locale(tenant.default_language),
                     currency=tenant.currency or "INR",
                     sandbox=await is_sandbox(db, tenant.id),
+                    restored=await is_restored_copy(db, tenant.id),
                 )
             )
     await set_context(db, user_id=user_id, tenant_id=current_tenant)

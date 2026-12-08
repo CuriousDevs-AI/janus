@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useSession } from "@/components/auth/session-provider";
+import { sessionChanged, useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { switchTenant } from "@/lib/live-company";
@@ -28,7 +28,7 @@ type Overview = { backups: Backup[]; schedule: Schedule; leftOut: { group: strin
 type Job = {
   id: string; kind: string; status: "queued" | "running" | "done" | "failed"; targetCompanyId: string; targetCompanyName: string;
   backupId: string | null; sample: boolean; rowsDone: number; tablesDone: number; tablesTotal: number;
-  result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number }; error: string | null; createdAt: string; finishedAt: string | null;
+  result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number }; error: string | null; createdAt: string; finishedAt: string | null; closable: boolean;
 };
 type SandboxState = {
   isSandbox: boolean;
@@ -88,7 +88,7 @@ function OwnerView() {
     <BackupsCard data={data} onChange={reloadAll} />
     <ScheduleCard key={`${data.schedule.frequency}-${data.schedule.keep}`} schedule={data.schedule} onChange={overview.reload} />
     <IncludedCard data={data} />
-    <JobsCard jobs={sandbox.data?.jobs ?? []} />
+    <JobsCard jobs={sandbox.data?.jobs ?? []} onChange={reloadAll} />
     <SandboxCard state={sandbox.data ?? null} loading={sandbox.loading} error={sandbox.error ?? null} onChange={reloadAll} />
   </>;
 }
@@ -188,6 +188,8 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
     try {
       const job = await api<Job>(`/business/backups/${backup.id}/restore`, { method: "POST", body: JSON.stringify({ mode, confirmName: typed }) });
       toast.success(mode === "new_company" ? `Restoring into “${job.targetCompanyName}”. It appears in your company switcher; open it when the restore shows done.` : "Restoring over this company. Records will change when it finishes.");
+      // The new company is in the switcher at once, not after a reload.
+      if (mode === "new_company") window.dispatchEvent(new Event(sessionChanged));
       onClose();
     } catch (error) { toast.error(message(error)); } finally { setBusy(false); }
   }
@@ -253,7 +255,8 @@ function IncludedCard({ data }: { data: Overview }) {
   </SectionCard>;
 }
 
-function JobsCard({ jobs }: { jobs: Job[] }) {
+function JobsCard({ jobs, onChange }: { jobs: Job[]; onChange: () => void }) {
+  const [closing, setClosing] = React.useState<Job | null>(null);
   if (jobs.length === 0) return null;
   return <SectionCard title="Restores and sandbox copies" description="Done in the background. A restore either finishes completely or changes nothing.">
     <ul className="divide-y divide-border border border-border">{jobs.map((job) => <li key={job.id} className="flex flex-col gap-1 p-3 text-sm">
@@ -267,8 +270,42 @@ function JobsCard({ jobs }: { jobs: Job[] }) {
         {job.status === "done" && job.result.links_cleared ? ` · ${job.result.links_cleared.toLocaleString("en-IN")} ${job.result.links_cleared === 1 ? "setting" : "settings"} in workflows, layouts or reports cleared (they named something not in the backup)` : ""}
         {job.status === "failed" ? ` · ${job.error ?? "It did not finish; nothing was changed."}` : ""}
       </span>
+      {job.closable && <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">A restored copy: it counts as a company of yours until you close it.<Button size="sm" variant="outline" onClick={() => setClosing(job)}><Trash2 />Close this copy</Button></span>}
     </li>)}</ul>
+    <CloseCopyDialog job={closing} onClose={() => setClosing(null)} onDone={onChange} />
   </SectionCard>;
+}
+
+/** Closes a company restored from a backup, once the Owner has chosen to keep this one. */
+function CloseCopyDialog({ job, onClose, onDone }: { job: Job | null; onClose: () => void; onDone: () => void }) {
+  const [typed, setTyped] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const name = job?.targetCompanyName ?? "";
+  async function confirm() {
+    if (!job) return;
+    setBusy(true);
+    try {
+      await api(`/business/backups/copies/${job.targetCompanyId}/close`, { method: "POST", body: JSON.stringify({ confirmName: typed }) });
+      toast.success(`Closed “${name}”.`);
+      window.dispatchEvent(new Event(sessionChanged));
+      setTyped("");
+      onClose();
+      onDone();
+    } catch (error) { toast.error(message(error)); } finally { setBusy(false); }
+  }
+  return <Dialog open={job !== null} onOpenChange={(open) => { if (!open) { setTyped(""); onClose(); } }}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Close {name}?</DialogTitle>
+        <DialogDescription>Nobody can open it afterwards. It leaves your company switcher, the Portfolio and your plan, and its scheduled reports stop. Its records are kept, not deleted. This company is not touched.</DialogDescription>
+      </DialogHeader>
+      <label className="flex flex-col gap-1 text-sm">Type <span className="font-semibold">{name}</span> to confirm<Input value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" /></label>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => { setTyped(""); onClose(); }}>Cancel</Button>
+        <Button variant="destructive" disabled={busy || typed.trim() !== name.trim()} onClick={() => void confirm()}>{busy ? <Loader2 className="animate-spin" /> : <Trash2 />}Close the copy</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
 }
 
 function SandboxCard({ state, loading, error, onChange }: { state: SandboxState | null; loading: boolean; error: string | null; onChange: () => void }) {

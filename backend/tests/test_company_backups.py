@@ -221,6 +221,25 @@ async def test_backup_then_restore_into_a_new_company_keeps_counts_and_links(
         >= 3
     )
 
+    # The copy is marked as one, and its Owner closes it from here once they keep this company.
+    assert next(t for t in me["tenants"] if t["id"] == str(target))["restored"] is True
+    assert done["closable"] is True
+    close = f"/v1/business/backups/copies/{target}/close"
+    name = done["targetCompanyName"]
+    assert (
+        await client.post(close, headers=owner.headers, json={"confirmName": "x"})
+    ).status_code == 400
+    not_a_copy = f"/v1/business/backups/copies/{owner.tenant_id}/close"
+    refused = await client.post(not_a_copy, headers=owner.headers, json={"confirmName": "x"})
+    assert refused.status_code == 404
+    closed = await client.post(close, headers=owner.headers, json={"confirmName": name})
+    assert closed.status_code == 204, closed.text
+    me = (await client.get("/v1/me", headers=owner.headers)).json()
+    assert not any(t["id"] == str(target) and t["status"] == "active" for t in me["tenants"])
+    group = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    assert [c["id"] for c in group["companies"]] == [str(owner.tenant_id)]
+    assert await _counts(admin_engine, owner.tenant_id) == before
+
     # Replacing this company's own records needs its name typed exactly.
     wrong = await client.post(
         f"/v1/business/backups/{backup['id']}/restore",

@@ -25,6 +25,8 @@ export interface Me {
     currency?: string;
     /** A sandbox copy of another company: nothing is sent from it (Business → Backups & sandbox). */
     sandbox?: boolean;
+    /** Made by restoring a backup into a new company: a copy until its Owner closes it. */
+    restored?: boolean;
   };
   role: string;
   permissions: string[];

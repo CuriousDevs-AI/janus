@@ -13,7 +13,8 @@ export const businessRoutes: RegExp[] = [
   /^business\/structure$/,
   // The Owner's export of every record: start one, see how far it has got, download the ZIP.
   /^business\/exports(\/\d+\/file)?$/,
-  // Backups & sandbox (Owner only): backups, schedule, download pass and file, restore, jobs, sandbox.
-  /^business\/backups(\/(schedule|jobs|\d+(\/(file|download-pass|restore))?))?$/,
+  // Backups & sandbox (Owner only): backups, schedule, download pass and file, restore, jobs,
+  // closing a restored copy, sandbox.
+  /^business\/backups(\/(schedule|jobs|copies\/\d+\/close|\d+(\/(file|download-pass|restore))?))?$/,
   /^business\/sandbox(\/reset)?$/,
 ];

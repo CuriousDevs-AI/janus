@@ -63,6 +63,11 @@ class RestoreIn(BaseModel):
     confirmName: str = Field(default="", max_length=200)
 
 
+class CloseCopyIn(BaseModel):
+    # The restored company's name, typed exactly, to confirm.
+    confirmName: str = Field(max_length=200)
+
+
 class JobOut(BaseModel):
     id: str
     kind: str
@@ -78,6 +83,9 @@ class JobOut(BaseModel):
     error: str | None
     createdAt: datetime
     finishedAt: datetime | None
+    # A company restored from a backup that its Owner, asking from the company it came from, may
+    # still close (it is open to them, and the restore has ended).
+    closable: bool = False
 
 
 class SandboxIn(BaseModel):

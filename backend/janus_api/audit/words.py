@@ -473,6 +473,7 @@ WORDS: dict[str, str] = {
     "company.sandbox_deleted": "Asked to delete a sandbox",
     "company.sandbox_delete_done": "Deleted a sandbox",
     "company.sandbox_delete_failed": "Deleting a sandbox failed",
+    "company.restored_copy_closed": "Closed a company restored from a backup",
     # Plugins
     "plugin.connected": "Connected a plugin",
     "plugin.reconnected": "Reconnected a plugin",
