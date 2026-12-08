@@ -125,25 +125,22 @@ async def delete_goal(db: AsyncSession, tenant_id: int, user_id: int, goal_id: i
     return True
 
 
-async def goal_for(
-    db: AsyncSession,
-    tenant_id: int,
-    metric: str,
-    subject_kind: str,
-    subject_id: int | None,
-    period_key: str,
-) -> Decimal:
-    """The goal amount for a subject in a period. Returns 0 if none set."""
-    g = await db.scalar(
-        select(Goal.amount).where(
+async def person_goals(
+    db: AsyncSession, tenant_id: int, metric: str, people: list[int], period_key: str
+) -> dict[int, Decimal]:
+    """Each person's goal for one metric in a period, for those who have one above zero."""
+    if not people:
+        return {}
+    rows = await db.execute(
+        select(Goal.subject_id, Goal.amount).where(
             Goal.tenant_id == tenant_id,
             Goal.metric == metric,
-            Goal.subject_kind == subject_kind,
-            Goal.subject_id == subject_id if subject_id else Goal.subject_id.is_(None),
+            Goal.subject_kind == "person",
+            Goal.subject_id.in_(people),
             Goal.period_key == period_key,
         )
     )
-    return Decimal(g) if g else Decimal(0)
+    return {int(subject): Decimal(amount) for subject, amount in rows if amount}
 
 
 async def set_company_monthly(

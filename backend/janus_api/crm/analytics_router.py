@@ -456,10 +456,9 @@ async def reps(actor: Reader, c: Context, db: Db) -> RepsOut:
         ]
         if mates:
             month = engine.whole_month(c.f, c.today)
-            team = [
-                await engine.rep_line(db, c, person, "", month)
-                for person in [actor.user.id, *mates]
-            ]
+            team = await engine.rep_lines(
+                db, c, [(person, "") for person in [actor.user.id, *mates]], month
+            )
             rows.append(_rep(engine.team_median(team), "median"))
     return RepsOut(
         rows=rows, ownOnly=own_only, targetsShown=engine.whole_month(c.f, c.today) is not None

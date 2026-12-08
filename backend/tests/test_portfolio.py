@@ -3207,3 +3207,52 @@ def test_salaries_for_a_whole_month_are_one_months_payroll() -> None:
     assert months_in(date(2026, 2, 1), date(2026, 2, 28)) == 1
     assert months_in(date(2026, 10, 1), date(2026, 11, 30)) == 2
     assert months_in(date(2026, 11, 1), date(2026, 11, 15)) == Decimal(15) / 30
+
+
+async def test_each_company_costs_the_same_few_queries_however_many_people_or_companies(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from sqlalchemy import event
+
+    from janus_api.core.db import side_session_factory
+    from janus_api.portfolio.summary import invalidate_summary
+
+    owner = await signup(client, mailbox)
+    await _lead_with_deal(client, owner.headers, "o-1", "1000", "won")
+    engine = side_session_factory().kw["bind"].sync_engine
+    statements: list[str] = []
+
+    def counted(*args: Any) -> None:
+        statements.append(args[2])
+
+    async def queries() -> tuple[int, dict[str, Any]]:
+        invalidate_summary(owner.user_id)
+        statements.clear()
+        event.listen(engine, "before_cursor_execute", counted)
+        try:
+            response = await client.get("/v1/portfolio/summary", headers=owner.headers)
+        finally:
+            event.remove(engine, "before_cursor_execute", counted)
+        assert response.status_code == 200, response.text
+        return len(statements), response.json()["companies"][0]
+
+    one, alone = await queries()
+    # Three more people selling in the first company: the sales leaderboard reads everyone's
+    # figures together, so the company costs no more queries than with one person.
+    for n in range(3):
+        address = f"rep{n}@example.com"
+        rep = await accept_new(client, await invite(client, mailbox, owner, address))
+        await _lead_with_deal(client, rep, f"r-{n}", "500", "won")
+    with_people, company = await queries()
+    assert len(company["reps"]) == len(alone["reps"]) + 3
+    assert company["period"]["current"]["wonDeals"] == 4
+    assert with_people == one
+
+    await _second_company(client, owner, "Pune Retail")
+    two, _ = await queries()
+    await _second_company(client, owner, "Nagpur Hardware")
+    three, _ = await queries()
+    # Every company adds the same fixed number of queries (row-level security keeps each
+    # company's reads to its own connection), and that number stays small.
+    assert three - two == two - one
+    assert two - one <= 90, two - one

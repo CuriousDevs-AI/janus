@@ -568,10 +568,7 @@ async def tds_month(
     )
 
 
-async def gst_month(
-    db: AsyncSession, tenant_id: int, first: date, last: date, carried: int
-) -> schemas.GstMonth:
-    figures = await finance.gst(db, tenant_id, first, last)
+def gst_month(first: date, figures: finance.Gst, carried: int) -> schemas.GstMonth:
     return schemas.GstMonth(
         month=f"{first:%Y-%m}",
         label=f"{first:%b %Y}",
@@ -591,16 +588,12 @@ async def gst_position(
     """GST for last month (what GSTR-3B pays on the 20th) and this month so far, per GSTIN; a
     company has one GSTIN in Janus."""
     this_start = today.replace(day=1)
-    last_end = this_start - timedelta(days=1)
-    last_start = last_end.replace(day=1)
-    last = await gst_month(
-        db, tenant_id, last_start, last_end, await finance.gst_carried(db, tenant_id, last_start)
-    )
+    last_start = (this_start - timedelta(days=1)).replace(day=1)
+    carried_in, last_figures, this_figures = await finance.gst_recent(db, tenant_id, today)
+    last = gst_month(last_start, last_figures, carried_in)
     carried = max(0, -int(Decimal(last.payable) * 100))
     return schemas.GstPosition(
-        gstin=gstin,
-        lastMonth=last,
-        thisMonth=await gst_month(db, tenant_id, this_start, today, carried),
+        gstin=gstin, lastMonth=last, thisMonth=gst_month(this_start, this_figures, carried)
     )
 
 

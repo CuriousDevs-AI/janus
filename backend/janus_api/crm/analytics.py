@@ -42,11 +42,13 @@ from sqlalchemy import (
     extract,
     false,
     func,
+    literal,
     literal_column,
     or_,
     select,
     text,
     true,
+    union,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -715,11 +717,10 @@ class FollowUps:
 
 
 async def follow_ups(db: AsyncSession, c: Ctx) -> FollowUps:
-    return FollowUps(
-        today=await _count(db, due_today_ids(c)),
-        overdue=await _count(db, overdue_activity_ids(c)),
-        lapsed_leads=await _count(db, lapsed_followup_ids(c)),
+    row = await _figures(
+        db, _n(due_today_ids(c)), _n(overdue_activity_ids(c)), _n(lapsed_followup_ids(c))
     )
+    return FollowUps(today=_int(row[0]), overdue=_int(row[1]), lapsed_leads=_int(row[2]))
 
 
 def calls_ids(c: Ctx) -> IdSet:
@@ -866,17 +867,43 @@ def funnel_ids(c: Ctx, step: str, st: Stages) -> IdSet:
 
 
 # ── Small helpers ──
+# A figure is one scalar subquery, so a screen's figures go to the database in one round trip
+# (`_figures`) instead of one query each: a company with many people or a group of companies
+# would otherwise wait on hundreds of round trips in a row.
+def _n(ids: IdSet) -> Any:
+    return select(func.count()).select_from(ids.subquery()).scalar_subquery()
+
+
+def _value(c: Ctx, ids: IdSet) -> Any:
+    return (
+        select(func.coalesce(func.sum(credited(c)), 0))
+        .where(Deal.tenant_id == c.tenant_id, Deal.id.in_(ids))
+        .scalar_subquery()
+    )
+
+
+async def _figures(db: AsyncSession, *figures: Any) -> Sequence[Any]:
+    return (await db.execute(select(*figures))).one()
+
+
+def _int(value: Any) -> int:
+    return int(value or 0)
+
+
+def _rupees(value: Any) -> Decimal:
+    return Decimal(value or 0).quantize(Decimal("0.01"))
+
+
+def _round(value: Any) -> float | None:
+    return round(float(value), 1) if value is not None else None
+
+
 async def _count(db: AsyncSession, ids: IdSet) -> int:
-    return int(await db.scalar(select(func.count()).select_from(ids.subquery())) or 0)
+    return _int(await db.scalar(select(_n(ids))))
 
 
 async def _won_value(db: AsyncSession, c: Ctx, ids: IdSet) -> Decimal:
-    value = await db.scalar(
-        select(func.coalesce(func.sum(credited(c)), 0)).where(
-            Deal.tenant_id == c.tenant_id, Deal.id.in_(ids)
-        )
-    )
-    return Decimal(value or 0).quantize(Decimal("0.01"))
+    return _rupees(await db.scalar(select(_value(c, ids))))
 
 
 def money(value: Decimal | int | float | None) -> str:
@@ -927,24 +954,39 @@ async def period_summary(db: AsyncSession, c: Ctx, st: Stages | None = None) -> 
     st = st or await stages(db, c.tenant_id)
     won = deals_won_ids(c)
     cycle_days = extract("epoch", Deal.won_at - Lead.created_at) / 86400
-    cycle = (
-        await db.execute(
-            select(func.percentile_cont(0.5).within_group(cycle_days), func.avg(cycle_days))
+
+    def cycle(measure: Any) -> Any:
+        return (
+            select(measure)
             .select_from(_deals_from())
             .where(Deal.id.in_(won), Deal.tenant_id == c.tenant_id)
+            .scalar_subquery()
         )
-    ).one()
+
+    row = await _figures(
+        db,
+        _n(leads_in_ids(c)),
+        _n(contacted_fast_ids(c)),
+        _n(not_contacted_ids(c)),
+        _n(contacted_unlogged_ids(c, st)),
+        _n(won),
+        _value(c, won),
+        _n(deals_lost_ids(c)),
+        _n(leads_dropped_ids(c)),
+        cycle(func.percentile_cont(0.5).within_group(cycle_days)),
+        cycle(func.avg(cycle_days)),
+    )
     return Summary(
-        leads_in=await _count(db, leads_in_ids(c)),
-        contacted_fast=await _count(db, contacted_fast_ids(c)),
-        not_contacted=await _count(db, not_contacted_ids(c)),
-        contacted_unlogged=await _count(db, contacted_unlogged_ids(c, st)),
-        deals_won=await _count(db, won),
-        won_value=await _won_value(db, c, won),
-        deals_lost=await _count(db, deals_lost_ids(c)),
-        leads_dropped=await _count(db, leads_dropped_ids(c)),
-        cycle_median=round(float(cycle[0]), 1) if cycle[0] is not None else None,
-        cycle_mean=round(float(cycle[1]), 1) if cycle[1] is not None else None,
+        leads_in=_int(row[0]),
+        contacted_fast=_int(row[1]),
+        not_contacted=_int(row[2]),
+        contacted_unlogged=_int(row[3]),
+        deals_won=_int(row[4]),
+        won_value=_rupees(row[5]),
+        deals_lost=_int(row[6]),
+        leads_dropped=_int(row[7]),
+        cycle_median=_round(row[8]),
+        cycle_mean=_round(row[9]),
     )
 
 
@@ -977,21 +1019,22 @@ async def now_summary(db: AsyncSession, c: Ctx, st: Stages | None = None) -> Now
         value += Decimal(amount)
         probs = st.probability.get(crm_id, st.probability[None])
         weighted += Decimal(amount) * probs.get(str(stage), Decimal(0))
+    overdue = await _figures(db, _n(overdue_activity_ids(c)), _n(overdue_followup_ids(c)))
     return Now(
         open_deals=count,
         open_value=value.quantize(Decimal("0.01")),
         weighted=weighted.quantize(Decimal("0.01")),
-        overdue_activities=await _count(db, overdue_activity_ids(c)),
-        overdue_followups=await _count(db, overdue_followup_ids(c)),
+        overdue_activities=_int(overdue[0]),
+        overdue_followups=_int(overdue[1]),
     )
 
 
 # ── Funnel ──
 async def funnel(db: AsyncSession, c: Ctx, st: Stages | None = None) -> dict[str, int]:
     st = st or await stages(db, c.tenant_id)
-    out = {key: await _count(db, funnel_ids(c, key, st)) for key, _ in FUNNEL_STEPS}
-    out["lost"] = await _count(db, funnel_ids(c, "lost", st))
-    return out
+    keys = [*(key for key, _ in FUNNEL_STEPS), "lost"]
+    row = await _figures(db, *(_n(funnel_ids(c, key, st)) for key in keys))
+    return {key: _int(n) for key, n in zip(keys, row, strict=True)}
 
 
 # ── Pipeline by stage ──
@@ -1203,8 +1246,7 @@ async def _people(db: AsyncSession, c: Ctx) -> list[int | None]:
     if c.owners is not None:
         people: list[int | None] = list(c.owners)
     else:
-        found: set[int] = set()
-        for query in (
+        everyone = union(
             select(Lead.owner_id).where(Lead.id.in_(leads_in_ids(c))),
             select(Lead.owner_id).where(Lead.id.in_(open_leads_ids(c))),
             select(_credited_person(Deal, Lead))
@@ -1217,46 +1259,82 @@ async def _people(db: AsyncSession, c: Ctx) -> list[int | None]:
             select(Activity.assigned_to).where(
                 Activity.id.in_(calls_ids(c).union(tasks_due_ids(c)))
             ),
-        ):
-            found |= {int(v) for v in (await db.execute(query.distinct())).scalars() if v}
+        )
+        found = {int(v) for v in (await db.execute(everyone)).scalars() if v}
         people = [*sorted(found)]
     if c.pool:
         people.append(None)
     return people
 
 
-async def rep_line(
-    db: AsyncSession, c: Ctx, person: int | None, label: str, month: str | None
-) -> RepLine:
+def _rep_figures(c: Ctx, person: int | None) -> list[Any]:
+    """One person's figures (in RepLine's order), as scalar subqueries; the pool has no calls
+    or tasks of its own."""
     p = person_ctx(c, person)
-    line = RepLine(owner_id=person, name=label)
-    line.leads = await _count(db, leads_in_ids(p))
-    line.open_leads = await _count(db, open_leads_ids(p))
-    line.not_contacted = await _count(db, not_contacted_ids(p))
-    speed = await _percentiles(
-        db,
-        _minutes(FIRST_TOUCH, Lead.created_at),
-        Lead.id,
-        leads_in_ids(p).where(FIRST_TOUCH.is_not(None)),
-        Lead.tenant_id == c.tenant_id,
+    speed = (
+        select(func.percentile_cont(0.5).within_group(_minutes(FIRST_TOUCH, Lead.created_at)))
+        .where(
+            Lead.id.in_(leads_in_ids(p).where(FIRST_TOUCH.is_not(None))),
+            Lead.tenant_id == c.tenant_id,
+        )
+        .scalar_subquery()
     )
-    line.speed_median = speed[0]
-    if person is not None:
-        line.calls = await _count(db, calls_ids(p))
-        line.connected = await _count(db, connected_ids(p))
-        line.tasks_due = await _count(db, tasks_due_ids(p))
-        line.on_time = await _count(db, on_time_ids(p))
     won = deals_won_ids(p)
-    line.won = await _count(db, won)
-    line.won_value = await _won_value(db, p, won)
-    line.lost = await _count(db, deals_lost_ids(p))
-    line.open_value = await _won_value(db, p, open_deal_ids(p))
-    if person is not None and month is not None:
-        from janus_api.goals.service import goal_for
+    if person is None:
+        work: list[Any] = [literal(0)] * 4
+    else:
+        work = [_n(calls_ids(p)), _n(connected_ids(p)), _n(tasks_due_ids(p)), _n(on_time_ids(p))]
+    return [
+        _n(leads_in_ids(p)),
+        _n(open_leads_ids(p)),
+        _n(not_contacted_ids(p)),
+        speed,
+        *work,
+        _n(won),
+        _value(p, won),
+        _n(deals_lost_ids(p)),
+        _value(p, open_deal_ids(p)),
+    ]
 
-        goal = await goal_for(db, c.tenant_id, "bookings", "person", person, month)
-        line.target = goal if goal else None
-    return line
+
+async def rep_lines(
+    db: AsyncSession, c: Ctx, people: Sequence[tuple[int | None, str]], month: str | None
+) -> list[RepLine]:
+    """Each person's line (id and label), everyone's figures in one round trip and their
+    monthly targets in one more, so the leaderboard costs the same for 3 people or 300."""
+    if not people:
+        return []
+    width = len(_rep_figures(c, None))
+    row = await _figures(db, *(f for person, _ in people for f in _rep_figures(c, person)))
+    targets: dict[int, Decimal] = {}
+    if month is not None:
+        from janus_api.goals.service import person_goals
+
+        named = [person for person, _ in people if person is not None]
+        targets = await person_goals(db, c.tenant_id, "bookings", named, month)
+    out = []
+    for i, (person, label) in enumerate(people):
+        f = row[i * width : (i + 1) * width]
+        out.append(
+            RepLine(
+                owner_id=person,
+                name=label,
+                leads=_int(f[0]),
+                open_leads=_int(f[1]),
+                not_contacted=_int(f[2]),
+                speed_median=_round(f[3]),
+                calls=_int(f[4]),
+                connected=_int(f[5]),
+                tasks_due=_int(f[6]),
+                on_time=_int(f[7]),
+                won=_int(f[8]),
+                won_value=_rupees(f[9]),
+                lost=_int(f[10]),
+                open_value=_rupees(f[11]),
+                target=targets.get(person) if person is not None else None,
+            )
+        )
+    return out
 
 
 def whole_month(f: Filters, today: date | None = None) -> str | None:
@@ -1271,17 +1349,11 @@ def whole_month(f: Filters, today: date | None = None) -> str | None:
 
 async def reps(db: AsyncSession, c: Ctx) -> list[RepLine]:
     who = await names(db)
-    month = whole_month(c.f, c.today)
-    out = [
-        await rep_line(
-            db,
-            c,
-            person,
-            who.get(person, "A former member") if person is not None else "Unassigned",
-            month,
-        )
+    people = [
+        (person, who.get(person, "A former member") if person is not None else "Unassigned")
         for person in await _people(db, c)
     ]
+    out = await rep_lines(db, c, people, whole_month(c.f, c.today))
     return sorted(out, key=lambda r: (r.owner_id is None, -r.won_value, -r.won, -r.leads, r.name))
 
 
@@ -1339,8 +1411,8 @@ def loss_lead_ids(c: Ctx, category: str | None = None) -> IdSet:
     return ids.where(_category(Lead.lost_category) == category) if category else ids
 
 
-async def losses(db: AsyncSession, c: Ctx) -> list[LossLine]:
-    st = await stages(db, c.tenant_id)
+async def losses(db: AsyncSession, c: Ctx, st: Stages | None = None) -> list[LossLine]:
+    st = st or await stages(db, c.tenant_id)
     deal_cat = _category(Deal.lost_category)
     deal_rows = {
         str(cat): (int(n), Decimal(v))

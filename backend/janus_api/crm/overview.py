@@ -5,10 +5,11 @@ own context (the caller sets it), so row-level security applies.
 """
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,8 +33,22 @@ async def _ctx(
     scope = engine.company_scope(tenant_id, crm_id)
     if crm_id is not None:
         scope = replace(scope, include_no_crm=False)
-    clock = await company_calendar(db, tenant_id)
+    clock = await _once(db, ("clock", tenant_id), lambda: company_calendar(db, tenant_id))
     return engine.context(scope, clock, engine.Filters(start=start, end=end), may_assign=True)
+
+
+async def _once[T](db: AsyncSession, key: tuple[str, int], read: Callable[[], Awaitable[T]]) -> T:
+    """A company's setting read once per session. The Portfolio asks this module for a dozen
+    figures of one company on one short read-only session; reading its clock and pipeline
+    stages again for each would be a dozen extra round trips per company."""
+    kept = db.info.setdefault("crm.overview", {})
+    if key not in kept:
+        kept[key] = await read()
+    return cast(T, kept[key])
+
+
+async def _stages(db: AsyncSession, tenant_id: int) -> engine.Stages:
+    return await _once(db, ("stages", tenant_id), lambda: engine.stages(db, tenant_id))
 
 
 @dataclass(frozen=True)
@@ -86,7 +101,7 @@ async def activity(
 ) -> Activity:
     """Leads that came in and deals won between two days, both included, in the company's clock."""
     c = await _ctx(db, tenant_id, start, end, crm_id)
-    s = await engine.period_summary(db, c)
+    s = await engine.period_summary(db, c, await _stages(db, tenant_id))
     return Activity(leads=s.leads_in, won_deals=s.deals_won, won_value=s.won_value)
 
 
@@ -201,7 +216,8 @@ async def funnel(
 ) -> Funnel:
     """How far the leads that came in between two days, both included, have got by now: the lead
     stage, then its deal's stages, then won or lost (crm.analytics.funnel)."""
-    steps = await engine.funnel(db, await _ctx(db, tenant_id, start, end, crm_id))
+    c = await _ctx(db, tenant_id, start, end, crm_id)
+    steps = await engine.funnel(db, c, await _stages(db, tenant_id))
     return Funnel(
         leads=steps["leads"],
         qualified=steps["qualified"],
@@ -324,7 +340,8 @@ async def lost_reasons(
     db: AsyncSession, tenant_id: int, start: date, end: date, crm_id: int | None = None
 ) -> list[LostReason]:
     """Why deals and leads were lost between two days, both included, the most common first."""
-    lines = await engine.losses(db, await _ctx(db, tenant_id, start, end, crm_id))
+    c = await _ctx(db, tenant_id, start, end, crm_id)
+    lines = await engine.losses(db, c, await _stages(db, tenant_id))
     return [
         LostReason(
             category=line.category,
@@ -351,7 +368,8 @@ async def closed(
     db: AsyncSession, tenant_id: int, start: date, end: date, crm_id: int | None = None
 ) -> Closed:
     """Deals won, by the day they were won, and lost, by the day lost, between two days."""
-    s = await engine.period_summary(db, await _ctx(db, tenant_id, start, end, crm_id))
+    c = await _ctx(db, tenant_id, start, end, crm_id)
+    s = await engine.period_summary(db, c, await _stages(db, tenant_id))
     return Closed(
         won=s.deals_won, lost=s.deals_lost, won_value=s.won_value, cycle_days=s.cycle_mean
     )

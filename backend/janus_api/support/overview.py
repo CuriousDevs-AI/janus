@@ -36,20 +36,17 @@ async def open_count(db: AsyncSession, tenant_id: int) -> int:
 async def tickets(db: AsyncSession, tenant_id: int, today: date) -> Tickets:
     """Open tickets, and how many of them are urgent, escalated or more than a week old."""
     open_ = and_(SupportTicket.tenant_id == tenant_id, SupportTicket.status.not_in(CLOSED))
-    total = await db.scalar(select(func.count(SupportTicket.id)).where(open_))
-    urgent = await db.scalar(
-        select(func.count(SupportTicket.id)).where(
-            open_, SupportTicket.priority.in_(("urgent", "high"))
+    count = func.count(SupportTicket.id)
+    total, urgent, escalated, old = (
+        await db.execute(
+            select(
+                count,
+                count.filter(SupportTicket.priority.in_(("urgent", "high"))),
+                count.filter(SupportTicket.status == "escalated"),
+                count.filter(SupportTicket.raised_on <= today - timedelta(days=7)),
+            ).where(open_)
         )
-    )
-    escalated = await db.scalar(
-        select(func.count(SupportTicket.id)).where(open_, SupportTicket.status == "escalated")
-    )
-    old = await db.scalar(
-        select(func.count(SupportTicket.id)).where(
-            open_, SupportTicket.raised_on <= today - timedelta(days=7)
-        )
-    )
+    ).one()
     return Tickets(
         open=int(total or 0),
         urgent=int(urgent or 0),
