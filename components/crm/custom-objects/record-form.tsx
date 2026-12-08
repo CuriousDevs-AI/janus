@@ -43,9 +43,19 @@ export function RecordFormDialog({ obj, record, open, onOpenChange, onSaved, pre
   const [draft, setDraft] = React.useState<Draft>(() => record?.values ?? preset?.values ?? {});
   const [links, setLinks] = React.useState<Record<string, CoLink>>(() => record?.links ?? preset?.links ?? {});
   const [busy, setBusy] = React.useState(false);
+  // What is typed in a lookup box and not yet picked from its list, by field.
+  const [typed, setTyped] = React.useState<Record<string, string>>({});
+  const [problems, setProblems] = React.useState<Record<string, string>>({});
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
+    // Text typed in a lookup but never picked would be saved as no link at all: say so instead.
+    const unpicked = obj.fields.filter((field) => field.type === "lookup" && !draft[field.key] && (typed[field.key] ?? "").trim());
+    if (unpicked.length) {
+      setProblems(Object.fromEntries(unpicked.map((field) => [field.key, `Pick ${lookupNoun(field)} from the list or clear the box.`])));
+      document.getElementById(`co-${unpicked[0].key}`)?.focus();
+      return;
+    }
     setBusy(true);
     const values: Draft = {};
     for (const field of obj.fields) {
@@ -87,11 +97,14 @@ export function RecordFormDialog({ obj, record, open, onOpenChange, onSaved, pre
                       field={field}
                       value={draft[field.key]}
                       link={links[field.key]}
+                      problem={problems[field.key]}
+                      onTyped={(text) => { setTyped((t) => ({ ...t, [field.key]: text })); setProblems((p) => { const next = { ...p }; delete next[field.key]; return next; }); }}
                       onChange={(value, link) => {
                         setDraft((d) => ({ ...d, [field.key]: value }));
                         if (field.type === "lookup") setLinks((l) => { const next = { ...l }; if (link) next[field.key] = link; else delete next[field.key]; return next; });
                       }}
                     />
+                    {problems[field.key] && <p id={`co-${field.key}-problem`} className="text-xs text-danger">{problems[field.key]}</p>}
                     {field.help && <p className="text-[11px] text-muted-foreground">{field.help}</p>}
                   </div>
                 ))}
@@ -108,12 +121,21 @@ export function RecordFormDialog({ obj, record, open, onOpenChange, onSaved, pre
   );
 }
 
-/** One field's input, by its type. */
-export function FieldInput({ field, value, link, onChange }: {
+/** "a lead", "a deal", "a customer" or "a record": what a lookup field links to. */
+const lookupNoun = (field: CoField) => {
+  const target = field.lookup?.target ?? "lead";
+  return target === "object" ? "a record" : `a ${target}`;
+};
+
+/** One field's input, by its type. A lookup tells `onTyped` what is typed and not yet picked, and
+ * shows `problem` against its box. */
+export function FieldInput({ field, value, link, onChange, onTyped, problem }: {
   field: CoField;
   value: unknown;
   link?: CoLink;
   onChange: (value: unknown, link?: CoLink) => void;
+  onTyped?: (text: string) => void;
+  problem?: string;
 }) {
   const id = `co-${field.key}`;
   const text = typeof value === "string" ? value : value === undefined || value === null ? "" : String(value);
@@ -152,7 +174,7 @@ export function FieldInput({ field, value, link, onChange }: {
       );
     }
     case "lookup":
-      return <LookupPicker id={id} field={field} value={text} link={link} onChange={onChange} />;
+      return <LookupPicker id={id} field={field} value={text} link={link} onChange={onChange} onTyped={onTyped} problem={problem} />;
     case "currency":
       return (
         <div className="flex items-center border border-input bg-surface">
@@ -168,12 +190,14 @@ export function FieldInput({ field, value, link, onChange }: {
 }
 
 /** Search the leads, deals, customers or custom records this person may see, and pick one. */
-function LookupPicker({ id, field, value, link, onChange }: {
+function LookupPicker({ id, field, value, link, onChange, onTyped, problem }: {
   id: string;
   field: CoField;
   value: string;
   link?: CoLink;
   onChange: (value: unknown, link?: CoLink) => void;
+  onTyped?: (text: string) => void;
+  problem?: string;
 }) {
   const target = field.lookup?.target ?? "lead";
   const [q, setQ] = React.useState("");
@@ -209,9 +233,10 @@ function LookupPicker({ id, field, value, link, onChange }: {
   return (
     <div className="relative">
       <Input id={id} className="h-8" placeholder={`Search ${kind} by name or phone`} value={q}
+        aria-invalid={Boolean(problem)} aria-describedby={problem ? `${id}-problem` : undefined}
         onFocus={() => setOpen(true)}
         onBlur={() => window.setTimeout(() => setOpen(false), 150)}
-        onChange={(e) => setQ(e.target.value)} />
+        onChange={(e) => { setQ(e.target.value); onTyped?.(e.target.value); }} />
       {open && (
         <div className="absolute z-50 mt-1 max-h-56 w-full overflow-y-auto border border-border bg-surface shadow-md">
           {loading && <p className="flex items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" />Searching…</p>}
@@ -223,6 +248,7 @@ function LookupPicker({ id, field, value, link, onChange }: {
                 const type = target === "object" ? "record" : target;
                 onChange(r.id, { type, id: r.id, label: r.label, visible: true, objectKey: field.lookup?.objectKey ?? null });
                 setQ("");
+                onTyped?.("");
                 setOpen(false);
               }}>
               <span className="block truncate">{r.label}</span>
