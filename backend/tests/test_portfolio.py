@@ -1057,7 +1057,9 @@ async def test_registration_details_gaps_and_acknowledgement(
     first = (await company()).json()["companies"][0]
     assert first["registration"] is None
     gaps = [gap["text"] for gap in first["complianceGaps"]]
-    assert any(text.startswith("No registration details") for text in gaps)
+    # Before anything is saved the list names each detail, as it does for an empty form, so the
+    # count the Overview and the Company profile show never rises when a first field is saved.
+    assert "Entity type (private limited, LLP, partnership…)" in gaps and "PAN" in gaps
     assert any(text.startswith("TAN") for text in gaps)
     assert any(text.startswith("GSTIN") for text in gaps)
 

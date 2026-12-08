@@ -56,15 +56,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
   const calls = company.crm as typeof company.crm & { followUpsToday?: number; followUpsOverdue?: number };
   const topSource = [...company.leadSources].sort((a, b) => b.current - a.current)[0];
 
-  const reg = company.registration;
-  const missing: string[] = [];
-  if (!company.businessModel) missing.push("Kind of business");
-  if (!reg?.entityType) missing.push("Entity type");
-  if (!reg?.pan) missing.push("PAN");
-  if (!reg?.email) missing.push("Email");
-  if (!reg?.phone) missing.push("Phone");
-  if (!reg?.city) missing.push("City");
-  if (!reg?.directors?.length) missing.push("People (founders / directors)");
+  // The server's one list of what the registration lacks, as the Company profile and Portfolio show it.
+  const missing = company.complianceGaps.filter((gap) => gap.kind === "missing").map((gap) => gap.text);
 
   return <div className={`flex flex-col gap-6 transition-opacity ${stale ? "opacity-60" : ""}`}>
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -77,7 +70,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
 
     {missing.length > 0 && <section className="rounded-xl border border-warning/40 bg-warning-muted p-4" aria-label="Incomplete profile">
       <h3 className="text-sm font-semibold text-foreground">Complete your company profile</h3>
-      <p className="mt-1 text-sm text-muted-foreground">These important details are not filled in yet:</p>
+      <p className="mt-1 text-sm text-muted-foreground">Add these so Janus can tell you which filings are due:</p>
       <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-foreground">{missing.map((item) => <li key={item} className="flex items-center gap-1.5">
         <span className="size-1.5 rounded-full bg-warning" aria-hidden />
         {item}

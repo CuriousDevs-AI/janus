@@ -89,22 +89,20 @@ def gaps(
     def suggest(text: str, switch: Literal["tds", "pfEsi", "company"] | None = None) -> None:
         out.append(schemas.ComplianceGap(kind="suggestion", text=text, switch=switch))
 
+    # Nothing saved yet lists the same items as an empty form, so saving a field never adds lines.
     reg = registration or schemas.Registration()
-    if registration is None:
-        missing("No registration details yet: add the entity type, PAN and the rest.")
-    else:
-        if reg.entityType is None:
-            missing("Entity type (private limited, LLP, partnership…)")
-        if reg.pan is None:
-            missing("PAN")
-        if reg.entityType in COMPANIES and reg.cin is None:
-            missing("CIN")
-        if reg.entityType == "llp" and reg.cin is None:
-            missing("LLPIN")
-        if reg.entityType in (*COMPANIES, "llp") and not any(
-            "director" in person.roles for person in reg.directors
-        ):
-            missing("Directors or designated partners")
+    if reg.entityType is None:
+        missing("Entity type (private limited, LLP, partnership…)")
+    if reg.pan is None:
+        missing("PAN")
+    if reg.entityType in COMPANIES and reg.cin is None:
+        missing("CIN")
+    if reg.entityType == "llp" and reg.cin is None:
+        missing("LLPIN")
+    if reg.entityType in (*COMPANIES, "llp") and not any(
+        "director" in person.roles for person in reg.directors
+    ):
+        missing("Directors or designated partners")
     if plan.tds and reg.tan is None:
         missing("TAN: needed to deduct and deposit TDS")
     if plan.gstFiling != "none" and plan.gstin is None:

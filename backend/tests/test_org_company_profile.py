@@ -33,6 +33,14 @@ async def test_owner_renames_admin_edits_the_rest_in_one_record(
 
     mine = (await client.get("/v1/organization/profile", headers=owner.headers)).json()
     assert mine["canRename"] and mine["canEdit"] and mine["name"] == "Mumbai Traders"
+    # Nothing saved yet names each missing detail; saving another field leaves the same list.
+    unsaved = ["Entity type (private limited, LLP, partnership…)", "PAN"]
+    assert mine["missing"] == unsaved
+    city = await client.patch(
+        "/v1/organization/profile", headers=owner.headers, json={"registration": {"city": "Pune"}}
+    )
+    assert city.status_code == 200, city.text
+    assert city.json()["missing"] == unsaved
     theirs = (await client.get("/v1/organization/profile", headers=admin)).json()
     assert theirs["canEdit"] and not theirs["canRename"]
     # Someone who does not manage settings sees who the company is, not its tax details.
