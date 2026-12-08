@@ -1,13 +1,19 @@
 """The audit log: filters in SQL, a server cursor, details in words, CSV and how long it is kept."""
 
+import ast
 import csv
 import io
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from janus_api.audit.events import QUIET, _area
+from janus_api.audit.words import WORDS
+from janus_api.state.router import STORE_ACTIONS
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
 
@@ -268,3 +274,53 @@ async def test_sign_on_privacy_and_removed_access_read_as_sentences(
         "Removed Member's extra access",
         "Gave Member access to Stock",
     ]
+
+
+# Actions whose name is built at run time, so the scan below cannot read them from the call.
+BUILT_ACTIONS = [
+    *(f"knowledge.source_{step}" for step in ("added", "changed", "reindexed", "replaced")),
+    *(f"knowledge.source_{step}" for step in ("approved", "deleted")),
+    *(f"crm.sequence.{step}" for step in ("activated", "paused", "resumed", "archived")),
+    *(f"activity.bulk_{step}" for step in ("complete", "reassign", "reschedule", "delete")),
+    *(f"finance.budget_{kind}" for kind in ("allocation", "draw", "release")),
+    *(f"plugin.meta_{purpose}_connected" for purpose in ("leads", "messenger", "instagram")),
+    *("quote.approved", "quote.approval_rejected"),
+    *(
+        f"company.{kind}_{end}"
+        for kind in ("restore_new", "restore_replace", "sandbox_copy", "sandbox_reset")
+        for end in ("done", "failed")
+    ),
+    "company.sandbox_delete_done",
+    "company.sandbox_delete_failed",
+    *STORE_ACTIONS.values(),
+]
+
+
+def _recorded_actions() -> set[str]:
+    """Every action name written as text in a call that records to the trail."""
+    shaped = re.compile(r"^[a-z_]+(\.[a-z_]+)+$")
+
+    def texts(node: ast.expr) -> list[str]:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return [node.value]
+        if isinstance(node, ast.IfExp):
+            return texts(node.body) + texts(node.orelse)
+        return []
+
+    found: set[str] = set()
+    for path in (Path(__file__).parent.parent / "janus_api").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            name = name or (node.func.id if isinstance(node.func, ast.Name) else "")
+            if name in ("record", "record_coalesced", "_audit"):
+                found |= {t for arg in node.args for t in texts(arg) if shaped.match(t)}
+    return found
+
+
+def test_every_recorded_action_reads_as_words_under_its_area() -> None:
+    actions = (_recorded_actions() | set(BUILT_ACTIONS)) - set(QUIET)
+    assert len(actions) > 400
+    assert sorted(a for a in actions if a not in WORDS) == []
+    assert sorted(a for a in actions if _area(a) == "other") == []
