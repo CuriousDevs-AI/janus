@@ -254,7 +254,9 @@ async def test_invoice_questions_get_finance_figures_or_where_to_look_never_none
         client, owner.headers, "Which customers have unpaid invoices and how much do they owe?"
     )
     assert asked["mode"] == "rules" and asked["intent"] == "invoices"
-    assert asked["answer"] == "1 invoice unpaid, ₹10,000 in all; 1 is past due, ₹10,000.", asked
+    assert asked["answer"] == (
+        "All customers: 1 invoice unpaid, ₹10,000 in all; 1 is past due, ₹10,000."
+    ), asked
     assert [(i["label"], i["detail"]) for i in asked["items"]] == [
         (f"{number} · Kavya Rao", "₹10,000 due since 31 Oct 2026")
     ]
@@ -264,3 +266,77 @@ async def test_invoice_questions_get_finance_figures_or_where_to_look_never_none
     # Overdue follow-ups are still the CRM's own question.
     assert assistant.intent_of("overdue follow-ups per rep") == "followups"
     assert not assistant.INVOICE_WORDS.search("what follow-ups are overdue today")
+    # Deal terms are the CRM's: "payment terms" is not a question about invoices.
+    assert not assistant.INVOICE_WORDS.search("which deals have payment terms pending")
+
+
+async def test_a_question_naming_a_customer_gets_that_customers_dues(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from janus_api.crm import assistant
+
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    rep_id = (await client.get("/v1/me", headers=rep)).json()["user"]["id"]
+    leads = {}
+    for name, company in [("Meera Shah", "Shah Fabrics"), ("Mrs Meera Shah Iyer", "")]:
+        made = await client.post(
+            "/v1/leads",
+            headers={**owner.headers, "Idempotency-Key": f"lead-{name}"},
+            json={"name": name, "phone": f"98765{len(leads):05d}", "company": company},
+        )
+        assert made.status_code == 201, made.text
+        leads[name] = made.json()
+    for key, (customer, company, rupees) in enumerate(
+        [("Meera Shah", "Shah Fabrics", 4000), ("Mrs Meera Shah Iyer", "", 9000)]
+    ):
+        raised = await client.post(
+            "/v1/finance/invoices",
+            headers={**owner.headers, "Idempotency-Key": f"ask-dues-{key}"},
+            json={
+                "customer": customer,
+                "customer_company": company,
+                "invoice_date": "2026-10-01",
+                "due_date": "2026-10-31",
+                "same_state": True,
+                "lines": [
+                    {
+                        "item": "Cloth",
+                        "hsn": "5007",
+                        "qty": 1,
+                        "rate_paise": rupees * 100,
+                        "gst_rate": 0,
+                    }
+                ],
+            },
+        )
+        assert raised.status_code == 201, raised.text
+    meera = leads["Meera Shah"]["customerId"]
+    account = (await client.get(f"/v1/contacts/{meera}/account", headers=owner.headers)).json()
+    assert account["due"] == "4000.00"
+
+    # The named customer's own dues, as their Account tab has them, not the company's total.
+    asked = await _ask(client, owner.headers, "How much does Meera Shah owe us?")
+    assert asked["intent"] == "invoices"
+    assert asked["answer"] == "Meera Shah owes ₹4,000; 1 is past due, ₹4,000.", asked
+    assert [i["detail"] for i in asked["items"]] == ["₹4,000 due since 31 Oct 2026"]
+    # The longer name held in the question is the customer meant.
+    longer = await _ask(client, owner.headers, "Kya Mrs Meera Shah Iyer ka payment baaki hai?")
+    assert longer["answer"].startswith("Mrs Meera Shah Iyer owes ₹9,000;"), longer
+    # Nobody named: every customer, and the answer says so.
+    every = await _ask(client, owner.headers, "Which customers have unpaid invoices?")
+    assert every["answer"].startswith("All customers: 2 invoices unpaid, ₹13,000 in all"), every
+
+    # Her salesperson learns what her Account tab tells them: past due, no amounts.
+    assigned = await client.post(
+        "/v1/leads/assign",
+        headers=owner.headers,
+        json={"leadIds": [leads["Meera Shah"]["id"]], "ownerId": rep_id},
+    )
+    assert assigned.status_code == 200, assigned.text
+    told = await _ask(client, rep, "How much does Meera Shah owe us?")
+    assert told["answer"].startswith("Meera Shah has 1 invoice past due, the oldest by"), told
+    assert "₹" not in told["answer"] and told["items"] == []
+    # A customer out of the rep's reach is not named to them: the general answer, no figures.
+    hidden = await _ask(client, rep, "How much does Mrs Meera Shah Iyer owe us?")
+    assert hidden["answer"] == assistant.NO_INVOICES_FOR_ROLE, hidden

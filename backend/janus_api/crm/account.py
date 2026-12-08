@@ -25,17 +25,18 @@ def _rupees(paise: int) -> str:
     return f"{paise / 100:.2f}"
 
 
-async def account(
+async def figures(
     db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], contact_id: int
-) -> schemas.CustomerAccountOut:
-    # Raises not found where this person cannot see the customer.
+) -> finance.CustomerAccount | None:
+    """The customer's account in paise, whatever the role; None when Finance has nothing for them.
+    Raises not found where this person cannot see the customer."""
     contact = await service.get_contact(db, tenant_id, user_id, permissions, contact_id)
     deals = await db.scalars(
         select(Deal.id)
         .join(Lead, (Lead.tenant_id == Deal.tenant_id) & (Lead.id == Deal.lead_id))
         .where(Deal.tenant_id == tenant_id, Lead.contact_id == contact_id)
     )
-    found = await finance.customer_account(
+    return await finance.customer_account(
         db,
         tenant_id,
         {str(deal) for deal in deals.all()},
@@ -43,6 +44,12 @@ async def account(
         datetime.now(IST).date(),
         contact_id=contact_id,
     )
+
+
+async def account(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], contact_id: int
+) -> schemas.CustomerAccountOut:
+    found = await figures(db, tenant_id, user_id, permissions, contact_id)
     full = bool(MONEY & set(permissions))
     if found is None:
         return schemas.CustomerAccountOut(full=full, invoices=0)
