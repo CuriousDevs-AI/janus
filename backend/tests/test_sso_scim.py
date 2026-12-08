@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from janus_api.auth.two_step import code_at, current_step
+from janus_api.business import webhooks
 from janus_api.core.errors import ApiError
 from janus_api.sso import saml
 from janus_api.sso import service as sso_service
@@ -239,6 +240,63 @@ async def add_and_verify(
     )
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def test_metadata_url_is_fetched_only_from_a_public_address(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    dns: dict[str, list[str]],
+    idp: FakeIdp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked_up = {"idp.acme-test.in": ["93.184.216.34"], "inside.acme-test.in": ["10.0.0.5"]}
+
+    async def resolve(host: str, port: int) -> list[str]:
+        return looked_up.get(host, ["127.0.0.1"])
+
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path == "/gone":
+            return httpx.Response(404, text="not here")
+        return httpx.Response(200, content=idp.metadata().encode())
+
+    monkeypatch.setattr(webhooks, "RESOLVE", resolve)
+    monkeypatch.setattr(webhooks, "TRANSPORT", httpx.MockTransport(answer))
+    # Never called, in any environment: plain http, loopback in all its spellings, inside names.
+    for url in (
+        "http://idp.acme-test.in/metadata",
+        "https://localhost:8011/x",
+        "https://localhost.:8011/x",
+        "https://127.0.0.1:8011/x",
+        "https://127.1:8011/x",
+        "https://inside.acme-test.in/metadata",
+    ):
+        with pytest.raises(ApiError) as refused:
+            await sso_service._fetch_metadata(url)
+        assert refused.value.message.startswith("The metadata URL must be a public"), url
+    with pytest.raises(ApiError) as missing:
+        await sso_service._fetch_metadata("https://idp.acme-test.in/gone")
+    assert missing.value.code == "metadata_unreachable" and "404" not in missing.value.message
+    assert [str(request.url.host) for request in sent] == ["93.184.216.34"]
+
+    # A public address loads, asked of the address that was checked, under its own name.
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    await add_and_verify(client, owner, dns, "acme-test.in")
+    saved = await client.patch(
+        "/v1/security/sso",
+        headers=owner.headers,
+        json={
+            "provider": "saml",
+            "samlMetadataUrl": "https://idp.acme-test.in/metadata",
+            "password": PASSWORD,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["saml"]["idpEntityId"] == IDP
+    assert sent[-1].url.host == "93.184.216.34"
+    assert sent[-1].headers["host"] == "idp.acme-test.in"
 
 
 async def test_domain_verification_is_honest_and_unique(

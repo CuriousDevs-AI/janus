@@ -15,7 +15,6 @@ How a sign-in goes:
 
 import asyncio
 import hmac
-import ipaddress
 import re
 import secrets
 from datetime import timedelta
@@ -28,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth import schemas as auth_schemas
 from janus_api.auth.models import Session, User
+from janus_api.business import webhooks
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import digest, now
@@ -209,28 +209,33 @@ async def view(
 
 
 async def _fetch_metadata(url: str) -> bytes:
-    production = get_settings().environment == "production"
-    if not url.startswith("https://") and (production or not url.startswith("http://")):
-        raise ApiError("validation_error", "The metadata URL must start with https://.", 422)
-    host = httpx.URL(url).host
+    """The IdP's metadata from a public https address only, in every environment: the name is
+    looked up and refused when it points inside, and the request goes to the address checked (as
+    a workflow webhook). What answered is not repeated back."""
     try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        address = None
-    if production and (host in ("localhost",) or (address is not None and not address.is_global)):
-        raise ApiError("validation_error", "The metadata URL must be a public address.", 422)
-    try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
-            response = await client.get(url, headers={"Accept": "application/xml"})
-    except httpx.HTTPError as error:
+        host, target, host_header = await webhooks.pinned(url)
+    except webhooks.WebhookError as error:
         raise ApiError(
-            "metadata_unreachable", "Janus could not download the metadata from that URL.", 422
+            "validation_error",
+            "The metadata URL must be a public https:// address. Or paste the XML instead.",
+            422,
         ) from error
-    if response.status_code != 200:
+    try:
+        async with httpx.AsyncClient(
+            timeout=10, transport=webhooks.TRANSPORT, follow_redirects=False, trust_env=False
+        ) as client:
+            response = await client.get(
+                target,
+                headers={"Host": host_header, "Accept": "application/xml"},
+                extensions={"sni_hostname": host},
+            )
+    except httpx.HTTPError:
+        response = None
+    if response is None or response.status_code != 200:
         raise ApiError(
             "metadata_unreachable",
-            f"The metadata URL answered {response.status_code}. Check the address, or paste the"
-            " XML instead.",
+            "Janus could not download the metadata from that URL. Check the address, or paste"
+            " the XML instead.",
             422,
         )
     return response.content[: saml.MAX_XML_BYTES + 1]
