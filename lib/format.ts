@@ -175,6 +175,11 @@ function relativeDay(day: string, now: Date): string {
 }
 
 /** A plain number with the company's grouping (12,34,567 for en-IN). */
+/** A count with its noun, singular for exactly one: "1 claim", "0 claims", "2 leave requests". */
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
 export function formatNumber(value: number | string | null | undefined, options: Intl.NumberFormatOptions = {}, empty = ""): string {
   if (value === null || value === undefined || value === "") return empty;
   const n = Number(value);

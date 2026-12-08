@@ -10,6 +10,7 @@ import { workspaceHref } from "@/components/shared/stat-tile";
 import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { plural } from "@/lib/format";
 import { day, inr, todayIst, usePortfolioApi, type PortfolioCompany, type PortfolioRetention, type PortfolioTrends } from "@/features/portfolio";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
@@ -213,9 +214,9 @@ export function WinBack({ company }: { company: PortfolioCompany }) {
   return <section className={card} aria-label="Customers to win back">
     <h3 className="flex items-center gap-2 text-sm font-semibold"><UserRoundX className="size-4 text-muted-foreground" aria-hidden />Customers to win back</h3>
     {retention.loading && !mine ? <p className="mt-3 text-sm text-muted-foreground">Loading customers…</p>
-      : !mine || mine.before === 0 ? <p className="mt-3 text-sm text-muted-foreground">This needs a year of sales to compare. {mine?.new ? `${mine.new} customers bought in the last twelve months.` : "It fills in as invoices build up."}</p>
+      : !mine || mine.before === 0 ? <p className="mt-3 text-sm text-muted-foreground">This needs a year of sales to compare. {mine?.new ? `${plural(mine.new, "customer")} bought in the last twelve months.` : "It fills in as invoices build up."}</p>
       : <>
-        <p className="mt-1 text-xs text-muted-foreground">Of {mine.before} customers who bought in the twelve months before last, {mine.kept} bought again in the last twelve{mine.rate !== null ? ` (${mine.rate}%)` : ""}. {mine.new} new {mine.new === 1 ? "customer" : "customers"} joined.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Of {plural(mine.before, "customer")} who bought in the twelve months before last, {mine.kept} bought again in the last twelve{mine.rate !== null ? ` (${mine.rate}%)` : ""}. {plural(mine.new, "new customer")} joined.</p>
         {mine.lost.length === 0 ? <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground"><CircleCheck className="size-4 text-success" aria-hidden />Every customer from the year before bought again.</p>
           : <ul className="mt-3 flex flex-col divide-y divide-border">{[...mine.lost].sort((a, b) => n(b.salesBefore) - n(a.salesBefore)).slice(0, 5).map((item) => <li key={item.name} className="flex items-center justify-between gap-3 py-2.5">
             <div className="min-w-0"><p className="truncate text-sm font-medium">{item.name}</p><p className="text-xs text-muted-foreground">Bought {inr(n(item.salesBefore))} · last on {day(item.lastBought)}</p></div>

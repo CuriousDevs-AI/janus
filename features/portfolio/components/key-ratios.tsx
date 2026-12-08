@@ -3,7 +3,7 @@
 import { StatTile } from "@/components/shared/stat-tile";
 import { HIDDEN_FOR_ROLE, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { CustomerFigures, PortfolioCompany, SalesRatios } from "@/features/portfolio/types";
-import { formatDate } from "@/lib/format";
+import { formatDate, plural } from "@/lib/format";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
 const pct = (value: number | null | undefined) => (value == null ? "—" : `${value}%`);
@@ -36,8 +36,8 @@ export function KeyRatios({ company, financeHref, salesHref }: { company: Portfo
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Customers · {twelveMonths(kept)}</h3>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile label="Customers" value={String(kept.customers)} detail={`${kept.new} new · ${kept.repeatCustomers} bought in two or more months (${pct(kept.repeatRate)})`} href={financeHref} />
-        <StatTile label="Churn" value={pct(kept.churnRate)} detail={kept.before ? `${kept.before - kept.kept} of ${kept.before} customers from the year before stopped buying · ${pct(kept.retentionRate)} kept` : "No customers on record for the year before"} tone={churnHigh(kept) ? "warning" : undefined} href="/portfolio?view=analytics#an-kept" />
-        <StatTile label="Revenue per customer" value={kept.revenuePerCustomer ? inr(n(kept.revenuePerCustomer)) : "—"} detail={`${inr(n(kept.sales))} sales before GST ÷ ${kept.customers} customers`} href={financeHref} />
+        <StatTile label="Churn" value={pct(kept.churnRate)} detail={kept.before ? `${kept.before - kept.kept} of ${plural(kept.before, "customer")} from the year before stopped buying · ${pct(kept.retentionRate)} kept` : "No customers on record for the year before"} tone={churnHigh(kept) ? "warning" : undefined} href="/portfolio?view=analytics#an-kept" />
+        <StatTile label="Revenue per customer" value={kept.revenuePerCustomer ? inr(n(kept.revenuePerCustomer)) : "—"} detail={`${inr(n(kept.sales))} sales before GST ÷ ${plural(kept.customers, "customer")}`} href={financeHref} />
         <StatTile label="Largest customer" value={pct(kept.topShare)} detail={kept.topCustomer ? `of sales: ${kept.topCustomer} · five largest ${pct(kept.top5Share)}` : "No sales yet"} tone={concentrated(kept) ? "warning" : undefined} href={financeHref} />
       </div>
     </div>}
