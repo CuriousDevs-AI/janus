@@ -9,11 +9,23 @@ from fastapi.responses import Response
 from janus_api.auth import schemas as auth_schemas
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_device, request_ip, require
+from janus_api.core.errors import ApiError
 from janus_api.sso import schemas, service
 
 router = APIRouter(prefix="/v1", tags=["Single sign-on"])
 SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
 MemberManager = Annotated[Actor, Depends(require("members:manage"))]
+
+
+async def _scim_manager(actor: MemberManager) -> Actor:
+    """A SCIM token adds and removes people (members:manage) and is a sign-in setting, listed
+    and revoked only on Sign-in & security (settings:manage): it takes both."""
+    if "settings:manage" not in actor.permissions:
+        raise ApiError("forbidden", "You do not have permission for this action.", 403)
+    return actor
+
+
+ScimManager = Annotated[Actor, Depends(_scim_manager)]
 
 
 @router.get("/security/sso", response_model=schemas.SsoSettingsOut)
@@ -67,7 +79,7 @@ async def remove_domain(
 
 @router.post("/security/scim-tokens", response_model=schemas.ScimTokenCreated, status_code=201)
 async def create_scim_token(
-    data: schemas.ScimTokenCreate, actor: MemberManager, db: Db, request: Request
+    data: schemas.ScimTokenCreate, actor: ScimManager, db: Db, request: Request
 ) -> schemas.ScimTokenCreated:
     """A new SCIM token, shown this once."""
     return await service.create_scim_token(
@@ -77,7 +89,7 @@ async def create_scim_token(
 
 @router.delete("/security/scim-tokens/{token_id}", response_model=auth_schemas.Message)
 async def revoke_scim_token(
-    token_id: auth_schemas.Identifier, actor: MemberManager, db: Db, request: Request
+    token_id: auth_schemas.Identifier, actor: ScimManager, db: Db, request: Request
 ) -> auth_schemas.Message:
     return await service.revoke_scim_token(
         db, actor.user, actor.session.tenant_id, token_id, request_ip(request)

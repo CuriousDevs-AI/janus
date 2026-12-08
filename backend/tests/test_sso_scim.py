@@ -849,6 +849,33 @@ async def test_scim_tokens_are_per_company_and_revocable(
     assert (await client.get("/scim/v2/Users", headers=bearer(token_a))).status_code == 401
 
 
+async def test_scim_tokens_need_the_sign_in_settings_as_well_as_people(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "People admin", "permissions": ["members:manage"]},
+    )
+    assert role.status_code == 201, role.text
+    people = await accept_new(
+        client, await invite(client, mailbox, owner, "people@example.com", role.json()["name"])
+    )
+    await scim_token(client, owner)
+    listed = (await client.get("/v1/security/sso", headers=owner.headers)).json()["scimTokens"]
+    # Without Sign-in & security they cannot see tokens, so they cannot make or revoke one.
+    assert (await client.get("/v1/security/sso", headers=people)).status_code == 403
+    made = await client.post("/v1/security/scim-tokens", headers=people, json={"label": "HR"})
+    assert made.status_code == 403
+    revoke = await client.delete(f"/v1/security/scim-tokens/{listed[0]['id']}", headers=people)
+    assert revoke.status_code == 403
+    # The Owner (and an Admin) still can.
+    assert (
+        await client.post("/v1/security/scim-tokens", headers=owner.headers, json={"label": "HR"})
+    ).status_code == 201
+
+
 async def test_sso_still_asks_for_the_two_step_code(
     client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]], idp: FakeIdp
 ) -> None:
