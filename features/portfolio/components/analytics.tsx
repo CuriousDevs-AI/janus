@@ -14,15 +14,13 @@ import { Section, SectionNav } from "@/features/portfolio/components/section-nav
 import { Delta, GroupLine, SalesHeatmap } from "@/features/portfolio/components/market";
 import { sells } from "@/features/portfolio/lib/business";
 import { groupBooks, outsideSales, RATE_MINIMUM, total, winRate, winRateText } from "@/features/portfolio/lib/companies";
-import { change, healthName, HIDDEN_FOR_ROLE, inr, inrExact } from "@/features/portfolio/lib/format";
+import { axisInr, change, healthName, HIDDEN_FOR_ROLE, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { PortfolioCompany, PortfolioPeriod, PortfolioTrends } from "@/features/portfolio/types";
 
 const n = (value: string | number | null | undefined) => Number(value ?? 0);
 const percent = (part: number, whole: number) => whole ? Math.round((part / whole) * 100) : null;
 const axis = { fontSize: 11, fill: "var(--muted-foreground)" };
 const tooltipStyle = { contentStyle: { borderRadius: 8, border: "1px solid var(--border)", fontSize: 12 }, labelStyle: { fontWeight: 600 } };
-/** Short rupees for an axis: ₹4.2L, ₹1.3Cr, ₹12K. */
-const axisInr = (value: number) => Math.abs(value) >= 1e7 ? `₹${(value / 1e7).toFixed(1)}Cr` : Math.abs(value) >= 1e5 ? `₹${(value / 1e5).toFixed(1)}L` : Math.abs(value) >= 1e3 ? `₹${Math.round(value / 1e3)}K` : `₹${value}`;
 const sourceName = (source: string) => ({ webhook: "Website and forms", whatsapp: "WhatsApp", csv: "Imported file", manual: "Added by hand", api: "API", phone_call: "Phone calls", embed: "Website form" } as Record<string, string>)[source] ?? source.replace(/_/g, " ");
 
 /** Comparison and trends across the companies: how each is moving, against the others and itself. */

@@ -14,7 +14,7 @@ import { SectionCard } from "@/components/settings/section-ui";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import { businessName, salesName, sells } from "@/features/portfolio/lib/business";
 import { outsideSales } from "@/features/portfolio/lib/companies";
-import { inr } from "@/features/portfolio/lib/format";
+import { axisInr, inr } from "@/features/portfolio/lib/format";
 import { palette } from "@/features/portfolio/components/figures";
 import type { PortfolioCompany, PortfolioTrends } from "@/features/portfolio/types";
 import { companyDay, formatDate } from "@/lib/format";
@@ -22,7 +22,6 @@ import { companyDay, formatDate } from "@/lib/format";
 type Point = PortfolioTrends["companies"][number]["points"][number];
 const n = (value: string | number | null | undefined) => Number(value ?? 0);
 const axis = { fontSize: 11, fill: "var(--muted-foreground)" };
-const axisInr = (value: number) => Math.abs(value) >= 1e7 ? `₹${(value / 1e7).toFixed(1)}Cr` : Math.abs(value) >= 1e5 ? `₹${(value / 1e5).toFixed(1)}L` : Math.abs(value) >= 1e3 ? `₹${Math.round(value / 1e3)}K` : `₹${value}`;
 const UP = "var(--success)";
 const DOWN = "var(--danger)";
 

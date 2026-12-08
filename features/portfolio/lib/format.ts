@@ -2,6 +2,12 @@
 import { companyDay, currencySymbol, formatDate, formatDateTime, formatMoney, formatNumber, formatSettings } from "@/lib/format";
 
 /** Rupees the way an Indian owner reads them: ₹12,500 below a lakh, then ₹4.2L and ₹1.3Cr. */
+/** Short rupees for a chart axis, one decimal so the ticks line up: ₹4.2L, ₹1.3Cr, ₹12K; a loss −₹45.0L. */
+export function axisInr(value: number): string {
+  if (value < 0) return `−${axisInr(-value)}`;
+  return value >= 1e7 ? `₹${(value / 1e7).toFixed(1)}Cr` : value >= 1e5 ? `₹${(value / 1e5).toFixed(1)}L` : value >= 1e3 ? `₹${Math.round(value / 1e3)}K` : `₹${value}`;
+}
+
 export function inr(value: number): string {
   // Lakh and crore are Indian units: other number styles get their own short form (₹4.2M).
   if (formatSettings().locale !== "en-IN") return formatMoney(value, { compact: true, decimals: 0 });
