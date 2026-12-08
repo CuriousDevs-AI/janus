@@ -35,6 +35,30 @@ def _chat(content: str) -> httpx.Response:
     )
 
 
+async def test_a_plan_step_is_kept_under_its_title_and_can_be_dropped(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    company = str(owner.tenant_id)
+    title = "Plan · won-not-invoiced · 2027-01-07"
+    body = "Plan to 7 Jan 2027: Invoice every won deal within a day of winning it."
+    added = await client.post(
+        "/v1/portfolio/knowledge",
+        headers=owner.headers,
+        json={"companyId": company, "kind": "fact", "title": title, "body": body},
+    )
+    assert added.status_code == 201, added.text
+    # The Advisor finds its plan steps by their title, after a reload too.
+    listed = (await client.get("/v1/portfolio/knowledge", headers=owner.headers)).json()
+    [step] = [item for item in listed if item["kind"] == "fact"]
+    assert (step["title"], step["body"], step["status"]) == (title, body, "approved")
+    dropped = await client.delete(
+        f"/v1/portfolio/companies/{company}/knowledge/{step['id']}", headers=owner.headers
+    )
+    assert dropped.status_code == 204, dropped.text
+    assert (await client.get("/v1/portfolio/knowledge", headers=owner.headers)).json() == []
+
+
 async def test_a_model_answers_only_from_the_portfolio_and_cites_it(
     client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
