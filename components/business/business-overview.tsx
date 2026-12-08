@@ -48,8 +48,10 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
     && [books!.netSales, books!.costs, now.collected, money!.receivable].every((value) => n(value) === 0);
   const profit = profitAfterSalaries(company, period);
   const cash = company.cash;
-  // One or two closed deals make no win rate ("100%" from one deal); Analytics waits for RATE_MINIMUM too.
-  const winRate = company.crm.wonDeals + company.crm.lostDeals >= RATE_MINIMUM ? Math.round((company.crm.wonDeals / (company.crm.wonDeals + company.crm.lostDeals)) * 100) : null;
+  // The period's win rate, as the Win rate tile below shows it; one or two closed deals make no win
+  // rate ("100%" from one deal), so it waits for RATE_MINIMUM as Analytics does.
+  const closed = company.sales?.current;
+  const winRate = closed && closed.won + closed.lost >= RATE_MINIMUM ? closed.winRate : null;
   // Follow-ups from CRM & Sales; servers before them leave the counts out.
   const calls = company.crm as typeof company.crm & { followUpsToday?: number; followUpsOverdue?: number };
   const topSource = [...company.leadSources].sort((a, b) => b.current - a.current)[0];
