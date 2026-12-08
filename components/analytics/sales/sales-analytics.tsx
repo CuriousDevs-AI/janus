@@ -402,7 +402,7 @@ export function FunnelCard() {
   const funnel = usePart<AnalyticsFunnel>("funnel");
   const f = funnel.data;
   return (
-    <Card title="Conversion funnel" definition="funnel" description="This period's leads by how far each has got by today."
+    <Card title="Conversion funnel" definition="funnel" description="This period's leads by the furthest stage each has reached by today: Contacted counts every lead moved to Contacted or later."
       loading={funnel.loading && !f} error={funnel.error} onRetry={funnel.reload} empty={f && f.steps[0].count === 0 ? "No leads came in during this period." : false}>
       {f && <>
         <BarList rows={f.steps.map((step) => ({
@@ -410,7 +410,7 @@ export function FunnelCard() {
           note: step.key === "leads" ? undefined : `${pct(step.pctOfLeads)} of leads${step.pctOfPrevious !== null ? ` · ${pct(step.pctOfPrevious)} of step before` : ""}`,
           drill: { metric: "funnel", bucket: step.key, title: `Funnel: ${step.label}` },
         }))} />
-        <p className="mt-3 text-xs text-muted-foreground">Lost so far: <DrillLink target={{ metric: "funnel", bucket: "lost", title: "Funnel: lost" }} className="font-medium text-foreground">{count(f.lost)}</DrillLink>{f.lostPrevious !== null && ` · ${count(f.lostPrevious)} in the comparison period`}. A recent period has had less time to close.</p>
+        <p className="mt-3 text-xs text-muted-foreground">Of these leads, lost so far: <DrillLink target={{ metric: "funnel", bucket: "lost", title: "Funnel: lost" }} className="font-medium text-foreground">{count(f.lost)}</DrillLink>{f.lostPrevious !== null && ` · ${count(f.lostPrevious)} in the comparison period`}. A recent period has had less time to close.</p>
       </>}
     </Card>
   );
@@ -428,7 +428,7 @@ function ResponseTab() {
   return (
     <div className="flex flex-col gap-4">
       <div className={cn("grid grid-cols-2 gap-2 lg:grid-cols-3 xl:grid-cols-6", response.loading && r && "opacity-60")}>
-        <Kpi label="Speed to lead" definition="speed_to_lead" good="down" loading={loading} value={minutes(c?.speedMedianMinutes)} numeric={c?.speedMedianMinutes} previous={b ? b.speedMedianMinutes : undefined} previousText={minutes(b?.speedMedianMinutes)} detail={c ? `p90 ${minutes(c.speedP90Minutes)} · ${count(c.touched)} of ${count(c.leadsIn)} contacted` : undefined} drill={{ metric: "leads_in", title: "New leads (with first contact)" }} previousRange={prevRange} />
+        <Kpi label="Speed to lead" definition="speed_to_lead" good="down" loading={loading} value={minutes(c?.speedMedianMinutes)} numeric={c?.speedMedianMinutes} previous={b ? b.speedMedianMinutes : undefined} previousText={minutes(b?.speedMedianMinutes)} detail={c ? `p90 ${minutes(c.speedP90Minutes)} · ${count(c.touched)} of ${count(c.leadsIn)} new leads got a first call or message` : undefined} drill={{ metric: "leads_in", title: "New leads (with first contact)" }} previousRange={prevRange} />
         <Kpi label="Not yet contacted" definition="not_contacted" good="down" loading={loading} value={count(c?.notContacted)} numeric={c?.notContacted} previous={b?.notContacted} previousText={count(b?.notContacted)} drill={{ metric: "not_contacted", title: "Not yet contacted" }} previousRange={prevRange} />
         <Kpi label="First response" definition="frt" good="down" loading={loading} value={minutes(c?.frtMedianMinutes)} numeric={c?.frtMedianMinutes} previous={b ? b.frtMedianMinutes : undefined} previousText={minutes(b?.frtMedianMinutes)} detail={c ? `p90 ${minutes(c.frtP90Minutes)} · ${count(c.firstWaits)} new chats` : undefined} drill={{ metric: "frt", title: "First waits answered" }} previousRange={prevRange} />
         <Kpi label="Target met" definition="sla_met" loading={loading} value={pct(c?.slaMetPct)} numeric={c?.slaMetPct} previous={b ? b.slaMetPct : undefined} previousText={pct(b?.slaMetPct)} detail={c ? (c.slaMeasured ? `${count(c.slaMet)} of ${count(c.slaMeasured)} waits` : "No reply target set on your numbers") : undefined} drill={{ metric: "sla_measured", title: "Waits with a reply target" }} previousRange={prevRange} />
@@ -595,7 +595,7 @@ export function LossesCard({ top, onMore }: { top?: number; onMore?: () => void 
         ...(valueHidden ? [] : [{ label: "Value lost", numeric: true, cell: (r: LossLine) => inr(r.value, true) }]),
         ...(top ? [] : [{ label: "Lost at stage", cell: (r: LossLine) => r.stageAtLoss ?? DASH }]),
       ]} />
-      {total > 0 && top && <p className="mt-2 text-xs text-muted-foreground">{count(total)} lost in all.</p>}
+      {total > 0 && top && <p className="mt-2 text-xs text-muted-foreground">{count(total)} lost in the period, deals and leads together, whenever they came in.</p>}
     </Card>
   );
 }

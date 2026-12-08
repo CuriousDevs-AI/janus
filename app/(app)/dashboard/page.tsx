@@ -112,7 +112,7 @@ export default function DashboardPage() {
           </Card>
           <Card title="Response" description={`This month. Clock time, India.`} loading={!r && response.loading} error={response.error} onRetry={response.reload}>
             {r && <div className="grid grid-cols-3 gap-3">
-              <ResponseFigure label="Speed to lead" definition="speed_to_lead" value={minutes(r.current.speedMedianMinutes)} detail={`${count(r.current.touched)} of ${count(r.current.leadsIn)} contacted`} />
+              <ResponseFigure label="Speed to lead" definition="speed_to_lead" value={minutes(r.current.speedMedianMinutes)} detail={`${count(r.current.touched)} of ${count(r.current.leadsIn)} new leads got a first call or message`} />
               <ResponseFigure label="Chat first reply" definition="frt" value={minutes(r.current.frtMedianMinutes)} detail={`${count(r.current.firstWaits)} new chats`} />
               <ResponseFigure label="Target met" definition="sla_met" value={pct(r.current.slaMetPct)} detail={r.current.slaMeasured ? `${count(r.current.slaMet)} of ${count(r.current.slaMeasured)}` : "No reply target set"} />
             </div>}
