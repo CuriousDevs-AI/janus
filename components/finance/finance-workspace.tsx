@@ -3341,10 +3341,15 @@ interface DealInvoice { id: string; number: string; deal_ref: string | null; tot
 /** An invoice line being typed: a deal with no priced lines leaves the GST rate for the user to choose. */
 type DraftLine = Omit<InvoiceLine, "gstRate"> & { gstRate: number | null };
 
+/** A won CRM deal as Finance bills it, with what it sold; read through Finance, so no CRM access is needed. */
+interface DealToInvoice extends Pick<ApiDeal, "id" | "name" | "customerName" | "company" | "amount"> {
+  items: Pick<DealItem, "description" | "productName" | "quantity" | "unitPrice" | "lineTotal" | "hsn" | "unit" | "gstRate">[];
+}
+
 /** What a deal sold, as invoice lines: one per priced deal line with its HSN, unit, GST and discount;
  * a deal without lines is one line at its value. */
-function dealInvoiceLines(deal: ApiDeal, items: DealItem[]): DraftLine[] {
-  const priced = items.filter((item) => Number(item.unitPrice) > 0);
+function dealInvoiceLines(deal: DealToInvoice): DraftLine[] {
+  const priced = deal.items.filter((item) => Number(item.unitPrice) > 0);
   if (!priced.length) return [{ item: deal.name, hsn: "", qty: 1, rate: Number(deal.amount), gstRate: null }];
   return priced.map((item) => {
     const qty = Number(item.quantity), rate = Number(item.unitPrice);
@@ -3364,31 +3369,36 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   const [dueDays, setDueDays] = React.useState("30");
   const [lines, setLines] = React.useState<DraftLine[]>([{ item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }]);
   const [error, setError] = React.useState("");
-  // The company's deals with their figures, won first: choosing one fills in who and what is invoiced.
-  const crmDeals = useApi<ApiDeal[]>("/deals?limit=100&after_id=0");
+  // Won deals not invoiced yet, searched on the server: choosing one fills in who and what is invoiced.
+  // The deal this dialog was opened for stays offered even when it is already invoiced.
+  const [dealQuery, setDealQuery] = React.useState("");
+  const [dealSearch, setDealSearch] = React.useState("");
+  React.useEffect(() => { const t = setTimeout(() => setDealSearch(dealQuery.trim()), 250); return () => clearTimeout(t); }, [dealQuery]);
+  const crmDeals = useApi<DealToInvoice[]>(canCreate ? `/finance/deals?limit=50${dealSearch ? `&q=${encodeURIComponent(dealSearch)}` : ""}${initialDeal ? `&deal=${encodeURIComponent(initialDeal)}` : ""}` : null);
+  const [picked, setPicked] = React.useState<DealToInvoice | null>(null);
+  const offeredDeals = [...(picked && !crmDeals.data?.some((d) => d.id === picked.id) ? [picked] : []), ...(crmDeals.data ?? [])];
   // The invoices already raised against these deals, so a deal is not billed twice by accident.
-  const dealIds = (crmDeals.data ?? []).map((d) => d.id).join(",");
+  const dealIds = offeredDeals.map((d) => d.id).join(",");
   const billed = useApi<DealInvoice[]>(canCreate && dealIds ? `/finance/invoices?deals=${dealIds}&limit=500` : null);
   const billedFor = (id: string) => (billed.data ?? []).filter((invoice) => invoice.deal_ref === id);
-  const dealChoices = [...(crmDeals.data ?? [])].sort((a, b) => Number(b.stage === "won") - Number(a.stage === "won")).map((d) => ({ id: d.id, label: `${d.name} · ${d.customerName}${d.stage === "won" ? " · won" : ` · ${d.stage}`}${billedFor(d.id).length ? " · invoiced" : ""}` }));
+  const dealChoices = offeredDeals.map((d) => ({ id: d.id, label: `${d.name} · ${d.customerName} · won${billedFor(d.id).length ? " · invoiced" : ""}` }));
   const dealInvoices = dealId ? billedFor(dealId) : [];
   const [againFor, setAgainFor] = React.useState("");
   const chooseDeal = React.useCallback((id: string) => {
     setDealId(id);
-    const deal = crmDeals.data?.find((item) => item.id === id);
+    const deal = crmDeals.data?.find((item) => item.id === id) ?? (picked?.id === id ? picked : undefined);
+    setPicked(deal ?? null);
     if (!deal) return;
     setCustomer(deal.customerName);
     setCustomerCompany(deal.company ?? "");
-  }, [crmDeals.data]);
+  }, [crmDeals.data, picked]);
   const [chosenInitial, setChosenInitial] = React.useState(false);
   if (initialDeal && !chosenInitial && crmDeals.data) { setChosenInitial(true); chooseDeal(initialDeal); }
   // The chosen deal's lines replace the lines only while they are blank or still the last deal's.
-  const dealItems = useApi<DealItem[]>(dealId ? `/deals/${encodeURIComponent(dealId)}/items` : null);
   const [filled, setFilled] = React.useState<{ dealId: string; lines: DraftLine[] | null }>({ dealId: "", lines: null });
-  if (dealId && dealId !== filled.dealId && dealItems.data) {
-    const deal = crmDeals.data?.find((item) => item.id === dealId);
+  if (dealId && dealId !== filled.dealId && picked?.id === dealId) {
     const untouched = lines === filled.lines || (lines.length === 1 && !lines[0].item.trim() && !lines[0].rate);
-    const next = deal && untouched ? dealInvoiceLines(deal, dealItems.data) : null;
+    const next = untouched ? dealInvoiceLines(picked) : null;
     setFilled({ dealId, lines: next });
     if (next) setLines(next);
   }
@@ -3423,7 +3433,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-customer">Customer</Label><Input id="inv-customer" value={customer} onChange={(e) => setCustomer(e.target.value)} /></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-company">Company</Label><Input id="inv-company" value={customerCompany} onChange={(e) => setCustomerCompany(e.target.value)} /></div>
-          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-deal">CRM deal (optional)</Label><select id="inv-deal" className={selectClass} value={dealId} onChange={(e) => chooseDeal(e.target.value)}><option value="">None</option>{dealChoices.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}</select></div>
+          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-deal">Won CRM deal (optional)</Label><Input aria-label="Find a won deal" placeholder="Find a deal or customer" value={dealQuery} onChange={(e) => setDealQuery(e.target.value)} /><select id="inv-deal" className={selectClass} value={dealId} onChange={(e) => chooseDeal(e.target.value)}><option value="">None</option>{dealChoices.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}</select></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-supply">Place of supply</Label><select id="inv-supply" className={selectClass} value={sameState ? "same" : "other"} onChange={(e) => setSameState(e.target.value === "same")}><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-due">Payment due in (days)</Label><Input id="inv-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} /></div>
         </div>

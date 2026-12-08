@@ -327,6 +327,72 @@ def _replayed(row_matches: bool) -> None:
         )
 
 
+class DealLineOut(BaseModel):
+    description: str
+    productName: str | None
+    quantity: str
+    unitPrice: str
+    lineTotal: str
+    hsn: str | None
+    unit: str | None
+    gstRate: str
+
+
+class DealToInvoiceOut(BaseModel):
+    id: str
+    name: str
+    customerName: str
+    company: str
+    amount: str
+    stage: Literal["won"] = "won"
+    items: list[DealLineOut]
+
+
+@router.get("/deals", response_model=list[DealToInvoiceOut])
+async def deals_to_invoice(
+    actor: Billing,
+    db: Db,
+    q: Annotated[str, Query(max_length=100)] = "",
+    limit: Annotated[int, Query(ge=1, le=50)] = 50,
+    after_id: Annotated[int, Query(ge=0)] = 0,
+    deal: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+) -> list[DealToInvoiceOut]:
+    """Won CRM deals not invoiced yet, with their customer and priced lines, for whoever raises
+    invoices: Finance needs no CRM access to bill a won deal. `deal` adds that won deal even if
+    it is invoiced (a further part of it)."""
+    rows = await crm_overview.deals_to_invoice(
+        db,
+        actor.session.tenant_id,
+        search=q.strip() or None,
+        after_id=after_id,
+        limit=limit,
+        also=deal,
+    )
+    return [
+        DealToInvoiceOut(
+            id=str(row.id),
+            name=row.name,
+            customerName=row.customer,
+            company=row.company,
+            amount=format(row.amount, ".2f"),
+            items=[
+                DealLineOut(
+                    description=line.description,
+                    productName=line.product,
+                    quantity=format(line.quantity, ".2f"),
+                    unitPrice=format(line.unit_price, ".2f"),
+                    lineTotal=format(line.taxable, ".2f"),
+                    hsn=line.hsn,
+                    unit=line.unit,
+                    gstRate=format(line.gst_rate, ".2f"),
+                )
+                for line in row.lines
+            ],
+        )
+        for row in rows
+    ]
+
+
 @router.get("/invoices", response_model=list[InvoiceOut])
 async def list_invoices(
     actor: Billing,

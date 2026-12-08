@@ -10,7 +10,19 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import Date, Numeric, Select, and_, cast, func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Date,
+    Numeric,
+    Select,
+    SQLColumnExpression,
+    String,
+    and_,
+    cast,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.names import document_key, party_key
@@ -879,6 +891,18 @@ async def invoiced_deals(db: AsyncSession, tenant_id: int) -> set[str]:
         )
     )
     return {str(ref) for ref in rows if ref}
+
+
+def deal_invoiced(tenant_id: int, deal_id: SQLColumnExpression[int]) -> ColumnElement[bool]:
+    """True where a CRM deal (by id) has an invoice raised against it."""
+    return (
+        select(FinanceInvoice.id)
+        .where(
+            FinanceInvoice.tenant_id == tenant_id,
+            FinanceInvoice.deal_ref == cast(deal_id, String),
+        )
+        .exists()
+    )
 
 
 async def invoices_for_quotes(

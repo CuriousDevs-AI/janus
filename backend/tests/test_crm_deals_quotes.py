@@ -330,6 +330,45 @@ async def test_a_quote_whose_deal_is_invoiced_is_not_invoiced_again(
     assert [row["number"] for row in invoices] == [number]
 
 
+async def test_finance_bills_a_won_deal_without_crm_access(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    won_id = await _deal(client, owner, "billable-1")
+    await _items(client, owner.headers, won_id)
+    quote = (
+        await client.post(
+            f"/v1/deals/{won_id}/quote", headers=owner.headers, json={"sameState": True}
+        )
+    ).json()
+    await client.patch(f"/v1/quotes/{quote['id']}", headers=owner.headers, json=YES)
+    open_id = await _deal(client, owner, "billable-2")
+    finance = await accept_new(
+        client, await invite(client, mailbox, owner, "fm@example.com", "finance_manager")
+    )
+    assert (await client.get("/v1/deals", headers=finance)).status_code == 403
+
+    offered = (await client.get("/v1/finance/deals", headers=finance)).json()
+    assert [d["id"] for d in offered] == [won_id]
+    assert [(i["hsn"], i["lineTotal"]) for i in offered[0]["items"]] == [
+        ("9403", "1800.00"),
+        ("996511", "10.20"),
+    ]
+    assert (await client.get("/v1/finance/deals?q=nobody", headers=finance)).json() == []
+
+    today = date.today().isoformat()
+    made = await client.post(
+        f"/v1/finance/invoices/from-quote/{quote['id']}",
+        headers=finance,
+        json={"invoice_date": today, "due_date": today},
+    )
+    assert made.status_code == 201, made.text
+    assert (await client.get("/v1/finance/deals", headers=finance)).json() == []
+    again = (await client.get(f"/v1/finance/deals?deal={won_id}", headers=finance)).json()
+    assert [d["id"] for d in again] == [won_id]
+    assert (await client.get(f"/v1/finance/deals?deal={open_id}", headers=finance)).json() == []
+
+
 async def test_an_invoice_needs_hsn_codes(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
     """The company is not GST-registered here, so the quote may be accepted without codes; the
     invoice still needs them, and they are added on the accepted quote (test_crm_quotes.py)."""
