@@ -149,6 +149,9 @@ class FieldPolicy:
 
 
 OPEN = FieldPolicy()
+# Someone with no active membership here (disabled, removed, or not known): every field their role
+# could hide is hidden, so a gap in who they are never shows more.
+CLOSED = FieldPolicy(dict.fromkeys(FIELD_KEYS, "hidden"))
 _current: ContextVar[FieldPolicy] = ContextVar("crm_field_policy", default=OPEN)
 
 
@@ -193,20 +196,20 @@ async def policy_for(db: AsyncSession, actor: Actor) -> FieldPolicy:
         )
     )
     if role_id is None:
-        return OPEN
+        return CLOSED
     rules = await rules_of(db, tenant_id, int(role_id))
     return FieldPolicy(rules) if rules else OPEN
 
 
 async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozenset[str]:
     """Fields hidden from this person by their role, outside a request (report builder, worker).
-    The Owner has everything."""
+    The Owner has everything; someone not an active member here, nothing."""
     return (await member_policy(db, tenant_id, user_id)).hidden
 
 
 async def member_policy(db: AsyncSession, tenant_id: int, user_id: int) -> FieldPolicy:
     """This person's field access from their role in this company, without a signed-in Actor.
-    The Owner has everything."""
+    The Owner has everything; someone not an active member here may see no hideable field."""
     row = (
         await db.execute(
             select(Membership.role_id, Role.name)
@@ -218,7 +221,9 @@ async def member_policy(db: AsyncSession, tenant_id: int, user_id: int) -> Field
             )
         )
     ).first()
-    if row is None or row.name == "owner":
+    if row is None:
+        return CLOSED
+    if row.name == "owner":
         return OPEN
     rules = await rules_of(db, tenant_id, int(row.role_id))
     return FieldPolicy(rules) if rules else OPEN

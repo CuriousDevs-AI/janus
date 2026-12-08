@@ -350,3 +350,49 @@ async def test_a_webhook_carries_only_what_the_person_who_added_it_may_see(
     assert "phone" not in got["/admin"]["customer"]
     assert "+919811144409" not in json.dumps(got["/admin"])
     assert got["/janus"]["customer"]["phone"] == "+919811144409"
+
+
+async def test_a_webhook_whose_maker_left_or_is_unknown_carries_no_hidden_field(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+    receiver: Receiver,
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    made = await client.post(
+        "/v1/developers/webhooks",
+        headers=admin,
+        json={"url": "https://hooks.example.com/admin", "events": ["lead.created"]},
+    )
+    assert made.status_code == 201, made.text
+    await _endpoint(client, owner, ["lead.created"])
+    unknown = await _endpoint(
+        client, owner, ["lead.created"], url="https://hooks.example.com/unknown"
+    )
+    async with admin_engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE webhook_endpoints SET created_by = NULL WHERE id = :id"),
+            {"id": int(unknown["id"])},
+        )
+    members = (await client.get("/v1/members", headers=owner.headers)).json()
+    rows = members["items"] if isinstance(members, dict) else members
+    member = next(m for m in rows if m["email"] == "admin@example.com")
+    off = await client.patch(
+        f"/v1/members/{member['id']}", headers=owner.headers, json={"status": "disabled"}
+    )
+    assert off.status_code == 200, off.text
+
+    await _lead(client, owner, "+919811144402")
+    while await outbound.deliver_once(worker):
+        pass
+    got = {call.url.path: json.loads(call.content)["data"] for call in receiver.calls}
+    for path in ("/admin", "/unknown"):
+        assert "phone" not in got[path]["customer"]
+        assert "+919811144402" not in json.dumps(got[path])
+    assert got["/janus"]["customer"]["phone"] == "+919811144402"
