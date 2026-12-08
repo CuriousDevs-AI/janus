@@ -279,7 +279,14 @@ async def test_a_deal_history_says_each_change_once_with_readable_dates(
         moved = await client.put(
             f"/v1/deals/{deal['id']}",
             headers=owner.headers,
-            json={"name": "Order", "amount": "240000", "stage": stage, "version": version},
+            # As the deal form sends it: the forecast category follows the stage.
+            json={
+                "name": "Order",
+                "amount": "240000",
+                "stage": stage,
+                "forecastCategory": "auto",
+                "version": version,
+            },
         )
         assert moved.status_code == 200, moved.text
         version = moved.json()["version"]
@@ -297,7 +304,16 @@ async def test_a_deal_history_says_each_change_once_with_readable_dates(
         ("Deal won", "Amount: ₹2,40,000"),
     ]
     history = (await client.get(f"/v1/deals/{deal['id']}/events", headers=owner.headers)).json()
-    assert [e["action"] for e in history] == ["deal.won", "deal.stage_changed", "deal.created"]
+    # Every row of each change, in order, for the page to say once; a forecast category that
+    # follows the stage is no change of details of its own.
+    assert [e["action"] for e in history] == [
+        "deal.won",
+        "deal.stage_changed",
+        "deal.updated",
+        "deal.stage_changed",
+        "deal.updated",
+        "deal.created",
+    ]
 
 
 async def test_workspaces_refuse_a_taken_name_and_count_what_each_person_sees(

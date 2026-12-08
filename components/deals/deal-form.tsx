@@ -25,13 +25,13 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 
-const DEAL_TYPES: { value: DealType; label: string }[] = [
+export const DEAL_TYPES: { value: DealType; label: string }[] = [
   { value: "new", label: "New business" },
   { value: "renewal", label: "Renewal" },
   { value: "upsell", label: "Upsell" },
   { value: "cross_sell", label: "Cross-sell" },
 ];
-const FORECAST: { value: string; label: string }[] = [
+export const FORECAST: { value: string; label: string }[] = [
   { value: "auto", label: "From the stage" },
   { value: "pipeline", label: "Pipeline" },
   { value: "best_case", label: "Best case" },
