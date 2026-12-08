@@ -357,6 +357,7 @@ def _registry() -> dict[type, dict[str, str]]:
         },
         qs.QuoteVersionOut: {"total": "amount"},
         ss.QueueItem: {"phone": "phone"},
+        ss.EnrollmentOut: owner,
         qs.QuoteSummary: {"openValue": "amount", "acceptedThisMonthValue": "amount"},
     }
 
@@ -586,7 +587,12 @@ def scrub_text(text: str, hidden: frozenset[str]) -> str:
 
 
 # What a hidden value reads as where text stands in for it (sequence previews, audit details).
-HIDDEN_WORDS = {"amount": "₹ (hidden)", "phone": "(phone hidden)", "email": "(email hidden)"}
+HIDDEN_WORDS = {
+    "amount": "₹ (hidden)",
+    "phone": "(phone hidden)",
+    "email": "(email hidden)",
+    "owner": "(owner hidden)",
+}
 
 
 def contact_label(name: str | None, phone: str | None, email: str | None, fallback: str) -> str:

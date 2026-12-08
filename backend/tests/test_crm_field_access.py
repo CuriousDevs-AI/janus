@@ -459,3 +459,57 @@ def test_every_crm_router_applies_field_access() -> None:
         and not isinstance(route, FieldSecureRoute)
     }
     assert plain <= known_open, sorted(plain - known_open)
+
+
+async def test_a_hidden_owner_stays_hidden_in_sequence_enrolments_and_previews(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, rep, "Lakshmi", "9876547711")
+    call = {
+        "kind": "call",
+        "delayMinutes": 0,
+        "config": {"subject": "Call for {{owner.name}}", "instructions": "{{owner.email}}"},
+    }
+    made = await client.post(
+        "/v1/sequences",
+        headers=owner.headers,
+        json={
+            "name": "Welcome drip",
+            "visibility": "company",
+            "settings": {"windowStart": "00:00", "windowEnd": "23:59", "days": list(range(7))},
+        },
+    )
+    assert made.status_code == 201, made.text
+    sid = made.json()["id"]
+    put = await client.put(
+        f"/v1/sequences/{sid}/steps", headers=owner.headers, json={"steps": [call]}
+    )
+    assert put.status_code == 200, put.text
+    assert (await client.post(f"/v1/sequences/{sid}/activate", headers=owner.headers)).is_success
+    enrolled = await client.post(
+        f"/v1/sequences/{sid}/enrollments", headers=rep, json={"leadIds": [lead["id"]]}
+    )
+    assert enrolled.status_code == 200, enrolled.text
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'agent')}",
+        headers=owner.headers,
+        json={"fields": {"owner": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+
+    preview = {"position": 0, "leadId": lead["id"], "steps": [call]}
+    for who, shown in ((rep, False), (owner.headers, True)):
+        mine = await client.get(f"/v1/leads/{lead['id']}/sequences", headers=who)
+        page = await client.get(f"/v1/sequences/{sid}/enrollments", headers=who)
+        [row] = mine.json()
+        [item] = page.json()["items"]
+        assert ("ownerName" in row and "ownerName" in item) is shown, (mine.text, page.text)
+        assert ("ownerId" in row and "ownerId" in item) is shown
+        seen = await client.post(f"/v1/sequences/{sid}/preview", headers=who, json=preview)
+        assert seen.status_code == 200, seen.text
+        assert ("rep@example.com" in seen.text) is shown, seen.text
+        if not shown:
+            assert seen.json()["body"] == "(owner hidden)"
+            assert "(owner hidden)" in seen.json()["subject"]

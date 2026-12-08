@@ -57,7 +57,14 @@ def sample_context() -> dict[str, str]:
 
 
 # Values that belong to a field a role can hide.
-HIDDEN_VALUES = {"contact.email": "email", "contact.phone": "phone", "deal.value": "amount"}
+HIDDEN_VALUES = {
+    "contact.email": "email",
+    "contact.phone": "phone",
+    "deal.value": "amount",
+    "owner.name": "owner",
+    "owner.email": "owner",
+    "owner.phone": "owner",
+}
 
 
 async def context(
