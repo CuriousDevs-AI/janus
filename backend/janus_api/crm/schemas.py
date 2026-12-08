@@ -513,6 +513,8 @@ class LeadEvent(BaseModel):
     userName: str | None = None
     details: dict[str, str | int | bool]
     createdAt: datetime
+    # The change in words where the screen cannot make them from the details (an assignment).
+    summary: str = ""
 
 
 class NoteIn(BaseModel):

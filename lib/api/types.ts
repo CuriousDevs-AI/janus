@@ -381,6 +381,8 @@ export interface LeadEvent {
   userName: string | null;
   details: Record<string, string | number | boolean>;
   createdAt: string;
+  /** The change in words, where the details cannot say it (an assignment: from whom to whom). */
+  summary?: string;
 }
 
 export type ActivityKind = "call" | "meeting" | "email" | "task" | "note";

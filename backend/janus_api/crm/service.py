@@ -473,6 +473,56 @@ async def _assignment_scope(
     return [or_(Lead.owner_id.in_(owners), Lead.owner_id.is_(None))]
 
 
+async def record_assigned(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    previous: Mapping[int, int | None],
+    new_owner: int | None,
+    **extra: str | int | bool,
+) -> None:
+    """One "lead.assigned" row per lead that changed hands, naming the lead and who had it and
+    has it now, so the lead's timeline, the customer's journey and the audit log can say it.
+    Names are read once for the lot; the rows go in with one flush."""
+    moved = {lead_id: was for lead_id, was in previous.items() if was != new_owner}
+    people = {*moved.values(), new_owner} - {None}
+    names = (
+        dict(
+            (await db.execute(select(User.id, User.name).where(User.id.in_(people)))).tuples().all()
+        )
+        if people
+        else {}
+    )
+    db.add_all(
+        AuditLog(
+            action="lead.assigned",
+            user_id=user_id,
+            tenant_id=tenant_id,
+            details={
+                "lead_id": lead_id,
+                "owner_id": new_owner or "",
+                "to_name": names.get(new_owner, "") if new_owner else "",
+                "from_owner_id": was or "",
+                "from_name": names.get(was, "") if was else "",
+                **extra,
+            },
+        )
+        for lead_id, was in moved.items()
+    )
+
+
+def assigned_words(details: Mapping[str, Any]) -> str:
+    """A "lead.assigned" row in words. Rows written before they named the people give a count."""
+    to, was = details.get("to_name"), details.get("from_name")
+    if to is None and was is None:
+        return f"{details.get('leads', 1)} lead(s) assigned"
+    if details.get("claimed"):
+        return f"{to or 'Someone'} took it from the unassigned leads"
+    if to and was:
+        return f"Reassigned from {was} to {to}"
+    return f"Assigned to {to}" if to else f"Unassigned (was with {was or 'nobody'})"
+
+
 async def _hand_over(
     db: AsyncSession, tenant_id: int, previous: Mapping[int, int | None], new_owner: int | None
 ) -> None:
@@ -912,7 +962,9 @@ async def lead_events(
             .outerjoin(User, User.id == AuditLog.user_id)
             .where(
                 AuditLog.tenant_id == tenant_id,
-                AuditLog.action.in_(["lead.created", "lead.updated", "lead.captured"]),
+                AuditLog.action.in_(
+                    ["lead.created", "lead.updated", "lead.captured", "lead.assigned"]
+                ),
                 AuditLog.details["lead_id"].astext == str(lead_id),
             )
             .order_by(AuditLog.id.desc())
@@ -927,6 +979,7 @@ async def lead_events(
             userName=user_name,
             details={k: str(v) if k == "lead_id" else v for k, v in row.details.items()},
             createdAt=row.created_at,
+            summary=assigned_words(row.details) if row.action == "lead.assigned" else "",
         )
         for row, user_name in rows
     ]
@@ -1957,7 +2010,7 @@ def _journey_detail(action: str, details: dict, sources: dict[int, str] | None =
     if action == "deal.close_date_changed":
         return f"{details.get('from', '—')} → {details.get('to', '—')}"
     if action == "lead.assigned":
-        return f"{details.get('leads', 1)} lead(s) assigned"
+        return assigned_words(details)
     if action == "lead.followed_up":
         nxt = details.get("next", "")
         return f"Next follow-up: {nxt}" if nxt else "Follow-up recorded"
@@ -2097,14 +2150,8 @@ async def contact_bulk_assign(
     for lead in leads:
         lead.owner_id = owner.id if owner else None
     await _hand_over(db, tenant_id, previous, owner.id if owner else None)
+    await record_assigned(db, tenant_id, user_id, previous, owner.id if owner else None)
     await db.flush()
-    record(
-        db,
-        "lead.assigned",
-        user_id=user_id,
-        tenant_id=tenant_id,
-        details={"leads": len(leads), "owner_id": owner.id if owner else ""},
-    )
     return schemas.BulkResult(affected=len(leads))
 
 
@@ -2348,14 +2395,8 @@ async def assign_leads(
     for lead in leads:
         lead.owner_id = owner.id if owner else None
     await _hand_over(db, tenant_id, previous, owner.id if owner else None)
+    await record_assigned(db, tenant_id, user_id, previous, owner.id if owner else None)
     await db.flush()
-    record(
-        db,
-        "lead.assigned",
-        user_id=user_id,
-        tenant_id=tenant_id,
-        details={"leads": len(leads), "owner_id": owner.id if owner else ""},
-    )
     return schemas.AssignOut(assigned=len(leads), ownerName=owner.name if owner else None)
 
 
@@ -2892,13 +2933,7 @@ async def claim_lead(
     if claimed is None:
         raise ApiError("already_claimed", "Someone has already taken this lead.", 409)
     await _hand_over(db, tenant_id, {lead.id: None}, user_id)
-    record(
-        db,
-        "lead.assigned",
-        user_id=user_id,
-        tenant_id=tenant_id,
-        details={"lead_id": lead.id, "leads": 1, "owner_id": user_id, "claimed": True},
-    )
+    await record_assigned(db, tenant_id, user_id, {lead.id: None}, user_id, claimed=True)
     return await get_lead(db, tenant_id, user_id, permissions, lead.id)
 
 

@@ -295,3 +295,50 @@ async def test_the_journey_shows_the_lead_source_and_what_each_change_was(
         ("Email changed", ""),
         ("Stage changed", "New → Contacted"),
     ]
+
+
+async def test_each_reassignment_is_on_the_lead_and_the_journey_from_whom_to_whom(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    members = (await client.get("/v1/members", headers=owner.headers)).json()
+    rep_id = next(m["user_id"] for m in members if m["email"] == "rep@example.com")
+    leads = [
+        (
+            await client.post(
+                "/v1/leads",
+                headers={**owner.headers, **_key(f"assign-{n}")},
+                json={"name": f"Buyer {n}", "phone": f"900000090{n}"},
+            )
+        ).json()
+        for n in (1, 2)
+    ]
+    ids = [lead["id"] for lead in leads]
+    path = "/v1/leads/assign"
+    given = await client.post(path, headers=owner.headers, json={"leadIds": ids, "ownerId": rep_id})
+    assert given.status_code == 200, given.text
+    back = await client.post(
+        "/v1/contacts/bulk-assign",
+        headers=owner.headers,
+        json={"contactIds": [leads[0]["customerId"]], "ownerId": None},
+    )
+    assert back.status_code == 200, back.text
+    claimed = await client.post(f"/v1/leads/{ids[0]}/claim", headers=rep)
+    assert claimed.status_code == 200, claimed.text
+
+    events = (await client.get(f"/v1/leads/{ids[0]}/events", headers=owner.headers)).json()
+    said = [e["summary"] for e in events if e["action"] == "lead.assigned"]
+    assert said == [
+        "Member took it from the unassigned leads",
+        "Unassigned (was with Member)",
+        "Reassigned from Owner to Member",
+    ]
+    other = (await client.get(f"/v1/leads/{ids[1]}/events", headers=owner.headers)).json()
+    assert [e["summary"] for e in other if e["action"] == "lead.assigned"] == [
+        "Reassigned from Owner to Member"
+    ]
+    journey = (
+        await client.get(f"/v1/contacts/{leads[0]['customerId']}/journey", headers=owner.headers)
+    ).json()
+    assert "Reassigned from Owner to Member" in [e["detail"] for e in journey]

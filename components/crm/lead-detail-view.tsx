@@ -392,6 +392,14 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           detail={leadChangeDetail(event)} time={formatDateTime(event.createdAt)} tone="info" />
       ),
     })),
+    ...(leadEvents.data ?? []).filter((e) => e.action === "lead.assigned").map((event) => ({
+      key: `lead-event-${event.id}`,
+      at: event.createdAt,
+      node: (
+        <TimelineItem key={`lead-event-${event.id}`} icon={<ChevronRight className="size-4" />} title="Lead assigned"
+          detail={`${event.summary ?? ""}${event.userName ? ` · by ${event.userName}` : ""}`} time={formatDateTime(event.createdAt)} tone="info" />
+      ),
+    })),
     ...(leadData.recordingUrl && /^https?:\/\//.test(leadData.recordingUrl)
       ? [{
           key: "recording",

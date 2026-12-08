@@ -2118,7 +2118,7 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     The new owner is told, as when a lead is given by hand."""
     from janus_api.crm import notifications
     from janus_api.crm.models import Contact, Lead
-    from janus_api.crm.service import next_in_rotation, visible_owners
+    from janus_api.crm.service import next_in_rotation, record_assigned, visible_owners
     from janus_api.org import overview as org
 
     if "leads:assign" not in call.who.permissions:
@@ -2164,14 +2164,16 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     if call.test:
         how = " (next in the round robin)" if rotate else ""
         return {"detail": f"Would assign the lead to {owner_name}{how}", "output": {}}
+    was = lead.owner_id
     lead.owner_id = owner_id
     await db.flush()
-    record(
+    await record_assigned(
         db,
-        "lead.assigned",
-        user_id=call.who.user_id,
-        tenant_id=call.run.tenant_id,
-        details={"lead_id": lead_id, "owner_id": owner_id, "execution_id": call.run.id},
+        call.run.tenant_id,
+        call.who.user_id,
+        {lead_id: was},
+        owner_id,
+        execution_id=call.run.id,
     )
     customer = await db.scalar(
         select(Contact.name).where(
