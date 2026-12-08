@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { ChartColumn, Check, Copy, Download, GitCompareArrows, SlidersHorizontal, Table2 } from "lucide-react";
 import { toast } from "sonner";
-import { formatDate, formatMoney, formatNumber } from "@/lib/format";
+import { formatDate, formatExactMoney, formatMoney, formatNumber } from "@/lib/format";
 import { cellNumber, chartScale, reportCsv, reportFileName, reportTsv, shownTable, type Report, type ReportAction, type ReportColumn, type ReportRow } from "@/lib/ai/report";
 import { BUILDABLE_CHAT_KINDS } from "@/lib/api/report-builder-types";
 import { cn } from "@/lib/utils";
@@ -20,7 +20,7 @@ html.dark .report-viz{--rv-1:#3987e5;--rv-2:#d95926;--rv-3:#199e70;--rv-4:#c9850
 export function formatCell(value: unknown, column: Pick<ReportColumn, "type">, compact = false): string {
   if (value === null || value === undefined || value === "") return "—";
   switch (column.type) {
-    case "money": return formatMoney(cellNumber(value), compact ? { compact: true } : { decimals: "auto" }, "—");
+    case "money": { const n = cellNumber(value); return n === null ? "—" : compact ? formatMoney(n, { compact: true }) : formatExactMoney(n); }
     case "number": return formatNumber(cellNumber(value), { maximumFractionDigits: 1 }, "—");
     case "percent": { const n = cellNumber(value); return n === null ? "—" : `${formatNumber(n, { maximumFractionDigits: 1 })}%`; }
     case "date": return formatDate(String(value), undefined, String(value));

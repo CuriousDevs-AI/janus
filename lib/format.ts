@@ -227,6 +227,15 @@ export function formatMoney(value: number | string | null | undefined, options: 
   return new Intl.NumberFormat(current.locale, { style: "currency", currency, minimumFractionDigits: min, maximumFractionDigits: max, signDisplay: options.signDisplay }).format(n);
 }
 
+/** Money exactly as the books hold it, for tables a reader ties out: paise only when there are any
+ * (₹15,30,799.50; ₹14,47,920), and a loss written −₹39,40,000, never ₹-39,40,000. */
+export function formatExactMoney(value: number): string {
+  // To the paisa first, so a sum's float residue (…920.0000001) does not print as ".00".
+  const paise = Math.round(value * 100) / 100;
+  const shown = formatMoney(Math.abs(paise), { decimals: "auto" });
+  return paise < 0 ? `−${shown}` : shown;
+}
+
 // --- Calendar days in the company's zone -------------------------------------------------------
 
 /** The company's calendar day for an instant, as YYYY-MM-DD, moved by `addDays`. A data key, not display. */
