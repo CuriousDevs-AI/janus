@@ -240,17 +240,22 @@ async def test_backup_then_restore_into_a_new_company_keeps_counts_and_links(
     assert [c["id"] for c in group["companies"]] == [str(owner.tenant_id)]
     assert await _counts(admin_engine, owner.tenant_id) == before
 
-    # Replacing this company's own records needs its name typed exactly.
-    wrong = await client.post(
-        f"/v1/business/backups/{backup['id']}/restore",
-        headers=owner.headers,
-        json={"mode": "replace", "confirmName": "mumbai traders"},
+    # Replacing this company's own records needs its name typed exactly and the password again.
+    url = f"/v1/business/backups/{backup['id']}/restore"
+    for typed, status in (
+        ({"confirmName": "mumbai traders", "password": PASSWORD}, 400),
+        ({"confirmName": "Mumbai Traders"}, 403),
+        ({"confirmName": "Mumbai Traders", "password": "wrong-password"}, 400),
+    ):
+        refused = await client.post(url, headers=owner.headers, json={"mode": "replace", **typed})
+        assert refused.status_code == status, refused.text
+    assert not await _rows(
+        admin_engine, "SELECT id FROM company_data_jobs WHERE kind = 'restore_replace'"
     )
-    assert wrong.status_code == 400
     replace = await client.post(
-        f"/v1/business/backups/{backup['id']}/restore",
+        url,
         headers=owner.headers,
-        json={"mode": "replace", "confirmName": "Mumbai Traders"},
+        json={"mode": "replace", "confirmName": "Mumbai Traders", "password": PASSWORD},
     )
     assert replace.status_code == 202, replace.text
     assert await jobs.data_once(worker, wait=True)

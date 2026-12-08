@@ -309,6 +309,11 @@ async def start_restore(
                 "Type the company's name exactly as shown to replace its records.",
                 400,
             )
+        if not data.password:
+            raise ApiError(
+                "reauth_required", "Confirm your password to replace this company's records.", 403
+            )
+        await reauthenticate(db, user_id, tenant_id, data.password, data.code, ip, "backup_restore")
         target = tenant_id
         kind = "restore_replace"
     else:

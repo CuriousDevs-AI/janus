@@ -133,7 +133,7 @@ function BackupsCard({ data, onChange }: { data: Overview; onChange: () => void 
         </span>}
         {item.status === "failed" && <Button size="icon" variant="ghost" aria-label="Delete backup" onClick={() => void remove(item)}><Trash2 /></Button>}
       </li>)}</ul>}
-    <p className="mt-3 text-[11px] text-muted-foreground">Making, downloading, restoring and deleting a backup are all recorded in the audit log with who did it. Downloading asks for your password again (and your 2-step code if you use one).</p>
+    <p className="mt-3 text-[11px] text-muted-foreground">Making, downloading, restoring and deleting a backup are all recorded in the audit log with who did it. Downloading, and restoring over this company, ask for your password again (and your 2-step code if you use one).</p>
     <DownloadDialog key={`download-${download?.id ?? "none"}`} backup={download} onClose={() => { setDownload(null); onChange(); }} />
     <RestoreDialog key={`restore-${restore?.id ?? "none"}`} backup={restore} onClose={() => { setRestore(null); onChange(); }} />
   </SectionCard>;
@@ -178,15 +178,19 @@ function DownloadDialog({ backup, onClose }: { backup: Backup | null; onClose: (
 
 function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: () => void }) {
   const session = useSession();
+  const twoStep = Boolean(session.twoStep?.enabled);
   const [mode, setMode] = React.useState<"new_company" | "replace">("new_company");
   const [typed, setTyped] = React.useState("");
+  const [password, setPassword] = React.useState("");
+  const [code, setCode] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const name = session.tenant.name;
+  const replaceReady = typed.trim() === name.trim() && Boolean(password) && (!twoStep || Boolean(code));
   async function confirm() {
     if (!backup) return;
     setBusy(true);
     try {
-      const job = await api<Job>(`/business/backups/${backup.id}/restore`, { method: "POST", body: JSON.stringify({ mode, confirmName: typed }) });
+      const job = await api<Job>(`/business/backups/${backup.id}/restore`, { method: "POST", body: JSON.stringify(mode === "replace" ? { mode, confirmName: typed, password, code } : { mode }) });
       toast.success(mode === "new_company" ? `Restoring into “${job.targetCompanyName}”. It appears in your company switcher; open it when the restore shows done.` : "Restoring over this company. Records will change when it finishes.");
       // The new company is in the switcher at once, not after a reload.
       if (mode === "new_company") window.dispatchEvent(new Event(sessionChanged));
@@ -207,10 +211,14 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
         {option("new_company", "Into a new company (safe)", "A new company is made with you as Owner. This company is not touched; compare the two, then carry on in either.")}
         {option("replace", "Replace this company's records", "Every record in this company is replaced with the backup's. Anything added since the backup is lost. Members, roles and connections stay.")}
       </div>
-      {mode === "replace" && <label className="flex flex-col gap-1 text-sm">Type <span className="font-semibold">{name}</span> to confirm<Input value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" /></label>}
+      {mode === "replace" && <>
+        <label className="flex flex-col gap-1 text-sm">Type <span className="font-semibold">{name}</span> to confirm<Input value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" /></label>
+        <label className="flex flex-col gap-1 text-sm">Your password<Input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        {twoStep && <label className="flex flex-col gap-1 text-sm">Code from your authenticator app<Input inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value)} /></label>}
+      </>}
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Cancel</Button>
-        <Button variant={mode === "replace" ? "destructive" : "default"} disabled={busy || (mode === "replace" && typed.trim() !== name.trim())} onClick={() => void confirm()}>{busy ? <Loader2 className="animate-spin" /> : <ArchiveRestore />}{mode === "replace" ? "Replace records" : "Restore into a new company"}</Button>
+        <Button variant={mode === "replace" ? "destructive" : "default"} disabled={busy || (mode === "replace" && !replaceReady)} onClick={() => void confirm()}>{busy ? <Loader2 className="animate-spin" /> : <ArchiveRestore />}{mode === "replace" ? "Replace records" : "Restore into a new company"}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

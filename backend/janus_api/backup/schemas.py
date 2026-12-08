@@ -59,8 +59,11 @@ class DownloadPass(BaseModel):
 
 class RestoreIn(BaseModel):
     mode: Literal["new_company", "replace"]
-    # For "replace": the company's name, typed exactly, to confirm.
+    # For "replace": the company's name, typed exactly, to confirm, and the Owner's password (and
+    # 2-step code) again, as for a download: it overwrites every record since the backup.
     confirmName: str = Field(default="", max_length=200)
+    password: str = Field(default="", max_length=128)
+    code: str = Field(default="", max_length=20)
 
 
 class CloseCopyIn(BaseModel):
