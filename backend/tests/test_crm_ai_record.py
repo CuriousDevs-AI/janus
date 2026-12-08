@@ -376,7 +376,8 @@ async def test_asking_about_a_record_pins_it_and_only_proposes(
     )
     assert asked.status_code == 200, asked.text
     found = asked.json()
-    assert found["mode"] == "ai" and "ready to approve" in found["answer"]
+    assert found["mode"] == "ai"
+    assert found["answer"].startswith("Ready for you to approve: Call task for Ramesh Sharma")
     assert [(p["kind"], p["source"], p["status"]) for p in found["proposals"]] == [
         ("create_task", "ai", "proposed")
     ]
