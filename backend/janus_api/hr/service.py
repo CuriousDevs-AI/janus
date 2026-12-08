@@ -79,6 +79,51 @@ SCOPES: dict[str, str] = {
 }
 # Personal kinds a person or their manager may write in this slice; the others are HR's for now.
 SELF_SERVICE = ("leave", "attendance")
+# The records HR's own trail (kind "audit") speaks of, as the audit log names them.
+TRAIL_SUBJECTS = {
+    "leave": "leave",
+    "expense": "expense claim",
+    "employee": "employee record",
+    "regularisation": "attendance correction",
+    "letter": "letter request",
+    "career": "career change",
+    "exit": "exit",
+}
+
+
+def _days(start: str, end: str) -> str:
+    """'14–15 Dec', '30 Dec – 2 Jan', or the one day."""
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end or start)
+    except ValueError:
+        return start
+    if first == last:
+        return f"{first.day} {first:%b}"
+    if (first.year, first.month) == (last.year, last.month):
+        return f"{first.day}–{last.day} {last:%b}"
+    return f"{first.day} {first:%b} – {last.day} {last:%b}"
+
+
+async def trail_subject(db: Db, tenant_id: int, record_key: str) -> str:
+    """Whose record an HR trail entry is about, in words for the audit log ("the leave of Shalini
+    Rao, 14–15 Dec"): the person and, for leave, the days; never pay or other contents."""
+    row = await db.scalar(
+        select(HrRecord).where(
+            HrRecord.tenant_id == tenant_id,
+            HrRecord.kind.in_(tuple(TRAIL_SUBJECTS)),
+            HrRecord.key == record_key,
+        )
+    )
+    if row is None:
+        # Saved alongside its own trail entry, the record may not be on the server yet.
+        thing = TRAIL_SUBJECTS.get(record_key.split("-", 1)[0], "HR record")
+        return f"{'an' if thing[0] in 'aeiou' else 'a'} {thing}"
+    data = row.data
+    name = data.get("employeeName") or data.get("name")
+    subject = f"the {TRAIL_SUBJECTS[row.kind]}" + (f" of {name}" if isinstance(name, str) else "")
+    if row.kind == "leave" and isinstance(data.get("from"), str):
+        subject += f", {_days(data['from'], str(data.get('to') or ''))}"
+    return subject
 
 
 def _has(actor: Actor, permission: str) -> bool:

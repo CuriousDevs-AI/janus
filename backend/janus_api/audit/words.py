@@ -167,6 +167,7 @@ WORDS: dict[str, str] = {
     "team.member_added": "Added someone to a team",
     "team.member_removed": "Removed someone from a team",
     "hr.record_saved": "Changed an HR record",
+    "hr.step_recorded": "Recorded a step on an HR record",
     "hr.record_deleted": "Deleted an HR record",
     "hr.records_uploaded": "Uploaded HR records kept in a browser",
     "auth.email_change_requested": "Asked to change their email address",
@@ -386,4 +387,18 @@ WORDS: dict[str, str] = {
     "organization.location_added": "Added a company location",
     "organization.location_updated": "Changed a company location",
     "organization.location_removed": "Removed a company location",
+    # Single sign-on
+    "organization.sso_updated": "Changed single sign-on",
+    "organization.sso_domain_added": "Added a sign-on domain",
+    "organization.sso_domain_removed": "Removed a sign-on domain",
+    "organization.sso_domain_verified": "Confirmed a sign-on domain",
+    # Privacy (DPDP)
+    "privacy.settings_updated": "Changed the privacy settings",
+    "privacy.request_received": "A privacy request came in",
+    "privacy.request_verified": "A privacy request's email was confirmed",
+    "privacy.request_created": "Recorded a privacy request",
+    "privacy.request_updated": "Changed a privacy request",
+    "privacy.export_downloaded": "Downloaded a privacy request's data export",
+    "privacy.consent_recorded": "Recorded a customer's consent",
+    "privacy.person_erased": "Erased a person's data on request",
 }

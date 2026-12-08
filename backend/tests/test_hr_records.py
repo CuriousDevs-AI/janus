@@ -283,3 +283,20 @@ async def test_hr_only_records_settings_and_payroll_months(
     ):
         refused = await _save(client, asha, kind, key, data)
         assert refused.status_code == 403, (kind, refused.text)
+
+
+async def test_a_leave_decision_is_one_line_in_the_audit_log_naming_the_leave(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner, _, _, _ = await _company(client, mailbox)
+    rejected = {**_leave("leave-meera", "emp-004", "emp-001"), "status": "rejected"}
+    decided = await _save(client, owner.headers, "leave", "leave-meera", rejected, 1)
+    assert decided.status_code == 200, decided.text
+    # The HR screen saves the decision with its entry in HR's own trail.
+    step = {"id": "audit-r", "action": "rejected", "recordId": "leave-meera", "actorId": "emp-001"}
+    assert (await _save(client, owner.headers, "audit", "audit-r", step)).status_code == 200
+
+    log = (await client.get("/v1/audit/events?area=hr", headers=owner.headers)).json()["events"]
+    assert [row["what"] for row in log if row["action"] != "hr.records_uploaded"] == [
+        "Rejected the leave of Someone, 10–11 Nov"
+    ]

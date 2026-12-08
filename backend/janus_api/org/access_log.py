@@ -118,8 +118,12 @@ async def access_words(db: AsyncSession, tenant_id: int, rows: list[AuditLog]) -
                 )
             case "membership.workspace_access_set":
                 given = [ACCESS_WORDS.get(p, p) for p in str(d.get("permissions", "")).split(",")]
-                extra = ", ".join(p for p in given if p and p != "none") or "nothing extra"
-                text = f"gave {member(d)} access to {extra}"
+                extra = ", ".join(p for p in given if p and p != "none")
+                text = (
+                    f"gave {member(d)} access to {extra}"
+                    if extra
+                    else f"removed {_whose(member(d))} extra access"
+                )
             case "team.created":
                 text = f"created {team(d)}"
             case "team.updated":

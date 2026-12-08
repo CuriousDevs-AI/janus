@@ -225,3 +225,46 @@ async def test_workspace_state_saves_are_audited_once_per_stretch(
     saves = [row for row in trail["events"] if row["action"] == "it.records_saved"]
     assert len(saves) == 1
     assert {"label": "Records", "value": "IT"} in saves[0]["details"]
+
+
+async def test_sign_on_privacy_and_removed_access_read_as_sentences(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    await accept_new(client, await invite(client, mailbox, owner, "rohan@example.com"))
+    for action, details in (
+        ("organization.sso_updated", '{"provider": "google"}'),
+        ("organization.sso_updated", '{"provider": "none"}'),
+        ("privacy.settings_updated", '{"fields": "public_enabled"}'),
+        ("privacy.request_updated", '{"changes": "linked to Kavya Rao", "request_id": 1}'),
+        ("privacy.export_downloaded", '{"contact_id": 82, "request_id": 1}'),
+    ):
+        await _add(admin_engine, owner.tenant_id, action, user_id=owner.user_id, details=details)
+    rows = (await client.get("/v1/audit/events", headers=owner.headers)).json()["events"]
+    said = [row["what"] for row in rows if row["action"].split(".")[0] != "auth"]
+    assert said[:5] == [
+        "Downloaded the data export for privacy request DPR-00001",
+        "Changed privacy request DPR-00001: linked to Kavya Rao",
+        "Changed the privacy settings",
+        "Switched off single sign-on",
+        "Set single sign-on to Google",
+    ]
+    privacy = (await client.get("/v1/audit/events?area=privacy", headers=owner.headers)).json()
+    assert {row["area"] for row in privacy["events"]} == {"privacy"}
+    assert len(privacy["events"]) == 3
+
+    # Taking the extra access away reads as removing it.
+    members = (await client.get("/v1/members", headers=owner.headers)).json()
+    rohan = next(item["id"] for item in members if item["email"] == "rohan@example.com")
+    for permissions in (["stock:adjust"], []):
+        given = await client.put(
+            f"/v1/members/{rohan}/workspace-access",
+            headers=owner.headers,
+            json={"permissions": permissions},
+        )
+        assert given.status_code == 200, given.text
+    people = (await client.get("/v1/audit/events?area=people", headers=owner.headers)).json()
+    assert [row["what"] for row in people["events"][:2]] == [
+        "Removed Member's extra access",
+        "Gave Member access to Stock",
+    ]

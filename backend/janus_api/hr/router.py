@@ -10,6 +10,9 @@ from janus_api.hr import schemas, service
 from janus_api.team import service as team
 
 router = APIRouter(prefix="/v1/hr", tags=["HR"])
+# The HR screens change leave and claims with an entry in HR's own trail (kind "audit"), which the
+# audit log tells as one line; the records' own saves would repeat it.
+TOLD_BY_TRAIL = ("leave", "expense", "expense_evidence")
 Key = Annotated[str, Path(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")]
 
 
@@ -35,16 +38,29 @@ async def save(
     request: Request,
 ) -> schemas.RecordOut:
     result = await service.save(db, actor, kind, key, body)
-    # Which record changed, never what is in it (salaries, bank details stay out of the trail).
-    await record_coalesced(
-        db,
-        "hr.record_saved",
-        user_id=actor.user.id,
-        tenant_id=actor.session.tenant_id,
-        ip=request_ip(request),
-        details={"kind": kind, "key": key},
-        same=("kind", "key"),
-    )
+    tenant_id = actor.session.tenant_id
+    if kind == "audit":
+        # A step (asked for, approved, rejected…) and whose record, never what is in it.
+        subject = await service.trail_subject(db, tenant_id, str(body.data.get("recordId", "")))
+        record(
+            db,
+            "hr.step_recorded",
+            user_id=actor.user.id,
+            tenant_id=tenant_id,
+            ip=request_ip(request),
+            details={"step": str(body.data.get("action", ""))[:40], "record": subject},
+        )
+    elif kind not in TOLD_BY_TRAIL:
+        # Which record changed, never what is in it (salaries, bank details stay out of the trail).
+        await record_coalesced(
+            db,
+            "hr.record_saved",
+            user_id=actor.user.id,
+            tenant_id=tenant_id,
+            ip=request_ip(request),
+            details={"kind": kind, "key": key},
+            same=("kind", "key"),
+        )
     if kind == "config" and key == "org.departments":
         background.add_task(_sync_dept_channels, actor.session.tenant_id, actor.user.id)
     if kind == "employee":

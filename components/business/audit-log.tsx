@@ -15,7 +15,7 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { formatDateTime, formatNumber } from "@/lib/format";
 
-export type Area = "sign-in" | "sales" | "chats" | "money" | "people" | "hr" | "workflows" | "settings" | "support" | "operations" | "projects" | "it" | "other";
+export type Area = "sign-in" | "sales" | "chats" | "money" | "people" | "hr" | "workflows" | "settings" | "support" | "operations" | "projects" | "it" | "privacy" | "other";
 type Detail = { label: string; value: string };
 type AuditEvent = { id: string; at: string; area: Area; what: string; action: string; who: string | null; whoId: string | null; ip: string | null; details: Detail[] };
 type AuditPage = { events: AuditEvent[]; next: string | null };
@@ -36,6 +36,7 @@ const areas: { value: Area | "all"; label: string }[] = [
   { value: "projects", label: "Projects" },
   { value: "support", label: "Support" },
   { value: "it", label: "IT" },
+  { value: "privacy", label: "Privacy (DPDP)" },
   { value: "other", label: "Other" },
 ];
 const areaLabel = (area: Area) => areas.find((item) => item.value === area)?.label ?? "Other";
