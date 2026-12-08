@@ -85,6 +85,41 @@ async def test_an_agent_can_add_a_lead_and_the_same_phone_is_not_taken_twice(
     assert second.json()["customerId"] == first.json()["customerId"]
 
 
+async def test_a_lead_on_a_converted_customers_phone_warns_before_renaming_them(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    first = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, **_key("customer-1")},
+        json={"name": "Kavya Silks", "company": "Kavya Silks Pvt Ltd", "phone": "9000000701"},
+    )
+    assert first.status_code == 201, first.text
+    converted = await client.post(
+        f"/v1/leads/{first.json()['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Saree order", "amount": "100000"},
+    )
+    assert converted.status_code == 200, converted.text
+    body = {"name": "Rakesh Gupta", "phone": "9000000701"}
+    warned = await client.post(
+        "/v1/leads", headers={**owner.headers, **_key("customer-2")}, json=body
+    )
+    assert warned.status_code == 409, warned.text
+    said = warned.json()["error"]["message"]
+    assert "already a customer: Kavya Silks (Kavya Silks Pvt Ltd)" in said
+    assert 'renames the customer from "Kavya Silks" to "Rakesh Gupta"' in said
+    customer = f"/v1/contacts/{first.json()['customerId']}"
+    assert (await client.get(customer, headers=owner.headers)).json()["name"] == "Kavya Silks"
+    added = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, **_key("customer-3")},
+        json={**body, "skipDuplicateCheck": True},
+    )
+    assert added.status_code == 201, added.text
+    assert (await client.get(customer, headers=owner.headers)).json()["name"] == "Rakesh Gupta"
+
+
 async def test_a_typed_lead_that_renames_the_customer_records_it_and_moves_the_company(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:

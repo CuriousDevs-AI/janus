@@ -1312,10 +1312,12 @@ async def manual_connection(db: AsyncSession, tenant_id: int) -> SourceConnectio
     return connection
 
 
-async def _existing_active_leads(
-    db: AsyncSession, tenant_id: int, phone: str | None, email: str | None
-) -> list[tuple[int, str, str]]:
-    """Active leads for a contact identified by phone or email: (lead_id, name, stage)."""
+async def _duplicate_warning(
+    db: AsyncSession, tenant_id: int, phone: str | None, email: str | None, typed: str
+) -> str | None:
+    """What to tell someone adding a lead whose phone or email is an existing customer's: their
+    open leads, or that they are already a customer (converted or lost), and that the name typed
+    will become the customer's name. None for a new person."""
     contact: Contact | None = None
     if phone:
         contact = await db.scalar(
@@ -1326,21 +1328,30 @@ async def _existing_active_leads(
             select(Contact).where(Contact.tenant_id == tenant_id, Contact.email == email)
         )
     if contact is None:
-        return []
+        return None
     rows = (
         await db.execute(
-            select(Lead.id, Contact.name, Lead.stage)
-            .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+            select(Lead.stage)
             .where(
                 Lead.tenant_id == tenant_id,
                 Lead.contact_id == contact.id,
                 Lead.stage.not_in(("converted", "lost")),
             )
             .order_by(Lead.id.desc())
-            .limit(5)
+            .limit(3)
         )
     ).all()
-    return [(int(row[0]), str(row[1] or "Unnamed"), str(row[2])) for row in rows]
+    name = contact.name or "Unnamed"
+    if rows:
+        stages = ", ".join(f"{name} (stage: {row[0]})" for row in rows)
+        said = f"This contact already has active leads: {stages}."
+    else:
+        company = f" ({contact.company})" if contact.company else ""
+        said = f"This is already a customer: {name}{company}."
+    typed = typed.strip()
+    if typed and typed.casefold() != name.casefold():
+        said += f' Adding it renames the customer from "{name}" to "{typed}" everywhere.'
+    return said + " Add anyway if this is a separate enquiry."
 
 
 async def _refuse_others_customer(
@@ -1448,15 +1459,9 @@ async def create_manual_lead(
         except ProcessingError:
             phone = None
         email = str(data.email).casefold() if data.email else None
-        dupes = await _existing_active_leads(db, tenant_id, phone, email)
-        if dupes:
-            names = ", ".join(f"{name} (stage: {stage})" for _, name, stage in dupes[:3])
-            raise ApiError(
-                "duplicate_contact_leads",
-                f"This contact already has active leads: {names}. "
-                "Add anyway if this is a separate enquiry.",
-                409,
-            )
+        warning = await _duplicate_warning(db, tenant_id, phone, email, data.name)
+        if warning:
+            raise ApiError("duplicate_contact_leads", warning, 409)
     payload = json.dumps(fields, sort_keys=True).encode()
     receipt = IngestReceipt(
         tenant_id=tenant_id,
