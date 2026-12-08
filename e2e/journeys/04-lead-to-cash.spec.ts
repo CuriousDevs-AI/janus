@@ -19,6 +19,26 @@ test.describe("A customer's order moves from Sales to Operations to Finance", ()
     await priya.context.close();
   });
 
+  test("Vikram makes a website form for enquiries and renames it", async ({ browser }) => {
+    const vikram = await signIn(browser, "vikram");
+    await open(vikram.page, "/plugins?workspace=business&plugin=website_form");
+    await vikram.page.getByRole("button", { name: "New Form" }).click();
+    const dialog = vikram.page.getByRole("dialog");
+    await dialog.locator("input").first().fill("Website enquiry");
+    await dialog.getByPlaceholder("e.g. contact-us").fill(`enquiry-${Date.now()}`);
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expectToast(vikram.page, /Form created/);
+    const made = (await api("vikram", "GET", "/web-forms")).find((form: { name: string }) => form.name === "Website enquiry");
+    expect(made.active).toBe(true);
+    await vikram.page.locator("tr", { hasText: "Website enquiry" }).getByRole("button", { name: "Edit" }).click();
+    await expect(dialog.getByPlaceholder("e.g. contact-us")).toBeDisabled();
+    await dialog.locator("input").first().fill("Website enquiry (Surat)");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expectToast(vikram.page, /Form updated/);
+    expectNoProblems(vikram);
+    await vikram.context.close();
+  });
+
   test("Rohan, a teammate, does not see Priya's lead, but their manager Arjun does", async () => {
     await api("vikram", "POST", "/teams", { name: "Sales", description: "Sales team" });
     const teams = await api("vikram", "GET", "/teams");
