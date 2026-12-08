@@ -4,10 +4,27 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from janus_api.core.db import session_factory
+from janus_api.backup.plan import load_models
+from janus_api.core.db import Base, session_factory
 from janus_api.core.tenancy import set_context
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
+from tests.test_rls_coverage import SHARED_ON_PURPOSE
+
+# Tables with an identity id that no SQLAlchemy model maps, each with its reason. A table added by a
+# migration without a model fails the check below until it is modelled or listed here.
+OUTSIDE_MODELS = {
+    "ai_feedback",  # ai/usage.py and ai/router.py, in SQL
+    "automation_lead_changes",  # queued by a trigger, claimed by claim_automation_lead_changes()
+    "calendar_jobs",  # calendars/service.py and sync.py, in SQL
+    "chat_waits",  # crm/analytics.py, in SQL
+    "crm_jobs",  # crm/background.py and the worker, in SQL
+    "crm_lead_stage_history",  # crm/analytics.py, in SQL
+    # Kept from earlier designs, no longer read by the app (migrations 0010 and 0152).
+    "business_agents",
+    "business_workspace_members",
+    "channel_connections_legacy",
+}
 
 
 @pytest.mark.parametrize("role,expected", [("admin", 201), ("manager", 403), ("agent", 403)])
@@ -55,14 +72,36 @@ async def test_rls_denies_cross_tenant_reads_and_writes(
         )
         identities = (
             await admin.execute(
-                text("""SELECT table_name FROM information_schema.columns
-            WHERE table_schema = 'public' AND column_name = 'id'
-              AND identity_generation = 'ALWAYS' """)
+                text("""SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+              EXISTS (SELECT 1 FROM information_schema.columns t
+                WHERE t.table_schema = 'public' AND t.table_name = c.relname
+                  AND t.column_name = 'tenant_id') AS tenanted
+            FROM information_schema.columns col
+            JOIN pg_class c ON c.relname = col.table_name
+            JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+            WHERE col.table_schema = 'public' AND col.column_name = 'id'
+              AND col.identity_generation = 'ALWAYS' AND NOT c.relispartition""")
             )
         ).all()
-        # One identity id per model table; the finance books kept on the server (expenses, petty
-        # cash, bank movements, settings, month-end sign-offs, budget plans) are the newest.
-        assert len(identities) == 116
+    # Every identity id belongs to a table of the app's models (or one listed in OUTSIDE_MODELS),
+    # and each company table among them is under forced row-level security, as the RLS coverage
+    # test asks of every tenant table.
+    load_models()
+    assert identities
+    unmodelled = sorted(
+        r.relname
+        for r in identities
+        if r.relname not in Base.metadata.tables and r.relname not in OUTSIDE_MODELS
+    )
+    assert unmodelled == [], f"Identity tables with no model: {unmodelled}"
+    unprotected = sorted(
+        r.relname
+        for r in identities
+        if r.tenanted
+        and r.relname not in SHARED_ON_PURPOSE
+        and not (r.relrowsecurity and r.relforcerowsecurity)
+    )
+    assert unprotected == [], f"Company tables without forced RLS: {unprotected}"
     async with session_factory()() as db:
         await set_context(db, tenant_id=first.tenant_id, user_id=first.user_id)
         for table in ["memberships", "invitations", "audit_log"]:
