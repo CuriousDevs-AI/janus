@@ -13,19 +13,11 @@ import { actorDisplayName, canManageHr } from "@/lib/hr-people-access";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee, HrOnboardingTask } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
+import { standardChecklist } from "@/lib/hr-onboarding";
 
 type Owner = HrOnboardingTask["ownerRole"];
 const ownerLabels: Record<Owner, string> = { employee: "Employee", manager: "Manager", hr: "HR", finance: "Finance", it: "IT" };
-export const standardTasks: { title: string; ownerRole: Owner; days: number }[] = [
-  { title: "Send offer and employment agreement", ownerRole: "hr", days: 2 },
-  { title: "Upload identity and bank account proof", ownerRole: "employee", days: 5 },
-  { title: "Sign NDA and policy acknowledgements", ownerRole: "employee", days: 5 },
-  { title: "Assign reporting manager and first-week plan", ownerRole: "manager", days: 3 },
-  { title: "Set up laptop, email and workspace access", ownerRole: "it", days: 3 },
-  { title: "Create payroll profile", ownerRole: "finance", days: 7 },
-];
 const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-const addDays = (days: number) => { const date = new Date(`${hrToday()}T12:00:00`); date.setDate(date.getDate() + days); return date.toLocaleDateString("en-CA"); };
 const documentTask = /document|proof|sign|nda|offer|acknowledg/i;
 
 function canActOn(task: HrOnboardingTask, role: HrDemoRole, actorId: string, employee?: HrEmployee) {
@@ -60,7 +52,7 @@ export function HrOnboardingView({ role, actorId, personal = false }: { role: Hr
     if (status === "done") toast.success("Task completed");
   }
   function createStandard(employee: HrEmployee) {
-    standardTasks.forEach((item, index) => addOnboardingTask({ id: `onb-${crypto.randomUUID()}`, employeeId: employee.id, employeeName: employee.name, title: item.title, ownerRole: item.ownerRole, status: "todo", dueAt: addDays(item.days + index * 0) }));
+    standardChecklist(employee).forEach(addOnboardingTask);
     addNote(employee.id, lifecycleEvent(actorName, "Standard onboarding checklist created."));
     toast.success("Standard checklist created");
   }
@@ -104,7 +96,7 @@ export function HrOnboardingView({ role, actorId, personal = false }: { role: Hr
 function AddTaskDialog({ employee, onClose, onAdd }: { employee: HrEmployee; onClose: () => void; onAdd: (task: HrOnboardingTask) => void }) {
   const [title, setTitle] = React.useState("");
   const [ownerRole, setOwnerRole] = React.useState<Owner>("hr");
-  const [dueAt, setDueAt] = React.useState(addDays(3));
+  const [dueAt, setDueAt] = React.useState(() => { const date = new Date(`${hrToday()}T12:00:00`); date.setDate(date.getDate() + 3); return date.toLocaleDateString("en-CA"); });
   const error = !title.trim() ? "Describe the task." : dueAt < hrToday() ? "The due date cannot be in the past." : "";
   return <HrModal open onOpenChange={(value) => !value && onClose()} title={`Add task for ${employee.name}`} description="Every task needs an owner and a due date.">
     <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (!error) onAdd({ id: `onb-${crypto.randomUUID()}`, employeeId: employee.id, employeeName: employee.name, title: title.trim(), ownerRole, status: "todo", dueAt }); }}>

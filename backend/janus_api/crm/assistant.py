@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,8 +33,8 @@ from janus_api.core import reports as rp
 from janus_api.core.errors import ApiError
 from janus_api.core.money import inr_exact
 from janus_api.core.reports import Report
+from janus_api.crm import account, reports
 from janus_api.crm import analytics as engine
-from janus_api.crm import reports
 from janus_api.crm.account import MONEY
 from janus_api.crm.field_security import safe_sort
 from janus_api.crm.models import Activity, Contact, Deal, Lead, LeadScore
@@ -802,7 +802,7 @@ async def named_person(db: AsyncSession, c: engine.Ctx, question: str) -> tuple[
 # Invoices, payments and dues are Finance's, not the CRM's: asked about them, Janus answers from
 # Finance for a role that handles money and says where to look for any other, never "none".
 INVOICE_WORDS = re.compile(
-    r"\b(invoices?|invoiced|bills?|unpaid|dues|owes?|owed|owing|receivables?|payments?"
+    r"\b(invoices?|invoiced|bills?|unpaid|dues|owes?|owed|owing|receivables?|payments?(?!\s+terms?\b)"
     r"|udh(a)?ar\w*|baa?ki|outstanding\s+(amount|balance|money))\b"
     r"|\b(not|never|yet to)\s+(been\s+)?paid\b|n't\s+(been\s+)?paid\b"
 )
@@ -814,8 +814,99 @@ NO_INVOICES_FOR_ROLE = (
 )
 
 
-async def _invoices(db: AsyncSession, c: engine.Ctx, permissions: frozenset[str]) -> Answer:
-    """What customers still owe, from Finance, for a role that may see money."""
+async def named_customer(db: AsyncSession, c: engine.Ctx, question: str) -> tuple[int, str] | None:
+    """The one customer whose full name or company the question holds; the longest name held wins
+    ("QA Mrs Kavya Rao" over "Kavya Rao"). Looked for in the whole company, so a customer the
+    asker cannot see is not mistaken for a shorter name they can. None when nobody is named, or
+    two customers are named equally (two people of one company)."""
+    q = _q(question)
+
+    def held(column: Any) -> Any:
+        return and_(func.length(column) >= 4, func.strpos(q, func.lower(column)) > 0)
+
+    rows = (
+        await db.execute(
+            select(Contact.id, Contact.name, Contact.company)
+            .where(Contact.tenant_id == c.tenant_id, or_(held(Contact.name), held(Contact.company)))
+            .order_by(func.greatest(func.length(Contact.name), func.length(Contact.company)).desc())
+            .limit(20)
+        )
+    ).all()
+    best: dict[int, tuple[int, str]] = {}
+    for contact_id, name, company in rows:
+        length = max(
+            (
+                len(_q(n))
+                for n in (name, company)
+                if n and re.search(rf"(?<!\w){re.escape(_q(n))}(?!\w)", q)
+            ),
+            default=0,
+        )
+        if length:
+            best[int(contact_id)] = (length, name or company)
+    if not best:
+        return None
+    longest = max(length for length, _ in best.values())
+    named = [(i, who) for i, (length, who) in best.items() if length == longest]
+    return named[0] if len(named) == 1 else None
+
+
+async def _customer_invoices(
+    db: AsyncSession, c: engine.Ctx, permissions: frozenset[str], contact_id: int, who: str
+) -> Answer | None:
+    """One customer's dues, the same figures as their Account tab; None where the asker cannot
+    open that customer."""
+    try:
+        found = await account.figures(
+            db, c.tenant_id, c.scope.user_id, sorted(permissions), contact_id
+        )
+    except ApiError:
+        return None
+    if found is None:
+        text = f"Finance has no invoice for {who}."
+        return Answer(text, "invoices", [], [text])
+    if not MONEY & permissions:
+        late = (
+            f"{who} has {_n(found.overdue_invoices, 'invoice')} past due, the oldest by"
+            f" {_n(found.oldest_overdue_days, 'day')}."
+            if found.overdue_invoices
+            else f"{who} has no invoice past due."
+        )
+        text = f"{late} Amounts are in Finance & Accounting, which your role does not include."
+        return Answer(text, "invoices", [], [text])
+    if not found.due:
+        text = f"{who} owes nothing: {_n(found.invoices, 'invoice')}, all paid or credited."
+        return Answer(text, "invoices", [], [text])
+    late = (
+        f"{_n(found.overdue_invoices, 'is', 'are')} past due, {inr_exact(found.overdue)}."
+        if found.overdue_invoices
+        else "none is past due yet."
+    )
+    text = f"{who} owes {inr_exact(found.due)}; {late}"
+    items = [_invoice_item(c, i.number, who, i.due, i.due_date) for i in found.latest if i.due]
+    return Answer(text, "invoices", items, [text])
+
+
+def _invoice_item(c: engine.Ctx, number: str, billed: str, due: int, due_date: date) -> Item:
+    return Item(
+        f"{number} · {billed}",
+        f"{inr_exact(due)} due"
+        + (" since " if due_date < c.today else " on ")
+        + due_date.strftime("%-d %b %Y"),
+        f"{INVOICES_HREF}&q={number}",
+    )
+
+
+async def _invoices(
+    db: AsyncSession, c: engine.Ctx, permissions: frozenset[str], question: str
+) -> Answer:
+    """What customers still owe, from Finance: one customer's dues when the question names them,
+    otherwise every customer's, for a role that may see money."""
+    customer = await named_customer(db, c, question)
+    if customer is not None:
+        answer = await _customer_invoices(db, c, permissions, *customer)
+        if answer is not None:
+            return answer
     if not MONEY & permissions:
         return Answer(NO_INVOICES_FOR_ROLE, "invoices", [], [NO_INVOICES_FOR_ROLE])
     owed = await finance.money(db, c.tenant_id, c.today)
@@ -828,14 +919,17 @@ async def _invoices(db: AsyncSession, c: engine.Ctx, permissions: frozenset[str]
         if owed.overdue_invoices
         else "none is past due yet."
     )
-    text = f"{_n(unpaid.count, 'invoice')} unpaid, {inr_exact(owed.receivable)} in all; {late}"
+    text = (
+        f"All customers: {_n(unpaid.count, 'invoice')} unpaid,"
+        f" {inr_exact(owed.receivable)} in all; {late}"
+    )
     items = [
-        Item(
-            f"{i.number} · {f'{i.company} ({i.customer})' if i.company else i.customer}",
-            f"{inr_exact(i.due)} due"
-            + (" since " if i.due_date < c.today else " on ")
-            + i.due_date.strftime("%-d %b %Y"),
-            f"{INVOICES_HREF}&q={i.number}",
+        _invoice_item(
+            c,
+            i.number,
+            f"{i.company} ({i.customer})" if i.company else i.customer,
+            i.due,
+            i.due_date,
         )
         for i in unpaid.invoices
     ]
@@ -849,7 +943,7 @@ async def _from_rules(
     reach are refused here, before any model sees the question, and so are invoices, which the
     model has no figures for."""
     if INVOICE_WORDS.search(_q(question)):
-        return await _invoices(db, c, permissions), True
+        return await _invoices(db, c, permissions, question), True
     intent = intent_of(question)
     person = await named_person(db, c, question)
     who: str | None = None

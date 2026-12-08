@@ -32,7 +32,14 @@ from janus_api.crm.models import (
     Deal,
     Lead,
 )
-from janus_api.crm.schemas import CapturedContact, ContactOut, LeadOut, LeadSource, ManualLeadIn
+from janus_api.crm.schemas import (
+    _SOURCE_LABELS,
+    CapturedContact,
+    ContactOut,
+    LeadOut,
+    LeadSource,
+    ManualLeadIn,
+)
 from janus_api.org.service import (
     active_member,
     membership_for_user,
@@ -1850,15 +1857,23 @@ def _journey_money(value: object) -> str:
         return "—"
 
 
-def _journey_detail(action: str, details: dict) -> str:
+# The lead's own details a lead.updated row may hold changes of, besides its stage.
+_LEAD_FIELDS = ("name", "phone", "email", "company", "requirement")
+
+
+def _journey_detail(action: str, details: dict, sources: dict[int, str] | None = None) -> str:
     if action == "lead.captured":
-        return f"Source: {details.get('source', '—')}"
+        # lead.captured rows never carried the source; the lead itself has it.
+        source = (sources or {}).get(details.get("lead_id") or 0) or details.get("source")
+        if not source:
+            return ""
+        return f"Source: {_SOURCE_LABELS.get(source, source.replace('_', ' ').title())}"
     if action == "lead.updated":
         from_s = details.get("from_stage", "")
         to_s = details.get("to_stage", "")
         if from_s and to_s:
             return f"{from_s.replace('_', ' ').title()} → {to_s.replace('_', ' ').title()}"
-        return f"Stage: {to_s or '—'}"
+        return ""
     if action == "deal.created":
         return f"{details.get('name', 'Deal')} · {details.get('stage', 'new')}"
     if action == "deal.updated":
@@ -1904,6 +1919,13 @@ def _journey_title(action: str, details: dict[str, Any]) -> str:
             return "Logged by automation" if done else "Task scheduled by automation"
         if not done:
             return "Task scheduled"
+    if action == "lead.updated" and not details.get("to_stage"):
+        # Name, phone, email… changed without a stage change: say what changed.
+        changed = [field for field in _LEAD_FIELDS if f"from_{field}" in details]
+        if not changed:
+            return "Lead updated"
+        words = changed[0] if len(changed) == 1 else f"{', '.join(changed[:-1])} and {changed[-1]}"
+        return f"{words[:1].upper()}{words[1:]} changed"
     return _JOURNEY_ACTIONS.get(action, action)
 
 
@@ -1925,11 +1947,15 @@ async def contact_journey(
     limit: int = 50,
 ) -> list[schemas.JourneyEvent]:
     contact = await _visible_contact(db, tenant_id, user_id, permissions, contact_id)
-    lead_ids = (
-        await db.scalars(
-            select(Lead.id).where(Lead.tenant_id == tenant_id, Lead.contact_id == contact.id)
+    sources: dict[int, str] = {
+        int(lead_id): str(source)
+        for lead_id, source in await db.execute(
+            select(Lead.id, Lead.source).where(
+                Lead.tenant_id == tenant_id, Lead.contact_id == contact.id
+            )
         )
-    ).all()
+    }
+    lead_ids = list(sources)
     deal_ids = []
     if lead_ids:
         deal_ids = (
@@ -1965,7 +1991,7 @@ async def contact_journey(
                 id=str(row.id),
                 action=row.action,
                 title=_journey_title(row.action, row.details),
-                detail=_journey_detail(row.action, row.details),
+                detail=_journey_detail(row.action, row.details, sources),
                 userId=by_id,
                 userName=by_name,
                 createdAt=row.created_at,

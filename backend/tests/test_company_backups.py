@@ -361,6 +361,12 @@ async def test_sandbox_copies_the_company_and_never_sends(
         f"/v1/portfolio/companies/{box}/opening-balances", headers=owner.headers
     )
     assert opened.status_code == 404, opened.text
+    # Nor does the plan: a sandbox takes no company place, on the page or when one is added.
+    usage = (await client.get("/v1/billing", headers=owner.headers)).json()["usage"]
+    assert usage["companies"] == 1, usage
+    assert [c["id"] for c in usage["byCompany"]] == [str(owner.tenant_id)]
+    places = "SELECT companies FROM plan_usage(:t)"
+    assert await _one(admin_engine, places, t=owner.tenant_id) == 1
     switched = await client.post(
         "/v1/me/switch-tenant", headers=owner.headers, json={"tenant_id": box}
     )
@@ -417,6 +423,8 @@ async def test_sandbox_copies_the_company_and_never_sends(
     assert await _one(admin_engine, "SELECT count(*) FROM leads WHERE tenant_id = :t", t=box) == 0
     me = (await client.get("/v1/me", headers=owner.headers)).json()
     assert all(t["status"] != "active" for t in me["tenants"] if t["id"] == str(box))
+    # A deleted sandbox is not a company archived by the plan, waiting to come back.
+    assert (await client.get("/v1/billing", headers=owner.headers)).json()["archived"] == []
 
 
 # --- Every stored file and every id inside settings ----------------------------------------------

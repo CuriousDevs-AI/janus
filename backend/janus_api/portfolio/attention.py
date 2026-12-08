@@ -12,6 +12,9 @@ FINANCE = "/workspace/finance-accounting"
 PROJECTS = "/workspace/projects-delivery?workspace=projects-delivery"
 OPERATIONS = "/workspace/operations-inventory?workspace=operations-inventory"
 TICKETS = "/tickets?workspace=customer-support"
+URGENT_TICKETS = (
+    "/workspace/customer-support?view=tickets&workspace=customer-support&priority=urgent"
+)
 # Business Management's Approvals page lists every kind waiting, each opening where it is decided.
 APPROVALS = "/approvals?workspace=business"
 
@@ -130,7 +133,7 @@ def attention(
             "high",
             f"{support.urgent} urgent or high-priority ticket"
             f"{'' if support.urgent == 1 else 's'} open, {support.escalated} escalated",
-            TICKETS,
+            URGENT_TICKETS if support.urgent else TICKETS,
         )
     elif support.olderThanWeek:
         add(

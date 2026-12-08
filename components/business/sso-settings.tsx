@@ -107,7 +107,7 @@ export function SsoCards() {
       <Domains sso={sso} reload={live.reload} />
 
       <div className="mt-4 border-t border-border pt-2">
-        <SettingRow label="Single sign-on is on" description={sso.missing.length ? "Finish the steps below first." : "People choose Continue with SSO on the sign-in page and use their work email."}>
+        <SettingRow label="Use single sign-on" description={sso.missing.length ? "Finish the steps below first." : "People choose Continue with SSO on the sign-in page and use their work email."}>
           <Switch checked={sso.enabled} disabled={!edit || (!sso.enabled && sso.missing.length > 0)} onCheckedChange={(checked) => {
             if (!checked && !window.confirm("Switch single sign-on off? People sign in with their Janus password again; anyone who never set one uses Forgot password.")) return;
             void save({ enabled: checked }, checked ? "Single sign-on is on." : "Single sign-on is off.");

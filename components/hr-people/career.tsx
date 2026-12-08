@@ -12,7 +12,7 @@ import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrCareerStore, type CareerChange, type ChangeFields, type ChangeKind } from "@/lib/stores/hr-career-store";
 import { applyChange, canDecideChange, changeLines, kindLabels, needsOwnerApproval, snapshot, startingStatus, statusAfterApproval, statusLabels, subordinatesOf } from "@/lib/hr-career";
 import { canManageHr, salaryVisible } from "@/lib/hr-people-access";
-import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
+import { HrEmpty, HrField, HrHistoryAction, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
 
@@ -63,7 +63,7 @@ export function HrCareerView({ role, actorId }: { role: HrDemoRole; actorId: str
       <div className="space-y-4 text-sm"><ul className="border border-border bg-surface-2 p-3 text-sm">{changeLines(detail, showPay).map((line) => <li key={line}>{line}</li>)}</ul><p><span className="text-muted-foreground">Reason: </span>{detail.reason}</p>
         {detail.needsOwner && <p className="text-xs text-muted-foreground">Needs the Owner&apos;s approval because it changes pay or role.</p>}
         {detail.letterDocumentId && <p className="text-xs"><Link className="text-accent underline" href="/workspace/hr-people?view=documents&workspace=hr-people">A letter was created in the employee&apos;s documents.</Link></p>}
-        <div><h3 className="mb-2 text-sm font-semibold">History</h3><ol className="divide-y divide-border border border-border">{detail.steps.map((item) => <li key={item.id} className="px-3 py-2"><p className="capitalize">{item.action}{item.reason ? ` — ${item.reason}` : ""}</p><p className="text-xs text-muted-foreground">{nameOf(item.actorId)} · {when(item.at)}</p></li>)}</ol></div></div>
+        <div><h3 className="mb-2 text-sm font-semibold">History</h3><ol className="divide-y divide-border border border-border">{detail.steps.map((item) => <li key={item.id} className="px-3 py-2"><HrHistoryAction action={item.action} reason={item.reason} /><p className="text-xs text-muted-foreground">{nameOf(item.actorId)} · {when(item.at)}</p></li>)}</ol></div></div>
     </HrModal>}
   </div>;
 }

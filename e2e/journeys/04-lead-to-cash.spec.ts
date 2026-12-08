@@ -143,6 +143,10 @@ test.describe("A customer's order moves from Sales to Operations to Finance", ()
     // The top-up left the bank but is still the company's money: an asset on the balance sheet.
     await open(vikram.page, workspaceUrl(FIN, "balance-sheet"));
     await expect(vikram.page.locator("main")).toContainText(/Cash in hand \(petty cash\)\s*₹25,000/);
+    // The invoice, its payment and the top-up tie out: the profit is its income and cost lines, not a reserves line too.
+    await open(vikram.page, workspaceUrl(FIN, "trial-balance"));
+    await expect(vikram.page.locator("main")).toContainText("Books balanced");
+    await expect(vikram.page.locator("main")).not.toContainText("Reserves & surplus");
     await vikram.context.close();
   });
 

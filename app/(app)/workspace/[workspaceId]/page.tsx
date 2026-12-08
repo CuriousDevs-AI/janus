@@ -4,7 +4,7 @@ import * as React from "react";
 import { use } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowRight, LockKeyhole } from "lucide-react";
+import { ArrowRight, LockKeyhole, SearchX } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +19,16 @@ import { OperationsWorkspace } from "@/components/operations/operations-workspac
 import { ProjectsWorkspace } from "@/components/projects/projects-workspace";
 import { SupportWorkspace } from "@/components/support/support-workspace";
 import { ITWorkspace } from "@/components/it/it-workspace";
-import { mayOpenWorkspace } from "@/lib/access";
+import { homeForPermissions, mayOpenWorkspace } from "@/lib/access";
+import { EmptyState } from "@/components/shared/empty-state";
+import { Button } from "@/components/ui/button";
+import { businessHome } from "@/lib/company";
+
+// Workspaces with their own addresses, not /workspace/<id>.
+const ELSEWHERE: Record<string, { name: string; href: string }> = {
+  business: { name: "Business Management", href: businessHome },
+  "crm-sales": { name: "CRM & Sales", href: "/dashboard?workspace=crm-sales" },
+};
 
 
 export default function WorkspacePage({
@@ -45,8 +54,16 @@ function WorkspacePageInner({
   const searchParams = useSearchParams();
   const switchedOn = useApi<Array<{ type: string; status: string }>>("/workspaces");
 
-  if (!isWorkspaceId(routeWorkspaceId) || routeWorkspaceId === "business" || routeWorkspaceId === "crm-sales") {
-    return <p className="p-6 text-sm text-muted-foreground">This workspace is not available.</p>;
+  if (!isWorkspaceId(routeWorkspaceId) || routeWorkspaceId in ELSEWHERE) {
+    const elsewhere = isWorkspaceId(routeWorkspaceId) && mayOpenWorkspace(routeWorkspaceId, session.permissions) ? ELSEWHERE[routeWorkspaceId] : undefined;
+    return <div className="mx-auto max-w-[800px] px-6 py-10">
+      <EmptyState
+        icon={SearchX}
+        title={elsewhere ? `${elsewhere.name} has its own address` : "There is no such workspace"}
+        description={elsewhere ? "The link you followed points to an old address." : `Janus has no workspace called “${routeWorkspaceId}”. The link may be mistyped or out of date.`}
+        action={<Button asChild size="sm"><Link href={elsewhere?.href ?? homeForPermissions(session.permissions)}>{elsewhere ? `Open ${elsewhere.name}` : `Back to ${session.tenant.name}`}</Link></Button>}
+      />
+    </div>;
   }
 
   if (!mayOpenWorkspace(routeWorkspaceId, session.permissions)) {

@@ -31,6 +31,24 @@ export function mayOpenWorkspace(id: string, permissions: string[]) {
   return required ? has(permissions, required) : false;
 }
 
+type WorkspaceEntry = { id: string; name: string; description: string };
+const BUSINESS: WorkspaceEntry = { id: "business", name: "Business Management", description: "Overview, people, workspaces, reports and settings." };
+const CRM: WorkspaceEntry = { id: "crm-sales", name: "CRM & Sales", description: "Leads, deals, conversations and customer operations." };
+/** Team Chat serves the whole company, so it is in every list of workspaces. */
+const TEAM_CHAT: WorkspaceEntry = { id: "team-chat", name: "Team Chat", description: "Channels, direct messages, voice and screen sharing." };
+
+/**
+ * The workspaces a person may open in this company (the sidebar's switcher and ⌘K): Business
+ * Management, the workspaces switched on (GET /workspaces), and Team Chat, kept to what their
+ * permissions open. None until the company has a workspace switched on.
+ */
+export function openableWorkspaces(switchedOn: Array<{ type: string; name: string; description: string; status: string }> | undefined, ready: boolean, permissions: string[]): WorkspaceEntry[] {
+  if (!ready) return [];
+  const fromApi = (switchedOn ?? []).filter((item) => item.status === "active").map((item) => ({ id: item.type.replaceAll("_", "-"), name: item.name, description: item.description })).filter((item) => item.id !== "business");
+  const list = [BUSINESS, ...(fromApi.length ? fromApi : [CRM])];
+  return (list.some((item) => item.id === "team-chat") ? list : [...list, TEAM_CHAT]).filter((item) => mayOpenWorkspace(item.id, permissions));
+}
+
 /** Roles that see the Portfolio: the Owner, the Admin, and the roles it is shared with, company by
  * company (the server's portfolio:read). */
 export const PORTFOLIO_ROLES = ["owner", "admin", "group_admin", "company_admin", "finance_manager", "operations_manager", "group_finance", "group_analyst"];

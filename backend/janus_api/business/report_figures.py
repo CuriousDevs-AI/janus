@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.business.advisor import _plural
 from janus_api.portfolio import schemas as portfolio
 from janus_api.portfolio.periods import inr
 
@@ -456,7 +457,8 @@ def figures(report: str, company: portfolio.CompanySummary) -> Figures | None:  
         payable = line("GST to pay", "payable")
         payable.href, payable.warn = _finance("gst"), _n(this.payable) > 0
         missing = (
-            f" {this.billsWithoutGst} bills this month have no GST recorded."
+            f" {_plural(this.billsWithoutGst, 'bill')} this month"
+            f" {'has' if this.billsWithoutGst == 1 else 'have'} no GST recorded."
             if this.billsWithoutGst
             else ""
         )

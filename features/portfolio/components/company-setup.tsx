@@ -8,6 +8,7 @@ import { InviteTeam } from "@/components/setup/invite-team";
 import { ArrowRight, Building2, Check, CheckCircle2, CircleHelp, MessageSquare, SkipForward, Sparkles, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
+import { COMPANY_SIZES, listedSize } from "@/lib/company-size";
 import { workspaceDefinitions } from "@/lib/workspace-config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,7 +64,7 @@ export function CompanySetup() {
         const apiName = isPlaceholder ? "" : nextSetup.businessName;
         setName(profile.businessName || apiName);
         setIndustry(profile.industry || nextSetup.industry);
-        setCompanySize(profile.companySize || nextSetup.companySize);
+        setCompanySize(listedSize(profile.companySize || nextSetup.companySize));
         setTimezone(profile.timezone || nextSetup.timezone || "Asia/Kolkata");
         setWorkspaces(items);
         // Which workspace the setup switched on comes from the server, not from this browser.
@@ -189,7 +190,7 @@ export function CompanySetup() {
 }
 
 function ProfileStep({ name, industry, companySize, timezone, setName, setIndustry, setCompanySize, setTimezone, profilePercent }: { name: string; industry: string; companySize: string; timezone: string; setName: (value: string) => void; setIndustry: (value: string) => void; setCompanySize: (value: string) => void; setTimezone: (value: string) => void; profilePercent: number }) {
-  return <div className="grid gap-5"><div className="flex items-center justify-between rounded-lg border border-accent-border bg-accent-muted/50 p-3"><div><p className="text-sm font-medium">Company profile completion</p><p className="mt-1 text-xs text-muted-foreground">Used in reports, permissions and workspace settings.</p></div><span className="text-xl font-semibold text-accent">{profilePercent}%</span></div><div className="grid gap-4 sm:grid-cols-2"><label className="text-xs text-muted-foreground">Company name<Input className="mt-1" value={name} onChange={(event) => setName(event.target.value)} placeholder="Your company name" /></label><label className="text-xs text-muted-foreground">Industry<Input className="mt-1" value={industry} onChange={(event) => setIndustry(event.target.value)} placeholder="e.g. Manufacturing" /></label><label className="text-xs text-muted-foreground">Company size<Select value={companySize} onValueChange={setCompanySize}><SelectTrigger className="mt-1"><SelectValue placeholder="Choose size" /></SelectTrigger><SelectContent><SelectItem value="1–10 employees">1–10 employees</SelectItem><SelectItem value="11–50 employees">11–50 employees</SelectItem><SelectItem value="51–200 employees">51–200 employees</SelectItem><SelectItem value="200+ employees">200+ employees</SelectItem></SelectContent></Select></label><label className="text-xs text-muted-foreground">Timezone<Select value={timezone} onValueChange={setTimezone}><SelectTrigger className="mt-1"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Asia/Kolkata">Asia/Kolkata (IST)</SelectItem><SelectItem value="UTC">UTC</SelectItem><SelectItem value="Asia/Singapore">Asia/Singapore (SGT)</SelectItem></SelectContent></Select></label></div></div>;
+  return <div className="grid gap-5"><div className="flex items-center justify-between rounded-lg border border-accent-border bg-accent-muted/50 p-3"><div><p className="text-sm font-medium">Company profile completion</p><p className="mt-1 text-xs text-muted-foreground">Used in reports, permissions and workspace settings.</p></div><span className="text-xl font-semibold text-accent">{profilePercent}%</span></div><div className="grid gap-4 sm:grid-cols-2"><label className="text-xs text-muted-foreground">Company name<Input className="mt-1" value={name} onChange={(event) => setName(event.target.value)} placeholder="Your company name" /></label><label className="text-xs text-muted-foreground">Industry<Input className="mt-1" value={industry} onChange={(event) => setIndustry(event.target.value)} placeholder="e.g. Manufacturing" /></label><label className="text-xs text-muted-foreground">Company size<Select value={companySize} onValueChange={setCompanySize}><SelectTrigger className="mt-1"><SelectValue placeholder="Choose size" /></SelectTrigger><SelectContent>{[...new Set([...COMPANY_SIZES, ...(companySize ? [companySize] : [])])].map((size) => <SelectItem key={size} value={size}>{size}</SelectItem>)}</SelectContent></Select></label><label className="text-xs text-muted-foreground">Timezone<Select value={timezone} onValueChange={setTimezone}><SelectTrigger className="mt-1"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Asia/Kolkata">Asia/Kolkata (IST)</SelectItem><SelectItem value="UTC">UTC</SelectItem><SelectItem value="Asia/Singapore">Asia/Singapore (SGT)</SelectItem></SelectContent></Select></label></div></div>;
 }
 
 function WorkspaceStep({ activeWorkspace, onActivate, onSkip, saving }: { activeWorkspace: string | null; onActivate: (type: string) => void; onSkip: () => void; saving: boolean }) {

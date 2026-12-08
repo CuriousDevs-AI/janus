@@ -1,7 +1,6 @@
 """Who sees the Portfolio: entering a company from it, and an Owner sharing it with co-owners and
 the two group roles."""
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -51,7 +50,7 @@ async def _companies(
     """The companies where this person's role holds the permission, leaving out sandboxes: a
     sandbox is a copy for trying things, never one of the group's companies. `keep` is a
     sandbox to leave in, the one Business Management has open."""
-    sandboxes = set((await db.scalars(text("SELECT app_my_sandboxes()"))).all()) - {keep}
+    sandboxes = await org.my_sandboxes(db) - {keep}
     ids = await org.tenants_with_permission(db, user_id, permission)
     return [tenant_id for tenant_id in ids if tenant_id not in sandboxes]
 

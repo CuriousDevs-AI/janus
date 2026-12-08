@@ -44,8 +44,8 @@ export function useAnalytics(): Ctx {
   return ctx;
 }
 
-export function AnalyticsProvider({ meta, filters, query, crmId, children }: Omit<Ctx, "openDrill"> & { children: React.ReactNode }) {
-  const [drill, setDrill] = React.useState<DrillTarget | null>(null);
+export function AnalyticsProvider({ meta, filters, query, crmId, initialDrill = null, children }: Omit<Ctx, "openDrill"> & { initialDrill?: DrillTarget | null; children: React.ReactNode }) {
+  const [drill, setDrill] = React.useState<DrillTarget | null>(initialDrill);
   const value = React.useMemo(() => ({ meta, filters, query, crmId, openDrill: setDrill }), [meta, filters, query, crmId]);
   return (
     <AnalyticsContext.Provider value={value}>

@@ -9,6 +9,7 @@ const sourceWords: Record<string, string> = { website: "your website", whatsapp:
 const deals = (count: number) => `${count} open deal${count === 1 ? "" : "s"}`;
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
+import { plural } from "@/lib/format";
 import { can } from "@/lib/permissions";
 import { ChaseList, GrowthTrend, MonthTargets, WinBack, useMonths } from "@/components/business/growth-panels";
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +32,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
   const money = company.money, books = company.books?.current;
   const finance = (view: string, extra: Record<string, string> = {}) => workspaceHref("finance-accounting", view, extra);
   const crm = (path: string) => `${path}?workspace=crm-sales`;
+  // Sales Analytics for this period, opened on the records a tile counts (the same figures, from the same server).
+  const sales = (drill?: string) => `/analytics?workspace=crm-sales&from=${period.start}&to=${period.end}${drill ? `&drill=${drill}` : ""}`;
   const hr = (view: string) => workspaceHref("hr-people", view);
   const filings = company.compliance.filter((item) => item.status !== "filed").sort((a, b) => a.dueOn.localeCompare(b.dueOn));
   const late = filings.filter((item) => item.status === "overdue").length;
@@ -46,21 +49,16 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
     && [books!.netSales, books!.costs, now.collected, money!.receivable].every((value) => n(value) === 0);
   const profit = profitAfterSalaries(company, period);
   const cash = company.cash;
-  // One or two closed deals make no win rate ("100%" from one deal); Analytics waits for RATE_MINIMUM too.
-  const winRate = company.crm.wonDeals + company.crm.lostDeals >= RATE_MINIMUM ? Math.round((company.crm.wonDeals / (company.crm.wonDeals + company.crm.lostDeals)) * 100) : null;
+  // The period's win rate, as the Win rate tile below shows it; one or two closed deals make no win
+  // rate ("100%" from one deal), so it waits for RATE_MINIMUM as Analytics does.
+  const closed = company.sales?.current;
+  const winRate = closed && closed.won + closed.lost >= RATE_MINIMUM ? closed.winRate : null;
   // Follow-ups from CRM & Sales; servers before them leave the counts out.
   const calls = company.crm as typeof company.crm & { followUpsToday?: number; followUpsOverdue?: number };
   const topSource = [...company.leadSources].sort((a, b) => b.current - a.current)[0];
 
-  const reg = company.registration;
-  const missing: string[] = [];
-  if (!company.businessModel) missing.push("Kind of business");
-  if (!reg?.entityType) missing.push("Entity type");
-  if (!reg?.pan) missing.push("PAN");
-  if (!reg?.email) missing.push("Email");
-  if (!reg?.phone) missing.push("Phone");
-  if (!reg?.city) missing.push("City");
-  if (!reg?.directors?.length) missing.push("People (founders / directors)");
+  // The server's one list of what the registration lacks, as the Company profile and Portfolio show it.
+  const missing = company.complianceGaps.filter((gap) => gap.kind === "missing").map((gap) => gap.text);
 
   return <div className={`flex flex-col gap-6 transition-opacity ${stale ? "opacity-60" : ""}`}>
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -73,7 +71,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
 
     {missing.length > 0 && <section className="rounded-xl border border-warning/40 bg-warning-muted p-4" aria-label="Incomplete profile">
       <h3 className="text-sm font-semibold text-foreground">Complete your company profile</h3>
-      <p className="mt-1 text-sm text-muted-foreground">These important details are not filled in yet:</p>
+      <p className="mt-1 text-sm text-muted-foreground">Add these so Janus can tell you which filings are due:</p>
       <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-foreground">{missing.map((item) => <li key={item} className="flex items-center gap-1.5">
         <span className="size-1.5 rounded-full bg-warning" aria-hidden />
         {item}
@@ -105,7 +103,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Money</h3>
       <div className={`grid gap-3 sm:grid-cols-2 ${cash?.total != null ? "lg:grid-cols-3 xl:grid-cols-5" : "xl:grid-cols-4"}`}>
         <StatTile label="Sales" value={inr(n(books.netSales))} detail={`${change(n(books.netSales), n(company.books?.previous.netSales))} · before GST`} href={finance("invoices")} />
-        <StatTile label="Collected" value={inr(n(now.collected))} detail={change(n(now.collected), n(before.collected))} href={finance("invoices", { status: "paid" })} />
+        <StatTile label="Collected" value={inr(n(now.collected))} detail={change(n(now.collected), n(before.collected))} href={finance("invoices", { paidFrom: period.start, paidTo: period.end })} />
         <StatTile label="Customers owe" value={inr(n(money.receivable))} detail={n(money.overdue) > 0 ? `${inr(n(money.overdue))} overdue on ${money.overdueInvoices} invoices` : "Nothing overdue"} tone={n(money.overdue) > 0 ? "warning" : undefined} href={n(money.overdue) > 0 ? finance("invoices", { status: "overdue" }) : finance("receivables")} />
         {profit ? <StatTile label={profit.estimate ? "Profit after salaries, about" : "Profit after salaries"} value={inr(profit.value)} detail={`${inr(n(books.profitBeforePayroll))} before ${profit.estimate ? `about ${inr(profit.salaries)} of salaries, from HR` : `${inr(profit.salaries)} of salaries`}`} tone={profit.value < 0 ? "warning" : undefined} href={finance("profit-loss")} />
           : <StatTile label="Profit before salaries" value={inr(n(books.profitBeforePayroll))} detail={`Sales ${inr(n(books.netSales))} less bills ${inr(n(books.costs))}`} tone={n(books.profitBeforePayroll) < 0 ? "warning" : undefined} href={finance("profit-loss")} />}
@@ -126,8 +124,8 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
     <div>
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sales and people</h3>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <StatTile label="Leads in" value={String(now.leads)} detail={`${change(now.leads, before.leads)}${topSource?.current ? ` · most from ${sourceWords[topSource.source] ?? topSource.source.replaceAll("_", " ")}` : ""}`} href={crm("/leads")} />
-        <StatTile label="Deals won" value={String(now.wonDeals)} detail={`${company.dealValueHidden ? "Value hidden for your role" : `Worth ${inr(n(now.wonValue))}`}${winRate !== null ? ` · ${winRate}% of closed deals won` : ""}`} href={crm("/deals")} />
+        <StatTile label="Leads in" value={String(now.leads)} detail={`${change(now.leads, before.leads)}${topSource?.current ? ` · most from ${sourceWords[topSource.source] ?? topSource.source.replaceAll("_", " ")}` : ""}`} href={sales("leads_in")} />
+        <StatTile label="Deals won" value={String(now.wonDeals)} detail={`${company.dealValueHidden ? "Value hidden for your role" : `Worth ${inr(n(now.wonValue))}`}${winRate !== null ? ` · ${winRate}% of closed deals won` : ""}`} href={sales("deals_won")} />
         <StatTile label="Open pipeline" value={dealMoney(company, n(company.crm.pipelineValue))} detail={deals(company.crm.openDeals)} href={crm("/deals")} />
         <StatTile label="Follow-ups due" value={String((calls.followUpsToday ?? 0) + (calls.followUpsOverdue ?? 0))} detail={calls.followUpsOverdue ? `${calls.followUpsOverdue} overdue` : "None overdue"} tone={calls.followUpsOverdue ? "warning" : undefined} href={calls.followUpsOverdue ? "/activities?workspace=crm-sales&scope=all&bucket=overdue" : "/activities?workspace=crm-sales&scope=all&bucket=today"} />
         {company.people ? <StatTile label="People" value={String(company.people.headcount)} detail={company.people.onLeaveToday ? `${company.people.onLeaveToday} on leave today` : "Nobody on leave today"} href={hr("employees")} />
@@ -135,7 +133,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       </div>
     </div>
 
-    <KeyRatios company={company} financeHref={finance("receivables")} crmHref={crm("/deals")} />
+    <KeyRatios company={company} financeHref={finance("receivables")} salesHref={sales} />
 
     <div className="grid gap-4 xl:grid-cols-2">
       <section className={card} aria-label="Waiting for a decision">
@@ -159,9 +157,9 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {on("crm_sales") && <Space name="CRM & Sales" href={crm("/dashboard")} lines={[`${company.crm.leads} lead${company.crm.leads === 1 ? "" : "s"} · ${deals(company.crm.openDeals)}`, `${company.crm.wonDeals} won, ${company.crm.lostDeals} lost, all time`]} />}
         {money && on("finance_accounting") && <Space name="Finance & Accounting" href={finance("overview")} lines={[`${inr(n(money.receivable))} owed to you · ${inr(n(money.payable))} you owe`, n(money.payableLate) > 0 ? `${inr(n(money.payableLate))} of bills past due` : n(money.payableDueThisWeek) > 0 ? `${inr(n(money.payableDueThisWeek))} of bills due this week` : "No bill past due"]} warn={n(money.payableLate) > 0} />}
-        {company.people && on("hr_people") && <Space name="HR & People" href={hr("employees")} lines={[`${company.people.headcount} people${company.people.monthlyPayroll ? ` · ${inr(n(company.people.monthlyPayroll))} payroll a month` : ""}`, company.people.pendingLeave + company.people.pendingClaims > 0 ? `${company.people.pendingLeave} leave and ${company.people.pendingClaims} claims waiting` : "No leave or claims waiting"]} warn={company.people.pendingLeave + company.people.pendingClaims > 0} />}
+        {company.people && on("hr_people") && <Space name="HR & People" href={hr("employees")} lines={[`${company.people.headcount} people${company.people.monthlyPayroll ? ` · ${inr(n(company.people.monthlyPayroll))} payroll a month` : ""}`, company.people.pendingLeave + company.people.pendingClaims > 0 ? `${[company.people.pendingLeave && plural(company.people.pendingLeave, "leave request"), company.people.pendingClaims && plural(company.people.pendingClaims, "claim")].filter(Boolean).join(" and ")} waiting` : "No leave or claims waiting"]} warn={company.people.pendingLeave + company.people.pendingClaims > 0} />}
         {company.stock && on("operations_inventory") && <Space name="Operations & Inventory" href={workspaceHref("operations-inventory", "overview")} lines={company.stock.items ? [`${company.stock.items} item${company.stock.items === 1 ? "" : "s"} · ${company.stock.belowReorder} low${company.stock.stockValue != null ? ` · ${inr(n(company.stock.stockValue))} stock` : ""}`, `${company.stock.dispatchesInTransit} dispatches on the way · ${company.stock.expiringBatches} batches expiring`] : ["No items yet"]} warn={company.stock.belowReorder > 0} />}
-        {company.delivery && on("projects_delivery") && <Space name="Projects & Delivery" href={workspaceHref("projects-delivery", "overview")} lines={company.delivery.activeProjects ? [`${company.delivery.activeProjects} active · ${company.delivery.lateProjects} late`, `${company.delivery.overdueTasks} tasks and ${company.delivery.overdueMilestones} milestones overdue`] : ["No active projects"]} warn={company.delivery.lateProjects > 0} />}
+        {company.delivery && on("projects_delivery") && <Space name="Projects & Delivery" href={workspaceHref("projects-delivery", "overview")} lines={company.delivery.activeProjects ? [`${company.delivery.activeProjects} active · ${company.delivery.lateProjects} late`, `${plural(company.delivery.overdueTasks, "task")} and ${plural(company.delivery.overdueMilestones, "milestone")} overdue`] : ["No active projects"]} warn={company.delivery.lateProjects > 0} />}
         {company.support && on("customer_support") && <Space name="Customer Support" href={workspaceHref("customer-support", "overview")} lines={company.support.open ? [`${company.support.open} open · ${company.support.urgent} urgent`, `${company.support.escalated} escalated · ${company.support.olderThanWeek} older than a week`] : ["No open tickets"]} warn={company.support.urgent + company.support.escalated > 0} />}
       </div>
       {off.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Not switched on: {off.join(", ")}. <Link href="/settings?tab=workspace&view=workspaces&workspace=business" className="text-accent hover:underline">Switch one on</Link></p>}

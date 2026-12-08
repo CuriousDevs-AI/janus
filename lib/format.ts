@@ -175,6 +175,11 @@ function relativeDay(day: string, now: Date): string {
 }
 
 /** A plain number with the company's grouping (12,34,567 for en-IN). */
+/** A count with its noun, singular for exactly one: "1 claim", "0 claims", "2 leave requests". */
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
 export function formatNumber(value: number | string | null | undefined, options: Intl.NumberFormatOptions = {}, empty = ""): string {
   if (value === null || value === undefined || value === "") return empty;
   const n = Number(value);
@@ -220,6 +225,15 @@ export function formatMoney(value: number | string | null | undefined, options: 
   const min = options.minimumFractionDigits ?? (auto ? (Number.isInteger(n) ? 0 : 2) : (options.decimals as number));
   const max = Math.max(min, options.maximumFractionDigits ?? (auto ? (Number.isInteger(n) ? 0 : 2) : (options.decimals as number)));
   return new Intl.NumberFormat(current.locale, { style: "currency", currency, minimumFractionDigits: min, maximumFractionDigits: max, signDisplay: options.signDisplay }).format(n);
+}
+
+/** Money exactly as the books hold it, for tables a reader ties out: paise only when there are any
+ * (₹15,30,799.50; ₹14,47,920), and a loss written −₹39,40,000, never ₹-39,40,000. */
+export function formatExactMoney(value: number): string {
+  // To the paisa first, so a sum's float residue (…920.0000001) does not print as ".00".
+  const paise = Math.round(value * 100) / 100;
+  const shown = formatMoney(Math.abs(paise), { decimals: "auto" });
+  return paise < 0 ? `−${shown}` : shown;
 }
 
 // --- Calendar days in the company's zone -------------------------------------------------------

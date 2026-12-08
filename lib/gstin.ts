@@ -14,6 +14,22 @@ export const GST_STATES: Record<string, string> = {
   "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh",
 };
 
+/** The same states by the two letters professional tax (and a vehicle number) writes them in. */
+export const STATE_CODES: Record<string, string> = {
+  AN: "Andaman and Nicobar Islands", AP: "Andhra Pradesh", AR: "Arunachal Pradesh", AS: "Assam", BR: "Bihar",
+  CG: "Chhattisgarh", CH: "Chandigarh", DD: "Dadra and Nagar Haveli and Daman and Diu", DL: "Delhi", GA: "Goa",
+  GJ: "Gujarat", HP: "Himachal Pradesh", HR: "Haryana", JH: "Jharkhand", JK: "Jammu and Kashmir", KA: "Karnataka",
+  KL: "Kerala", LA: "Ladakh", LD: "Lakshadweep", MH: "Maharashtra", ML: "Meghalaya", MN: "Manipur",
+  MP: "Madhya Pradesh", MZ: "Mizoram", NL: "Nagaland", OD: "Odisha", PB: "Punjab", PY: "Puducherry",
+  RJ: "Rajasthan", SK: "Sikkim", TN: "Tamil Nadu", TR: "Tripura", TS: "Telangana", UK: "Uttarakhand",
+  UP: "Uttar Pradesh", WB: "West Bengal",
+};
+
+/** A list of states as [code, name] pairs in A–Z order of name, for a dropdown. */
+export function statesByName(states: Record<string, string>): [string, string][] {
+  return Object.entries(states).sort(([, a], [, b]) => a.localeCompare(b));
+}
+
 const CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const SHAPE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 

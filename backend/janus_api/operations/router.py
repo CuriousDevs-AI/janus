@@ -566,6 +566,9 @@ async def import_opening_ledger(
         raise ApiError(
             "ledger_exists", "The stock ledger already has items; use the normal steps.", 409
         )
+    # An empty import (a screen with no opening stock) loads nothing, so nothing is recorded.
+    if not (data.items or data.batches or data.movements or data.purchase_orders):
+        return await ledger(actor, db)
     by_key: dict[str, OpsItem] = {}
     for spec in data.items:
         row = OpsItem(

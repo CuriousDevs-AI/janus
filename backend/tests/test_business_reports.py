@@ -282,3 +282,25 @@ async def test_the_gst_summary_shows_gst_charged_before_the_returns_are_set_up(
     rows = {row["label"]: row["value"] for row in report["rows"]}
     assert rows["GST on sales"] == "₹4,250" and rows["GST to pay"] == "₹4,250", rows
     assert "GST returns are not set up for Mumbai Traders" in report["note"]
+    assert "no GST recorded" not in report["note"]
+
+    async def bill_without_gst(number: str) -> None:
+        bill = await client.post(
+            "/v1/finance/bills",
+            headers={**owner.headers, "Idempotency-Key": f"gst-report-{number}"},
+            json={
+                "vendor": "Pune Yarn",
+                "vendor_bill_no": number,
+                "bill_date": today,
+                "due_date": today,
+                "amount_paise": 30000,
+            },
+        )
+        assert bill.status_code == 201, bill.text
+
+    await bill_without_gst("PY-1")
+    report = await gst_summary()
+    assert report is not None and "1 bill this month has no GST recorded." in report["note"]
+    await bill_without_gst("PY-2")
+    report = await gst_summary()
+    assert report is not None and "2 bills this month have no GST recorded." in report["note"]

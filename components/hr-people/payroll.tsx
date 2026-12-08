@@ -10,7 +10,7 @@ import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { buildPayslip, downloadHrFile, payslipText, type HrPayslip } from "@/lib/hr-payroll";
 import { actorDisplayName, canManageHr } from "@/lib/hr-people-access";
-import { HrEmpty, HrModal, HrPanel, HrStats, HrStatus, HrTable, downloadHrCsv, hrCell, hrMoney } from "@/components/hr-people/operations-ui";
+import { HrEmpty, HrHistoryAction, HrModal, HrPanel, HrStats, HrStatus, HrTable, downloadHrCsv, hrCell, hrMoney } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee, HrPayrollIssue, HrPayrollRun } from "@/lib/types";
 import { formatDate, formatDateTime } from "@/lib/format";
 
@@ -105,7 +105,7 @@ function PayrollRuns({ role, actorId }: { role: HrDemoRole; actorId: string }) {
         {item.source === "record" && !locked && (manager || role === "payroll_admin") && (item.status === "open" ? <><Button size="sm" variant="outline" onClick={() => ask(`Defer: ${item.title}`, "Defer", (text) => { updatePayrollIssue(item.id, "deferred"); log({ recordId: run.id, actorId, action: "deferred_exception", reason: `${item.title} (${item.employeeName}): ${text}` }); })}>Defer</Button><Button size="sm" onClick={() => { updatePayrollIssue(item.id, "resolved"); log({ recordId: run.id, actorId, action: "resolved_exception", reason: `${item.title} (${item.employeeName})` }); }}>Resolve</Button></> : <Button size="sm" variant="outline" onClick={() => { updatePayrollIssue(item.id, "open"); log({ recordId: run.id, actorId, action: "reopened_exception", reason: `${item.title} (${item.employeeName})` }); }}>Reopen</Button>)}
       </div></li>)}</ul> : <HrEmpty>No exceptions for this run.</HrEmpty>}
     </HrPanel>
-    <HrPanel title="Run history" description="Who prepared, approved and locked this run.">{history.length ? <ol className="divide-y divide-border text-sm">{history.map((item) => <li key={item.id} className="px-5 py-2"><p className="capitalize">{item.action.replaceAll("_", " ")}{item.reason ? ` — ${item.reason}` : ""}</p><p className="text-xs text-muted-foreground">{employees.find((person) => person.id === item.actorId)?.name ?? item.actorId} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded yet.</HrEmpty>}</HrPanel>
+    <HrPanel title="Run history" description="Who prepared, approved and locked this run.">{history.length ? <ol className="divide-y divide-border text-sm">{history.map((item) => <li key={item.id} className="px-5 py-2"><HrHistoryAction action={item.action} reason={item.reason} /><p className="text-xs text-muted-foreground">{employees.find((person) => person.id === item.actorId)?.name ?? item.actorId} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded yet.</HrEmpty>}</HrPanel>
     {slip && <PayslipDialog line={slip} published={locked || key < "2026-10"} onClose={() => setSlip(null)} />}
     {reason && <ReasonDialog title={reason.title} confirm={reason.confirm} onClose={() => setReason(null)} onSubmit={(text) => { reason.onSubmit(text); setReason(null); }} />}
     {locked && <p className="text-xs text-muted-foreground">Locked payroll costs appear in <Link href="/workspace/finance-accounting?view=hr-costs" className="text-accent underline">Finance → Payroll & HR Costs</Link> and are included in the Profit & Loss statement.</p>}

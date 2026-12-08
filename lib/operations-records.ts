@@ -322,8 +322,10 @@ export function syncOperations(): Promise<void> {
 
 async function loadLedger(): Promise<void> {
   let ledger = await api<ServerLedger>("/operations/ledger");
-  if (ledger.items.length === 0) {
-    const local = useOperationsStore.getState();
+  const local = useOperationsStore.getState();
+  // Only a screen holding items (the demo's opening stock) has anything to load; a real company
+  // starts with none, and opening a page must not record an import.
+  if (ledger.items.length === 0 && local.items.length > 0) {
     await api<ServerLedger>("/operations/import", {
       method: "POST",
       body: JSON.stringify({

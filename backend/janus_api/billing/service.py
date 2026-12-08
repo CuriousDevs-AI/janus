@@ -297,6 +297,8 @@ def _invoice_out(
 
 async def view(db: AsyncSession, user_id: int, current_tenant: int | None) -> schemas.BillingOut:
     owned = await org.owned_tenants(db, user_id)
+    # The plan's companies: sandboxes are copies for trying things and take no place in it.
+    companies = await _owner_companies(db, user_id, current_tenant) if owned else []
     row = await _row(db, user_id)
     details = await _details(db, user_id)
     seller = _seller()
@@ -322,7 +324,9 @@ async def view(db: AsyncSession, user_id: int, current_tenant: int | None) -> sc
         plan=row.plan if row else "free",
         startedOn=row.started_on.isoformat() if row else None,
         renewsOn=row.renews_on.isoformat() if row and row.renews_on else None,
-        usage=await _usage(db, user_id, current_tenant, owned),
+        usage=await _usage(
+            db, user_id, current_tenant, [cid for cid, _, status in companies if status == "active"]
+        ),
         gstRate=GST_RATE,
         plans=[_plan_out(plan) for plan in PLANS],
         invoices=[_invoice_out(item, seller, current_bill_to) for item in invoices],
@@ -349,9 +353,7 @@ async def view(db: AsyncSession, user_id: int, current_tenant: int | None) -> sc
         ],
         archived=[
             schemas.Company(id=str(cid), name=name)
-            for cid, name, status in (
-                await _owner_companies(db, user_id, current_tenant) if owned else []
-            )
+            for cid, name, status in companies
             if status == "archived"
         ],
         billTo=current_bill_to,

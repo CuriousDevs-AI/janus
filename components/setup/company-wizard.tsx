@@ -10,6 +10,7 @@ import { CompanyLogo } from "@/components/shared/company-logo";
 import { LogoPicker } from "@/components/shared/logo-picker";
 import { SectionCard } from "@/components/settings/section-ui";
 import { addCompany, newCompanyId, readCompanies, switchCompany, updateCompany, type CompanyRecord } from "@/lib/company";
+import { COMPANY_SIZES, listedSize } from "@/lib/company-size";
 
 type Team = NonNullable<CompanyRecord["team"]>;
 const steps = [
@@ -25,7 +26,6 @@ const templates: { id: CompanyRecord["template"]; title: string; detail: string;
   { id: "greenleaf", title: "Retail sample", detail: "6 people across stores, purchase and logistics. HR only.", crm: false },
 ];
 const industries = ["Distribution and wholesale", "Digital agency", "Retail", "Manufacturing", "Healthcare", "Education", "Logistics", "Hospitality", "Software", "Other"];
-const sizes = ["1–10 employees", "11–50 employees", "51–200 employees", "200+ employees"];
 const workspaceOptions = [
   { id: "crm-sales", name: "CRM & Sales", detail: "Leads, deals, conversations and customers." },
   { id: "hr-people", name: "HR & People", detail: "Employees, leave, attendance, payroll and documents." },
@@ -40,7 +40,7 @@ export function CompanyWizard({ finishId }: { finishId?: string }) {
   const [industry, setIndustry] = React.useState(finishing?.industry ?? industries[0]);
   const [city, setCity] = React.useState(finishing?.city ?? "");
   const [logo, setLogo] = React.useState<string | undefined>(finishing?.logo);
-  const [size, setSize] = React.useState(finishing?.size ?? sizes[1]);
+  const [size, setSize] = React.useState(finishing?.size ? listedSize(finishing.size) : COMPANY_SIZES[1]);
   const [template, setTemplate] = React.useState<CompanyRecord["template"]>(finishing?.template ?? "blank");
   const [workspaces, setWorkspaces] = React.useState<string[]>(finishing?.workspaces ?? ["crm-sales", "hr-people"]);
   const [team, setTeam] = React.useState<Team>(finishing?.team ?? []);
@@ -86,7 +86,7 @@ export function CompanyWizard({ finishId }: { finishId?: string }) {
             <label className="grid gap-1.5 text-xs text-muted-foreground sm:col-span-2">Company name<Input autoFocus value={name} maxLength={60} onChange={(event) => setName(event.target.value)} placeholder="e.g. Sunrise Foods Pvt Ltd" /></label>
             <label className="grid gap-1.5 text-xs text-muted-foreground">Industry<select className="h-9 border border-border bg-surface px-3 text-sm text-foreground" value={industry} onChange={(event) => setIndustry(event.target.value)}>{industries.map((item) => <option key={item}>{item}</option>)}</select></label>
             <label className="grid gap-1.5 text-xs text-muted-foreground">City<Input value={city} maxLength={40} onChange={(event) => setCity(event.target.value)} placeholder="e.g. Jaipur" /></label>
-            <label className="grid gap-1.5 text-xs text-muted-foreground">Company size<select className="h-9 border border-border bg-surface px-3 text-sm text-foreground" value={size} onChange={(event) => setSize(event.target.value)}>{sizes.map((item) => <option key={item}>{item}</option>)}</select></label>
+            <label className="grid gap-1.5 text-xs text-muted-foreground">Company size<select className="h-9 border border-border bg-surface px-3 text-sm text-foreground" value={size} onChange={(event) => setSize(event.target.value)}>{COMPANY_SIZES.map((item) => <option key={item}>{item}</option>)}</select></label>
           </div>}
           {step === 1 && <div role="radiogroup" aria-label="Starting point" className="grid gap-3">
             {templates.map((item) => <button key={item.id} type="button" role="radio" aria-checked={template === item.id} onClick={() => pickTemplate(item.id)} className={`flex items-start gap-3 border p-4 text-left ${template === item.id ? "border-accent bg-accent-muted/40" : "border-border bg-surface"}`}><Building2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span><span className="block text-sm font-medium">{item.title}</span><span className="mt-1 block text-xs text-muted-foreground">{item.detail}</span></span></button>)}

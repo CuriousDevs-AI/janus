@@ -9,6 +9,11 @@ export type LeaveType = string;
 const fallbackName = (id: string) => id.charAt(0).toUpperCase() + id.slice(1).replace(/[-_]/g, " ");
 /** The name HR gave a leave type. Removed types still read sensibly on old requests. */
 export const typeName = (settings: HrPolicySettings, id: string) => settings.leaveTypes.find((item) => item.id === id)?.name ?? fallbackName(id);
+/** A leave type as a phrase: "Casual leave", "Maternity leave", "Comp off leave"; never "Casual leave leave". */
+export const typeLabel = (settings: HrPolicySettings, id: string) => {
+  const name = typeName(settings, id);
+  return /\bleave$/i.test(name) ? name : `${name} leave`;
+};
 export const activeTypes = (settings: HrPolicySettings) => settings.leaveTypes.filter((item) => item.active);
 /** Types with a yearly limit. These get a balance. */
 export const limitedTypes = (settings: HrPolicySettings) => activeTypes(settings).filter((item) => item.days !== null);

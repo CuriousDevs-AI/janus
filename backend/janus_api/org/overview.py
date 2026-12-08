@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.security import now
@@ -59,6 +59,12 @@ async def tenants_with_permission(db: AsyncSession, user_id: int, permission: st
             )
         ).all()
     )
+
+
+async def my_sandboxes(db: AsyncSession) -> set[int]:
+    """The sandboxes, live or deleted, among the signed-in person's companies: copies for trying
+    things, never companies of the group, the plan or the Portfolio."""
+    return set((await db.scalars(text("SELECT app_my_sandboxes()"))).all())
 
 
 async def owned_tenants(db: AsyncSession, user_id: int) -> list[int]:

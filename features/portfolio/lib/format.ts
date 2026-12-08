@@ -1,5 +1,5 @@
 /** How the Portfolio writes money, days and changes, in the company's style (lib/format). */
-import { companyDay, currencySymbol, formatDate, formatDateTime, formatMoney, formatNumber, formatSettings } from "@/lib/format";
+import { companyDay, currencySymbol, formatDate, formatDateTime, formatExactMoney, formatMoney, formatNumber, formatSettings } from "@/lib/format";
 
 /** Rupees the way an Indian owner reads them: ₹12,500 below a lakh, then ₹4.2L and ₹1.3Cr. */
 export function inr(value: number): string {
@@ -15,13 +15,14 @@ export function inr(value: number): string {
   return `${symbol}${formatNumber(Math.round(Math.abs(value) < 0.5 ? 0 : value))}`;
 }
 
-/** Rupees to the rupee with the company's grouping (₹1,78,500; −₹39,40,000), for tables a reader
- * ties out against the books; cards keep inr's short form. */
-export function inrExact(value: number): string {
-  const rounded = Math.round(value);
-  const shown = formatMoney(Math.abs(rounded), { decimals: 0 });
-  return rounded < 0 ? `−${shown}` : shown;
+/** Short rupees for a chart axis, one decimal so the ticks line up: ₹4.2L, ₹1.3Cr, ₹12K; a loss −₹45.0L. */
+export function axisInr(value: number): string {
+  if (value < 0) return `−${axisInr(-value)}`;
+  return value >= 1e7 ? `₹${(value / 1e7).toFixed(1)}Cr` : value >= 1e5 ? `₹${(value / 1e5).toFixed(1)}L` : value >= 1e3 ? `₹${Math.round(value / 1e3)}K` : `₹${value}`;
 }
+
+/** Tables a reader ties out against the books, the same as every report table (lib/format); cards keep inr's short form. */
+export const inrExact = formatExactMoney;
 
 /** What shows in place of a deal-value figure the person's CRM role hides (field-level security). */
 export const HIDDEN_FOR_ROLE = "Hidden for your role";

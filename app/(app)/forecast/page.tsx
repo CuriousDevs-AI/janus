@@ -191,7 +191,7 @@ export default function ForecastPage() {
             </div>
             <div className="mt-2 flex justify-between text-[10px] text-muted-foreground">
               <span>Won: {formatCurrencyINR(wonVal)}</span>
-              <span>Pipeline: {formatCurrencyINR(pipelineVal)}</span>
+              <span>Weighted pipeline: {formatCurrencyINR(pipelineVal)}</span>
               <span>Gap: {formatCurrencyINR(Number(f?.gap ?? 0))}</span>
             </div>
           </div>
@@ -201,7 +201,7 @@ export default function ForecastPage() {
         <p className="text-xs text-muted-foreground md:hidden">Swipe the table sideways to see more columns.</p>
         <section className="rounded-lg border border-border bg-surface">
           <div className="border-b border-border px-4 py-3">
-            <h3 className="text-[13px] font-semibold">Pipeline by Stage (Weighted)</h3>
+            <h3 className="text-[13px] font-semibold">Pipeline by stage: deals expected to close in {periodLabel(period)}</h3>
           </div>
           <div className="overflow-x-auto">
           <Table>
@@ -259,7 +259,7 @@ export default function ForecastPage() {
                   <TableHead>Rep</TableHead>
                   <TableHead className="text-right">Target</TableHead>
                   <TableHead className="text-right">Won</TableHead>
-                  <TableHead className="text-right">Pipeline</TableHead>
+                  <TableHead className="text-right">Weighted pipeline</TableHead>
                   <TableHead className="text-right">Attainment</TableHead>
                 </TableRow>
               </TableHeader>

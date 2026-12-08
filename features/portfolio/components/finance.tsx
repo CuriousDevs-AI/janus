@@ -15,7 +15,7 @@ import { parseStatement } from "@/features/portfolio/lib/bank-csv";
 import { parseOpening, type OpeningRow } from "@/features/portfolio/lib/history-csv";
 import { change, day, inr, inrExact, todayIst } from "@/features/portfolio/lib/format";
 import type { PortfolioBooksAmount, PortfolioIntercompanyLink, PortfolioPeriod } from "@/features/portfolio/types";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, plural } from "@/lib/format";
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
 const sumBooks = (list: WithMoney[], side: "current" | "previous", key: PortfolioBooksAmount) => list.reduce((total, item) => total + n(item.books?.[side][key]), 0);
@@ -176,10 +176,11 @@ function GstCard({ list }: { list: WithMoney[] }) {
   return <SectionCard title="GST to pay" description="From the books: GST charged on invoices, less the GST share of approved credit notes, less GST on supplier bills (input credit) and credit left over from earlier months. GST on bills marked as blocked credit (food, cars, personal use) is not taken. Last month's is what GSTR-3B pays by the 20th. An estimate for your CA: write-offs give no GST back, and reverse charge and credit held for unpaid bills are not counted.">
     <ul className="flex flex-col divide-y divide-border">{withGst.map((item) => {
       const gst = item.gst!;
+      const noGst = gst.lastMonth.billsWithoutGst + gst.thisMonth.billsWithoutGst;
       return <li key={item.id} className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 text-sm">
         <p className="flex flex-wrap items-baseline justify-between gap-2"><span className="font-medium">{item.name}</span><span className="text-xs text-muted-foreground">{gst.gstin ? `GSTIN ${gst.gstin}` : "No GSTIN recorded"}</span></p>
         <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">{[gst.lastMonth, gst.thisMonth].map((month, index) => <div key={month.month} className="flex flex-wrap justify-between gap-2"><dt className="text-muted-foreground">{month.label}{index === 1 ? " so far" : ""}</dt><dd className="tabular-nums"><span className="font-medium">{pay(month.payable)}</span> <span className="text-xs text-muted-foreground">({[`${inr(n(month.output))} charged`, n(month.creditNotes) > 0 && `${inr(n(month.creditNotes))} credit notes`, `${inr(n(month.input))} credit`, n(month.carriedIn) > 0 && `${inr(n(month.carriedIn))} carried in`].filter(Boolean).join(" − ")}{n(month.blocked) > 0 ? `; ${inr(n(month.blocked))} blocked, not taken` : ""})</span></dd></div>)}</dl>
-        {(gst.lastMonth.billsWithoutGst + gst.thisMonth.billsWithoutGst) > 0 && <p className="text-xs text-warning">{gst.lastMonth.billsWithoutGst + gst.thisMonth.billsWithoutGst} supplier bills have no GST recorded, so the credit may be higher and the GST to pay lower.</p>}
+        {noGst > 0 && <p className="text-xs text-warning">{plural(noGst, "supplier bill")} {noGst === 1 ? "has" : "have"} no GST recorded, so the credit may be higher and the GST to pay lower.</p>}
       </li>;
     })}</ul>
   </SectionCard>;

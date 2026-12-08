@@ -35,6 +35,9 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "pipeline", label: "Pipeline & losses" },
 ];
 
+// A figure on another screen (the Business Overview's tiles) opens its records here with ?drill=.
+const LINKED_DRILLS: Record<string, string> = { leads_in: "New leads", deals_won: "Deals won", deals_lost: "Deals lost" };
+
 export function SalesAnalytics() {
   const router = useRouter();
   const pathname = usePathname();
@@ -48,6 +51,8 @@ export function SalesAnalytics() {
   const rawCrm = params.get("crm");
   const crmId = crm.multiCrm && rawCrm && crm.crms.some((c) => c.id === rawCrm) ? rawCrm : null;
   const query = filterQuery(filters, crmId);
+  const rawDrill = params.get("drill");
+  const linkedDrill = rawDrill && Object.hasOwn(LINKED_DRILLS, rawDrill) ? { metric: rawDrill, title: LINKED_DRILLS[rawDrill] } : null;
 
   const go = React.useCallback((next: Partial<AnalyticsFilters>, nextTab: Tab = tab, nextCrm: string | null = crmId) => {
     const q = new URLSearchParams(filterQuery({ ...filters, ...next }));
@@ -59,7 +64,7 @@ export function SalesAnalytics() {
 
   const scopeWords = meta.data?.scope === "own" ? "Your own leads, deals and chats." : meta.data?.scope === "team" ? "Your team's leads, deals and chats." : "Everyone's leads, deals and chats.";
   return (
-    <AnalyticsProvider meta={meta.data} filters={filters} query={query} crmId={crmId}>
+    <AnalyticsProvider meta={meta.data} filters={filters} query={query} crmId={crmId} initialDrill={linkedDrill}>
       <VizStyles />
       <div className="viz-root mx-auto flex w-full max-w-[1400px] flex-col gap-4 px-4 py-5 sm:px-6">
         <PageHeader title="Sales Analytics" description={`${scopeWords} Times and days in India time.`} />

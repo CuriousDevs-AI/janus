@@ -230,3 +230,33 @@ async def test_blank_optional_fields_from_the_form_are_treated_as_empty(
     )
     assert refused.status_code == 422
     assert "country code" in refused.json()["error"]["message"]
+
+
+async def test_the_journey_shows_the_lead_source_and_what_each_change_was(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    body = {
+        "name": "Kavya Rao",
+        "company": "Kavya Textiles",
+        "phone": "9876500111",
+        "email": "kavya@example.com",
+        "requirement": "Cotton for 200 shirts",
+        "source": "manual",
+    }
+    made = await client.post("/v1/leads", headers={**owner.headers, **_key("j-1")}, json=body)
+    lead = made.json()
+    fields = {key: body[key] for key in ("name", "company", "phone", "requirement")}
+    url = f"/v1/leads/{lead['id']}"
+    email = {**fields, "email": "kavya.rao@example.com"}
+    assert (await client.patch(url, headers=owner.headers, json=email)).status_code == 200
+    stage = {**email, "stage": "contacted"}
+    assert (await client.patch(url, headers=owner.headers, json=stage)).status_code == 200
+
+    journey = await client.get(f"/v1/contacts/{lead['customerId']}/journey", headers=owner.headers)
+    lines = [(e["title"], e["detail"]) for e in journey.json() if e["action"].startswith("lead.")]
+    assert lines == [
+        ("Lead created", "Source: Manual"),
+        ("Email changed", ""),
+        ("Stage changed", "New → Contacted"),
+    ]

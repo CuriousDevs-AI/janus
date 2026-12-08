@@ -430,6 +430,9 @@ function TicketsView() {
 
   const [query, setQuery] = React.useState("");
   const [status, setStatus] = React.useState<"all" | TicketStatus>("all");
+  // "N urgent or high-priority tickets open" on the Business Overview opens those tickets (?priority=urgent).
+  const params = useSearchParams();
+  const [urgentOnly, setUrgentOnly] = React.useState(() => params.get("priority") === "urgent");
   const [createOpen, setCreateOpen] = React.useState(false);
 
   const {
@@ -447,6 +450,7 @@ function TicketsView() {
   const rows = tickets
     .map((t) => ({ ticket: t, customer: customers.find((c) => c.id === t.customerId) }))
     .filter((r) => status === "all" || r.ticket.status === status)
+    .filter((r) => !urgentOnly || (!closed(r.ticket) && (r.ticket.priority === "urgent" || r.ticket.priority === "high")))
     .filter((r) => {
       if (!query) return true;
       const q = query.toLowerCase();
@@ -512,6 +516,7 @@ function TicketsView() {
           New Ticket
         </Button>
       </div>
+      {urgentOnly ? <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Showing open urgent and high-priority tickets.<button type="button" className="text-accent hover:underline" onClick={() => setUrgentOnly(false)}>Show all tickets</button></p> : null}
 
       {rows.length === 0 ? (
         <EmptyState

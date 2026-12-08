@@ -35,6 +35,7 @@ Area = Literal[
     "operations",
     "projects",
     "it",
+    "privacy",
     "other",
 ]
 # Reads and token refreshes: recorded for security, not shown as changes.
@@ -58,6 +59,13 @@ PREFIXES: dict[str, tuple[str, ...]] = {
         "account",
         "source",
         "api",
+        "price_book",
+        "import",
+        "email_tracking",
+        "booking",
+        "booking_page",
+        "calendar",
+        "calls",
     ),
     "chats": ("whatsapp", "channel", "chat"),
     "money": ("finance", "billing", "vendor_bank"),
@@ -76,11 +84,13 @@ PREFIXES: dict[str, tuple[str, ...]] = {
         "api_key",
         "developer_key",
         "webhook",
+        "plugin",
     ),
     "support": ("support",),
     "operations": ("operations",),
     "projects": ("project", "project_timeline", "projects"),
     "it": ("it",),
+    "privacy": ("privacy",),
 }
 AREA_OF_PREFIX = {prefix: area for area, prefixes in PREFIXES.items() for prefix in prefixes}
 WORKFLOWS = "business.automation"
@@ -249,11 +259,58 @@ async def _people(db: AsyncSession, rows: list[AuditLog]) -> dict[int, Any]:
     return await user_directory(db, sorted({row.user_id for row in rows if row.user_id}))
 
 
+# A step on an HR record, as HR's own trail names it.
+HR_STEPS = {
+    "requested": "Asked for",
+    "applied": "Applied for",
+    "submitted": "Submitted",
+    "approved": "Approved",
+    "approved_by_manager": "Approved, as manager,",
+    "rejected": "Rejected",
+    "withdrawn": "Withdrew",
+    "cancelled_by_hr": "Cancelled",
+    "recorded_by_hr": "Recorded",
+    "marked_paid": "Marked as paid",
+    "clarification_requested": "Asked a question on",
+    "clarification_answered": "Answered a question on",
+}
+SSO_PROVIDERS = {"google": "Google", "microsoft": "Microsoft", "okta": "Okta"}
+
+
+def _said(row: AuditLog) -> str | None:
+    """Events whose details complete the sentence: HR steps, privacy requests, single sign-on."""
+    d = row.details or {}
+    reference = f"DPR-{int(d['request_id']):05d}" if str(d.get("request_id", "")).isdigit() else ""
+    match row.action:
+        case "hr.step_recorded" if d.get("record"):
+            step = str(d.get("step", ""))
+            verb = HR_STEPS.get(step) or f"{step.replace('_', ' ').capitalize()}:"
+            return f"{verb} {d['record']}"
+        case "privacy.request_updated" if reference and d.get("changes"):
+            return f"Changed privacy request {reference}: {d['changes']}"
+        case "privacy.export_downloaded" if reference:
+            return f"Downloaded the data export for privacy request {reference}"
+        case "privacy.request_received" if reference:
+            return f"Privacy request {reference} came in"
+        case "privacy.request_verified" if reference:
+            return f"The requester confirmed their email for privacy request {reference}"
+        case "privacy.request_created" if reference:
+            return f"Recorded privacy request {reference}"
+        case "organization.sso_updated" if d.get("provider"):
+            provider = str(d["provider"])
+            if provider == "none":
+                return "Switched off single sign-on"
+            return f"Set single sign-on to {SSO_PROVIDERS.get(provider, provider.title())}"
+    return None
+
+
 async def _sentences(db: AsyncSession, tenant_id: int, rows: list[AuditLog]) -> dict[int, str]:
-    """Access events (invitations, roles, extra access, teams) worded with the names involved."""
+    """Access events (invitations, roles, extra access, teams) worded with the names involved, and
+    the events whose details complete their sentence."""
     from janus_api.org.access_log import access_words
 
-    return await access_words(db, tenant_id, rows)
+    said = {row.id: words for row in rows if (words := _said(row))}
+    return said | await access_words(db, tenant_id, rows)
 
 
 def _event(row: AuditLog, people: dict[int, Any], said: dict[int, str] | None = None) -> AuditEvent:

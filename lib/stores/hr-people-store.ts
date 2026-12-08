@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { scoped } from "@/lib/company";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { standardChecklist } from "@/lib/hr-onboarding";
 import type {
   ApprovalStatus,
   HrAttendanceRecord,
@@ -122,11 +123,7 @@ export const useHrPeopleStore = create<HrPeopleState>()(
           if (!candidate || candidate.convertedEmployeeId || state.employees.some((employee) => employee.email === candidate.email)) return state;
           employeeId = nextId("emp");
           const employee: HrEmployee = { id: employeeId, name: candidate.name, email: candidate.email, phone: candidate.phone, title: candidate.role, department: candidate.department, branch: "Gurugram", managerId: "emp-002", managerName: "Shaista Khan", status: "onboarding", employmentType: "full_time", joiningDate: new Date().toISOString().slice(0, 10), location: "Gurugram", avatarColor: "#2563eb", salaryMonthly: 0, onboardingPercent: 12, documentsDue: 3 };
-          const tasks: HrOnboardingTask[] = [
-            { id: nextId("onb"), employeeId: employeeId!, employeeName: candidate.name, title: "Send offer and employment agreement", ownerRole: "hr", status: "todo", dueAt: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10) },
-            { id: nextId("onb"), employeeId: employeeId!, employeeName: candidate.name, title: "Assign workspace access and manager", ownerRole: "manager", status: "todo", dueAt: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10) },
-            { id: nextId("onb"), employeeId: employeeId!, employeeName: candidate.name, title: "Collect identity and bank documents", ownerRole: "employee", status: "todo", dueAt: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) },
-          ];
+          const tasks = standardChecklist(employee);
           return { employees: [employee, ...state.employees], onboardingTasks: [...tasks, ...state.onboardingTasks], candidates: state.candidates.map((item) => item.id === id ? { ...item, stage: "accepted", convertedEmployeeId: employeeId! } : item) };
         });
         return employeeId;
