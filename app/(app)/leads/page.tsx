@@ -53,6 +53,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -118,12 +119,13 @@ export default function LeadsPage() {
   const { filters, setFilters, clear: clearFilters, active: filtersActive } = useUrlFilters(LEAD_FILTERS);
   const stageFilter = filters.stage;
   const sourceFilter = filters.source;
-  const ownerFilter = filters.owner === "me" ? "mine" : filters.owner === "none" ? "none" : "all";
+  // "mine", "none" (nobody's), a person's id (a manager looking at one person), or "all".
+  const ownerFilter = filters.owner === "me" ? "mine" : filters.owner;
   const followUpFilter = filters.followUp as "all" | "has" | "overdue" | "none" | "due";
   const sortBy = filters.sort as SortKey;
   const setStageFilter = (stage: string) => setFilters({ stage });
   const setSourceFilter = (source: string) => setFilters({ source });
-  const setOwnerFilter = (owner: "all" | "mine" | "none") => setFilters({ owner: owner === "mine" ? "me" : owner });
+  const setOwnerFilter = (owner: string) => setFilters({ owner: owner === "mine" ? "me" : owner });
   const setFollowUpFilter = (followUp: string) => setFilters({ followUp });
   const setSortBy = (sort: SortKey) => setFilters({ sort });
   const [version, setVersion] = useState(0);
@@ -264,6 +266,8 @@ export default function LeadsPage() {
   const [assignTo, setAssignTo] = useState("none");
   const leadSummary = useApi<LeadSummary>(`/leads/summary?_=1${crmParam}&v=${version}`);
   const filterOpts = useApi<{ stages: string[]; sources: string[]; stageCounts: Record<string, number>; sourceCounts: Record<string, number>; owners: { id: string; name: string; count: number }[] }>(`/leads/filter-options?_=1${crmParam}&v=${version}`);
+  // The other people whose leads this person sees (a manager's team): one can be picked to filter by.
+  const otherOwners = (filterOpts.data?.owners ?? []).filter((item) => item.id !== String(session.user.id));
   const tags = useApi<{ id: string; name: string }[]>("/tags");
   const sources = filterOpts.data?.sources ?? [];
   // Counted on the server over every lead this person may see, not the page on screen.
@@ -499,13 +503,19 @@ export default function LeadsPage() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", ownerFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-              {ownerFilter === "all" ? "Assignment" : ownerFilter === "mine" ? "My leads" : "Unassigned"}
+              {ownerFilter === "all" ? "Assignment" : ownerFilter === "mine" ? "My leads" : ownerFilter === "none" ? "Unassigned" : (otherOwners.find((item) => item.id === ownerFilter)?.name ?? "One person's leads")}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <DropdownMenuItem onSelect={() => setOwnerFilter("all")} className={ownerFilter === "all" ? "font-semibold" : ""}>Everyone&apos;s</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setOwnerFilter("mine")} className={ownerFilter === "mine" ? "font-semibold" : ""}>My leads</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setOwnerFilter("none")} className={ownerFilter === "none" ? "font-semibold" : ""}>Unassigned</DropdownMenuItem>
+            {otherOwners.length > 0 && <DropdownMenuSeparator />}
+            {otherOwners.map((item) => (
+              <DropdownMenuItem key={item.id} onSelect={() => setOwnerFilter(item.id)} className={ownerFilter === item.id ? "font-semibold" : ""}>
+                {item.name}<span className="ml-auto pl-3 text-muted-foreground tabular-nums">{item.count}</span>
+              </DropdownMenuItem>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
         <DropdownMenu>
