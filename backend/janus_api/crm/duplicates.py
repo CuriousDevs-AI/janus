@@ -253,7 +253,8 @@ async def find_duplicates(
     return await _enrich_groups(db, tenant_id, still)
 
 
-# Everything that belongs to a customer moves to the one kept. Tags and live sequences the kept
+# Everything that belongs to a customer moves to the one kept, so the person's data export and
+# erasure find it there. Tags, custom field values, a price book and live sequences the kept
 # customer already has, and a chat on a number they already chat on, cannot be moved twice.
 _MOVE = (
     "leads",
@@ -264,6 +265,18 @@ _MOVE = (
     "finance_invoices",
     "messages_outbound",
     "crm_consent_events",
+    "call_recordings",
+    "crm_email_tracking",
+    "bookings",
+    "privacy_requests",
+    "suppression_list",
+    "raw_events",
+)
+# Rows that name the customer by kind and id, one per customer and `unique` column (a price book
+# link, one per customer): the kept customer's own row wins.
+_ONE_EACH = (
+    ("crm_custom_field_vals", "entity_type", "entity_id", "field_def_id"),
+    ("crm_price_book_links", "record_kind", "record_id", "tenant_id"),
 )
 
 
@@ -274,6 +287,34 @@ async def _move_everything(db: AsyncSession, tenant_id: int, loser: int, winner:
             text(f"UPDATE {table} SET contact_id = :w WHERE tenant_id = :t AND contact_id = :l"),
             args,
         )
+    await db.execute(
+        text(
+            "UPDATE crm_attachments SET entity_id = :w WHERE tenant_id = :t"
+            " AND entity_type IN ('contact', 'customer') AND entity_id = :l"
+        ),
+        args,
+    )
+    for table, kind, ref, unique in _ONE_EACH:
+        mine = f"{kind} = 'contact' AND {ref}"
+        await db.execute(
+            text(
+                f"DELETE FROM {table} l WHERE l.tenant_id = :t AND l.{mine} = :l AND EXISTS"
+                f" (SELECT 1 FROM {table} w WHERE w.tenant_id = :t AND w.{mine} = :w"
+                f" AND w.{unique} = l.{unique})"
+            ),
+            args,
+        )
+        await db.execute(
+            text(f"UPDATE {table} SET {ref} = :w WHERE tenant_id = :t AND {mine} = :l"), args
+        )
+    # The summary written about the other record is out of date; the kept one's is rewritten.
+    await db.execute(
+        text(
+            "DELETE FROM crm_record_briefs WHERE tenant_id = :t"
+            " AND record_kind IN ('contact', 'customer') AND record_id IN (:l, :w)"
+        ),
+        args,
+    )
     await db.execute(
         text(
             "DELETE FROM crm_contact_tags l WHERE l.tenant_id = :t AND l.contact_id = :l AND"
@@ -409,12 +450,17 @@ async def merge_contacts(
         # customer, so the other record lets go first.
         phone, email = loser.phone_e164, loser.email
         await _keep_the_stricter_consent(db, winner, loser, user_id)
+        winner.company = winner.company or loser.company
+        winner.gstin = winner.gstin or loser.gstin
+        winner.place_of_supply = winner.place_of_supply or loser.place_of_supply
+        # The archived record keeps nothing that names the person: it all lives on the kept one.
         loser.phone_e164, loser.email = None, None
+        loser.name, loser.company = f"Merged into customer #{winner_id}", ""
+        loser.gstin = loser.place_of_supply = None
         loser.archived_at, loser.archived_by = ts, user_id
         await db.flush()
         winner.phone_e164 = winner.phone_e164 or phone
         winner.email = winner.email or email
-        winner.company = winner.company or loser.company
         await db.flush()
 
     g.status = "merged"

@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import Select, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -546,6 +546,18 @@ def _iso(value: object) -> object:
     return value
 
 
+def _files_of(contact_id: int, lead_ids: list[int], deal_ids: list[int]) -> ColumnElement[bool]:
+    """Files and links kept on the person, their leads and their deals."""
+    from janus_api.crm.models import CrmAttachment
+
+    return or_(
+        CrmAttachment.entity_type.in_(("contact", "customer"))
+        & (CrmAttachment.entity_id == contact_id),
+        (CrmAttachment.entity_type == "lead") & CrmAttachment.entity_id.in_(lead_ids or [0]),
+        (CrmAttachment.entity_type == "deal") & CrmAttachment.entity_id.in_(deal_ids or [0]),
+    )
+
+
 def _rows(items: list[Any], fields: list[str]) -> list[dict[str, Any]]:
     return [{f: _iso(getattr(i, f)) for f in fields} for i in items]
 
@@ -576,6 +588,7 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
     from janus_api.calls.models import CustomerCall
     from janus_api.channels.models import SuppressionEntry
     from janus_api.crm.email_tracking import EmailTracking
+    from janus_api.crm.models import CrmAttachment
     from janus_api.crm.quote_models import CrmQuote
     from janus_api.finance.models import FinanceInvoice
     from janus_api.whatsapp.models import Conversation, Message
@@ -729,6 +742,17 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
         ),
         "consentHistory": await consent_log.history(db, tenant_id, c.id),
         "callRecordings": await _call_recordings(db, tenant_id, c.id, lead_ids),
+        "files": _rows(
+            await all_of(
+                select(CrmAttachment)
+                .where(
+                    CrmAttachment.tenant_id == tenant_id,
+                    _files_of(c.id, lead_ids, deal_ids),
+                )
+                .order_by(CrmAttachment.id)
+            ),
+            ["entity_type", "kind", "filename", "content_type", "size_bytes", "url", "created_at"],
+        ),
     }
     return data
 
@@ -994,16 +1018,11 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
         ),
         (
             "attachments",
-            "Files attached to the customer or their leads",
+            "Files attached to the customer, their leads or deals",
             await _count(
                 db,
                 select(CrmAttachment.id).where(
-                    CrmAttachment.tenant_id == tenant_id,
-                    or_(
-                        (CrmAttachment.entity_type.in_(("contact", "customer")))
-                        & (CrmAttachment.entity_id == c.id),
-                        (CrmAttachment.entity_type == "lead") & CrmAttachment.entity_id.in_(leads0),
-                    ),
+                    CrmAttachment.tenant_id == tenant_id, _files_of(c.id, lead_ids, deal_ids)
                 ),
             ),
             "delete",
@@ -1294,10 +1313,7 @@ async def erase(
             ),
         )
     )
-    attachment_scope = or_(
-        CrmAttachment.entity_type.in_(("contact", "customer")) & (CrmAttachment.entity_id == c.id),
-        (CrmAttachment.entity_type == "lead") & CrmAttachment.entity_id.in_(leads0),
-    )
+    attachment_scope = _files_of(c.id, lead_ids, deal_ids)
     files = [
         k
         for k in (
