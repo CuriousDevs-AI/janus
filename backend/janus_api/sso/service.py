@@ -334,14 +334,14 @@ async def update_settings(
             changed["jit_role"] = jit_role.name
     if "jit_role" in changed or changed.get("jit_enabled") is True:
         # Choosing who newcomers join as (or letting them in as it) is handing out that role.
-        _, giver = await membership(db, user.id, tenant_id)
+        giver, giver_role = await membership(db, user.id, tenant_id)
         joins_as = (
             await db.get(Role, row.jit_role_id)
             if row.jit_role_id
             else await system_role(db, "agent")
         )
         assert joins_as is not None
-        ensure_can_give(giver, joins_as)
+        ensure_can_give(giver, giver_role, joins_as)
     if data.allowPassword is not None and data.allowPassword != row.allow_password:
         if role != "owner":
             raise ApiError(

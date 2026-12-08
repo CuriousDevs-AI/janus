@@ -18,7 +18,7 @@ from janus_api.core.deps import CurrentActor, Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import field_security as fs
 from janus_api.org.models import Role
-from janus_api.org.service import lock_workspace, membership, permissions_of
+from janus_api.org.service import holds_all, lock_workspace, membership
 
 router = APIRouter(prefix="/v1/field-access", tags=["Field access"])
 RoleManager = Annotated[Actor, Depends(require("roles:manage"))]
@@ -122,9 +122,7 @@ async def set_field_access(
         raise ApiError("invalid_field", f"Unknown fields: {', '.join(sorted(unknown))}.", 422)
     # Nobody sets the access of a role that does more than they can (as with editing a role).
     caller, caller_role = await membership(db, actor.user.id, tenant_id)
-    if caller_role.name != "owner" and not set(role.permissions) <= set(
-        permissions_of(caller, caller_role)
-    ):
+    if not holds_all(caller, caller_role, role.permissions):
         raise ApiError(
             "forbidden",
             "This role can do more than yours, so only an Owner changes its field access.",
