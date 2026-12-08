@@ -153,6 +153,16 @@ async def test_a_reps_pipeline_leaves_out_the_unassigned_pool(
     overview = (await client.get("/v1/crm/analytics/summary", headers=rep)).json()["now"]
     assert customers["openDealValue"] == overview["openValue"]
     assert customers["openDealValue"] == "7000.00"
+    # The card says what it leaves out, and the pooled customer it lists opens for the rep.
+    assert (customers["unassignedDeals"], customers["unassignedDealValue"]) == (1, "100000.00")
+    pooled_customer = f"/v1/contacts/{pooled['customerId']}"
+    for path in (pooled_customer, f"{pooled_customer}/account", f"{pooled_customer}/calls"):
+        assert (await client.get(path, headers=rep)).status_code == 200, path
+    other = await accept_new(client, await invite(client, mailbox, owner, "rep2@example.com"))
+    theirs = await _lead(client, other, "pipe-3", "9000000507")
+    assert (
+        await client.get(f"/v1/contacts/{theirs['customerId']}", headers=rep)
+    ).status_code == 404
     # The owner, who hands leads out, sees both.
     stats = (await client.get("/v1/crm/analytics/summary", headers=owner.headers)).json()["now"]
     assert stats["openValue"] == "107000.00"

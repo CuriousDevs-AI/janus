@@ -907,7 +907,7 @@ async def _labels(
     if not ids:
         return {}
     from janus_api.crm import crm_access, deals
-    from janus_api.crm.service import visible_owners
+    from janus_api.crm.service import contact_seen
 
     tenant_id = actor.session.tenant_id
     if target.type == "lead":
@@ -924,13 +924,10 @@ async def _labels(
         query = (await deals.query_for(db, actor)).where(Deal.id.in_(ids))
         return {int(d.id): (d.name, None) for d, *_ in (await db.execute(query)).all()}
     if target.type == "customer":
-        owners = await visible_owners(db, tenant_id, actor.user.id, actor.permissions)
-        visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-        if owners is not None:
-            visible = visible.where(Lead.owner_id.in_(owners))
+        seen = await contact_seen(db, tenant_id, actor.user.id, actor.permissions)
         rows = await db.execute(
             select(Contact.id, Contact.name, Contact.phone_e164).where(
-                Contact.tenant_id == tenant_id, Contact.id.in_(ids), visible.exists()
+                Contact.tenant_id == tenant_id, Contact.id.in_(ids), seen
             )
         )
         return {int(i): (n or p or "Customer", None) for i, n, p in rows}
@@ -1352,7 +1349,7 @@ async def search_targets(
 ) -> list[dict[str, str]]:
     """Records a lookup may point at, for the picker: what this person may see, best match first."""
     from janus_api.crm import crm_access, deals
-    from janus_api.crm.service import visible_owners
+    from janus_api.crm.service import contact_seen
 
     tenant_id = actor.session.tenant_id
     like = f"%{q.strip()}%"
@@ -1385,16 +1382,13 @@ async def search_targets(
             {"id": str(d.id), "label": d.name, "detail": c.name or ""} for d, _lead, c, _u in rows
         ]
     if target in ("customer", "contact"):
-        owners = await visible_owners(db, tenant_id, actor.user.id, actor.permissions)
-        visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-        if owners is not None:
-            visible = visible.where(Lead.owner_id.in_(owners))
+        seen = await contact_seen(db, tenant_id, actor.user.id, actor.permissions)
         rows = await db.execute(
             select(Contact.id, Contact.name, Contact.phone_e164, Contact.company)
             .where(
                 Contact.tenant_id == tenant_id,
                 Contact.archived_at.is_(None),
-                visible.exists(),
+                seen,
                 or_(
                     Contact.name.ilike(like),
                     Contact.phone_e164.ilike(phone_like(q)),

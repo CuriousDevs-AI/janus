@@ -10,7 +10,20 @@ from zoneinfo import ZoneInfo
 
 import phonenumbers
 from pydantic import ValidationError
-from sqlalchemy import Select, case, delete, false, func, literal, or_, select, text, true, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    case,
+    delete,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    true,
+    update,
+)
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -989,6 +1002,16 @@ async def delete_lead(
     )
 
 
+async def contact_seen(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str]
+) -> ColumnElement[bool]:
+    """Where a contact has a lead this person may see: one rule for the customers list, the
+    customer page and everything on it (own or team leads, and the shared unassigned ones, in
+    their workspaces)."""
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
+    return select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads()).exists()
+
+
 async def get_contact(
     db: AsyncSession,
     tenant_id: int,
@@ -996,14 +1019,9 @@ async def get_contact(
     permissions: list[str],
     contact_id: int,
 ) -> ContactOut:
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-    if owners is not None:
-        visible = visible.where(Lead.owner_id.in_(owners))
+    seen = await contact_seen(db, tenant_id, user_id, permissions)
     contact = await db.scalar(
-        select(Contact).where(
-            Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists()
-        )
+        select(Contact).where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
     )
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)
@@ -2351,14 +2369,9 @@ async def _visible_contact(
     include_archived: bool = False,
 ) -> Contact:
     """The contact, if this person may see at least one of its leads."""
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-    if owners is not None:
-        visible = visible.where(Lead.owner_id.in_(owners))
+    seen = await contact_seen(db, tenant_id, user_id, permissions)
     contact = await db.scalar(
-        select(Contact).where(
-            Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists()
-        )
+        select(Contact).where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
     )
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)
@@ -2802,10 +2815,14 @@ async def customer_summary(
     quiet_before = datetime.now(UTC) - timedelta(days=3)
     active = Lead.stage.not_in(ACTIVE_LEAD)
     open_deal = Deal.stage.not_in(("won", "lost"))
+    left_out: ColumnElement[bool] = false()
     if scope.owners is not None and "leads:assign" not in permissions:
         # A rep's pipeline is the deals credited to them, as on the Overview and in Analytics; the
-        # unassigned pool counts only for people who hand leads out.
-        open_deal = open_deal & func.coalesce(Deal.owner_id, Lead.owner_id).in_(scope.owners)
+        # unassigned pool counts only for people who hand leads out. The card says what it leaves
+        # out, so it still ties to the rows under it.
+        credited = func.coalesce(Deal.owner_id, Lead.owner_id)
+        left_out = open_deal & credited.is_(None)
+        open_deal = open_deal & credited.in_(scope.owners)
     per_customer = (
         select(
             Lead.contact_id.label("contact_id"),
@@ -2816,6 +2833,8 @@ async def customer_summary(
             func.coalesce(func.sum(Deal.amount).filter(open_deal), 0).label("open_value"),
             func.bool_or(active & (Lead.last_activity_at <= quiet_before)).label("quiet"),
             func.bool_or(active & Lead.owner_id.is_(None)).label("unassigned"),
+            func.count(Deal.id).filter(left_out).label("left_out"),
+            func.coalesce(func.sum(Deal.amount).filter(left_out), 0).label("left_out_value"),
         )
         .select_from(Lead)
         .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
@@ -2835,6 +2854,8 @@ async def customer_summary(
                 func.coalesce(func.sum(c.open_value), 0),
                 func.count().filter(c.quiet.is_(True)),
                 func.count().filter(c.unassigned.is_(True)),
+                func.coalesce(func.sum(c.left_out), 0),
+                func.coalesce(func.sum(c.left_out_value), 0),
             )
         )
     ).one()
@@ -2847,6 +2868,8 @@ async def customer_summary(
         openDealValue=format(Decimal(row[5]), ".2f"),
         needsAttention=int(row[6]),
         unassigned=int(row[7]),
+        unassignedDeals=int(row[8]),
+        unassignedDealValue=format(Decimal(row[9]), ".2f"),
     )
 
 
