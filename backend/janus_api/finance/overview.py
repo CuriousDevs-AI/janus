@@ -207,20 +207,28 @@ async def flow(db: AsyncSession, tenant_id: int, start: date, end: date) -> Flow
     )
 
 
-async def pending_approvals(db: AsyncSession, tenant_id: int) -> dict[str, int]:
-    """Fund requests and credit notes waiting for a decision."""
+async def pending_approvals(db: AsyncSession, tenant_id: int, reader: int) -> dict[str, int]:
+    """Fund requests and credit notes waiting for a decision; of the credit notes, how many the
+    reader raised (the person who raised one may not decide it)."""
     funds = await db.scalar(
         select(func.count(FinanceFundRequest.id)).where(
             FinanceFundRequest.tenant_id == tenant_id,
             FinanceFundRequest.status.in_(("pending", "awaiting_finance")),
         )
     )
-    credit_notes = await db.scalar(
-        select(func.count(FinanceCreditNote.id)).where(
-            FinanceCreditNote.tenant_id == tenant_id, FinanceCreditNote.status == "pending"
+    credit_notes, raised = (
+        await db.execute(
+            select(
+                func.count(FinanceCreditNote.id),
+                func.count(FinanceCreditNote.id).filter(FinanceCreditNote.created_by == reader),
+            ).where(FinanceCreditNote.tenant_id == tenant_id, FinanceCreditNote.status == "pending")
         )
-    )
-    return {"funds": int(funds or 0), "credit_notes": int(credit_notes or 0)}
+    ).one()
+    return {
+        "funds": int(funds or 0),
+        "credit_notes": int(credit_notes or 0),
+        "credit_notes_raised": int(raised or 0),
+    }
 
 
 @dataclass(frozen=True)

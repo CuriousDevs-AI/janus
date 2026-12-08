@@ -138,23 +138,45 @@ async def money_summary(db: AsyncSession, tenant_id: int, today: date) -> schema
     )
 
 
-async def approvals(db: AsyncSession, tenant_id: int, staff: hr.People) -> list[schemas.Approval]:
-    """Everything in the company waiting on a decision, by kind, with where to decide it."""
+async def approvals(
+    db: AsyncSession, tenant_id: int, staff: hr.People, reader: int
+) -> list[schemas.Approval]:
+    """Everything in the company waiting on a decision, by kind, with where to decide it. Credit
+    notes the reader may not decide (they raised them, or their role does not include Finance)
+    are a line of their own that says who decides them."""
+    money = await finance.pending_approvals(db, tenant_id, reader)
+    deciders = await org.holders(db, tenant_id, "billing:manage")
+    theirs = money["credit_notes"] - money["credit_notes_raised"] if reader in deciders else 0
     counts = {
         "leave": staff.pending_leave,
         "claims": staff.pending_claims,
-        **await finance.pending_approvals(db, tenant_id),
+        "funds": money["funds"],
+        "credit_notes": theirs,
         "vendor_banks": await vault.pending_bank_details(db, tenant_id),
         **await operations.pending_approvals(db, tenant_id),
         "project_changes": await projects.pending_changes(db, tenant_id),
         "it_changes": await it.pending_changes(db, tenant_id),
         "workflow_runs": await business.pending_workflow_runs(db, tenant_id),
     }
-    return [
+    found = [
         schemas.Approval(kind=kind, label=label, one=one, count=counts[kind], to=to)
         for kind, (label, one, to) in APPROVALS.items()
         if counts[kind]
     ]
+    if money["credit_notes"] > theirs:
+        label, one, to = APPROVALS["credit_notes"]
+        others = [name for user_id, name in deciders.items() if user_id != reader]
+        found.append(
+            schemas.Approval(
+                kind="credit_notes_elsewhere",
+                label=label,
+                one=one,
+                count=money["credit_notes"] - theirs,
+                to=to,
+                waitingFor=", ".join(others) or "someone else in Finance",
+            )
+        )
+    return found
 
 
 def sales_ratios(item: crm.Closed) -> schemas.SalesRatios:
@@ -300,7 +322,7 @@ async def company_summary(
     )
 
     # ── Detail analytics ──
-    appr_list = await approvals(db, tenant_id, staff)
+    appr_list = await approvals(db, tenant_id, staff, user_id)
     comp_plan_obj, comp_data = await compliance_view(db, tenant_id, today)
     reg = await compliance_plan.registration(db, tenant_id)
     tgts = await targets_view(db, tenant_id, money=money)

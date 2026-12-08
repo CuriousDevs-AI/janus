@@ -139,7 +139,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       <section className={card} aria-label="Waiting for a decision">
         <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold"><Gavel className="size-4 text-muted-foreground" aria-hidden />Waiting for a decision{waiting > 0 && <Badge variant="warning">{waiting}</Badge>}</h3>
         {company.approvals.length === 0 ? <p className="text-sm text-muted-foreground">No approvals are waiting.</p>
-          : <ul className="flex flex-col">{company.approvals.map((item) => <li key={item.kind}><Link href={item.to} className="-mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2 text-sm transition-colors hover:bg-surface-2"><span>{item.count} {item.count === 1 ? item.one : item.label}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}</ul>}
+          : <ul className="flex flex-col">{company.approvals.map((item) => <li key={item.kind}><Link href={item.to} className="-mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2 text-sm transition-colors hover:bg-surface-2"><span>{item.count} {item.count === 1 ? item.one : item.label}{item.waitingFor && <span className="text-muted-foreground"> · waiting for {item.waitingFor}</span>}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}</ul>}
       </section>
       <section className={card} aria-label="Filings">
         <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold"><FileCheck2 className="size-4 text-muted-foreground" aria-hidden />Filings{late > 0 && <Badge variant="danger">{late} past due</Badge>}</h3>

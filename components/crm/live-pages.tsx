@@ -36,7 +36,7 @@ export function LiveApprovals() {
     <PageHeader title="Approvals" description="Everything waiting for someone to decide, from every workspace. Open one to decide it where it was raised." />
     <div className="px-6">{loading || error ? <Status loading={loading} error={error} what="Approvals" />
       : !waiting.length ? <p className="rounded-lg border border-border bg-surface px-4 py-6 text-sm text-muted-foreground">Nothing is waiting for a decision.</p>
-      : <ul className="divide-y divide-border rounded-lg border border-border bg-surface">{waiting.map((item) => <li key={item.kind}><Link href={item.to} className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-surface-2"><span><span className="font-semibold tabular-nums">{item.count}</span> {(item.count === 1 ? item.one : item.label).toLowerCase()}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}</ul>}
+      : <ul className="divide-y divide-border rounded-lg border border-border bg-surface">{waiting.map((item) => <li key={item.kind}><Link href={item.to} className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-surface-2"><span><span className="font-semibold tabular-nums">{item.count}</span> {(item.count === 1 ? item.one : item.label).toLowerCase()}{item.waitingFor && <span className="text-muted-foreground"> · waiting for {item.waitingFor}</span>}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}</ul>}
     </div>
   </div>;
 }
@@ -138,7 +138,8 @@ export function LiveNotifications() {
   const quotes = useApi<{ awaitingMyApproval: number }>(approvesQuotes ? "/quotes/summary" : null);
   const { company } = useCompany();
   const news = useApi<Announcement[]>("/team/announcements?after=0");
-  const waiting = company?.approvals.filter((item) => item.count > 0) ?? [];
+  // Only what this person decides; a credit note they raised waits for someone else.
+  const waiting = company?.approvals.filter((item) => item.count > 0 && !item.waitingFor) ?? [];
   const quoteWait = quotes.data?.awaitingMyApproval ?? 0;
   const needs = mine.data ?? [];
   return <div className="mx-auto flex max-w-[1000px] flex-col pb-10">

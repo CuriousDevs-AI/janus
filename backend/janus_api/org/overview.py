@@ -61,6 +61,25 @@ async def tenants_with_permission(db: AsyncSession, user_id: int, permission: st
     )
 
 
+async def holders(db: AsyncSession, tenant_id: int, permission: str) -> dict[int, str]:
+    """The company's active members whose role, or access given to them, holds the permission,
+    by id with their names (app_member_names, which the worker reads too)."""
+    names = func.app_member_names().table_valued("id", "name").alias("member")
+    rows = await db.execute(
+        select(Membership.user_id, names.c.name)
+        .join(Role, Role.id == Membership.role_id)
+        .join(names, names.c.id == Membership.user_id)
+        .where(
+            Membership.tenant_id == tenant_id,
+            Membership.status == "active",
+            Role.permissions.contains([permission])
+            | Membership.extra_permissions.contains([permission]),
+        )
+        .order_by(names.c.name)
+    )
+    return {int(user_id): str(name) for user_id, name in rows}
+
+
 async def my_sandboxes(db: AsyncSession) -> set[int]:
     """The sandboxes, live or deleted, among the signed-in person's companies: copies for trying
     things, never companies of the group, the plan or the Portfolio."""
