@@ -208,3 +208,49 @@ async def test_two_tickets_never_share_a_number(
     assert second.status_code == 201, second.text
     listed = (await client.get("/v1/support/tickets", headers=owner.headers)).json()
     assert [t["number"] for t in listed] == ["#1002", "#1001"]
+
+
+async def test_the_list_is_searched_filtered_and_counted_on_the_server(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    opened = [
+        ("t-1", "Invoice total does not match", "urgent", "Meera Shah"),
+        ("t-2", "Delivery is late", "high", "Ravi Textiles"),
+        ("t-3", "Password reset", "low", None),
+        ("t-4", "Wrong GST on the bill", "medium", "Meera Shah"),
+    ]
+    for key, subject, priority, customer in opened:
+        created = await client.post(
+            "/v1/support/tickets",
+            headers=owner.headers,
+            json={
+                "external_key": key,
+                "subject": subject,
+                "priority": priority,
+                "customer": customer,
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["customer"] == customer
+    await client.post(
+        "/v1/support/tickets/t-2/status", headers=owner.headers, json={"status": "escalated"}
+    )
+    await client.post("/v1/support/tickets/t-1/resolve", headers=owner.headers, json={})
+
+    async def keys(query: str) -> tuple[list[str], str]:
+        listed = await client.get(f"/v1/support/tickets?{query}", headers=owner.headers)
+        assert listed.status_code == 200, listed.text
+        return [row["external_key"] for row in listed.json()], listed.headers["X-Total-Count"]
+
+    # Newest first; the total counts every match, not the page.
+    assert await keys("limit=2&after_id=0") == (["t-4", "t-3"], "4")
+    # The customer's name, the issue and the number are searched, in any case.
+    assert await keys("q=meera") == (["t-4", "t-1"], "2")
+    assert await keys("q=late") == (["t-2"], "1")
+    assert await keys("q=%231003") == (["t-3"], "1")
+    assert await keys("status=escalated") == (["t-2"], "1")
+    # Open urgent and high-priority tickets: the resolved urgent one is left out.
+    assert await keys("urgent=true") == (["t-2"], "1")
+    counts = await client.get("/v1/support/tickets/summary", headers=owner.headers)
+    assert counts.json() == {"open": 2, "escalated": 1, "resolved": 1}

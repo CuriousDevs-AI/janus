@@ -12,12 +12,13 @@ import type { Ticket, TicketPriority, TicketStatus } from "@/lib/types";
  * the server accepts it.
  */
 
-interface ServerTicket {
+export interface ServerTicket {
   id: string;
   external_key: string;
   number: string;
   subject: string;
   description: string | null;
+  customer: string | null;
   priority: TicketPriority;
   status: TicketStatus;
   assignee: string | null;
@@ -25,7 +26,7 @@ interface ServerTicket {
   raised_on: string;
 }
 
-type NewTicket = { customerId: string; subject: string; description: string; priority: TicketPriority };
+type NewTicket = { customerId: string; customerName?: string; subject: string; description: string; priority: TicketPriority };
 
 const pathFor = (id: string, step?: string) =>
   step ? `/support/tickets/${encodeURIComponent(id)}/${step}` : "/support/tickets";
@@ -42,31 +43,35 @@ function fromServer(row: ServerTicket): Ticket {
   };
 }
 
-/** Copies the server's number, status, assignee, description and resolution onto the screen's tickets, and
- * adds those the screen does not have, so the screen lists every ticket the company has. */
+/** A server ticket as the screen shows it: the screen's own copy (its conversation and SLA timer) with the
+ * server's number, status, assignee, description and resolution, or the server's alone. */
+export function withServerState(row: ServerTicket, ticket: Ticket | undefined): Ticket {
+  // One that came from the server (it has no conversation here) is taken from it whole.
+  if (!ticket || !ticket.conversationId) return fromServer(row);
+  return { ...ticket, number: row.number, status: row.status, assigneeId: row.assignee ?? undefined, description: row.description ?? ticket.description, closedReason: row.resolution ?? undefined };
+}
+
+/** Copies the server's state onto the screen's tickets, and adds those the screen does not have. */
 function applyServerState(rows: ServerTicket[]) {
   useAppStore.setState((state) => {
     const byKey = new Map(rows.map((row) => [row.external_key, row]));
     const tickets = state.tickets.map((ticket) => {
       const row = byKey.get(ticket.id);
-      // One that came from the server (it has no conversation here) is taken from it whole.
-      if (row && !ticket.conversationId) return fromServer(row);
-      return row
-        ? { ...ticket, number: row.number, status: row.status, assigneeId: row.assignee ?? undefined, description: row.description ?? ticket.description, closedReason: row.resolution ?? undefined }
-        : ticket;
+      return row ? withServerState(row, ticket) : ticket;
     });
     const known = new Set(state.tickets.map((ticket) => ticket.id));
     return { tickets: [...tickets, ...rows.filter((row) => !known.has(row.external_key)).map(fromServer)] };
   });
 }
 
-function bookTicket(ticket: Ticket): Promise<ServerTicket> {
+function bookTicket(ticket: Ticket, customer?: string): Promise<ServerTicket> {
   return api<ServerTicket>(pathFor(ticket.id), {
     method: "POST",
     body: JSON.stringify({
       external_key: ticket.id,
       subject: ticket.subject,
       description: ticket.description || null,
+      customer: customer || null,
       priority: ticket.priority,
       status: ticket.status,
     }),
@@ -117,7 +122,7 @@ export async function createSupportTicket(input: NewTicket): Promise<{ id: strin
   const ticket = useAppStore.getState().tickets.find((item) => item.id === id);
   if (!ticket) return { id, error: null };
   try {
-    applyServerState([await bookTicket(ticket)]);
+    applyServerState([await bookTicket(ticket, input.customerName)]);
     return { id, error: null };
   } catch (error: unknown) {
     return { id, error: `${message(error)} It is kept here and sent with the next sync.` };
