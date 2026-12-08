@@ -503,6 +503,7 @@ async def team_insights(
     if rep is not None:
         base.append(Activity.assigned_to == rep)
     connected = Activity.outcome.in_(CONNECTED_OUTCOMES)
+    measured = and_(connected, Activity.duration_seconds > 0)
     per_rep = (
         await db.execute(
             select(
@@ -510,9 +511,8 @@ async def team_insights(
                 func.count(),
                 func.count().filter(connected),
                 func.coalesce(func.sum(Activity.duration_seconds).filter(connected), 0),
-                func.avg(Activity.duration_seconds).filter(
-                    connected, Activity.duration_seconds > 0
-                ),
+                func.avg(Activity.duration_seconds).filter(measured),
+                func.count().filter(measured),
             )
             .where(*base)
             .group_by(Activity.assigned_to)
@@ -543,7 +543,9 @@ async def team_insights(
     ).all()
     names = await _names(db, {r[0] for r in per_rep} | ({rep} if rep else set()))
     stats: dict[int | None, dict[str, Any]] = {}
-    for who, calls, joined, talk, average in per_rep:
+    timed_total = 0
+    for who, calls, joined, talk, average, timed in per_rep:
+        timed_total += int(timed)
         stats[who] = {
             "userId": str(who) if who else None,
             "name": names.get(who or 0, "Unassigned"),
@@ -585,6 +587,8 @@ async def team_insights(
     calls_total = sum(r["calls"] for r in reps)
     joined_total = sum(r["connected"] for r in reps)
     talk_total = sum(r["talkSeconds"] for r in reps)
+    # One average for the headline and the rows: talk time over the connected calls that have a
+    # length. With no length recorded there is no talk time or average to show, not zero.
     return {
         "days": days,
         "since": since.isoformat(),
@@ -593,8 +597,8 @@ async def team_insights(
             "calls": calls_total,
             "connected": joined_total,
             "connectRate": round(100 * joined_total / calls_total) if calls_total else None,
-            "talkSeconds": talk_total,
-            "averageSeconds": round(talk_total / joined_total) if joined_total else None,
+            "talkSeconds": talk_total if timed_total else None,
+            "averageSeconds": round(talk_total / timed_total) if timed_total else None,
             "analysed": len(analysed),
         },
         "reps": reps,
