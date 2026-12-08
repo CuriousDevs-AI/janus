@@ -308,7 +308,12 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               <span className="flex items-center gap-1 text-xs text-muted-foreground">Value{fields.readOnly("amount") && <FieldLock label="Deal value" />}</span>
               <p className="flex items-center gap-1 text-xl font-semibold"><IndianRupee className="size-4" />{formatCurrencyINR(Number(deal.amount), false).replace("₹", "").trim()}</p>
             </div>}
-            {deal.expectedCloseAt && !arrange.off("expected_close") && (
+            {(isWon || isLost) && deal.closedAt ? (
+              <div>
+                <span className="text-xs text-muted-foreground">{isWon ? "Won on" : "Lost on"}</span>
+                <p className="text-sm font-medium">{formatDate(deal.closedAt)}</p>
+              </div>
+            ) : deal.expectedCloseAt && !arrange.off("expected_close") && (
               <div>
                 <span className="text-xs text-muted-foreground">Expected close</span>
                 <p className={cn("text-sm font-medium", deal.expectedCloseAt < todayIst() && !isWon && !isLost && "text-warning")}>

@@ -596,9 +596,11 @@ def facts_data(f: Facts) -> dict[str, Any]:
             "name": f.deal.name,
             "stage": f.stage_label,
             "amount_inr": format(f.deal.amount, ".2f"),
+            # A decided deal has a day it closed, not a day it is expected to.
             "expected_close": f.deal.expected_close_at.isoformat()
-            if f.deal.expected_close_at
+            if f.deal.expected_close_at and f.deal.stage not in engine.CLOSED_DEAL_STAGES
             else None,
+            "closed": f.day(f.deal.closed_at) if f.deal.closed_at else None,
             "next_step": f.deal.next_step,
             "created": f.stamp(f.deal.created_at),
             "updated": f.local(f.deal.updated_at).isoformat(),
@@ -848,7 +850,10 @@ def rules_summary(f: Facts) -> list[Line]:
         lines.append(Line(text=f"Wants: {_short(f.requirement, 160)}"))
     if f.deal is not None:
         d = f.deal
-        close = f", close by {f.day(d.expected_close_at)}" if d.expected_close_at else ""
+        if d.stage in engine.CLOSED_DEAL_STAGES:
+            close = f", on {f.day(d.closed_at)}" if d.closed_at else ""
+        else:
+            close = f", close by {f.day(d.expected_close_at)}" if d.expected_close_at else ""
         lines.append(Line(text=f"Deal: {d.name}, {_inr(d.amount)}, {f.stage_label}{close}."))
     if f.done:
         a, by = f.done[0]

@@ -261,6 +261,45 @@ async def test_attainment_is_none_without_a_target_and_people_with_one_come_firs
     assert [(r["ownerId"], r["attainmentPct"]) for r in reps] == [(str(me), "75.2")]
 
 
+async def test_a_deal_history_says_each_change_once_with_readable_dates(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "once-1", "9000000911")
+    await _follow_up(client, owner.headers, lead["id"])
+    deal = (
+        await client.post(
+            f"/v1/leads/{lead['id']}/deal",
+            headers=owner.headers,
+            json={"name": "Order", "amount": "240000", "stage": "new"},
+        )
+    ).json()
+    version = deal["version"]
+    for stage in ("proposal", "won"):
+        moved = await client.put(
+            f"/v1/deals/{deal['id']}",
+            headers=owner.headers,
+            json={"name": "Order", "amount": "240000", "stage": stage, "version": version},
+        )
+        assert moved.status_code == 200, moved.text
+        version = moved.json()["version"]
+
+    journey = (
+        await client.get(f"/v1/contacts/{lead['customerId']}/journey", headers=owner.headers)
+    ).json()
+    said = [
+        (e["title"], e["detail"]) for e in journey if e["action"].startswith(("deal.", "lead.f"))
+    ]
+    assert said == [
+        ("Follow-up logged", "Next follow-up: 15 Dec 2026"),
+        ("Converted to deal", "Order · new"),
+        ("Deal stage changed", "New → Proposal"),
+        ("Deal won", "Amount: ₹2,40,000"),
+    ]
+    history = (await client.get(f"/v1/deals/{deal['id']}/events", headers=owner.headers)).json()
+    assert [e["action"] for e in history] == ["deal.won", "deal.stage_changed", "deal.created"]
+
+
 async def test_workspaces_refuse_a_taken_name_and_count_what_each_person_sees(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

@@ -21,7 +21,7 @@ from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
 from janus_api.crm.field_security import safe_sort, searchable
 from janus_api.crm.models import Activity, Contact, Deal, DealHistory, DealItem, DealSplit, Lead
-from janus_api.crm.service import set_lost, visible_owners
+from janus_api.crm.service import said_elsewhere, set_lost, visible_owners
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -769,6 +769,7 @@ async def events(
     if before_id:
         query = query.where(AuditLog.id < before_id)
     rows = (await db.execute(query.order_by(AuditLog.id.desc()).limit(limit))).all()
+    gone = said_elsewhere([row for row, _ in rows])
     return [
         schemas.DealEvent(
             id=str(row.id),
@@ -782,6 +783,7 @@ async def events(
             createdAt=row.created_at,
         )
         for row, user_name in rows
+        if row.id not in gone
     ]
 
 

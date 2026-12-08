@@ -1,7 +1,7 @@
 import hashlib
 import json
 import secrets
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -1990,6 +1990,50 @@ _JOURNEY_ACTIONS = {
 }
 
 
+# One change to a deal writes a general row (deal.updated) and the specific ones (a stage move,
+# then won or lost), all in one transaction. A history says each change once: the specific row.
+_SAYS = {
+    "deal.stage_changed": "stage",
+    "deal.won": "stage",
+    "deal.lost": "stage",
+    "deal.reopened": "stage",
+    "deal.amount_changed": "amount",
+    "deal.close_date_changed": "expected_close_at",
+}
+
+
+_DECIDED = {"deal.won", "deal.lost", "deal.reopened"}
+
+
+def said_elsewhere(rows: Sequence[AuditLog]) -> set[int]:
+    """The ids of deal rows another row of the same change already says: a deal.updated whose
+    changes the specific rows cover, and the stage move a win, loss or reopening names."""
+    said: dict[tuple[str, object], set[str]] = {}
+    for row in rows:
+        if row.action in _SAYS:
+            key = (str(row.details.get("deal_id")), row.created_at)
+            said.setdefault(key, set()).add(row.action)
+    gone: set[int] = set()
+    for row in rows:
+        actions = said.get((str(row.details.get("deal_id")), row.created_at), set())
+        if row.action == "deal.stage_changed" and actions & _DECIDED:
+            gone.add(row.id)
+        elif row.action == "deal.updated":
+            changed = {k[5:] for k in row.details if k.startswith("from_")}
+            if changed and changed <= {_SAYS[a] for a in actions}:
+                gone.add(row.id)
+    return gone
+
+
+def _day(value: object) -> str:
+    """A date from an audit row as people read it: "10 Dec 2026"."""
+    try:
+        day = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return str(value) or "—"
+    return f"{day.day} {day.strftime('%b %Y')}"
+
+
 def _journey_money(value: object) -> str:
     """A deal value from an audit row as people read it (₹85,000), so a role that cannot see
     Deal value has it scrubbed from the journey like any other written figure."""
@@ -2037,12 +2081,12 @@ def _journey_detail(action: str, details: dict, sources: dict[int, str] | None =
     if action == "deal.amount_changed":
         return f"{_journey_money(details.get('from'))} → {_journey_money(details.get('to'))}"
     if action == "deal.close_date_changed":
-        return f"{details.get('from', '—')} → {details.get('to', '—')}"
+        return f"{_day(details.get('from', ''))} → {_day(details.get('to', ''))}"
     if action == "lead.assigned":
         return assigned_words(details)
     if action == "lead.followed_up":
         nxt = details.get("next", "")
-        return f"Next follow-up: {nxt}" if nxt else "Follow-up recorded"
+        return f"Next follow-up: {_day(nxt)}" if nxt else "Follow-up recorded"
     if action == "activity.withdrawn":
         return f"{details.get('subjects', '')} ({details.get('why', '').rstrip('.')})"
     if action == "activity.created":
@@ -2128,7 +2172,10 @@ async def contact_journey(
         )
     ).all()
     events = []
+    gone = said_elsewhere([row for row, _ in rows])
     for row, user_name in rows:
+        if row.id in gone:
+            continue
         by_id, by_name = _journey_by(row.action, row.details, row.user_id, user_name)
         events.append(
             schemas.JourneyEvent(
