@@ -6,14 +6,16 @@ import { Building2, FileSpreadsheet, Keyboard, LayoutGrid, NotebookPen, Plus } f
 import { businessHome, portfolioHome } from "@/lib/company";
 import { useRouter } from "next/navigation";
 import { useUIStore } from "@/lib/stores/ui-store";
-import { appendWorkspace, getNavSectionsForWorkspace } from "@/lib/nav-config";
+import { appendWorkspace, getNavSectionsForWorkspace, type NavSection } from "@/lib/nav-config";
+import type { WorkspaceId } from "@/lib/workspace-config";
+import { useApi } from "@/lib/api/use-api";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { useSession } from "@/components/auth/session-provider";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { message } from "@/lib/api/client";
 import { switchTenant } from "@/lib/live-company";
-import { seesPortfolio } from "@/lib/access";
+import { openableWorkspaces, seesPortfolio } from "@/lib/access";
 import { can } from "@/lib/permissions";
 import {
   Command,
@@ -24,6 +26,18 @@ import {
   CommandItem,
   CommandShortcut,
 } from "@/components/ui/command";
+
+/**
+ * Every word typed must appear in the entry (its page and workspace name), so "Leave" finds the
+ * Leave pages and not every page whose letters happen to spell it; a page whose name starts with
+ * it comes first, then the menus' own order (this workspace first).
+ */
+function matchWords(value: string, search: string) {
+  const text = value.toLowerCase();
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.every((word) => text.includes(word))) return 0;
+  return text.startsWith(words[0] ?? "") ? 1 : 0.5;
+}
 
 function isInputFocused() {
   const el = document.activeElement;
@@ -42,7 +56,8 @@ export function CommandPalette() {
   const { workspaceId, workspace } = useWorkspace();
   const session = useSession();
   const canWriteLeads = can(session, "leads:write");
-  const navSections = getNavSectionsForWorkspace(workspaceId)
+  // The pages of a workspace this person may open, with the permissions its menu checks.
+  const allowed = (sections: NavSection[]) => sections
     .map((section) => ({
       ...section,
       items: section.items.filter(
@@ -50,6 +65,14 @@ export function CommandPalette() {
       ),
     }))
     .filter((section) => section.items.length > 0);
+  const navSections = allowed(getNavSectionsForWorkspace(workspaceId));
+  // Every other workspace the person may open, as the sidebar's switcher lists them, so ⌘K finds
+  // "Leave" from CRM or "Business" anywhere; read only while the palette is open.
+  const switchedOn = useApi<Array<{ type: string; name: string; description: string; status: string }>>(open ? "/workspaces" : null);
+  const elsewhere = openableWorkspaces(switchedOn.data, Boolean(switchedOn.data), session.permissions)
+    .filter((item) => item.id !== workspaceId)
+    .map((item) => ({ ...item, items: allowed(getNavSectionsForWorkspace(item.id as WorkspaceId) ?? []).flatMap((section) => section.items) }))
+    .filter((item) => item.items.length > 0);
 
   const go = useCallback((href: string) => { setOpen(false); router.push(href); }, [setOpen, router]);
 
@@ -80,8 +103,8 @@ export function CommandPalette() {
     <>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="p-0">
-          <DialogTitle className="sr-only">Go to a {workspace.name} page</DialogTitle>
-          <Command>
+          <DialogTitle className="sr-only">Go to a page in {workspace.name} or another workspace</DialogTitle>
+          <Command filter={matchWords}>
             <CommandInput placeholder="Type a command or search…" />
             <CommandList>
               <CommandEmpty>No results found.</CommandEmpty>
@@ -121,6 +144,17 @@ export function CommandPalette() {
                     >
                       <item.icon className="size-4" />
                       {item.label}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              ))}
+              {/* Other workspaces after this one; the workspace's name is part of each entry, so typing it finds them. */}
+              {elsewhere.map((space) => (
+                <CommandGroup key={space.id} heading={space.name}>
+                  {space.items.map((item) => (
+                    <CommandItem key={`${space.id}:${item.href}:${item.label}`} value={`${item.label} · ${space.name}`} onSelect={() => go(appendWorkspace(item.href, space.id as WorkspaceId))}>
+                      <item.icon className="size-4" />
+                      {item.label}<span className="ml-auto text-[11px] text-muted-foreground">{space.name}</span>
                     </CommandItem>
                   ))}
                 </CommandGroup>

@@ -29,7 +29,7 @@ import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
 import { coIcon, type CustomObject } from "@/lib/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
-import { managesBusiness, mayOpenWorkspace, seesPortfolio } from "@/lib/access";
+import { managesBusiness, openableWorkspaces, seesPortfolio } from "@/lib/access";
 import { TeamChatSidebarList } from "@/components/team/chat-list";
 import {
   DropdownMenu,
@@ -45,12 +45,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-
-/** Team Chat serves the whole company, so it sits in every switcher that lists workspaces. */
-const teamChatEntry = { id: "team-chat", name: "Team Chat", description: "Channels, direct messages, voice and screen sharing." };
-function withTeamChat<T extends { id: string; name: string; description: string }>(list: T[]): Array<T | typeof teamChatEntry> {
-  return list.length && !list.some((item) => item.id === "team-chat") ? [...list, teamChatEntry] : list;
-}
 
 function CuriousDevsLogo() {
   return <svg viewBox="4 4 92 92" width="26" height="26" fill="currentColor" role="presentation" aria-hidden="true" className="shrink-0 text-accent transition-all duration-500 group-hover:[transform:rotate(90deg)]"><g transform="translate(50 50) rotate(45)"><path d="M-44.5-20.5V20.5H10.1V13.4H-37.4V-13.4H-24.15V-20.5Z" /><path d="M-44.5-20.5V20.5H10.1V13.4H-37.4V-13.4H-24.15V-20.5Z" transform="rotate(90)" /><path d="M-44.5-20.5V20.5H10.1V13.4H-37.4V-13.4H-24.15V-20.5Z" transform="rotate(180)" /><path d="M-44.5-20.5V20.5H10.1V13.4H-37.4V-13.4H-24.15V-20.5Z" transform="rotate(270)" /></g></svg>;
@@ -173,22 +167,7 @@ export function SidebarNav({
   const ownerView = managesBusiness(session.permissions);
   const canCreateWorkspace = session.permissions.includes("*") || session.permissions.includes("workspaces:manage");
   const hasTeamChatList = useTeamChatStore((state) => state.actions !== null);
-  const accessibleWorkspaces = React.useMemo(() => withTeamChat((() => {
-    const businessEntry = { id: "business", name: "Business Management", description: "Overview, people, workspaces, reports and settings." };
-    const fromApi = workspacesApi.data?.filter((item) => item.status === "active").map((item) => ({
-      id: item.type.replaceAll("_", "-"),
-      name: item.name,
-      description: item.description,
-    }));
-    if (hasActiveWorkspace && fromApi?.length) {
-      return [businessEntry, ...fromApi.filter((item) => item.id !== "business")];
-    }
-    if (hasActiveWorkspace) return [
-      businessEntry,
-      { id: "crm-sales", name: "CRM & Sales", description: "Leads, deals, conversations and customer operations." },
-    ];
-    return [];
-  })()).filter((item) => mayOpenWorkspace(item.id, session.permissions)), [hasActiveWorkspace, workspacesApi.data, ownerView, session.permissions]);
+  const accessibleWorkspaces = React.useMemo(() => openableWorkspaces(workspacesApi.data, hasActiveWorkspace, session.permissions), [hasActiveWorkspace, workspacesApi.data, session.permissions]);
 
   const teamChatList = !collapsed && workspaceId === "team-chat" && pathname === "/team" && hasTeamChatList;
 
