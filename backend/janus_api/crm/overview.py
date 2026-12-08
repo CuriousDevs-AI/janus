@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -159,25 +159,32 @@ class QuietLead:
 QUIET_DAYS = 3
 
 
-async def quiet_leads(
-    db: AsyncSession, tenant_id: int, today: date, limit: int = 5, crm_id: int | None = None
-) -> tuple[int, list[QuietLead]]:
-    """Open leads nobody has touched for QUIET_DAYS or more: how many, and the longest-waiting."""
+def quiet_lead_where(today: date) -> list[Any]:
+    """An open lead with no call, message or stage change for QUIET_DAYS or more and no follow-up
+    still ahead: the same for the count that needs the owner and the Leads list it opens."""
     from datetime import datetime, time, timedelta
     from zoneinfo import ZoneInfo
-
-    from janus_api.crm.models import Contact
 
     # The end of that India day, so "quiet for N days" counts whole India days.
     cutoff = datetime.combine(
         today - timedelta(days=QUIET_DAYS), time.max, ZoneInfo("Asia/Kolkata")
     )
-    quiet = [
-        Lead.tenant_id == tenant_id,
+    return [
         Lead.stage.not_in(("converted", "lost")),
         Lead.last_activity_at <= cutoff,
         or_(Lead.next_follow_up_on.is_(None), Lead.next_follow_up_on < today),
     ]
+
+
+async def quiet_leads(
+    db: AsyncSession, tenant_id: int, today: date, limit: int = 5, crm_id: int | None = None
+) -> tuple[int, list[QuietLead]]:
+    """Open leads nobody has touched for QUIET_DAYS or more: how many, and the longest-waiting."""
+    from zoneinfo import ZoneInfo
+
+    from janus_api.crm.models import Contact
+
+    quiet = [Lead.tenant_id == tenant_id, *quiet_lead_where(today)]
     if crm_id is not None:
         quiet.append(Lead.crm_id == crm_id)
     count = await db.scalar(select(func.count(Lead.id)).where(*quiet))
@@ -262,6 +269,8 @@ async def reps(
 # CRM's list of overdue calls, meetings and tasks, for everyone the reader may see: where a count
 # of overdue follow-ups (follow_ups) opens on the Business Overview and in the Portfolio.
 OVERDUE_FOLLOW_UPS = "/activities?workspace=crm-sales&scope=all&bucket=overdue"
+# The Leads list of the quiet leads above (quiet_lead_where), for every line that counts them.
+QUIET_LEADS = "/leads?workspace=crm-sales&quiet=1"
 
 
 @dataclass

@@ -332,6 +332,80 @@ async def test_quiet_leads_are_open_leads_nobody_has_touched_for_three_days(
     [quiet] = crm["quietList"]
     # Counted in whole days in India, so five days ago is 5 or, near midnight, 6.
     assert quiet["name"] == "Meera Traders" and quiet["days"] in (5, 6)
+    # The Leads list those lines open holds the same leads.
+    from janus_api.crm.overview import QUIET_LEADS
+
+    assert QUIET_LEADS == "/leads?workspace=crm-sales&quiet=1"
+    listed = await client.get("/v1/leads?quiet=true", headers=owner.headers)
+    assert listed.headers["X-Total-Count"] == "1"
+    assert [lead["contactName"] for lead in listed.json()] == ["Meera Traders"]
+
+
+async def test_the_advisor_opens_the_won_deals_not_invoiced_and_the_top_customer(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from tests.test_crm_deals_quotes import _deal
+    from tests.test_finance_records import INVOICE
+
+    owner = await signup(client, mailbox)
+    ids = []
+    for key in ("unbilled-1", "billed-1"):
+        deal_id = await _deal(client, owner, key)
+        deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+        won = await client.put(
+            f"/v1/deals/{deal_id}",
+            headers=owner.headers,
+            json={
+                "name": deal["name"],
+                "amount": "5000",
+                "stage": "won",
+                "version": deal["version"],
+            },
+        )
+        assert won.status_code == 200, won.text
+        ids.append(deal_id)
+    billed = await client.post(
+        "/v1/finance/invoices",
+        headers={**owner.headers, "Idempotency-Key": "bill-won"},
+        json={**INVOICE, "deal_ref": ids[1]},
+    )
+    assert billed.status_code == 201, billed.text
+
+    advice = await client.get("/v1/business/advisor", headers=owner.headers)
+    assert advice.status_code == 200, advice.text
+    [unbilled] = [f for f in advice.json()["findings"] if f["id"] == "won-not-invoiced"]
+    assert unbilled["sees"].startswith("1 deal won this period")
+    path, query = unbilled["href"].split("?")
+    params = dict(part.split("=") for part in query.split("&"))
+    assert path == "/deals" and params["status"] == "won" and params["uninvoiced"] == "1"
+    # The list it opens, read as the Deals page asks for it, holds that one deal.
+    listed = await client.get(
+        f"/v1/deals?status=won&uninvoiced=true&won_from={params['wonFrom']}"
+        f"&won_to={params['wonTo']}",
+        headers=owner.headers,
+    )
+    assert listed.status_code == 200, listed.text
+    assert [deal["id"] for deal in listed.json()] == [ids[0]]
+    assert listed.headers["X-Total-Count"] == "1"
+    later = await client.get("/v1/deals?status=won&won_from=2999-01-01", headers=owner.headers)
+    assert later.json() == []
+
+    # One customer with 40% or more of sales opens that customer, not every lead.
+    from janus_api.business.advisor import findings
+
+    summary = schemas.PortfolioSummary.model_validate(
+        (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    )
+    heavy = summary.companies[0].model_copy(
+        update={
+            "customers": [
+                schemas.CustomerMove(name="Kavya Silks & Co", current="900.00", previous="0"),
+                schemas.CustomerMove(name="Ravi Textiles", current="100.00", previous="0"),
+            ]
+        }
+    )
+    [top] = [f for f in findings(heavy) if f.id == "customer-concentration"]
+    assert top.href == "/customers?workspace=crm-sales&q=Kavya+Silks+%26+Co"
 
 
 async def test_the_model_is_told_follow_ups_due_and_won_deals_not_invoiced(

@@ -51,6 +51,10 @@ const DEAL_FILTERS = {
   status: "all",
   closing: "all",
   stale: "",
+  // The Advisor's "won deals not invoiced": won between two days, with no invoice raised.
+  wonFrom: "",
+  wonTo: "",
+  uninvoiced: "",
   sort: "updated",
 };
 
@@ -111,6 +115,9 @@ export default function DealsPage() {
     status: filters.status !== "all" ? filters.status : null,
     closing: filters.closing !== "all" ? filters.closing : null,
     stale: filters.stale === "1",
+    won_from: filters.wonFrom || null,
+    won_to: filters.wonTo || null,
+    uninvoiced: filters.uninvoiced === "1",
     crm_id: multiCrm && crmId ? crmId : null,
   };
   const boardQuery = apiQuery(base);
@@ -242,6 +249,11 @@ export default function DealsPage() {
         <button type="button" aria-pressed={filters.stale === "1"} onClick={() => setFilters({ stale: filters.stale === "1" ? null : "1" })} className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.stale === "1" ? "font-semibold text-warning" : "text-muted-foreground hover:text-foreground")} title="Open deals past their close date, or with no activity for 14 days">
           <Clock className="size-3" />Going quiet
         </button>
+        {(filters.wonFrom || filters.wonTo || filters.uninvoiced === "1") && (
+          <button type="button" onClick={() => setFilters({ wonFrom: null, wonTo: null, uninvoiced: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
+            {filters.wonFrom && filters.wonTo ? `Won ${formatDate(filters.wonFrom)} – ${formatDate(filters.wonTo)}` : "Won"}{filters.uninvoiced === "1" ? ", not invoiced" : ""} <X className="size-3" />
+          </button>
+        )}
 
         <SavedViews list="deals" />
         {filtersActive && (

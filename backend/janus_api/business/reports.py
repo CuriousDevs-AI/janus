@@ -182,7 +182,7 @@ async def read_advisor(actor: Reports, db: Db) -> AdvisorOut:
     seen = await current(db, actor.user.id, actor.session.tenant_id, "month")
     if seen is None:
         raise ApiError("forbidden", "Your role does not include this company's figures.", 403)
-    return advise(seen[0])
+    return advise(*seen)
 
 
 class PreviewOut(BaseModel):

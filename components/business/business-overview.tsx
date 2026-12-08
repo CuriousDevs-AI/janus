@@ -102,11 +102,11 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
     {money && books && !financeOff && <div>
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Money</h3>
       <div className={`grid gap-3 sm:grid-cols-2 ${cash?.total != null ? "lg:grid-cols-3 xl:grid-cols-5" : "xl:grid-cols-4"}`}>
-        <StatTile label="Sales" value={inr(n(books.netSales))} detail={`${change(n(books.netSales), n(company.books?.previous.netSales))} · before GST`} href={finance("invoices")} />
+        <StatTile label="Sales" value={inr(n(books.netSales))} detail={`${change(n(books.netSales), n(company.books?.previous.netSales))} · before GST`} href={finance("invoices", { from: period.start, to: period.end })} />
         <StatTile label="Collected" value={inr(n(now.collected))} detail={change(n(now.collected), n(before.collected))} href={finance("invoices", { paidFrom: period.start, paidTo: period.end })} />
         <StatTile label="Customers owe" value={inr(n(money.receivable))} detail={n(money.overdue) > 0 ? `${inr(n(money.overdue))} overdue on ${money.overdueInvoices} invoices` : "Nothing overdue"} tone={n(money.overdue) > 0 ? "warning" : undefined} href={n(money.overdue) > 0 ? finance("invoices", { status: "overdue" }) : finance("receivables")} />
-        {profit ? <StatTile label={profit.estimate ? "Profit after salaries, about" : "Profit after salaries"} value={inr(profit.value)} detail={`${inr(n(books.profitBeforePayroll))} before ${profit.estimate ? `about ${inr(profit.salaries)} of salaries, from HR` : `${inr(profit.salaries)} of salaries`}`} tone={profit.value < 0 ? "warning" : undefined} href={finance("profit-loss")} />
-          : <StatTile label="Profit before salaries" value={inr(n(books.profitBeforePayroll))} detail={`Sales ${inr(n(books.netSales))} less bills ${inr(n(books.costs))}`} tone={n(books.profitBeforePayroll) < 0 ? "warning" : undefined} href={finance("profit-loss")} />}
+        {profit ? <StatTile label={profit.estimate ? "Profit after salaries, about" : "Profit after salaries"} value={inr(profit.value)} detail={`${inr(n(books.profitBeforePayroll))} before ${profit.estimate ? `about ${inr(profit.salaries)} of salaries, from HR` : `${inr(profit.salaries)} of salaries`}`} tone={profit.value < 0 ? "warning" : undefined} href={finance("profit-loss", { from: period.start, to: period.end })} />
+          : <StatTile label="Profit before salaries" value={inr(n(books.profitBeforePayroll))} detail={`Sales ${inr(n(books.netSales))} less bills ${inr(n(books.costs))}`} tone={n(books.profitBeforePayroll) < 0 ? "warning" : undefined} href={finance("profit-loss", { from: period.start, to: period.end })} />}
         {cash?.total != null && <StatTile label="Cash in the bank" value={inr(n(cash.total))} detail={cash.runwayMonths != null ? `About ${cash.runwayMonths} months at this spend · ${day(cash.asOf)}` : `As of ${day(cash.asOf)}`} tone={cash.runwayMonths != null && cash.runwayMonths < 3 ? "warning" : undefined} href={finance("cash-flow")} />}
       </div>
     </div>}
@@ -133,7 +133,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       </div>
     </div>
 
-    <KeyRatios company={company} financeHref={finance("receivables")} salesHref={sales} />
+    <KeyRatios company={company} invoicesHref={(filter) => finance("invoices", filter)} salesHref={sales} />
 
     <div className="grid gap-4 xl:grid-cols-2">
       <section className={card} aria-label="Waiting for a decision">

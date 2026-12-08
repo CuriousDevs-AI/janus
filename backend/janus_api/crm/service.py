@@ -613,6 +613,8 @@ class LeadFilters:
     not_contacted: bool = False
     # hot | warm | cold: the stored lead score's grade (crm/scoring.py).
     grade: str | None = None
+    # Open, with no call, message or stage change for QUIET_DAYS (crm/overview.py quiet_lead_where).
+    quiet: bool = False
 
 
 def _lead_where(f: LeadFilters, today: date) -> list[Any]:
@@ -639,6 +641,10 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
     if f.not_contacted:
         where.append(Lead.stage == "new")
         where.append(text("leads.first_touched_at IS NULL"))
+    if f.quiet:
+        from janus_api.crm.overview import quiet_lead_where
+
+        where.extend(quiet_lead_where(today))
     # A grade filter would tell a lead score hidden from the asker (field access): it is ignored.
     if f.grade is not None and searchable("score"):
         from janus_api.crm.models import LeadScore

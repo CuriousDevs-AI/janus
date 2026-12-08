@@ -402,7 +402,6 @@ async def company_summary(
             ),
             "/portfolio?view=compliance",
         )
-    leads_page = "/leads?workspace=crm-sales"
     if overdue:
         # Follow-ups as CRM counts them (calls, meetings and tasks past their day, and leads past
         # their date with no task), opening CRM's own list of them.
@@ -417,7 +416,7 @@ async def company_summary(
             out.attention,
             "medium",
             f"{quiet_count} open leads have had no call or message for 3 days or more",
-            leads_page,
+            crm.QUIET_LEADS,
         )
     out.documents = docs
     for severity, text in documents.attention_lines(docs):

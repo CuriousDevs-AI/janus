@@ -169,6 +169,11 @@ class DealFilters:
     stale: bool = False
     # overdue | this_month | next_30
     closing: str | None = None
+    # Won between these India days, both included (the Advisor's "won this period").
+    won_from: date | None = None
+    won_to: date | None = None
+    # Won with no invoice raised against it in Finance.
+    uninvoiced: bool = False
 
 
 def _owner_col() -> Any:
@@ -189,6 +194,12 @@ def _deal_where(f: DealFilters, today: date, at: datetime) -> list[Any]:
         where.append(Deal.stage.not_in(("won", "lost")))
     if f.status in ("won", "lost"):
         where.append(Deal.stage == f.status)
+    if f.won_from is not None:
+        where.append(Deal.won_at >= datetime.combine(f.won_from, datetime.min.time(), IST))
+    if f.won_to is not None:
+        where.append(
+            Deal.won_at < datetime.combine(f.won_to + timedelta(days=1), datetime.min.time(), IST)
+        )
     if f.closing == "overdue":
         where.append(Deal.expected_close_at < today)
     elif f.closing == "this_month":
@@ -230,7 +241,12 @@ async def filtered(
             db, actor.session.tenant_id, actor.user.id, actor.permissions, f.crm_id
         )
     at = now()
-    return (await query_for(db, actor)).where(*_deal_where(f, at.astimezone(IST).date(), at))
+    query = (await query_for(db, actor)).where(*_deal_where(f, at.astimezone(IST).date(), at))
+    if f.uninvoiced:
+        from janus_api.finance.overview import deal_invoiced
+
+        query = query.where(Deal.stage == "won", ~deal_invoiced(actor.session.tenant_id, Deal.id))
+    return query
 
 
 def _deal_sort(sort: str | None) -> list[paging.SortKey]:

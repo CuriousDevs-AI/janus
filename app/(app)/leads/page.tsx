@@ -102,6 +102,8 @@ const LEAD_FILTERS = {
   followUp: "all",
   tag: "",
   notContacted: "",
+  // Open leads with no call, message or move for 3 days (the Business Overview's "Needs you" line).
+  quiet: "",
   grade: "all",
   sort: "newest",
   new: "",
@@ -174,6 +176,7 @@ export default function LeadsPage() {
     owner: filters.owner !== "all" ? filters.owner : null,
     follow_up: followUpFilter !== "all" ? followUpFilter : null,
     not_contacted: filters.notContacted === "1",
+    quiet: filters.quiet === "1",
     tag_id: filters.tag || null,
     crm_id: multiCrm && crmId ? crmId : null,
     grade: filters.grade !== "all" ? filters.grade : null,
@@ -560,6 +563,11 @@ export default function LeadsPage() {
         {filters.notContacted === "1" && (
           <button type="button" onClick={() => setFilters({ notContacted: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
             Nobody has contacted <X className="size-3" />
+          </button>
+        )}
+        {filters.quiet === "1" && (
+          <button type="button" onClick={() => setFilters({ quiet: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
+            No call or message for 3 days <X className="size-3" />
           </button>
         )}
         <SavedViews list="leads" />

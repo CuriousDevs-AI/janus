@@ -122,6 +122,7 @@ def lead_filters(
     follow_up: FollowUpQ = None,
     not_contacted: bool = False,
     grade: GradeQ = None,
+    quiet: bool = False,
 ) -> service.LeadFilters:
     """The lead list's filters, read the same way by the list, its total and its export.
     `owner` is "me", "none" (nobody's) or a person's id."""
@@ -140,6 +141,7 @@ def lead_filters(
         follow_up=follow_up,
         not_contacted=not_contacted,
         grade=grade,
+        quiet=quiet,
     )
 
 
@@ -604,6 +606,9 @@ def deal_filters(
     status: Annotated[str | None, Query(pattern="^(open|won|lost)$")] = None,
     stale: bool = False,
     closing: Annotated[str | None, Query(pattern="^(overdue|this_month|next_30)$")] = None,
+    won_from: date | None = None,
+    won_to: date | None = None,
+    uninvoiced: bool = False,
 ) -> deals.DealFilters:
     if owner == "me":
         owner_id = actor.user.id
@@ -618,6 +623,9 @@ def deal_filters(
         status=status,
         stale=stale,
         closing=closing,
+        won_from=won_from,
+        won_to=won_to,
+        uninvoiced=uninvoiced,
     )
 
 

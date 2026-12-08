@@ -10,10 +10,11 @@ Nothing here is guessed or forecast.
 
 from decimal import Decimal
 from typing import Literal
+from urllib.parse import urlencode
 
 from pydantic import BaseModel
 
-from janus_api.crm.overview import OVERDUE_FOLLOW_UPS
+from janus_api.crm.overview import OVERDUE_FOLLOW_UPS, QUIET_LEADS
 from janus_api.portfolio import schemas as portfolio
 from janus_api.portfolio.periods import inr
 
@@ -97,8 +98,11 @@ def _finance(view: str) -> str:
     return f"/workspace/finance-accounting?view={view}&workspace=finance-accounting"
 
 
-def findings(company: portfolio.CompanySummary) -> list[Finding]:  # noqa: C901
-    """Everything Janus would raise with the owner of this company, most serious first."""
+def findings(  # noqa: C901
+    company: portfolio.CompanySummary, period: portfolio.Period | None = None
+) -> list[Finding]:
+    """Everything Janus would raise with the owner of this company, most serious first. With the
+    period the figures cover, a link opens the records a finding counts (the deals won in it)."""
     out: list[Finding] = []
     now, before = company.period.current, company.period.previous
     money, books = company.money, company.books.current if company.books else None
@@ -137,7 +141,12 @@ def findings(company: portfolio.CompanySummary) -> list[Finding]:  # noqa: C901
                 sees=f"{_plural(count, 'deal')} won this period{worth} {'has' if count == 1 else 'have'} no invoice raised against {'it' if count == 1 else 'them'}.",
                 matters="Until it is invoiced, won work is not a sale: nobody owes you for it, no GST is accounted, and the clock to get paid has not started.",
                 action="Open each won deal and choose Raise the invoice.",
-                href=_crm("/deals"),
+                href=_crm("/deals")
+                + (
+                    f"&status=won&wonFrom={period.start}&wonTo={period.end}&uninvoiced=1"
+                    if period
+                    else "&status=won&uninvoiced=1"
+                ),
                 plan="Invoice every won deal within a day of winning it.",
                 measure=Measure(
                     label="won but not invoiced",
@@ -217,7 +226,7 @@ def findings(company: portfolio.CompanySummary) -> list[Finding]:  # noqa: C901
                 matters="If one customer leaves, pays late or asks for a lower price, the whole business"
                 " feels it at once.",
                 action="Pick two more customers like your best one and put them in the pipeline this month.",
-                href=_crm("/leads"),
+                href=_crm("/customers") + "&" + urlencode({"q": top.name}),
                 plan=f"Bring {top.name} under 40% of sales.",
                 measure=Measure(
                     label=f"% of sales from {top.name}", now=share, target=40, better="lower"
@@ -326,7 +335,7 @@ def findings(company: portfolio.CompanySummary) -> list[Finding]:  # noqa: C901
                 matters="An enquiry answered within a day is far likelier to buy than one answered after"
                 " a week; a quiet lead is usually a lost one.",
                 action="Call each quiet lead today, or close the ones that are not real.",
-                href=_crm("/leads"),
+                href=QUIET_LEADS,
                 plan="No open lead goes 3 days without a follow-up.",
                 measure=Measure(label="quiet leads", now=quiet, target=0, better="lower"),
             )
@@ -603,6 +612,6 @@ def areas(found: list[Finding]) -> list[AreaStatus]:
     return out
 
 
-def advise(company: portfolio.CompanySummary) -> AdvisorOut:
-    found = findings(company)
+def advise(company: portfolio.CompanySummary, period: portfolio.Period | None = None) -> AdvisorOut:
+    found = findings(company, period)
     return AdvisorOut(company=company.name, areas=areas(found), findings=found)
