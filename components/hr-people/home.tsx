@@ -88,7 +88,7 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
 
   // Updates about my own requests
   const mine = new Map<string, string>();
-  leaveRequests.filter((item) => item.employeeId === actorId).forEach((item) => mine.set(item.id, `${types.name(item.type)} leave on ${hrDate(item.from)}`));
+  leaveRequests.filter((item) => item.employeeId === actorId).forEach((item) => mine.set(item.id, `${types.label(item.type)} on ${hrDate(item.from)}`));
   expenseClaims.filter((item) => item.employeeId === actorId).forEach((item) => mine.set(item.id, `${hrMoney(item.amount)} expense claim`));
   regularisations.filter((item) => item.employeeId === actorId).forEach((item) => mine.set(item.id, `${item.kind === "permission" ? "permission" : "attendance correction"} for ${hrDate(item.date)}`));
   letterRequests.filter((item) => item.employeeId === actorId).forEach((item) => mine.set(item.id, item.type.toLowerCase()));

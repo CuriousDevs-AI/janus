@@ -54,7 +54,7 @@ export function HrApprovalsView({ role, actorId }: { role: HrDemoRole; actorId: 
       <ul className="divide-y divide-border text-sm">
         {leaves.map((item) => { const age = daysSince(item.from); return <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
           <div className="min-w-0 flex-1">
-            <p className="font-medium">{item.employeeName} · {types.name(item.type)} leave</p>
+            <p className="font-medium">{item.employeeName} · {types.label(item.type)}</p>
             <p className="text-xs text-muted-foreground">{hrDate(item.from)}{item.to !== item.from ? ` – ${hrDate(item.to)}` : ""} · {item.days} {item.days === 1 ? "day" : "days"}</p>
           </div>
           <div className="flex items-center gap-2">

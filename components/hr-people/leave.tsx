@@ -16,7 +16,7 @@ import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { resolveRoute } from "@/lib/hr-org";
 import { afterApproval, canDecide, findOverlap, isTeamOf, stepLabel, workingDays, type LeaveType } from "@/lib/hr-leave";
 import { useLeaveTypes } from "@/lib/hr-leave-hooks";
-import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
+import { HrEmpty, HrHistoryAction, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrLeaveRequest } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
 
@@ -229,7 +229,7 @@ function DecisionDialog({ decision, onSubmit, onClose }: { decision: Decision; o
   const required = decision.kind !== "approve";
   const verb = decision.kind === "approve" ? "Approve" : decision.kind === "reject" ? "Reject" : "Ask for clarification";
   const { request } = decision;
-  return <HrModal open onOpenChange={(value) => !value && onClose()} title={`${verb}: ${request.employeeName}`} description={`${types.name(request.type)} leave · ${hrDate(request.from)}${request.to !== request.from ? ` – ${hrDate(request.to)}` : ""} · ${dayText(request.days)}`}>
+  return <HrModal open onOpenChange={(value) => !value && onClose()} title={`${verb}: ${request.employeeName}`} description={`${types.label(request.type)} · ${hrDate(request.from)}${request.to !== request.from ? ` – ${hrDate(request.to)}` : ""} · ${dayText(request.days)}`}>
     <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (!required || reason.trim().length >= 5) onSubmit(reason.trim()); }}>
       <p className="text-sm text-muted-foreground">Reason given: {request.reason}</p>
       {decision.mode === "hr" && request.step === "manager" && <p className="border border-info/30 bg-info-muted px-3 py-2 text-xs text-info">You are deciding on the approver&apos;s behalf.{request.route && request.route.length - (request.level ?? 0) > 1 ? " Approving here also completes the remaining levels." : ""} This is recorded.</p>}
@@ -245,7 +245,7 @@ function ResponseDialog({ request, onSubmit, onClose }: { request: HrLeaveReques
   const [reply, setReply] = React.useState("");
   const { audit } = useHrOperationsStore();
   const question = audit.find((item) => item.recordId === request.id && item.action === "clarification_requested");
-  return <HrModal open onOpenChange={(value) => !value && onClose()} title="Reply to clarification" description={`${types.name(request.type)} leave · ${hrDate(request.from)}`}>
+  return <HrModal open onOpenChange={(value) => !value && onClose()} title="Reply to clarification" description={`${types.label(request.type)} · ${hrDate(request.from)}`}>
     <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (reply.trim().length >= 3) onSubmit(reply.trim()); }}>
       {question?.reason && <p className="border border-border bg-surface-2 px-3 py-2 text-sm">{question.reason}</p>}
       <HrField label="Your reply"><Textarea required maxLength={300} value={reply} onChange={(event) => setReply(event.target.value)} className="rounded-none" /></HrField>
@@ -256,7 +256,7 @@ function ResponseDialog({ request, onSubmit, onClose }: { request: HrLeaveReques
 
 function HistoryDialog({ request, entries, nameOf, onClose }: { request: HrLeaveRequest; entries: { id: string; actorId: string; action: string; reason: string; at: string }[]; nameOf: (id: string) => string; onClose: () => void }) {
   const types = useLeaveTypes();
-  return <HrModal open onOpenChange={(value) => !value && onClose()} title={`${request.employeeName} · ${types.name(request.type)} leave`} description={`${hrDate(request.from)}${request.to !== request.from ? ` – ${hrDate(request.to)}` : ""} · ${dayText(request.days)} · ${stepLabel(request)}`}>
-    {entries.length ? <ol className="divide-y divide-border border border-border text-sm">{entries.map((item) => <li key={item.id} className="px-3 py-2"><p className="capitalize">{item.action.replaceAll("_", " ")}{item.reason ? ` — ${item.reason}` : ""}</p><p className="text-xs text-muted-foreground">{nameOf(item.actorId)} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded for this request yet.</HrEmpty>}
+  return <HrModal open onOpenChange={(value) => !value && onClose()} title={`${request.employeeName} · ${types.label(request.type)}`} description={`${hrDate(request.from)}${request.to !== request.from ? ` – ${hrDate(request.to)}` : ""} · ${dayText(request.days)} · ${stepLabel(request)}`}>
+    {entries.length ? <ol className="divide-y divide-border border border-border text-sm">{entries.map((item) => <li key={item.id} className="px-3 py-2"><HrHistoryAction action={item.action} reason={item.reason} /><p className="text-xs text-muted-foreground">{nameOf(item.actorId)} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded for this request yet.</HrEmpty>}
   </HrModal>;
 }
