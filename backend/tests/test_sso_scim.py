@@ -506,6 +506,44 @@ async def test_only_the_owner_with_her_password_chooses_the_identity_provider(
     assert switched.status_code == 200, switched.text
 
 
+async def test_newcomers_never_join_with_more_than_the_setter_holds(
+    client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]], idp: FakeIdp
+) -> None:
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "Settings keeper", "permissions": ["settings:manage"]},
+    )
+    assert role.status_code == 201, role.text
+    invited = await client.post(
+        "/v1/invitations",
+        headers=owner.headers,
+        json={"email": "keeper@acme-test.in", "role": role.json()["name"]},
+    )
+    assert invited.status_code == 201, invited.text
+    keeper = await accept_new(client, mailbox.token("keeper@acme-test.in", "invite"))
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "hr@acme-test.in", "admin")
+    )
+    await setup_saml(client, owner, dns, idp)
+
+    for change in ({"jitRole": "admin"}, {"jitEnabled": True}):
+        refused = await client.patch("/v1/security/sso", headers=keeper, json=change)
+        assert refused.status_code == 403, (change, refused.text)
+        assert (
+            refused.json()["error"]["message"] == "That role can do more than yours. Ask an Owner."
+        )
+    for who, joins_as in ((admin, "manager"), (admin, "agent"), (owner.headers, "admin")):
+        saved = await client.patch(
+            "/v1/security/sso", headers=who, json={"jitEnabled": True, "jitRole": joins_as}
+        )
+        assert saved.status_code == 200, saved.text
+    # The keeper can still switch newcomers off.
+    off = await client.patch("/v1/security/sso", headers=keeper, json={"jitEnabled": False})
+    assert off.status_code == 200, off.text
+
+
 async def test_saml_finish_is_bound_to_the_browser_and_single_use(
     client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]], idp: FakeIdp
 ) -> None:

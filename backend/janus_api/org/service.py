@@ -251,6 +251,13 @@ async def create_invitation(
     return created
 
 
+def ensure_can_give(giver: Role, role: Role) -> None:
+    """Nobody hands out more than they hold: a role with a permission the giver lacks is the
+    Owner's to give (an invitation, a role change, the role single sign-on newcomers get)."""
+    if giver.name != "owner" and not set(role.permissions) <= set(giver.permissions):
+        raise ApiError("forbidden", "That role can do more than yours. Ask an Owner.", 403)
+
+
 async def make_invitation(
     db: AsyncSession, tenant_id: int, user_id: int, email: str, role_name: str, ip: str
 ) -> tuple[dict[str, str], str]:
@@ -261,10 +268,7 @@ async def make_invitation(
     _, caller_role = await membership(db, user_id, tenant_id)
     if role_name == "owner" and caller_role.name != "owner":
         raise ApiError("forbidden", "Only an Owner can invite another Owner.", 403)
-    # Nobody hands out more than they hold: a role with a permission the inviter lacks is the
-    # Owner's to give.
-    if caller_role.name != "owner" and not set(role.permissions) <= set(caller_role.permissions):
-        raise ApiError("forbidden", "That role can do more than yours. Ask an Owner.", 403)
+    ensure_can_give(caller_role, role)
     await check_invitee(db, tenant_id, email.casefold())
     await billing.check_room(db, tenant_id)
     token = random_token()
@@ -440,13 +444,8 @@ async def update_membership(
     next_role = await resolve_role(db, tenant_id, data.role) if data.role is not None else role
     if data.role is not None and "roles:manage" not in actor_role.permissions:
         raise ApiError("forbidden", "You do not have permission to change roles.", 403)
-    # Nobody hands out more than they hold (as for invitations); an Owner gives any role.
-    if (
-        next_role.id != role.id
-        and actor_role.name != "owner"
-        and not set(next_role.permissions) <= set(actor_role.permissions)
-    ):
-        raise ApiError("forbidden", "That role can do more than yours. Ask an Owner.", 403)
+    if next_role.id != role.id:
+        ensure_can_give(actor_role, next_role)
     if "owner" in (role.name, next_role.name) and actor_role.name != "owner":
         raise ApiError("forbidden", "Only an Owner can change ownership or another Owner.", 403)
     next_status = data.status or member.status
