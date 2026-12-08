@@ -21,6 +21,7 @@ from janus_api.channels.models import TemplateParameter
 from janus_api.channels.variables import VARIABLE_BY_KEY, VARIABLE_CATALOGUE
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now, random_token
+from janus_api.crm import field_security
 from janus_api.crm.models import Contact, Deal, Lead
 from janus_api.crm.template_models import MessageTemplate
 from janus_api.org.models import Tenant
@@ -53,6 +54,10 @@ class Rendered:
 
 def sample_context() -> dict[str, str]:
     return {v["key"]: v["sample"] for v in VARIABLE_CATALOGUE}
+
+
+# Values that belong to a field a role can hide.
+HIDDEN_VALUES = {"contact.email": "email", "contact.phone": "phone", "deal.value": "amount"}
 
 
 async def context(
@@ -91,6 +96,12 @@ async def context(
             values["owner.name"] = owner.name or ""
             values["owner.email"] = owner.email or ""
             values["owner.phone"] = owner.phone or ""
+    # A preview shows no field hidden from the person asking; a message sent by the worker
+    # (no one asking) carries the real values.
+    hidden = field_security.current().hidden
+    for key, field_key in HIDDEN_VALUES.items():
+        if field_key in hidden and values.get(key):
+            values[key] = field_security.HIDDEN_WORDS[field_key]
     return values
 
 

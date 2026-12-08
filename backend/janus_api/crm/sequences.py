@@ -23,6 +23,7 @@ from janus_api.channels.variables import VARIABLE_CATALOGUE
 from janus_api.core.errors import ApiError
 from janus_api.core.phones import phone_like
 from janus_api.core.security import now
+from janus_api.crm import field_security
 from janus_api.crm import sequences_schemas as s
 from janus_api.crm import sequences_send as send
 from janus_api.crm import sequences_time as timing
@@ -854,7 +855,9 @@ async def preview(db: AsyncSession, who: Who, sequence_id: int, data: s.PreviewI
             raise ApiError("lead_not_found", "Lead not found.", 404)
         lead, contact = row
         values = await send.context(db, who.tenant_id, lead, contact, lead.owner_id or who.user_id)
-        lead_name = contact.name or contact.phone_e164 or contact.email
+        lead_name = field_security.contact_label(
+            contact.name, contact.phone_e164, contact.email, f"Lead #{lead.id}"
+        )
         if kind == "whatsapp":
             settings = await _settings(db, seq.tenant_id, seq.settings)
             account = await send.channel_account(db, "whatsapp", settings.get("whatsappNumberId"))
@@ -1011,7 +1014,9 @@ async def enroll(
             )
             continue
         lead, contact = found[lead_id]
-        name = contact.name or contact.phone_e164 or contact.email or f"Lead #{lead_id}"
+        name = field_security.contact_label(
+            contact.name, contact.phone_e164, contact.email, f"Lead #{lead_id}"
+        )
         reason = None
         if seq.crm_id is not None and lead.crm_id != seq.crm_id:
             reason = "workspace"
@@ -1258,7 +1263,7 @@ async def _enrollment_rows(db: AsyncSession, conds: list[Any], limit: int) -> li
                 sequenceId=str(e.sequence_id),
                 sequenceName=sequence_name,
                 leadId=str(e.lead_id),
-                leadName=name or phone or email or f"Lead #{e.lead_id}",
+                leadName=field_security.contact_label(name, phone, email, f"Lead #{e.lead_id}"),
                 company=company or "",
                 contactId=str(e.contact_id),
                 ownerId=str(e.owner_id) if e.owner_id else None,
@@ -1592,7 +1597,9 @@ async def queue(db: AsyncSession, who: Who, everyone: bool) -> list[s.QueueItem]
             enrollmentId=str(e.id),
             stepNumber=x.step_index + 1,
             leadId=str(e.lead_id),
-            leadName=c.name or c.phone_e164 or c.email or f"Lead #{e.lead_id}",
+            leadName=field_security.contact_label(
+                c.name, c.phone_e164, c.email, f"Lead #{e.lead_id}"
+            ),
             company=c.company or "",
             phone=c.phone_e164,
             contactId=str(c.id),

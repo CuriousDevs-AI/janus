@@ -233,6 +233,7 @@ def _registry() -> dict[type, dict[str, str]]:
     from janus_api.crm import analytics_router as ar
     from janus_api.crm import quote_schemas as qs
     from janus_api.crm import schemas as s
+    from janus_api.crm import sequences_schemas as ss
 
     owner = {"ownerId": "owner", "ownerName": "owner"}
 
@@ -350,6 +351,7 @@ def _registry() -> dict[type, dict[str, str]]:
             "discount": "discount",
         },
         qs.QuoteVersionOut: {"total": "amount"},
+        ss.QueueItem: {"phone": "phone"},
         qs.QuoteSummary: {"openValue": "amount", "acceptedThisMonthValue": "amount"},
     }
 
@@ -377,6 +379,7 @@ def _text_models() -> tuple[type, ...]:
     of their words."""
     from janus_api.crm import ai_record
     from janus_api.crm import schemas as s
+    from janus_api.crm import sequences_schemas as ss
 
     found: list[type] = [
         ai_record.BriefOut,
@@ -385,6 +388,8 @@ def _text_models() -> tuple[type, ...]:
         s.JourneyEvent,
         # Task subjects written by automations and AI can carry the deal's value ("… (₹7,50,000)").
         s.ActivityOut,
+        # A sequence's call and task steps were written with the customer's details filled in.
+        ss.QueueItem,
     ]
     try:
         from janus_api.crm.analytics_router import AssistantOut, DrillRowOut, HighlightOut
@@ -567,6 +572,43 @@ def scrub_text(text: str, hidden: frozenset[str]) -> str:
     if "gstin" in hidden:
         text = _GSTIN.sub("(GSTIN hidden)", text)
     return text
+
+
+# What a hidden value reads as where text stands in for it (sequence previews, audit details).
+HIDDEN_WORDS = {"amount": "₹ (hidden)", "phone": "(phone hidden)", "email": "(email hidden)"}
+
+
+def contact_label(name: str | None, phone: str | None, email: str | None, fallback: str) -> str:
+    """A customer's name for a list, or their phone or email when they have none, unless that is
+    hidden from the asker: then `fallback` ("Lead #12")."""
+    hidden = current().hidden
+    return (
+        name
+        or (phone if "phone" not in hidden else None)
+        or (email if "email" not in hidden else None)
+        or fallback
+    )
+
+
+def hide_details(action: str, details: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
+    """An audit event's details with the values of hidden fields read as "Hidden". A change of
+    a hidden field (a deal's amount changed) hides its from and to as well."""
+    if not hidden or not details:
+        return details
+    names: set[str] = set()
+    for key in hidden:
+        names |= _KEYS.get(key, frozenset())
+    about_hidden = EVENT_ACTIONS.get(action) in hidden
+
+    def hides(key: str, value: Any) -> bool:
+        n = _norm(key)
+        if about_hidden and n in ("from", "to"):
+            return True
+        return n in names and not (
+            n in _COUNT_NAMES and isinstance(value, int) and not isinstance(value, bool)
+        )
+
+    return {k: "Hidden" if hides(k, v) else v for k, v in details.items()}
 
 
 def _scrub_all(data: Any, hidden: frozenset[str]) -> Any:

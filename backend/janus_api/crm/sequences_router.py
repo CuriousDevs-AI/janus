@@ -10,8 +10,10 @@ from janus_api.channels.unsubscribe import unsubscribe_info
 from janus_api.core.deps import Db, require
 from janus_api.crm import sequences
 from janus_api.crm import sequences_schemas as s
+from janus_api.crm.field_security import FieldSecureRoute
 
-router = APIRouter(prefix="/v1", tags=["Sequences"])
+# Field access applies: previews and the call queue show no field hidden from the asker's role.
+router = APIRouter(prefix="/v1", tags=["Sequences"], route_class=FieldSecureRoute)
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Writer = Annotated[Actor, Depends(require("leads:write"))]
 Limit = Annotated[int, Query(ge=1, le=100)]
