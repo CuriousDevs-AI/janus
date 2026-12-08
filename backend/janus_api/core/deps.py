@@ -57,6 +57,15 @@ def request_ip(request: Request) -> str:
     return client_address(request)[0]
 
 
+def visitor_ip(request: Request) -> str | None:
+    """The visitor's own address, for a per-visitor limit on a public form, or None when it is not
+    known: relayed by the web app (or another proxy) that is not a trusted proxy, every visitor
+    arrives from the proxy's own private address, and counting that would refuse them all."""
+    ip, named = client_address(request)
+    address = _address(ip)
+    return ip if named or (address is not None and address.is_global) else None
+
+
 def request_device(request: Request) -> str:
     return request.headers.get("user-agent", "Unknown device")[:512]
 
