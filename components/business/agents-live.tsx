@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { TurnDownDialog } from "@/components/business/workflow-runs";
 import { SectionCard } from "@/components/settings/section-ui";
 import { AiPageShell } from "@/components/ai/ai-shell";
 import { useWorkspace } from "@/components/layout/workspace-context";
@@ -245,10 +246,11 @@ function AgentDialog({ id, initial, catalog, canApprove, onClose, onSaved }: { i
 function RunLogDialog({ agent, canApprove, onClose }: { agent: Agent; canApprove: boolean; onClose: () => void }) {
   const runs = useApi<WorkflowRun[]>(`/business/agents/${agent.id}/runs`);
   const [busy, setBusy] = React.useState<string | null>(null);
-  async function decide(run: WorkflowRun, yes: boolean) {
+  const [rejecting, setRejecting] = React.useState<WorkflowRun | null>(null);
+  async function decide(run: WorkflowRun, yes: boolean, reason = "") {
     setBusy(run.id);
     try {
-      await api(`/business/automations/executions/${run.id}/${yes ? "approve" : "reject"}`, { method: "POST", body: yes ? undefined : JSON.stringify({ reason: "" }) });
+      await api(`/business/automations/executions/${run.id}/${yes ? "approve" : "reject"}`, { method: "POST", body: yes ? undefined : JSON.stringify({ reason }) });
       toast.success(yes ? "Approved. It carries on in a moment." : "Turned down. Nothing more happens on this run.");
       runs.reload();
     } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
@@ -265,8 +267,9 @@ function RunLogDialog({ agent, canApprove, onClose }: { agent: Agent; canApprove
         </div>
         {run.steps.filter((step) => step.action === "ai_decide").map((step, index) => <div key={index} className="mt-1 text-xs"><p className={step.status === "failed" ? "text-danger" : "text-muted-foreground"}>{step.error?.message ?? step.detail}</p><AiLog step={step} /></div>)}
         {!run.steps.some((step) => step.action === "ai_decide") && run.error && <p className="mt-1 text-xs text-muted-foreground">{run.error}</p>}
-        {run.status === "pending_approval" && (canApprove ? <div className="mt-2 flex gap-2"><Button size="sm" disabled={busy === run.id} onClick={() => void decide(run, true)}>Approve</Button><Button size="sm" variant="secondary" disabled={busy === run.id} onClick={() => void decide(run, false)}>Turn down</Button></div> : <p className="mt-2 text-xs text-warning">Waiting for someone who approves workflow runs.</p>)}
+        {run.status === "pending_approval" && (canApprove ? <div className="mt-2 flex gap-2"><Button size="sm" disabled={busy === run.id} onClick={() => void decide(run, true)}>Approve</Button><Button size="sm" variant="secondary" disabled={busy === run.id} onClick={() => setRejecting(run)}>Turn down</Button></div> : <p className="mt-2 text-xs text-warning">Waiting for someone who approves workflow runs.</p>)}
       </li>)}</ol>}
+    {rejecting && <TurnDownDialog onClose={() => setRejecting(null)} onTurnDown={(reason) => { const run = rejecting; setRejecting(null); void decide(run, false, reason); }} />}
     <DialogFooter><Button variant="secondary" onClick={onClose}>Close</Button></DialogFooter>
   </DialogContent></Dialog>;
 }

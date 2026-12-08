@@ -490,6 +490,46 @@ async def test_approvers_are_told_in_the_bell_and_it_opens_the_approval(
     assert [n for n in await _bell(client, manager) if n["kind"] == "workflow_approval"] == []
 
 
+async def test_a_decided_approval_stops_waiting_for_every_approver(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "shalini@example.com", "admin")
+    )
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Discount check",
+        {"type": "lead_created"},
+        [_step("ok", "approval", {}, module="business")],
+    )
+    await _lead(client, owner, "appr-2")
+    assert await _drain(worker) == 1
+    [run] = await _runs(client, owner.headers, workflow)
+
+    async def waiting_for(headers: dict[str, str]) -> tuple[int, int, int]:
+        bell = [n for n in await _bell(client, headers) if n["kind"] == "workflow_approval"]
+        unread = (await client.get("/v1/notifications/unread", headers=headers)).json()
+        notices = (await client.get("/v1/business/automation-notices", headers=headers)).json()
+        asked = [n for n in notices if n["kind"] == "approval" and n["executionId"] == run["id"]]
+        return sum(not n["read"] for n in bell), unread["unreadEvents"], len(asked)
+
+    before = await waiting_for(admin)
+    assert before[0] == 1 and before[2] == 1
+    turned = await client.post(
+        f"/v1/business/automations/executions/{run['id']}/reject",
+        headers=owner.headers,
+        json={"reason": "Not now"},
+    )
+    assert turned.status_code == 200, turned.text
+    # The Owner decided; the admin's bell and Workflows notice no longer wait for her.
+    assert await waiting_for(admin) == (0, before[1] - 1, 0)
+    assert (await waiting_for(owner.headers))[::2] == (0, 0)
+
+
 async def test_a_workflow_sends_only_what_its_maker_may_see(
     client: httpx.AsyncClient,
     mailbox: Mailbox,

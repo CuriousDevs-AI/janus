@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { TurnDownDialog } from "@/components/business/workflow-runs";
 import { triggerWords } from "@/components/business/workflow-trigger-form";
 import { readable } from "@/components/business/step-config-form";
 import { api, message } from "@/lib/api/client";
@@ -142,11 +143,12 @@ export function RunsWaiting({ runs, names, canApprove, onChanged, focus, max = 5
   // The run a bell notification opened comes first, marked.
   const waiting = runs.filter((run) => run.status === "pending_approval").sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
   const [busy, setBusy] = React.useState<string | null>(null);
+  const [rejecting, setRejecting] = React.useState<WorkflowRun | null>(null);
   if (!waiting.length) return null;
-  const act = async (run: WorkflowRun, verb: "approve" | "reject") => {
+  const act = async (run: WorkflowRun, verb: "approve" | "reject", reason = "") => {
     setBusy(run.id);
     try {
-      await api(`/business/automations/executions/${run.id}/${verb}`, { method: "POST", body: verb === "reject" ? JSON.stringify({ reason: "" }) : undefined });
+      await api(`/business/automations/executions/${run.id}/${verb}`, { method: "POST", body: verb === "reject" ? JSON.stringify({ reason }) : undefined });
       toast.success(verb === "approve" ? "Approved. Janus carries it on now." : "Turned down. Nothing after the approval happens.");
       onChanged();
     } catch (error) { toast.error(message(error)); } finally { setBusy(null); }
@@ -159,9 +161,10 @@ export function RunsWaiting({ runs, names, canApprove, onChanged, focus, max = 5
       <Badge variant="warning">Waiting</Badge>
       {canApprove && <>
         <Button size="sm" disabled={busy !== null} onClick={() => void act(run, "approve")}>{busy === run.id ? <Loader2 className="size-3.5 animate-spin" /> : <ThumbsUp className="size-3.5" />}Approve</Button>
-        <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(run, "reject")}><ThumbsDown className="size-3.5" />Turn down</Button>
+        <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => setRejecting(run)}><ThumbsDown className="size-3.5" />Turn down</Button>
       </>}
     </li>)}</ul>
     {waiting.length > max && <p className="text-xs text-muted-foreground">And {waiting.length - max} more: open each workflow&apos;s Runs.</p>}
+    {rejecting && <TurnDownDialog onClose={() => setRejecting(null)} onTurnDown={(reason) => { const run = rejecting; setRejecting(null); void act(run, "reject", reason); }} />}
   </section>;
 }

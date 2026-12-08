@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from sqlalchemy import false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement, SQLColumnExpression
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
@@ -9,7 +10,7 @@ from janus_api.business import access, schemas
 from janus_api.business.access import ensure_on as ensure_on
 from janus_api.business.engine import end_runs_about as end_runs_about
 from janus_api.business.engine import enqueue_event as enqueue_event
-from janus_api.business.models import AutomationWorkflow, BusinessWorkspace
+from janus_api.business.models import AutomationExecution, AutomationWorkflow, BusinessWorkspace
 from janus_api.core.errors import ApiError
 from janus_api.crm.models import Deal, Lead
 from janus_api.org.models import Membership, Tenant
@@ -23,6 +24,17 @@ WORKSPACE_NAMES = {
     "operations_inventory": "Operations & Inventory",
     "it_infrastructure": "IT & Infrastructure",
 }
+
+
+def awaiting_approval(run_id: SQLColumnExpression[int | None]) -> ColumnElement[bool]:
+    """True where the workflow run (by id) still waits for someone to approve it. A notice or bell
+    line asking for that approval is settled for every approver once anyone decides the run
+    (approves, turns it down or cancels it)."""
+    return (
+        select(AutomationExecution.id)
+        .where(AutomationExecution.id == run_id, AutomationExecution.status == "pending_approval")
+        .exists()
+    )
 
 
 async def ensure_crm_workspace(db: AsyncSession, tenant_id: int, user_id: int) -> None:

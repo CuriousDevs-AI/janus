@@ -751,6 +751,11 @@ async def automation_notices(actor: RunReaders, db: Db) -> list[schemas.NoticeOu
                 AutomationNotice.tenant_id == actor.session.tenant_id,
                 AutomationNotice.user_id == actor.user.id,
                 AutomationNotice.read_at.is_(None),
+                # An approval someone has decided no longer waits for anyone.
+                or_(
+                    AutomationNotice.kind != "approval",
+                    service.awaiting_approval(AutomationNotice.execution_id),
+                ),
             )
             .order_by(AutomationNotice.id.desc())
             .limit(20)
