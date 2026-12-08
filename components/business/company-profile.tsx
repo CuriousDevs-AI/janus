@@ -13,7 +13,8 @@ import { sessionChanged, useSession } from "@/components/auth/session-provider";
 import { DATE_FORMATS, NUMBER_LOCALES, currencySymbol, type DateOrder, type NumberLocale } from "@/lib/format";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import { GST_STATES, gstinProblem } from "@/lib/gstin";
+import { COMPANY_SIZES, listedSize } from "@/lib/company-size";
+import { GST_STATES, STATE_CODES, gstinProblem, statesByName } from "@/lib/gstin";
 import { kindNames, locationAddress, useLocationRecords, type LocationRecord } from "@/lib/company-locations";
 import { BusinessModelSelect, entityNames, roleNames, type EntityType, type LeaderRole, type PortfolioPersonRecord } from "@/features/portfolio";
 
@@ -59,10 +60,8 @@ interface Profile {
 }
 
 const emptyRegistration: Registration = { entityType: null, legalName: null, cin: null, pan: null, tan: null, epfCode: null, esiCode: null, ptState: null, udyam: null, incorporatedOn: null, registeredAddress: null, website: null, email: null, phone: null, city: null, state: null, directors: [] };
-const companySizes = ["1-10", "11-50", "51-200", "201-500", "501-1000", "1001-5000", "5001+"];
 const timezones = ["Asia/Kolkata", "Asia/Dubai", "Asia/Singapore", "Europe/London", "America/New_York", "Australia/Sydney", "UTC"];
 const fiscalStarts = [["04-01", "April to March"], ["01-01", "January to December"], ["07-01", "July to June"], ["10-01", "October to September"]];
-const ptStates = ["AN", "AP", "AR", "AS", "BR", "CG", "CH", "DD", "DL", "GA", "GJ", "HP", "HR", "JH", "JK", "KA", "KL", "LA", "LD", "MH", "ML", "MN", "MP", "MZ", "NL", "OD", "PB", "PY", "RJ", "SK", "TN", "TR", "TS", "UK", "UP", "WB"];
 const nativeSelect = "h-9 w-full rounded-md border border-input bg-surface px-2 text-sm text-foreground disabled:opacity-60";
 const COMPLIANCE = (id: string) => `/portfolio?view=compliance&company=${id}`;
 /** A tax or registration number shown with its middle hidden until someone asks to see it. */
@@ -85,7 +84,7 @@ type Form = Omit<Profile, "id" | "registration" | "gstin" | "missing" | "canEdit
 function toForm(profile: Profile): Form {
   const { name, businessModel, industry, companySize, country, timezone, fiscalYearStart, businessHours, dateFormat, defaultLanguage } = profile;
   const registration = { ...emptyRegistration, ...(profile.registration ?? {}) };
-  return { name, businessModel, industry, companySize, country, timezone, fiscalYearStart, businessHours, dateFormat, defaultLanguage, registration: { ...registration, directors: registration.directors.map((person) => ({ ...person, roles: person.roles?.length ? person.roles : ["director"] })) } };
+  return { name, businessModel, industry, companySize: listedSize(companySize), country, timezone, fiscalYearStart, businessHours, dateFormat, defaultLanguage, registration: { ...registration, directors: registration.directors.map((person) => ({ ...person, roles: person.roles?.length ? person.roles : ["director"] })) } };
 }
 
 function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => void }) {
@@ -160,7 +159,7 @@ function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => vo
         <FieldRow label="Company name"><Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} disabled={!renames} /></FieldRow>
         <FieldRow label="Kind of business"><fieldset disabled={!renames} className="contents"><BusinessModelSelect className={nativeSelect} value={form.businessModel as never} onChange={(value) => setForm({ ...form, businessModel: value })} /></fieldset></FieldRow>
         <FieldRow label="Industry"><Input value={form.industry} onChange={(event) => setForm({ ...form, industry: event.target.value })} placeholder="e.g. Textiles, Software" disabled={!renames} /></FieldRow>
-        <FieldRow label="Company size"><select className={nativeSelect} value={form.companySize} disabled={!renames} onChange={(event) => setForm({ ...form, companySize: event.target.value })}><option value="">Not set</option>{(companySizes.includes(form.companySize) || !form.companySize ? companySizes : [form.companySize, ...companySizes]).map((size) => <option key={size} value={size}>{size.replace(/ employees$/, "")} people</option>)}</select></FieldRow>
+        <FieldRow label="Company size"><select className={nativeSelect} value={form.companySize} disabled={!renames} onChange={(event) => setForm({ ...form, companySize: event.target.value })}><option value="">Not set</option>{(COMPANY_SIZES.includes(form.companySize) || !form.companySize ? COMPANY_SIZES : [form.companySize, ...COMPANY_SIZES]).map((size) => <option key={size} value={size}>{size}</option>)}</select></FieldRow>
       </div>
       {!renames && <p className="mt-3 text-[11px] text-muted-foreground">Only the Owner changes the name, kind of business, industry and size.</p>}
     </SectionCard>
@@ -174,7 +173,7 @@ function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => vo
           <FieldRow label="Country"><Input value={form.country} onChange={(event) => setForm({ ...form, country: event.target.value })} disabled={!editable} /></FieldRow>
           <div className="sm:col-span-2">{plain("registeredAddress", "Registered address", "Building, street, area")}</div>
           {plain("city", "City")}
-          <FieldRow label="State"><select className={nativeSelect} value={reg.state ?? ""} disabled={!editable} onChange={(event) => setReg({ state: event.target.value || null })}><option value="">Not chosen</option>{reg.state && !Object.values(GST_STATES).includes(reg.state) && <option value={reg.state}>{reg.state}</option>}{Object.values(GST_STATES).map((state) => <option key={state} value={state}>{state}</option>)}</select></FieldRow>
+          <FieldRow label="State"><select className={nativeSelect} value={reg.state ?? ""} disabled={!editable} onChange={(event) => setReg({ state: event.target.value || null })}><option value="">Not chosen</option>{reg.state && !Object.values(GST_STATES).includes(reg.state) && <option value={reg.state}>{reg.state}</option>}{statesByName(GST_STATES).map(([code, state]) => <option key={code} value={state}>{state}</option>)}</select></FieldRow>
         </div>
       </SectionCard>
 
@@ -193,7 +192,7 @@ function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => vo
           {plain("udyam", "Udyam (MSME)", "UDYAM-KR-03-0012345")}
           {plain("epfCode", "EPF code")}
           {plain("esiCode", "ESI code")}
-          <FieldRow label="Professional tax state"><select className={nativeSelect} value={reg.ptState ?? ""} disabled={!editable} onChange={(event) => setReg({ ptState: event.target.value || null })}><option value="">Not chosen</option>{ptStates.map((code) => <option key={code} value={code}>{code}</option>)}</select></FieldRow>
+          <FieldRow label="Professional tax state"><select className={nativeSelect} value={reg.ptState ?? ""} disabled={!editable} onChange={(event) => setReg({ ptState: event.target.value || null })}><option value="">Not chosen</option>{statesByName(STATE_CODES).map(([code, state]) => <option key={code} value={code}>{state}</option>)}</select></FieldRow>
         </div>
         {editable && initial.missing.length === 0 && <p className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground"><CircleCheck className="size-3.5 text-success" aria-hidden />Nothing the filings need is missing.</p>}
       </SectionCard>
@@ -344,7 +343,7 @@ function LocationDialog({ location, onClose, onSaved }: { location: LocationReco
         <FieldRow label="Address"><Input value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} placeholder="Plot 12, MIDC Bhosari" /></FieldRow>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <FieldRow label="City"><Input value={form.city} onChange={(event) => setForm({ ...form, city: event.target.value })} /></FieldRow>
-          <FieldRow label="State"><select className={nativeSelect} value={form.stateCode} onChange={(event) => setForm({ ...form, stateCode: event.target.value })}><option value="">Not chosen</option>{Object.entries(GST_STATES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select></FieldRow>
+          <FieldRow label="State"><select className={nativeSelect} value={form.stateCode} onChange={(event) => setForm({ ...form, stateCode: event.target.value })}><option value="">Not chosen</option>{statesByName(GST_STATES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select></FieldRow>
           <FieldRow label="PIN code"><Input inputMode="numeric" maxLength={6} value={form.pincode} onChange={(event) => setForm({ ...form, pincode: event.target.value })} /></FieldRow>
         </div>
         {pinError && <p className="-mt-2 text-xs text-danger">{pinError}</p>}

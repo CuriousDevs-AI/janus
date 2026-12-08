@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, message } from "@/lib/api/client";
+import { COMPANY_SIZES, listedSize } from "@/lib/company-size";
+import { STATE_CODES, statesByName } from "@/lib/gstin";
 import { invalidatePortfolioCache } from "@/features/portfolio/lib/use-portfolio-api";
 import { businessModels, businessOrder, suggestedModel } from "@/features/portfolio/lib/business";
 import { LogoPicker } from "@/components/shared/logo-picker";
@@ -15,7 +17,6 @@ import type { BusinessModel, EntityType, LeaderRole, PortfolioCompany, Portfolio
 
 export const entityNames: Record<EntityType, string> = { pvt_ltd: "Private limited", public_ltd: "Public limited", opc: "One person company", llp: "LLP", partnership: "Partnership", proprietorship: "Proprietorship", other: "Other" };
 export const roleNames: Record<LeaderRole, string> = { founder: "Founder", cofounder: "Co-founder", director: "Director" };
-const sizes = ["1–10 employees", "11–50 employees", "51–200 employees", "200+ employees"];
 const emptyRegistration: PortfolioRegistration = { entityType: null, legalName: null, cin: null, pan: null, tan: null, gstin: null, epfCode: null, esiCode: null, ptState: null, udyam: null, incorporatedOn: null, registeredAddress: null, website: null, email: null, phone: null, city: null, state: null, linkedin: null, twitter: null, instagram: null, facebook: null, directors: [] };
 const select = "h-8 rounded-md border border-input bg-surface-2 px-2 text-[13px] text-foreground";
 
@@ -27,13 +28,13 @@ const select = "h-8 rounded-md border border-input bg-surface-2 px-2 text-[13px]
 export function CompanyEditor({ item, basics, onClose, onSaved }: { item: PortfolioCompany; basics: boolean; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = React.useState(item.name);
   const [industry, setIndustry] = React.useState(item.industry);
-  const [size, setSize] = React.useState(item.companySize);
+  const [size, setSize] = React.useState(listedSize(item.companySize));
   // Not chosen yet: start from the kind the industry suggests; saving records it.
   const [model, setModel] = React.useState<BusinessModel>(item.businessModel || suggestedModel(item.industry));
   const [logo, setLogo] = React.useState<string | undefined>(() => readPortfolioLogo(item.id));
   const [form, setForm] = React.useState<PortfolioRegistration>(() => ({ ...emptyRegistration, ...item.registration, directors: (item.registration?.directors ?? []).map((person) => ({ ...person, roles: person.roles?.length ? person.roles : ["director"] })) }));
   const [saving, setSaving] = React.useState(false);
-  const [initial] = React.useState(() => ({ name: item.name, industry: item.industry, size: item.companySize, model: item.businessModel || suggestedModel(item.industry), logo: readPortfolioLogo(item.id), form: JSON.stringify({ ...emptyRegistration, ...item.registration, directors: (item.registration?.directors ?? []).map((p) => ({ ...p, roles: p.roles?.length ? p.roles : ["director"] })) }) }));
+  const [initial] = React.useState(() => ({ name: item.name, industry: item.industry, size: listedSize(item.companySize), model: item.businessModel || suggestedModel(item.industry), logo: readPortfolioLogo(item.id), form: JSON.stringify({ ...emptyRegistration, ...item.registration, directors: (item.registration?.directors ?? []).map((p) => ({ ...p, roles: p.roles?.length ? p.roles : ["director"] })) }) }));
   const guardedClose = () => {
     const dirty = name !== initial.name || industry !== initial.industry || size !== initial.size || model !== initial.model || logo !== initial.logo || JSON.stringify(form) !== initial.form;
     if (!dirty || window.confirm("You have unsaved changes. Discard?")) onClose();
@@ -78,7 +79,7 @@ export function CompanyEditor({ item, basics, onClose, onSaved }: { item: Portfo
         <label className="grid gap-1 text-xs text-muted-foreground">Name<Input value={name} maxLength={160} onChange={(event) => setName(event.target.value)} /></label>
         <label className="grid gap-1 text-xs text-muted-foreground">Kind of business<BusinessModelSelect value={model} onChange={setModel} className={select} /></label>
         <label className="grid gap-1 text-xs text-muted-foreground">Industry<Input value={industry} maxLength={120} placeholder="Textiles" onChange={(event) => setIndustry(event.target.value)} /></label>
-        <label className="grid gap-1 text-xs text-muted-foreground">Size<select className={select} value={size} onChange={(event) => setSize(event.target.value)}><option value="">Not chosen</option>{[...new Set([...sizes, ...(size ? [size] : [])])].map((value) => <option key={value}>{value}</option>)}</select></label>
+        <label className="grid gap-1 text-xs text-muted-foreground">Size<select className={select} value={size} onChange={(event) => setSize(event.target.value)}><option value="">Not chosen</option>{[...new Set([...COMPANY_SIZES, ...(size ? [size] : [])])].map((value) => <option key={value}>{value}</option>)}</select></label>
         {field("incorporatedOn", "Founded or incorporated on", "", "date")}
       </div> : <p className="text-xs text-muted-foreground">Only the company&apos;s Owner changes its name, kind of business, industry and size.</p>}
 
@@ -125,7 +126,7 @@ export function CompanyEditor({ item, basics, onClose, onSaved }: { item: Portfo
         {field("udyam", "Udyam (MSME) number", "UDYAM-KR-03-0012345")}
         {field("epfCode", "EPF establishment code")}
         {field("esiCode", "ESI code")}
-        <label className="grid gap-1 text-xs text-muted-foreground">Professional tax state<select className={select} value={form.ptState ?? ""} onChange={(event) => set("ptState", event.target.value)}><option value="">Not chosen</option>{["AN","AP","AR","AS","BR","CG","CH","DD","DL","GA","GJ","HP","HR","JH","JK","KA","KL","LA","LD","MH","ML","MN","MP","MZ","NL","OD","PB","PY","RJ","SK","TN","TR","TS","UK","UP","WB"].map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+        <label className="grid gap-1 text-xs text-muted-foreground">Professional tax state<select className={select} value={form.ptState ?? ""} onChange={(event) => set("ptState", event.target.value)}><option value="">Not chosen</option>{statesByName(STATE_CODES).map(([code, state]) => <option key={code} value={code}>{state}</option>)}</select></label>
       </div>
       {errors.length > 0 && <ul role="alert" className="grid gap-1 text-xs text-danger">{errors.map((text) => <li key={text}>{text}</li>)}</ul>}
       <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={guardedClose}>Cancel</Button><Button type="submit" disabled={saving || errors.length > 0}>{saving ? "Saving…" : "Save"}</Button></DialogFooter>
