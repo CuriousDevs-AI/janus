@@ -972,7 +972,13 @@ async def lead_events(
             .where(
                 AuditLog.tenant_id == tenant_id,
                 AuditLog.action.in_(
-                    ["lead.created", "lead.updated", "lead.captured", "lead.assigned"]
+                    [
+                        "lead.created",
+                        "lead.updated",
+                        "lead.captured",
+                        "lead.assigned",
+                        "activity.withdrawn",
+                    ]
                 ),
                 AuditLog.details["lead_id"].astext == str(lead_id),
             )

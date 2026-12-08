@@ -32,6 +32,7 @@ function rowTitle(event: DealEvent): string {
     case "deal.owner_changed": return "Owner changed";
     case "deal.splits_changed": return "Credit split changed";
     case "deal.details_changed": return "Details changed";
+    case "activity.withdrawn": return "Follow-ups closed";
     case "quote.created": return `${quote} created`;
     case "quote.revised": return `${quote} revised`;
     case "quote.status_changed": return `${quote} ${QUOTE_STATUS[String(d.status)] ?? String(d.status)}`;
@@ -75,6 +76,10 @@ function rowLines(event: DealEvent, head: DealEvent): string[] {
       break;
     case "deal.splits_changed":
       lines.push(`From ${d.from || "no split"} to ${d.to || "no split"}`);
+      break;
+    case "activity.withdrawn":
+      // Closed by the change it is part of (a win, a loss), or on its own with its reason.
+      lines.push(event === head ? `${d.subjects} (${String(d.why).replace(/\.$/, "")})` : `Follow-ups closed: ${d.subjects}`);
       break;
     case "deal.close_date_changed":
       lines.push(`Expected close changed from ${day(d.from)} to ${day(d.to)}`);

@@ -6,7 +6,7 @@ import {
   CheckCircle2, RefreshCw, Plus, TrendingUp,
   Clock, Users, BarChart3, AlertTriangle, Circle,
   Sun, Sunrise, CalendarDays, ChevronLeft, ChevronRight,
-  PhoneCall, MessageSquare, X,
+  PhoneCall, MessageSquare, RotateCcw, X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -215,6 +215,7 @@ export default function ActivitiesPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [logOpen, setLogOpen] = useState(false);
   const [showDone, setShowDone] = useState(false);
+  const [showWithdrawn, setShowWithdrawn] = useState(false);
   const [drawerActivity, setDrawerActivity] = useState<Activity | null>(null);
   const [editActivity, setEditActivity] = useState<Activity | null>(null);
   // A reminder opens /activities?open=<id>: show that activity.
@@ -250,6 +251,7 @@ export default function ActivitiesPage() {
     later: useBucket(`/activities?${qp}&bucket=later`),
     no_date: useBucket(`/activities?${qp}&bucket=no_date`),
     done: useBucket(showDone ? `/activities?${qp}&bucket=done` : null),
+    withdrawn: useBucket(showWithdrawn || focusBucket === "withdrawn" ? `/activities?${qp}&bucket=withdrawn` : null),
   };
 
   const counts = useMemo(() => summary.data ?? { overdue: 0, today: 0, upcoming: 0, later: 0, noDate: 0, doneToday: 0 }, [summary.data]);
@@ -376,6 +378,8 @@ export default function ActivitiesPage() {
             onSelect={(id) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; })}
             showDone={showDone || focusBucket === "done"}
             onShowDone={() => setShowDone(true)}
+            showWithdrawn={showWithdrawn || focusBucket === "withdrawn"}
+            onShowWithdrawn={() => setShowWithdrawn(true)}
             onComplete={reloadAll}
             onReschedule={reloadAll}
             onOpen={setDrawerActivity}
@@ -917,6 +921,8 @@ function MyDayView({
   onSelect,
   showDone,
   onShowDone,
+  showWithdrawn,
+  onShowWithdrawn,
   onComplete,
   onReschedule,
   onOpen,
@@ -930,6 +936,9 @@ function MyDayView({
   onSelect: (id: string) => void;
   showDone: boolean;
   onShowDone: () => void;
+  /** Follow-ups Janus closed when their deal or lead was decided, each with Reopen. */
+  showWithdrawn: boolean;
+  onShowWithdrawn: () => void;
   onComplete: () => void;
   onReschedule: () => void;
   onOpen: (a: Activity) => void;
@@ -996,6 +1005,74 @@ function MyDayView({
             <LoadMore state={bucketData.done} shown={bucketData.done?.data?.length ?? 0} />
           </div>
         </section>
+      )}
+
+      {focus && focus !== "withdrawn" ? null : !showWithdrawn ? (
+        <button className="flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors" onClick={onShowWithdrawn}>
+          <RotateCcw className="size-3.5" />
+          Show withdrawn (closed when their deal or lead was decided)
+        </button>
+      ) : (
+        <section>
+          <div className="flex items-center gap-2 mb-2">
+            <RotateCcw className="size-4 text-muted-foreground" />
+            <h3 className="text-sm font-semibold">Withdrawn</h3>
+          </div>
+          {bucketData.withdrawn?.error ? (
+            <p role="alert" className="text-xs text-danger pl-6">{bucketData.withdrawn.error}</p>
+          ) : !bucketData.withdrawn?.data ? (
+            <p className="text-xs text-muted-foreground pl-6">Loading...</p>
+          ) : bucketData.withdrawn.data.length === 0 ? (
+            <p className="text-xs text-muted-foreground pl-6">No withdrawn follow-ups.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {bucketData.withdrawn.data.map((a) => (
+                <WithdrawnRow key={a.id} activity={a} canReopen={selected !== null} onReopened={onComplete} />
+              ))}
+              <LoadMore state={bucketData.withdrawn} shown={bucketData.withdrawn.data.length} />
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+/** A follow-up Janus withdrew: what it was, why it closed, and Reopen to put it back on the list. */
+function WithdrawnRow({ activity: a, canReopen, onReopened }: { activity: Activity; canReopen: boolean; onReopened: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const meta = KIND_META[a.kind];
+  const Icon = meta.icon;
+
+  async function reopen() {
+    setBusy(true);
+    try {
+      await api(`/activities/${a.id}/reopen`, { method: "POST" });
+      toast.success("Follow-up reopened");
+      onReopened();
+    } catch (e) {
+      toast.error(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface p-3 md:flex-nowrap">
+      <div className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-2", meta.color)}>
+        <Icon className="size-3.5" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium break-words md:truncate">{a.subject}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {[a.contactName, a.dealName ?? a.leadName, a.outcomeNote && `Closed: ${a.outcomeNote}`].filter(Boolean).join(" · ")}
+        </p>
+      </div>
+      {a.dueAt && <span className="text-xs whitespace-nowrap text-muted-foreground">{formatDue(a.dueAt, a.allDay)}</span>}
+      {canReopen && (
+        <Button size="sm" variant="outline" className="h-9" disabled={busy} onClick={reopen}>
+          {busy ? "Reopening..." : "Reopen"}
+        </Button>
       )}
     </div>
   );

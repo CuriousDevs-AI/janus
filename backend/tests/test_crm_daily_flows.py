@@ -107,6 +107,47 @@ async def test_winning_a_deal_withdraws_its_reminders_and_next_step(
     ]
 
 
+async def test_a_withdrawn_follow_up_is_on_the_deal_history_and_can_be_reopened(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, rep, "won-3", "9000000508")
+    deal = (
+        await client.post(
+            f"/v1/leads/{lead['id']}/deal", headers=rep, json={"name": "Order", "amount": "9000"}
+        )
+    ).json()
+    await _follow_up(client, rep, lead["id"])
+    won = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=owner.headers,
+        json={"name": "Order", "amount": "9000", "stage": "won", "version": deal["version"]},
+    )
+    assert won.status_code == 200, won.text
+    history = (await client.get(f"/v1/deals/{deal['id']}/events", headers=rep)).json()
+    closed = [e for e in history if e["action"] == "activity.withdrawn"]
+    assert len(closed) == 1 and closed[0]["details"]["why"] == "Deal won."
+    # The rep finds it among the withdrawn, not on the open list, and puts it back.
+    gone = (await client.get("/v1/activities?bucket=withdrawn", headers=rep)).json()
+    assert [(a["id"], a["outcomeNote"]) for a in gone] == [
+        (closed[0]["details"]["ids"], "Deal won.")
+    ]
+    task = gone[0]["id"]
+    assert (await client.get("/v1/activities?bucket=open", headers=rep)).json() == []
+    other = await accept_new(client, await invite(client, mailbox, owner, "rep2@example.com"))
+    assert (await client.get("/v1/activities?bucket=withdrawn", headers=other)).json() == []
+    assert (await client.post(f"/v1/activities/{task}/reopen", headers=other)).status_code == 403
+    back = await client.post(f"/v1/activities/{task}/reopen", headers=rep)
+    assert back.status_code == 200, back.text
+    assert (back.json()["outcome"], back.json()["completedAt"]) == (None, None)
+    assert await _open_follow_ups(admin_engine, lead["id"]) == 1
+    assert (await client.get("/v1/activities?bucket=withdrawn", headers=rep)).json() == []
+    # A task its owner deleted is not "withdrawn" and stays deleted.
+    assert (await client.delete(f"/v1/activities/{task}", headers=rep)).status_code == 204
+    assert (await client.post(f"/v1/activities/{task}/reopen", headers=rep)).status_code == 404
+
+
 async def test_losing_a_lead_withdraws_its_reminders(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
@@ -310,6 +351,7 @@ async def test_a_deal_history_says_each_change_once_with_readable_dates(
         "deal.won",
         "deal.stage_changed",
         "deal.updated",
+        "activity.withdrawn",
         "deal.stage_changed",
         "deal.updated",
         "deal.created",

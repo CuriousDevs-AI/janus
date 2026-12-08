@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, case, func, literal_column, or_, select, text, update
+from sqlalchemy import ColumnElement, and_, case, func, literal_column, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -207,10 +207,20 @@ def _base_query():
     )
 
 
-def _apply_scope(query, tenant_id: int, owners: list[int] | None):
-    """Filter by tenant and optionally by visible owner set."""
+def withdrawn() -> ColumnElement[bool]:
+    """Tasks Janus withdrew (close_follow_ups) when their deal or lead was decided: kept, not
+    done, outcome cancelled, so their owner can find and reopen them."""
+    return and_(
+        Activity.deleted_at.is_not(None),
+        Activity.completed_at.is_(None),
+        Activity.outcome == "cancelled",
+    )
+
+
+def _apply_scope(query, tenant_id: int, owners: list[int] | None, *, gone: bool = False):
+    """Filter by tenant and optionally by visible owner set; `gone`: the withdrawn ones."""
     query = query.where(Activity.tenant_id == tenant_id)
-    query = query.where(Activity.deleted_at.is_(None))
+    query = query.where(withdrawn() if gone else Activity.deleted_at.is_(None))
     if owners is not None:
         query = query.where(Activity.assigned_to.in_(owners))
     return query
@@ -281,7 +291,7 @@ async def list_activities(
         owners = await visible_owners(db, tenant_id, user_id, permissions)
 
     q_base, *_ = _base_query()
-    q_base = _apply_scope(q_base, tenant_id, owners)
+    q_base = _apply_scope(q_base, tenant_id, owners, gone=bucket == "withdrawn")
     # Only workspaces this person may see; a workspace they may not see is a 404.
     workspaces = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
     q_base = q_base.where(*workspaces.workspace(Activity.crm_id))
@@ -657,12 +667,19 @@ async def _can_write(
 
 
 async def _get_activity(
-    db: AsyncSession, tenant_id: int, activity_id: int, *, lock: bool = False
+    db: AsyncSession,
+    tenant_id: int,
+    activity_id: int,
+    *,
+    lock: bool = False,
+    withdrawn_too: bool = False,
 ) -> Activity:
     stmt = select(Activity).where(
         Activity.tenant_id == tenant_id,
         Activity.id == activity_id,
-        Activity.deleted_at.is_(None),
+        or_(Activity.deleted_at.is_(None), withdrawn())
+        if withdrawn_too
+        else Activity.deleted_at.is_(None),
     )
     if lock:
         stmt = stmt.with_for_update()
@@ -999,10 +1016,14 @@ async def reopen_activity(
     permissions: list[str],
     activity_id: int,
 ) -> schemas.ActivityOut:
-    a = await _get_activity(db, tenant_id, activity_id, lock=True)
+    """A done task back to open, or a withdrawn one back on its owner's list."""
+    a = await _get_activity(db, tenant_id, activity_id, lock=True, withdrawn_too=True)
     if not await _can_write(db, tenant_id, user_id, permissions, a):
         raise ApiError("forbidden", "You cannot reopen this activity.", 403)
-    if a.completed_at is None:
+    was_withdrawn = a.deleted_at is not None
+    if was_withdrawn:
+        a.deleted_at, a.outcome, a.outcome_note = None, None, ""
+    elif a.completed_at is None:
         raise ApiError("not_completed", "This activity is not completed.", 409)
 
     a.completed_at = None
@@ -1013,8 +1034,10 @@ async def reopen_activity(
         "activity.reopened",
         user_id=user_id,
         tenant_id=tenant_id,
-        details={"activity_id": a.id},
+        details={"activity_id": a.id, **({"withdrawn": True} if was_withdrawn else {})},
     )
+    if was_withdrawn:
+        await calendar_changed(db, tenant_id, a.id)
 
     if a.lead_id:
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)

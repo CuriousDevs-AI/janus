@@ -773,6 +773,8 @@ async def events(
                     "deal.details_changed",
                     "deal.owner_changed",
                     "deal.splits_changed",
+                    # Follow-ups Janus withdrew when the deal was decided, named on its history.
+                    "activity.withdrawn",
                     "quote.created",
                     "quote.status_changed",
                     "quote.revised",

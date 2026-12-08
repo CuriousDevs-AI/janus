@@ -374,6 +374,16 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           detail={leadChangeDetail(event)} time={formatDateTime(event.createdAt)} tone="info" />
       ),
     })),
+    // Follow-ups closed when the lead was lost; a deal's own say so in its history above.
+    ...(leadEvents.data ?? []).filter((e) => e.action === "activity.withdrawn" && !e.details.deal_id).map((event) => ({
+      key: `lead-event-${event.id}`,
+      at: event.createdAt,
+      node: (
+        <TimelineItem key={`lead-event-${event.id}`} icon={<ChevronRight className="size-4" />} title="Follow-ups closed"
+          detail={`${event.details.subjects ?? ""} (${String(event.details.why ?? "").replace(/\.$/, "")}) · reopen from Activities, Show withdrawn`}
+          time={formatDateTime(event.createdAt)} tone="info" />
+      ),
+    })),
     ...(leadEvents.data ?? []).filter((e) => e.action === "lead.assigned").map((event) => ({
       key: `lead-event-${event.id}`,
       at: event.createdAt,
