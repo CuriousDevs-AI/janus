@@ -1430,6 +1430,8 @@ class Record:
     labels: dict[str, str] = field(default_factory=dict)
     # The type of each run variable an AI step set ("ai.temperature": "choice"), for If/else.
     kinds: dict[str, str] = field(default_factory=dict)
+    # Fields hidden from the person the run acts as (crm/field_security): no step reads them.
+    hidden: frozenset[str] = frozenset()
 
 
 # A same-day follow-up made this close to the end of the working day is due the next one.
@@ -1758,8 +1760,40 @@ def _compare(kind: str, op: str, actual: Any, wanted: Any) -> bool:
     }.get(op, False)
 
 
+def hidden_reads(action: str, config: dict[str, Any], hidden: frozenset[str]) -> list[str]:
+    """The names of the fields in `hidden` an If/else or a Wait until step compares or waits on."""
+    from janus_api.crm.field_security import LABELS, field_of
+
+    if action == "condition":
+        targets = [
+            str(r.get("field") or "") for r in config.get("rules") or [] if isinstance(r, dict)
+        ]
+    elif action == "wait" and config.get("mode") == "until":
+        targets = [str(config.get("field") or "")]
+    else:
+        return []
+    names: list[str] = []
+    for target in targets:
+        record_name, _, key = target.partition(".")
+        found = field_of(key) if record_name in CRM_RECORDS else None
+        if found in hidden and LABELS[str(found)] not in names:
+            names.append(LABELS[str(found)])
+    return names
+
+
+def _refuse_hidden(action: str, config: dict[str, Any], record_obj: Record) -> None:
+    unseen = hidden_reads(action, config, record_obj.hidden)
+    if unseen:
+        raise StepError(
+            "field_hidden",
+            f"{', '.join(unseen)} is hidden from the person this run acts as, so this step "
+            "can't use it. Ask someone who can see it to publish the workflow, or change the step.",
+        )
+
+
 def evaluate(config: dict[str, Any], record_obj: Record) -> tuple[bool, str]:
     """Whether a record meets an If/else step's rules, and what was checked, in words."""
+    _refuse_hidden("condition", config, record_obj)
     rules = [rule for rule in config.get("rules") or [] if isinstance(rule, dict)]
     want_all = config.get("match") != "any"
     results = []
@@ -1795,6 +1829,7 @@ def wake_time(
 ) -> tuple[datetime | None, str]:
     """When a Wait step ends, and the wait in words. None: no date to wait for, carry on now."""
     if config.get("mode") == "until":
+        _refuse_hidden("wait", config, record_obj)
         target = str(config.get("field") or "")
         record_name, _, key = target.partition(".")
         raw = str(record_obj.raw.get(record_name, {}).get(key) or "")
@@ -2790,7 +2825,18 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
         _pause(st, path, "waiting")
         return False
     if action == "condition":
-        matched, detail = evaluate(config, st.record)
+        try:
+            matched, detail = evaluate(config, st.record)
+        except StepError as error:
+            st.steps.append(
+                {
+                    **entry,
+                    "status": "would_fail" if st.test else "failed",
+                    "error": {"code": error.code, "message": error.message},
+                }
+            )
+            st.stop = "failed"
+            return False
         branch = "yes" if matched else "no"
         st.steps.append({**entry, "status": done, "detail": detail, "branch": branch})
         return await _walk(db, _branch(step, branch), [], (*path, branch), st)
@@ -2967,10 +3013,12 @@ async def _keep_hidden_fields_out(
     db: AsyncSession, tenant_id: int, who: Runner, found: Record
 ) -> None:
     """A run sends no more than the person it acts as may see: fields hidden from their role
-    leave the values steps write with (text, emails, webhooks). If/else still reads `raw`."""
+    leave the values steps write with (text, emails, webhooks), and If/else and waits refuse to
+    read them from `raw`."""
     from janus_api.crm.field_security import hidden_for, redact_keys
 
     hidden = await hidden_for(db, tenant_id, who.user_id)
+    found.hidden = hidden
     if hidden:
         for name in CRM_RECORDS:
             if name in found.values:
@@ -3200,6 +3248,7 @@ async def test_run(
     savepoint = await db.begin_nested()
     try:
         found = await load_record(db, workflow.tenant_id, event)
+        await _keep_hidden_fields_out(db, workflow.tenant_id, who, found)
         if event.get("summary"):
             await add_summary(db, workflow.tenant_id, who, found)
         found.values["workflow"] = {"name": workflow.name}

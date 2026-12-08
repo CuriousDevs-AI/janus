@@ -294,7 +294,24 @@ async def _check_permissions(db: Db, actor: Actor, actions: list[Any]) -> None:
             + ". Ask someone who can to publish it, or remove those steps.",
             422,
         )
+    await _check_hidden_fields(db, actor, actions)
     await _check_assignees(db, actor, actions)
+
+
+async def _check_hidden_fields(db: Db, actor: Actor, actions: list[Any]) -> None:
+    """Runs act as the publisher, so an If/else or wait may not read a field hidden from them."""
+    from janus_api.crm.field_security import hidden_for
+
+    hidden = await hidden_for(db, actor.session.tenant_id, actor.user.id)
+    for path, step in engine.walk(actions):
+        unseen = engine.hidden_reads(engine.step_action(step)[0], engine._config(step), hidden)
+        if unseen:
+            raise ApiError(
+                "field_hidden",
+                f"{engine.path_label(path)}: your role can't see {', '.join(unseen)}, so this "
+                "step can't use it. Ask someone who can see it to publish, or change the step.",
+                422,
+            )
 
 
 async def assignable_owners(db: Db, actor: Actor) -> list[tuple[int, str]]:

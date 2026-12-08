@@ -1050,3 +1050,60 @@ async def test_a_deleted_lead_ends_its_runs_and_a_broken_run_never_holds_the_que
     assert after[int(third["id"])]["status"] == "failed"
     assert "could not carry out this run" in after[int(third["id"])]["error"]
     assert after[int(fourth["id"])]["status"] == "completed"
+
+
+async def test_an_if_else_never_reads_a_field_hidden_from_the_person_it_runs_as(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.test_workflow_reach_out import _deal as _team_deal
+
+    owner = await signup(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    check = _step(
+        "check",
+        "condition",
+        {"match": "all", "rules": [{"field": "deal.amount", "op": "gt", "value": "300000"}]},
+        yes=[_step("big", "add_tag", {"tagName": "Big"})],
+        no=[_step("small", "add_tag", {"tagName": "Small"})],
+    )
+    live = await _flow(client, manager, "Big deals", {"type": "deal_stage_changed"}, [check])
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"amount": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+
+    # Publishing a condition on a field the publisher can't see is refused, naming the field.
+    draft = await _flow(
+        client, manager, "Bigger deals", {"type": "deal_stage_changed"}, [check], publish=False
+    )
+    refused = await client.post(
+        f"/v1/business/automations/{draft}/publish", headers=manager, json={}
+    )
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "field_hidden"
+    assert "Deal value" in refused.json()["error"]["message"]
+
+    # A workflow already live fails its run, taking no branch.
+    deal_id = await _team_deal(client, manager, "hidden-value")
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+    moved = await client.put(
+        f"/v1/deals/{deal_id}",
+        headers=owner.headers,
+        json={
+            "name": deal["name"],
+            "amount": "456789",
+            "stage": "proposal",
+            "version": deal["version"],
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    await _drain(worker)
+    [run] = await _runs(client, manager, live)
+    assert run["status"] == "failed", run
+    [step] = run["steps"]
+    assert step["status"] == "failed" and "branch" not in step
+    assert step["error"]["code"] == "field_hidden" and "Deal value" in step["error"]["message"]
+    assert "4,56,789" not in str(run)

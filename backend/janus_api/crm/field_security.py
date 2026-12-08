@@ -531,6 +531,12 @@ def _norm(key: str) -> str:
     return key.casefold().replace("_", "").replace("-", "")
 
 
+def field_of(name: str) -> str | None:
+    """The catalogue field a record key carries (`amount` for a deal's `amount`), if any."""
+    norm = _norm(name)
+    return next((key for key, names in _KEYS.items() if norm in names), None)
+
+
 def redact_keys(data: Any, hidden: frozenset[str]) -> Any:
     """`data` (dicts and lists, any depth) without keys that carry a hidden field."""
     if not hidden:
