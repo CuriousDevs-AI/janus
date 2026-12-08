@@ -60,6 +60,7 @@ from janus_api.business.engine import (
     task_deal_id,
 )
 from janus_api.core.errors import ApiError
+from janus_api.core.money import inr_exact, rupees_to_paise
 from janus_api.core.security import now
 
 AI_STEPS = ("ai_classify", "ai_extract", "ai_draft", "ai_decide")
@@ -703,7 +704,7 @@ async def _save_fields(
             except InvalidOperation:
                 continue
             if call.test:
-                words.append(f"Would set the deal value to ₹{amount:,.0f}.")
+                words.append(f"Would set the deal value to {inr_exact(rupees_to_paise(amount))}.")
                 continue
             deal.amount = amount
             record(

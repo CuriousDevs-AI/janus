@@ -387,13 +387,15 @@ async def test_hidden_fields_stay_hidden_in_the_audit_log_sequences_and_janus_pr
     body = previewed.json()
     assert body["body"] == "Call (phone hidden) / (email hidden) about ₹ (hidden)"
     assert "9876547701" not in previewed.text and "lakshmi@shop.in" not in previewed.text
-    assert "240,000" not in previewed.text
+    assert "2,40,000" not in previewed.text
     owners = await client.post(
         f"/v1/sequences/{made.json()['id']}/preview",
         headers=owner.headers,
         json={"position": 0, "leadId": lead["id"], "steps": [call]},
     )
-    assert "+919876547701" in owners.json()["body"] and "₹240,000.00" in owners.json()["body"]
+    # Money in a message reads the Indian way, as everywhere else in Janus.
+    assert owners.json()["body"].endswith("about ₹2,40,000"), owners.json()["body"]
+    assert "+919876547701" in owners.json()["body"]
 
     # A read-only email is not offered as a Janus change, and an older card cannot change it.
     other = await _lead(client, rep, "Meena", "9876547702")

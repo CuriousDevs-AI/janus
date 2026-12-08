@@ -20,6 +20,7 @@ from janus_api.auth.models import User
 from janus_api.channels.models import TemplateParameter
 from janus_api.channels.variables import VARIABLE_BY_KEY, VARIABLE_CATALOGUE
 from janus_api.core.errors import ApiError
+from janus_api.core.money import inr_exact, rupees_to_paise
 from janus_api.core.security import now, random_token
 from janus_api.crm import field_security
 from janus_api.crm.models import Contact, Deal, Lead
@@ -90,7 +91,7 @@ async def context(
         )
         if deal is not None:
             values["deal.name"] = deal.name
-            values["deal.value"] = f"₹{deal.amount:,.2f}"
+            values["deal.value"] = inr_exact(rupees_to_paise(deal.amount))
             values["deal.stage"] = deal.stage.replace("_", " ").title()
             values["deal.expected_close"] = (
                 deal.expected_close_at.strftime("%-d %b %Y") if deal.expected_close_at else ""
