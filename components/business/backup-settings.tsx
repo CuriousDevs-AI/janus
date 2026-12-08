@@ -28,7 +28,14 @@ type Overview = { backups: Backup[]; schedule: Schedule; leftOut: { group: strin
 type Job = {
   id: string; kind: string; status: "queued" | "running" | "done" | "failed"; targetCompanyId: string; targetCompanyName: string;
   backupId: string | null; sample: boolean; rowsDone: number; tablesDone: number; tablesTotal: number;
-  result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number }; error: string | null; createdAt: string; finishedAt: string | null; closable: boolean;
+  result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number; tables?: Record<string, { left_out: number }> }; error: string | null; createdAt: string; finishedAt: string | null; closable: boolean;
+};
+/** A restored table's records in the owner's words, for a count; the rest are read from their
+ * names (crm_tasks → tasks, 1 task). */
+const TABLE_WORDS: Record<string, string> = { crm_members: "CRM members", crm_attachments: "attached files", crm_custom_field_vals: "custom field values", crm_custom_record_links: "links between custom records" };
+const tableWords = (name: string, count: number) => {
+  const many = TABLE_WORDS[name] ?? name.replace(/^crm_/, "").replaceAll("_", " ");
+  return count === 1 ? many.replace(/ies$/, "y").replace(/s$/, "") : many;
 };
 type SandboxState = {
   isSandbox: boolean;
@@ -278,6 +285,10 @@ function JobsCard({ jobs, onChange }: { jobs: Job[]; onChange: () => void }) {
         {job.status === "done" && job.result.links_cleared ? ` · ${job.result.links_cleared.toLocaleString("en-IN")} ${job.result.links_cleared === 1 ? "setting" : "settings"} in workflows, layouts or reports cleared (they named something not in the backup)` : ""}
         {job.status === "failed" ? ` · ${job.error ?? "It did not finish; nothing was changed."}` : ""}
       </span>
+      {job.status === "done" && job.result.rows_left_out ? <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">Which records were left out</summary>
+        <ul className="mt-1 grid gap-0.5 pl-4">{Object.entries(job.result.tables ?? {}).filter(([, table]) => table.left_out > 0).sort(([, a], [, b]) => b.left_out - a.left_out).map(([name, table]) => <li key={name}><span className="tabular-nums">{table.left_out.toLocaleString("en-IN")}</span> {tableWords(name, table.left_out)}</li>)}</ul>
+      </details> : null}
       {job.closable && <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">A restored copy: it counts as a company of yours until you close it.<Button size="sm" variant="outline" onClick={() => setClosing(job)}><Trash2 />Close this copy</Button></span>}
     </li>)}</ul>
     <CloseCopyDialog job={closing} onClose={() => setClosing(null)} onDone={onChange} />
