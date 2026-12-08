@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.models import AuditLog
 from janus_api.audit.service import record
 from janus_api.auth.models import User
-from janus_api.business.service import enqueue_event
+from janus_api.business.service import end_runs_about, enqueue_event
 from janus_api.core import paging
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.money import inr_exact, rupees_to_paise
@@ -919,6 +919,17 @@ async def lead_events(
     ]
 
 
+async def _let_go_of_leads(db: AsyncSession, tenant_id: int, lead_ids: list[int]) -> None:
+    """What hangs off leads about to be deleted: workflow runs still waiting on them end, saying
+    why."""
+    from janus_api.crm.custom_objects import unlink_targets
+
+    if not lead_ids:
+        return
+    await unlink_targets(db, tenant_id, "lead", lead_ids)
+    await end_runs_about(db, tenant_id, "lead_id", lead_ids, "The lead was deleted.")
+
+
 async def delete_lead(
     db: AsyncSession,
     tenant_id: int,
@@ -939,9 +950,7 @@ async def delete_lead(
             "This lead has a deal. Delete or close the deal before deleting the lead.",
             409,
         )
-    from janus_api.crm.custom_objects import unlink_targets
-
-    await unlink_targets(db, tenant_id, "lead", [lead_id])
+    await _let_go_of_leads(db, tenant_id, [lead_id])
     await db.delete(lead)
     record(
         db,
@@ -2679,16 +2688,17 @@ async def bulk_delete(
         query = query.where(Lead.owner_id.is_not(None))
     leads = (await db.scalars(query)).all()
     # Only delete leads without deals.
-    from janus_api.crm.custom_objects import unlink_targets
-
-    gone: list[int] = []
-    for lead in leads:
-        has_deal = await db.scalar(
-            select(Deal.id).where(Deal.tenant_id == tenant_id, Deal.lead_id == lead.id)
-        )
-        if has_deal is None:
-            gone.append(lead.id)
-    await unlink_targets(db, tenant_id, "lead", gone)
+    with_deal = set(
+        (
+            await db.scalars(
+                select(Deal.lead_id).where(
+                    Deal.tenant_id == tenant_id, Deal.lead_id.in_([lead.id for lead in leads])
+                )
+            )
+        ).all()
+    )
+    gone = [lead.id for lead in leads if lead.id not in with_deal]
+    await _let_go_of_leads(db, tenant_id, gone)
     for lead in leads:
         if lead.id in gone:
             await db.delete(lead)

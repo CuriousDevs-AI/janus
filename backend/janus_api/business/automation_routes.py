@@ -1613,6 +1613,7 @@ async def retry_execution(
     if steps and steps[-1].get("status") == "failed":
         steps[-1] = {**steps[-1], "status": "retried"}
     result.pop("error", None)
+    result.pop("broken_tries", None)
     result.update(
         steps=steps, retries=int(result.get("retries", 0)) + 1, retried_by=actor.user.name
     )

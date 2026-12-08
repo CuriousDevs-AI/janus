@@ -841,3 +841,79 @@ def test_every_step_has_a_worker_test_and_the_helpers_say_things_plainly() -> No
     assert "The waits add up to more than 90 days. Shorten them." in engine.problems(
         {"type": "manual"}, long
     )
+
+
+async def test_a_deleted_lead_ends_its_runs_and_a_broken_run_never_holds_the_queue(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Chase new leads",
+        {"type": "lead_created"},
+        [
+            _step("wait", "wait", {"mode": "for", "amount": 2, "unit": "hours"}),
+            _step("chase", "add_tag", {"tagName": "Still new"}),
+        ],
+    )
+    first = await _lead(client, owner, "runs-1")
+    second = await _lead(client, owner, "runs-2")
+    assert await _drain(worker) == 2
+    runs = {r["recordRef"]["lead_id"]: r for r in await _runs(client, owner.headers, workflow)}
+    assert {r["status"] for r in runs.values()} == {"waiting"}
+
+    # Deleting a lead ends its waiting run, saying why.
+    gone = await client.delete(f"/v1/leads/{first['id']}", headers=owner.headers)
+    assert gone.status_code == 204, gone.text
+    runs = {r["recordRef"]["lead_id"]: r for r in await _runs(client, owner.headers, workflow)}
+    ended = runs[int(first["id"])]
+    assert ended["status"] == "cancelled"
+    assert ended["error"] == "The lead was deleted."
+    assert ended["steps"][-1]["status"] == "cancelled"
+
+    # A run that wakes to find its record gone (and was acted on before) fails cleanly.
+    await _sql(
+        admin_engine,
+        "UPDATE automation_executions SET event = jsonb_set(event, '{lead_id}', '999999999'),"
+        " wake_at = now() - interval '1 minute' WHERE id = :id",
+        id=int(runs[int(second["id"])]["id"]),
+    )
+    assert await run_once(worker) is True
+    [failed] = [r for r in await _runs(client, owner.headers, workflow) if r["status"] == "failed"]
+    assert failed["error"] == "The lead this run is about no longer exists."
+
+    # A run whose pass keeps breaking is failed after a few tries; the next run then goes.
+    real = engine.carry_out
+
+    async def breaks(db: AsyncSession, run: Any) -> None:
+        if run.workflow_id == int(workflow_now) and run.event.get("lead_id") == int(third["id"]):
+            raise RuntimeError("boom")
+        await real(db, run)
+
+    monkeypatch.setattr(engine, "carry_out", breaks)
+    workflow_now = await _flow(
+        client,
+        owner.headers,
+        "Tag at once",
+        {"type": "lead_created"},
+        [_step("tag", "add_tag", {"tagName": "Seen"})],
+    )
+    third = await _lead(client, owner, "runs-3")
+    fourth = await _lead(client, owner, "runs-4")
+    broke = 0
+    for _ in range(10):
+        try:
+            if not await run_once(worker):
+                break
+        except RuntimeError:
+            broke += 1
+    assert broke == engine.MAX_BROKEN_TRIES
+    after = {r["recordRef"]["lead_id"]: r for r in await _runs(client, owner.headers, workflow_now)}
+    assert after[int(third["id"])]["status"] == "failed"
+    assert "could not carry out this run" in after[int(third["id"])]["error"]
+    assert after[int(fourth["id"])]["status"] == "completed"

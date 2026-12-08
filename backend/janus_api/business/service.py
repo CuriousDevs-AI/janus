@@ -7,6 +7,7 @@ from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.business import access, schemas
 from janus_api.business.access import ensure_on as ensure_on
+from janus_api.business.engine import end_runs_about as end_runs_about
 from janus_api.business.engine import enqueue_event as enqueue_event
 from janus_api.business.models import AutomationWorkflow, BusinessWorkspace
 from janus_api.core.errors import ApiError

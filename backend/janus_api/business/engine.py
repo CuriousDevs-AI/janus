@@ -1287,6 +1287,39 @@ async def start_run(
     return run
 
 
+# Runs that have not finished: queued, approved, waiting for time or for an approval.
+OPEN_RUNS = ("queued", "approved", "waiting", "pending_approval")
+
+
+async def end_runs_about(
+    db: AsyncSession, tenant_id: int, ref: str, record_ids: list[int], why: str
+) -> int:
+    """Runs not yet finished about records being deleted (`ref` "lead_id", "deal_id" …) end now
+    as cancelled, saying why, so none wakes later about a record that is gone. A run the worker
+    is carrying out right now is left to fail on its own. Returns how many ended."""
+    if not record_ids:
+        return 0
+    runs = (
+        await db.scalars(
+            select(AutomationExecution)
+            .where(
+                AutomationExecution.tenant_id == tenant_id,
+                AutomationExecution.status.in_(OPEN_RUNS),
+                AutomationExecution.event[ref].astext.in_([str(i) for i in record_ids]),
+            )
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    for run in runs:
+        result = dict(run.result or {})
+        steps = list(result.get("steps", []))
+        if steps and steps[-1].get("status") == "waiting":
+            steps[-1] = {**steps[-1], "status": "cancelled", "detail": why}
+        result.update(steps=steps, error={"code": "record_deleted", "message": why})
+        run.result, run.status, run.completed_at, run.wake_at = result, "cancelled", now(), None
+    return len(runs)
+
+
 async def enqueue_event(
     db: AsyncSession,
     tenant_id: int,
@@ -3278,32 +3311,69 @@ async def _after_run(
     return pushes
 
 
+# A run whose pass keeps breaking (its transaction rolls back) is failed after this many tries,
+# so it never holds up the runs queued after it, in any company.
+MAX_BROKEN_TRIES = 3
+
+
+async def _count_broken_try(
+    factory: async_sessionmaker[AsyncSession], run_id: int, tenant_id: int
+) -> None:
+    async with factory() as db, db.begin():
+        await set_context(db, tenant_id=tenant_id)
+        run = await db.get(AutomationExecution, run_id, with_for_update=True)
+        if run is None or run.status not in OPEN_RUNS:
+            return
+        result = dict(run.result or {})
+        tries = int(result.get("broken_tries", 0)) + 1
+        result["broken_tries"] = tries
+        if tries >= MAX_BROKEN_TRIES:
+            result["error"] = {
+                "code": "run_broke",
+                "message": f"Janus could not carry out this run after {tries} tries. Retry it,"
+                " or tell support if it fails again.",
+            }
+            run.status, run.completed_at, run.wake_at = "failed", now(), None
+        run.result = result
+
+
 async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     pushes: list[tuple[int, dict[str, str]]] = []
-    async with factory() as db, db.begin():
-        claim = (
-            await db.execute(text("SELECT * FROM public.claim_automation_execution()"))
-        ).first()
-        if claim is None:
-            return False
-        tenant_id = int(claim.tenant_id)
-        await set_context(db, tenant_id=tenant_id)
-        run = await db.get(AutomationExecution, claim.id)
-        if run is None:
-            raise RuntimeError("Claimed workflow run is missing")
-        await carry_out(db, run)
-        acted_as = (run.result or {}).get("acted_as")
-        record(
-            db,
-            "business.automation_run_finished",
-            user_id=int(acted_as) if acted_as else None,
-            tenant_id=run.tenant_id,
-            details={"execution_id": run.id, "status": run.status},
-        )
-        await db.flush()
-        # Approvers of a run that now waits are told in ask_approvers (the bell, then the
-        # worker's push and email as their notification settings say).
-        pushes = await _after_run(db, run)
+    claimed: tuple[int, int] | None = None
+    try:
+        async with factory() as db, db.begin():
+            claim = (
+                await db.execute(text("SELECT * FROM public.claim_automation_execution()"))
+            ).first()
+            if claim is None:
+                return False
+            tenant_id = int(claim.tenant_id)
+            claimed = (int(claim.id), tenant_id)
+            await set_context(db, tenant_id=tenant_id)
+            run = await db.get(AutomationExecution, claim.id)
+            if run is None:
+                raise RuntimeError("Claimed workflow run is missing")
+            await carry_out(db, run)
+            acted_as = (run.result or {}).get("acted_as")
+            actor = int(acted_as) if acted_as else None
+            # A run can end before it takes on its runner (its record is gone), with the runner
+            # of an earlier pass still on it: the audit row is written in that person's context.
+            await set_context(db, tenant_id=run.tenant_id, user_id=actor)
+            record(
+                db,
+                "business.automation_run_finished",
+                user_id=actor,
+                tenant_id=run.tenant_id,
+                details={"execution_id": run.id, "status": run.status},
+            )
+            await db.flush()
+            # Approvers of a run that now waits are told in ask_approvers (the bell, then the
+            # worker's push and email as their notification settings say).
+            pushes = await _after_run(db, run)
+    except Exception:
+        if claimed is not None:
+            await _count_broken_try(factory, *claimed)
+        raise
     for user_id, message in pushes:
         # Browser notifications are best effort, sent once the run is saved.
         try:
