@@ -2198,7 +2198,7 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
 
 async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     """Log a CRM activity (call, meeting, email, task, note) on the run's lead."""
-    from janus_api.crm.models import Activity, Lead
+    from janus_api.crm.models import Activity, Deal, Lead
 
     if "leads:write" not in call.who.permissions:
         raise StepError("forbidden", "The person this run acts for cannot write to leads.")
@@ -2217,6 +2217,25 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     due_days = call.config.get("dueInDays")
     days = int(due_days) if isinstance(due_days, int) and 0 <= due_days <= 365 else 0
     logged = kind == "note"
+    deal_id = call.record.refs.get("deal_id")
+    if not logged:
+        # A run can reach this step minutes after it began (an AI step, a wait): the task follows
+        # the record as it is now. Nobody is asked to call about a decided lead or deal, and a
+        # lead converted since goes on to its deal.
+        if lead.stage == "lost":
+            raise Skipped("record_closed", "Lead is lost; no task added.")
+        deal = await db.scalar(
+            select(Deal)
+            .where(
+                Deal.tenant_id == call.run.tenant_id,
+                Deal.id == deal_id if deal_id else Deal.lead_id == lead.id,
+            )
+            .order_by(Deal.id.desc())
+            .limit(1)
+        )
+        if deal is not None and deal.stage in ("won", "lost"):
+            raise Skipped("record_closed", f"Deal is {deal.stage}; no task added.")
+        deal_id = deal.id if deal is not None else deal_id
     for_whom = await _user_name(db, lead.owner_id or call.who.user_id)
     due = None if logged else await _working_due(db, call.run.tenant_id, now(), days)
     if call.test:
@@ -2235,7 +2254,7 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             kind=kind,
             subject=subject,
             lead_id=lead_id,
-            deal_id=call.record.refs.get("deal_id"),
+            deal_id=deal_id,
             contact_id=lead.contact_id,
             owner_id=call.who.user_id,
             # The lead's owner does the work; an unassigned lead's task goes to the person the

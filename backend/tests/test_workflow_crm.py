@@ -322,6 +322,53 @@ async def test_a_wait_puts_the_run_to_sleep_and_it_carries_on_with_the_record_as
     assert done["steps"][1]["detail"].startswith("No: Lead stage is new (it is Qualified)")
 
 
+async def test_a_task_step_reached_after_the_deal_is_decided_adds_no_task(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Call new leads later",
+        {"type": "lead_created"},
+        [
+            _step("wait", "wait", {"mode": "for", "amount": 2, "unit": "hours"}),
+            _step("call", "create_activity", {"activityType": "call", "subject": "Call them"}),
+        ],
+    )
+    won = await _lead(client, owner, "decided-1")
+    still_open = await _lead(client, owner, "decided-2")
+    assert await _drain(worker) == 2
+    # While the runs wait, one lead becomes a won deal and the other an open deal.
+    deals = {}
+    for lead, stage in ((won, "won"), (still_open, "new")):
+        made = await client.post(
+            f"/v1/leads/{lead['id']}/deal",
+            headers=owner.headers,
+            json={"name": f"Order {lead['id']}", "amount": "1000", "stage": stage},
+        )
+        assert made.status_code == 200, made.text
+        deals[lead["id"]] = made.json()["id"]
+    await _sql(
+        admin_engine, "UPDATE automation_executions SET wake_at = now() - interval '1 minute'"
+    )
+    await _drain(worker)
+    runs = {run["link"]: run for run in await _runs(client, owner.headers, workflow)}
+    decided = runs[f"/leads/{won['id']}"]["steps"][-1]
+    assert (decided["status"], decided["detail"]) == ("skipped", "Deal is won; no task added.")
+    assert runs[f"/leads/{still_open['id']}"]["steps"][-1]["status"] == "done"
+    tasks = await _sql(
+        admin_engine,
+        "SELECT lead_id, deal_id FROM crm_activities WHERE subject = 'Call them' AND kind = 'call'",
+    )
+    assert [(str(lead), str(deal)) for lead, deal in tasks] == [
+        (still_open["id"], deals[still_open["id"]])
+    ]
+
+
 async def test_deal_triggers_give_the_deal_and_its_lead(
     client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
 ) -> None:
