@@ -71,6 +71,17 @@ WRITE_PERMISSIONS = {"leads:write", "leads:assign"}
 MAX_KEYS = 50
 
 
+def scope_permission(scope: str) -> str:
+    """The permission a scope needs its maker to hold: what the CRM's own screens ask of them for
+    reading (any area) or changing records."""
+    return "leads:write" if scope.endswith(":write") else "leads:read_own"
+
+
+def allowed_scopes(held: list[str] | set[str]) -> list[str]:
+    """The scopes a person may put on a key: never more than they may do in the app."""
+    return [scope for scope in SCOPES if scope_permission(scope) in held]
+
+
 class KeyCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=120)
@@ -156,6 +167,16 @@ async def create_key(db: AsyncSession, actor: Actor, data: KeyCreate, ip: str) -
             DeveloperKey.tenant_id == tenant_id, DeveloperKey.revoked_at.is_(None)
         )
     )
+    allowed = allowed_scopes(actor.permissions)
+    refused = [scope for scope in data.scopes if scope not in allowed]
+    if refused:
+        raise ApiError(
+            "scope_not_allowed",
+            "Your role does not let you do this in Janus, so a key you make cannot either: "
+            + ", ".join(refused)
+            + ".",
+            403,
+        )
     if int(live or 0) >= MAX_KEYS:
         raise ApiError(
             "too_many_keys",

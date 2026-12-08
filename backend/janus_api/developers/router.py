@@ -79,7 +79,9 @@ async def overview(actor: Admin) -> Overview:
         baseUrl=base,
         docsUrl=base + "/docs",
         openapiUrl=base + "/openapi.json",
-        scopes=[Choice(id=k, label=v) for k, v in SCOPE_LABELS.items()],
+        scopes=[
+            Choice(id=k, label=SCOPE_LABELS[k]) for k in keys.allowed_scopes(actor.permissions)
+        ],
         events=[Choice(id=k, label=v) for k, v in outbound.EVENTS.items()],
         ratePerMinute=get_settings().developer_api_per_minute,
         https=base.startswith("https://"),
