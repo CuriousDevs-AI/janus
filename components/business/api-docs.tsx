@@ -41,7 +41,7 @@ export function ApiDocs() {
             <CopyButton value={base} />
             <Button size="sm" variant="secondary" asChild><a href={o.docsUrl} target="_blank" rel="noreferrer"><ExternalLink />Full reference (OpenAPI)</a></Button>
           </div>
-          {!o.https && <p className="mt-2 flex items-start gap-1.5 text-xs text-warning"><AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden />This address is not https, so it only works on this computer or network. Whoever runs Janus for your company sets the public address (JANUS_PUBLIC_API_URL) before other systems can call it.</p>}
+          {!o.https && <div className="mt-2 flex items-start gap-1.5 text-xs text-warning"><AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden /><span>This address is not https, so it only works on this computer or network. Ask whoever hosts Janus for your company to give it a public https address before other systems call it.<details className="mt-1 text-muted-foreground"><summary className="cursor-pointer">For your IT person</summary>Set JANUS_PUBLIC_API_URL on the Janus server to the public https address of the API.</details></span></div>}
           <p className="mt-3 text-sm text-muted-foreground">The machine-readable description is at <code className="font-mono text-xs">{o.openapiUrl}</code>; tools like Postman can import it.</p>
         </SectionCard>
 
