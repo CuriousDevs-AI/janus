@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import phonenumbers
 from pydantic import ValidationError
-from sqlalchemy import Select, case, false, func, literal, or_, select, text, true, update
+from sqlalchemy import Select, case, delete, false, func, literal, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -920,13 +920,41 @@ async def lead_events(
 
 
 async def _let_go_of_leads(db: AsyncSession, tenant_id: int, lead_ids: list[int]) -> None:
-    """What hangs off leads about to be deleted: workflow runs still waiting on them end, saying
-    why."""
+    """What hangs off leads about to be deleted. Calls, meetings and notes already done stay on the
+    customer's history; open tasks (and anything tied to the lead alone) are withdrawn; sequence
+    enrolments go with the lead; workflow runs still waiting on it end, saying why."""
     from janus_api.crm.custom_objects import unlink_targets
+    from janus_api.crm.models import Activity
+    from janus_api.crm.sequences_models import SequenceEnrollment
 
     if not lead_ids:
         return
     await unlink_targets(db, tenant_id, "lead", lead_ids)
+    on_leads = (Activity.tenant_id == tenant_id, Activity.lead_id.in_(lead_ids))
+    await db.execute(
+        update(Activity)
+        .where(
+            *on_leads,
+            Activity.deleted_at.is_(None),
+            or_(
+                Activity.completed_at.is_(None),
+                (Activity.contact_id.is_(None) & Activity.deal_id.is_(None)),
+            ),
+        )
+        .values(deleted_at=now())
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        update(Activity)
+        .where(*on_leads)
+        .values(lead_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        delete(SequenceEnrollment)
+        .where(SequenceEnrollment.tenant_id == tenant_id, SequenceEnrollment.lead_id.in_(lead_ids))
+        .execution_options(synchronize_session=False)
+    )
     await end_runs_about(db, tenant_id, "lead_id", lead_ids, "The lead was deleted.")
 
 

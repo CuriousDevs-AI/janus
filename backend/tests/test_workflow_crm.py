@@ -20,6 +20,7 @@ from tests.test_crm_deals_quotes import _deal, _items
 from tests.test_workflow_runner import worker
 
 assert worker  # The worker's restricted login, shared with the runner tests.
+ALWAYS = {"windowStart": "00:00", "windowEnd": "23:59", "days": [0, 1, 2, 3, 4, 5, 6]}
 
 # Steps with a worker-role test in this file; chat steps are in test_chat_automation.py.
 TESTED_HERE = {
@@ -841,6 +842,91 @@ def test_every_step_has_a_worker_test_and_the_helpers_say_things_plainly() -> No
     assert "The waits add up to more than 90 days. Shorten them." in engine.problems(
         {"type": "manual"}, long
     )
+
+
+async def test_a_lead_with_calls_tasks_and_a_sequence_can_be_deleted(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    made = await client.post(
+        "/v1/sequences",
+        headers=owner.headers,
+        json={"name": "Welcome drip", "visibility": "company", "settings": ALWAYS},
+    )
+    assert made.status_code == 201, made.text
+    sid = made.json()["id"]
+    call = {"kind": "call", "config": {"subject": "Call {{contact.first_name}}"}}
+    put = await client.put(
+        f"/v1/sequences/{sid}/steps", headers=owner.headers, json={"steps": [call]}
+    )
+    assert put.status_code == 200, put.text
+    assert (
+        await client.post(f"/v1/sequences/{sid}/activate", headers=owner.headers)
+    ).status_code == 200
+
+    lead = await _lead(client, owner, "gone-1")
+    lead_id, contact = int(lead["id"]), lead["customerId"]
+    activity = {"leadId": lead["id"], "contactId": contact}
+    done = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={"kind": "call", "subject": "First call", **activity},
+    )
+    assert done.status_code == 201, done.text
+    completed = await client.post(
+        f"/v1/activities/{done.json()['id']}/complete", headers=owner.headers, json={}
+    )
+    assert completed.status_code == 200, completed.text
+    task = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={"kind": "task", "subject": "Send the price list", **activity},
+    )
+    assert task.status_code == 201, task.text
+    enrolled = await client.post(
+        f"/v1/sequences/{sid}/enrollments", headers=owner.headers, json={"leadIds": [lead["id"]]}
+    )
+    assert enrolled.status_code == 200, enrolled.text
+
+    gone = await client.delete(f"/v1/leads/{lead_id}", headers=owner.headers)
+    assert gone.status_code == 204, gone.text
+    # The call already made stays on the customer's history; the open task is withdrawn; the
+    # sequence enrolment went with the lead.
+    rows = await _sql(
+        admin_engine,
+        "SELECT id, lead_id, contact_id, deleted_at IS NOT NULL FROM crm_activities"
+        " WHERE id IN (:done, :task) ORDER BY id",
+        done=int(done.json()["id"]),
+        task=int(task.json()["id"]),
+    )
+    assert [tuple(r[1:]) for r in rows] == [(None, int(contact), False), (None, int(contact), True)]
+    assert (
+        await _sql(
+            admin_engine, "SELECT id FROM crm_sequence_enrollments WHERE lead_id = :l", l=lead_id
+        )
+        == []
+    )
+
+    # A bulk delete removes what it can and keeps a lead with a deal.
+    deal = await _deal(client, owner, "gone-deal")
+    [(with_deal,)] = await _sql(
+        admin_engine, "SELECT lead_id FROM deals WHERE id = :d", d=int(deal)
+    )
+    busy = await _lead(client, owner, "gone-2")
+    await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={"kind": "task", "subject": "Follow up", "leadId": busy["id"]},
+    )
+    bulk = await client.post(
+        "/v1/leads/bulk-delete",
+        headers=owner.headers,
+        json={"leadIds": [busy["id"], str(with_deal)]},
+    )
+    assert bulk.status_code == 200, bulk.text
+    assert bulk.json()["affected"] == 1
+    kept = await client.delete(f"/v1/leads/{with_deal}", headers=owner.headers)
+    assert kept.status_code == 409 and kept.json()["error"]["code"] == "lead_has_deal"
 
 
 async def test_a_deleted_lead_ends_its_runs_and_a_broken_run_never_holds_the_queue(
