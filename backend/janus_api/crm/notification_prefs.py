@@ -53,6 +53,8 @@ DEFAULTS: dict[str, dict[Channel, bool]] = {
     "email_engaged": {"in_app": True, "push": False, "email": False},
     # A customer booked, moved or cancelled a meeting through your booking link.
     "booking": {"in_app": True, "push": True, "email": False},
+    # Janus closed follow-ups you wrote because their deal was decided or the lead was lost.
+    "tasks_withdrawn": {"in_app": True, "push": False, "email": False},
 }
 KINDS = tuple(DEFAULTS)
 

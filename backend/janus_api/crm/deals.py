@@ -410,7 +410,7 @@ async def create(
     await db.flush()
     from janus_api.crm.activities import lead_converted
 
-    await lead_converted(db, tenant_id, lead_id, deal.id)
+    await lead_converted(db, tenant_id, lead_id, deal.id, by=actor.user.id)
     record(
         db,
         "deal.created",
@@ -615,7 +615,12 @@ async def apply_update(
             from janus_api.crm.activities import close_follow_ups
 
             await close_follow_ups(
-                db, tenant_id, lead_id=lead.id, deal_id=deal.id, why=f"Deal {deal.stage}."
+                db,
+                tenant_id,
+                lead_id=lead.id,
+                deal_id=deal.id,
+                why=f"Deal {deal.stage}.",
+                by=user_id,
             )
 
     new_amount = format(deal.amount, ".2f")

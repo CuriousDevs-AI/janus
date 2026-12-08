@@ -23,6 +23,7 @@ export const NOTIFICATION_KINDS: Record<string, { title: string; text: string }>
   workflow_approval: { title: "A workflow run waits for your approval", text: "For people who approve workflows; it opens the run to approve or turn down." },
   email_engaged: { title: "Your email is opened or clicked", text: "The first time a customer opens or clicks an email you sent, from a mail app or browser. Opens a mail privacy proxy or scanner may have made do not count." },
   booking: { title: "A customer books, moves or cancels a meeting", text: "Through one of your booking links; it opens the meeting in Activities." },
+  tasks_withdrawn: { title: "Janus closes your follow-ups", text: "When a deal is won or lost, or a lead is lost, the follow-ups you wrote on it are closed; the notice names them and opens the record." },
   customer_waiting: { title: "A customer is waiting for your reply", text: "A chat assigned to you, or your lead's, has a new message. Shown and sent from the chat itself, so there is no email for it." },
 };
 export const NOTIFICATION_CHANNELS: Array<{ key: NotificationChannel; label: string }> = [

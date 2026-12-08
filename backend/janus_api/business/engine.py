@@ -2463,7 +2463,7 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     await db.flush()
     from janus_api.crm.activities import lead_converted
 
-    await lead_converted(db, tenant_id, lead_id, deal.id)
+    await lead_converted(db, tenant_id, lead_id, deal.id, by=call.who.user_id)
     record(
         db,
         "deal.created",

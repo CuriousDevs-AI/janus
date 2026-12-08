@@ -6,6 +6,7 @@ leads.next_follow_up_on is derived from the earliest open activity, by the datab
 0533), so tasks made anywhere (automations, booking links, calls, AI) keep it.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
@@ -1125,12 +1126,14 @@ async def close_follow_ups(
     lead_id: int | None,
     deal_id: int | None,
     why: str,
+    by: int | None,
     sources: tuple[str, ...] = SYSTEM_FOLLOW_UPS,
     kinds: tuple[str, ...] | None = None,
 ) -> int:
     """A deal won or lost, or a lead lost: its open follow-up reminders are withdrawn, so they
     leave the Task Center and nobody calls a customer about a decided deal. Returns how many.
-    Withdrawn tasks are not completed, so they never count as calls made."""
+    Withdrawn tasks are not completed, so they never count as calls made. The record's history
+    names them, and whoever wrote a follow-up of their own is told it was closed and why."""
     links = [Activity.lead_id == lead_id] if lead_id else []
     links += [Activity.deal_id == deal_id] if deal_id else []
     if not links:
@@ -1150,13 +1153,56 @@ async def close_follow_ups(
     ).all()
     for activity in found:
         activity.deleted_at, activity.outcome, activity.outcome_note = ts, "cancelled", why
-    if found and lead_id:
+    if not found:
+        return 0
+    record(
+        db,
+        "activity.withdrawn",
+        user_id=by,
+        tenant_id=tenant_id,
+        details={
+            **({"lead_id": lead_id} if lead_id else {}),
+            **({"deal_id": deal_id} if deal_id else {}),
+            "ids": ",".join(str(a.id) for a in found),
+            "subjects": "; ".join(a.subject for a in found)[:500],
+            "why": why[:200],
+        },
+    )
+    link = f"/deals/{deal_id}" if deal_id else f"/leads/{lead_id}"
+    mine = [a for a in found if a.source == "follow_up"]
+    await _tell_withdrawn(db, tenant_id, mine, why, link)
+    if lead_id:
         await db.flush()
         await _sync_lead_follow_up(db, tenant_id, lead_id)
     return len(found)
 
 
-async def lead_converted(db: AsyncSession, tenant_id: int, lead_id: int, deal_id: int) -> None:
+async def _tell_withdrawn(
+    db: AsyncSession, tenant_id: int, withdrawn: Sequence[Activity], why: str, link: str
+) -> None:
+    """One notice to each person whose own follow-ups were closed, naming them."""
+    from janus_api.crm.notifications import WS, tell
+
+    by_owner: dict[int, list[Activity]] = {}
+    for activity in withdrawn:
+        if activity.owner_id is not None:
+            by_owner.setdefault(activity.owner_id, []).append(activity)
+    for owner_id, theirs in by_owner.items():
+        await tell(
+            db,
+            tenant_id,
+            owner_id,
+            "tasks_withdrawn",
+            f"{len(theirs)} follow-up{'s' if len(theirs) > 1 else ''} closed: {why}",
+            f"{link}?{WS}",
+            body="; ".join(a.subject for a in theirs),
+            record_id=theirs[0].id,
+        )
+
+
+async def lead_converted(
+    db: AsyncSession, tenant_id: int, lead_id: int, deal_id: int, *, by: int | None
+) -> None:
     """A lead became a deal. The reminders automations and the AI made to get it there are
     withdrawn (the lead was worked), and every other open task moves onto the deal, where its
     follow-ups now live, so the deal shows them and nothing stale stays on the lead."""
@@ -1166,6 +1212,7 @@ async def lead_converted(db: AsyncSession, tenant_id: int, lead_id: int, deal_id
         lead_id=lead_id,
         deal_id=None,
         why="Lead converted to a deal.",
+        by=by,
         sources=("automation", "ai"),
     )
     await db.execute(

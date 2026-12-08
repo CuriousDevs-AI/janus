@@ -911,7 +911,9 @@ async def update_lead(
     if new_stage == "lost" and old_stage != "lost":
         from janus_api.crm.activities import close_follow_ups
 
-        await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
+        await close_follow_ups(
+            db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.", by=user_id
+        )
     changes: dict[str, str | int | bool] = {"lead_id": lead.id}
     if old_stage != lead.stage:
         changes["from_stage"] = old_stage
@@ -1981,6 +1983,7 @@ _JOURNEY_ACTIONS = {
     "deal.close_date_changed": "Close date changed",
     "activity.created": "Activity logged",
     "activity.completed": "Activity completed",
+    "activity.withdrawn": "Follow-ups closed",
     "contact.updated": "Contact updated",
     "contact.consent_updated": "Consent updated",
     "contact.note_added": "Note added",
@@ -2040,6 +2043,8 @@ def _journey_detail(action: str, details: dict, sources: dict[int, str] | None =
     if action == "lead.followed_up":
         nxt = details.get("next", "")
         return f"Next follow-up: {nxt}" if nxt else "Follow-up recorded"
+    if action == "activity.withdrawn":
+        return f"{details.get('subjects', '')} ({details.get('why', '').rstrip('.')})"
     if action == "activity.created":
         kind = details.get("kind", "activity").title()
         subj = details.get("subject", "")
@@ -2212,7 +2217,9 @@ async def contact_bulk_stage(
             lead.lost_at = now()
             from janus_api.crm.activities import close_follow_ups
 
-            await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
+            await close_follow_ups(
+                db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.", by=user_id
+            )
         record(
             db,
             "lead.updated",
@@ -2327,6 +2334,7 @@ async def add_note(
         lead_id=lead.id,
         deal_id=None,
         why=note.description[:500],
+        by=user_id,
         sources=("automation", "ai"),
         kinds=("call", "email"),
     )
@@ -2769,7 +2777,9 @@ async def bulk_stage(
         if data.stage == "lost" and old_stage != "lost":
             from janus_api.crm.activities import close_follow_ups
 
-            await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
+            await close_follow_ups(
+                db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.", by=user_id
+            )
         record(
             db,
             "lead.updated",

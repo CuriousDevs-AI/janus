@@ -92,6 +92,19 @@ async def test_winning_a_deal_withdraws_its_reminders_and_next_step(
     assert await _open_follow_ups(admin_engine, lead["id"]) == 0
     got = (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()
     assert got.get("nextFollowUpOn") is None
+    # The follow-up the rep wrote is not closed silently: they are told, and the history names it.
+    bell = (await client.get("/v1/notifications", headers=owner.headers)).json()["items"]
+    told = [e for e in bell if e["kind"] == "tasks_withdrawn"]
+    assert [(e["title"], e["link"]) for e in told] == [
+        ("1 follow-up closed: Deal won.", f"/deals/{deal['id']}?workspace=crm-sales")
+    ]
+    journey = (
+        await client.get(f"/v1/contacts/{lead['customerId']}/journey", headers=owner.headers)
+    ).json()
+    closed = [e for e in journey if e["action"] == "activity.withdrawn"]
+    assert [(e["title"], e["detail"]) for e in closed] == [
+        ("Follow-ups closed", f"{told[0]['body']} (Deal won)")
+    ]
 
 
 async def test_losing_a_lead_withdraws_its_reminders(
