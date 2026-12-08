@@ -1052,6 +1052,47 @@ async def test_a_deleted_lead_ends_its_runs_and_a_broken_run_never_holds_the_que
     assert after[int(fourth["id"])]["status"] == "completed"
 
 
+async def test_ending_a_deleted_leads_runs_reads_only_the_open_runs(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Tag at once",
+        {"type": "lead_created"},
+        [_step("tag", "add_tag", {"tagName": "Seen"})],
+    )
+    async with admin_engine.connect() as conn:
+        tx = await conn.begin()
+        # Years of finished runs: ending a deleted lead's runs must not read them.
+        tenant = await conn.scalar(
+            text("SELECT tenant_id FROM automation_workflows WHERE id = :w"), {"w": int(workflow)}
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO automation_executions (tenant_id, workflow_id, status, event)"
+                " SELECT :t, :w, 'completed', jsonb_build_object('lead_id', g)"
+                " FROM generate_series(1, 20000) g"
+            ),
+            {"t": tenant, "w": int(workflow)},
+        )
+        await conn.execute(text("ANALYZE automation_executions"))
+        plan = "\n".join(
+            row[0]
+            for row in await conn.execute(
+                text(
+                    "EXPLAIN SELECT id FROM automation_executions WHERE tenant_id = :t"
+                    " AND status IN ('queued', 'approved', 'waiting', 'pending_approval')"
+                    " AND event->>'lead_id' IN ('7') FOR UPDATE SKIP LOCKED"
+                ),
+                {"t": tenant},
+            )
+        )
+        assert "ix_automation_executions_open" in plan, plan
+        await tx.rollback()
+
+
 async def test_an_if_else_never_reads_a_field_hidden_from_the_person_it_runs_as(
     client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
 ) -> None:
