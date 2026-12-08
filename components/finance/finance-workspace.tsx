@@ -572,14 +572,13 @@ function GstView() {
 }
 
 /**
- * The balance sheet to date (plan §8.7 V2, Schedule III layout), the same on the Balance Sheet page and under Profit and
- * loss. Every figure comes from a record: cash at bank from the cash flow closing balance, cash in hand from the petty
- * cash float (top-ups less what was paid from it), receivables from invoices still owed,
- * stock at the item rate, payables from bills still owed, and GST payable from the GST on invoices less approved credit
- * notes and input tax. Equity is the share capital entered plus reserves and surplus (the profit to date). Fixed assets
- * are not in the books yet, so they are left out and any gap shows as the difference.
+ * The figures the Balance Sheet, Trial Balance and Financial Ratios are built from, worked out once so the three agree.
+ * Every figure comes from a record: cash at bank from the cash flow closing balance, cash in hand from the petty cash
+ * float (top-ups less what was paid from it), receivables from invoices still owed, stock at the item rate, payables
+ * from bills still owed, and GST from the GST on invoices less approved credit notes and input tax. `pnl.profit` is the
+ * profit to date before payroll; locked HR payroll runs are kept apart because the books do not record their payment.
  */
-function useBalanceSheet() {
+function useBookFigures() {
   const invoices = useFinanceStore((state) => state.invoices);
   const creditNotes = useFinanceStore((state) => state.creditNotes);
   const bills = useFinanceStore((state) => state.bills);
@@ -590,6 +589,8 @@ function useBalanceSheet() {
   const shareCapital = useFinanceStore((state) => state.shareCapital);
   const items = useOperationsStore((state) => state.items);
   const movements = useOperationsStore((state) => state.movements);
+  const payrollRuns = useHrPeopleStore((state) => state.payrollRuns);
+  const pnl = profitAndLoss(invoices, creditNotes, bills, expenses);
   const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
   const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
   // A top-up leaves the bank but stays the company's money, as cash in hand.
@@ -597,11 +598,26 @@ function useBalanceSheet() {
   const receivables = invoices.filter((i) => !i.cancelled).reduce((sum, i) => sum + dueAmount(i, creditNotes), 0);
   const stock = items.reduce((sum, item) => sum + stockOn(movements, item.id) * item.rate, 0);
   const payables = bills.reduce((sum, bill) => sum + Math.max(0, bill.amount - (bill.tds ?? 0) - bill.payments.reduce((paid, p) => paid + p.amount, 0)), 0);
+  const tdsPayable = bills.reduce((sum, b) => sum + (b.tds ?? 0), 0);
   const outputTax = invoices.filter((i) => !i.cancelled && !i.opening).reduce((sum, inv) => { const t = invoiceTotals(inv); return sum + t.cgst + t.sgst + t.igst; }, 0);
   const creditTax = creditNotes.filter((n) => n.status === "approved" && n.kind !== "write-off").reduce((sum, n) => { const inv = invoices.find((i) => i.id === n.invoiceId); if (!inv) return sum; const t = invoiceTotals(inv); return t.total > 0 ? sum + n.amount * ((t.cgst + t.sgst + t.igst) / t.total) : sum; }, 0);
-  const inputTax = expenses.reduce((sum, e) => sum + e.amount * (e.gstRate / 100), 0) + bills.filter((b) => !b.itcBlocked).reduce((sum, b) => sum + (b.gst ?? 0), 0);
+  const expenseTax = expenses.reduce((sum, e) => sum + e.amount * (e.gstRate / 100), 0);
+  const inputTax = expenseTax + bills.filter((b) => !b.itcBlocked).reduce((sum, b) => sum + (b.gst ?? 0), 0);
+  // Profit leaves all bill GST out of costs, so in a trial balance the GST on every bill, ITC blocked or not, is debited here.
+  const gstPaid = expenseTax + bills.reduce((sum, b) => sum + (b.gst ?? 0), 0);
   const gstPayable = Math.round((outputTax - creditTax - inputTax) * 100) / 100;
-  const reserves = profitAndLoss(invoices, creditNotes, bills, expenses).profit;
+  const lockedPayroll = payrollRuns.filter((r) => r.status === "locked").reduce((sum, r) => sum + r.net, 0);
+  return { pnl, shareCapital, cash, cashInHand, receivables, stock, payables, tdsPayable, outputTax, creditTax, gstPaid, gstPayable, lockedPayroll };
+}
+
+/**
+ * The balance sheet to date (plan §8.7 V2, Schedule III layout), the same on the Balance Sheet page and under Profit and
+ * loss. Equity is the share capital entered plus reserves and surplus (the profit to date). Fixed assets are not in the
+ * books yet, so they are left out and any gap shows as the difference.
+ */
+function useBalanceSheet() {
+  const { pnl, shareCapital, cash, cashInHand, receivables, stock, payables, gstPayable } = useBookFigures();
+  const reserves = pnl.profit;
   const equity = shareCapital + reserves;
   const liabilities = payables + gstPayable;
   const assets = cash + cashInHand + receivables + stock;
@@ -1469,44 +1485,22 @@ function DebitNotesView({ me }: { me: string }) {
 
 /** Trial balance: all account heads with their debit and credit totals. The difference must be zero when the books are balanced. */
 function TrialBalanceView() {
-  const invoices = useFinanceStore((state) => state.invoices);
-  const creditNotes = useFinanceStore((state) => state.creditNotes);
-  const bills = useFinanceStore((state) => state.bills);
-  const expenses = useFinanceStore((state) => state.expenses);
-  const bankEntries = useFinanceStore((state) => state.bankEntries);
-  const openingCash = useFinanceStore((state) => state.openingCash);
-  const topUps = useFinanceStore((state) => state.pettyCashTopUps);
-  const payrollRuns = useHrPeopleStore((state) => state.payrollRuns);
-  const shareCapital = useFinanceStore((state) => state.shareCapital);
-  const items = useOperationsStore((state) => state.items);
-  const movements = useOperationsStore((state) => state.movements);
-
-  const pnl = profitAndLoss(invoices, creditNotes, bills, expenses);
-  const live = invoices.filter((i) => !i.cancelled);
-  const receivable = live.reduce((s, i) => s + dueAmount(i, creditNotes), 0);
-  const payable = bills.reduce((s, b) => s + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
-  const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
-  const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
-  // A top-up leaves the bank but stays the company's money, as cash in hand.
-  const cashInHand = pettyCashBalance(topUps, expenses);
-  const stock = items.reduce((s, item) => s + stockOn(movements, item.id) * item.rate, 0);
-  const lockedPayroll = payrollRuns.filter((r) => r.status === "locked").reduce((s, r) => s + r.net, 0);
-  const tdsPayable = bills.reduce((s, b) => s + (b.tds ?? 0), 0);
-  const gstCollected = live.reduce((s, i) => { const t = invoiceTotals(i); return s + t.cgst + t.sgst + t.igst; }, 0);
-  const gstPaid = bills.reduce((s, b) => s + (b.gst ?? 0), 0) + expenses.reduce((s, e) => s + e.amount * (e.gstRate / 100), 0);
-  const reserves = pnl.profit - lockedPayroll;
+  const { pnl, shareCapital, cash, cashInHand, receivables, stock, payables, tdsPayable, outputTax, creditTax, gstPaid, lockedPayroll } = useBookFigures();
 
   type TbEntry = { account: string; group: string; debit: number; credit: number };
   const entries: TbEntry[] = [
     { account: "Cash & bank", group: "Assets", debit: Math.max(0, cash), credit: Math.max(0, -cash) },
     { account: "Cash in hand (petty cash)", group: "Assets", debit: cashInHand, credit: 0 },
-    { account: "Trade receivables", group: "Assets", debit: receivable, credit: 0 },
+    { account: "Trade receivables", group: "Assets", debit: receivables, credit: 0 },
     { account: "Inventory", group: "Assets", debit: stock, credit: 0 },
-    { account: "Trade payables", group: "Liabilities", debit: 0, credit: payable },
+    { account: "Trade payables", group: "Liabilities", debit: 0, credit: payables },
     { account: "TDS payable", group: "Liabilities", debit: 0, credit: tdsPayable },
-    { account: "GST payable (output − input)", group: "Liabilities", debit: gstPaid, credit: gstCollected },
+    { account: "GST payable (output − input)", group: "Liabilities", debit: gstPaid, credit: outputTax - creditTax },
+    // The books do not record paying a locked payroll run yet, so its net pay is still owed.
+    { account: "Salaries payable (locked payroll)", group: "Liabilities", debit: 0, credit: lockedPayroll },
     { account: "Share capital", group: "Equity", debit: 0, credit: shareCapital },
-    { account: "Reserves & surplus", group: "Equity", debit: reserves < 0 ? Math.abs(reserves) : 0, credit: reserves > 0 ? reserves : 0 },
+    // No Reserves & surplus line: the profit to date is the income and expense lines below. The Balance Sheet folds it
+    // into reserves; listing it here as well would count it twice.
     { account: "Sales revenue", group: "Income", debit: 0, credit: pnl.netSales },
     { account: "Cost of goods (bills)", group: "Expenses", debit: pnl.billCosts, credit: 0 },
     { account: "Operating expenses", group: "Expenses", debit: pnl.expenseCosts, credit: 0 },
@@ -1656,28 +1650,7 @@ function JournalEntriesView({ me }: { me: string }) {
 
 /** Financial ratios: key indicators a CFO monitors — liquidity, efficiency, profitability and leverage. */
 function FinancialRatiosView() {
-  const invoices = useFinanceStore((state) => state.invoices);
-  const creditNotes = useFinanceStore((state) => state.creditNotes);
-  const bills = useFinanceStore((state) => state.bills);
-  const expenses = useFinanceStore((state) => state.expenses);
-  const bankEntries = useFinanceStore((state) => state.bankEntries);
-  const openingCash = useFinanceStore((state) => state.openingCash);
-  const topUps = useFinanceStore((state) => state.pettyCashTopUps);
-  const shareCapital = useFinanceStore((state) => state.shareCapital);
-  const items = useOperationsStore((state) => state.items);
-  const movements = useOperationsStore((state) => state.movements);
-  const payrollRuns = useHrPeopleStore((state) => state.payrollRuns);
-
-  const pnl = profitAndLoss(invoices, creditNotes, bills, expenses);
-  const live = invoices.filter((i) => !i.cancelled);
-  const receivable = live.reduce((s, i) => s + dueAmount(i, creditNotes), 0);
-  const payable = bills.reduce((s, b) => s + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
-  const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
-  const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
-  // A top-up leaves the bank but stays the company's money, as cash in hand.
-  const cashInHand = pettyCashBalance(topUps, expenses);
-  const stock = items.reduce((s, item) => s + stockOn(movements, item.id) * item.rate, 0);
-  const lockedPayroll = payrollRuns.filter((r) => r.status === "locked").reduce((s, r) => s + r.net, 0);
+  const { pnl, shareCapital, cash, cashInHand, receivables: receivable, stock, payables: payable, lockedPayroll } = useBookFigures();
   const reserves = pnl.profit - lockedPayroll;
   const equity = shareCapital + reserves;
 
