@@ -583,6 +583,14 @@ async def test_erasure_takes_the_customer_off_their_quote_link_copies_and_histor
     link = f"/v1/public/quotes/{token}"
     seen = await client.get(link, headers={"User-Agent": "AshaPhone"})
     assert seen.status_code == 200 and "asha@rao.in" in seen.text
+    accepted = await client.post(
+        f"{link}/accept",
+        json={"name": "Asha Rao", "contact": "asha.personal@rao.in", "agree": True, "version": 1},
+    )
+    assert accepted.status_code == 200, accepted.text
+    phone = seen.json()["document"]["billTo"]["phone"]
+    before = await client.get(f"/v1/quotes/{quote['id']}/events", headers=owner.headers)
+    assert phone and phone in before.text
     [(contact,)] = [
         await _sql(
             admin_engine,
@@ -629,7 +637,18 @@ async def test_erasure_takes_the_customer_off_their_quote_link_copies_and_histor
         " FROM crm_quote_events WHERE quote_id = :q",
         q=int(quote["id"]),
     )
-    assert views[0] == 0 and views[1] >= 2
+    assert views[0] == 0 and views[1] >= 3
+    # No event keeps where the quote went or who accepted it, whoever recorded it.
+    kept = await _sql(
+        admin_engine,
+        "SELECT count(*) FROM crm_quote_events WHERE quote_id = :q"
+        " AND (details ?| ARRAY['email', 'name', 'contact'] OR (kind = 'sent' AND details ? 'to'))",
+        q=int(quote["id"]),
+    )
+    assert kept[0] == 0
+    history = await client.get(f"/v1/quotes/{quote['id']}/events", headers=owner.headers)
+    assert history.status_code == 200
+    assert not any(v in history.text for v in (phone, "Asha Rao", "asha.personal@rao.in"))
     # The history is still append-only outside an erasure.
     with pytest.raises(Exception, match="append-only"):
         await _sql(

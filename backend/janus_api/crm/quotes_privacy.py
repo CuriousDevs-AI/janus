@@ -3,7 +3,8 @@
 A quote that became an invoice keeps what the invoice needs. Every other quote loses its customer:
 the bill-to and ship-to on the quote and on every copy that was sent, the public link, the stored
 PDFs, the customer's e-signatures and signing codes. On every quote, the customer's views and
-signing steps keep no address, browser, name or email.
+signing steps keep no address, browser, name or email, and no event keeps where the
+quote was sent or who accepted it.
 """
 
 from typing import Any
@@ -47,11 +48,24 @@ async def erase_customer(
     # The events are append-only; this transaction may take the customer out of them.
     await db.execute(text("SELECT set_config('janus.erase', 'on', true)"))
     on_quotes = (CrmQuoteEvent.tenant_id == tenant_id, CrmQuoteEvent.quote_id.in_(quote_ids))
-    await db.execute(update(CrmQuoteEvent).where(*on_quotes).values(ip=None, user_agent=None))
+    # Whoever recorded it, an event keeps no address the quote went to or name it was accepted by
+    # (a sent event's `to`; elsewhere `to` is e.g. a line's new HSN code).
+    await db.execute(
+        update(CrmQuoteEvent)
+        .where(*on_quotes)
+        .values(
+            ip=None,
+            user_agent=None,
+            details=text(
+                "details - CASE WHEN kind = 'sent' THEN ARRAY['email', 'name', 'contact', 'to']"
+                " ELSE ARRAY['email', 'name', 'contact'] END"
+            ),
+        )
+    )
     await db.execute(
         update(CrmQuoteEvent)
         .where(*on_quotes, CrmQuoteEvent.actor_user_id.is_(None))
-        .values(actor_label="Customer", details=text("details - 'email'"))
+        .values(actor_label="Customer")
     )
     files: list[str] = []
     if not open_ids:
