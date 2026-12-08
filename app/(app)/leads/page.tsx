@@ -104,6 +104,8 @@ const LEAD_FILTERS = {
   grade: "all",
   sort: "newest",
   new: "",
+  // Go to… opens this page with ?add=lead or ?add=import, from here or any other page.
+  add: "",
 };
 
 export default function LeadsPage() {
@@ -212,12 +214,25 @@ export default function LeadsPage() {
     return () => controller.abort();
   }, [listKey, after, version, apiFilters, sortBy, perPage]);
 
-  // A link with ?new=1 (from a CRM Workspace) opens Add lead.
-  const addOpen = adding || (filters.new === "1" && canWrite);
+  // A link with ?new=1 (from a CRM Workspace) or ?add=lead (Go to…) opens Add lead; ?add=import
+  // opens the import for people who manage sources, as the Import button.
+  const canImport = can(session, "sources:manage");
+  const addOpen = adding || ((filters.new === "1" || filters.add === "lead") && canWrite);
   const setAddOpen = (open: boolean) => {
     setAdding(open);
-    if (!open && filters.new) setFilters({ new: null }, { replace: true });
+    if (!open && (filters.new || filters.add)) setFilters({ new: null, add: null }, { replace: true });
   };
+  const importOpen = importing || (filters.add === "import" && canImport);
+  const setImportOpen = (open: boolean) => {
+    setImporting(open);
+    if (!open && filters.add) setFilters({ add: null }, { replace: true });
+  };
+  // A link to the import for someone who can't import says who can, instead of doing nothing.
+  useEffect(() => {
+    if (filters.add !== "import" || canImport) return;
+    toast.error("Importing leads is for people who manage lead sources, such as the owner or an admin. Add leads one at a time, or ask them to import the file.", { id: "leads-import-refused" });
+    setFilters({ add: null }, { replace: true });
+  }, [filters.add, canImport, setFilters]);
 
   useEffect(() => {
     const onAdd = () => setAdding(true);
@@ -232,10 +247,6 @@ export default function LeadsPage() {
     window.addEventListener("janus:add-lead", onAdd);
     window.addEventListener("janus:import-leads", onImport);
     document.addEventListener("keydown", onKey);
-    // The command palette opens this page with ?add=lead or ?add=import.
-    const asked = new URLSearchParams(window.location.search).get("add");
-    if (canWrite && asked === "lead") window.setTimeout(onAdd, 0);
-    if (canWrite && asked === "import") window.setTimeout(onImport, 0);
     return () => { window.removeEventListener("janus:add-lead", onAdd); window.removeEventListener("janus:import-leads", onImport); document.removeEventListener("keydown", onKey); };
   }, [canWrite]);
 
@@ -438,7 +449,7 @@ export default function LeadsPage() {
                   Add lead
                 </Button>
                 {/* Importing creates many leads at once: a job for people who manage sources. */}
-                {can(session, "sources:manage") && (
+                {canImport && (
                   <Button size="sm" variant="secondary" onClick={() => setImporting(true)}>
                     <FileSpreadsheet className="size-3.5" />
                     Import
@@ -681,7 +692,7 @@ export default function LeadsPage() {
       </ListPager>
 
       <AddLeadDialog open={addOpen} onOpenChange={setAddOpen} onAdded={() => { pages.first(); setVersion((value) => value + 1); }} />
-      <GuidedImport open={importing} onOpenChange={setImporting} object="leads" crmId={multiCrm && crmId ? crmId : null} onDone={() => { pages.first(); setVersion((value) => value + 1); }} />
+      <GuidedImport open={importOpen} onOpenChange={setImportOpen} object="leads" crmId={multiCrm && crmId ? crmId : null} onDone={() => { pages.first(); setVersion((value) => value + 1); }} />
       <LeadDetailDrawer lead={drawerLead} open={Boolean(drawerLead)} onOpenChange={(open) => { if (!open) setDrawerLead(null); }} onUpdated={() => setVersion((value) => value + 1)} />
 
       <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
