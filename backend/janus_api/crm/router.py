@@ -1648,11 +1648,9 @@ async def list_web_forms(
     db: Db,
     crm_id: int | None = None,
 ) -> list[schemas.WebFormOut]:
-    return await web_forms.list_forms(
-        db,
-        actor.session.tenant_id,
-        crm_id=crm_id,
-    )
+    tenant_id = actor.session.tenant_id
+    scope = await crm_access.crm_scope(db, tenant_id, actor.user.id, actor.permissions, crm_id)
+    return await web_forms.list_forms(db, tenant_id, crm_id=crm_id, scope=scope)
 
 
 @router.post("/web-forms", response_model=schemas.WebFormOut, status_code=201)
