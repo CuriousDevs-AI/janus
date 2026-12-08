@@ -232,6 +232,35 @@ async def test_forecast_shows_commit_slipped_and_undated_and_agrees_on_target(
     assert f["targetAmount"] == "50000.00" and t["target"] == "50000.00"
 
 
+async def test_attainment_is_none_without_a_target_and_people_with_one_come_first(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    me = (await client.get("/v1/me", headers=owner.headers)).json()["user"]["id"]
+    # The company's month, not this machine's.
+    meta = (await client.get("/v1/crm/analytics/meta", headers=owner.headers)).json()
+    month = meta["today"][:7]
+    lead = await _lead(client, owner.headers, "att-1", "9000000901")
+    won = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Won order", "amount": "376000", "stage": "won"},
+    )
+    assert won.status_code == 200, won.text
+
+    reps = (await client.get(f"/v1/forecast/reps?period={month}", headers=owner.headers)).json()
+    assert [(r["ownerId"], r["attainmentPct"]) for r in reps] == [(str(me), None)]
+
+    goal = await client.post(
+        "/v1/targets",
+        headers=owner.headers,
+        json={"period": month, "targetAmount": "500000", "ownerId": str(me)},
+    )
+    assert goal.status_code in (200, 201), goal.text
+    reps = (await client.get(f"/v1/forecast/reps?period={month}", headers=owner.headers)).json()
+    assert [(r["ownerId"], r["attainmentPct"]) for r in reps] == [(str(me), "75.2")]
+
+
 async def test_workspaces_refuse_a_taken_name_and_count_what_each_person_sees(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

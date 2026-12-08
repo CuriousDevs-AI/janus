@@ -762,7 +762,8 @@ export interface RepAttainment {
   targetAmount: string;
   wonAmount: string;
   weightedPipeline: string;
-  attainmentPct: string;
+  /** null: no target for the month. */
+  attainmentPct: string | null;
 }
 
 export interface CustomFieldDef {

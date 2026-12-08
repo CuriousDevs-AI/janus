@@ -1232,7 +1232,8 @@ class RepAttainmentOut(BaseModel):
     name: str
     targetAmount: str
     wonAmount: str
-    attainmentPct: str
+    # None when the person has no target for the month: nothing to measure against.
+    attainmentPct: str | None
     weightedPipeline: str
 
 
