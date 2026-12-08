@@ -49,6 +49,7 @@ import {
   Workflow,
 } from "lucide-react";
 import type { WorkspaceId } from "@/lib/workspace-config";
+import { managesBusiness, seesBusiness } from "@/lib/access";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 
 export interface NavItem {
@@ -74,6 +75,38 @@ export function mayOpenItem(required: NavItem["requiredPermission"], permissions
 export interface NavSection {
   title: string;
   items: NavItem[];
+}
+
+/**
+ * The menu item a page belongs to: the page is its page (or one that lives under it) and every
+ * parameter in its link is on the page; parameters a page adds itself (a chat, an open task, a
+ * tab, filters) do not count against it. When two items fit (Quotes and Quote Settings, HR
+ * Overview and Employees) the most specific one wins.
+ */
+export function navItemFor(sections: NavSection[], pathname: string, searchParams: { get(key: string): string | null }): NavItem | undefined {
+  const under = (path: string) => pathname === path || pathname.startsWith(`${path}/`);
+  const ignored = new Set(["workspace", "period", "company", "preview", "add"]);
+  function score(item: NavItem): number {
+    const [itemPath, itemQuery] = item.href.split("?");
+    // A page that lives under the item (Products under Quote Settings) belongs to it.
+    const also = item.alsoFor?.find(under);
+    if (also) return also.length * 10;
+    if (!under(itemPath)) return -1;
+    let matched = 0;
+    for (const [key, value] of new URLSearchParams(itemQuery ?? "").entries()) {
+      if (ignored.has(key)) continue;
+      if (searchParams.get(key) !== value) return -1;
+      matched += 1;
+    }
+    return itemPath.length * 10 + matched;
+  }
+  let best: NavItem | undefined;
+  let bestScore = -1;
+  for (const item of sections.flatMap((section) => section.items)) {
+    const itemScore = score(item);
+    if (itemScore > bestScore) { best = item; bestScore = itemScore; }
+  }
+  return best;
 }
 
 /** CRM navigation stays on the existing routes and is never duplicated. */
@@ -431,6 +464,16 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
     aiAutomationSection("it-infrastructure"),
   ],
 };
+
+/** Whether a person may open a Business Management page: the workspace, and the permission of the
+ * menu item the page belongs to. Other pages (setup, the AI key) are the Owner's and admins';
+ * /business and its old addresses (/business/overview) only lead on to a page that checks itself. */
+export function mayOpenBusinessPage(pathname: string, searchParams: { get(key: string): string | null }, permissions: string[]) {
+  if (!seesBusiness(permissions)) return false;
+  const item = navItemFor(businessNavSections, pathname, searchParams);
+  if (item) return mayOpenItem(item.requiredPermission, permissions);
+  return pathname === "/business" || pathname.startsWith("/business/") || managesBusiness(permissions);
+}
 
 export function getNavSectionsForWorkspace(workspaceId: WorkspaceId): NavSection[] {
   if (workspaceId === "crm-sales") return crmNavSections;

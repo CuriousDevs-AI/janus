@@ -45,4 +45,23 @@ test.describe("Each department can work in its own workspace", () => {
     await expect(rohan.page).not.toHaveURL(/\/portfolio/);
     await rohan.context.close();
   });
+
+  test("an old Business address opens its page for the Owner and says why to anyone else", async ({ browser }) => {
+    const vikram = await signIn(browser, "vikram");
+    await open(vikram.page, "/business/overview");
+    await expect(vikram.page).toHaveURL(/view=overview/);
+    await expect(vikram.page.locator("main")).toContainText("Business Overview");
+    await vikram.context.close();
+
+    const arjun = await signIn(browser, "arjun");
+    for (const url of ["/business/overview", "/business/developers", "/settings", "/approvals"]) {
+      await open(arjun.page, url);
+      await expect(arjun.page.locator("main"), url).toContainText("Business Management is for the Owner and admins");
+      await expect(arjun.page.locator("main").getByRole("link", { name: /^Back to / })).toBeVisible();
+    }
+    await open(arjun.page, "/no-such-page");
+    await expect(arjun.page.locator("main")).toContainText("There is no page at this address");
+    await expect(arjun.page.locator("nav").getByRole("link", { name: "Leads" })).toBeVisible();
+    await arjun.context.close();
+  });
 });

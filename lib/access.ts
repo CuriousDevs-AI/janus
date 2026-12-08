@@ -22,9 +22,15 @@ export function managesBusiness(permissions: string[]) {
   return has(permissions, "workspaces:manage") || has(permissions, "settings:manage");
 }
 
+/** Who Business Management opens for; each of its pages still needs the permission its menu item
+ * names. */
+export function seesBusiness(permissions: string[]) {
+  return managesBusiness(permissions);
+}
+
 export function mayOpenWorkspace(id: string, permissions: string[]) {
   if (id === "team-chat") return true;
-  if (id === "business") return managesBusiness(permissions);
+  if (id === "business") return seesBusiness(permissions);
   // People managers see HR & People for the company's people, without their own HR record.
   if (id === "hr-people" && has(permissions, "members:manage")) return true;
   const required = WORKSPACE_PERMISSION[id];

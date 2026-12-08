@@ -8,13 +8,16 @@ import {
   type WorkspaceId,
 } from "@/lib/workspace-config";
 import { useSession } from "@/components/auth/session-provider";
-import { homeForPermissions, homeWorkspace, managesBusiness, mayOpenWorkspace, seesPortfolio } from "@/lib/access";
+import { homeForPermissions, homeWorkspace, mayOpenWorkspace, seesPortfolio } from "@/lib/access";
+import { mayOpenBusinessPage } from "@/lib/nav-config";
 import { scoped } from "@/lib/company";
 
 interface WorkspaceContextValue {
   workspaceId: WorkspaceId;
   workspace: ReturnType<typeof getWorkspaceDefinition>;
   selectWorkspace: (workspaceId: WorkspaceId, href?: string) => void;
+  /** A Business Management page this person may not open: the shell says why, in their own menus. */
+  businessRefused: boolean;
 }
 
 const WorkspaceContext = React.createContext<WorkspaceContextValue | null>(null);
@@ -61,10 +64,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     ? queryWorkspace
     : workspaceFromPath(pathname);
   // Someone the Portfolio is not shared with keeps their own workspace's menus on its page (which
-  // refuses them), never the Owner's Portfolio menu; so does someone on /business who does not
-  // manage the business (that page says why, instead of sending them away unexplained).
+  // refuses them), never the Owner's Portfolio menu; so does someone on a Business Management page
+  // their role does not open (the shell says why, instead of sending them away unexplained).
   const home = homeWorkspace(session.permissions);
-  const refused = (asked === "portfolio" && !seesPortfolio(session.tenants)) || (pathname === "/business" && !managesBusiness(session.permissions));
+  const businessRefused = asked === "business" && !mayOpenBusinessPage(pathname, searchParams, session.permissions);
+  const refused = (asked === "portfolio" && !seesPortfolio(session.tenants)) || businessRefused;
   const workspaceId: WorkspaceId = refused && isWorkspaceId(home) ? home : asked;
 
   const selectWorkspace = React.useCallback(
@@ -83,8 +87,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   }, [pathname, refused, workspaceId]);
 
   const value = React.useMemo(
-    () => ({ workspaceId, workspace: getWorkspaceDefinition(workspaceId), selectWorkspace }),
-    [selectWorkspace, workspaceId],
+    () => ({ workspaceId, workspace: getWorkspaceDefinition(workspaceId), selectWorkspace, businessRefused }),
+    [selectWorkspace, workspaceId, businessRefused],
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

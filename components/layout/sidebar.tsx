@@ -18,6 +18,7 @@ import {
   appendWorkspace,
   getNavSectionsForWorkspace,
   mayOpenItem,
+  navItemFor,
   type NavItem,
   type NavSection,
 } from "@/lib/nav-config";
@@ -130,37 +131,8 @@ export function SidebarNav({
     })
     .filter((section) => section.items.length > 0);
 
-  // A menu item is lit when the page is its page and every parameter in its link is on the page;
-  // parameters a page adds itself (a chat, an open task, a tab, filters) do not unlight it. When two
-  // items fit (Quotes and Quote Settings, HR Overview and Employees) the most specific one wins.
-  function matchScore(item: NavItem): number {
-    const [itemPath, itemQuery] = item.href.split("?");
-    const under = (path: string) => pathname === path || pathname.startsWith(`${path}/`);
-    // A page that lives under the item (Products under Quote Settings) lights it.
-    const also = item.alsoFor?.find(under);
-    if (also) return also.length * 10;
-    if (!under(itemPath)) return -1;
-    const params = new URLSearchParams(itemQuery ?? "");
-    const ignored = new Set(["workspace", "period", "company", "preview", "add"]);
-    let matched = 0;
-    for (const [key, value] of params.entries()) {
-      if (ignored.has(key)) continue;
-      if (searchParams.get(key) !== value) return -1;
-      matched += 1;
-    }
-    return itemPath.length * 10 + matched;
-  }
-  const activeHref = (() => {
-    let best: string | null = null;
-    let bestScore = -1;
-    for (const section of visibleSections) {
-      for (const item of section.items) {
-        const score = matchScore(item);
-        if (score > bestScore) { best = item.href; bestScore = score; }
-      }
-    }
-    return best;
-  })();
+  // A menu item is lit when the page is its page; the most specific item wins.
+  const activeHref = navItemFor(visibleSections, pathname, searchParams)?.href ?? null;
   function isActive(item: NavItem) {
     return item.href === activeHref;
   }
