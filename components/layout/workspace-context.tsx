@@ -8,7 +8,7 @@ import {
   type WorkspaceId,
 } from "@/lib/workspace-config";
 import { useSession } from "@/components/auth/session-provider";
-import { homeWorkspace, seesPortfolio } from "@/lib/access";
+import { homeWorkspace, managesBusiness, seesPortfolio } from "@/lib/access";
 
 interface WorkspaceContextValue {
   workspaceId: WorkspaceId;
@@ -41,9 +41,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     ? queryWorkspace
     : workspaceFromPath(pathname);
   // Someone the Portfolio is not shared with keeps their own workspace's menus on its page (which
-  // refuses them), never the Owner's Portfolio menu.
+  // refuses them), never the Owner's Portfolio menu; so does someone on /business who does not
+  // manage the business (that page says why, instead of sending them away unexplained).
   const home = homeWorkspace(session.permissions);
-  const workspaceId: WorkspaceId = asked === "portfolio" && !seesPortfolio(session.tenants) && isWorkspaceId(home) ? home : asked;
+  const refused = (asked === "portfolio" && !seesPortfolio(session.tenants)) || (pathname === "/business" && !managesBusiness(session.permissions));
+  const workspaceId: WorkspaceId = refused && isWorkspaceId(home) ? home : asked;
 
   const selectWorkspace = React.useCallback(
     (nextWorkspaceId: WorkspaceId, href?: string) => {
