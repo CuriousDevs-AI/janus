@@ -96,6 +96,10 @@ test.describe("Shalini, the Head of HR, builds the organisation", () => {
     await expectToast(shalini.page, /Kavya Menon added/);
     await open(shalini.page, workspaceUrl(HR, "onboarding"));
     await expectVisibleText(shalini.page, "Kavya Menon");
+    // Dated from the joining day: the offer a week before it, the laptop on it, payroll a week after.
+    const due = async () => ((await api("shalini", "GET", "/hr/records")).records.onboarding as { data: { employeeName: string; title: string; dueAt: string } }[])
+      .filter((item) => item.data.employeeName === "Kavya Menon").map((item) => `${item.data.title}: ${item.data.dueAt}`);
+    await expect.poll(due).toEqual(expect.arrayContaining([`Send offer and employment agreement: ${day(3)}`, `Set up laptop, email and workspace access: ${day(10)}`, `Create payroll profile: ${day(17)}`]));
     await shalini.context.close();
   });
 

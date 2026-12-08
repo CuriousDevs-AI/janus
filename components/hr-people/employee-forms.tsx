@@ -12,9 +12,9 @@ import { useHrCareerStore } from "@/lib/stores/hr-career-store";
 import { actorDisplayName } from "@/lib/hr-people-access";
 import { changeLines, kindLabels, subordinatesOf } from "@/lib/hr-career";
 import { nextEmployeeIds, normalisePhone, parseDate, todayIst } from "@/lib/hr-import";
-import { standardTasks } from "@/components/hr-people/onboarding";
+import { standardChecklist } from "@/lib/hr-onboarding";
 import { HrField, HrModal, hrDate, hrInputClass } from "@/components/hr-people/operations-ui";
-import type { HrEmployee, HrOnboardingTask } from "@/lib/types";
+import type { HrEmployee } from "@/lib/types";
 
 const palette = ["#2563eb", "#7c3aed", "#0891b2", "#059669", "#d97706", "#dc2626", "#db2777", "#4f46e5"];
 const typeOptions: [HrEmployee["employmentType"], string][] = [["full_time", "Full time"], ["part_time", "Part time"], ["contract", "Contract"]];
@@ -59,10 +59,7 @@ export function EmployeeFormDialog({ employee, actorId, onClose }: { employee?: 
       const onboarding = form.checklist || joining > today;
       const created: HrEmployee = { id, name: form.name.trim(), email, phone: phone || "", title: form.title.trim(), department: form.department.trim(), branch: form.branch.trim(), managerId: form.managerId || null, managerName: manager?.name ?? null, status: onboarding ? "onboarding" : "active", employmentType: form.type, joiningDate: joining, location: form.branch.trim(), avatarColor: palette[employees.length % palette.length], birthDate: form.birthDate || undefined, salaryMonthly: salary, onboardingPercent: onboarding ? 0 : 100, documentsDue: onboarding ? 3 : 0 };
       addEmployee(created);
-      if (form.checklist) {
-        const start = new Date(`${joining > today ? joining : today}T12:00:00`);
-        standardTasks.forEach((item) => { const due = new Date(start); due.setDate(due.getDate() + item.days); const task: HrOnboardingTask = { id: `onb-${crypto.randomUUID()}`, employeeId: id, employeeName: created.name, title: item.title, ownerRole: item.ownerRole, status: "todo", dueAt: due.toLocaleDateString("en-CA") }; addOnboardingTask(task); });
-      }
+      if (form.checklist) standardChecklist(created).forEach(addOnboardingTask);
       log({ recordId: id, actorId, action: "employee_added", reason: `${actor} added ${created.name}${form.checklist ? " with an onboarding checklist" : ""}` });
       toast.success(`${created.name} added as ${id.toUpperCase()}.${form.checklist ? " Their onboarding checklist is ready." : ""}`);
     }
