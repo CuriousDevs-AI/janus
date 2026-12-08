@@ -23,6 +23,7 @@ from janus_api.business.models import (
     AutomationWorkflowVersion,
     BusinessWorkspace,
 )
+from janus_api.business.overview import FAILED
 from janus_api.business.templates import TEMPLATES
 from janus_api.core.deps import Db, request_ip, require, require_any
 from janus_api.core.errors import ApiError
@@ -51,7 +52,6 @@ MODULE_LABELS = {
 # Runs that are not a real run of a published workflow: never counted.
 NOT_RUNS = ("dry_run", "test")
 WAITING = ("pending_approval", "waiting")
-FAILED = ("failed", "refused")
 LINKS = {
     "quote_id": "/quotes?quote={}",
     "deal_id": "/deals/{}",

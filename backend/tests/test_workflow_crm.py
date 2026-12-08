@@ -576,6 +576,16 @@ async def test_a_failed_run_tells_its_owner_and_can_be_retried_once_fixed(
     assert "cannot assign leads" in notice["message"]
     failures = await _runs(client, owner.headers, workflow, status="failed")
     assert [run["id"] for run in failures] == [failed["id"]]
+    # The Advisor's incidents name the workflow, how many runs failed and why, from the server.
+    advice = (await client.get("/v1/business/advisor", headers=owner.headers)).json()
+    assert advice["failedRuns"] == [
+        {
+            "workflowId": workflow,
+            "name": "Assign to owner",
+            "count": 1,
+            "reason": "Step 1 failed: The person this run acts for cannot assign leads.",
+        }
+    ]
 
     restored = await client.patch(
         f"/v1/members/{priya['id']}", headers=owner.headers, json={"role": "manager"}

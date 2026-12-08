@@ -16,7 +16,6 @@ import { areaNames, measured, planTitle, readPlan, type AdvisorOut, type Finding
 import type { PortfolioCompany, PortfolioKnowledgeItem } from "@/features/portfolio/types";
 import {  } from "@/lib/format";
 
-type Run = { id: string; workflowId: string; status: string; createdAt: string; result: Record<string, unknown> };
 const dot = { red: "bg-danger", amber: "bg-warning", green: "bg-success" } as const;
 const tone = { high: "text-danger", medium: "text-warning", low: "text-muted-foreground" } as const;
 const word = { high: "Needs you now", medium: "Needs you soon", low: "Worth a look" } as const;
@@ -33,19 +32,16 @@ export function Advisor({ company }: { company: PortfolioCompany }) {
   const list = advice.data?.findings ?? [];
   const status = advice.data?.areas ?? [];
   const knowledge = usePortfolioApi<PortfolioKnowledgeItem[]>("/portfolio/knowledge");
-  const runs = useApi<Run[]>("/business/automations/executions");
   const owner = useRoles().owns(company);
   const [saving, setSaving] = React.useState<string | null>(null);
 
   const commitments = (knowledge.data ?? []).filter((item) => item.companyId === company.id && item.status === "approved").flatMap((item) => { const plan = readPlan(item.title); return plan ? [{ ...plan, item }] : []; });
   const committed = new Set(commitments.map((entry) => entry.id));
   const plan = list.filter((item) => !committed.has(item.id)).slice(0, 5);
-  const weekAgo = addDays(todayIst(), -7);
-  const failed = (runs.data ?? []).filter((run) => run.status === "failed" && run.createdAt.slice(0, 10) >= weekAgo);
   const incidents = [
     ...company.compliance.filter((item) => item.status === "overdue").map((item) => ({ key: item.key, text: `${item.label} for ${item.period} was due ${day(item.dueOn)} and is not recorded as filed.`, href: `/portfolio?view=compliance&company=${company.id}` })),
     ...(company.support?.urgent ? [{ key: "urgent", text: `${company.support.urgent} urgent support ticket${company.support.urgent === 1 ? " is" : "s are"} open.`, href: "/workspace/customer-support?view=tickets" }] : []),
-    ...failed.map((run) => ({ key: run.id, text: `A workflow run failed on ${day(run.createdAt.slice(0, 10))}${typeof run.result.error === "string" ? `: ${run.result.error}` : "."}`, href: `/automations/${run.workflowId}?workspace=business&tab=runs` })),
+    ...(advice.data?.failedRuns ?? []).map((item) => ({ key: `runs-${item.workflowId}`, text: `${item.count} ${item.count === 1 ? "run" : "runs"} of “${item.name}” failed${item.reason ? `: ${item.reason}` : "."}`, href: `/automations/${item.workflowId}?workspace=business&tab=runs` })),
   ];
 
   async function commit(finding: Finding) {

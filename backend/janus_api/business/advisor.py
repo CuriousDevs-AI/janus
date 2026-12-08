@@ -76,10 +76,21 @@ class AreaStatus(BaseModel):
     reason: str
 
 
+class FailedWorkflow(BaseModel):
+    """A workflow whose runs failed this week: how many, and why the latest one failed."""
+
+    workflowId: str
+    name: str
+    count: int
+    reason: str
+
+
 class AdvisorOut(BaseModel):
     company: str
     areas: list[AreaStatus]
     findings: list[Finding]
+    # Workflows whose runs failed in the last seven days, the most first.
+    failedRuns: list[FailedWorkflow] = []
 
 
 def _n(value: str | None) -> Decimal:

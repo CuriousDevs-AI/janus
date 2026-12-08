@@ -5,7 +5,7 @@ their own role when it is sent, so the email never says more than they could see
 member who has left, or whose role does not include the report, is skipped and the page says so.
 """
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
-from janus_api.business.advisor import AdvisorOut, advise
+from janus_api.business import overview as business_overview
+from janus_api.business.advisor import AdvisorOut, FailedWorkflow, advise
 from janus_api.business.models import ReportPins, ReportSchedule, SavedReport
 from janus_api.business.report_figures import (
     AGENT_NAMES,
@@ -38,6 +39,7 @@ from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.org.models import Membership
 from janus_api.portfolio import schemas as portfolio
+from janus_api.portfolio.periods import today_ist
 
 router = APIRouter(prefix="/v1", tags=["Business reports"])
 Reports = Annotated[Actor, Depends(require("reports:read"))]
@@ -182,7 +184,16 @@ async def read_advisor(actor: Reports, db: Db) -> AdvisorOut:
     seen = await current(db, actor.user.id, actor.session.tenant_id, "month")
     if seen is None:
         raise ApiError("forbidden", "Your role does not include this company's figures.", 403)
-    return advise(*seen)
+    out = advise(*seen)
+    # The week's incidents: failed workflow runs, by workflow, counted in the database.
+    week = datetime.combine(today_ist() - timedelta(days=7), time(), IST)
+    out.failedRuns = [
+        FailedWorkflow(
+            workflowId=str(item.workflow_id), name=item.name, count=item.count, reason=item.reason
+        )
+        for item in await business_overview.failed_runs(db, actor.session.tenant_id, week)
+    ]
+    return out
 
 
 class PreviewOut(BaseModel):
