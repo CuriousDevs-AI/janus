@@ -22,10 +22,11 @@ export function managesBusiness(permissions: string[]) {
   return has(permissions, "workspaces:manage") || has(permissions, "settings:manage");
 }
 
-/** Who Business Management opens for; each of its pages still needs the permission its menu item
- * names. */
+/** Business Management opens for those who manage the business and for roles given the company's
+ * figures (reports:read: Business Overview and Business Reports, as a Finance manager has); each of
+ * its pages still needs the permission its menu item names. */
 export function seesBusiness(permissions: string[]) {
-  return managesBusiness(permissions);
+  return managesBusiness(permissions) || has(permissions, "reports:read");
 }
 
 export function mayOpenWorkspace(id: string, permissions: string[]) {

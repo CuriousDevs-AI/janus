@@ -64,4 +64,17 @@ test.describe("Each department can work in its own workspace", () => {
     await expect(arjun.page.locator("nav").getByRole("link", { name: "Leads" })).toBeVisible();
     await arjun.context.close();
   });
+
+  test("the Finance manager opens the Business pages her role is for, and no others", async ({ browser }) => {
+    const meera = await signIn(browser, "meera");
+    await open(meera.page, "/business/overview");
+    await expect(meera.page).toHaveURL(/view=overview/);
+    await expect(meera.page.locator("main")).toContainText("Business Overview");
+    const nav = meera.page.locator("nav");
+    for (const name of ["Business Overview", "Approvals", "Business Reports"]) await expect(nav.getByRole("link", { name })).toBeVisible();
+    for (const name of ["People & Access", "Workspaces", "Audit Logs", "Backups & sandbox", "Developers / API"]) await expect(nav.getByRole("link", { name })).toHaveCount(0);
+    await open(meera.page, "/settings?tab=team&workspace=business");
+    await expect(meera.page.locator("main")).toContainText("People & Access is for the Owner and admins");
+    await meera.context.close();
+  });
 });
