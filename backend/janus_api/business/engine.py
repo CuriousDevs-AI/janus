@@ -28,7 +28,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -44,6 +44,9 @@ from janus_api.business.models import (
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
+
+if TYPE_CHECKING:
+    from janus_api.crm.models import Lead
 
 log = logging.getLogger("janus")
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -2233,9 +2236,36 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     }
 
 
+async def task_deal_id(db: AsyncSession, call: StepCall, lead: "Lead") -> int | None:
+    """The deal an open task added by this run goes on, read as the records are now, or Skipped.
+
+    A run can reach a task minutes after it began (an AI step, a wait). Nobody is asked to act on
+    a decided lead or deal, and a lead converted since has its task on the deal. Every workflow
+    path that adds an open CRM task (the activity step, AI drafts) asks here first."""
+    from janus_api.crm.models import Deal
+
+    if lead.stage == "lost":
+        raise Skipped("record_closed", "Lead is lost; no task added.")
+    deal_id = call.record.refs.get("deal_id")
+    deal = await db.scalar(
+        select(Deal)
+        .where(
+            Deal.tenant_id == call.run.tenant_id,
+            Deal.id == deal_id if deal_id else Deal.lead_id == lead.id,
+        )
+        .order_by(Deal.id.desc())
+        .limit(1)
+    )
+    if deal is None:
+        return deal_id if isinstance(deal_id, int) else None
+    if deal.stage in ("won", "lost"):
+        raise Skipped("record_closed", f"Deal is {deal.stage}; no task added.")
+    return deal.id
+
+
 async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     """Log a CRM activity (call, meeting, email, task, note) on the run's lead."""
-    from janus_api.crm.models import Activity, Deal, Lead
+    from janus_api.crm.models import Activity, Lead
 
     if "leads:write" not in call.who.permissions:
         raise StepError("forbidden", "The person this run acts for cannot write to leads.")
@@ -2254,25 +2284,7 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     due_days = call.config.get("dueInDays")
     days = int(due_days) if isinstance(due_days, int) and 0 <= due_days <= 365 else 0
     logged = kind == "note"
-    deal_id = call.record.refs.get("deal_id")
-    if not logged:
-        # A run can reach this step minutes after it began (an AI step, a wait): the task follows
-        # the record as it is now. Nobody is asked to call about a decided lead or deal, and a
-        # lead converted since goes on to its deal.
-        if lead.stage == "lost":
-            raise Skipped("record_closed", "Lead is lost; no task added.")
-        deal = await db.scalar(
-            select(Deal)
-            .where(
-                Deal.tenant_id == call.run.tenant_id,
-                Deal.id == deal_id if deal_id else Deal.lead_id == lead.id,
-            )
-            .order_by(Deal.id.desc())
-            .limit(1)
-        )
-        if deal is not None and deal.stage in ("won", "lost"):
-            raise Skipped("record_closed", f"Deal is {deal.stage}; no task added.")
-        deal_id = deal.id if deal is not None else deal_id
+    deal_id = call.record.refs.get("deal_id") if logged else await task_deal_id(db, call, lead)
     for_whom = await _user_name(db, lead.owner_id or call.who.user_id)
     due = None if logged else await _working_due(db, call.run.tenant_id, now(), days)
     if call.test:

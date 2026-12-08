@@ -57,6 +57,7 @@ from janus_api.business.engine import (
     _fill,
     _user_name,
     _working_due,
+    task_deal_id,
 )
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
@@ -787,6 +788,10 @@ async def save_draft(
     if row is None:
         raise StepError("record_missing", "The lead no longer exists.")
     lead, customer = row
+    # A note is history and is kept as asked; a task follows the record as it is now.
+    deal_id = (
+        await task_deal_id(db, call, lead) if keep == "task" else call.record.refs.get("deal_id")
+    )
     word = CHANNEL_WORDS.get(channel, "message")
     owner = await _user_name(db, lead.owner_id or call.who.user_id)
     short = body[:120] + ("…" if len(body) > 120 else "")
@@ -812,7 +817,7 @@ async def save_draft(
         subject=title[:500],
         description=(f"Subject: {subject}\n\n" if subject else "") + body,
         lead_id=lead_id,
-        deal_id=call.record.refs.get("deal_id"),
+        deal_id=deal_id,
         contact_id=lead.contact_id,
         owner_id=call.who.user_id,
         assigned_to=lead.owner_id or call.who.user_id,
