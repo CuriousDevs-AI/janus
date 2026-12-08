@@ -355,3 +355,9 @@ export function safeHome(value: string | null | undefined, fallback = "/leads"):
   if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || value.length > 300) return fallback;
   return value;
 }
+
+/** Whether a person has an offline copy to keep: today's tasks and leads are CRM lists, which need
+ * leads:read_own (the server refuses them otherwise). */
+export function keepsOfflineLists(permissions: string[]) {
+  return permissions.includes("*") || permissions.includes("leads:read_own");
+}
