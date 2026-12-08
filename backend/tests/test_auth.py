@@ -385,3 +385,40 @@ async def test_a_stranger_cannot_lock_the_owner_out_and_spread_guesses_stay_slow
     async with _from("10.0.0.1") as stranger:
         again = {"email": account.email, "password": NEW_PASSWORD}
         assert (await stranger.post("/v1/auth/login", json=again)).status_code == 200
+
+
+async def test_paced_guessing_never_keeps_the_owner_out(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    account = await signup(client, mailbox)
+    right = {"email": account.email, "password": PASSWORD}
+
+    async def guess(address: str) -> None:
+        async with _from(address) as stranger:
+            wrong = {"email": account.email, "password": "wrong-value"}
+            assert (await stranger.post("/v1/auth/login", json=wrong)).status_code == 401
+
+    async def later() -> None:
+        async with admin_engine.begin() as db:
+            await db.execute(
+                text("UPDATE login_attempts SET updated_at = updated_at - interval '31 seconds'")
+            )
+
+    for n in range(1, 6):
+        for _ in range(4):
+            await guess(f"10.0.0.{n}")
+    # 31 seconds after the last wrong guess, a first try from a new address is not spaced by
+    # its own new count.
+    await later()
+    async with _from("10.0.0.98") as fresh:
+        assert (await fresh.post("/v1/auth/login", json=right)).status_code == 200
+
+    # One guess every 30 seconds: a new address waits and is told the way out; the address the
+    # owner signed in from before (the signup) gets in.
+    await later()
+    await guess("10.0.0.1")
+    async with _from("10.0.0.99") as unknown:
+        slowed = await unknown.post("/v1/auth/login", json=right)
+    assert slowed.status_code == 429
+    assert "Forgot password" in slowed.json()["error"]["message"]
+    assert (await client.post("/v1/auth/login", json=right)).status_code == 200
