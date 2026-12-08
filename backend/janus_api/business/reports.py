@@ -433,8 +433,8 @@ async def send_now(schedule_id: int, actor: Reports, db: Db) -> ScheduleOut:
         for user in row.recipients
         if user in members
     ]
-    await deliver(db, row, recipients)
+    sent = await deliver(db, row, recipients)
     await set_context(db, user_id=actor.user.id, tenant_id=actor.session.tenant_id)
-    if row.last_sent_at is None and row.last_problem:
+    if not sent and row.last_problem:
         raise ApiError("not_sent", row.last_problem, 422)
     return _schedule_out(row, members)

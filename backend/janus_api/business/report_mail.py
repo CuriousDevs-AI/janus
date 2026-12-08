@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from janus_api.backup import sandbox
 from janus_api.business.models import ReportSchedule
 from janus_api.business.report_figures import (
     AGENT_NAMES,
@@ -170,8 +171,12 @@ def message(
     return f"{title} · {company}", "\n".join(lines)
 
 
-async def deliver(db: AsyncSession, row: ReportSchedule, recipients: list[dict[str, Any]]) -> None:
-    """Emails each recipient the report as their own role sees it, and records what happened."""
+async def deliver(db: AsyncSession, row: ReportSchedule, recipients: list[dict[str, Any]]) -> int:
+    """Emails each recipient the report as their own role sees it, records what happened, and
+    returns how many it reached. A sandbox company sends nothing, and says so."""
+    if await sandbox.is_sandbox(db, row.tenant_id):
+        row.last_problem = sandbox.NOT_SENT
+        return 0
     problems: list[str] = []
     sent = 0
     for person in recipients:
@@ -225,6 +230,7 @@ async def deliver(db: AsyncSession, row: ReportSchedule, recipients: list[dict[s
     row.last_problem = ("Not sent to " + "; ".join(problems) + ".")[:500] if problems else None
     if not sent and not problems:
         row.last_problem = "Nobody on it is still in the business."
+    return sent
 
 
 async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:

@@ -111,6 +111,49 @@ async def test_reports_keep_saved_reports_pins_and_schedules(
     assert after[0]["lastProblem"] is None and after[0]["lastSentAt"] is not None
 
 
+async def test_a_sandbox_sends_no_report_and_says_why(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    from janus_api.backup.sandbox import NOT_SENT
+
+    owner = await signup(client, mailbox)
+    me = await _user_id(client, owner.headers, "owner@example.com")
+    ids = []
+    for report in ("sales-summary", "receivables-aging"):
+        made = await client.post(
+            "/v1/business/reports/schedules",
+            headers=owner.headers,
+            json={"report": report, "frequency": "weekly", "recipients": [me]},
+        )
+        assert made.status_code == 201, made.text
+        ids.append(made.json()["id"])
+    async with admin_engine.begin() as connection:
+        await connection.execute(
+            text("INSERT INTO company_sandboxes (tenant_id, source_tenant_id) VALUES (:t, :t)"),
+            {"t": owner.tenant_id},
+        )
+    for schedule in ids:
+        refused = await client.post(
+            f"/v1/business/reports/schedules/{schedule}/send", headers=owner.headers
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["error"]["message"] == NOT_SENT
+
+    async with admin_engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE business_report_schedules SET next_due_at = now() - interval '1 minute'")
+        )
+    engine = create_async_engine(os.environ["JANUS_TEST_WORKER_URL"])
+    try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        assert await report_once(factory) and await report_once(factory)
+    finally:
+        await engine.dispose()
+    assert not [subject for _, subject, _ in mailbox.messages if "·" in subject]
+    after = (await client.get("/v1/business/reports/schedules", headers=owner.headers)).json()
+    assert [(item["lastProblem"], item["lastSentAt"]) for item in after] == [(NOT_SENT, None)] * 2
+
+
 def test_every_report_and_agent_can_be_saved_and_scheduled() -> None:
     from typing import get_args
 
