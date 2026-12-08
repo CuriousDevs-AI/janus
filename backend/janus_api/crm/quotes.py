@@ -656,7 +656,7 @@ async def outputs(
         if people
         else {}
     )
-    invoices = await finance.invoices_for_quotes(db, tenant_id, ids)
+    invoices = await finance.invoices_for_quotes(db, tenant_id, {q.id: q.deal_id for q in quotes})
     # The last message each quote went out in, for delivered / read.
     sent_ids = {
         int(r.quote_id): int(r.message_id)

@@ -29,6 +29,7 @@ from janus_api.finance.models import (
     FinanceInvoiceLine,
     FinancePayment,
 )
+from janus_api.finance.overview import invoices_for_quotes
 from janus_api.rules.service import ensure_open
 
 router = APIRouter(prefix="/v1/finance", tags=["Finance"])
@@ -588,6 +589,14 @@ async def invoice_from_quote(
     quote = await crm_overview.quote_for_invoice(db, tenant_id, quote_id)
     if quote is None:
         raise ApiError("quote_not_accepted", "Only an accepted quote can be invoiced.", 409)
+    billed = (await invoices_for_quotes(db, tenant_id, {quote_id: quote.deal_id})).get(quote_id)
+    if billed is not None:
+        raise ApiError(
+            "deal_invoiced",
+            f"The deal of quote {quote.number} is already invoiced as {billed[1]}. Open that"
+            " invoice, or raise a further invoice from the deal if this bills another part of it.",
+            409,
+        )
     missing = [str(n) for n, line in enumerate(quote.lines, 1) if not line.hsn]
     if missing:
         raise ApiError(

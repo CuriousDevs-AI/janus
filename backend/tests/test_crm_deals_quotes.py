@@ -279,6 +279,57 @@ async def test_an_accepted_quote_becomes_one_invoice_with_the_same_figures(
     assert shown["invoiceNumber"] == invoice["number"]
 
 
+async def test_a_quote_whose_deal_is_invoiced_is_not_invoiced_again(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    deal_id = await _deal(client, owner, "invoice-2")
+    await _items(client, owner.headers, deal_id)
+    quote = (
+        await client.post(
+            f"/v1/deals/{deal_id}/quote", headers=owner.headers, json={"sameState": True}
+        )
+    ).json()
+    await client.patch(f"/v1/quotes/{quote['id']}", headers=owner.headers, json=YES)
+    today = date.today().isoformat()
+    from_deal = await client.post(
+        "/v1/finance/invoices",
+        headers={**owner.headers, "Idempotency-Key": "deal-invoice-2"},
+        json={
+            "customer": "Buyer invoice-2",
+            "customer_company": "",
+            "deal_ref": deal_id,
+            "invoice_date": today,
+            "due_date": today,
+            "same_state": True,
+            "lines": [
+                {
+                    "item": "Steel racks",
+                    "hsn": "9403",
+                    "qty": 2,
+                    "rate_paise": 90000,
+                    "gst_rate": 18,
+                }
+            ],
+        },
+    )
+    assert from_deal.status_code == 201, from_deal.text
+    number = from_deal.json()["number"]
+
+    shown = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
+    assert shown["invoiceNumber"] == number and "invoice" not in shown["allowedActions"]
+    again = await client.post(
+        f"/v1/finance/invoices/from-quote/{quote['id']}",
+        headers=owner.headers,
+        json={"invoice_date": today, "due_date": today},
+    )
+    assert again.status_code == 409 and number in again.json()["error"]["message"]
+    invoices = (
+        await client.get(f"/v1/finance/invoices?deals={deal_id}", headers=owner.headers)
+    ).json()
+    assert [row["number"] for row in invoices] == [number]
+
+
 async def test_an_invoice_needs_hsn_codes(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
     """The company is not GST-registered here, so the quote may be accepted without codes; the
     invoice still needs them, and they are added on the accepted quote (test_crm_quotes.py)."""

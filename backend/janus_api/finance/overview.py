@@ -882,17 +882,55 @@ async def invoiced_deals(db: AsyncSession, tenant_id: int) -> set[str]:
 
 
 async def invoices_for_quotes(
-    db: AsyncSession, tenant_id: int, quote_ids: list[int]
+    db: AsyncSession, tenant_id: int, quote_deals: dict[int, int]
 ) -> dict[int, tuple[int, str]]:
-    """The invoice raised from each of these CRM quotes, as (invoice id, number)."""
-    if not quote_ids:
+    """The invoice that bills each of these CRM quotes (quote id -> its deal id), as (invoice id,
+    number): the one raised from the quote, else one raised against its deal. A deal is billed
+    once, whichever way it was invoiced; a deal invoice credited in full no longer bills it."""
+    if not quote_deals:
         return {}
-    rows = await db.execute(
-        select(FinanceInvoice.quote_id, FinanceInvoice.id, FinanceInvoice.number).where(
-            FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id.in_(quote_ids)
+    credited = (
+        select(func.coalesce(func.sum(FinanceCreditNote.amount_paise), 0))
+        .where(
+            FinanceCreditNote.invoice_id == FinanceInvoice.id,
+            FinanceCreditNote.status == "approved",
         )
+        .scalar_subquery()
     )
-    return {int(q): (int(i), str(n)) for q, i, n in rows.all()}
+    live = credited < FinanceInvoice.total_paise
+    rows = await db.execute(
+        select(
+            FinanceInvoice.quote_id,
+            FinanceInvoice.deal_ref,
+            FinanceInvoice.id,
+            FinanceInvoice.number,
+            live.label("live"),
+        )
+        .where(
+            FinanceInvoice.tenant_id == tenant_id,
+            or_(
+                FinanceInvoice.quote_id.in_(quote_deals),
+                and_(
+                    FinanceInvoice.deal_ref.in_({str(d) for d in quote_deals.values()}),
+                    live,
+                ),
+            ),
+        )
+        .order_by(FinanceInvoice.id)
+    )
+    by_quote: dict[int, tuple[int, str]] = {}
+    by_deal: dict[str, tuple[int, str]] = {}
+    for quote_id, deal_ref, invoice_id, number, is_live in rows.all():
+        if quote_id in quote_deals:
+            by_quote[int(quote_id)] = (int(invoice_id), str(number))
+        if deal_ref and is_live:
+            by_deal.setdefault(str(deal_ref), (int(invoice_id), str(number)))
+    out: dict[int, tuple[int, str]] = {}
+    for quote_id, deal_id in quote_deals.items():
+        invoice = by_quote.get(quote_id) or by_deal.get(str(deal_id))
+        if invoice:
+            out[quote_id] = invoice
+    return out
 
 
 @dataclass(frozen=True)
