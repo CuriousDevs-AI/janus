@@ -988,8 +988,10 @@ async def lead_events(
 
 async def _let_go_of_leads(db: AsyncSession, tenant_id: int, lead_ids: list[int]) -> None:
     """What hangs off leads about to be deleted. Calls, meetings and notes already done stay on the
-    customer's history; open tasks (and anything tied to the lead alone) are withdrawn; sequence
-    enrolments go with the lead; workflow runs still waiting on it end, saying why."""
+    customer's history; open tasks (and anything tied to the lead alone) are withdrawn; documents
+    filed on the lead and sequence enrolments go with it; workflow runs still waiting on it end,
+    saying why."""
+    from janus_api.crm.attachments import delete_on_records
     from janus_api.crm.custom_objects import unlink_targets
     from janus_api.crm.models import Activity
     from janus_api.crm.sequences_models import SequenceEnrollment
@@ -997,6 +999,7 @@ async def _let_go_of_leads(db: AsyncSession, tenant_id: int, lead_ids: list[int]
     if not lead_ids:
         return
     await unlink_targets(db, tenant_id, "lead", lead_ids)
+    await delete_on_records(db, tenant_id, "lead", lead_ids)
     on_leads = (Activity.tenant_id == tenant_id, Activity.lead_id.in_(lead_ids))
     await db.execute(
         update(Activity)
@@ -1332,11 +1335,13 @@ async def delete_contact(
             "This contact still has leads. Delete all leads first.",
             409,
         )
+    from janus_api.crm.attachments import delete_on_records
     from janus_api.crm.custom_objects import unlink_targets
 
     await unlink_targets(db, tenant_id, "customer", [contact_id])
     try:
         async with db.begin_nested():
+            await delete_on_records(db, tenant_id, "contact", [contact_id])
             # Withdrawn tasks go with the customer; calls, meetings and notes kept on them stop it.
             await db.execute(
                 delete(Activity).where(

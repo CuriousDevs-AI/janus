@@ -13,7 +13,6 @@ previewed first and needs the admin to type ERASE.
 
 from __future__ import annotations
 
-import os
 import secrets
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -1140,7 +1139,7 @@ async def erase(
     from janus_api.core import blobstore
     from janus_api.crm import quotes_privacy
     from janus_api.crm.ai_record import RecordBrief
-    from janus_api.crm.attachments import UPLOAD_DIR
+    from janus_api.crm.attachments import remove_files_after_commit
     from janus_api.crm.custom_objects import unlink_targets
     from janus_api.crm.email_tracking import EmailTracking
     from janus_api.crm.models import CrmAttachment
@@ -1424,9 +1423,5 @@ async def erase(
             await blobstore.delete(key)
         except OSError:
             pass
-    for key in files:
-        try:
-            os.remove(os.path.join(UPLOAD_DIR, key))
-        except OSError:
-            pass
+    remove_files_after_commit(db, files)
     return await _out_one(db, r)

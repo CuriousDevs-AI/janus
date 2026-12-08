@@ -7,8 +7,9 @@ the router): a rep sees and adds documents on her own records only.
 import os
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import delete, event, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
@@ -17,6 +18,47 @@ from janus_api.crm import schemas
 from janus_api.crm.models import CrmAttachment
 
 UPLOAD_DIR = os.environ.get("JANUS_UPLOAD_DIR", "/tmp/janus-uploads")
+_GONE = "janus.attachment_files_gone"
+
+
+def remove_files_after_commit(db: AsyncSession, storage_keys: list[str]) -> None:
+    """Stored files go once the delete of their rows is committed: a delete that is rolled back
+    keeps its files, and a committed one leaves none behind."""
+    db.sync_session.info.setdefault(_GONE, []).extend(key for key in storage_keys if key)
+
+
+def _remove_files(session: Session) -> None:
+    for key in session.info.pop(_GONE, []):
+        try:
+            os.remove(os.path.join(UPLOAD_DIR, key))
+        except OSError:
+            pass
+
+
+def _keep_files(session: Session) -> None:
+    session.info.pop(_GONE, None)
+
+
+event.listen(Session, "after_commit", _remove_files)
+event.listen(Session, "after_rollback", _keep_files)
+
+
+async def delete_on_records(
+    db: AsyncSession, tenant_id: int, entity_type: str, entity_ids: list[int]
+) -> None:
+    """The documents filed on records being deleted (leads, or a customer), with their files."""
+    types = ["contact", "customer"] if entity_type in ("contact", "customer") else [entity_type]
+    gone = await db.execute(
+        delete(CrmAttachment)
+        .where(
+            CrmAttachment.tenant_id == tenant_id,
+            CrmAttachment.entity_type.in_(types),
+            CrmAttachment.entity_id.in_(entity_ids),
+        )
+        .returning(CrmAttachment.kind, CrmAttachment.storage_key)
+        .execution_options(synchronize_session=False)
+    )
+    remove_files_after_commit(db, [key for kind, key in gone.all() if kind != "link"])
 
 
 def _out(a: CrmAttachment, uploader: str | None = None) -> schemas.AttachmentOut:
@@ -178,10 +220,8 @@ async def delete_attachment(
     attachment_id: int,
 ) -> None:
     a = await get_attachment(db, tenant_id, attachment_id)
-    if a.kind != "link" and a.storage_key:
-        full_path = os.path.join(UPLOAD_DIR, a.storage_key)
-        if os.path.exists(full_path):
-            os.remove(full_path)
+    if a.kind != "link":
+        remove_files_after_commit(db, [a.storage_key])
     await db.delete(a)
     await db.flush()
     record(

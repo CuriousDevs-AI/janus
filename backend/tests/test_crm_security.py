@@ -7,6 +7,7 @@ hangs off a record follows the record; company-wide set-up is a manager's.
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from janus_api.business.engine import run_once
+from janus_api.crm import attachments
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 from tests.test_workflow_runner import worker  # noqa: F401
@@ -241,6 +243,42 @@ async def test_deleting_leads_needs_a_manager(crew: Crew) -> None:
         "/v1/leads/bulk-delete", headers=crew.arjun, json={"leadIds": [priyas["id"]]}
     )
     assert gone.status_code == 200 and gone.json()["affected"] == 1
+
+
+async def test_deleting_a_lead_or_customer_removes_their_documents_and_files(
+    crew: Crew, admin_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", str(tmp_path))
+    c, o = crew.client, crew.owner.headers
+    made = await crew.lead(o, "doc-1", "9800010021")
+    lead, customer = made["id"], made["customerId"]
+
+    async def upload(kind: str, record: str, name: str) -> str:
+        sent = await c.post(
+            f"/v1/attachments/{kind}/{record}",
+            headers=o,
+            files={"file": (name, b"price sheet", "text/plain")},
+        )
+        assert sent.status_code == 201, sent.text
+        return str(sent.json()["id"])
+
+    kept = await upload("lead", lead, "kept.txt")
+    await upload("lead", lead, "quote.txt")
+    await upload("contact", customer, "kyc.txt")
+    # One document deleted on its own goes with its file.
+    assert (await c.delete(f"/v1/attachments/{kept}", headers=o)).status_code == 204
+    assert sorted(p.name for p in tmp_path.rglob("*.txt")) == ["kyc.txt", "quote.txt"]
+
+    assert (await c.delete(f"/v1/leads/{lead}", headers=o)).status_code == 204
+    assert [p.name for p in tmp_path.rglob("*.txt")] == ["kyc.txt"]
+    assert (await c.delete(f"/v1/contacts/{customer}", headers=o)).status_code == 204
+    assert list(tmp_path.rglob("*.txt")) == []
+    async with admin_engine.connect() as conn:
+        left = await conn.scalar(
+            text("SELECT count(*) FROM crm_attachments WHERE tenant_id = :t"),
+            {"t": crew.owner.tenant_id},
+        )
+    assert left == 0
 
 
 async def test_targets_are_set_within_reach_and_quotas_stay_private(crew: Crew) -> None:
