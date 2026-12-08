@@ -123,6 +123,30 @@ async def test_a_switched_off_workspace_refuses_its_routes_and_pauses_its_workfl
     assert await run_once(worker) is True
 
 
+async def test_customer_calls_are_switched_off_with_crm_and_sales(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "calls-off"},
+        json={"name": "Meera Traders", "phone": "9876500011"},
+    )
+    assert lead.status_code == 201, lead.text
+    calls = f"/v1/contacts/{lead.json()['customerId']}/calls"
+    listed = (await client.get("/v1/workspaces", headers=owner.headers)).json()
+    crm = next(item["id"] for item in listed if item["type"] == "crm_sales")
+    off = await client.post(f"/v1/workspaces/{crm}/deactivate", headers=owner.headers)
+    assert off.status_code == 204, off.text
+    for method in ("GET", "POST"):
+        refused = await client.request(method, calls, headers=owner.headers, json={})
+        assert refused.status_code == 403, (method, refused.text)
+        assert refused.json()["error"]["code"] == "workspace_inactive"
+    on = await client.post("/v1/workspaces", headers=owner.headers, json={"type": "crm_sales"})
+    assert on.status_code == 201, on.text
+    assert (await client.get(calls, headers=owner.headers)).json() == []
+
+
 async def test_only_whoever_manages_workspaces_lists_the_switched_off_ones(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
