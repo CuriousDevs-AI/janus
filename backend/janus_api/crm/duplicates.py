@@ -407,15 +407,20 @@ async def merge_contacts(
     group_id: int,
     winner_id: int,
 ) -> schemas.MergeResult:
+    # One merge of a group at a time: a second waits, then finds it merged.
     g = await db.scalar(
-        select(DuplicateGroup).where(
-            DuplicateGroup.tenant_id == tenant_id,
-            DuplicateGroup.id == group_id,
-            DuplicateGroup.status == "pending",
-        )
+        select(DuplicateGroup)
+        .where(DuplicateGroup.tenant_id == tenant_id, DuplicateGroup.id == group_id)
+        .with_for_update()
     )
     if not g:
         raise ApiError("group_not_found", "Duplicate group not found or already resolved", 404)
+    if g.status != "pending":
+        raise ApiError(
+            "group_resolved",
+            "These customers were already merged or dismissed. Refresh the list.",
+            409,
+        )
 
     entity_ids = [int(eid) for eid in (g.entity_ids or [])]
     if winner_id not in entity_ids:
@@ -424,11 +429,25 @@ async def merge_contacts(
     loser_ids = [eid for eid in entity_ids if eid != winner_id]
     merged = 0
 
+    # The customers are locked in one order, so merges of groups that share one never deadlock.
+    await db.execute(
+        select(Contact.id)
+        .where(Contact.tenant_id == tenant_id, Contact.id.in_(entity_ids))
+        .order_by(Contact.id)
+        .with_for_update()
+    )
     winner = await db.scalar(
         select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == winner_id)
     )
     if winner is None:
         raise ApiError("invalid_winner", "That customer no longer exists.", 422)
+    if winner.archived_at is not None:
+        raise ApiError(
+            "winner_archived",
+            f"{winner.name or 'That customer'} is archived. Restore the customer first, or keep"
+            " the other one.",
+            409,
+        )
     ts = now()
     for loser_id in loser_ids:
         loser = await db.scalar(

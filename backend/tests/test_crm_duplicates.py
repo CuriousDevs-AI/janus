@@ -2,6 +2,7 @@
 
 The worker finds them (crm/background.py); opening the page only reads what it found."""
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
@@ -416,3 +417,51 @@ async def test_a_merge_keeps_an_opt_out_from_the_other_records_consent_log(
         assert now["state"][purpose]["note"] == f"Merged with customer #{other}, who had opted out"
     call = await client.post(f"/v1/contacts/{kept}/calls/browser", headers=owner.headers)
     assert call.status_code == 422, call.text
+
+
+async def test_a_merge_keeps_no_archived_customer_and_runs_once(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "shah",
+        {"name": "Nikhil Shah", "phone": "9000002201"},
+        {"name": "Nikhil Shah", "phone": "9000002202", "email": "nikhil@shah.in"},
+    )
+    [group] = await _scan(client, owner, worker)
+    archived = await client.post(f"/v1/contacts/{kept}/archive", headers=owner.headers)
+    assert archived.status_code == 204, archived.text
+    refused = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "winner_archived"
+    assert "Restore the customer first" in refused.json()["error"]["message"]
+    async with admin_engine.begin() as db:
+        left = await db.scalar(
+            text("SELECT archived_at IS NULL FROM contacts WHERE id = :o"), {"o": int(other)}
+        )
+    assert left is True
+
+    # Two people merging the same group at once: one merges, the other is told it is done.
+    restored = await client.post(f"/v1/contacts/{kept}/restore", headers=owner.headers)
+    assert restored.status_code == 204, restored.text
+    both = await asyncio.gather(
+        *(
+            client.post(
+                f"/v1/duplicates/{group['id']}/merge",
+                headers=owner.headers,
+                json={"winnerId": winner},
+            )
+            for winner in (kept, other)
+        )
+    )
+    assert sorted(r.status_code for r in both) == [200, 409], [r.text for r in both]
+    assert next(r for r in both if r.status_code == 409).json()["error"]["code"] == (
+        "group_resolved"
+    )
