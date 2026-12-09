@@ -6,6 +6,7 @@ is rate-limited."""
 
 import itertools
 import re
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -14,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from janus_api.core.config import get_settings
+from janus_api.crm import attachments
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 from tests.test_customer_chats import number  # noqa: F401
@@ -314,6 +316,45 @@ async def test_erasure_reaches_a_task_filed_on_a_lead_that_was_since_deleted(
         a=int(task.json()["id"]),
     )
     assert tuple(row) == ("[erased]", "")
+
+
+async def test_erasure_says_when_storage_has_not_removed_a_file_yet(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", str(tmp_path))
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "Asha Rao", "9800004401", "asha@example.in")
+    contact = await _contact_id(admin_engine, lead["id"])
+    sent = await client.post(
+        f"/v1/attachments/contact/{contact}",
+        headers=owner.headers,
+        files={"file": ("pan-copy.txt", b"x", "text/plain")},
+    )
+    assert sent.status_code == 201, sent.text
+    [path] = list(tmp_path.rglob("pan-copy.txt"))
+    request = await _request(client, owner, "erasure", contact, verified=True)
+    path.parent.chmod(0o500)  # Storage turns read-only.
+    try:
+        done = await client.post(
+            f"/v1/privacy/requests/{request['id']}/erase",
+            headers=owner.headers,
+            json={"confirm": "ERASE"},
+        )
+    finally:
+        path.parent.chmod(0o700)
+    assert done.status_code == 200, done.text
+    assert done.json()["erasure"]["filesNotRemovedYet"] == 1
+    assert "1 stored file(s) could not be removed yet" in done.json()["resolution"]
+    queued = await _sql(
+        admin_engine,
+        "SELECT count(*) FROM stored_file_removals WHERE tenant_id = :t",
+        t=owner.tenant_id,
+    )
+    assert path.exists() and queued[0] == 1
 
 
 # ── Access export ────────────────────────────────────────────────────────────────────────────

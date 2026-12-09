@@ -98,6 +98,7 @@ LEFT_OUT: dict[str, tuple[str, tuple[str, ...]]] = {
             "crm_record_briefs",
             "webhook_deliveries",
             "crm_quote_sign_otps",
+            "stored_file_removals",
         ),
     ),
     "personal": (

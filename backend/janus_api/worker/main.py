@@ -24,6 +24,7 @@ from janus_api.callintel.jobs import process_once as call_recording_once
 from janus_api.callintel.jobs import retention_once as call_audio_retention_once
 from janus_api.core import redact
 from janus_api.core.db import check_database_role, session_factory
+from janus_api.crm.attachments import removals_once as file_removals_once
 from janus_api.crm.background import run_once as crm_jobs_once
 from janus_api.crm.morning import run_once as morning_once
 from janus_api.crm.notifications import push_once as notification_push_once
@@ -112,7 +113,12 @@ LANES: dict[str, list[tuple[str, Job]]] = {
     "imports": [("data_imports", imports_once)],
     # Lead scores and duplicate checks, asked for by the API and done here (crm/background.py).
     # Learned lead scoring models retrained weekly or when asked (crm/scoring_config.py).
-    "crm": [("crm_jobs", crm_jobs_once), ("lead_scoring_learn", lead_scoring_learn_once)],
+    # Stored files of deleted records that storage refused to remove, retried (crm/attachments.py).
+    "crm": [
+        ("crm_jobs", crm_jobs_once),
+        ("lead_scoring_learn", lead_scoring_learn_once),
+        ("file_removals", file_removals_once),
+    ],
     # Personal calendars: Janus meetings and calls pushed in, busy times read back (calendars/).
     "calendars": [("calendar_push", calendar_push_once), ("calendar_sync", calendar_sync_once)],
     # Outbound webhooks: signed POSTs of CRM events, retried with backoff (developers/outbound.py).

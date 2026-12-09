@@ -4,32 +4,74 @@ Both are crm_attachments rows and follow their record's access (record_access.en
 the router): a rep sees and adds documents on her own records only.
 """
 
+import json
+import logging
 import os
 import uuid
+from collections import defaultdict
 
-from sqlalchemy import delete, event, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete, event, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session, SessionTransaction
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
+from janus_api.core.tenancy import set_context
 from janus_api.crm import schemas
-from janus_api.crm.models import CrmAttachment
+from janus_api.crm.models import CrmAttachment, StoredFileRemoval
 
 UPLOAD_DIR = os.environ.get("JANUS_UPLOAD_DIR", "/tmp/janus-uploads")
 _GONE = "janus.attachment_files_gone"
+# Files whose removal the worker retries per pass (claim_file_removals, migration 0569).
+REMOVALS_BATCH = 100
+log = logging.getLogger("janus")
 
 
-def remove_files_after_commit(db: AsyncSession, storage_keys: list[str]) -> None:
+def remove_files_after_commit(db: AsyncSession, tenant_id: int, storage_keys: list[str]) -> None:
     """Stored files go once the delete of their rows is committed: a delete that is rolled back
     keeps its files, and a committed one leaves none behind. Each key is queued with the
     savepoint (or transaction) it was deleted in, so rolling a savepoint back keeps only the
-    files deleted inside it, and a savepoint's release removes nothing yet."""
+    files deleted inside it, and a savepoint's release removes nothing yet. A removal row is
+    written with the delete, so a file storage refuses to remove is retried by the worker."""
+    keys = [key for key in storage_keys if key]
     session = db.sync_session
     within = session.get_nested_transaction() or session.get_transaction()
     queued = session.info.setdefault(_GONE, [])
-    queued.extend((within, key) for key in storage_keys if key)
+    queued.extend((within, key) for key in keys)
+    retry_removals(db, tenant_id, keys)
+
+
+def retry_removals(db: AsyncSession, tenant_id: int, storage_keys: list[str]) -> None:
+    """The worker removes these files until they are gone (removals_once), unless this
+    transaction is rolled back."""
+    db.add_all(StoredFileRemoval(tenant_id=tenant_id, storage_key=key) for key in storage_keys)
+
+
+def not_removed(key: str, error: OSError) -> None:
+    """Logs a file storage refused to remove, by its folder rather than its name."""
+    log.warning(
+        json.dumps(
+            {
+                "event": "stored_file_not_removed",
+                "folder": os.path.dirname(key),
+                "exception_type": type(error).__name__,
+            }
+        )
+    )
+
+
+def remove_stored(key: str) -> bool:
+    """Removes a stored file now; True when it is gone (a file already missing is). Any other
+    failure is logged and the file stays, for a retry."""
+    try:
+        os.remove(os.path.join(UPLOAD_DIR, key))
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        not_removed(key, error)
+        return False
+    return True
 
 
 def _inside(transaction: SessionTransaction | None, boundary: SessionTransaction) -> bool:
@@ -44,10 +86,7 @@ def _remove_files(session: Session) -> None:
     if session.in_nested_transaction():
         return  # A savepoint released: its files go with the outermost commit.
     for _, key in session.info.pop(_GONE, []):
-        try:
-            os.remove(os.path.join(UPLOAD_DIR, key))
-        except OSError:
-            pass
+        remove_stored(key)  # One storage refused stays queued for the worker (removals_once).
 
 
 def _keep_files(session: Session, rolled_back: SessionTransaction) -> None:
@@ -66,6 +105,32 @@ event.listen(Session, "after_soft_rollback", _keep_files)
 event.listen(Session, "after_transaction_end", _forget_files)
 
 
+async def removals_once(factory: async_sessionmaker[AsyncSession]) -> bool:
+    """The worker's pass over stored files still to remove: each due one is tried again (its next
+    try moved ten minutes on as it is claimed), and its row goes once the file is gone. Returns
+    True when there were due ones."""
+    async with factory() as db, db.begin():
+        due = (
+            await db.execute(
+                text("SELECT * FROM public.claim_file_removals(:batch)"),
+                {"batch": REMOVALS_BATCH},
+            )
+        ).all()
+    gone: dict[int, list[int]] = defaultdict(list)
+    for row in due:
+        if remove_stored(str(row.storage_key)):
+            gone[int(row.tenant_id)].append(int(row.id))
+    for tenant_id, ids in gone.items():
+        async with factory() as db, db.begin():
+            await set_context(db, tenant_id=tenant_id)
+            await db.execute(
+                delete(StoredFileRemoval).where(
+                    StoredFileRemoval.tenant_id == tenant_id, StoredFileRemoval.id.in_(ids)
+                )
+            )
+    return bool(due)
+
+
 async def delete_on_records(
     db: AsyncSession, tenant_id: int, entity_type: str, entity_ids: list[int]
 ) -> None:
@@ -81,7 +146,7 @@ async def delete_on_records(
         .returning(CrmAttachment.kind, CrmAttachment.storage_key)
         .execution_options(synchronize_session=False)
     )
-    remove_files_after_commit(db, [key for kind, key in gone.all() if kind != "link"])
+    remove_files_after_commit(db, tenant_id, [key for kind, key in gone.all() if kind != "link"])
 
 
 def _out(a: CrmAttachment, uploader: str | None = None) -> schemas.AttachmentOut:
@@ -244,7 +309,7 @@ async def delete_attachment(
 ) -> None:
     a = await get_attachment(db, tenant_id, attachment_id)
     if a.kind != "link":
-        remove_files_after_commit(db, [a.storage_key])
+        remove_files_after_commit(db, tenant_id, [a.storage_key])
     await db.delete(a)
     await db.flush()
     record(

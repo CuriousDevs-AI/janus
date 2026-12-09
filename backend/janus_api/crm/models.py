@@ -588,6 +588,24 @@ class CrmAttachment(Base):
     category: Mapped[str | None] = mapped_column(String(40))
 
 
+class StoredFileRemoval(Base):
+    """A stored file whose record was deleted, until the file is gone (migration 0569). Written
+    with the delete, so it commits or rolls back with it; the file is removed right after the
+    commit, and the worker retries the ones storage refused (crm/attachments.py)."""
+
+    __tablename__ = "stored_file_removals"
+    __table_args__ = (Index("ix_stored_file_removals_due", "next_try_at"),)
+    tenant_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("tenants.id", ondelete="CASCADE"), index=True
+    )
+    storage_key: Mapped[str] = mapped_column(String(500))
+    tries: Mapped[int] = mapped_column(default=0, server_default="0")
+    next_try_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class WebForm(Base):
     __tablename__ = "crm_web_forms"
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)

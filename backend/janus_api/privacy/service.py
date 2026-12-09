@@ -1139,7 +1139,7 @@ async def erase(
     from janus_api.core import blobstore
     from janus_api.crm import quotes_privacy
     from janus_api.crm.ai_record import RecordBrief
-    from janus_api.crm.attachments import remove_files_after_commit
+    from janus_api.crm.attachments import not_removed, remove_stored, retry_removals
     from janus_api.crm.custom_objects import unlink_targets
     from janus_api.crm.email_tracking import EmailTracking
     from janus_api.crm.models import CrmAttachment
@@ -1387,6 +1387,22 @@ async def erase(
         FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id.is_not(None)
     )
     blobs += await quotes_privacy.erase_customer(db, tenant_id, deal_ids, invoiced_quotes)
+    # Files go last, once the rows that pointed at them are gone in this transaction. One that
+    # storage refuses is retried by the worker until it is gone, and the request says so.
+    refused = [key for key in files if not remove_stored(key)]
+    for key in blobs:
+        try:
+            await blobstore.delete(key)
+        except OSError as error:
+            not_removed(key, error)
+            refused.append(key)
+    retry_removals(db, tenant_id, refused)
+    still = (
+        f" {len(refused)} stored file(s) could not be removed yet; Janus keeps trying until"
+        " they are gone."
+        if refused
+        else ""
+    )
     erased_at = now()
     r.erasure = {
         "at": erased_at.isoformat(),
@@ -1394,15 +1410,20 @@ async def erase(
         "byName": user.name,
         "items": plan["items"],
         "retainedInvoices": plan["retainedInvoices"],
+        "filesNotRemovedYet": len(refused),
     }
     r.status, r.closed_at, r.updated_at = "completed", erased_at, erased_at
     if not r.resolution:
-        r.resolution = "Personal data erased. " + (
-            f"{len(plan['retainedInvoices'])} GST invoice(s) kept as the law requires."
-            if plan["retainedInvoices"]
-            else "Nothing needed to be kept."
+        r.resolution = (
+            "Personal data erased. "
+            + (
+                f"{len(plan['retainedInvoices'])} GST invoice(s) kept as the law requires."
+                if plan["retainedInvoices"]
+                else "Nothing needed to be kept."
+            )
+            + still
         )
-    _note(r, user.id, user.name, f"{user.name} erased this person's details.", "event")
+    _note(r, user.id, user.name, f"{user.name} erased this person's details.{still}", "event")
     record(
         db,
         "privacy.person_erased",
@@ -1417,11 +1438,4 @@ async def erase(
         },
     )
     await db.flush()
-    # Files go last, once the rows that pointed at them are gone in this transaction.
-    for key in blobs:
-        try:
-            await blobstore.delete(key)
-        except OSError:
-            pass
-    remove_files_after_commit(db, files)
     return await _out_one(db, r)

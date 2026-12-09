@@ -334,6 +334,56 @@ async def test_document_files_go_only_when_the_whole_request_commits(
     assert list(tmp_path.rglob("*.txt")) == []
 
 
+async def test_a_file_storage_will_not_remove_is_logged_and_removed_later(
+    crew: Crew,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", str(tmp_path))
+    c, o = crew.client, crew.owner.headers
+    made = await crew.lead(o, "doc-3", "9800010023")
+    sent = await c.post(
+        f"/v1/attachments/lead/{made['id']}",
+        headers=o,
+        files={"file": ("pan-copy.txt", b"x", "text/plain")},
+    )
+    assert sent.status_code == 201, sent.text
+    [path] = list(tmp_path.rglob("pan-copy.txt"))
+
+    async def queued() -> list[Any]:
+        async with admin_engine.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT storage_key, tries FROM stored_file_removals WHERE tenant_id = :t"),
+                {"t": crew.owner.tenant_id},
+            )
+            return list(rows.all())
+
+    path.parent.chmod(0o500)  # Storage turns read-only.
+    try:
+        assert (
+            await c.delete(f"/v1/attachments/{sent.json()['id']}", headers=o)
+        ).status_code == 204
+        assert path.exists()
+        refused = [
+            r.getMessage() for r in caplog.records if "stored_file_not_removed" in r.getMessage()
+        ]
+        assert refused and "pan-copy" not in refused[0]
+        assert [tries for _, tries in await queued()] == [0]
+        # The worker tries again and keeps it while storage still refuses.
+        assert await attachments.removals_once(worker) is True
+        assert [tries for _, tries in await queued()] == [1]
+        assert await attachments.removals_once(worker) is False  # Not due for ten minutes.
+    finally:
+        path.parent.chmod(0o700)
+    async with admin_engine.begin() as conn:
+        await conn.execute(text("UPDATE stored_file_removals SET next_try_at = now()"))
+    assert await attachments.removals_once(worker) is True
+    assert not path.exists() and await queued() == []
+
+
 async def test_targets_are_set_within_reach_and_quotas_stay_private(crew: Crew) -> None:
     c, a = crew.client, crew.arjun
     period = {"period": "2026-12", "targetAmount": "500000"}
