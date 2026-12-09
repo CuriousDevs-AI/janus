@@ -138,6 +138,9 @@ async def test_a_sandbox_sends_no_report_and_says_why(
         )
         assert refused.status_code == 422, refused.text
         assert refused.json()["error"]["message"] == NOT_SENT
+    # The refusal is kept on each schedule, not only said once.
+    kept = (await client.get("/v1/business/reports/schedules", headers=owner.headers)).json()
+    assert [item["lastProblem"] for item in kept] == [NOT_SENT] * 2
 
     async with admin_engine.begin() as connection:
         await connection.execute(

@@ -447,5 +447,6 @@ async def send_now(schedule_id: int, actor: Reports, db: Db) -> ScheduleOut:
     sent = await deliver(db, row, recipients)
     await set_context(db, user_id=actor.user.id, tenant_id=actor.session.tenant_id)
     if not sent and row.last_problem:
-        raise ApiError("not_sent", row.last_problem, 422)
+        # Refused, but the reason stays on the schedule (Scheduled shows it after a reload).
+        raise ApiError("not_sent", row.last_problem, 422, commit=True)
     return _schedule_out(row, members)
