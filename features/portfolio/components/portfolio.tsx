@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/shared/page-header";
 import { SectionCard } from "@/components/settings/section-ui";
 import { useSession } from "@/components/auth/session-provider";
+import { PlanLocked, UpgradeAction } from "@/components/shared/plan-lock";
 import { CompanySetup } from "@/features/portfolio/components/company-setup";
 import { useApi } from "@/lib/api/use-api";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
@@ -59,6 +60,8 @@ const titles: Record<string, [string, string]> = {
 };
 // The views that report on a period, and so show the period bar and the board pack.
 const periodViews = ["overview", "analytics", "finance"];
+// The views a plan may not include (keys of the server's billing.plans.ENTITLEMENTS).
+const viewPlan: Record<string, string> = { analytics: "portfolio_analytics", finance: "group_finance", compliance: "compliance" };
 
 function SetupBanner() {
   const setup = useApi<{ setupCompleted: boolean; completedSteps: string[] }>("/business/setup");
@@ -123,6 +126,8 @@ export function Portfolio() {
     if (summary.loading) return <PortfolioSkeleton />;
     if (summary.error) return <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-danger">{summary.error}<Button size="sm" variant="secondary" onClick={summary.reload}>Try again</Button></div>;
     if (!summary.data || list.length === 0) return <p className="text-sm text-muted-foreground" role="status">The Portfolio shows the companies you own, and those an Owner shared with you. There are none yet.</p>;
+    const lockedBy = session.locked?.[viewPlan[view] ?? ""];
+    if (lockedBy) return <PlanLocked what={title} plan={lockedBy} />;
     switch (view) {
       case "analytics": return <Analytics list={list} period={summary.data.period} />;
       case "finance": return withMoney.length === 0
@@ -131,7 +136,7 @@ export function Portfolio() {
       case "setup":
       case "companies": return <>{!setupDone && owner && <CompanySetup />}{(setupDone || !owner) && <Companies list={list} period={summary.data.period} onAdd={owner ? () => setAdding(true) : undefined} onSaved={summary.reload} />}</>;
       case "people": return shares
-        ? <Access list={list} owner={owner} />
+        ? <>{session.locked?.portfolio_roles && <SectionCard title={`Sharing the Portfolio is in the ${session.locked.portfolio_roles} plan`} description="People who already see it keep their access until you remove them."><UpgradeAction plan={session.locked.portfolio_roles} /></SectionCard>}<Access list={list} owner={owner} /></>
         : <SectionCard title="Portfolio access" description="Only an Owner or a Portfolio administrator shares the Portfolio."><p className="text-sm text-muted-foreground">They decide who else sees these companies.</p></SectionCard>;
       case "notifications": return <><Notifications list={list} /><ThresholdsCard /></>;
       case "intelligence": return <Intelligence list={list} period={summary.data.period} />;

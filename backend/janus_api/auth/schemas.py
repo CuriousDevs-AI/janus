@@ -143,6 +143,9 @@ class Me(BaseModel):
     tenants: list[TenantOut]
     crms: list[CrmBrief] = []
     twoStep: TwoStepState = TwoStepState()
+    # What the company's plan does not include (billing.plans.ENTITLEMENTS): each key and the
+    # name of the first plan that does. Screens show these locked, with the way to upgrade.
+    locked: dict[str, str] = {}
 
 
 class TokenPair(BaseModel):

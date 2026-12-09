@@ -6,6 +6,7 @@ from sqlalchemy.sql.elements import ColumnElement, SQLColumnExpression
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
+from janus_api.billing import service as billing
 from janus_api.business import access, schemas
 from janus_api.business.access import ensure_on as ensure_on
 from janus_api.business.engine import end_runs_about as end_runs_about
@@ -191,6 +192,8 @@ async def list_workspaces(
 async def create_workspace(
     db: AsyncSession, tenant_id: int, user_id: int, data: schemas.WorkspaceCreate, ip: str
 ) -> schemas.WorkspaceOut:
+    # A workspace the plan does not include is not switched on (again); one already on stays on.
+    await billing.check_entitled(db, tenant_id, data.type)
     found = await db.scalar(
         select(BusinessWorkspace).where(
             BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.workspace_type == data.type

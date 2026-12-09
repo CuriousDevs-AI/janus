@@ -28,7 +28,17 @@ from janus_api.billing.models import (
     AccountPlan,
     AccountRefund,
 )
-from janus_api.billing.plans import BY_ID, GST_RATE, PLANS, SAC, STATES, Plan
+from janus_api.billing.plans import (
+    BY_ID,
+    ENTITLEMENTS,
+    GST_RATE,
+    PLANS,
+    SAC,
+    STATES,
+    Plan,
+    first_plan,
+    includes,
+)
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
@@ -144,6 +154,35 @@ async def check_room(db: AsyncSession, tenant_id: int, *, company: bool = False)
             + " An Owner chooses the plan.",
             409,
         )
+
+
+async def plan_of(db: AsyncSession, tenant_id: int) -> str:
+    """The plan of the account the company belongs to (its Owner's), "free" when it has none."""
+    plan = await db.scalar(text("SELECT plan FROM plan_usage(:tenant)"), {"tenant": tenant_id})
+    return plan if plan in BY_ID else "free"
+
+
+async def locked(db: AsyncSession, tenant_id: int) -> dict[str, str]:
+    """What the company's plan does not include: each entitlement's key and the name of the first
+    plan that does. Empty when plan limits are off."""
+    if not get_settings().plan_limits:
+        return {}
+    plan = await plan_of(db, tenant_id)
+    return {key: first_plan(key).name for key in ENTITLEMENTS if not includes(plan, key)}
+
+
+async def check_entitled(db: AsyncSession, tenant_id: int, key: str) -> None:
+    """Refuses what the company's plan does not include (billing.plans.ENTITLEMENTS), the way
+    check_room refuses a seat past the plan. The caller is inside that company's context."""
+    if not get_settings().plan_limits or includes(await plan_of(db, tenant_id), key):
+        return
+    needed = first_plan(key).name
+    raise ApiError(
+        "plan_limit",
+        f"{ENTITLEMENTS[key][0]} is in the {needed} plan. Upgrade to {needed} in Portfolio,"
+        " Plan and billing. An Owner chooses the plan.",
+        409,
+    )
 
 
 async def _usage(

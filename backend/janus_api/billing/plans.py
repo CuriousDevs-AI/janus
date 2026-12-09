@@ -1,7 +1,8 @@
 """The plans Janus offers. Prices are monthly, in paise, before GST; None is priced by agreement.
 
-Limits are what a plan includes. They are shown against what the account uses; Janus does not yet
-stop anyone at a limit.
+Limits are what a plan includes: companies and people (billing.service.check_room) and the
+workspaces and Portfolio features in ENTITLEMENTS (billing.service.check_entitled), enforced when
+`plan_limits` is on.
 """
 
 from dataclasses import dataclass
@@ -87,6 +88,38 @@ PLANS: tuple[Plan, ...] = (
 )
 BY_ID = {plan.id: plan for plan in PLANS}
 ORDER = [plan.id for plan in PLANS]
+
+# What a plan opens beyond what every plan has (CRM & Sales, HR & People, Team Chat and the
+# Portfolio overview), as the plan cards above promise it: the key, its name in a refusal, and the
+# first plan that includes it. Every plan after that one includes it too.
+ENTITLEMENTS: dict[str, tuple[str, str]] = {
+    "finance_accounting": ("Finance & Accounting", "startup"),
+    "operations_inventory": ("Operations & Inventory", "startup"),
+    "projects_delivery": ("Projects & Delivery", "startup"),
+    "customer_support": ("Customer Support & Success", "startup"),
+    "it_infrastructure": ("IT & Infrastructure", "startup"),
+    "portfolio_analytics": ("Portfolio analytics", "startup"),
+    "group_finance": ("Portfolio group finance", "startup"),
+    "weekly_email": ("The weekly Portfolio email", "startup"),
+    "compliance": ("The compliance calendar and filing register", "growth"),
+    "red_alerts": ("Red alerts", "growth"),
+    "board_pack": ("The board pack", "growth"),
+    "portfolio_roles": ("Sharing the Portfolio with Portfolio roles", "growth"),
+}
+
+
+def includes(plan_id: str, key: str) -> bool:
+    """Whether the plan includes the entitlement; a key outside ENTITLEMENTS is in every plan."""
+    if key not in ENTITLEMENTS:
+        return True
+    order = ORDER.index(plan_id) if plan_id in BY_ID else 0
+    return order >= ORDER.index(ENTITLEMENTS[key][1])
+
+
+def first_plan(key: str) -> Plan:
+    """The cheapest plan that includes the entitlement."""
+    return BY_ID[ENTITLEMENTS[key][1]] if key in ENTITLEMENTS else PLANS[0]
+
 
 # SAC for software offered as a service, on Janus's own tax invoices (to be confirmed with the CA).
 SAC = "997331"

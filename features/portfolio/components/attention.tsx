@@ -10,6 +10,7 @@ import { api, message } from "@/lib/api/client";
 import { invalidatePortfolioCache, usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import { enablePush } from "@/lib/push";
 import { SectionCard } from "@/components/settings/section-ui";
+import { UpgradeAction, usePlanLock } from "@/components/shared/plan-lock";
 import { attentionOf, openIn, useRoles } from "@/features/portfolio/lib/companies";
 import { severityName, severityTone } from "@/features/portfolio/lib/format";
 import { defaultThresholds, usePreferences, type Thresholds } from "@/features/portfolio/lib/preferences";
@@ -92,12 +93,13 @@ function AlertsSwitch() {
   const setting = usePortfolioApi<{ enabled: boolean }>("/portfolio/alerts");
   const [enabled, setEnabled] = React.useState<boolean | null>(null);
   const on = enabled ?? setting.data?.enabled ?? false;
+  const plan = usePlanLock("red_alerts");
   const toggle = async (next: boolean) => {
     setEnabled(next);
     try { await api("/portfolio/alerts", { method: "PUT", body: JSON.stringify({ enabled: next }) }); toast.success(next ? "You will be told when a company turns red." : "Red alerts are off."); }
     catch (error) { setEnabled(!next); toast.error(message(error)); }
   };
-  return <div><label className="flex items-start gap-3 text-sm"><Switch checked={on} disabled={setting.loading} onCheckedChange={(value) => void toggle(value)} aria-label="Email me when a company turns red" /><span><span className="font-medium">Tell me when a company turns red</span><span className="block text-xs text-muted-foreground">By email, and on browsers where you allow notifications. Checked about once an hour with these thresholds; a company that stays red is told once. Owners have this on unless they turn it off.</span></span></label>{on && <div className="ml-12 mt-1"><BrowserAlerts /></div>}</div>;
+  return <div><label className="flex items-start gap-3 text-sm"><Switch checked={on} disabled={setting.loading || (Boolean(plan) && !on)} onCheckedChange={(value) => void toggle(value)} aria-label="Email me when a company turns red" /><span><span className="font-medium">Tell me when a company turns red</span><span className="block text-xs text-muted-foreground">By email, and on browsers where you allow notifications. Checked about once an hour with these thresholds; a company that stays red is told once. Owners have this on unless they turn it off.</span></span></label>{on && <div className="ml-12 mt-1"><BrowserAlerts /></div>}{plan && !on && <div className="ml-12 mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Red alerts are in the {plan} plan. <UpgradeAction plan={plan} /></div>}</div>;
 }
 
 /** When a company turns red for this person: overdue money, approvals waiting and late bills. */

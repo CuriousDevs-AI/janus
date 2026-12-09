@@ -37,6 +37,7 @@ import { LiveDataExport } from "@/components/business/company-settings";
 import { NotificationDefaults } from "@/components/business/notification-defaults";
 import { EmailTrackingSettings } from "@/components/crm/email-tracking";
 import { useSession } from "@/components/auth/session-provider";
+import { UpgradeAction } from "@/components/shared/plan-lock";
 import { useWorkspace } from "@/components/layout/workspace-context";
 
 
@@ -158,6 +159,8 @@ function WorkspacesPanel() {
   const searchParams = useSearchParams();
   const session = useSession();
   const manages = can(session, "workspaces:manage");
+  // The plan that includes a workspace this company's plan does not (null when it is included).
+  const planFor = (id: string) => session.locked?.[id.replaceAll("-", "_")] ?? null;
   // The sidebar's "Create workspace" opens this with create=1; a workspace can also be named.
   const activate = searchParams.get("activate");
   const createAsked = searchParams.get("create") === "1";
@@ -275,10 +278,11 @@ function WorkspacesPanel() {
         <div className="grid gap-3 sm:grid-cols-2">
           {available.map((workspace) => {
             const before = recordFor(workspace.id);
+            const plan = planFor(workspace.id);
             return <div key={workspace.id} className="flex items-center gap-3 border border-dashed border-border bg-surface px-4 py-3">
               <span className="flex size-9 shrink-0 items-center justify-center bg-accent-muted text-accent"><Plus className="size-4" /></span>
               <span className="min-w-0 flex-1"><span className="block text-sm font-medium text-foreground">{before?.name ?? workspace.name}{before && <Badge variant="neutral" className="ml-2">Switched off</Badge>}</span><span className="mt-1 block text-xs text-muted-foreground">{before ? "Its records are kept; switching it on brings them back and its workflows run again." : workspace.description}</span></span>
-              <Button size="sm" variant="outline" onClick={() => openActivate(workspace.id)} className="gap-1.5"><Plus className="size-3" />{before ? "Switch on" : "Activate"}</Button>
+              {plan ? <span className="flex shrink-0 flex-col items-end gap-1"><Badge variant="neutral">{plan} plan</Badge><UpgradeAction plan={plan} /></span> : <Button size="sm" variant="outline" onClick={() => openActivate(workspace.id)} className="gap-1.5"><Plus className="size-3" />{before ? "Switch on" : "Activate"}</Button>}
             </div>;
           })}
         </div>
@@ -310,7 +314,7 @@ function WorkspacesPanel() {
             <Select value={workspaceType} onValueChange={(value) => { if (!workspaceName.trim() || departments.some((workspace) => workspace.name === workspaceName)) setWorkspaceName(departments.find((workspace) => workspace.id === value)?.name ?? ""); setWorkspaceType(value); }}>
               <SelectTrigger id="workspace-type"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {available.map((workspace) => <SelectItem key={workspace.id} value={workspace.id}>{workspace.name}</SelectItem>)}
+                {available.filter((workspace) => !planFor(workspace.id)).map((workspace) => <SelectItem key={workspace.id} value={workspace.id}>{workspace.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>

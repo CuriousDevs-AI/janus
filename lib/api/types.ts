@@ -34,6 +34,8 @@ export interface Me {
   crms?: CrmBrief[];
   /** Two-step sign-in: on for this person; required by this company (then nothing else opens until it is on). */
   twoStep?: { enabled: boolean; required: boolean };
+  /** What the company's plan does not include (server billing.plans.ENTITLEMENTS): key → the first plan that does. */
+  locked?: Record<string, string>;
 }
 export type SourceKind = "embed" | "webhook" | "api_key" | "csv" | "oauth";
 export type MappingTarget =

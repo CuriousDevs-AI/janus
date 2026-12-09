@@ -1,10 +1,11 @@
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 
 from janus_api.ai import service as ai
 from janus_api.auth import reach
+from janus_api.billing import service as billing
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
@@ -43,6 +44,16 @@ async def _portfolio_guard(actor: CurrentActor, db: Db) -> None:
     allowed = await readable_companies(db, actor.user.id)
     if not allowed:
         raise ApiError("forbidden", "You do not have access to the Portfolio.", 403)
+
+
+def _includes(key: str) -> Any:
+    """A route of a paid Portfolio feature: refused (409 plan_limit) when the plan of the open
+    company's account does not include it (billing.plans.ENTITLEMENTS)."""
+
+    async def check(actor: CurrentActor, db: Db) -> None:
+        await billing.check_entitled(db, actor.session.tenant_id, key)
+
+    return Depends(check)
 
 
 _DIGEST_TTL = 300
@@ -88,7 +99,9 @@ async def read_access(actor: CurrentActor, db: Db) -> schemas.AccessList:
     return await access.list_access(db, actor.user.id, actor.session.tenant_id)
 
 
-@router.post("/access", response_model=schemas.AccessResult)
+@router.post(
+    "/access", response_model=schemas.AccessResult, dependencies=[_includes("portfolio_roles")]
+)
 async def grant_access(
     data: schemas.AccessGrant, actor: CurrentActor, db: Db, request: Request
 ) -> schemas.AccessResult:
@@ -115,12 +128,19 @@ async def digest_setting(actor: CurrentActor, db: Db) -> schemas.DigestOut:
 async def set_digest(
     data: schemas.DigestUpdate, actor: CurrentActor, db: Db, request: Request
 ) -> schemas.DigestOut:
+    # Switching it off is always allowed, so a smaller plan can stop what a bigger one started.
+    if data.enabled:
+        await billing.check_entitled(db, actor.session.tenant_id, "weekly_email")
     return await digest.set_setting(
         db, actor.user.id, actor.session.tenant_id, data.enabled, request_ip(request)
     )
 
 
-@router.get("/digest/preview", response_model=schemas.DigestPreview)
+@router.get(
+    "/digest/preview",
+    response_model=schemas.DigestPreview,
+    dependencies=[_includes("weekly_email")],
+)
 async def digest_preview(actor: CurrentActor, db: Db) -> schemas.DigestPreview:
     # Kept a few minutes, and dropped as soon as any company in it changes. Which companies the
     # session may reach (auth/reach.py) is part of the key, as it is of the summary's.
@@ -147,7 +167,11 @@ async def save_targets(
     )
 
 
-@router.put("/companies/{company_id}/compliance", response_model=schemas.CompliancePlan)
+@router.put(
+    "/companies/{company_id}/compliance",
+    response_model=schemas.CompliancePlan,
+    dependencies=[_includes("compliance")],
+)
 async def set_compliance(
     company_id: str, plan: schemas.CompliancePlan, actor: CurrentActor, db: Db, request: Request
 ) -> schemas.CompliancePlan:
@@ -156,7 +180,9 @@ async def set_compliance(
     )
 
 
-@router.put("/companies/{company_id}/filings/{key}", status_code=204)
+@router.put(
+    "/companies/{company_id}/filings/{key}", status_code=204, dependencies=[_includes("compliance")]
+)
 async def mark_filed(
     company_id: str,
     key: str,
@@ -178,7 +204,9 @@ async def mark_filed(
     )
 
 
-@router.delete("/companies/{company_id}/filings/{key}", status_code=204)
+@router.delete(
+    "/companies/{company_id}/filings/{key}", status_code=204, dependencies=[_includes("compliance")]
+)
 async def unmark_filed(
     company_id: str, key: str, actor: CurrentActor, db: Db, request: Request
 ) -> None:
@@ -187,7 +215,11 @@ async def unmark_filed(
     )
 
 
-@router.put("/companies/{company_id}/registration", response_model=schemas.Registration)
+@router.put(
+    "/companies/{company_id}/registration",
+    response_model=schemas.Registration,
+    dependencies=[_includes("compliance")],
+)
 async def set_registration(
     company_id: str, data: schemas.Registration, actor: CurrentActor, db: Db, request: Request
 ) -> schemas.Registration:
@@ -529,7 +561,11 @@ async def save_preferences(
     return await preferences.save(db, actor.user.id, data, request_ip(request))
 
 
-@router.get("/compliance/register", response_model=list[schemas.RegisterRow])
+@router.get(
+    "/compliance/register",
+    response_model=list[schemas.RegisterRow],
+    dependencies=[_includes("compliance")],
+)
 async def filing_register(actor: CurrentActor, db: Db) -> list[schemas.RegisterRow]:
     return await compliance.register_all(db, actor.user.id, actor.session.tenant_id)
 
@@ -543,6 +579,8 @@ async def alerts_setting(actor: CurrentActor, db: Db) -> schemas.AlertsSetting:
 async def set_alerts(
     data: schemas.AlertsSetting, actor: CurrentActor, db: Db, request: Request
 ) -> schemas.AlertsSetting:
+    if data.enabled:
+        await billing.check_entitled(db, actor.session.tenant_id, "red_alerts")
     enabled = await alerts.set_setting(db, actor.user.id, data.enabled, request_ip(request))
     return schemas.AlertsSetting(enabled=enabled)
 
@@ -551,6 +589,7 @@ async def set_alerts(
     "/companies/{company_id}/documents",
     response_model=schemas.CompanyDocumentOut,
     status_code=201,
+    dependencies=[_includes("compliance")],
 )
 async def add_document(
     company_id: str,
@@ -572,7 +611,9 @@ async def add_document(
 
 
 @router.put(
-    "/companies/{company_id}/documents/{document_id}", response_model=schemas.CompanyDocumentOut
+    "/companies/{company_id}/documents/{document_id}",
+    response_model=schemas.CompanyDocumentOut,
+    dependencies=[_includes("compliance")],
 )
 async def update_document(
     company_id: str,
@@ -594,7 +635,11 @@ async def update_document(
     )
 
 
-@router.delete("/companies/{company_id}/documents/{document_id}", status_code=204)
+@router.delete(
+    "/companies/{company_id}/documents/{document_id}",
+    status_code=204,
+    dependencies=[_includes("compliance")],
+)
 async def remove_document(
     company_id: str, document_id: str, actor: CurrentActor, db: Db, request: Request
 ) -> Response:
@@ -607,6 +652,7 @@ async def remove_document(
 @router.put(
     "/companies/{company_id}/documents/{document_id}/file",
     response_model=schemas.CompanyDocumentOut,
+    dependencies=[_includes("compliance")],
 )
 async def attach_document_file(
     company_id: str,
@@ -649,7 +695,11 @@ async def download_document_file(
     )
 
 
-@router.delete("/companies/{company_id}/documents/{document_id}/file", status_code=204)
+@router.delete(
+    "/companies/{company_id}/documents/{document_id}/file",
+    status_code=204,
+    dependencies=[_includes("compliance")],
+)
 async def remove_document_file(
     company_id: str, document_id: str, actor: CurrentActor, db: Db, request: Request
 ) -> Response:
@@ -659,12 +709,21 @@ async def remove_document_file(
     return Response(status_code=204)
 
 
-@router.get("/intercompany", response_model=list[schemas.IntercompanyLink])
+@router.get(
+    "/intercompany",
+    response_model=list[schemas.IntercompanyLink],
+    dependencies=[_includes("group_finance")],
+)
 async def intercompany_links(actor: CurrentActor, db: Db) -> list[schemas.IntercompanyLink]:
     return await intercompany.links(db, actor.user.id, actor.session.tenant_id)
 
 
-@router.post("/intercompany/bills", response_model=schemas.IntercompanyLink, status_code=201)
+@router.post(
+    "/intercompany/bills",
+    response_model=schemas.IntercompanyLink,
+    status_code=201,
+    dependencies=[_includes("group_finance")],
+)
 async def intercompany_bill(
     data: schemas.IntercompanyRecord, actor: CurrentActor, db: Db, request: Request
 ) -> schemas.IntercompanyLink:
@@ -673,7 +732,9 @@ async def intercompany_bill(
     )
 
 
-@router.post("/companies/{company_id}/payroll", status_code=201)
+@router.post(
+    "/companies/{company_id}/payroll", status_code=201, dependencies=[_includes("group_finance")]
+)
 async def post_payroll(
     company_id: str, data: schemas.PayrollPost, actor: CurrentActor, db: Db, request: Request
 ) -> dict[str, bool]:
@@ -689,7 +750,11 @@ async def post_payroll(
     return {"posted": posted}
 
 
-@router.get("/companies/{company_id}/payroll/{month}", response_model=schemas.PayrollRunOut)
+@router.get(
+    "/companies/{company_id}/payroll/{month}",
+    response_model=schemas.PayrollRunOut,
+    dependencies=[_includes("group_finance")],
+)
 async def payroll_run(
     company_id: str, month: schemas.MonthKey, actor: CurrentActor, db: Db
 ) -> schemas.PayrollRunOut:
@@ -722,6 +787,7 @@ async def company_bills(
     "/companies/{company_id}/bank-statement",
     response_model=schemas.BankImported,
     status_code=201,
+    dependencies=[_includes("group_finance")],
 )
 async def import_bank_statement(
     company_id: str,
@@ -735,7 +801,11 @@ async def import_bank_statement(
     )
 
 
-@router.post("/companies/{company_id}/history", status_code=201)
+@router.post(
+    "/companies/{company_id}/history",
+    status_code=201,
+    dependencies=[_includes("portfolio_analytics")],
+)
 async def import_history(
     company_id: str, data: schemas.HistoryIn, actor: CurrentActor, db: Db, request: Request
 ) -> dict[str, int]:
@@ -750,7 +820,11 @@ async def customer_retention(actor: CurrentActor, db: Db) -> schemas.CustomerRet
     return await customers.retention(db, actor.user.id, actor.session.tenant_id)
 
 
-@router.post("/companies/{company_id}/history/customers", status_code=201)
+@router.post(
+    "/companies/{company_id}/history/customers",
+    status_code=201,
+    dependencies=[_includes("portfolio_analytics")],
+)
 async def import_customer_history(
     company_id: str,
     data: schemas.CustomerHistoryIn,
@@ -768,6 +842,7 @@ async def import_customer_history(
     "/companies/{company_id}/opening-balances",
     response_model=schemas.OpeningOut,
     status_code=201,
+    dependencies=[_includes("group_finance")],
 )
 async def record_opening_balances(
     company_id: str, data: schemas.OpeningIn, actor: CurrentActor, db: Db, request: Request
@@ -786,6 +861,7 @@ async def record_opening_balances(
 @router.get(
     "/companies/{company_id}/opening-balances",
     response_model=list[schemas.OpeningBalanceOut],
+    dependencies=[_includes("group_finance")],
 )
 async def opening_balances(
     company_id: str, actor: CurrentActor, db: Db
@@ -796,6 +872,7 @@ async def opening_balances(
 @router.patch(
     "/companies/{company_id}/opening-balances/{key}",
     response_model=schemas.OpeningBalanceOut,
+    dependencies=[_includes("group_finance")],
 )
 async def change_opening_balance(
     company_id: str,
@@ -810,7 +887,11 @@ async def change_opening_balance(
     )
 
 
-@router.delete("/companies/{company_id}/opening-balances/{key}", status_code=204)
+@router.delete(
+    "/companies/{company_id}/opening-balances/{key}",
+    status_code=204,
+    dependencies=[_includes("group_finance")],
+)
 async def remove_opening_balance(
     company_id: str, key: str, actor: CurrentActor, db: Db, request: Request
 ) -> None:
@@ -823,6 +904,7 @@ async def remove_opening_balance(
     "/companies/{company_id}/customers/merges",
     response_model=schemas.CustomerMergeOut,
     status_code=201,
+    dependencies=[_includes("portfolio_analytics")],
 )
 async def merge_customers(
     company_id: str, data: schemas.CustomerMergeIn, actor: CurrentActor, db: Db, request: Request
@@ -832,7 +914,11 @@ async def merge_customers(
     )
 
 
-@router.delete("/companies/{company_id}/customers/merges/{merge_id}", status_code=204)
+@router.delete(
+    "/companies/{company_id}/customers/merges/{merge_id}",
+    status_code=204,
+    dependencies=[_includes("portfolio_analytics")],
+)
 async def unmerge_customers(
     company_id: str, merge_id: int, actor: CurrentActor, db: Db, request: Request
 ) -> None:

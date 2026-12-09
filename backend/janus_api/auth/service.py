@@ -600,6 +600,7 @@ async def verify_email(db: AsyncSession, token: str, ip: str) -> schemas.Message
 async def me(db: AsyncSession, actor: Actor) -> schemas.Me:
     tenants = await org.list_workspaces(db, actor.user.id, actor.session.tenant_id)
     current = next(tenant for tenant in tenants if tenant.id == str(actor.session.tenant_id))
+    from janus_api.billing import service as billing
     from janus_api.crm.crm_workspace import list_crms_brief
 
     crm_rows = await list_crms_brief(db, actor.session.tenant_id)
@@ -617,6 +618,7 @@ async def me(db: AsyncSession, actor: Actor) -> schemas.Me:
             enabled=actor.user.totp_enabled_at is not None,
             required=await two_step.requires(db, actor.session.tenant_id),
         ),
+        locked=await billing.locked(db, actor.session.tenant_id),
     )
 
 

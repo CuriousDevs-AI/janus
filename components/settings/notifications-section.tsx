@@ -15,6 +15,7 @@ import { enablePush } from "@/lib/push";
 import { can } from "@/lib/permissions";
 import { NotificationPrefsCard } from "@/components/settings/notification-prefs-card";
 import { formatDateTime } from "@/lib/format";
+import { UpgradeAction, usePlanLock } from "@/components/shared/plan-lock";
 
 type Digest = { enabled: boolean; eligible: boolean; nextDueAt: string | null; lastSentAt: string | null };
 type Alerts = { enabled: boolean };
@@ -48,16 +49,21 @@ export function NotificationsSection() {
   const digestOn = Boolean(digest.data?.enabled);
   const eligible = hasPortfolio && digest.data?.eligible !== false;
   const alertsOn = Boolean(alerts.data?.enabled);
+  // Not in the plan: a switch that is off stays off (one already on can still be turned off).
+  const weeklyPlan = usePlanLock("weekly_email");
+  const alertsPlan = usePlanLock("red_alerts");
+  const digestLock = digestOn ? null : weeklyPlan;
+  const alertsLock = alertsOn ? null : alertsPlan;
 
   return <div className="flex flex-col gap-4">
     {inCrm && <NotificationPrefsCard />}
     <SectionCard title="Emails and alerts" description="What Janus sends you. Each switch is yours alone and works on every device.">
       {(digest.loading || alerts.loading) ? <p className="text-sm text-muted-foreground">Loading your settings…</p> : <div className="divide-y divide-border">
         <Row icon={Mail} title="Monday summary" text={eligible ? <>An email at 9 every Monday morning with last week&apos;s leads, deals won, sales and collections, what customers owe, cash in the bank and filings due.{digestOn && digest.data?.nextDueAt ? ` Next: ${when(digest.data.nextDueAt)}.` : ""}{digest.data?.lastSentAt ? ` Last sent ${when(digest.data.lastSentAt)}.` : ""}</> : "Your role does not include the company's figures, so there is nothing to summarise for you."}>
-          {saving === "digest" ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <Switch aria-label="Monday summary email" checked={digestOn && eligible} disabled={!eligible || digest.error !== undefined} onCheckedChange={(value) => void save("digest", value)} />}
+          {digestLock && eligible ? <UpgradeAction plan={digestLock} /> : saving === "digest" ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <Switch aria-label="Monday summary email" checked={digestOn && eligible} disabled={!eligible || digest.error !== undefined} onCheckedChange={(value) => void save("digest", value)} />}
         </Row>
         <Row icon={Siren} title="When a company needs you" text="An email, and a notification in every browser you allowed below, the moment a company you see turns red: customer money long overdue, a loss, cash running short, supplier bills late or a filing missed. Once per problem, not every day.">
-          {saving === "alerts" ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <Switch aria-label="Alert when a company needs you" checked={alertsOn} disabled={!hasPortfolio || alerts.error !== undefined} onCheckedChange={(value) => void save("alerts", value)} />}
+          {alertsLock && hasPortfolio ? <UpgradeAction plan={alertsLock} /> : saving === "alerts" ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <Switch aria-label="Alert when a company needs you" checked={alertsOn} disabled={!hasPortfolio || alerts.error !== undefined} onCheckedChange={(value) => void save("alerts", value)} />}
         </Row>
         <Row icon={CalendarClock} title="Scheduled reports" text="Reports someone in your business set to email you daily, weekly or monthly. Change them where they are set up.">
           <Button size="sm" variant="outline" asChild><Link href="/analytics?workspace=business&tab=scheduled">Business Reports<ArrowRight className="size-3.5" /></Link></Button>

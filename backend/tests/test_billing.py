@@ -138,6 +138,61 @@ async def test_the_plan_limits_companies_and_people(
     ).status_code == 201
 
 
+async def test_the_plan_includes_workspaces_and_portfolio_features(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "plan_limits", True)
+    owner = await signup(client, mailbox)
+    h = owner.headers
+
+    async def status(method: str, path: str, body: dict[str, Any] | None = None) -> int:
+        return (await client.request(method, path, headers=h, json=body)).status_code
+
+    grant = {"email": "cfo@example.com", "role": "group_finance", "companies": []}
+    # Free: CRM, HR and the Portfolio overview; paid workspaces and features are refused.
+    me = (await client.get("/v1/me", headers=h)).json()
+    assert me["locked"]["finance_accounting"] == "Startup"
+    assert me["locked"]["compliance"] == "Growth" and "crm_sales" not in me["locked"]
+    refused = await client.post("/v1/workspaces", headers=h, json={"type": "finance_accounting"})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "plan_limit"
+    assert "Upgrade to Startup" in refused.json()["error"]["message"]
+    assert await status("POST", "/v1/workspaces", {"type": "hr_people"}) == 201
+    assert await status("GET", "/v1/portfolio/intercompany") == 409
+    assert await status("GET", "/v1/portfolio/compliance/register") == 409
+    assert await status("POST", "/v1/portfolio/access", grant) == 409
+    assert await status("PUT", "/v1/portfolio/digest", {"enabled": True}) == 409
+    assert await status("PUT", "/v1/portfolio/alerts", {"enabled": True}) == 409
+    # What every plan has, and turning a paid email off, stay open.
+    for path in ("/v1/portfolio/summary", "/v1/portfolio/trends", "/v1/portfolio/access"):
+        assert await status("GET", path) == 200, path
+    assert await status("PUT", "/v1/portfolio/digest", {"enabled": False}) == 200
+
+    # Startup: every workspace and group finance; compliance and sharing are Growth.
+    assert await status("PUT", "/v1/billing/plan", {"plan": "startup"}) == 200
+    assert await status("POST", "/v1/workspaces", {"type": "finance_accounting"}) == 201
+    assert await status("GET", "/v1/portfolio/intercompany") == 200
+    assert await status("PUT", "/v1/portfolio/digest", {"enabled": True}) == 200
+    assert await status("GET", "/v1/portfolio/compliance/register") == 409
+    assert set((await client.get("/v1/me", headers=h)).json()["locked"]) == {
+        "compliance",
+        "red_alerts",
+        "board_pack",
+        "portfolio_roles",
+    }
+
+    # Growth: everything.
+    assert await status("PUT", "/v1/billing/plan", {"plan": "growth"}) == 200
+    assert await status("GET", "/v1/portfolio/compliance/register") == 200
+    assert await status("POST", "/v1/portfolio/access", grant) == 200
+    assert (await client.get("/v1/me", headers=h)).json()["locked"] == {}
+
+    # Back to Free: a workspace already on stays on, with its records; a new one is refused.
+    assert await status("PUT", "/v1/billing/plan", {"plan": "free", "keep": []}) == 200
+    kinds = {w["type"]: w["status"] for w in (await client.get("/v1/workspaces", headers=h)).json()}
+    assert kinds["finance_accounting"] == "active"
+    assert await status("POST", "/v1/workspaces", {"type": "projects_delivery"}) == 409
+
+
 async def test_a_paid_plan_is_bought_through_razorpay(
     client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
