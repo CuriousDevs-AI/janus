@@ -69,6 +69,39 @@ async def test_concurrent_refresh_only_one_wins(
     assert sorted(r.status_code for r in results) == [200, 401]
 
 
+async def test_a_rotated_refresh_token_presented_again_ends_the_session(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    account = await signup(client, mailbox)
+    first = await client.post("/v1/auth/refresh", json={"refresh_token": account.refresh})
+    assert first.status_code == 200, first.text
+    # Straight after a rotation the old token is refused but ends nothing: the other of two
+    # refreshes a browser sent at once.
+    raced = await client.post("/v1/auth/refresh", json={"refresh_token": account.refresh})
+    assert raced.status_code == 401
+    second = await client.post(
+        "/v1/auth/refresh", json={"refresh_token": first.json()["refresh_token"]}
+    )
+    assert second.status_code == 200, second.text
+    # Later, a copy of the first token is used: the session ends for both holders.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE session_retired_refreshes SET retired_at = :at"),
+            {"at": now() - timedelta(minutes=5)},
+        )
+    replayed = await client.post("/v1/auth/refresh", json={"refresh_token": account.refresh})
+    assert replayed.status_code == 401
+    latest = second.json()
+    assert (
+        await client.post("/v1/auth/refresh", json={"refresh_token": latest["refresh_token"]})
+    ).status_code == 401
+    me = await client.get("/v1/me", headers={"Authorization": f"Bearer {latest['access_token']}"})
+    assert me.status_code == 401
+    async with admin_engine.connect() as db:
+        actions = (await db.scalars(text("SELECT action FROM audit_log"))).all()
+    assert actions.count("auth.refresh_reused") == 1
+
+
 async def test_signed_in_requests_never_wait_on_the_person_or_session_row(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:

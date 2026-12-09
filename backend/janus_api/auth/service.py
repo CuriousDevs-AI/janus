@@ -11,6 +11,7 @@ from janus_api.auth.models import (
     EmailVerification,
     LoginAttempt,
     PasswordReset,
+    RetiredRefresh,
     Session,
     User,
 )
@@ -317,11 +318,43 @@ async def mark_used(db: AsyncSession, session: Session) -> None:
     )
 
 
+# A browser that sends two refreshes at once loses one to the other; the loser's token is retired
+# by then, and within this window that is a race, not a copied token.
+REUSE_GRACE = timedelta(seconds=30)
+
+
+async def _end_reused(db: AsyncSession, token_hash: str, ip: str) -> bool:
+    """A token its session already rotated away from, presented again after the grace: someone
+    holds a copy. The session ends for both holders. Says whether it was one."""
+    reused = (
+        await db.execute(text("SELECT * FROM refresh_reused(:hash)"), {"hash": token_hash})
+    ).first()
+    if reused is None or reused.retired_at > now() - REUSE_GRACE:
+        return False
+    await set_context(db, user_id=int(reused.user_id))
+    session = await db.get(Session, int(reused.session_id), with_for_update=True)
+    if session is None:
+        return False
+    await set_context(db, user_id=session.user_id, tenant_id=session.tenant_id)
+    if session.revoked_at is None:
+        session.revoked_at = now()
+    record(
+        db,
+        "auth.refresh_reused",
+        user_id=session.user_id,
+        tenant_id=session.tenant_id,
+        ip=ip,
+        details={"session_id": session.id},
+    )
+    return True
+
+
 async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
     token_hash = digest(token)
     user_id = await db.scalar(text("SELECT refresh_user(:hash)"), {"hash": token_hash})
     if user_id is None:
-        record(db, "auth.refresh_rejected", ip=ip)
+        if not await _end_reused(db, token_hash, ip):
+            record(db, "auth.refresh_rejected", ip=ip)
         raise ApiError("unauthorized", "Invalid or expired refresh token.", 401, commit=True)
     await set_context(db, user_id=int(user_id))
     user = await active_user(db, int(user_id), lock=True)
@@ -340,6 +373,7 @@ async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
     await org.membership(db, user.id, session.tenant_id)
     await two_step.enforce_policy(db, session, user, ip)
     new_refresh = random_token()
+    db.add(RetiredRefresh(session_id=session.id, user_id=user.id, refresh_hash=token_hash))
     session.refresh_hash, session.last_used_at = digest(new_refresh), now()
     record(db, "auth.refresh", user_id=user.id, tenant_id=session.tenant_id, ip=ip)
     return schemas.TokenPair(
