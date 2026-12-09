@@ -14,6 +14,7 @@ import csv
 import io
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from fpdf import FPDF
@@ -112,6 +113,14 @@ def _csv_value(value: Any) -> Any:
     return value
 
 
+def _csv_cell(value: Any, column: ReportColumn) -> Any:
+    """A money cell as exact rupees and paise ("937920.00"): runs carry amounts as floats, and a
+    float sum would read 1687920.0000000002."""
+    if column.type == "money" and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"{Decimal(str(value)).quantize(Decimal('0.01'))}"
+    return _csv_value(value)
+
+
 def _csv_label(c: ReportColumn) -> str:
     return f"{c.label} (Rs)" if c.type == "money" else c.label
 
@@ -129,10 +138,10 @@ def to_csv(out: rb.RunOut) -> bytes:
     columns = out.report.columns
     writer.writerow([_csv_label(c) for c in columns])
     for row in out.report.rows:
-        writer.writerow([_csv_value(row.get(c.key)) for c in columns])
+        writer.writerow([_csv_cell(row.get(c.key), c) for c in columns])
     total = _total_cells(out.report)
     if total is not None:
-        writer.writerow([_csv_value(v) for v in total])
+        writer.writerow([_csv_cell(v, c) for v, c in zip(total, columns, strict=True)])
     # The BOM lets Excel read the rupee sign and Indian scripts correctly.
     return buffer.getvalue().encode("utf-8-sig")
 
