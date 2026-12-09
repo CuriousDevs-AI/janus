@@ -130,6 +130,16 @@ async def next_in_rotation(db: AsyncSession, tenant_id: int, crm_id: int) -> int
     return None
 
 
+async def lock_leads(db: AsyncSession, tenant_id: int) -> None:
+    """The company's lead lock, held to the end of the transaction: new leads and contacts of one
+    company are made one at a time, so a check made under it (a key already used, a contact with
+    open leads) still holds when the lead is written. Taking it again in the same transaction is
+    free."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"crm:{tenant_id}"}
+    )
+
+
 async def capture(
     db: AsyncSession,
     tenant_id: int,
@@ -168,9 +178,7 @@ async def capture(
     if not phone and not email and contact_id is None:
         raise ProcessingError("missing_contact_identity")
     # ponytail: serialize merges per tenant; use identity-specific locks if throughput requires it.
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"crm:{tenant_id}"}
-    )
+    await lock_leads(db, tenant_id)
     known = (
         await db.scalar(
             select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
@@ -1529,6 +1537,8 @@ async def create_manual_lead(
     connection = await manual_connection(db, tenant_id)
     fields = data.model_dump(mode="json", exclude={"skipDuplicateCheck", "ownerId"})
     owner = await _starting_owner(db, tenant_id, user_id, permissions, data.ownerId, "a lead")
+    # Two saves at once wait for each other here, so the second sees the first's key and lead.
+    await lock_leads(db, tenant_id)
     # Idempotency: an exact retry with the same key returns the earlier lead, no duplicate check.
     existing = await db.scalar(
         select(IngestReceipt).where(
@@ -1622,6 +1632,8 @@ async def create_customer(
     connection = await manual_connection(db, tenant_id)
     # The same manual-entry connection keeps typed-in leads' keys; a prefix keeps them apart.
     key = f"customer:{idempotency_key}"
+    # Two saves at once wait for each other here, so the second sees the first's key and customer.
+    await lock_leads(db, tenant_id)
     existing = await db.scalar(
         select(IngestReceipt).where(
             IngestReceipt.tenant_id == tenant_id,

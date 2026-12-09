@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -43,6 +45,41 @@ async def test_a_retry_with_the_same_key_returns_the_same_lead(
     assert again.json()["id"] == first.json()["id"]
     listed = (await client.get("/v1/leads", headers=owner.headers)).json()
     assert len(listed) == 1
+
+
+async def test_saves_at_once_behave_like_saves_one_after_another(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+
+    async def add(key: str, phone: str) -> httpx.Response:
+        return await client.post(
+            "/v1/leads",
+            headers={**owner.headers, **_key(key)},
+            json={"name": "Ravi Parallel", "phone": phone},
+        )
+
+    # Five different saves of the same person: one lead, the rest asked "add anyway?".
+    five = await asyncio.gather(*(add(f"par-{n}", "9811100001") for n in range(5)))
+    assert sorted(r.status_code for r in five) == [201, 409, 409, 409, 409], [r.text for r in five]
+    assert {r.json()["error"]["code"] for r in five if r.status_code == 409} == {
+        "duplicate_contact_leads"
+    }
+    # The same save sent three times at once: one lead, the retries are given it.
+    three = await asyncio.gather(*(add("same-key", "9811100002") for _ in range(3)))
+    assert sorted(r.status_code for r in three) == [200, 200, 201], [r.text for r in three]
+    assert len({r.json()["id"] for r in three}) == 1
+    async with admin_engine.connect() as db:
+        counts = (
+            await db.execute(
+                text(
+                    "SELECT c.phone_e164, count(*) FROM leads l"
+                    " JOIN contacts c ON c.id = l.contact_id"
+                    " WHERE c.phone_e164 IN ('+919811100001', '+919811100002') GROUP BY 1"
+                )
+            )
+        ).all()
+    assert sorted(n for _, n in counts) == [1, 1]
 
 
 async def test_a_lead_needs_a_way_to_reach_the_person(
