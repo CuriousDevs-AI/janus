@@ -17,7 +17,11 @@ from janus_api.portfolio.digest import day, next_due
 from janus_api.portfolio.digest import run_once as digest_once
 from janus_api.portfolio.periods import inr, period_for, today_ist
 from tests.conftest import Mailbox
-from tests.helpers import PASSWORD, Account, accept_new, invite, signup
+from tests.helpers import PASSWORD, Account, accept_new, invite, login, signup
+from tests.test_ip_allowlist import at
+from tests.test_sso_scim import FakeIdp, saml_sign_in, setup_saml
+from tests.test_sso_scim import dns as dns
+from tests.test_sso_scim import idp as idp
 
 
 def _bearer(pair: dict[str, str]) -> dict[str, str]:
@@ -3256,3 +3260,96 @@ async def test_each_company_costs_the_same_few_queries_however_many_people_or_co
     # company's reads to its own connection), and that number stays small.
     assert three - two == two - one
     assert two - one <= 90, two - one
+
+
+async def test_the_portfolio_keeps_each_company_s_sign_in_rules(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    dns: dict[str, list[str]],
+    idp: FakeIdp,
+) -> None:
+    """A company that requires single sign-on, or allows only its approved networks, is reached
+    from the Portfolio only by a session that met those rules, as a switch into it would be."""
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    b = int((await _second_company(client, owner, "Acme Foods"))["id"])
+    shared = await client.post(
+        "/v1/portfolio/access",
+        headers=owner.headers,
+        json={
+            "email": "priya@acme-test.in",
+            "role": "company_admin",
+            "companies": [str(owner.tenant_id), str(b)],
+        },
+    )
+    assert shared.status_code == 200, shared.text
+    accepted = await client.post(
+        f"/v1/invitations/{mailbox.token('priya@acme-test.in', 'invite')}/accept",
+        json={"name": "Priya", "password": PASSWORD},
+    )
+    assert accepted.status_code == 200, accepted.text
+    pair = await client.post("/v1/me/switch-tenant", headers=owner.headers, json={"tenant_id": b})
+    assert pair.status_code == 200, pair.text
+    in_b = Account(owner.email, pair.json()["access_token"], "", owner.user_id, b)
+    owner_b = in_b.headers
+
+    async def reaches(headers: dict[str, str], http: httpx.AsyncClient = client) -> list[str]:
+        summary = await http.get("/v1/portfolio/summary", headers=headers)
+        assert summary.status_code == 200, summary.text
+        return [company["name"] for company in summary.json()["companies"]]
+
+    # B requires single sign-on: Priya's password session sees A only, and B refuses every read
+    # and change with its reason; its Owner still sees and edits it.
+    config = await setup_saml(client, in_b, dns, idp)
+    required = await client.patch(
+        "/v1/security/sso", headers=owner_b, json={"allowPassword": False, "password": PASSWORD}
+    )
+    assert required.status_code == 200, required.text
+    priya = await login(client, "priya@acme-test.in")
+    assert await reaches(priya.headers) == ["Mumbai Traders"]
+    invoices = await client.get(f"/v1/portfolio/companies/{b}/invoices", headers=priya.headers)
+    assert invoices.status_code == 403 and invoices.json()["error"]["code"] == "sso_required"
+    wrote = await client.put(
+        f"/v1/portfolio/companies/{b}/registration", headers=priya.headers, json={"city": "Pune"}
+    )
+    assert wrote.status_code == 403 and wrote.json()["error"]["code"] == "sso_required"
+    assert sorted(await reaches(owner_b)) == ["Acme Foods", "Mumbai Traders"]
+    mine = await client.put(
+        f"/v1/portfolio/companies/{b}/registration", headers=owner_b, json={"city": "Pune"}
+    )
+    assert mine.status_code == 200, mine.text
+
+    # Signed in by B's single sign-on, she reaches B only: the identity provider vouches for B.
+    sso = await saml_sign_in(client, idp, config, "priya@acme-test.in")
+    assert sso.status_code == 200, sso.text
+    assert await reaches(_bearer(sso.json())) == ["Acme Foods"]
+    other = await client.get(
+        f"/v1/portfolio/companies/{owner.tenant_id}/invoices", headers=_bearer(sso.json())
+    )
+    assert other.status_code == 403 and other.json()["error"]["code"] == "reauth_required"
+
+    # B allows only its office network instead: from elsewhere it is left out and refused, and
+    # from the office it is there again.
+    allowed = await client.patch(
+        "/v1/security/sso", headers=owner_b, json={"allowPassword": True, "password": PASSWORD}
+    )
+    assert allowed.status_code == 200, allowed.text
+    async with at("198.51.100.7") as office:
+        on = await office.put(
+            "/v1/security/networks",
+            headers=owner_b,
+            json={"enabled": True, "entries": [{"cidr": "198.51.100.7", "label": "Office"}]},
+        )
+        assert on.status_code == 200, on.text
+        assert sorted(await reaches(priya.headers, office)) == ["Acme Foods", "Mumbai Traders"]
+    assert await reaches(priya.headers) == ["Mumbai Traders"]
+    outside = await client.put(
+        f"/v1/portfolio/companies/{b}/registration", headers=priya.headers, json={"city": "Delhi"}
+    )
+    assert outside.status_code == 403
+    assert outside.json()["error"]["code"] == "network_not_allowed"
+    async with admin_engine.connect() as connection:
+        city = await connection.scalar(
+            text("SELECT city FROM company_registrations WHERE tenant_id = :b"), {"b": b}
+        )
+    assert city == "Pune"

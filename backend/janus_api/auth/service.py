@@ -5,7 +5,7 @@ from sqlalchemy import and_, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
-from janus_api.auth import attempts, ip_allowlist, schemas, two_step
+from janus_api.auth import attempts, ip_allowlist, reach, schemas, two_step
 from janus_api.auth.models import (
     EmailChange,
     EmailVerification,
@@ -689,12 +689,7 @@ async def switch_tenant(
 ) -> schemas.TokenPair:
     if actor.session.via == "sso" and tenant_id != actor.session.tenant_id:
         # The identity provider vouches for this person in its own company only.
-        raise ApiError(
-            "reauth_required",
-            "You signed in with this company's single sign-on. To open another company, sign"
-            " out and sign in with your Janus password.",
-            403,
-        )
+        raise reach.reauth_required()
     user = await active_user(db, actor.user.id, lock=True)
     await set_context(db, user_id=user.id, tenant_id=tenant_id)
     await org.membership(db, user.id, tenant_id)

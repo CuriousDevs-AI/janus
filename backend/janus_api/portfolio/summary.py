@@ -13,6 +13,7 @@ from typing import NamedTuple
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
+from janus_api.auth import reach
 from janus_api.business import overview as business
 from janus_api.business import service as business_service
 from janus_api.core.db import side_session_factory
@@ -744,16 +745,24 @@ def invalidate_summary(user_id: int) -> None:
     cache.drop(users=[user_id])
 
 
-# Each recently active person, when they last asked and which company they had open, so the
-# warm-up refreshes the summary they will read next (the open company is marked in it).
-_warm_users: dict[int, tuple[float, int | None]] = {}
+# Each recently active person, when they last asked, which company they had open and how that
+# session signed in, so the warm-up refreshes the summary they will read next (the open company
+# is marked in it) with the companies that session reaches.
+_warm_users: dict[int, tuple[float, int | None, reach.SignedIn | None]] = {}
 
 
 def _cache_key(
-    user_id: int, current_tenant: int | None, period_key: str, detail: bool, only_current: bool
+    user_id: int,
+    current_tenant: int | None,
+    period_key: str,
+    detail: bool,
+    only_current: bool,
+    shut: frozenset[int],
 ) -> str:
-    # The open company is part of the answer (it is marked current), so it is part of the key.
-    return f"summary:{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}"
+    # The open company is part of the answer (it is marked current), and so are the companies the
+    # session may not reach (auth/reach.py), so both are part of the key.
+    left_out = ",".join(str(tenant_id) for tenant_id in sorted(shut))
+    return f"summary:{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}:{left_out}"
 
 
 def _keep(cache_key: str, user_id: int, result: schemas.PortfolioSummary, since: int) -> None:
@@ -800,9 +809,10 @@ async def summary(
             as_of=as_of,
             only_current=only_current,
         )
+    shut = await reach.shut_out(db, user_id)
     if not only_current:
-        _warm_users[user_id] = (time.monotonic(), current_tenant)
-    cache_key = _cache_key(user_id, current_tenant, period_key, detail, only_current)
+        _warm_users[user_id] = (time.monotonic(), current_tenant, reach.current())
+    cache_key = _cache_key(user_id, current_tenant, period_key, detail, only_current, shut)
     cached = cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary)
     if cached is not None:
         return cached
@@ -919,17 +929,19 @@ async def _warm_loop() -> None:
     while True:
         await asyncio.sleep(_WARM_INTERVAL)
         now = time.monotonic()
-        stale = [uid for uid, (ts, _) in _warm_users.items() if now - ts > _WARM_USER_TTL]
+        stale = [uid for uid, (ts, _, _) in _warm_users.items() if now - ts > _WARM_USER_TTL]
         for uid in stale:
             _warm_users.pop(uid, None)
-        for user_id, (_, tenant) in list(_warm_users.items()):
+        for user_id, (_, tenant, signed) in list(_warm_users.items()):
+            shut = frozenset(signed.refused or {}) if signed else frozenset[int]()
             for period_key in ("month",):
-                cache_key = _cache_key(user_id, tenant, period_key, True, False)
+                cache_key = _cache_key(user_id, tenant, period_key, True, False, shut)
                 if cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary) is not None:
                     continue
                 try:
                     since = cache.generation()
-                    result = await _summary_uncached(None, user_id, tenant, None, period_key)
+                    with reach.use(signed):
+                        result = await _summary_uncached(None, user_id, tenant, None, period_key)
                     _keep(cache_key, user_id, result, since)
                 except Exception:
                     log.debug("portfolio warm-up failed for user %s", user_id, exc_info=True)

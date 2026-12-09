@@ -4,6 +4,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 
 from janus_api.ai import service as ai
+from janus_api.auth import reach
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
@@ -122,8 +123,10 @@ async def set_digest(
 
 @router.get("/digest/preview", response_model=schemas.DigestPreview)
 async def digest_preview(actor: CurrentActor, db: Db) -> schemas.DigestPreview:
-    # Kept a few minutes, and dropped as soon as any company in it changes.
-    key = f"digest:{actor.user.id}:{actor.session.tenant_id}"
+    # Kept a few minutes, and dropped as soon as any company in it changes. Which companies the
+    # session may reach (auth/reach.py) is part of the key, as it is of the summary's.
+    shut = sorted(await reach.shut_out(db, actor.user.id))
+    key = f"digest:{actor.user.id}:{actor.session.tenant_id}:{shut}"
     cached = cache.get(key, _DIGEST_TTL, schemas.DigestPreview)
     if cached is not None:
         return cached
