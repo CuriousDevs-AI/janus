@@ -14,7 +14,7 @@ from sqlalchemy import Select, and_, case, func, or_, select, update
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
-from janus_api.business import engine, schemas, service
+from janus_api.business import access, engine, schemas, service
 from janus_api.business.models import (
     AutomationExecution,
     AutomationFolder,
@@ -283,9 +283,29 @@ def _check_ready(item: AutomationWorkflow) -> None:
         raise ApiError("not_ready", "Finish setting it up first. " + " ".join(found), 422)
 
 
-async def _check_permissions(db: Db, actor: Actor, actions: list[Any]) -> None:
-    """The publisher becomes the person runs act as, so they must be able to do every step, and
-    an Assign the lead step must name someone they may give leads to."""
+def _check_trigger(actor: Actor, trigger: dict[str, Any] | None) -> None:
+    """Runs act as the person who publishes and show them the record a workflow starts from, so
+    nobody builds one on a record they may not open by hand (a spend request without Finance)."""
+    kind = str((trigger or {}).get("type") or "")
+    if engine.may_start(kind, actor.permissions):
+        return
+    spec = engine.TRIGGERS[kind]
+    raise ApiError(
+        "trigger_closed",
+        f"“{spec['label']}” starts from a {engine.RECORD_WORDS[str(spec['record'])]}, and your "
+        f"role cannot open {access.NAMES[str(spec['module'])]}. Choose another trigger, or ask "
+        "someone who can open it to build this workflow.",
+        422,
+    )
+
+
+async def _check_permissions(
+    db: Db, actor: Actor, trigger: dict[str, Any] | None, actions: list[Any]
+) -> None:
+    """The publisher becomes the person runs act as, so they must be able to open the record it
+    starts from and do every step, and an Assign the lead step must name someone they may give
+    leads to."""
+    _check_trigger(actor, trigger)
     missing = engine.missing_permissions(actions, set(actor.permissions))
     if missing:
         raise ApiError(
@@ -354,7 +374,7 @@ async def _publish(
     db: Db, actor: Actor, item: AutomationWorkflow, note: str, ip: str | None
 ) -> AutomationWorkflowVersion:
     _check_ready(item)
-    await _check_permissions(db, actor, item.actions or [])
+    await _check_permissions(db, actor, item.trigger, item.actions or [])
     number = (
         int(
             await db.scalar(
@@ -408,7 +428,7 @@ async def _restamp(db: Db, actor: Actor, item: AutomationWorkflow, ip: str | Non
     if live is None:
         raise ApiError("version_gone", "The live version of this workflow no longer exists.", 409)
     _refuse_unsupported(live.actions or [])
-    await _check_permissions(db, actor, live.actions or [])
+    await _check_permissions(db, actor, live.trigger, live.actions or [])
     number = (
         int(
             await db.scalar(
@@ -542,7 +562,8 @@ async def automation_catalog(
                 "filters": list(spec.get("filters", ())),
             }
             for key, spec in engine.TRIGGERS.items()
-            if not module or spec["module"] in (module, "")
+            if (not module or spec["module"] in (module, ""))
+            and engine.may_start(key, actor.permissions)
         ],
         "actions": steps,
         "fields": {
@@ -640,7 +661,11 @@ async def _company_timezone(db: Db, tenant_id: int) -> str:
 
 @router.get("/business/automation-templates", response_model=list[schemas.TemplateOut])
 async def automation_templates(actor: Automations) -> list[schemas.TemplateOut]:
-    return TEMPLATES
+    return [
+        item
+        for item in TEMPLATES
+        if engine.may_start(str(item.trigger.get("type") or ""), actor.permissions)
+    ]
 
 
 # --- Figures ------------------------------------------------------------------------------------
@@ -1093,6 +1118,7 @@ async def create_automation(
     if data.folderId is not None:
         await _folder(db, actor.session.tenant_id, data.folderId)
     await _check_owner(db, actor.session.tenant_id, data.ownerId)
+    _check_trigger(actor, data.trigger)
     taken = await db.scalar(
         select(AutomationWorkflow.id).where(
             AutomationWorkflow.tenant_id == actor.session.tenant_id,
@@ -1302,6 +1328,7 @@ async def save_workflow_draft(
         await _check_owner(db, actor.session.tenant_id, data.ownerId)
         item.owner_id = data.ownerId
     _apply_draft(item, data)
+    _check_trigger(actor, item.trigger)
     record(
         db,
         "business.automation_draft_saved",
@@ -1664,6 +1691,7 @@ async def update_automation(
         await _check_owner(db, actor.session.tenant_id, data.ownerId)
         item.owner_id = data.ownerId
     _apply_draft(item, data)
+    _check_trigger(actor, item.trigger)
     if data.status == "active":
         if item.live_version is None:
             await _publish(db, actor, item, "Switched on", request_ip(request))

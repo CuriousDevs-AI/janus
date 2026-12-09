@@ -34,6 +34,7 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import record
+from janus_api.business.access import may_open
 from janus_api.business.models import (
     AutomationExecution,
     AutomationNotice,
@@ -269,6 +270,10 @@ SCHEDULE_MATCHES: dict[str, dict[str, str]] = {
     },
 }
 EVENT_TRIGGERS = tuple(key for key in TRIGGERS if key != "manual" and key not in TIME_TRIGGERS)
+# The workspace each record lives in: a workflow about it is for people who may open that workspace.
+RECORD_MODULES = {
+    str(spec["record"]): str(spec["module"]) for spec in TRIGGERS.values() if spec["record"]
+}
 # The id an event carries for each record.
 RECORD_KEYS = {
     "lead": "lead_id",
@@ -1119,6 +1124,22 @@ def _step_permissions(step: dict[str, Any]) -> set[str]:
     return needed
 
 
+def may_start(trigger_type: str, permissions: set[str] | list[str]) -> bool:
+    """Whether a person may build a workflow on this trigger: runs act as them and show them its
+    record, so they must be able to open the workspace it lives in (Finance for a spend request)."""
+    module = str(TRIGGERS.get(trigger_type, {}).get("module") or "")
+    return not module or may_open(module, permissions)
+
+
+def closed_record(refs: dict[str, Any], permissions: set[str] | list[str]) -> str | None:
+    """The record a run is about that this person may not open by hand, in words, if any."""
+    for kind, key in RECORD_KEYS.items():
+        module = RECORD_MODULES.get(kind, "")
+        if isinstance(refs.get(key), int) and module and not may_open(module, permissions):
+            return RECORD_WORDS[kind]
+    return None
+
+
 def missing_permissions(actions: list[Any], permissions: set[str]) -> list[str]:
     """What the person a workflow runs as cannot do that its steps need, in words."""
     needed = {permission for _, step in walk(actions) for permission in _step_permissions(step)}
@@ -1899,13 +1920,15 @@ async def runner_for(
 
 
 async def in_reach(db: AsyncSession, tenant_id: int, who: Runner, refs: dict[str, Any]) -> bool:
-    """Whether the person a workflow runs as may see the lead, deal or quote it is about. A
-    manager's workflow acts on his team's records only, as he could by hand; owners and admins
-    reach the whole company."""
+    """Whether the person a workflow runs as may see the record it is about. A spend request,
+    credit note or ticket needs its workspace; a manager's workflow acts on his team's leads,
+    deals and quotes only, as he could by hand; owners and admins reach the whole company."""
     from janus_api.crm.crm_access import crm_scope
     from janus_api.crm.models import CrmQuote, Deal, Lead
 
     permissions = sorted(who.permissions)
+    if closed_record(refs, permissions):
+        return False
     if "leads:read_all" in permissions:
         return True
     keys = {k: refs.get(k) for k in ("lead_id", "deal_id", "quote_id")}
@@ -2983,9 +3006,15 @@ def _tally(st: "Walk", call: StepCall, entry: dict[str, Any]) -> None:
     st.result["ai"] = total
 
 
-def skip_reason(found: Record, who: Runner) -> str:
+def skip_reason(found: Record, who: Runner, refs: dict[str, Any]) -> str:
     """Why a run did nothing: its record is outside the reach of the person it acts as."""
     runs_as = who.name or "the person this workflow runs as"
+    closed = closed_record(refs, who.permissions)
+    if closed:
+        return (
+            f"Skipped: {runs_as} cannot open this {closed}, so a workflow acting as them does "
+            "nothing with it. Have someone who can open it publish the workflow."
+        )
     kind = next((k for k in ("lead", "deal") if k in found.values), None)
     owner = str(found.values.get(kind, {}).get("owner") or "") if kind else ""
     if kind and owner and owner != "nobody":
@@ -3098,7 +3127,7 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
         # Not a failure: the record belongs to another team. Nothing is done and nothing counts
         # towards the workflow switching itself off, but the run says why and the workflow's
         # owner is told (at most once an hour), so a workflow that never acts is noticed.
-        reason = skip_reason(found, who)
+        reason = skip_reason(found, who, run.event)
         steps.append(
             {
                 "index": 0,
