@@ -23,3 +23,18 @@ def phone_like(query: str) -> str:
     elif digits.startswith("0"):
         digits = digits.lstrip("0")
     return f"%{digits}%"
+
+
+def phone_shown(phone: str | None) -> str:
+    """A stored number as Janus shows it everywhere ("+91 98765 41234"), the same way as
+    formatPhone in lib/phone.ts; a number in another shape is shown as stored."""
+    if not phone:
+        return ""
+    digits = re.sub(r"\D", "", phone)
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    if len(digits) == 10:
+        return f"+91 {digits[:5]} {digits[5:]}"
+    if phone.strip().startswith("+") and len(digits) > 10:
+        return f"+{digits[:-10]} {digits[-10:-5]} {digits[-5:]}"
+    return phone.strip()

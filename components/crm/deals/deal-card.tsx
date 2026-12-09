@@ -7,6 +7,7 @@ import type { Deal } from "@/lib/api/types";
 import type { PipelineStage } from "@/lib/hooks/use-pipeline-config";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatDate } from "@/lib/format";
+import { formatPhone } from "@/lib/phone";
 
 export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUserName, stageColor, stages, onEdit, onMove, onDragStart, onDragEnd }: {
   deal: Deal; writable: boolean; busy: boolean; today: string;
@@ -58,7 +59,7 @@ export function DealCard({ deal, writable, busy, today, sessionUserId, sessionUs
       {deal.phone && (
         <div className="flex items-center gap-1.5 text-[11px] text-foreground/80">
           <Phone className="size-3 shrink-0 text-success" />
-          <span className="tabular-nums">{deal.phone}</span>
+          <span className="tabular-nums">{formatPhone(deal.phone)}</span>
         </div>
       )}
 

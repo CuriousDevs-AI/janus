@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { companyDay, companyTimeValue } from "@/lib/format";
+import { formatPhone } from "@/lib/phone";
 
 interface KindConfig {
   key: ActivityKind;
@@ -374,7 +375,7 @@ export function ActivityForm({
                           className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-surface-2"
                         >
                           <span className="font-medium">{c.name || c.phone || c.email || `#${c.contactId}`}</span>
-                          {c.phone && <span className="text-muted-foreground">{c.phone}</span>}
+                          {c.phone && <span className="text-muted-foreground">{formatPhone(c.phone)}</span>}
                         </button>
                       ))}
                     </div>

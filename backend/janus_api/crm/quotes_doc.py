@@ -22,6 +22,7 @@ from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.core import blobstore, gst, pdf_fonts
 from janus_api.core.errors import ApiError
+from janus_api.core.phones import phone_shown
 from janus_api.core.security import now
 from janus_api.crm import quote_schemas as qs
 from janus_api.crm import quotes
@@ -393,7 +394,7 @@ def _party_lines(party: dict[str, Any] | None) -> list[str]:
     lines.append(f"GSTIN: {party.get('gstin') or 'not recorded'}")
     if party.get("pan"):
         lines.append(f"PAN: {party['pan']}")
-    contact = " | ".join(p for p in (party.get("phone"), party.get("email")) if p)
+    contact = " | ".join(p for p in (phone_shown(party.get("phone")), party.get("email")) if p)
     if contact:
         lines.append(contact)
     return lines

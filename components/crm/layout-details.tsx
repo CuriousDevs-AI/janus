@@ -12,6 +12,7 @@ import { stageLabel } from "@/lib/lead-stages";
 import { dealStageMeta } from "@/lib/status-meta";
 import { formatDate } from "@/lib/format";
 import { formatCurrencyINR } from "@/lib/utils";
+import { formatPhone } from "@/lib/phone";
 
 /**
  * Where Janus's own fields sit on a lead, deal or customer page, from CRM Management → Page
@@ -95,7 +96,7 @@ export function leadBuiltins(lead: Lead): BuiltinValues {
   return {
     name: { label: "Name", value: lead.contactName },
     stage: { label: "Stage", value: stageLabel(lead.stage) },
-    phone: { label: "Phone", value: lead.phone ? <a href={`tel:${lead.phone.replace(/[^\d+]/g, "")}`} className="text-accent hover:underline">{lead.phone}</a> : null, access: "phone", lockLabel: "Phone number" },
+    phone: { label: "Phone", value: lead.phone ? <a href={`tel:${lead.phone.replace(/[^\d+]/g, "")}`} className="text-accent hover:underline">{formatPhone(lead.phone)}</a> : null, access: "phone", lockLabel: "Phone number" },
     email: { label: "Email", value: lead.email ? <a href={`mailto:${encodeURIComponent(lead.email)}`} className="break-all text-accent hover:underline">{lead.email}</a> : null, access: "email", lockLabel: "Email address" },
     company: { label: "Company", value: blank(lead.company) },
     source: { label: "Source", value: <SourceBadge source={lead.source} /> },
@@ -127,7 +128,7 @@ export function customerBuiltins(c: Contact): BuiltinValues {
   return {
     name: { label: "Name", value: blank(c.name) },
     company: { label: "Company", value: blank(c.company) },
-    phone: { label: "Phone", value: c.phone ? <a href={`tel:${c.phone}`} className="text-accent hover:underline">{c.phone}</a> : null, access: "phone", lockLabel: "Phone number" },
+    phone: { label: "Phone", value: c.phone ? <a href={`tel:${c.phone}`} className="text-accent hover:underline">{formatPhone(c.phone)}</a> : null, access: "phone", lockLabel: "Phone number" },
     email: { label: "Email", value: c.email ? <a href={`mailto:${c.email}`} className="break-all text-accent hover:underline">{c.email}</a> : null, access: "email", lockLabel: "Email address" },
     gstin: { label: "GSTIN", value: c.gstin ? <span className="font-mono">{c.gstin}</span> : "Not provided", access: "gstin" },
     place_of_supply: { label: "Place of supply", value: c.placeOfSupply || "Not set", access: "address", lockLabel: "Address" },

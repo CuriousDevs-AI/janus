@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SourceBadge } from "@/components/shared/source-badge";
 import { formatNumber } from "@/lib/format";
+import { formatPhone } from "@/lib/phone";
 
 const BOARD_STAGES: LeadStage[] = ["new", "contacted", "qualified", "converted", "lost"];
 
@@ -236,7 +237,7 @@ function LeadCard({
       {lead.phone && (
         <div className="flex items-center gap-1.5 text-xs text-foreground/80">
           <Phone className="size-3 shrink-0 text-success" />
-          <span className="tabular-nums">{lead.phone}</span>
+          <span className="tabular-nums">{formatPhone(lead.phone)}</span>
         </div>
       )}
       {lead.email && (

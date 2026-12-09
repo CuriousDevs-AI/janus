@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatCurrencyINR, formatRelativeTime } from "@/lib/utils";
 import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
+import { formatPhone } from "@/lib/phone";
 
 interface Company {
   id: string;
@@ -87,7 +88,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
             <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm">
               <Link href={`/customers/${p.id}`} className="font-medium hover:underline">{p.name || "Unnamed"}</Link>
               <span className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                {p.phone && <a href={`tel:${p.phone}`} className="inline-flex items-center gap-1 hover:text-foreground"><Phone className="size-3" />{p.phone}</a>}
+                {p.phone && <a href={`tel:${p.phone}`} className="inline-flex items-center gap-1 hover:text-foreground"><Phone className="size-3" />{formatPhone(p.phone)}</a>}
                 {p.email && <a href={`mailto:${p.email}`} className="inline-flex items-center gap-1 hover:text-foreground"><Mail className="size-3" />{p.email}</a>}
               </span>
             </li>

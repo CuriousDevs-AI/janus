@@ -33,6 +33,16 @@ def test_a_phone_is_found_as_people_type_it() -> None:
     assert phone_like("Meera") == "%Meera%" and phone_like("12") == "%12%"
 
 
+def test_a_phone_is_shown_as_on_screen() -> None:
+    from janus_api.core.phones import phone_shown
+
+    assert phone_shown("+919876543823") == "+91 98765 43823"
+    assert phone_shown("+91 98140 55501") == "+91 98140 55501"
+    assert phone_shown("9876543823") == "+91 98765 43823"
+    assert phone_shown("+14155550100") == "+1 41555 50100"
+    assert phone_shown("1800-123") == "1800-123" and phone_shown(None) == ""
+
+
 async def test_lead_list_counts_filters_and_sorts_on_the_server(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:

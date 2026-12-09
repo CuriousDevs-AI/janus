@@ -11,6 +11,7 @@ import { can } from "@/lib/permissions";
 import { formatRelativeTime } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatPhone } from "@/lib/phone";
 
 const MATCH: Record<string, string> = {
   email: "Same email",
@@ -136,7 +137,7 @@ export function DuplicateDetector() {
                     <div className="min-w-0 flex-1">
                       <span className="text-xs font-medium">{entity.name}</span>
                       <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground">
-                        {entity.phone && <span>{entity.phone}</span>}
+                        {entity.phone && <span>{formatPhone(entity.phone)}</span>}
                         {entity.email && <span>{entity.email}</span>}
                         {entity.company && <span>{entity.company}</span>}
                         {entity.leadCount > 0 && (

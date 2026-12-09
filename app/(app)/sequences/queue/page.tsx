@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { KIND, formatWhen } from "@/components/sequences/format";
+import { formatPhone } from "@/lib/phone";
 
 const OUTCOMES = [
   { value: "connected", label: "Spoke to them" },
@@ -118,7 +119,7 @@ function QueueCard({ item, showOwner, onDone }: { item: QueueItem; showOwner: bo
         <div className="flex flex-col gap-2">
           {item.kind === "call" && item.phone && !item.doNotContact && (
             <Button asChild variant="secondary" className="w-fit">
-              <a href={`tel:${item.phone}`}><Phone />Call {item.phone}</a>
+              <a href={`tel:${item.phone}`}><Phone />Call {formatPhone(item.phone)}</a>
             </Button>
           )}
           <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What happened (optional)" maxLength={2000} aria-label="Note" />

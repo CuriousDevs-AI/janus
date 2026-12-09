@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import type { QuoteDocument, QuoteParty } from "@/lib/api/quotes-types";
 import { formatDay, rupees } from "@/lib/api/quotes-types";
+import { formatPhone } from "@/lib/phone";
 
 function Party({ title, party }: { title: string; party: Partial<QuoteParty> & { pan?: string } }) {
   const place = [party.city, party.state].filter(Boolean).join(", ") + (party.pin ? ` ${party.pin}` : "");
@@ -13,7 +14,7 @@ function Party({ title, party }: { title: string; party: Partial<QuoteParty> & {
       {place.trim() && <p>{place.trim()}{party.stateCode ? ` (${party.stateCode})` : ""}</p>}
       <p>GSTIN: {party.gstin || <span className="text-black/50">not recorded</span>}</p>
       {party.pan && <p>PAN: {party.pan}</p>}
-      {(party.phone || party.email) && <p className="break-words">{[party.phone, party.email].filter(Boolean).join(" · ")}</p>}
+      {(party.phone || party.email) && <p className="break-words">{[formatPhone(party.phone), party.email].filter(Boolean).join(" · ")}</p>}
     </div>
   );
 }
