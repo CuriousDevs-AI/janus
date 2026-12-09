@@ -3448,12 +3448,14 @@ MAX_BROKEN_TRIES = 3
 
 async def _count_broken_try(
     factory: async_sessionmaker[AsyncSession], run_id: int, tenant_id: int
-) -> None:
+) -> list[tuple[int, dict[str, str]]]:
+    """One more broken pass of the run; the last fails it, and a failed run is handled like any
+    other (_after_run: the owner is told, the workflow paused after enough in a row)."""
     async with factory() as db, db.begin():
         await set_context(db, tenant_id=tenant_id)
         run = await db.get(AutomationExecution, run_id, with_for_update=True)
         if run is None or run.status not in OPEN_RUNS:
-            return
+            return []
         result = dict(run.result or {})
         tries = int(result.get("broken_tries", 0)) + 1
         result["broken_tries"] = tries
@@ -3465,6 +3467,25 @@ async def _count_broken_try(
             }
             run.status, run.completed_at, run.wake_at = "failed", now(), None
         run.result = result
+        # The broken pass rolled back, so this failure was not counted there.
+        return await _after_run(db, run)
+
+
+async def _send_pushes(
+    factory: async_sessionmaker[AsyncSession],
+    tenant_id: int,
+    pushes: list[tuple[int, dict[str, str]]],
+) -> None:
+    for user_id, message in pushes:
+        # Browser notifications are best effort, sent once the run is saved.
+        try:
+            from janus_api.push import service as push
+
+            if push._private_key() is not None:
+                async with factory() as db, db.begin():
+                    await push.send_to_user(db, user_id, [tenant_id], message)
+        except Exception as error:
+            log.warning(json.dumps({"event": "workflow_push_failed", "type": type(error).__name__}))
 
 
 async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
@@ -3502,16 +3523,7 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
             pushes = await _after_run(db, run)
     except Exception:
         if claimed is not None:
-            await _count_broken_try(factory, *claimed)
+            await _send_pushes(factory, claimed[1], await _count_broken_try(factory, *claimed))
         raise
-    for user_id, message in pushes:
-        # Browser notifications are best effort, sent once the run is saved.
-        try:
-            from janus_api.push import service as push
-
-            if push._private_key() is not None:
-                async with factory() as db, db.begin():
-                    await push.send_to_user(db, user_id, [tenant_id], message)
-        except Exception as error:
-            log.warning(json.dumps({"event": "workflow_push_failed", "type": type(error).__name__}))
+    await _send_pushes(factory, tenant_id, pushes)
     return True

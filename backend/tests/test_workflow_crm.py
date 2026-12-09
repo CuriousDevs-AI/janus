@@ -1060,6 +1060,64 @@ async def test_a_deleted_lead_ends_its_runs_and_a_broken_run_never_holds_the_que
     assert after[int(third["id"])]["status"] == "failed"
     assert "could not carry out this run" in after[int(third["id"])]["error"]
     assert after[int(fourth["id"])]["status"] == "completed"
+    # The owner was told of the failed run once; the completed one after it cleared the count.
+    notices = await _sql(
+        admin_engine,
+        "SELECT kind, execution_id FROM automation_notices WHERE workflow_id = :w",
+        w=int(workflow_now),
+    )
+    assert [tuple(n) for n in notices] == [("failed", int(after[int(third["id"])]["id"]))]
+    [(streak, status)] = await _sql(
+        admin_engine,
+        "SELECT failure_streak, status FROM automation_workflows WHERE id = :w",
+        w=int(workflow_now),
+    )
+    assert (streak, status) == (0, "active")
+
+
+async def test_runs_that_keep_breaking_pause_their_workflow_and_tell_the_owner(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Tag at once",
+        {"type": "lead_created"},
+        [_step("tag", "add_tag", {"tagName": "Seen"})],
+    )
+
+    async def breaks(db: AsyncSession, run: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(engine, "carry_out", breaks)
+    for n in range(engine.PAUSE_AFTER):
+        await _lead(client, owner, f"broken-{n}")
+    broke = 0
+    for _ in range(engine.PAUSE_AFTER * engine.MAX_BROKEN_TRIES + 1):
+        try:
+            if not await run_once(worker):
+                break
+        except RuntimeError:
+            broke += 1
+    assert broke == engine.PAUSE_AFTER * engine.MAX_BROKEN_TRIES
+    [row] = await _sql(
+        admin_engine,
+        "SELECT status, failure_streak, paused_reason FROM automation_workflows WHERE id = :w",
+        w=int(workflow),
+    )
+    assert row[:2] == ("paused", engine.PAUSE_AFTER)
+    assert "could not carry out this run" in row[2]
+    notices = await _sql(
+        admin_engine,
+        "SELECT kind FROM automation_notices WHERE workflow_id = :w ORDER BY id",
+        w=int(workflow),
+    )
+    assert [n[0] for n in notices] == ["failed", "paused"]
 
 
 async def test_ending_a_deleted_leads_runs_reads_only_the_open_runs(
