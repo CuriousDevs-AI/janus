@@ -367,7 +367,7 @@ async def test_after_a_merge_the_kept_customer_holds_everything_for_export_and_e
         left = (
             await db.execute(
                 text(
-                    "SELECT name, company, (SELECT count(*) FROM crm_attachments a"
+                    "SELECT name, company, consent_source, (SELECT count(*) FROM crm_attachments a"
                     " WHERE a.entity_id = c.id AND a.entity_type = 'contact'),"
                     " (SELECT count(*) FROM crm_consent_events e WHERE e.contact_id = c.id)"
                     " FROM contacts c WHERE id = :o"
@@ -379,7 +379,10 @@ async def test_after_a_merge_the_kept_customer_holds_everything_for_export_and_e
             text("SELECT count(*) FROM crm_attachments WHERE tenant_id = :t"),
             {"t": owner.tenant_id},
         )
-    assert left == (f"Merged into customer #{kept}", "", 0, 0) and files_left == 0
+    # Where its consent came from moved with the consent log; the archived record keeps none.
+    assert left == (f"Merged into customer #{kept}", "", None, 0, 0) and files_left == 0
+    archived = await client.get(f"/v1/contacts/{other}", headers=owner.headers)
+    assert archived.status_code == 200 and archived.json()["consentSource"] is None
 
 
 async def test_a_merge_keeps_an_opt_out_from_the_other_records_consent_log(

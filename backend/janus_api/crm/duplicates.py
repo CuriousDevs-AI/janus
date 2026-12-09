@@ -478,10 +478,11 @@ async def merge_contacts(
         winner.company = winner.company or loser.company
         winner.gstin = winner.gstin or loser.gstin
         winner.place_of_supply = winner.place_of_supply or loser.place_of_supply
-        # The archived record keeps nothing that names the person: it all lives on the kept one.
+        # The archived record keeps nothing that names the person: it all lives on the kept one,
+        # and where its consent came from is in the consent log that moved there.
         loser.phone_e164, loser.email = None, None
         loser.name, loser.company = f"Merged into customer #{winner_id}", ""
-        loser.gstin = loser.place_of_supply = None
+        loser.gstin = loser.place_of_supply = loser.consent_source = None
         loser.archived_at, loser.archived_by = ts, user_id
         await db.flush()
         winner.phone_e164 = winner.phone_e164 or phone
