@@ -539,3 +539,47 @@ async def test_paced_guessing_never_keeps_the_owner_out(
     assert slowed.status_code == 429
     assert "Forgot password" in slowed.json()["error"]["message"]
     assert (await client.post("/v1/auth/login", json=right)).status_code == 200
+
+
+async def test_wrong_tries_older_than_the_window_never_count(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    account = await signup(client, mailbox)
+    right = {"email": account.email, "password": PASSWORD}
+
+    async def wrong(address: str, times: int) -> None:
+        async with _from(address) as person:
+            for _ in range(times):
+                guess = {"email": account.email, "password": "wrong-value"}
+                assert (await person.post("/v1/auth/login", json=guess)).status_code == 401
+
+    async def a_day_passes() -> None:
+        async with admin_engine.begin() as db:
+            await db.execute(
+                text(
+                    "UPDATE login_attempts SET updated_at = updated_at - interval '1 day',"
+                    " failed_at = ARRAY(SELECT t - interval '1 day' FROM unnest(failed_at) t)"
+                )
+            )
+
+    # Four typos yesterday and one today are one try today: the office is not locked.
+    await wrong("10.1.1.1", 4)
+    await a_day_passes()
+    await wrong("10.1.1.1", 1)
+    async with _from("10.1.1.1") as office:
+        assert (await office.post("/v1/auth/login", json=right)).status_code == 200
+
+    # Sixteen wrong tries yesterday over four addresses and one each today are four lately: a
+    # new address is not spaced.
+    for n in range(2, 6):
+        await wrong(f"10.2.0.{n}", 4)
+    await a_day_passes()
+    for n in range(2, 6):
+        await wrong(f"10.2.0.{n}", 1)
+    async with _from("10.9.9.8") as fresh:
+        assert (await fresh.post("/v1/auth/login", json=right)).status_code == 200
+
+    # Five within the window still lock the address.
+    await wrong("10.3.0.1", 5)
+    async with _from("10.3.0.1") as stranger:
+        assert (await stranger.post("/v1/auth/login", json=right)).status_code == 429

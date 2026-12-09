@@ -75,6 +75,10 @@ class LoginAttempt(Base):
     email_hash: Mapped[str] = mapped_column(String(64))
     ip: Mapped[str] = mapped_column(String(45))
     failed_count: Mapped[int] = mapped_column(default=0)
+    # When each wrong try still inside the window was made (migration 0567): older ones never count.
+    failed_at: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime(timezone=True)), default=list, server_default="{}"
+    )
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

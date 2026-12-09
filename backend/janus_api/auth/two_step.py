@@ -179,7 +179,7 @@ async def complete_login(
             401,
             commit=True,
         )
-    attempt.failed_count, attempt.locked_until = 0, None
+    attempts.cleared(attempt)
     user.failed_login_count, user.locked_until = 0, None
     try:
         tenant_id = sso_tenant or await password_workspace(db, user.id)

@@ -1,16 +1,16 @@
 """Wrong passwords and two-step codes, counted per account and address.
 
-From one address, five wrong tries lock that address out of the account for 15 minutes. Across
-every address, an account that has had many wrong tries lately takes one try every 30 seconds
-after the last wrong one, so guesses spread over many addresses stay slow. Its owner still gets
-in: an address the account has signed in from before is not spaced, and Forgot password clears
-every count (auth/service.py). Both limits apply to addresses with no account too, so neither
-tells anyone whether an account exists.
+From one address, five wrong tries within 15 minutes lock that address out of the account for 15
+minutes. Across every address, an account that has had many wrong tries in the last 15 minutes
+takes one try every 30 seconds after the last wrong one, so guesses spread over many addresses stay
+slow. Its owner still gets in: an address the account has signed in from before is not spaced, and
+Forgot password clears every count (auth/service.py). Both limits apply to addresses with no
+account too, so neither tells anyone whether an account exists.
 """
 
 from datetime import timedelta
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import LoginAttempt, Session, User
@@ -35,7 +35,7 @@ async def for_address(db: AsyncSession, address: str, ip: str) -> LoginAttempt:
         )
     )
     if attempt is None:
-        attempt = LoginAttempt(email_hash=digest(address), ip=ip, failed_count=0)
+        attempt = LoginAttempt(email_hash=digest(address), ip=ip, failed_count=0, failed_at=[])
         db.add(attempt)
     return attempt
 
@@ -52,13 +52,18 @@ async def check(db: AsyncSession, address: str, attempt: LoginAttempt, what: str
             429,
         )
     since = now() - LOCKED_FOR
+    tried = func.unnest(LoginAttempt.failed_at).table_valued("at").render_derived().lateral()
     total, last = (
         await db.execute(
-            select(
-                func.coalesce(func.sum(LoginAttempt.failed_count), 0),
-                # The last wrong try: an address's new or just-cleared row is not one.
-                func.max(LoginAttempt.updated_at).filter(LoginAttempt.failed_count > 0),
-            ).where(LoginAttempt.email_hash == digest(address), LoginAttempt.updated_at > since)
+            # Only the wrong tries of the window; an address's new or just-cleared row has none.
+            select(func.count(), func.max(LoginAttempt.updated_at))
+            .select_from(LoginAttempt)
+            .join(tried, true())
+            .where(
+                LoginAttempt.email_hash == digest(address),
+                LoginAttempt.updated_at > since,
+                tried.c.at > since,
+            )
         )
     ).one()
     if total < PER_ACCOUNT or last is None or last <= now() - SPACING:
@@ -87,9 +92,19 @@ async def _signed_in_from(db: AsyncSession, address: str, ip: str) -> bool:
 
 
 def failed(attempt: LoginAttempt) -> None:
-    """One more wrong try from this address; the fifth locks it out for a while."""
-    if attempt.locked_until is not None:
-        attempt.failed_count = 0
-    attempt.failed_count += 1
-    attempt.locked_until = now() + LOCKED_FOR if attempt.failed_count >= PER_ADDRESS else None
-    attempt.updated_at = now()
+    """One more wrong try from this address; the fifth within 15 minutes locks it out for 15
+    minutes. Tries from before the window are dropped, so the row holds at most a few."""
+    at = now()
+    since = at - LOCKED_FOR
+    # `updated_at` is the last wrong try: when it is older than the window, so is every try.
+    last = attempt.updated_at
+    recent = [t for t in attempt.failed_at or [] if t > since] if last and last > since else []
+    attempt.failed_at = [*recent, at]
+    attempt.failed_count = len(attempt.failed_at)
+    attempt.locked_until = at + LOCKED_FOR if attempt.failed_count >= PER_ADDRESS else None
+    attempt.updated_at = at
+
+
+def cleared(attempt: LoginAttempt) -> None:
+    """The right password or code from this address: its wrong tries no longer count."""
+    attempt.failed_count, attempt.failed_at, attempt.locked_until = 0, [], None

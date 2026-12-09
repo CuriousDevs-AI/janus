@@ -256,7 +256,7 @@ async def login(
         # right too, so wrong codes and wrong passwords share the same limit.
         await password_workspace(db, user.id)
         return two_step.challenge_for(user)
-    attempt.failed_count, attempt.locked_until = 0, None
+    attempts.cleared(attempt)
     user.failed_login_count, user.locked_until = 0, None
     try:
         # The first company that still takes a password from this person (single sign-on).
