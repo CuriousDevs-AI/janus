@@ -29,9 +29,14 @@ const nextConfig: NextConfig = {
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "SAMEORIGIN" },
-          { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
           ...(process.env.NODE_ENV === "production" ? [{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" }] : []),
         ],
+      },
+      // A header set here replaces the same header from a route handler, so the API bridge writes its
+      // own policy: an uploaded file it passes on must keep "sandbox" (app/api/backend/[...path]).
+      {
+        source: "/:path((?!b/|api/backend/).*)",
+        headers: [{ key: "Content-Security-Policy", value: "frame-ancestors 'self'" }],
       },
       // The push service worker: always fetched fresh, and allowed to run only its own code.
       {

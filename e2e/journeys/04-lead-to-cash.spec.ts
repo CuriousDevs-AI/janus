@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { api, apiStatus, choose, day, expectNoProblems, expectToast, expectVisibleText, field, open, signIn, workspaceUrl } from "../lib";
+import { BASE, api, apiStatus, choose, day, expectNoProblems, expectToast, expectVisibleText, field, open, signIn, workspaceUrl } from "../lib";
 
 const OPS = "operations-inventory";
 const FIN = "finance-accounting";
@@ -15,6 +15,33 @@ test.describe("A customer's order moves from Sales to Operations to Finance", ()
     await priya.page.fill("#lead-add-requirement", "500 metres of cotton fabric every month");
     await priya.page.getByRole("dialog").locator("button[type=submit]").click();
     await expectVisibleText(priya.page, "Ramesh Agarwal");
+    expectNoProblems(priya);
+    await priya.context.close();
+  });
+
+  test("a file on the lead previews inside Janus, sandboxed, and no other site may frame it", async ({ browser }) => {
+    const priya = await signIn(browser, "priya");
+    const lead = (await api("priya", "GET", "/leads")).find((item: { contactName: string }) => item.contactName === "Ramesh Agarwal");
+    const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    const uploaded = await priya.context.request.post(`/api/backend/attachments/lead/${lead.id}`, {
+      headers: { Origin: BASE, "Idempotency-Key": crypto.randomUUID() },
+      multipart: { file: { name: "order.png", mimeType: "image/png", buffer: pixel } },
+    });
+    expect(uploaded.status()).toBe(201);
+    const url = `/api/backend/attachments/${(await uploaded.json()).id}/file`;
+    const file = await priya.context.request.get(url);
+    // Nothing in an uploaded file runs as Priya; only Janus's own pages may show it in a frame.
+    expect(file.headers()["content-security-policy"]).toBe("sandbox; frame-ancestors 'self'");
+    expect(file.headers()["x-frame-options"]).toBe("SAMEORIGIN");
+    await open(priya.page, "/leads?workspace=crm-sales");
+    await priya.page.evaluate((src) => new Promise((done) => {
+      const frame = document.createElement("iframe");
+      frame.onload = done;
+      frame.src = src;
+      document.body.appendChild(frame);
+    }), url);
+    // A refused frame shows the browser's error page instead of the file.
+    expect(priya.page.frames().map((frame) => frame.url())).toContain(`${BASE}${url}`);
     expectNoProblems(priya);
     await priya.context.close();
   });

@@ -175,7 +175,10 @@ async def test_an_uploaded_page_or_drawing_downloads_and_never_runs(crew: Crew) 
         assert made.status_code == 201, made.text
         got = await c.get(f"/v1/attachments/{made.json()['id']}/file", headers=o)
         assert got.status_code == 200
-        assert got.headers["content-security-policy"] == "sandbox"
+        # Sandboxed, and never framed on the API's address: Janus shows it through its web bridge,
+        # which allows its own pages only (app/api/backend/[...path]/route.ts).
+        assert got.headers["content-security-policy"] == "sandbox; frame-ancestors 'none'"
+        assert got.headers["x-frame-options"] == "DENY"
         assert got.headers["x-content-type-options"] == "nosniff"
         if inline:
             assert got.headers["content-type"] == kind
