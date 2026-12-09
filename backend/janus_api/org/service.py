@@ -961,6 +961,24 @@ async def get_team(db: AsyncSession, tenant_id: int, team_id: int) -> Team:
     return team
 
 
+async def _check_team_links(
+    db: AsyncSession, tenant_id: int, parent_id: int | None, lead_id: int | None
+) -> None:
+    """A team's parent and lead are this company's own team and member."""
+    if parent_id is not None:
+        parent = select(Team.id).where(Team.tenant_id == tenant_id, Team.id == parent_id)
+        if await db.scalar(parent) is None:
+            raise ApiError("invalid_team", "Choose a parent team from this company.", 422)
+    if lead_id is not None:
+        lead = select(Membership.id).where(
+            Membership.tenant_id == tenant_id, Membership.id == lead_id
+        )
+        if await db.scalar(lead) is None:
+            raise ApiError(
+                "invalid_team", "Choose a team lead who is a member of this company.", 422
+            )
+
+
 def team_output(team: Team, member_count: int) -> schemas.TeamOut:
     return schemas.TeamOut(
         id=str(team.id),
@@ -1014,6 +1032,7 @@ async def create_team(
     ip: str,
 ) -> schemas.TeamOut:
     await lock_workspace(db, tenant_id, actor_id, "members:manage")
+    await _check_team_links(db, tenant_id, data.parent_id, data.lead_id)
     team = Team(tenant_id=tenant_id, **data.model_dump())
     db.add(team)
     await db.flush()
@@ -1038,6 +1057,7 @@ async def update_team(
 ) -> schemas.TeamOut:
     await lock_workspace(db, tenant_id, actor_id, "members:manage")
     team = await get_team(db, tenant_id, team_id)
+    await _check_team_links(db, tenant_id, data.parent_id, data.lead_id)
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(team, key, value)
     record(

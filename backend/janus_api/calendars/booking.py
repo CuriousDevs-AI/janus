@@ -48,7 +48,7 @@ from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
-from janus_api.crm import notifications
+from janus_api.crm import crm_access, notifications
 from janus_api.crm.models import Activity, Contact, Lead
 from janus_api.org.models import Tenant
 from janus_api.org.service import active_member
@@ -471,6 +471,8 @@ async def _apply(db: AsyncSession, actor: Actor, page: BookingPage, data: Bookin
             raise ApiError("slug_taken", "That short link is taken. Try another.", 409)
         page.slug = slug
     if data.crmId:
+        # Enquiries land in this workspace: one of this company's the person may use.
+        await crm_access.crm_scope(db, tenant_id, actor.user.id, actor.permissions, int(data.crmId))
         page.crm_id = int(data.crmId)
     if data.whatsappTemplateId:
         page.whatsapp_template_id = int(data.whatsappTemplateId)

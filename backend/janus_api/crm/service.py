@@ -1526,6 +1526,8 @@ async def create_manual_lead(
     source_label: str | None = None,
 ) -> tuple[LeadOut, bool]:
     """Creates a lead for the person who typed it in, once per key. Returns (lead, created)."""
+    # A CRM this person may not use is "not found", the same as on every CRM list.
+    await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
     connection = await manual_connection(db, tenant_id)
     fields = data.model_dump(mode="json", exclude={"skipDuplicateCheck", "ownerId"})
     owner = await _starting_owner(db, tenant_id, user_id, permissions, data.ownerId, "a lead")

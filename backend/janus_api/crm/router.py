@@ -1668,6 +1668,10 @@ async def create_web_form(
     db: Db,
     crm_id: int | None = None,
 ) -> schemas.WebFormOut:
+    # Its enquiries land in this workspace: one of this company's the person may use.
+    await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
+    )
     return await web_forms.create_form(
         db,
         actor.session.tenant_id,
