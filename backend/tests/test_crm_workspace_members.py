@@ -200,3 +200,60 @@ async def test_records_are_filed_only_in_a_workspace_of_ones_own_company_one_may
             {"c": int(exports)},
         )
     assert filed == 0
+
+
+async def test_only_people_in_a_leads_workspace_turn_it_into_a_deal(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    member = await accept_new(client, await invite(client, mailbox, owner, "rep2@example.com"))
+    rep_id = (await client.get("/v1/me", headers=rep)).json()["user"]["id"]
+    member_id = (await client.get("/v1/me", headers=member)).json()["user"]["id"]
+    exports = (
+        await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    ).json()["id"]
+    await client.post(
+        f"/v1/crm-workspaces/{exports}/members", headers=owner.headers, json={"userId": member_id}
+    )
+
+    async def lead_for(who: str, key: str, phone: str) -> str:
+        made = await client.post(
+            f"/v1/leads?crm_id={exports}",
+            headers={**owner.headers, "Idempotency-Key": key},
+            json={"name": f"Lead {key}", "phone": phone},
+        )
+        assert made.status_code == 201, made.text
+        given = await client.post(
+            "/v1/leads/assign",
+            headers=owner.headers,
+            json={"leadIds": [made.json()["id"]], "ownerId": who},
+        )
+        assert given.status_code == 200, given.text
+        return str(made.json()["id"])
+
+    # A rep given a lead in a workspace he is not in neither makes nor gets back its deal.
+    outside = await lead_for(str(rep_id), "x1", "9000011114")
+    for body in ({"name": "Hidden", "amount": "12345"}, {"name": "Again", "amount": "1"}):
+        refused = await client.post(f"/v1/leads/{outside}/deal", headers=rep, json=body)
+        assert refused.status_code == 404, refused.text
+        assert refused.json()["error"]["message"] == "Lead not found."
+    made = await client.post(
+        f"/v1/leads/{outside}/deal", headers=owner.headers, json={"name": "Big", "amount": "500"}
+    )
+    assert made.status_code == 200, made.text
+    again = await client.post(
+        f"/v1/leads/{outside}/deal", headers=owner.headers, json={"name": "Big", "amount": "9"}
+    )
+    assert again.json()["id"] == made.json()["id"] and again.json()["amount"] == "500.00"
+
+    # A member converts her own lead there, once.
+    inside = await lead_for(str(member_id), "x2", "9000011115")
+    first = await client.post(
+        f"/v1/leads/{inside}/deal", headers=member, json={"name": "Ok", "amount": "10"}
+    )
+    assert first.status_code == 200, first.text
+    second = await client.post(
+        f"/v1/leads/{inside}/deal", headers=member, json={"name": "Ok", "amount": "20"}
+    )
+    assert second.status_code == 200 and second.json()["id"] == first.json()["id"]
