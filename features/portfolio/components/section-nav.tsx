@@ -9,6 +9,7 @@ export type NavSection = { id: string; label: string };
 export function SectionNav({ sections, label = "On this page" }: { sections: NavSection[]; label?: string }) {
   const [present, setPresent] = React.useState<NavSection[]>([]);
   const [current, setCurrent] = React.useState<string | null>(null);
+  const row = React.useRef<HTMLUListElement>(null);
   const key = sections.map((section) => section.id).join(",");
 
   React.useEffect(() => {
@@ -39,10 +40,30 @@ export function SectionNav({ sections, label = "On this page" }: { sections: Nav
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
+  // On a phone the row is wider than the screen: bring the marked part's button into it, also when
+  // the screen turns or narrows. Sideways only, on the row itself, so the page never moves.
+  React.useEffect(() => {
+    const list = row.current;
+    if (!list) return;
+    const show = () => {
+      const chip = list.querySelector<HTMLElement>('[aria-current="location"]');
+      if (!chip) return;
+      const box = list.getBoundingClientRect();
+      const at = chip.getBoundingClientRect();
+      const left = at.left - box.left + list.scrollLeft;
+      const right = left + at.width;
+      const target = left < list.scrollLeft ? left : right > list.scrollLeft + list.clientWidth ? right - list.clientWidth : null;
+      if (target !== null) list.scrollTo({ left: target, behavior: "smooth" });
+    };
+    const observer = new ResizeObserver(show);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [current, present]);
+
   if (present.length < 2) return null;
   const jump = (id: string) => { setCurrent(id); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
   return <nav aria-label={label} className="sticky top-0 z-20 -mx-6 border-b border-border bg-background/90 px-6 py-2 backdrop-blur print:hidden">
-    <ul className="flex gap-1 overflow-x-auto [scrollbar-width:none]">{present.map((section) => <li key={section.id} className="shrink-0">
+    <ul ref={row} className="flex gap-1 overflow-x-auto [scrollbar-width:none]">{present.map((section) => <li key={section.id} className="shrink-0">
       <button type="button" aria-current={current === section.id ? "location" : undefined} onClick={() => jump(section.id)} className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${current === section.id ? "bg-foreground text-background" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>{section.label}</button>
     </li>)}</ul>
   </nav>;

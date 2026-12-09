@@ -40,6 +40,15 @@ test.describe("Vikram monitors all three companies from the Portfolio", () => {
     await vikram.page.waitForURL(/view=analytics#an-kept$/);
     await landed();
     expect(missingLogos, "logos are asked only of the person's Portfolio companies").toEqual([]);
+    // On a phone the row is wider than the screen; the marked part's button is scrolled into it.
+    await vikram.page.setViewportSize({ width: 390, height: 844 });
+    await open(vikram.page, "/portfolio?view=analytics#an-kept");
+    await landed();
+    await expect.poll(() => vikram.page.evaluate(() => {
+      const row = document.querySelector('nav[aria-label="On this page"] ul')?.getBoundingClientRect();
+      const chip = document.querySelector('nav[aria-label="On this page"] [aria-current="location"]')?.getBoundingClientRect();
+      return Boolean(row && chip && chip.left >= row.left - 1 && chip.right <= row.right + 1);
+    })).toBe(true);
     expectNoProblems(vikram);
     await vikram.context.close();
   });
