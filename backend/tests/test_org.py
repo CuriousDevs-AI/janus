@@ -56,7 +56,10 @@ async def test_members_roles_live_permissions_and_last_owner(
     owner = await signup(client, mailbox)
     token = await invite(client, mailbox, owner, "agent@example.com")
     agent = await accept_new(client, token)
-    roles = (await client.get("/v1/roles", headers=agent)).json()
+    # The company's roles, with their permissions and holders, are for those who manage people;
+    # an agent has their own role from /v1/me.
+    assert (await client.get("/v1/roles", headers=agent)).status_code == 403
+    roles = (await client.get("/v1/roles", headers=owner.headers)).json()
     assert {r["name"] for r in roles} == {
         "owner",
         "admin",
