@@ -167,7 +167,6 @@ REFERENCE = {
     "roles": ("SELECT", "INSERT"),
     "memberships": ("SELECT",),
     "tenants": ("SELECT",),
-    "users": ("SELECT",),
     # Written by triggers on restored rows (chat history and lead stage reports).
     "chat_events": ("INSERT",),
     "chat_waits": ("SELECT", "INSERT", "UPDATE"),

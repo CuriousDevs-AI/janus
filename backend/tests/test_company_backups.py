@@ -498,6 +498,25 @@ async def _back(client: httpx.AsyncClient, inside: Account, owner: Account) -> d
     return {"Authorization": f"Bearer {back.json()['access_token']}"}
 
 
+async def test_the_worker_reads_people_names_but_never_their_sign_in_secrets(
+    admin_engine: AsyncEngine,
+) -> None:
+    rows = await _rows(
+        admin_engine,
+        "SELECT column_name, has_column_privilege('janus_worker', 'public.users', column_name, "
+        "'SELECT') FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = 'users'",
+    )
+    readable = {name for name, allowed in rows if allowed}
+    assert readable == {"id", "name", "email", "phone", "email_verified_at"}
+    assert not await _one(
+        admin_engine, "SELECT has_table_privilege('janus_worker', 'users', 'SELECT')"
+    )
+    assert not await _one(
+        admin_engine, "SELECT count(*) FROM company_backup_worker_grants WHERE object = 'users'"
+    )
+
+
 def test_ids_inside_json_are_translated_or_removed() -> None:
     known = {
         ("message_templates", 7): 70,
