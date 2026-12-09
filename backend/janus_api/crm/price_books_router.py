@@ -13,9 +13,10 @@ from janus_api.core.errors import ApiError
 from janus_api.crm import price_book_schemas as ps
 from janus_api.crm import price_books, quote_esign
 from janus_api.crm import quote_schemas as qs
+from janus_api.crm.field_security import FieldSecureRoute
 from janus_api.crm.quotes_router import _pdf
 
-router = APIRouter(prefix="/v1", tags=["Price books and signatures"])
+router = APIRouter(prefix="/v1", tags=["Price books and signatures"], route_class=FieldSecureRoute)
 public = APIRouter(prefix="/v1/public/quotes", tags=["Quotes (customer link)"])
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Settings = Annotated[Actor, Depends(require("settings:manage"))]

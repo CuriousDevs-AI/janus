@@ -120,7 +120,7 @@ export function QuoteEditor({ quote, states, onSaved, sellerState }: { quote: Qu
       const price = await api<LinePrice>(`/quotes/${quote.id}/price?productId=${productId}&quantity=${encodeURIComponent(quantity)}`);
       const where = price.priceBookName ? `${price.priceBookName}${price.minQty && Number(price.minQty) > 1 ? `, from ${price.minQty}` : ""}` : null;
       const note = [where && `Price book: ${where}`, price.note].filter(Boolean).join(". ") || null;
-      setLines((ls) => ls.map((l, n) => (n === i && l.productId === productId ? { ...l, unitPrice: price.unitPrice, listPrice: price.listPrice, bookNote: note } : l)));
+      setLines((ls) => ls.map((l, n) => (n === i && l.productId === productId ? { ...l, unitPrice: price.unitPrice ?? l.unitPrice, listPrice: price.listPrice ?? null, bookNote: note } : l)));
     } catch {
       // The catalogue price stays; the server measures the line against the book on save.
     }

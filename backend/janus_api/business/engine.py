@@ -1786,7 +1786,7 @@ def _compare(kind: str, op: str, actual: Any, wanted: Any) -> bool:
 
 def hidden_reads(action: str, config: dict[str, Any], hidden: frozenset[str]) -> list[str]:
     """The names of the fields in `hidden` an If/else or a Wait until step compares or waits on."""
-    from janus_api.crm.field_security import LABELS, field_of
+    from janus_api.crm.field_security import LABELS, fields_of
 
     if action == "condition":
         targets = [
@@ -1799,9 +1799,9 @@ def hidden_reads(action: str, config: dict[str, Any], hidden: frozenset[str]) ->
     names: list[str] = []
     for target in targets:
         record_name, _, key = target.partition(".")
-        found = field_of(key) if record_name in CRM_RECORDS else None
-        if found in hidden and LABELS[str(found)] not in names:
-            names.append(LABELS[str(found)])
+        for found in fields_of(key) if record_name in CRM_RECORDS else []:
+            if found in hidden and LABELS[found] not in names:
+                names.append(LABELS[found])
     return names
 
 

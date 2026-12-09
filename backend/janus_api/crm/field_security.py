@@ -233,16 +233,24 @@ async def member_policy(db: AsyncSession, tenant_id: int, user_id: int) -> Field
 _DROP = object()
 
 
-def _registry() -> dict[type, dict[str, str]]:
-    """Response models and which of their attributes belong to which field."""
+Rule = str | frozenset[str]
+# A discount or list price in rupees goes with the deal value as well as with the discount: with
+# the discount % beside it, it gives the price away.
+RUPEES = frozenset({"amount", "discount"})
+
+
+def _registry() -> dict[type, dict[str, Rule]]:
+    """Response models and which of their attributes belong to which field (or fields: hidden
+    when any of them is)."""
     from janus_api.crm import analytics_router as ar
+    from janus_api.crm import price_book_schemas as ps
     from janus_api.crm import quote_schemas as qs
     from janus_api.crm import schemas as s
     from janus_api.crm import sequences_schemas as ss
 
-    owner = {"ownerId": "owner", "ownerName": "owner"}
+    owner: dict[str, Rule] = {"ownerId": "owner", "ownerName": "owner"}
 
-    def money(*names: str) -> dict[str, str]:
+    def money(*names: str) -> dict[str, Rule]:
         return dict.fromkeys(names, "amount")
 
     return {
@@ -307,6 +315,7 @@ def _registry() -> dict[type, dict[str, str]]:
             "catalogPrice": "amount",
             "limitPct": "discount",
         },
+        ps.PriceOut: money("unitPrice", "listPrice", "catalogPrice"),
         s.LeadScoreOut: {
             "score": "score",
             "grade": "score",
@@ -335,8 +344,8 @@ def _registry() -> dict[type, dict[str, str]]:
             "igst": "amount",
             "total": "amount",
             "taxSummary": "amount",
-            "quoteDiscount": "discount",
-            "discount": "discount",
+            "quoteDiscount": RUPEES,
+            "discount": RUPEES,
             "maxDiscountPct": "discount",
             "blendedDiscountPct": "discount",
             "posStateCode": "address",
@@ -351,9 +360,11 @@ def _registry() -> dict[type, dict[str, str]]:
             "sgst": "amount",
             "igst": "amount",
             "lineTotal": "amount",
+            "listPrice": "amount",
             "discountKind": "discount",
-            "discountValue": "discount",
-            "discount": "discount",
+            # Rupees when the line's discount is an amount.
+            "discountValue": RUPEES,
+            "discount": RUPEES,
         },
         qs.QuoteVersionOut: {"total": "amount"},
         ss.QueueItem: {"phone": "phone"},
@@ -407,16 +418,17 @@ def _text_models() -> tuple[type, ...]:
 
 
 @functools.cache
-def _tables() -> tuple[dict[type, dict[str, str]], dict[type, str], tuple[type, ...], type]:
+def _tables() -> tuple[dict[type, dict[str, Rule]], dict[type, str], tuple[type, ...], type]:
     from janus_api.core.reports import Report
 
     return _registry(), _whole(), _text_models(), Report
 
 
-def _rules_for(tp: type, registry: dict[type, dict[str, str]]) -> dict[str, str]:
-    merged: dict[str, str] = {}
+def _rules_for(tp: type, registry: dict[type, dict[str, Rule]]) -> dict[str, frozenset[str]]:
+    merged: dict[str, frozenset[str]] = {}
     for klass in reversed(tp.__mro__):
-        merged.update(registry.get(klass, {}))
+        for name, rule in registry.get(klass, {}).items():
+            merged[name] = frozenset({rule}) if isinstance(rule, str) else rule
     return merged
 
 
@@ -459,7 +471,7 @@ def strip(tp: Any, data: Any, hidden: frozenset[str]) -> Any:
             key = info.serialization_alias or info.alias or name
             if key not in data:
                 continue
-            if rules.get(name) in hidden:
+            if rules.get(name, frozenset()) & hidden:
                 del data[key]
                 continue
             value = strip(info.annotation, data[key], hidden)
@@ -504,6 +516,13 @@ _KEYS: dict[str, frozenset[str]] = {
             "fromamount",
             "toamount",
             "amountfromquote",
+            # Rupee discounts and list prices: with a discount % they give the price.
+            "discount",
+            "discountamount",
+            "discountvalue",
+            "quotediscount",
+            "listprice",
+            "catalogprice",
         }
     ),
     "discount": frozenset(
@@ -514,6 +533,7 @@ _KEYS: dict[str, frozenset[str]] = {
             "discountkind",
             "quotediscount",
             "maxdiscountpct",
+            "discountamount",
         }
     ),
     "phone": frozenset({"phone", "phonee164", "mobile", "phonenumber"}),
@@ -532,10 +552,11 @@ def _norm(key: str) -> str:
     return key.casefold().replace("_", "").replace("-", "")
 
 
-def field_of(name: str) -> str | None:
-    """The catalogue field a record key carries (`amount` for a deal's `amount`), if any."""
+def fields_of(name: str) -> list[str]:
+    """The catalogue fields a record key carries (`amount` for a deal's `amount`; a rupee
+    `discount` carries both the discount and the deal value)."""
     norm = _norm(name)
-    return next((key for key, names in _KEYS.items() if norm in names), None)
+    return [key for key, names in _KEYS.items() if norm in names]
 
 
 def redact_keys(data: Any, hidden: frozenset[str]) -> Any:

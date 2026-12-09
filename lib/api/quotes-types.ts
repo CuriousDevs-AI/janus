@@ -336,9 +336,10 @@ export interface PriceBookApplies {
 export interface LinePrice {
   productId: string;
   quantity: string;
-  unitPrice: string;
-  listPrice: string | null;
-  catalogPrice: string;
+  // Left out for a role that hides Deal value.
+  unitPrice?: string;
+  listPrice?: string | null;
+  catalogPrice?: string;
   priceBookId: string | null;
   priceBookName: string | null;
   source: "deal" | "customer" | "default" | "catalogue";

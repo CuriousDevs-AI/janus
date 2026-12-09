@@ -2,9 +2,11 @@
 server for lists, details, exports, AI tools, chat answers and changes; the Owner and other roles
 unaffected; one company's choice never reaches another."""
 
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -445,9 +447,8 @@ def test_every_crm_router_applies_field_access() -> None:
         "janus_api.crm.views",
         # Reports apply the asker's hidden fields in crm/report_builder.py.
         "janus_api.crm.report_builder_router",
-        # Not yet field-secured (listed in T-crm-sales-54): catalogue prices and quote discounts,
-        # tracked emails, scoring rules, notifications, custom records.
-        "janus_api.crm.price_books_router",
+        # Not yet field-secured (listed in T-crm-sales-54): tracked emails, scoring rules,
+        # notifications, custom records.
         "janus_api.crm.email_tracking_router",
         "janus_api.crm.scoring_router",
         "janus_api.crm.notifications",
@@ -515,3 +516,86 @@ async def test_a_hidden_owner_stays_hidden_in_sequence_enrolments_and_previews(
         if not shown:
             assert seen.json()["body"] == "(owner hidden)"
             assert "(owner hidden)" in seen.json()["subject"]
+
+
+@pytest.fixture
+async def products_cleared(admin_engine: AsyncEngine) -> AsyncIterator[None]:
+    """Products are not cleared by the shared clean-up (no tenant cascade)."""
+    yield
+    async with admin_engine.begin() as conn:
+        await conn.execute(text("TRUNCATE crm_products CASCADE"))
+
+
+@pytest.mark.usefixtures("products_cleared")
+async def test_hidden_deal_value_hides_rupee_discounts_and_prices_on_quotes(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, rep, "Asha", "9000033331")
+    deal = await _deal(client, rep, lead["id"], "0")
+    product = await client.post(
+        "/v1/products",
+        headers=owner.headers,
+        json={"name": "Rack", "unitPrice": "1250.00", "hsn": "9403", "taxPct": "18"},
+    )
+    assert product.status_code == 201, product.text
+    item = await client.post(
+        f"/v1/deals/{deal['id']}/items",
+        headers=owner.headers,
+        json={
+            "productId": product.json()["id"],
+            "description": "Rack",
+            "quantity": "4",
+            "gstRate": 18,
+            "hsn": "9403",
+            "discountPct": "10",
+        },
+    )
+    assert item.status_code == 201, item.text
+    quote = await client.post(
+        f"/v1/deals/{deal['id']}/quote", headers=owner.headers, json={"sameState": True}
+    )
+    assert quote.status_code == 201, quote.text
+    base = f"/v1/quotes/{quote.json()['id']}"
+    price = f"{base}/price?productId={product.json()['id']}&quantity=4"
+    agent = await _role_id(client, owner.headers, "agent")
+
+    async def seen(who: H) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        got, doc, priced = [
+            await client.get(url, headers=who) for url in (base, f"{base}/document", price)
+        ]
+        for answer in (got, doc, priced):
+            assert answer.status_code == 200, answer.text
+        return got.json(), doc.json()["document"], priced.json()
+
+    rupees = {"discount", "quoteDiscount"}
+    hide = await client.put(
+        f"/v1/field-access/{agent}", headers=owner.headers, json={"fields": {"amount": "hidden"}}
+    )
+    assert hide.status_code == 200, hide.text
+    got, doc, priced = await seen(rep)
+    assert not rupees & got.keys() and "total" not in got
+    assert got["blendedDiscountPct"] == "10.00"
+    [line] = got["items"]
+    assert not {"unitPrice", "discount", "discountValue", "listPrice"} & line.keys()
+    [printed] = doc["lines"]
+    assert not {"unitPrice", "discount", "discountAmount", "gross"} & printed.keys()
+    assert "discount" not in doc["totals"] and "quoteDiscount" not in doc
+    assert not {"unitPrice", "listPrice", "catalogPrice"} & priced.keys()
+
+    # The Owner sees every figure; with only the discount hidden, prices show and discounts don't.
+    got, _, priced = await seen(owner.headers)
+    assert got["discount"] == "500.00" and priced["unitPrice"] == "1250.00"
+    hide = await client.put(
+        f"/v1/field-access/{agent}",
+        headers=owner.headers,
+        json={"fields": {"amount": "edit", "discount": "hidden"}},
+    )
+    assert hide.status_code == 200, hide.text
+    got, doc, priced = await seen(rep)
+    assert not {*rupees, "blendedDiscountPct"} & got.keys()
+    [line] = got["items"]
+    assert line["unitPrice"] == "1250.00" and not {"discount", "discountValue"} & line.keys()
+    assert "discountAmount" not in doc["lines"][0]
+    assert priced["unitPrice"] == "1250.00"
