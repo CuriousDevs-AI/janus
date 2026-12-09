@@ -88,11 +88,11 @@ export function AddLeadDialog({ open, onOpenChange, onAdded }: { open: boolean; 
       <DialogContent>
         <DialogHeader><DialogTitle>Add a lead</DialogTitle><DialogDescription>For an enquiry that did not arrive through a lead source{multiCrm && selectedId ? <> — it goes into <span className="font-medium text-foreground">{crms.find((c) => c.id === selectedId)?.name}</span></> : null}. {canAssign ? "It is yours unless you give it to someone in your team." : "It is assigned to you."}</DialogDescription></DialogHeader>
         <form className="flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5"><Label htmlFor="lead-add-name">Name</Label><Input id="lead-add-name" value={form.name} onChange={set("name")} autoFocus aria-invalid={Boolean(fieldErrors.name)} aria-describedby={fieldErrors.name ? "lead-add-name-error" : undefined} />{fieldErrors.name && <p id="lead-add-name-error" className="text-xs text-danger">{fieldErrors.name}</p>}</div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="lead-add-company">Company</Label><Input id="lead-add-company" value={form.company} onChange={set("company")} /></div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="lead-add-phone">Mobile</Label>
               <div className="flex gap-1.5">
@@ -106,7 +106,7 @@ export function AddLeadDialog({ open, onOpenChange, onAdded }: { open: boolean; 
           </div>
           {fieldErrors.contact && <p id="lead-add-contact-error" className="-mt-1.5 text-xs text-danger">{fieldErrors.contact}</p>}
           {(multiCrm && !selectedId) || canAssign ? (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {multiCrm && !selectedId && (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="lead-add-crm">CRM</Label>
