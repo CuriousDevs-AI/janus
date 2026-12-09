@@ -93,6 +93,16 @@ export async function apiPage<T>(path: string, init: RequestInit = {}): Promise<
 }
 
 async function send(path: string, init: RequestInit): Promise<Response> {
+  const response = await apiFetch(path, init);
+  if (!response.ok) throw await responseError(response);
+  return response;
+}
+
+/**
+ * The answer as it came, for a file or an image, or when the caller reads the status itself: an
+ * expired session is refreshed and the request asked again, as for `api`.
+ */
+export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   // A form upload sets its own multipart type, with the boundary the browser picks.
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type"))
@@ -113,7 +123,6 @@ async function send(path: string, init: RequestInit): Promise<Response> {
     await refreshSession();
     response = await once();
   }
-  if (!response.ok) throw await responseError(response);
   return response;
 }
 

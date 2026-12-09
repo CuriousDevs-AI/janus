@@ -7,6 +7,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { formatNumber } from "@/lib/format";
+import { apiFetch } from "@/lib/api/client";
 
 /**
  * Pages of a list the API pages by cursor (`after_id`): a stack of where each page started, so
@@ -78,7 +79,7 @@ export function ExportMenu({ kind, query, total }: { kind: "leads" | "deals" | "
   const download = async (format: "csv" | "xlsx") => {
     setBusy(true);
     try {
-      const response = await fetch(`/api/backend/crm/exports/${kind}?${query}${query ? "&" : ""}format=${format}`, { credentials: "same-origin", cache: "no-store" });
+      const response = await apiFetch(`/crm/exports/${kind}?${query}${query ? "&" : ""}format=${format}`);
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         throw new Error(body?.error?.message || "The export could not be made. Please try again.");

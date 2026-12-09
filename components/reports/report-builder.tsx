@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CalendarClock, Copy, Download, FileSpreadsheet, FileText, Folder, Lock, Pin, PinOff, Plus, Printer, Save, Search, Share2, Trash2, Users, X } from "lucide-react";
 import { toast } from "sonner";
-import { api, message } from "@/lib/api/client";
+import { api, apiFetch, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { formatDate } from "@/lib/format";
@@ -149,7 +149,7 @@ export function ReportBuilder() {
   async function download(format: "csv" | "pdf") {
     setDownloading(format);
     try {
-      const response = await fetch(`/api/backend${BASE}/export?format=${format}`, { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body });
+      const response = await apiFetch(`${BASE}/export?format=${format}`, { method: "POST", body });
       if (!response.ok) {
         const failed = await response.json().catch(() => null);
         throw new Error(failed?.error?.message || "The file could not be made. Please try again.");

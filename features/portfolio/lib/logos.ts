@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { api } from "@/lib/api/client";
+import { api, apiFetch } from "@/lib/api/client";
 
 /**
  * Portfolio company logos, stored on the server at /portfolio/companies/:id/logo. A copy in
@@ -65,13 +65,18 @@ async function refresh(companyId: string) {
   if (asked.has(companyId)) return;
   asked.add(companyId);
   try {
-    const response = await fetch(`/api/backend/portfolio/companies/${companyId}/logo`, { cache: "no-store", credentials: "same-origin" });
+    // An expired session is refreshed and the logo asked again.
+    const response = await apiFetch(`/portfolio/companies/${companyId}/logo`);
     // 204: the company has no logo; 404: not a company this person sees in the Portfolio.
     if (response.status === 204 || response.status === 404) {
       if (current()[companyId]) remember(companyId, undefined);
       return;
     }
-    if (!response.ok) return;
+    // Any other refusal or failure is asked again when a logo next mounts, not in a loop.
+    if (!response.ok) {
+      asked.delete(companyId);
+      return;
+    }
     const dataUrl = await asDataUrl(await response.blob());
     if (current()[companyId] !== dataUrl) remember(companyId, dataUrl);
   } catch {

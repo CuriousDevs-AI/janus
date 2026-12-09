@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { AlertTriangle, ArrowDown, ArrowUp, Download, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 import { useApi } from "@/lib/api/use-api";
+import { apiFetch } from "@/lib/api/client";
 import { PageHeader } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -72,7 +73,7 @@ export function RecordsList({ objectKey }: { objectKey: string }) {
   async function download(format: "csv" | "xlsx") {
     setExporting(true);
     try {
-      const response = await fetch(`/api/backend/custom-objects/${objectKey}/records/export?${query}&format=${format}`, { credentials: "same-origin", cache: "no-store" });
+      const response = await apiFetch(`/custom-objects/${objectKey}/records/export?${query}&format=${format}`);
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         throw new Error(body?.error?.message || "The export could not be made. Please try again.");

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { api, message } from "@/lib/api/client";
+import { api, apiFetch, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { CrmWorkspace } from "@/lib/api/types";
 import {
@@ -26,7 +26,7 @@ const n = (value: number) => formatNumber(value);
 
 /** Saves the error report the API made (rows that failed or were skipped, with their cells). */
 export async function downloadReport(importId: string) {
-  const response = await fetch(`/api/backend/imports/${importId}/errors`, { cache: "no-store", credentials: "same-origin" });
+  const response = await apiFetch(`/imports/${importId}/errors`);
   if (!response.ok) throw new Error("Could not download the report. Try again.");
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);

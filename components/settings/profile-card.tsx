@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { sessionChanged, useSession } from "@/components/auth/session-provider";
-import { api, message } from "@/lib/api/client";
+import { api, apiFetch, message } from "@/lib/api/client";
 import { roleLabel } from "@/lib/access";
 import { cn } from "@/lib/utils";
 import { useProfileStore, type UserStatus, generateAvatarSvg } from "@/lib/stores/profile-store";
@@ -116,7 +116,7 @@ export function ProfileCard() {
     try {
       const form = new FormData();
       form.append("file", await toJpeg(src), "avatar.jpg");
-      const response = await fetch("/api/backend/me/avatar", { method: "POST", body: form, credentials: "same-origin" });
+      const response = await apiFetch("/me/avatar", { method: "POST", body: form });
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
         throw new Error(body?.error?.code === "storage_unavailable" ? "Photo storage is not set up on this Janus yet, so photos cannot be saved." : body?.error?.message ?? "The photo could not be saved.");
