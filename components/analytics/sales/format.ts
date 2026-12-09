@@ -24,7 +24,15 @@ export function inr(value: string | number | null | undefined, compact = false):
     if (Math.abs(n) >= 1e7) return `${currencySymbol()}${(n / 1e7).toFixed(2)} Cr`;
     if (Math.abs(n) >= 1e5) return `${currencySymbol()}${(n / 1e5).toFixed(2)} L`;
   }
-  return formatMoney(n, { minimumFractionDigits: 0, maximumFractionDigits: n % 1 === 0 ? 0 : 2 });
+  // Exact money: whole rupees, or rupees and two paise digits ("₹1,40,687.50"), never one.
+  const paise = n % 1 === 0 ? 0 : 2;
+  return formatMoney(n, { minimumFractionDigits: paise, maximumFractionDigits: paise });
+}
+
+/** An average of money (average deal), in whole rupees: its paise are arithmetic, not a price. */
+export function inrAverage(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return DASH;
+  return inr(Math.round(Number(value)));
 }
 
 export function count(value: number | null | undefined): string {

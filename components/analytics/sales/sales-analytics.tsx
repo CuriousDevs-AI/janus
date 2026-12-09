@@ -21,7 +21,7 @@ import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from "@/compo
 import { cn } from "@/lib/utils";
 import { BarList, Heatmap, StackedBars, TrendChart, VizStyles, type TrendKind } from "./charts";
 import { PRESETS, daysBetween, filterQuery, presetOf, presetRange, rangeLabel, readFilters, type AnalyticsFilters, type Preset } from "./filters";
-import { DASH, HIDDEN_FOR_ROLE, count, days, inr, minutes, pct, pipelineBasis } from "./format";
+import { DASH, HIDDEN_FOR_ROLE, count, days, inr, inrAverage, minutes, pct, pipelineBasis } from "./format";
 import { useFieldAccess } from "@/lib/field-access";
 import { AnalyticsProvider, Card, CsvButton, Definition, DrillLink, Kpi, useAnalytics, type DrillTarget } from "./kit";
 import { companyDay } from "@/lib/format";
@@ -260,7 +260,7 @@ function OverviewTab({ onTab }: { onTab: (tab: Tab) => void }) {
           : <Kpi label="Open pipeline" definition="open_pipeline" loading={loading} value={inr(s?.now.openValue, true)} detail={s ? `${count(s.now.openDeals)} deals · weighted ${inr(s.now.weightedValue, true)} · now` : undefined} drill={{ metric: "open_pipeline", title: "Open deals" }} previousRange={prevRange} />}
         {valueHidden
           ? <Kpi label="Average deal" definition="avg_deal" loading={loading} value={HIDDEN_FOR_ROLE} />
-          : <Kpi label="Average deal" definition="avg_deal" loading={loading} value={inr(c?.avgDeal)} numeric={c?.avgDeal ? Number(c.avgDeal) : null} previous={b ? (b.avgDeal ? Number(b.avgDeal) : null) : undefined} previousText={inr(b?.avgDeal)} spark={spark.avg} />}
+          : <Kpi label="Average deal" definition="avg_deal" loading={loading} value={inrAverage(c?.avgDeal)} numeric={c?.avgDeal ? Number(c.avgDeal) : null} previous={b ? (b.avgDeal ? Number(b.avgDeal) : null) : undefined} previousText={inrAverage(b?.avgDeal)} spark={spark.avg} />}
         <Kpi label="Sales cycle" definition="cycle" good="down" loading={loading} value={days(c?.cycleMedianDays)} numeric={c?.cycleMedianDays} previous={b ? b.cycleMedianDays : undefined} previousText={days(b?.cycleMedianDays)} detail={c?.cycleMeanDays !== null && c?.cycleMeanDays !== undefined ? `Average${c.cycleMeanDays < 1 ? ": " : " "}${c.cycleMeanDays < 1 ? days(c.cycleMeanDays).toLowerCase() : days(c.cycleMeanDays)}` : undefined} spark={spark.cycle} />
       </div>
       {s && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
