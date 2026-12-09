@@ -14,7 +14,6 @@ import csv
 import io
 import re
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 
 from fpdf import FPDF
@@ -22,6 +21,7 @@ from fpdf.fonts import FontFace
 
 from janus_api.core import calendar as cal
 from janus_api.core import pdf_fonts
+from janus_api.core.money import csv_rupees
 from janus_api.core.reports import Report, ReportColumn
 from janus_api.crm import report_builder as rb
 from janus_api.crm.quotes_doc import _t
@@ -117,7 +117,7 @@ def _csv_cell(value: Any, column: ReportColumn) -> Any:
     """A money cell as exact rupees and paise ("937920.00"): runs carry amounts as floats, and a
     float sum would read 1687920.0000000002."""
     if column.type == "money" and isinstance(value, (int, float)) and not isinstance(value, bool):
-        return f"{Decimal(str(value)).quantize(Decimal('0.01'))}"
+        return csv_rupees(value)
     return _csv_value(value)
 
 

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.auth.service import Actor
+from janus_api.core.money import csv_rupees
 
 IST = ZoneInfo("Asia/Kolkata")
 # Past this many rows the file stops and says so; narrow the filters for the rest.
@@ -29,7 +30,8 @@ BATCH = 500
 Column = tuple[str, Callable[[Any], Any]]
 
 
-def _cell(value: Any) -> Any:
+def _cell(value: Any, *, for_csv: bool = False) -> Any:
+    """A value as a spreadsheet cell: money stays a number in XLSX, and is exact rupees in CSV."""
     if value is None:
         return ""
     if isinstance(value, datetime):
@@ -37,7 +39,7 @@ def _cell(value: Any) -> Any:
     if isinstance(value, date):
         return value.strftime("%d-%m-%Y")
     if isinstance(value, Decimal):
-        return float(value)
+        return csv_rupees(value) if for_csv else float(value)
     if isinstance(value, str):
         # A spreadsheet must not run text a customer typed as a formula.
         return "'" + value if value[:1] in ("=", "+", "-", "@") else value
@@ -46,7 +48,7 @@ def _cell(value: Any) -> Any:
 
 def _amount(text: str | None) -> Any:
     try:
-        return float(Decimal(text)) if text else ""
+        return Decimal(text) if text else ""
     except (ArithmeticError, ValueError):
         return text or ""
 
@@ -158,7 +160,7 @@ def _csv(columns: list[Column], rows: list[Any]) -> tempfile.SpooledTemporaryFil
     writer = csv.writer(text)
     writer.writerow([name for name, _ in columns])
     for row in rows:
-        writer.writerow([_cell(get(row)) for _, get in columns])
+        writer.writerow([_cell(get(row), for_csv=True) for _, get in columns])
     text.flush()
     text.detach()
     out.seek(0)

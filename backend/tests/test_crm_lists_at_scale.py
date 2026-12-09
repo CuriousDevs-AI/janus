@@ -4,6 +4,7 @@ import csv
 import io
 
 import httpx
+from openpyxl import load_workbook  # type: ignore[import-untyped]
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -139,6 +140,19 @@ async def test_deals_board_totals_paging_and_bulk_changes(
         )
         assert made.status_code == 200, made.text
         deals.append(made.json())
+
+    # Money in the CSV exports is exact rupees and paise; the XLSX keeps it a number.
+    exported = await client.get("/v1/crm/exports/deals?format=csv", headers=owner.headers)
+    rows = list(csv.DictReader(io.StringIO(exported.content.decode("utf-8-sig"))))
+    assert sorted(row["Value (₹)"] for row in rows) == ["1000.00", "2500.50", "400.00"]
+    customers = await client.get("/v1/crm/exports/customers?format=csv", headers=owner.headers)
+    values = [
+        r["Deal value (₹)"] for r in csv.DictReader(io.StringIO(customers.text.lstrip("\ufeff")))
+    ]
+    assert sorted(values) == ["1000.00", "2500.50", "400.00"]
+    book = await client.get("/v1/crm/exports/deals?format=xlsx", headers=owner.headers)
+    sheet = load_workbook(io.BytesIO(book.content)).active
+    assert sorted(cell.value for cell in sheet["F"][1:]) == [400.0, 1000.0, 2500.5]
 
     listed = await client.get("/v1/deals?limit=2", headers=owner.headers)
     assert listed.headers["X-Total-Count"] == "3" and len(listed.json()) == 2

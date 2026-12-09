@@ -26,6 +26,12 @@ def paise_to_rupees(paise: int) -> Decimal:
     return Decimal(paise) / 100
 
 
+def csv_rupees(value: Decimal | int | float) -> str:
+    """Rupees for a CSV cell, exact to the paisa ("10000.00"): a float from a sum would otherwise
+    read 1687920.0000000002, and a Decimal 10000.0."""
+    return f"{Decimal(str(value)).quantize(Decimal('0.01'))}"
+
+
 def fmt(d: Decimal | int) -> str:
     """Format a Decimal as a string with two decimal places, for JSON."""
     return format(Decimal(d), ".2f")
