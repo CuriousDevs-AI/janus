@@ -3,10 +3,13 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import Mailbox
-from tests.helpers import accept_new, invite, signup
+from tests.helpers import Account, accept_new, invite, login, signup
 from tests.test_ai import provider_transport
+from tests.test_ip_allowlist import at
 
 KEY = "sk-or-v1-portfolio-test-key-0001"
 
@@ -171,3 +174,99 @@ def test_provider_errors_say_what_went_wrong() -> None:
         message="Bad request for key sk-or-v1-abcdefghijklmnop", model="m", llm_provider="openai"
     )
     assert "abcdefghijklmnop" not in provider_error(leaked).message
+
+
+async def test_a_change_one_copy_refuses_leaves_every_copy_as_it_was(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    monkeypatch: pytest.MonkeyPatch,
+    admin_engine: AsyncEngine,
+) -> None:
+    """A company that refuses this session (approved networks) refuses the whole change: no copy
+    is changed or taken back, and only the refusal is recorded."""
+    provider_transport(monkeypatch, lambda request: _chat("ok"))
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    a = owner.tenant_id
+    created = await client.post(
+        "/v1/portfolio/companies", headers=owner.headers, json={"name": "Acme Foods"}
+    )
+    assert created.status_code == 201, created.text
+    b = int(created.json()["id"])
+    saved = await client.put(
+        "/v1/portfolio/ai-keys/openrouter",
+        headers=owner.headers,
+        json={"model": "vendor/model-a:free", "apiKey": KEY},
+    )
+    assert saved.status_code == 200, saved.text
+    copied = await client.put(
+        "/v1/portfolio/ai-keys/openrouter/companies",
+        headers=owner.headers,
+        json={"companies": [str(a), str(b)]},
+    )
+    assert copied.status_code == 200, copied.text
+    pair = await client.post("/v1/me/switch-tenant", headers=owner.headers, json={"tenant_id": b})
+    assert pair.status_code == 200, pair.text
+    in_b = Account(owner.email, pair.json()["access_token"], "", owner.user_id, b).headers
+    async with at("198.51.100.7") as office:
+        on = await office.put(
+            "/v1/security/networks",
+            headers=in_b,
+            json={"enabled": True, "entries": [{"cidr": "198.51.100.7", "label": "Office"}]},
+        )
+        assert on.status_code == 200, on.text
+    in_a = await login(client, owner.email)
+    assert in_a.tenant_id == a
+
+    async def state() -> tuple[Any, ...]:
+        async with admin_engine.connect() as connection:
+            copies = (
+                await connection.execute(
+                    text(
+                        "SELECT tenant_id, model FROM ai_credentials"
+                        " WHERE provider = 'openrouter' ORDER BY tenant_id"
+                    )
+                )
+            ).all()
+            key = (
+                await connection.execute(text("SELECT model, copied_to FROM portfolio_ai_keys"))
+            ).all()
+            audit = (
+                await connection.execute(
+                    text(
+                        "SELECT tenant_id, action FROM audit_log WHERE action IN"
+                        " ('ai.credential_deleted', 'ai.credential_saved',"
+                        " 'portfolio.ai_key_saved', 'portfolio.ai_key_companies',"
+                        " 'portfolio.ai_key_revoked',"
+                        " 'auth.request_blocked_network') ORDER BY id"
+                    )
+                )
+            ).all()
+        return copies, key, audit
+
+    before = await state()
+    assert before[0] == [(a, "vendor/model-a:free"), (b, "vendor/model-a:free")]
+    # The first refusal is recorded (and committed); the model change before it is not.
+    changes = [
+        client.put(
+            "/v1/portfolio/ai-keys/openrouter",
+            headers=in_a.headers,
+            json={"model": "vendor/model-b:free"},
+        ),
+        client.put(
+            "/v1/portfolio/ai-keys/openrouter/companies",
+            headers=in_a.headers,
+            json={"companies": []},
+        ),
+        client.post(
+            "/v1/portfolio/ai-keys/openrouter/revoke",
+            headers=in_a.headers,
+            json={"fromCompanies": True},
+        ),
+    ]
+    for change in changes:
+        refused = await change
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["error"]["code"] == "network_not_allowed"
+    copies, key, audit = await state()
+    assert (copies, key) == before[:2]
+    assert audit == [*before[2], (b, "auth.request_blocked_network")]

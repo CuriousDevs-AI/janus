@@ -93,6 +93,13 @@ async def _copy(
     return tenant_id
 
 
+async def _may_change(db: AsyncSession, user_id: int, tenant_ids: list[int]) -> None:
+    """Checks every company a change reaches before any is changed, so one that refuses leaves
+    the others as they were. The caller returns to its own context."""
+    for tenant_id in tenant_ids:
+        await enter_company(db, user_id, str(tenant_id), "ai:manage")
+
+
 async def save(
     db: AsyncSession,
     user_id: int,
@@ -139,6 +146,7 @@ async def save(
     await db.flush()
     record(db, "portfolio.ai_key_saved", user_id=user_id, ip=ip, details={"provider": provider})
     try:
+        await _may_change(db, user_id, row.copied_to)
         for tenant_id in list(row.copied_to):
             await _copy(db, user_id, str(tenant_id), row, ip)
     finally:
@@ -180,12 +188,15 @@ async def set_companies(
     if row is None:
         raise ApiError("not_found", "That key is not set up.", 404)
     wanted = [int(item) for item in dict.fromkeys(data.companies) if item.isdigit()]
+    gone = [tid for tid in row.copied_to if tid not in wanted]
+    added = [tid for tid in wanted if tid not in row.copied_to]
     try:
-        for tenant_id in [tid for tid in row.copied_to if tid not in wanted]:
+        await _may_change(db, user_id, [*gone, *added])
+        for tenant_id in gone:
             await enter_company(db, user_id, str(tenant_id), "ai:manage")
             if await ai.has_credential(db, provider):
                 await ai.delete_credential(db, tenant_id, user_id, provider, ip)  # type: ignore[arg-type]
-        for tenant_id in [tid for tid in wanted if tid not in row.copied_to]:
+        for tenant_id in added:
             await _copy(db, user_id, str(tenant_id), row, ip)
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)

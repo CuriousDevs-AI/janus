@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth import ip_allowlist
 from janus_api.core.errors import ApiError
+from janus_api.core.tenancy import set_context
 from janus_api.org.models import Tenant
 
 Reason = Literal["sso_session", "sso_required", "network"]
@@ -109,6 +110,10 @@ async def check(db: AsyncSession, user_id: int, tenant_id: int) -> None:
     if reason == "sso_session":
         raise reauth_required()
     if reason == "network":
+        # The refusal's audit line is committed (ip_allowlist.check), so first undo whatever the
+        # request already changed: a change across companies is kept whole or not at all.
+        await db.rollback()
+        await set_context(db, user_id=user_id, tenant_id=tenant_id)
         ip_allowlist.check(
             db, enabled=True, entries=networks, tenant_id=tenant_id, user_id=user_id, ip=signed.ip
         )
