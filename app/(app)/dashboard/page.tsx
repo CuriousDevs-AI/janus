@@ -24,7 +24,7 @@ import { HIDDEN_FOR_ROLE, count, inr, minutes, pct, pipelineBasis } from "@/comp
 import { useFieldAccess } from "@/lib/field-access";
 import { AnalyticsProvider, Card, Definition, DrillLink, Kpi, type DrillTarget } from "@/components/analytics/sales/kit";
 import { FunnelCard, LossesCard, RepsCard } from "@/components/analytics/sales/sales-analytics";
-import { companyDay } from "@/lib/format";
+import { companyDay, plural } from "@/lib/format";
 import { PinnedReport } from "@/components/reports/report-builder";
 import type { SavedReport } from "@/lib/api/report-builder-types";
 
@@ -135,10 +135,10 @@ export default function DashboardPage() {
               </Link></li>
             ))}</ul>
           </Card>
-          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? [valueHidden ? `${count(s.now.openDeals)} open ${s.now.openDeals === 1 ? "deal" : "deals"} · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${count(s.now.openDeals)} open ${s.now.openDeals === 1 ? "deal" : "deals"} · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`, pipelineBasis(meta.data?.scope, s.now.unassignedIncluded)].filter(Boolean).join(". ") : "As of now, before GST."}
+          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? [valueHidden ? `${plural(s.now.openDeals, "open deal")} · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${plural(s.now.openDeals, "open deal")} · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`, pipelineBasis(meta.data?.scope, s.now.unassignedIncluded)].filter(Boolean).join(". ") : "As of now, before GST."}
             loading={!pipeline.data && pipeline.loading} error={pipeline.error} onRetry={pipeline.reload} empty={pipeline.data && pipeline.data.stages.length === 0 ? "No open deals right now." : false}
             action={<Button asChild size="sm" variant="ghost"><Link href="/deals?workspace=crm-sales">All deals</Link></Button>}>
-            {pipeline.data && <BarList format={(n) => valueHidden ? count(n) : inr(n, true)} rows={pipeline.data.stages.map((st) => ({ key: st.stage, label: st.label, value: valueHidden ? st.deals : Number(st.value), note: `${count(st.deals)} ${st.deals === 1 ? "deal" : "deals"}`, drill: { metric: "stage", bucket: st.stage, title: `Open at ${st.label}` } }))} />}
+            {pipeline.data && <BarList format={(n) => valueHidden ? count(n) : inr(n, true)} rows={pipeline.data.stages.map((st) => ({ key: st.stage, label: st.label, value: valueHidden ? st.deals : Number(st.value), note: plural(st.deals, "deal"), drill: { metric: "stage", bucket: st.stage, title: `Open at ${st.label}` } }))} />}
           </Card>
         </div>
 

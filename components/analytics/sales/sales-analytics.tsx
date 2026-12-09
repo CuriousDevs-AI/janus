@@ -24,7 +24,7 @@ import { PRESETS, daysBetween, filterQuery, presetOf, presetRange, rangeLabel, r
 import { DASH, HIDDEN_FOR_ROLE, count, days, inr, inrAverage, minutes, pct, pipelineBasis } from "./format";
 import { useFieldAccess } from "@/lib/field-access";
 import { AnalyticsProvider, Card, CsvButton, Definition, DrillLink, Kpi, useAnalytics, type DrillTarget } from "./kit";
-import { companyDay } from "@/lib/format";
+import { companyDay, plural } from "@/lib/format";
 
 type Tab = "overview" | "response" | "sources" | "team" | "pipeline";
 const TABS: { value: Tab; label: string }[] = [
@@ -252,12 +252,12 @@ function OverviewTab({ onTab }: { onTab: (tab: Tab) => void }) {
         <Kpi label="Contacted ≤ 1 h" definition="contacted_fast" loading={loading} value={pct(c?.contactedFastPct)} numeric={c?.contactedFastPct} previous={b?.contactedFastPct ?? (b ? null : undefined)} previousText={pct(b?.contactedFastPct)} detail={c ? `${count(c.contactedFast)} of ${count(c.leadsIn)}` : undefined} drill={{ metric: "contacted_fast", title: "Contacted within 1 hour" }} previousRange={prevRange} spark={spark.contacted} />
         <Kpi label="Deals won" definition="deals_won" loading={loading} value={count(c?.dealsWon)} numeric={c?.dealsWon} previous={b?.dealsWon} previousText={count(b?.dealsWon)} drill={{ metric: "deals_won", title: "Deals won" }} previousRange={prevRange} spark={spark.won} />
         {valueHidden
-          ? <Kpi label="Won value" definition="won_value" loading={loading} value={HIDDEN_FOR_ROLE} detail={c ? `${count(c.dealsWon)} ${c.dealsWon === 1 ? "deal" : "deals"} won` : undefined} drill={{ metric: "won_value", title: "Deals won" }} previousRange={prevRange} />
+          ? <Kpi label="Won value" definition="won_value" loading={loading} value={HIDDEN_FOR_ROLE} detail={c ? `${plural(c.dealsWon, "deal")} won` : undefined} drill={{ metric: "won_value", title: "Deals won" }} previousRange={prevRange} />
           : <Kpi label="Won value" definition="won_value" loading={loading} value={inr(c?.wonValue)} numeric={c ? Number(c.wonValue) : null} previous={b ? Number(b.wonValue) : undefined} previousText={inr(b?.wonValue)} drill={{ metric: "won_value", title: "Won value" }} previousRange={prevRange} spark={spark.value} />}
         <Kpi label="Win rate" definition="win_rate" loading={loading} value={pct(c?.winRate)} numeric={c?.winRate} previous={b?.winRate ?? (b ? null : undefined)} previousText={pct(b?.winRate)} detail={c ? `${count(c.dealsWon)} won · ${count(c.dealsLost)} lost` : undefined} drill={{ metric: "deals_lost", title: "Deals lost" }} previousRange={prevRange} spark={spark.rate} />
         {valueHidden
-          ? <Kpi label="Open pipeline" definition="open_pipeline" loading={loading} value={HIDDEN_FOR_ROLE} detail={s ? `${count(s.now.openDeals)} open ${s.now.openDeals === 1 ? "deal" : "deals"} · now` : undefined} drill={{ metric: "open_pipeline", title: "Open deals" }} previousRange={prevRange} />
-          : <Kpi label="Open pipeline" definition="open_pipeline" loading={loading} value={inr(s?.now.openValue, true)} detail={s ? `${count(s.now.openDeals)} deals · weighted ${inr(s.now.weightedValue, true)} · now` : undefined} drill={{ metric: "open_pipeline", title: "Open deals" }} previousRange={prevRange} />}
+          ? <Kpi label="Open pipeline" definition="open_pipeline" loading={loading} value={HIDDEN_FOR_ROLE} detail={s ? `${plural(s.now.openDeals, "open deal")} · now` : undefined} drill={{ metric: "open_pipeline", title: "Open deals" }} previousRange={prevRange} />
+          : <Kpi label="Open pipeline" definition="open_pipeline" loading={loading} value={inr(s?.now.openValue, true)} detail={s ? `${plural(s.now.openDeals, "deal")} · weighted ${inr(s.now.weightedValue, true)} · now` : undefined} drill={{ metric: "open_pipeline", title: "Open deals" }} previousRange={prevRange} />}
         {valueHidden
           ? <Kpi label="Average deal" definition="avg_deal" loading={loading} value={HIDDEN_FOR_ROLE} />
           : <Kpi label="Average deal" definition="avg_deal" loading={loading} value={inrAverage(c?.avgDeal)} numeric={c?.avgDeal ? Number(c.avgDeal) : null} previous={b ? (b.avgDeal ? Number(b.avgDeal) : null) : undefined} previousText={inrAverage(b?.avgDeal)} spark={spark.avg} />}
@@ -337,7 +337,7 @@ function TargetCard() {
           <div><dt className="text-xs text-muted-foreground">Days left, today included</dt><dd className="text-2xl font-semibold tabular-nums">{daysLeft}</dd></div>
           <div className="col-span-2 flex items-center justify-between gap-2 border-t border-border pt-2">
             <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">Closing by {Number(t.monthEnd.slice(8, 10))} {month.slice(0, 3)}<Definition id="closing" /></dt>
-            <dd className="text-right tabular-nums"><DrillLink target={{ metric: "closing", title: `Expected to close in ${month}` }} className="font-medium">{count(t.closingDeals)} {t.closingDeals === 1 ? "deal" : "deals"}</DrillLink><span className="block text-xs text-muted-foreground">{HIDDEN_FOR_ROLE}</span></dd>
+            <dd className="text-right tabular-nums"><DrillLink target={{ metric: "closing", title: `Expected to close in ${month}` }} className="font-medium">{plural(t.closingDeals, "deal")}</DrillLink><span className="block text-xs text-muted-foreground">{HIDDEN_FOR_ROLE}</span></dd>
           </div>
         </dl>}
       </Card>
@@ -349,7 +349,7 @@ function TargetCard() {
       {t && <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <DrillLink target={{ metric: "won_value", title: `Won in ${month}`, range: { from: t.monthStart, to: t.today } }} className="text-2xl font-semibold">{inr(t.won)}</DrillLink>
-          <span className="text-sm text-muted-foreground">{t.target ? <>of {inr(t.target)} · {pct(t.pctOfTarget)}<span className="block text-right text-xs">{of}</span></> : `${count(t.wonDeals)} ${t.wonDeals === 1 ? "deal" : "deals"} won`}</span>
+          <span className="text-sm text-muted-foreground">{t.target ? <>of {inr(t.target)} · {pct(t.pctOfTarget)}<span className="block text-right text-xs">{of}</span></> : `${plural(t.wonDeals, "deal")} won`}</span>
         </div>
         {t.target && <div className="relative h-3 w-full" style={{ background: "var(--viz-track)" }} role="img" aria-label={`${pct(t.pctOfTarget)} of the target won${t.onTrack ? `; on track for ${pct(t.onTrackPct)}` : ""}`}>
           <div className="h-3" style={{ width: `${Math.min(100, share)}%`, background: share >= 100 ? "var(--viz-3)" : "var(--viz-1)" }} />
@@ -360,7 +360,7 @@ function TargetCard() {
           <div><dt className="text-xs text-muted-foreground">{t.target ? "Needed per day" : "Days left, today included"}</dt><dd className="font-medium tabular-nums">{t.target ? (Number(t.neededPerDay ?? 0) === 0 ? "Target reached" : `${inr(Math.ceil(Number(t.neededPerDay)), true)} · ${daysLeft} ${daysLeft === 1 ? "day" : "days"} left`) : daysLeft}</dd></div>
           <div className="col-span-2 flex items-center justify-between gap-2 border-t border-border pt-2">
             <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">Closing by {Number(t.monthEnd.slice(8, 10))} {month.slice(0, 3)}<Definition id="closing" /></dt>
-            <dd className="text-right tabular-nums"><DrillLink target={{ metric: "closing", title: `Expected to close in ${month}` }} className="font-medium">{count(t.closingDeals)} {t.closingDeals === 1 ? "deal" : "deals"} · {inr(t.closingValue, true)}</DrillLink><span className="block text-xs text-muted-foreground">weighted {inr(t.closingWeighted, true)}</span></dd>
+            <dd className="text-right tabular-nums"><DrillLink target={{ metric: "closing", title: `Expected to close in ${month}` }} className="font-medium">{plural(t.closingDeals, "deal")} · {inr(t.closingValue, true)}</DrillLink><span className="block text-xs text-muted-foreground">weighted {inr(t.closingWeighted, true)}</span></dd>
           </div>
         </dl>
         {!t.target && <p className="text-xs text-muted-foreground">No bookings target covers these figures this month. {can(session, "goals:manage") ? <Link href="/forecast?workspace=crm-sales" className="text-accent underline-offset-4 hover:underline">Set one on Forecast</Link> : "A manager can set one on Forecast."}</p>}
@@ -562,7 +562,7 @@ function PipelineTab() {
         {p && <>
           {valueHidden
             ? <BarList format={(n) => count(n)} rows={p.stages.map((s) => ({ key: s.stage, label: s.inPipeline ? s.label : `${s.label} (not a pipeline stage)`, value: s.deals, note: `${s.deals === 1 ? "deal" : "deals"} · value ${HIDDEN_FOR_ROLE.toLowerCase()}`, drill: { metric: "stage", bucket: s.stage, title: `Open at ${s.label}` } }))} />
-            : <BarList format={(n) => inr(n, true)} rows={p.stages.map((s) => ({ key: s.stage, label: s.inPipeline ? s.label : `${s.label} (not a pipeline stage)`, value: Number(s.value), note: s.inPipeline ? `${count(s.deals)} ${s.deals === 1 ? "deal" : "deals"} · weighted ${inr(s.weighted, true)}` : `${count(s.deals)} ${s.deals === 1 ? "deal" : "deals"} · weighted as zero until moved to a stage the pipeline has`, drill: { metric: "stage", bucket: s.stage, title: `Open at ${s.label}` } }))} />}
+            : <BarList format={(n) => inr(n, true)} rows={p.stages.map((s) => ({ key: s.stage, label: s.inPipeline ? s.label : `${s.label} (not a pipeline stage)`, value: Number(s.value), note: s.inPipeline ? `${plural(s.deals, "deal")} · weighted ${inr(s.weighted, true)}` : `${plural(s.deals, "deal")} · weighted as zero until moved to a stage the pipeline has`, drill: { metric: "stage", bucket: s.stage, title: `Open at ${s.label}` } }))} />}
           <p className="mt-3 text-xs text-muted-foreground">
             <DrillLink target={{ metric: "slipped", title: "Close date passed" }} className="font-medium text-foreground">{count(p.slipped)}</DrillLink> open {p.slipped === 1 ? "deal has" : "deals have"} a close date already past, and{" "}
             <DrillLink target={{ metric: "undated", title: "No close date" }} className="font-medium text-foreground">{count(p.undated)}</DrillLink> {p.undated === 1 ? "has" : "have"} none.

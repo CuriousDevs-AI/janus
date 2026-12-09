@@ -36,7 +36,7 @@ import type { LostCategory } from "@/lib/lost-reasons";
 import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
 import { useCrmLabel } from "@/components/crm/crm-picker";
 import { SavedViews } from "@/components/crm/saved-views";
-import { companyDay, formatDate, formatNumber } from "@/lib/format";
+import { companyDay, formatDate, formatNumber, plural } from "@/lib/format";
 
 const todayIst = () => companyDay();
 const COLUMN_PAGE = 20;
@@ -293,7 +293,7 @@ export default function DealsPage() {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[11px] tabular-nums text-muted-foreground sm:px-6">
           <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open {openCount === 1 ? "deal" : "deals"}</span>
           {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>}
-          {unassignedCount > 0 && <span>includes {formatNumber(unassignedCount)} unassigned {unassignedCount === 1 ? "deal" : "deals"}{valueHidden ? "" : ` (${formatCurrencyINR(unassignedValue)})`}</span>}
+          {unassignedCount > 0 && <span>includes {plural(unassignedCount, "unassigned deal")}{valueHidden ? "" : ` (${formatCurrencyINR(unassignedValue)})`}</span>}
           {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(weighted)}</span> weighted by stage</span>}
           {winRate !== null && <span><span className="font-semibold text-foreground">{winRate}%</span> won of {formatNumber(won + lost)} closed</span>}
         </div>
