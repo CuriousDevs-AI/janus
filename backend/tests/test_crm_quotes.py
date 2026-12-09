@@ -320,6 +320,29 @@ async def test_quote_gst_state_split_supply_type_and_place_of_supply(
     assert "without payment of IGST" in doc["document"]["legend"]
 
 
+async def test_a_sent_quote_keeps_the_place_of_supply_words_it_was_issued_with(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    await _seller(admin_engine, owner)
+    deal_id = await _deal(client, owner.headers, "pos-1")
+    await _item(client, owner.headers, deal_id, hsn="998314")
+    await _buyer(client, owner, MAHARASHTRA)
+    quote = await _quote(client, owner.headers, deal_id)
+    await _send_manual(client, owner.headers, quote["id"])
+    issued = quote["gstBasis"]
+    assert "Maharashtra" in issued
+    # The company moves state: the sent quote's screen still says what its document says.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE compliance_profiles SET gstin = :g WHERE tenant_id = :t"),
+            {"g": KARNATAKA, "t": owner.tenant_id},
+        )
+    got = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
+    doc = (await client.get(f"/v1/quotes/{quote['id']}/document", headers=owner.headers)).json()
+    assert got["gstBasis"] == doc["document"]["gstBasis"] == issued
+
+
 async def test_editing_a_draft_lines_discount_charges_and_locks(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:

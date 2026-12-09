@@ -682,6 +682,22 @@ async def outputs(
         else {}
     )
     seller = await seller_info(db, tenant_id)
+    # A sent version keeps the place-of-supply words it was issued with, as its document does;
+    # a draft follows today's company profile.
+    issued_basis: dict[tuple[int, int], str] = {
+        (int(quote_id), int(version)): basis or ""
+        for quote_id, version, basis in await db.execute(
+            select(
+                CrmQuoteVersion.quote_id,
+                CrmQuoteVersion.version,
+                CrmQuoteVersion.document["gstBasis"].astext,
+            ).where(
+                CrmQuoteVersion.tenant_id == tenant_id,
+                CrmQuoteVersion.quote_id.in_([q.id for q in quotes]),
+                CrmQuoteVersion.sha256.is_not(None),
+            )
+        )
+    }
     settings = await settings_of(db, tenant_id)
     limits = await price_books.limits_for(
         db,
@@ -715,9 +731,12 @@ async def outputs(
                 supplyType=q.supply_type,
                 posStateCode=pos,
                 posLabel=gst.state_label(pos),
-                gstBasis=gst.basis(q.supply_type, bool(q.same_state), seller.state)
-                if q.same_state is not None
-                else "",
+                gstBasis=issued_basis.get((q.id, q.version or 1))
+                or (
+                    gst.basis(q.supply_type, bool(q.same_state), seller.state)
+                    if q.same_state is not None
+                    else ""
+                ),
                 billTo=_party_out(q.bill_to or {}) or qs.PartyOut(),
                 shipTo=_party_out(q.ship_to),
                 gross=gst.money(q.gross_paise),
