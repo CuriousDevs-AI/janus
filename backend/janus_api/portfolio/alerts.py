@@ -1,6 +1,7 @@
 """Red alerts: an email, and a notification on every browser the person allowed them on, when
 one of their companies turns red, as soon as the worker sees it, not only in Monday's email.
-Owners have them on unless they turn them off (`add_owner_defaults`).
+Owners on a plan that includes them have them on unless they turn them off (`add_owner_defaults`);
+on a plan that does not, nothing is sent and the setting reads off, whatever was chosen before.
 
 The worker checks each person who has alerts on about once an hour, with the same summary and the
 same thresholds as their Portfolio page, read company by company under each company's own context.
@@ -15,6 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import record
+from janus_api.billing import service as billing
 from janus_api.core import email
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
@@ -37,7 +39,7 @@ async def _row(db: AsyncSession, user_id: int) -> PortfolioAlert | None:
 
 async def get_setting(db: AsyncSession, user_id: int) -> bool:
     row = await _row(db, user_id)
-    return bool(row and row.enabled)
+    return bool(row and row.enabled and await billing.person_includes(db, "red_alerts"))
 
 
 async def set_setting(db: AsyncSession, user_id: int, enabled: bool, ip: str | None) -> bool:
@@ -89,10 +91,16 @@ def notification(turned: list[schemas.CompanySummary]) -> dict[str, str]:
 
 
 async def add_owner_defaults(factory: async_sessionmaker[AsyncSession]) -> int:
-    """Turns the weekly email and red alerts on for owners who have never chosen; returns how
-    many settings were added."""
+    """Turns the weekly email and red alerts on for owners who have never chosen, each where the
+    owner's plan includes it; returns how many settings were added."""
     async with factory() as db, db.begin():
-        added = await db.scalar(text("SELECT public.add_owner_portfolio_defaults()"))
+        added = await db.scalar(
+            text("SELECT public.add_owner_portfolio_defaults(:digests, :alerts)"),
+            {
+                "digests": billing.plans_including("weekly_email"),
+                "alerts": billing.plans_including("red_alerts"),
+            },
+        )
         return int(added or 0)
 
 
@@ -106,11 +114,15 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         row = await _row(db, claim.user_id)
         if row is None:
             raise RuntimeError("Claimed alert is missing")
+        row.next_check_at = now() + EVERY
+        if not await billing.person_includes(db, "red_alerts"):
+            # Not on this plan: nothing is sent, and a plan that includes them later starts afresh.
+            row.checked_at, row.red = None, []
+            return True
         view = await summary(db, claim.user_id, None, None, "month")
         red = [c for c in view.companies if c.health and c.health.status == "red"]
         turned = [c for c in red if c.id not in row.red]
         first = row.checked_at is None
-        row.next_check_at = now() + EVERY
         if turned and not first:
             subject, body = message(claim.name, turned)
             try:

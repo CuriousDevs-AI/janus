@@ -1790,6 +1790,111 @@ async def test_owners_get_the_weekly_email_and_red_alerts_unless_they_turn_them_
     assert (await client.get("/v1/portfolio/alerts", headers=agent)).status_code == 403
 
 
+async def test_the_weekly_email_and_red_alerts_follow_the_plan(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from janus_api.core.config import get_settings
+    from janus_api.portfolio.alerts import add_owner_defaults
+    from janus_api.portfolio.alerts import run_once as alert_once
+
+    monkeypatch.setattr(get_settings(), "plan_limits", True)
+    free = await signup(client, mailbox)
+    startup = await signup(client, mailbox, "startup@example.com")
+    growth = await signup(client, mailbox, "growth@example.com")
+    for account, plan in ((startup, "startup"), (growth, "growth")):
+        chosen = await client.put("/v1/billing/plan", headers=account.headers, json={"plan": plan})
+        assert chosen.status_code == 200, chosen.text
+
+    async def settings(account: Account) -> tuple[bool, bool]:
+        digest = (await client.get("/v1/portfolio/digest", headers=account.headers)).json()
+        alerts = (await client.get("/v1/portfolio/alerts", headers=account.headers)).json()
+        return digest["enabled"], alerts["enabled"]
+
+    async def due(table: str, column: str) -> None:
+        async with admin_engine.begin() as connection:
+            await connection.execute(
+                text(f"UPDATE {table} SET {column} = now() - interval '1 minute'")
+            )
+
+    async def sent(job: Any, table: str, column: str) -> list[tuple[str, str]]:
+        await due(table, column)
+        before = len(mailbox.messages)
+        while await job(factory):
+            pass
+        return [(to, subject) for to, subject, _ in mailbox.messages[before:]]
+
+    engine = create_async_engine(os.environ["JANUS_TEST_WORKER_URL"])
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        # Owners get each by default only where the plan includes it.
+        assert await add_owner_defaults(factory) == 3
+        assert await settings(free) == (False, False)
+        assert await settings(startup) == (True, False)
+        assert await settings(growth) == (True, True)
+
+        # Settings a Free owner had on from before read off, and the worker sends nothing.
+        async with admin_engine.begin() as connection:
+            free_id = "(SELECT id FROM users WHERE email = 'owner@example.com')"
+            await connection.execute(
+                text(
+                    "INSERT INTO portfolio_digests (user_id, enabled, next_due_at)"
+                    f" SELECT {free_id}, true, now()"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO portfolio_alerts (user_id, enabled, red, next_check_at)"
+                    f" SELECT {free_id}, true, '[]'::jsonb, now()"
+                )
+            )
+        assert await settings(free) == (False, False)
+        assert await sent(alert_once, "portfolio_alerts", "next_check_at") == []
+        today = today_ist()
+        # Finance is a Startup workspace; the overdue invoices are set up without the limits.
+        monkeypatch.setattr(get_settings(), "plan_limits", False)
+        for number, account in enumerate((free, startup, growth)):
+            created = await client.post(
+                "/v1/finance/invoices",
+                headers={**account.headers, "Idempotency-Key": f"red-{number}"},
+                json={
+                    "customer": "Kavita Rao",
+                    "invoice_date": (today - timedelta(days=100)).isoformat(),
+                    "due_date": (today - timedelta(days=70)).isoformat(),
+                    "same_state": True,
+                    "lines": [
+                        {
+                            "item": "Tea",
+                            "hsn": "0902",
+                            "qty": 1,
+                            "rate_paise": 100000,
+                            "gst_rate": 0,
+                        }
+                    ],
+                },
+            )
+            assert created.status_code == 201, created.text
+        monkeypatch.setattr(get_settings(), "plan_limits", True)
+        assert await sent(alert_once, "portfolio_alerts", "next_check_at") == [
+            ("growth@example.com", "Mumbai Traders turned red")
+        ]
+        weekly = await sent(digest_once, "portfolio_digests", "next_due_at")
+        assert sorted(to for to, _ in weekly) == ["growth@example.com", "startup@example.com"]
+
+        # Moving up starts them again, as chosen; the first check only notes what is red already.
+        assert (
+            await client.put("/v1/billing/plan", headers=free.headers, json={"plan": "growth"})
+        ).status_code == 200
+        assert await settings(free) == (True, True)
+        assert await sent(alert_once, "portfolio_alerts", "next_check_at") == []
+        weekly = await sent(digest_once, "portfolio_digests", "next_due_at")
+        assert "owner@example.com" in [to for to, _ in weekly]
+    finally:
+        await engine.dispose()
+
+
 async def test_a_red_alert_also_reaches_the_owners_browser(
     client: httpx.AsyncClient,
     mailbox: Mailbox,

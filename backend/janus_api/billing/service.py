@@ -215,6 +215,23 @@ async def check_entitled(db: AsyncSession, tenant_id: int, key: str) -> None:
     )
 
 
+async def person_includes(db: AsyncSession, key: str) -> bool:
+    """Whether the plan of any company the person (app.user_id) belongs to includes the
+    entitlement: the test for what goes to a person rather than to one company, such as the weekly
+    Portfolio email and red alerts, in a request or in the worker."""
+    if not get_settings().plan_limits:
+        return True
+    plans = (await db.scalars(text("SELECT public.my_plans()"))).all()
+    return any(includes(plan, key) for plan in plans)
+
+
+def plans_including(key: str) -> list[str] | None:
+    """The plans that include the entitlement, or None (every plan) when plan limits are off."""
+    if not get_settings().plan_limits:
+        return None
+    return [plan.id for plan in PLANS if includes(plan.id, key)]
+
+
 async def _usage(
     db: AsyncSession, user_id: int, current_tenant: int | None, owned: list[int]
 ) -> schemas.Usage:

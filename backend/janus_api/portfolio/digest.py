@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import record
+from janus_api.billing import service as billing
 from janus_api.core import email
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
@@ -48,10 +49,14 @@ async def _row(db: AsyncSession, user_id: int) -> PortfolioDigest | None:
 async def get_setting(db: AsyncSession, user_id: int) -> schemas.DigestOut:
     row = await _row(db, user_id)
     eligible = bool(await readable_companies(db, user_id))
+    # A plan without the weekly email sends none, so the setting reads off whatever was chosen.
+    on = bool(row and row.enabled and eligible) and await billing.person_includes(
+        db, "weekly_email"
+    )
     return schemas.DigestOut(
-        enabled=bool(row and row.enabled and eligible),
+        enabled=on,
         eligible=eligible,
-        nextDueAt=row.next_due_at if row and row.enabled and eligible else None,
+        nextDueAt=row.next_due_at if row and on else None,
         lastSentAt=row.last_sent_at if row else None,
     )
 
@@ -225,9 +230,11 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         row = await _row(db, claim.user_id)
         if row is None:
             raise RuntimeError("Claimed digest is missing")
-        message = await build(db, claim.user_id, claim.name, None, None)
         # Rescheduled whether or not there was anything to say, so an empty week is not retried.
         row.next_due_at = next_due(now())
+        if not await billing.person_includes(db, "weekly_email"):
+            return True
+        message = await build(db, claim.user_id, claim.name, None, None)
         if message is not None:
             try:
                 await email.get_sender().send(claim.email, message.subject, message.body)
