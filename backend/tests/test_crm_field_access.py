@@ -326,3 +326,192 @@ async def test_one_companys_field_access_never_reaches_another(
     async with session_factory()() as db, db.begin():
         await set_context(db, tenant_id=second.tenant_id, user_id=second.user_id)
         assert await db.scalar(text("SELECT count(*) FROM crm_field_rules")) == 0
+
+
+async def test_hidden_fields_stay_hidden_in_the_audit_log_sequences_and_janus_proposals(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, rep, "Lakshmi", "9876547701")
+    await _deal(client, rep, lead["id"], "240000.00")
+    admin_role = await _role_id(client, owner.headers, "admin")
+    agent_role = await _role_id(client, owner.headers, "agent")
+
+    async def rules(role: str, fields: dict[str, str]) -> None:
+        put = await client.put(
+            f"/v1/field-access/{role}", headers=owner.headers, json={"fields": fields}
+        )
+        assert put.status_code == 200, put.text
+
+    # The audit log and its export: an Admin with Deal value hidden reads "Hidden".
+    await rules(admin_role, {"amount": "hidden"})
+    for who, shown in ((owner.headers, True), (admin, False)):
+        page = await client.get("/v1/audit/events", headers=who, params={"area": "sales"})
+        assert page.status_code == 200, page.text
+        assert ("240000.00" in page.text) is shown, page.text
+        exported = await client.get("/v1/audit/export", headers=who, params={"area": "sales"})
+        assert exported.status_code == 200, exported.text
+        assert ("240000.00" in exported.json()["csv"]) is shown
+    created = next(e for e in page.json()["events"] if e["action"] == "deal.created")
+    assert {"label": "Amount", "value": "Hidden"} in created["details"]
+
+    # A sequence preview and the lead's name show nothing the rep's role hides.
+    await rules(agent_role, {"phone": "hidden", "email": "hidden", "amount": "hidden"})
+    made = await client.post(
+        "/v1/sequences",
+        headers=owner.headers,
+        json={
+            "name": "Welcome drip",
+            "visibility": "company",
+            "settings": {"windowStart": "00:00", "windowEnd": "23:59", "days": list(range(7))},
+        },
+    )
+    assert made.status_code == 201, made.text
+    call = {
+        "kind": "call",
+        "config": {
+            "subject": "Call {{contact.first_name}} on {{contact.phone}}",
+            "instructions": "Call {{contact.phone}} / {{contact.email}} about {{deal.value}}",
+        },
+    }
+    previewed = await client.post(
+        f"/v1/sequences/{made.json()['id']}/preview",
+        headers=rep,
+        json={"position": 0, "leadId": lead["id"], "steps": [call]},
+    )
+    assert previewed.status_code == 200, previewed.text
+    body = previewed.json()
+    assert body["body"] == "Call (phone hidden) / (email hidden) about ₹ (hidden)"
+    assert "9876547701" not in previewed.text and "lakshmi@shop.in" not in previewed.text
+    assert "2,40,000" not in previewed.text
+    owners = await client.post(
+        f"/v1/sequences/{made.json()['id']}/preview",
+        headers=owner.headers,
+        json={"position": 0, "leadId": lead["id"], "steps": [call]},
+    )
+    # Money in a message reads the Indian way, as everywhere else in Janus.
+    assert owners.json()["body"].endswith("about ₹2,40,000"), owners.json()["body"]
+    assert "+919876547701" in owners.json()["body"]
+
+    # A read-only email is not offered as a Janus change, and an older card cannot change it.
+    other = await _lead(client, rep, "Meena", "9876547702")
+    ask = f"/v1/crm/ai/records/lead/{other['id']}/ask"
+    await rules(agent_role, {"phone": "edit", "email": "edit", "amount": "edit"})
+    offered = await client.post(
+        ask, headers=rep, json={"question": "Change the email to meena.new@shop.in"}
+    )
+    assert offered.status_code == 200, offered.text
+    assert offered.json()["proposals"], offered.text
+    [card] = offered.json()["proposals"]
+    await rules(agent_role, {"email": "read"})
+    refused = await client.post(
+        ask, headers=rep, json={"question": "Change the email to meena.other@shop.in"}
+    )
+    assert refused.status_code == 200, refused.text
+    assert refused.json()["proposals"] == []
+    assert "email" in refused.json()["answer"].lower()
+    edited = await client.post(
+        f"/v1/ai/actions/{card['id']}/approve",
+        headers=rep,
+        json={"payload": {"email": "meena.edited@shop.in"}},
+    )
+    assert edited.status_code == 403 and edited.json()["error"]["code"] == "field_read_only"
+    approved = await client.post(f"/v1/ai/actions/{card['id']}/approve", headers=rep)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "failed"
+    assert "email" in approved.json()["error"]
+    after = await client.get(f"/v1/leads/{other['id']}", headers=owner.headers)
+    assert after.json()["email"] == "meena@shop.in"
+
+
+def test_every_crm_router_applies_field_access() -> None:
+    """A router serving CRM records applies the asker's field access (FieldSecureRoute), or says
+    here why it does not need to."""
+    from fastapi.routing import APIRoute
+
+    from janus_api.crm.field_security import FieldSecureRoute
+    from janus_api.main import app
+
+    known_open = {
+        # Each person's own proposals; field rules are checked when one is made and approved.
+        "janus_api.crm.ai_actions_router",
+        # The field rules themselves, for whoever manages roles.
+        "janus_api.crm.field_security_router",
+        # Saved filters: no record values.
+        "janus_api.crm.views",
+        # Reports apply the asker's hidden fields in crm/report_builder.py.
+        "janus_api.crm.report_builder_router",
+        # Not yet field-secured (listed in T-crm-sales-54): catalogue prices and quote discounts,
+        # tracked emails, scoring rules, notifications, custom records.
+        "janus_api.crm.price_books_router",
+        "janus_api.crm.email_tracking_router",
+        "janus_api.crm.scoring_router",
+        "janus_api.crm.notifications",
+        "janus_api.crm.custom_objects_router",
+    }
+    plain = {
+        route.endpoint.__module__
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        and route.endpoint.__module__.startswith("janus_api.crm")
+        and not isinstance(route, FieldSecureRoute)
+    }
+    assert plain <= known_open, sorted(plain - known_open)
+
+
+async def test_a_hidden_owner_stays_hidden_in_sequence_enrolments_and_previews(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, rep, "Lakshmi", "9876547711")
+    call = {
+        "kind": "call",
+        "delayMinutes": 0,
+        "config": {"subject": "Call for {{owner.name}}", "instructions": "{{owner.email}}"},
+    }
+    made = await client.post(
+        "/v1/sequences",
+        headers=owner.headers,
+        json={
+            "name": "Welcome drip",
+            "visibility": "company",
+            "settings": {"windowStart": "00:00", "windowEnd": "23:59", "days": list(range(7))},
+        },
+    )
+    assert made.status_code == 201, made.text
+    sid = made.json()["id"]
+    put = await client.put(
+        f"/v1/sequences/{sid}/steps", headers=owner.headers, json={"steps": [call]}
+    )
+    assert put.status_code == 200, put.text
+    assert (await client.post(f"/v1/sequences/{sid}/activate", headers=owner.headers)).is_success
+    enrolled = await client.post(
+        f"/v1/sequences/{sid}/enrollments", headers=rep, json={"leadIds": [lead["id"]]}
+    )
+    assert enrolled.status_code == 200, enrolled.text
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'agent')}",
+        headers=owner.headers,
+        json={"fields": {"owner": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+
+    preview = {"position": 0, "leadId": lead["id"], "steps": [call]}
+    for who, shown in ((rep, False), (owner.headers, True)):
+        mine = await client.get(f"/v1/leads/{lead['id']}/sequences", headers=who)
+        page = await client.get(f"/v1/sequences/{sid}/enrollments", headers=who)
+        [row] = mine.json()
+        [item] = page.json()["items"]
+        assert ("ownerName" in row and "ownerName" in item) is shown, (mine.text, page.text)
+        assert ("ownerId" in row and "ownerId" in item) is shown
+        seen = await client.post(f"/v1/sequences/{sid}/preview", headers=who, json=preview)
+        assert seen.status_code == 200, seen.text
+        assert ("rep@example.com" in seen.text) is shown, seen.text
+        if not shown:
+            assert seen.json()["body"] == "(owner hidden)"
+            assert "(owner hidden)" in seen.json()["subject"]

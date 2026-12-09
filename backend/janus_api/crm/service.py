@@ -1,7 +1,7 @@
 import hashlib
 import json
 import secrets
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -10,14 +10,28 @@ from zoneinfo import ZoneInfo
 
 import phonenumbers
 from pydantic import ValidationError
-from sqlalchemy import Select, case, false, func, literal, or_, select, text, true, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    case,
+    delete,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    true,
+    update,
+)
 from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
 from janus_api.audit.service import record
 from janus_api.auth.models import User
-from janus_api.business.service import enqueue_event
+from janus_api.business.service import end_runs_about, enqueue_event
 from janus_api.core import paging
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.money import inr_exact, rupees_to_paise
@@ -460,6 +474,56 @@ async def _assignment_scope(
     return [or_(Lead.owner_id.in_(owners), Lead.owner_id.is_(None))]
 
 
+async def record_assigned(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    previous: Mapping[int, int | None],
+    new_owner: int | None,
+    **extra: str | int | bool,
+) -> None:
+    """One "lead.assigned" row per lead that changed hands, naming the lead and who had it and
+    has it now, so the lead's timeline, the customer's journey and the audit log can say it.
+    Names are read once for the lot; the rows go in with one flush."""
+    moved = {lead_id: was for lead_id, was in previous.items() if was != new_owner}
+    people = {*moved.values(), new_owner} - {None}
+    names = (
+        dict(
+            (await db.execute(select(User.id, User.name).where(User.id.in_(people)))).tuples().all()
+        )
+        if people
+        else {}
+    )
+    db.add_all(
+        AuditLog(
+            action="lead.assigned",
+            user_id=user_id,
+            tenant_id=tenant_id,
+            details={
+                "lead_id": lead_id,
+                "owner_id": new_owner or "",
+                "to_name": names.get(new_owner, "") if new_owner else "",
+                "from_owner_id": was or "",
+                "from_name": names.get(was, "") if was else "",
+                **extra,
+            },
+        )
+        for lead_id, was in moved.items()
+    )
+
+
+def assigned_words(details: Mapping[str, Any]) -> str:
+    """A "lead.assigned" row in words. Rows written before they named the people give a count."""
+    to, was = details.get("to_name"), details.get("from_name")
+    if to is None and was is None:
+        return f"{details.get('leads', 1)} lead(s) assigned"
+    if details.get("claimed"):
+        return f"{to or 'Someone'} took it from the unassigned leads"
+    if to and was:
+        return f"Reassigned from {was} to {to}"
+    return f"Assigned to {to}" if to else f"Unassigned (was with {was or 'nobody'})"
+
+
 async def _hand_over(
     db: AsyncSession, tenant_id: int, previous: Mapping[int, int | None], new_owner: int | None
 ) -> None:
@@ -549,6 +613,8 @@ class LeadFilters:
     not_contacted: bool = False
     # hot | warm | cold: the stored lead score's grade (crm/scoring.py).
     grade: str | None = None
+    # Open, with no call, message or stage change for QUIET_DAYS (crm/overview.py quiet_lead_where).
+    quiet: bool = False
 
 
 def _lead_where(f: LeadFilters, today: date) -> list[Any]:
@@ -575,6 +641,10 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
     if f.not_contacted:
         where.append(Lead.stage == "new")
         where.append(text("leads.first_touched_at IS NULL"))
+    if f.quiet:
+        from janus_api.crm.overview import quiet_lead_where
+
+        where.extend(quiet_lead_where(today))
     # A grade filter would tell a lead score hidden from the asker (field access): it is ignored.
     if f.grade is not None and searchable("score"):
         from janus_api.crm.models import LeadScore
@@ -847,7 +917,9 @@ async def update_lead(
     if new_stage == "lost" and old_stage != "lost":
         from janus_api.crm.activities import close_follow_ups
 
-        await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
+        await close_follow_ups(
+            db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.", by=user_id
+        )
     changes: dict[str, str | int | bool] = {"lead_id": lead.id}
     if old_stage != lead.stage:
         changes["from_stage"] = old_stage
@@ -899,7 +971,15 @@ async def lead_events(
             .outerjoin(User, User.id == AuditLog.user_id)
             .where(
                 AuditLog.tenant_id == tenant_id,
-                AuditLog.action.in_(["lead.created", "lead.updated", "lead.captured"]),
+                AuditLog.action.in_(
+                    [
+                        "lead.created",
+                        "lead.updated",
+                        "lead.captured",
+                        "lead.assigned",
+                        "activity.withdrawn",
+                    ]
+                ),
                 AuditLog.details["lead_id"].astext == str(lead_id),
             )
             .order_by(AuditLog.id.desc())
@@ -914,9 +994,52 @@ async def lead_events(
             userName=user_name,
             details={k: str(v) if k == "lead_id" else v for k, v in row.details.items()},
             createdAt=row.created_at,
+            summary=assigned_words(row.details) if row.action == "lead.assigned" else "",
         )
         for row, user_name in rows
     ]
+
+
+async def _let_go_of_leads(db: AsyncSession, tenant_id: int, lead_ids: list[int]) -> None:
+    """What hangs off leads about to be deleted. Calls, meetings and notes already done stay on the
+    customer's history; open tasks (and anything tied to the lead alone) are withdrawn; documents
+    filed on the lead and sequence enrolments go with it; workflow runs still waiting on it end,
+    saying why."""
+    from janus_api.crm.attachments import delete_on_records
+    from janus_api.crm.custom_objects import unlink_targets
+    from janus_api.crm.models import Activity
+    from janus_api.crm.sequences_models import SequenceEnrollment
+
+    if not lead_ids:
+        return
+    await unlink_targets(db, tenant_id, "lead", lead_ids)
+    await delete_on_records(db, tenant_id, "lead", lead_ids)
+    on_leads = (Activity.tenant_id == tenant_id, Activity.lead_id.in_(lead_ids))
+    await db.execute(
+        update(Activity)
+        .where(
+            *on_leads,
+            Activity.deleted_at.is_(None),
+            or_(
+                Activity.completed_at.is_(None),
+                (Activity.contact_id.is_(None) & Activity.deal_id.is_(None)),
+            ),
+        )
+        .values(deleted_at=now())
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        update(Activity)
+        .where(*on_leads)
+        .values(lead_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        delete(SequenceEnrollment)
+        .where(SequenceEnrollment.tenant_id == tenant_id, SequenceEnrollment.lead_id.in_(lead_ids))
+        .execution_options(synchronize_session=False)
+    )
+    await end_runs_about(db, tenant_id, "lead_id", lead_ids, "The lead was deleted.")
 
 
 async def delete_lead(
@@ -939,9 +1062,7 @@ async def delete_lead(
             "This lead has a deal. Delete or close the deal before deleting the lead.",
             409,
         )
-    from janus_api.crm.custom_objects import unlink_targets
-
-    await unlink_targets(db, tenant_id, "lead", [lead_id])
+    await _let_go_of_leads(db, tenant_id, [lead_id])
     await db.delete(lead)
     record(
         db,
@@ -952,6 +1073,20 @@ async def delete_lead(
     )
 
 
+async def contact_seen(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str]
+) -> ColumnElement[bool]:
+    """Where a contact has a lead this person may see: one rule for the customers list, the
+    customer page and everything on it (own or team leads, and the shared unassigned ones, in
+    their workspaces). A customer whose leads were all deleted keeps its history; whoever sees
+    every lead outside a workspace (Owner, Admin) still reaches it."""
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
+    seen = select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads()).exists()
+    if scope.owners is None and scope.include_no_crm:
+        return or_(seen, ~select(Lead.id).where(Lead.contact_id == Contact.id).exists())
+    return seen
+
+
 async def get_contact(
     db: AsyncSession,
     tenant_id: int,
@@ -959,14 +1094,9 @@ async def get_contact(
     permissions: list[str],
     contact_id: int,
 ) -> ContactOut:
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-    if owners is not None:
-        visible = visible.where(Lead.owner_id.in_(owners))
+    seen = await contact_seen(db, tenant_id, user_id, permissions)
     contact = await db.scalar(
-        select(Contact).where(
-            Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists()
-        )
+        select(Contact).where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
     )
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)
@@ -981,11 +1111,10 @@ async def update_contact(
     contact_id: int,
     data: schemas.ContactUpdate,
 ) -> ContactOut:
-    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads())
+    seen = await contact_seen(db, tenant_id, user_id, permissions)
     contact = await db.scalar(
         select(Contact)
-        .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists())
+        .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
         .with_for_update()
     )
     if contact is None:
@@ -1092,11 +1221,10 @@ async def update_contact_consent(
     contact_id: int,
     data: schemas.ContactConsentUpdate,
 ) -> ContactOut:
-    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, *scope.leads())
+    seen = await contact_seen(db, tenant_id, user_id, permissions)
     contact = await db.scalar(
         select(Contact)
-        .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists())
+        .where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
         .with_for_update()
     )
     if contact is None:
@@ -1221,10 +1349,30 @@ async def delete_contact(
             "This contact still has leads. Delete all leads first.",
             409,
         )
+    from janus_api.crm.attachments import delete_on_records
     from janus_api.crm.custom_objects import unlink_targets
 
     await unlink_targets(db, tenant_id, "customer", [contact_id])
-    await db.delete(contact)
+    try:
+        async with db.begin_nested():
+            await delete_on_records(db, tenant_id, "contact", [contact_id])
+            # Withdrawn tasks go with the customer; calls, meetings and notes kept on them stop it.
+            await db.execute(
+                delete(Activity).where(
+                    Activity.tenant_id == tenant_id,
+                    Activity.contact_id == contact_id,
+                    Activity.deleted_at.is_not(None),
+                )
+            )
+            await db.delete(contact)
+            await db.flush()
+    except IntegrityError as error:
+        raise ApiError(
+            "contact_has_history",
+            "This customer's calls, chats or notes are kept on their record, so it can't be "
+            "deleted. Archive the customer instead, or erase them under Privacy & DPDP.",
+            409,
+        ) from error
     record(
         db,
         "contact.deleted",
@@ -1257,10 +1405,12 @@ async def manual_connection(db: AsyncSession, tenant_id: int) -> SourceConnectio
     return connection
 
 
-async def _existing_active_leads(
-    db: AsyncSession, tenant_id: int, phone: str | None, email: str | None
-) -> list[tuple[int, str, str]]:
-    """Active leads for a contact identified by phone or email: (lead_id, name, stage)."""
+async def _duplicate_warning(
+    db: AsyncSession, tenant_id: int, phone: str | None, email: str | None, typed: str
+) -> str | None:
+    """What to tell someone adding a lead whose phone or email is an existing customer's: their
+    open leads, or that they are already a customer (converted or lost), and that the name typed
+    will become the customer's name. None for a new person."""
     contact: Contact | None = None
     if phone:
         contact = await db.scalar(
@@ -1271,21 +1421,30 @@ async def _existing_active_leads(
             select(Contact).where(Contact.tenant_id == tenant_id, Contact.email == email)
         )
     if contact is None:
-        return []
+        return None
     rows = (
         await db.execute(
-            select(Lead.id, Contact.name, Lead.stage)
-            .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+            select(Lead.stage)
             .where(
                 Lead.tenant_id == tenant_id,
                 Lead.contact_id == contact.id,
                 Lead.stage.not_in(("converted", "lost")),
             )
             .order_by(Lead.id.desc())
-            .limit(5)
+            .limit(3)
         )
     ).all()
-    return [(int(row[0]), str(row[1] or "Unnamed"), str(row[2])) for row in rows]
+    name = contact.name or "Unnamed"
+    if rows:
+        stages = ", ".join(f"{name} (stage: {row[0]})" for row in rows)
+        said = f"This contact already has active leads: {stages}."
+    else:
+        company = f" ({contact.company})" if contact.company else ""
+        said = f"This is already a customer: {name}{company}."
+    typed = typed.strip()
+    if typed and typed.casefold() != name.casefold():
+        said += f' Adding it renames the customer from "{name}" to "{typed}" everywhere.'
+    return said + " Add anyway if this is a separate enquiry."
 
 
 async def _refuse_others_customer(
@@ -1393,15 +1552,9 @@ async def create_manual_lead(
         except ProcessingError:
             phone = None
         email = str(data.email).casefold() if data.email else None
-        dupes = await _existing_active_leads(db, tenant_id, phone, email)
-        if dupes:
-            names = ", ".join(f"{name} (stage: {stage})" for _, name, stage in dupes[:3])
-            raise ApiError(
-                "duplicate_contact_leads",
-                f"This contact already has active leads: {names}. "
-                "Add anyway if this is a separate enquiry.",
-                409,
-            )
+        warning = await _duplicate_warning(db, tenant_id, phone, email, data.name)
+        if warning:
+            raise ApiError("duplicate_contact_leads", warning, 409)
     payload = json.dumps(fields, sort_keys=True).encode()
     receipt = IngestReceipt(
         tenant_id=tenant_id,
@@ -1842,10 +1995,55 @@ _JOURNEY_ACTIONS = {
     "deal.close_date_changed": "Close date changed",
     "activity.created": "Activity logged",
     "activity.completed": "Activity completed",
+    "activity.withdrawn": "Follow-ups closed",
     "contact.updated": "Contact updated",
     "contact.consent_updated": "Consent updated",
     "contact.note_added": "Note added",
 }
+
+
+# One change to a deal writes a general row (deal.updated) and the specific ones (a stage move,
+# then won or lost), all in one transaction. A history says each change once: the specific row.
+_SAYS = {
+    "deal.stage_changed": "stage",
+    "deal.won": "stage",
+    "deal.lost": "stage",
+    "deal.reopened": "stage",
+    "deal.amount_changed": "amount",
+    "deal.close_date_changed": "expected_close_at",
+}
+
+
+_DECIDED = {"deal.won", "deal.lost", "deal.reopened"}
+
+
+def said_elsewhere(rows: Sequence[AuditLog]) -> set[int]:
+    """The ids of deal rows another row of the same change already says: a deal.updated whose
+    changes the specific rows cover, and the stage move a win, loss or reopening names."""
+    said: dict[tuple[str, object], set[str]] = {}
+    for row in rows:
+        if row.action in _SAYS:
+            key = (str(row.details.get("deal_id")), row.created_at)
+            said.setdefault(key, set()).add(row.action)
+    gone: set[int] = set()
+    for row in rows:
+        actions = said.get((str(row.details.get("deal_id")), row.created_at), set())
+        if row.action == "deal.stage_changed" and actions & _DECIDED:
+            gone.add(row.id)
+        elif row.action == "deal.updated":
+            changed = {k[5:] for k in row.details if k.startswith("from_")}
+            if changed and changed <= {_SAYS[a] for a in actions}:
+                gone.add(row.id)
+    return gone
+
+
+def _day(value: object) -> str:
+    """A date from an audit row as people read it: "10 Dec 2026"."""
+    try:
+        day = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return str(value) or "—"
+    return f"{day.day} {day.strftime('%b %Y')}"
 
 
 def _journey_money(value: object) -> str:
@@ -1895,12 +2093,14 @@ def _journey_detail(action: str, details: dict, sources: dict[int, str] | None =
     if action == "deal.amount_changed":
         return f"{_journey_money(details.get('from'))} → {_journey_money(details.get('to'))}"
     if action == "deal.close_date_changed":
-        return f"{details.get('from', '—')} → {details.get('to', '—')}"
+        return f"{_day(details.get('from', ''))} → {_day(details.get('to', ''))}"
     if action == "lead.assigned":
-        return f"{details.get('leads', 1)} lead(s) assigned"
+        return assigned_words(details)
     if action == "lead.followed_up":
         nxt = details.get("next", "")
-        return f"Next follow-up: {nxt}" if nxt else "Follow-up recorded"
+        return f"Next follow-up: {_day(nxt)}" if nxt else "Follow-up recorded"
+    if action == "activity.withdrawn":
+        return f"{details.get('subjects', '')} ({details.get('why', '').rstrip('.')})"
     if action == "activity.created":
         kind = details.get("kind", "activity").title()
         subj = details.get("subject", "")
@@ -1984,7 +2184,10 @@ async def contact_journey(
         )
     ).all()
     events = []
+    gone = said_elsewhere([row for row, _ in rows])
     for row, user_name in rows:
+        if row.id in gone:
+            continue
         by_id, by_name = _journey_by(row.action, row.details, row.user_id, user_name)
         events.append(
             schemas.JourneyEvent(
@@ -2037,14 +2240,8 @@ async def contact_bulk_assign(
     for lead in leads:
         lead.owner_id = owner.id if owner else None
     await _hand_over(db, tenant_id, previous, owner.id if owner else None)
+    await record_assigned(db, tenant_id, user_id, previous, owner.id if owner else None)
     await db.flush()
-    record(
-        db,
-        "lead.assigned",
-        user_id=user_id,
-        tenant_id=tenant_id,
-        details={"leads": len(leads), "owner_id": owner.id if owner else ""},
-    )
     return schemas.BulkResult(affected=len(leads))
 
 
@@ -2079,7 +2276,9 @@ async def contact_bulk_stage(
             lead.lost_at = now()
             from janus_api.crm.activities import close_follow_ups
 
-            await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
+            await close_follow_ups(
+                db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.", by=user_id
+            )
         record(
             db,
             "lead.updated",
@@ -2194,6 +2393,7 @@ async def add_note(
         lead_id=lead.id,
         deal_id=None,
         why=note.description[:500],
+        by=user_id,
         sources=("automation", "ai"),
         kinds=("call", "email"),
     )
@@ -2288,14 +2488,8 @@ async def assign_leads(
     for lead in leads:
         lead.owner_id = owner.id if owner else None
     await _hand_over(db, tenant_id, previous, owner.id if owner else None)
+    await record_assigned(db, tenant_id, user_id, previous, owner.id if owner else None)
     await db.flush()
-    record(
-        db,
-        "lead.assigned",
-        user_id=user_id,
-        tenant_id=tenant_id,
-        details={"leads": len(leads), "owner_id": owner.id if owner else ""},
-    )
     return schemas.AssignOut(assigned=len(leads), ownerName=owner.name if owner else None)
 
 
@@ -2314,14 +2508,9 @@ async def _visible_contact(
     include_archived: bool = False,
 ) -> Contact:
     """The contact, if this person may see at least one of its leads."""
-    owners = await visible_owners(db, tenant_id, user_id, permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-    if owners is not None:
-        visible = visible.where(Lead.owner_id.in_(owners))
+    seen = await contact_seen(db, tenant_id, user_id, permissions)
     contact = await db.scalar(
-        select(Contact).where(
-            Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists()
-        )
+        select(Contact).where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
     )
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)
@@ -2647,7 +2836,9 @@ async def bulk_stage(
         if data.stage == "lost" and old_stage != "lost":
             from janus_api.crm.activities import close_follow_ups
 
-            await close_follow_ups(db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.")
+            await close_follow_ups(
+                db, tenant_id, lead_id=lead.id, deal_id=None, why="Lead lost.", by=user_id
+            )
         record(
             db,
             "lead.updated",
@@ -2679,16 +2870,17 @@ async def bulk_delete(
         query = query.where(Lead.owner_id.is_not(None))
     leads = (await db.scalars(query)).all()
     # Only delete leads without deals.
-    from janus_api.crm.custom_objects import unlink_targets
-
-    gone: list[int] = []
-    for lead in leads:
-        has_deal = await db.scalar(
-            select(Deal.id).where(Deal.tenant_id == tenant_id, Deal.lead_id == lead.id)
-        )
-        if has_deal is None:
-            gone.append(lead.id)
-    await unlink_targets(db, tenant_id, "lead", gone)
+    with_deal = set(
+        (
+            await db.scalars(
+                select(Deal.lead_id).where(
+                    Deal.tenant_id == tenant_id, Deal.lead_id.in_([lead.id for lead in leads])
+                )
+            )
+        ).all()
+    )
+    gone = [lead.id for lead in leads if lead.id not in with_deal]
+    await _let_go_of_leads(db, tenant_id, gone)
     for lead in leads:
         if lead.id in gone:
             await db.delete(lead)
@@ -2764,10 +2956,14 @@ async def customer_summary(
     quiet_before = datetime.now(UTC) - timedelta(days=3)
     active = Lead.stage.not_in(ACTIVE_LEAD)
     open_deal = Deal.stage.not_in(("won", "lost"))
+    left_out: ColumnElement[bool] = false()
     if scope.owners is not None and "leads:assign" not in permissions:
         # A rep's pipeline is the deals credited to them, as on the Overview and in Analytics; the
-        # unassigned pool counts only for people who hand leads out.
-        open_deal = open_deal & func.coalesce(Deal.owner_id, Lead.owner_id).in_(scope.owners)
+        # unassigned pool counts only for people who hand leads out. The card says what it leaves
+        # out, so it still ties to the rows under it.
+        credited = func.coalesce(Deal.owner_id, Lead.owner_id)
+        left_out = open_deal & credited.is_(None)
+        open_deal = open_deal & credited.in_(scope.owners)
     per_customer = (
         select(
             Lead.contact_id.label("contact_id"),
@@ -2778,6 +2974,8 @@ async def customer_summary(
             func.coalesce(func.sum(Deal.amount).filter(open_deal), 0).label("open_value"),
             func.bool_or(active & (Lead.last_activity_at <= quiet_before)).label("quiet"),
             func.bool_or(active & Lead.owner_id.is_(None)).label("unassigned"),
+            func.count(Deal.id).filter(left_out).label("left_out"),
+            func.coalesce(func.sum(Deal.amount).filter(left_out), 0).label("left_out_value"),
         )
         .select_from(Lead)
         .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
@@ -2797,6 +2995,8 @@ async def customer_summary(
                 func.coalesce(func.sum(c.open_value), 0),
                 func.count().filter(c.quiet.is_(True)),
                 func.count().filter(c.unassigned.is_(True)),
+                func.coalesce(func.sum(c.left_out), 0),
+                func.coalesce(func.sum(c.left_out_value), 0),
             )
         )
     ).one()
@@ -2809,6 +3009,8 @@ async def customer_summary(
         openDealValue=format(Decimal(row[5]), ".2f"),
         needsAttention=int(row[6]),
         unassigned=int(row[7]),
+        unassignedDeals=int(row[8]),
+        unassignedDealValue=format(Decimal(row[9]), ".2f"),
     )
 
 
@@ -2826,13 +3028,7 @@ async def claim_lead(
     if claimed is None:
         raise ApiError("already_claimed", "Someone has already taken this lead.", 409)
     await _hand_over(db, tenant_id, {lead.id: None}, user_id)
-    record(
-        db,
-        "lead.assigned",
-        user_id=user_id,
-        tenant_id=tenant_id,
-        details={"lead_id": lead.id, "leads": 1, "owner_id": user_id, "claimed": True},
-    )
+    await record_assigned(db, tenant_id, user_id, {lead.id: None}, user_id, claimed=True)
     return await get_lead(db, tenant_id, user_id, permissions, lead.id)
 
 

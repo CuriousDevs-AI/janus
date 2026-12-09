@@ -12,8 +12,8 @@ import { toast } from "sonner";
 import { useSession } from "@/components/auth/session-provider";
 import { message } from "@/lib/api/client";
 import { switchTenant } from "@/lib/live-company";
-import { roleLabel, seesPortfolio } from "@/lib/access";
-import { readPortfolioLogo } from "@/features/portfolio";
+import { portfolioCompany, roleLabel, seesPortfolio } from "@/lib/access";
+import { usePortfolioLogos } from "@/features/portfolio";
 
 
 /**
@@ -78,6 +78,7 @@ export function LiveCompanySwitcher({ inPortfolio, collapsed }: { inPortfolio: b
   const owner = session.tenants.some((item) => item.role === "owner" && item.status === "active");
   const portfolio = seesPortfolio(session.tenants);
   const companies = session.tenants.filter((item) => item.status === "active");
+  const logos = usePortfolioLogos(companies.filter(portfolioCompany).map((item) => item.id));
   const open = async (id: string) => {
     setBusy(true);
     try { await switchTenant(id, businessHome, companies.find((item) => item.id === id)?.name); } catch (error) { toast.error(message(error)); setBusy(false); }
@@ -89,7 +90,7 @@ export function LiveCompanySwitcher({ inPortfolio, collapsed }: { inPortfolio: b
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button aria-label="Switch company" disabled={busy} className={cn("flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-surface-2", collapsed && "justify-center")}>
-            {inPortfolio ? <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-[#111827] text-white"><LayoutGrid className="size-3.5" aria-hidden /></span> : <CompanyLogo company={{ id: session.tenant.id, name: session.tenant.name, logo: readPortfolioLogo(session.tenant.id) }} size={28} />}
+            {inPortfolio ? <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-[#111827] text-white"><LayoutGrid className="size-3.5" aria-hidden /></span> : <CompanyLogo company={{ id: session.tenant.id, name: session.tenant.name, logo: logos[session.tenant.id] }} size={28} />}
             {!collapsed && <><span className="flex min-w-0 flex-1 flex-col leading-tight"><span className="truncate text-[12px] font-medium text-foreground">{label}</span><span className="text-[10px] text-muted-foreground">{busy ? "Opening…" : caption}</span></span><ChevronsUpDown className="size-3 shrink-0 text-muted-foreground" aria-hidden /></>}
           </button>
         </DropdownMenuTrigger>
@@ -105,8 +106,8 @@ export function LiveCompanySwitcher({ inPortfolio, collapsed }: { inPortfolio: b
             const here = !inPortfolio && item.id === session.tenant.id;
             return (
               <DropdownMenuItem key={item.id} disabled={busy} onSelect={() => { if (item.id === session.tenant.id) router.push(businessHome); else void open(item.id); }} className={cn(here && "bg-accent-muted")}>
-                <CompanyLogo company={{ id: item.id, name: item.name, logo: readPortfolioLogo(item.id) }} size={28} />
-                <span className="flex min-w-0 flex-1 flex-col"><span className="truncate font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{item.sandbox ? `Sandbox · ${roleLabel(item.role)}` : roleLabel(item.role)}</span></span>
+                <CompanyLogo company={{ id: item.id, name: item.name, logo: logos[item.id] }} size={28} />
+                <span className="flex min-w-0 flex-1 flex-col"><span className="truncate font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{item.sandbox ? `Sandbox · ${roleLabel(item.role)}` : item.restored ? `Restored copy · ${roleLabel(item.role)}` : roleLabel(item.role)}</span></span>
                 {here && <Check className="size-3.5 text-accent" aria-hidden />}
               </DropdownMenuItem>
             );

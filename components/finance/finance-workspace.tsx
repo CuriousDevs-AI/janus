@@ -863,14 +863,16 @@ function CashFlowView({ me }: { me: string }) {
 }
 
 function ProfitLossView() {
+  const params = useSearchParams();
   const invoices = useFinanceStore((state) => state.invoices);
   const creditNotes = useFinanceStore((state) => state.creditNotes);
   const bills = useFinanceStore((state) => state.bills);
   const expenses = useFinanceStore((state) => state.expenses);
   const payrollRuns = useHrPeopleStore((state) => state.payrollRuns);
   const paidClaims = useHrPeopleStore((state) => state.expenseClaims).filter((c) => c.status === "paid");
-  const [from, setFrom] = React.useState("");
-  const [to, setTo] = React.useState("");
+  // "Profit" on the Business Overview opens this for its period.
+  const [from, setFrom] = React.useState(() => params.get("from") ?? "");
+  const [to, setTo] = React.useState(() => params.get("to") ?? "");
   const inPeriod = (date: string) => (!from || date >= from) && (!to || date <= to);
   const pnl = profitAndLoss(
     invoices.filter((i) => inPeriod(i.date)),
@@ -3272,6 +3274,8 @@ function InvoicesView({ me }: { me: string }) {
   // "Collected" on the Business Overview opens the invoices with money received in its period.
   const [received, setReceived] = React.useState(() => { const from = params.get("paidFrom"), to = params.get("paidTo"); return from && to ? { from, to } : null; });
   const receivedIn = (invoice: Invoice) => received ? invoice.payments.filter((payment) => payment.date >= received.from && payment.date <= received.to) : [];
+  // "Sales" on the Business Overview opens the invoices dated in its period.
+  const [dated, setDated] = React.useState(() => { const from = params.get("from"), to = params.get("to"); return from && to ? { from, to } : null; });
   const live = invoices.filter((invoice) => !invoice.cancelled);
   const statusOf = (invoice: Invoice) => invoiceStatus(invoice, creditNotes);
   const counts = { all: invoices.length, unpaid: live.filter((invoice) => statusOf(invoice) !== "paid").length, overdue: live.filter((invoice) => statusOf(invoice) === "overdue").length, paid: invoices.filter((invoice) => statusOf(invoice) === "paid").length };
@@ -3283,10 +3287,12 @@ function InvoicesView({ me }: { me: string }) {
     if (show === "paid" && status !== "paid") return false;
     if (aging && agingBucket(invoice, creditNotes) !== aging) return false;
     if (received && receivedIn(invoice).length === 0) return false;
+    if (dated && (invoice.date < dated.from || invoice.date > dated.to)) return false;
     return !term || `${invoice.number} ${invoice.customer} ${invoice.customerCompany ?? ""}`.toLowerCase().includes(term);
   });
   const shownDue = shown.reduce((sum, invoice) => sum + dueAmount(invoice, creditNotes), 0);
   const shownReceived = shown.reduce((sum, invoice) => sum + receivedIn(invoice).reduce((paid, payment) => paid + payment.amount, 0), 0);
+  const shownSales = shown.reduce((sum, invoice) => { const totals = invoiceTotals(invoice); return { taxable: sum.taxable + totals.taxable, total: sum.total + (invoice.opening ? 0 : totals.total) }; }, { taxable: 0, total: 0 });
 
   return (
     <>
@@ -3296,6 +3302,7 @@ function InvoicesView({ me }: { me: string }) {
       </div>
       {aging ? <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Showing invoices {aging === "Current" ? "not yet due" : `${aging} late`}.<button type="button" className="text-accent hover:underline" onClick={() => setAging("")}>Show all ages</button></p> : null}
       {received ? <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Showing invoices with money received {formatDate(received.from)} – {formatDate(received.to)}: {money(shownReceived)} received.<button type="button" className="text-accent hover:underline" onClick={() => setReceived(null)}>Show all invoices</button></p> : null}
+      {dated ? <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Showing invoices dated {formatDate(dated.from)} – {formatDate(dated.to)}: {money(shownSales.taxable)} before GST, {money(shownSales.total)} with GST. Sales take off credit notes approved in the period.<button type="button" className="text-accent hover:underline" onClick={() => setDated(null)}>Show all invoices</button></p> : null}
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">Each invoice carries GST: same state splits into CGST and SGST, another state uses IGST.</p>
         <Button size="sm" onClick={() => setCreating(true)}>New invoice</Button>
@@ -3306,7 +3313,7 @@ function InvoicesView({ me }: { me: string }) {
             <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">Invoice</th><th className="px-4 py-2">Customer</th><th className="px-4 py-2">Date</th><th className="px-4 py-2">Due</th><th className="px-4 py-2 text-right">Total</th><th className="px-4 py-2 text-right">Due now</th><th className="px-4 py-2">Status</th><th className="px-4 py-2" /></tr></thead>
             <tbody>
               {invoices.length === 0 ? <tr><td colSpan={8} className="px-4 py-6 text-center text-muted-foreground">No invoices yet.</td></tr> : null}
-              {invoices.length > 0 && shown.length === 0 ? <tr><td colSpan={8} className="px-4 py-6 text-center text-muted-foreground">No invoice matches. <button type="button" className="text-accent hover:underline" onClick={() => { setShow("all"); setAging(""); setFind(""); setReceived(null); }}>Show all</button></td></tr> : null}
+              {invoices.length > 0 && shown.length === 0 ? <tr><td colSpan={8} className="px-4 py-6 text-center text-muted-foreground">No invoice matches. <button type="button" className="text-accent hover:underline" onClick={() => { setShow("all"); setAging(""); setFind(""); setReceived(null); setDated(null); }}>Show all</button></td></tr> : null}
               {shown.map((invoice) => {
                 const status = invoiceStatus(invoice, creditNotes);
                 return (
@@ -3323,7 +3330,7 @@ function InvoicesView({ me }: { me: string }) {
                 );
               })}
             </tbody>
-            {shown.length > 1 && (show !== "all" || aging || term || received) ? <tfoot><tr className="border-t border-border bg-surface-2 text-sm font-medium"><td className="px-4 py-2" colSpan={5}>{shown.length} invoices shown</td><td className="px-4 py-2 text-right tabular-nums">{money(shownDue)}</td><td colSpan={2} /></tr></tfoot> : null}
+            {shown.length > 1 && (show !== "all" || aging || term || received || dated) ? <tfoot><tr className="border-t border-border bg-surface-2 text-sm font-medium"><td className="px-4 py-2" colSpan={5}>{shown.length} invoices shown</td><td className="px-4 py-2 text-right tabular-nums">{money(shownDue)}</td><td colSpan={2} /></tr></tfoot> : null}
           </table>
         </CardContent>
       </Card>
@@ -3341,10 +3348,15 @@ interface DealInvoice { id: string; number: string; deal_ref: string | null; tot
 /** An invoice line being typed: a deal with no priced lines leaves the GST rate for the user to choose. */
 type DraftLine = Omit<InvoiceLine, "gstRate"> & { gstRate: number | null };
 
+/** A won CRM deal as Finance bills it, with what it sold; read through Finance, so no CRM access is needed. */
+interface DealToInvoice extends Pick<ApiDeal, "id" | "name" | "customerName" | "company" | "amount"> {
+  items: Pick<DealItem, "description" | "productName" | "quantity" | "unitPrice" | "lineTotal" | "hsn" | "unit" | "gstRate">[];
+}
+
 /** What a deal sold, as invoice lines: one per priced deal line with its HSN, unit, GST and discount;
  * a deal without lines is one line at its value. */
-function dealInvoiceLines(deal: ApiDeal, items: DealItem[]): DraftLine[] {
-  const priced = items.filter((item) => Number(item.unitPrice) > 0);
+function dealInvoiceLines(deal: DealToInvoice): DraftLine[] {
+  const priced = deal.items.filter((item) => Number(item.unitPrice) > 0);
   if (!priced.length) return [{ item: deal.name, hsn: "", qty: 1, rate: Number(deal.amount), gstRate: null }];
   return priced.map((item) => {
     const qty = Number(item.quantity), rate = Number(item.unitPrice);
@@ -3364,31 +3376,36 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   const [dueDays, setDueDays] = React.useState("30");
   const [lines, setLines] = React.useState<DraftLine[]>([{ item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }]);
   const [error, setError] = React.useState("");
-  // The company's deals with their figures, won first: choosing one fills in who and what is invoiced.
-  const crmDeals = useApi<ApiDeal[]>("/deals?limit=100&after_id=0");
+  // Won deals not invoiced yet, searched on the server: choosing one fills in who and what is invoiced.
+  // The deal this dialog was opened for stays offered even when it is already invoiced.
+  const [dealQuery, setDealQuery] = React.useState("");
+  const [dealSearch, setDealSearch] = React.useState("");
+  React.useEffect(() => { const t = setTimeout(() => setDealSearch(dealQuery.trim()), 250); return () => clearTimeout(t); }, [dealQuery]);
+  const crmDeals = useApi<DealToInvoice[]>(canCreate ? `/finance/deals?limit=50${dealSearch ? `&q=${encodeURIComponent(dealSearch)}` : ""}${initialDeal ? `&deal=${encodeURIComponent(initialDeal)}` : ""}` : null);
+  const [picked, setPicked] = React.useState<DealToInvoice | null>(null);
+  const offeredDeals = [...(picked && !crmDeals.data?.some((d) => d.id === picked.id) ? [picked] : []), ...(crmDeals.data ?? [])];
   // The invoices already raised against these deals, so a deal is not billed twice by accident.
-  const dealIds = (crmDeals.data ?? []).map((d) => d.id).join(",");
+  const dealIds = offeredDeals.map((d) => d.id).join(",");
   const billed = useApi<DealInvoice[]>(canCreate && dealIds ? `/finance/invoices?deals=${dealIds}&limit=500` : null);
   const billedFor = (id: string) => (billed.data ?? []).filter((invoice) => invoice.deal_ref === id);
-  const dealChoices = [...(crmDeals.data ?? [])].sort((a, b) => Number(b.stage === "won") - Number(a.stage === "won")).map((d) => ({ id: d.id, label: `${d.name} · ${d.customerName}${d.stage === "won" ? " · won" : ` · ${d.stage}`}${billedFor(d.id).length ? " · invoiced" : ""}` }));
+  const dealChoices = offeredDeals.map((d) => ({ id: d.id, label: `${d.name} · ${d.customerName} · won${billedFor(d.id).length ? " · invoiced" : ""}` }));
   const dealInvoices = dealId ? billedFor(dealId) : [];
   const [againFor, setAgainFor] = React.useState("");
   const chooseDeal = React.useCallback((id: string) => {
     setDealId(id);
-    const deal = crmDeals.data?.find((item) => item.id === id);
+    const deal = crmDeals.data?.find((item) => item.id === id) ?? (picked?.id === id ? picked : undefined);
+    setPicked(deal ?? null);
     if (!deal) return;
     setCustomer(deal.customerName);
     setCustomerCompany(deal.company ?? "");
-  }, [crmDeals.data]);
+  }, [crmDeals.data, picked]);
   const [chosenInitial, setChosenInitial] = React.useState(false);
   if (initialDeal && !chosenInitial && crmDeals.data) { setChosenInitial(true); chooseDeal(initialDeal); }
   // The chosen deal's lines replace the lines only while they are blank or still the last deal's.
-  const dealItems = useApi<DealItem[]>(dealId ? `/deals/${encodeURIComponent(dealId)}/items` : null);
   const [filled, setFilled] = React.useState<{ dealId: string; lines: DraftLine[] | null }>({ dealId: "", lines: null });
-  if (dealId && dealId !== filled.dealId && dealItems.data) {
-    const deal = crmDeals.data?.find((item) => item.id === dealId);
+  if (dealId && dealId !== filled.dealId && picked?.id === dealId) {
     const untouched = lines === filled.lines || (lines.length === 1 && !lines[0].item.trim() && !lines[0].rate);
-    const next = deal && untouched ? dealInvoiceLines(deal, dealItems.data) : null;
+    const next = untouched ? dealInvoiceLines(picked) : null;
     setFilled({ dealId, lines: next });
     if (next) setLines(next);
   }
@@ -3423,7 +3440,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-customer">Customer</Label><Input id="inv-customer" value={customer} onChange={(e) => setCustomer(e.target.value)} /></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-company">Company</Label><Input id="inv-company" value={customerCompany} onChange={(e) => setCustomerCompany(e.target.value)} /></div>
-          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-deal">CRM deal (optional)</Label><select id="inv-deal" className={selectClass} value={dealId} onChange={(e) => chooseDeal(e.target.value)}><option value="">None</option>{dealChoices.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}</select></div>
+          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-deal">Won CRM deal (optional)</Label><Input aria-label="Find a won deal" placeholder="Find a deal or customer" value={dealQuery} onChange={(e) => setDealQuery(e.target.value)} /><select id="inv-deal" className={selectClass} value={dealId} onChange={(e) => chooseDeal(e.target.value)}><option value="">None</option>{dealChoices.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}</select></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-supply">Place of supply</Label><select id="inv-supply" className={selectClass} value={sameState ? "same" : "other"} onChange={(e) => setSameState(e.target.value === "same")}><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="inv-due">Payment due in (days)</Label><Input id="inv-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} /></div>
         </div>

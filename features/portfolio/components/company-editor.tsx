@@ -62,7 +62,7 @@ export function CompanyEditor({ item, basics, onClose, onSaved }: { item: Portfo
         await api(`/portfolio/companies/${item.id}/details`, { method: "PUT", body: JSON.stringify({ name: name.trim(), industry: industry.trim(), companySize: size, businessModel: model }) });
       }
       await api(`/portfolio/companies/${item.id}/registration`, { method: "PUT", body: JSON.stringify({ ...form, directors: people.map((person) => ({ name: person.name.trim(), din: person.din?.trim() || null, roles: person.roles, title: person.title?.trim() || null })) }) });
-      await savePortfolioLogo(item.id, logo);
+      if (logo !== initial.logo) await savePortfolioLogo(item.id, logo);
       invalidatePortfolioCache();
       toast.success(`${basics ? name.trim() : item.name} saved.`);
       onSaved();

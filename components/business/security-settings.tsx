@@ -141,7 +141,7 @@ function NetworksCard() {
   const listed = entries.some((item) => item.cidr.trim() === rules.currentIp || item.cidr.trim() === `${rules.currentIp}/${rules.currentIp.includes(":") ? 128 : 32}`);
   const full = entries.length >= rules.maxEntries;
 
-  return <SectionCard title="Approved networks" description="Allow sign-in to this company only from your office, VPN or other listed addresses. It applies to everyone, the Owner included. Webhooks, form links and lead sources keep working from anywhere.">
+  return <SectionCard title="Approved networks" description="Allow sign-in to this company only from your office, VPN or other listed addresses. It applies to everyone, the Owner included, and to API keys. Webhooks, form links and lead sources keep working from anywhere.">
     <SettingRow label="Only allow sign-in from these networks" description={rules.canEdit ? "Someone elsewhere is stopped at sign-in and on their next click, and told the address they are on. Your own address must be in the list first." : "Only the Owner can change this."}>
       <Switch checked={rules.enabled} disabled={!rules.canEdit || saving} onCheckedChange={(checked) => {
         if (checked && !window.confirm(`Allow sign-in only from the ${cleaned().length} listed ${cleaned().length === 1 ? "network" : "networks"}? Anyone signed in from elsewhere is stopped straight away.`)) return;

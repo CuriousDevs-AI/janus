@@ -653,8 +653,6 @@ async def run(
             )
     if not text and not drafts:
         raise ApiError("ai_unfinished", UNFINISHED, 502)
-    if drafts and "approve" not in text.casefold():
-        text = (text + "\n\n" if text else "") + rules.PREPARED
     cited = [
         rec
         for rec in seen.values()

@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { roleLabel } from "@/lib/access";
@@ -60,13 +62,15 @@ function CopyField({ label, value }: { label: string; value: string }) {
 
 /**
  * Single sign-on for the company: people sign in with their Google Workspace, Microsoft Entra or
- * SAML account, found by their work email's verified domain. Owners and admins set it up; only the
- * Owner can make it required (Owners always keep their password, the way back in).
+ * SAML account, found by their work email's verified domain. Admins keep the domains and who joins;
+ * only the Owner, with her password, chooses the identity provider, switches it on and can make it
+ * required (Owners always keep their password, the way back in).
  */
 export function SsoCards() {
   const live = useApi<Sso>("/security/sso");
   const roles = useApi<Role[]>("/roles");
   const [saving, setSaving] = React.useState(false);
+  const [confirming, setConfirming] = React.useState<Confirming | null>(null);
   const sso = live.data;
 
   async function save(patch: Record<string, unknown>, done: string) {
@@ -79,15 +83,21 @@ export function SsoCards() {
     } catch (error) { toast.error(message(error)); return false; } finally { setSaving(false); }
   }
 
+  // The identity provider can sign anyone in, so choosing it asks for the Owner's password again.
+  function saveConfirmed(patch: Record<string, unknown>, done: string) {
+    return new Promise<boolean>((settle) => setConfirming({ patch, done, settle }));
+  }
+
   if (live.loading) return <SectionCard title="Single sign-on"><p className="text-sm text-muted-foreground">Loading…</p></SectionCard>;
   if (live.error || !sso) return <SectionCard title="Single sign-on"><p className="text-sm text-danger">{live.error ?? "Could not load single sign-on."}</p></SectionCard>;
   const edit = sso.canEdit && !saving;
+  const choose = edit && sso.canRequire;
   const waiting = (sso.provider === "google" && !sso.googleReady) || (sso.provider === "microsoft" && !sso.microsoftReady);
 
   return <>
     <SectionCard title="Single sign-on" description="Let your people sign in with their work account from Google Workspace, Microsoft Entra ID or any SAML 2.0 identity provider, and leave Janus the day they leave your directory.">
-      <SettingRow label="How your people sign in" description={sso.canEdit ? "Choose your company's identity provider. Nothing changes for anyone until single sign-on is switched on." : "Only the Owner and admins can change this."}>
-        <Select value={sso.provider} disabled={!edit || sso.enabled} onValueChange={(value) => void save({ provider: value }, "Saved.")}>
+      <SettingRow label="How your people sign in" description={sso.canRequire ? "Choose your company's identity provider. Nothing changes for anyone until single sign-on is switched on." : "Only the Owner can choose the identity provider."}>
+        <Select value={sso.provider} disabled={!choose || sso.enabled} onValueChange={(value) => void saveConfirmed({ provider: value }, "Saved.")}>
           <SelectTrigger className="w-60 shrink-0"><SelectValue /></SelectTrigger>
           <SelectContent>{PROVIDERS.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
         </Select>
@@ -101,16 +111,16 @@ export function SsoCards() {
       </div>}
 
       {sso.provider === "google" && !waiting && <p className="my-3 text-[12px] text-muted-foreground">People pick their Google account; only accounts of your verified domains&apos; Google Workspace are let in.</p>}
-      {sso.provider === "microsoft" && <MicrosoftTenant sso={sso} edit={edit} save={save} />}
-      {sso.provider === "saml" && <SamlSetup sso={sso} edit={edit} save={save} />}
+      {sso.provider === "microsoft" && <MicrosoftTenant sso={sso} edit={choose} save={saveConfirmed} />}
+      {sso.provider === "saml" && <SamlSetup sso={sso} edit={choose} save={saveConfirmed} />}
 
       <Domains sso={sso} reload={live.reload} />
 
       <div className="mt-4 border-t border-border pt-2">
         <SettingRow label="Use single sign-on" description={sso.missing.length ? "Finish the steps below first." : "People choose Continue with SSO on the sign-in page and use their work email."}>
-          <Switch checked={sso.enabled} disabled={!edit || (!sso.enabled && sso.missing.length > 0)} onCheckedChange={(checked) => {
+          <Switch checked={sso.enabled} disabled={!edit || (!sso.enabled && (!sso.canRequire || sso.missing.length > 0))} onCheckedChange={(checked) => {
             if (!checked && !window.confirm("Switch single sign-on off? People sign in with their Janus password again; anyone who never set one uses Forgot password.")) return;
-            void save({ enabled: checked }, checked ? "Single sign-on is on." : "Single sign-on is off.");
+            void (checked ? saveConfirmed : save)({ enabled: checked }, checked ? "Single sign-on is on." : "Single sign-on is off.");
           }} />
         </SettingRow>
         <SettingRow label="Require single sign-on" description={sso.canRequire ? "Passwords stop working for everyone but Owners, who keep theirs as the way back in if your identity provider is down. Anyone signed in with a password is signed out." : "Only the Owner can require single sign-on."}>
@@ -136,10 +146,47 @@ export function SsoCards() {
       </div>}
     </SectionCard>
     {sso.canManageScim && <ScimCard sso={sso} reload={live.reload} />}
+    <ConfirmDialog key={confirming ? "open" : "closed"} confirming={confirming} save={save} onClose={() => setConfirming(null)} />
   </>;
 }
 
 type Save = (patch: Record<string, unknown>, done: string) => Promise<boolean>;
+type Confirming = { patch: Record<string, unknown>; done: string; settle: (saved: boolean) => void };
+
+function ConfirmDialog({ confirming, save, onClose }: { confirming: Confirming | null; save: Save; onClose: () => void }) {
+  const session = useSession();
+  const twoStep = Boolean(session.twoStep?.enabled);
+  const [password, setPassword] = React.useState("");
+  const [code, setCode] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  function close(saved: boolean) {
+    confirming?.settle(saved);
+    onClose();
+  }
+  async function confirm() {
+    if (!confirming) return;
+    setBusy(true);
+    const saved = await save({ ...confirming.patch, password, code }, confirming.done);
+    setBusy(false);
+    if (saved) close(true);
+  }
+  return <Dialog open={confirming !== null} onOpenChange={(open) => { if (!open) close(false); }}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Confirm it is you</DialogTitle>
+        <DialogDescription>The identity provider can sign in anyone on your domains, Owners included. Enter your password to change it.</DialogDescription>
+      </DialogHeader>
+      <form className="flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
+        <label className="flex flex-col gap-1 text-sm">Your password<Input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus /></label>
+        {twoStep && <label className="flex flex-col gap-1 text-sm">Code from your authenticator app<Input inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value)} /></label>}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => close(false)}>Cancel</Button>
+          <Button type="submit" disabled={busy || !password || (twoStep && !code)}>{busy && <Loader2 className="animate-spin" />}Confirm</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
 
 function MicrosoftTenant({ sso, edit, save }: { sso: Sso; edit: boolean; save: Save }) {
   const [value, setValue] = React.useState(sso.microsoftTenantId);

@@ -381,8 +381,16 @@ async def add_text(
 
 
 async def add_fact(
-    db: AsyncSession, who: Who, data: schemas.FactIn, ip: str, *, review: bool | None = None
+    db: AsyncSession,
+    who: Who,
+    data: schemas.FactIn,
+    ip: str,
+    *,
+    review: bool | None = None,
+    title: str = "",
 ) -> KnowledgeSource:
+    """A fact, named by `title` when the caller gives one (an Advisor plan step), else by its
+    question or text."""
     body = _fact_text(data)
     same = " ".join(body.split()).lower()
     kept = await db.scalars(
@@ -393,7 +401,7 @@ async def add_fact(
     if any(" ".join((k or "").split()).lower() == same for k in kept):
         raise ApiError("duplicate_fact", "Janus already knows this fact.", 409)
     await _room_for_one_more(db)
-    name = data.question or data.answer
+    name = title or data.question or data.answer
     row = KnowledgeSource(
         tenant_id=who.tenant_id,
         type="fact",

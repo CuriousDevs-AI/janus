@@ -270,6 +270,15 @@ class Facts:
         local = self.local(at)
         return f"{self.day(local)}, {local.strftime('%H:%M')}"
 
+    def stamp(self, at: datetime) -> str:
+        """A moment on the company's clock as the record page writes it: "8 Dec 2026, 10:05 pm"."""
+        local = self.local(at)
+        return f"{local.day} {local.strftime('%b %Y')}, {local.strftime('%-I:%M %p').lower()}"
+
+    def created(self) -> str:
+        record = self.deal if self.kind == "deal" else self.lead if self.kind == "lead" else None
+        return self.stamp((record or self.contact).created_at)
+
     def last_touch(self) -> datetime | None:
         moments: list[datetime] = [a.completed_at for a, _ in self.done if a.completed_at]
         moments += [n.created_at for n, _ in self.notes]
@@ -570,7 +579,7 @@ def facts_data(f: Facts) -> dict[str, Any]:
             "stage": f.lead.stage,
             "source": f.lead.source_label or f.lead.source,
             "requirement": _short(f.lead.requirement, 500),
-            "created": f.local(f.lead.created_at).date().isoformat(),
+            "created": f.stamp(f.lead.created_at),
             "next_follow_up_on": f.lead.next_follow_up_on.isoformat()
             if f.lead.next_follow_up_on
             else None,
@@ -587,10 +596,13 @@ def facts_data(f: Facts) -> dict[str, Any]:
             "name": f.deal.name,
             "stage": f.stage_label,
             "amount_inr": format(f.deal.amount, ".2f"),
+            # A decided deal has a day it closed, not a day it is expected to.
             "expected_close": f.deal.expected_close_at.isoformat()
-            if f.deal.expected_close_at
+            if f.deal.expected_close_at and f.deal.stage not in engine.CLOSED_DEAL_STAGES
             else None,
+            "closed": f.day(f.deal.closed_at) if f.deal.closed_at else None,
             "next_step": f.deal.next_step,
+            "created": f.stamp(f.deal.created_at),
             "updated": f.local(f.deal.updated_at).isoformat(),
         }
     data["last_touches"] = [
@@ -838,7 +850,10 @@ def rules_summary(f: Facts) -> list[Line]:
         lines.append(Line(text=f"Wants: {_short(f.requirement, 160)}"))
     if f.deal is not None:
         d = f.deal
-        close = f", close by {f.day(d.expected_close_at)}" if d.expected_close_at else ""
+        if d.stage in engine.CLOSED_DEAL_STAGES:
+            close = f", on {f.day(d.closed_at)}" if d.closed_at else ""
+        else:
+            close = f", close by {f.day(d.expected_close_at)}" if d.expected_close_at else ""
         lines.append(Line(text=f"Deal: {d.name}, {_inr(d.amount)}, {f.stage_label}{close}."))
     if f.done:
         a, by = f.done[0]
@@ -1445,6 +1460,14 @@ async def propose_log(
 
 
 # ── Questions about this record ──
+# "When was this lead created?", "what time did it come in?", "kab aaya?": answered from the
+# record itself, not about a task, note or message on it.
+ASKED_CREATED = re.compile(
+    r"\b(?:when|what (?:date|day|time)|kab)\b"
+    r"(?!.*\b(?:task|note|call|meeting|e?mail|quote|message|activity|follow.?up)s?\b)"
+    r".*\b(?:creat\w*|came in|come in|entered|aaya|aayi|bana|bani)\b",
+    re.IGNORECASE,
+)
 NO_KEY_ANSWER = (
     "Without an AI key, Janus answers questions about a record only from its brief, shown above."
     " It can still prepare changes for you to approve: "
@@ -1503,7 +1526,11 @@ async def ask(
                 AskItem(label=r.label, detail=_stage(r.stage), href=r.href) for r in found.cited
             ]
             return AskOut(
-                question=question, answer=found.text, mode="ai", items=items, proposals=proposals
+                question=question,
+                answer=acts.ready_to_approve(proposals) if proposals else found.text,
+                mode="ai",
+                items=items,
+                proposals=proposals,
             )
     # Rules: a request for a change, about this record unless it names another.
     ref = "customer" if kind == "customer" else kind
@@ -1514,6 +1541,9 @@ async def ask(
     )
     plan = await action_rules.plan(db, asker, asked)
     note = f"\n\n({FALLBACK_NOTES[why].replace('wrote this', 'answered this')})" if why else ""
+    if plan is None and ASKED_CREATED.search(question):
+        answer = f"This {f.kind} was created on {f.created()}."
+        return AskOut(question=question, answer=answer + note, mode="rules", fallback=why)
     if plan is None:
         answer = NO_KEY_ANSWER + "; ".join(action_rules.CAN_DO) + "."
         if why:

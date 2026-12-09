@@ -7,6 +7,7 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.auth import reach
 from janus_api.auth.service import Actor, authenticate
 from janus_api.core.config import get_settings
 from janus_api.core.db import transaction
@@ -57,6 +58,15 @@ def request_ip(request: Request) -> str:
     return client_address(request)[0]
 
 
+def visitor_ip(request: Request) -> str | None:
+    """The visitor's own address, for a per-visitor limit on a public form, or None when it is not
+    known: relayed by the web app (or another proxy) that is not a trusted proxy, every visitor
+    arrives from the proxy's own private address, and counting that would refuse them all."""
+    ip, named = client_address(request)
+    address = _address(ip)
+    return ip if named or (address is not None and address.is_global) else None
+
+
 def request_device(request: Request) -> str:
     return request.headers.get("user-agent", "Unknown device")[:512]
 
@@ -78,6 +88,7 @@ async def current_actor(db: Db, credentials: Credentials, request: Request) -> A
     ip = None if path.startswith(NETWORK_OPEN) else request_ip(request)
     actor = cached or await authenticate(db, credentials.credentials, ip)
     request.state.actor = actor
+    reach.signed_in(actor.user.id, actor.session.tenant_id, actor.session.via, request_ip(request))
     if actor.two_step_missing and not (
         (path == "/v1/me" and request.method == "GET") or path.startswith(TWO_STEP_OPEN)
     ):

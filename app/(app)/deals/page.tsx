@@ -27,6 +27,7 @@ import { useCrmContext } from "@/lib/hooks/use-crm-context";
 import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
 import { Badge } from "@/components/ui/badge";
 import { DealCard } from "@/components/crm/deals/deal-card";
+import { moveDealStage } from "@/components/crm/deals/move-stage";
 import { PipelineStagesDialog } from "@/components/crm/pipeline-stages-dialog";
 import { DealDetailSheet } from "@/components/crm/deals/deal-detail-sheet";
 import { DealForm } from "@/components/deals/deal-form";
@@ -35,7 +36,7 @@ import type { LostCategory } from "@/lib/lost-reasons";
 import { ExportMenu, ListPager, useCursorPages } from "@/components/crm/list-paging";
 import { useCrmLabel } from "@/components/crm/crm-picker";
 import { SavedViews } from "@/components/crm/saved-views";
-import { companyDay, formatDate, formatNumber } from "@/lib/format";
+import { companyDay, formatDate, formatNumber, plural } from "@/lib/format";
 
 const todayIst = () => companyDay();
 const COLUMN_PAGE = 20;
@@ -51,6 +52,10 @@ const DEAL_FILTERS = {
   status: "all",
   closing: "all",
   stale: "",
+  // The Advisor's "won deals not invoiced": won between two days, with no invoice raised.
+  wonFrom: "",
+  wonTo: "",
+  uninvoiced: "",
   sort: "updated",
 };
 
@@ -99,6 +104,10 @@ export default function DealsPage() {
   const [version, setVersion] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [editing, setEditing] = useState<Deal | null>(null);
+  // A deal dragged or moved to Lost on the board: its drawer opens asking why.
+  const [losing, setLosing] = useState<Deal | null>(null);
+  const drawerDeal = losing ?? editing;
+  const closeDrawer = () => { setEditing(null); setLosing(null); };
   const [creating, setCreating] = useState(false);
   const [stageSettingsOpen, setStageSettingsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -111,6 +120,9 @@ export default function DealsPage() {
     status: filters.status !== "all" ? filters.status : null,
     closing: filters.closing !== "all" ? filters.closing : null,
     stale: filters.stale === "1",
+    won_from: filters.wonFrom || null,
+    won_to: filters.wonTo || null,
+    uninvoiced: filters.uninvoiced === "1",
     crm_id: multiCrm && crmId ? crmId : null,
   };
   const boardQuery = apiQuery(base);
@@ -142,14 +154,11 @@ export default function DealsPage() {
   }, []);
 
   async function move(deal: Deal, stage: string) {
-    if (!canWrite || busy || deal.stage === stage) return;
-    if (stage === "lost") { setEditing({ ...deal, stage: stage as Deal["stage"] }); return; }
+    if (!canWrite || busy) return;
     setBusy(true);
-    try {
-      await api<Deal>(`/deals/${deal.id}`, { method: "PUT", body: JSON.stringify({ name: deal.name, amount: deal.amount, stage, expectedCloseAt: deal.expectedCloseAt, lostReason: "", version: deal.version }) });
-      toast.success(`Moved to ${stageMap.get(stage)?.label ?? stage}`);
-    } catch (e) { toast.error(message(e)); }
-    finally { setBusy(false); reload(); }
+    const asked = await moveDealStage(deal, stage, stageMap.get(stage)?.label ?? stage, () => setLosing(deal));
+    setBusy(false);
+    if (asked) reload();
   }
 
   const resetFilters = () => { setQuery(""); clear(); };
@@ -242,6 +251,11 @@ export default function DealsPage() {
         <button type="button" aria-pressed={filters.stale === "1"} onClick={() => setFilters({ stale: filters.stale === "1" ? null : "1" })} className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.stale === "1" ? "font-semibold text-warning" : "text-muted-foreground hover:text-foreground")} title="Open deals past their close date, or with no activity for 14 days">
           <Clock className="size-3" />Going quiet
         </button>
+        {(filters.wonFrom || filters.wonTo || filters.uninvoiced === "1") && (
+          <button type="button" onClick={() => setFilters({ wonFrom: null, wonTo: null, uninvoiced: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
+            {filters.wonFrom && filters.wonTo ? `Won ${formatDate(filters.wonFrom)} – ${formatDate(filters.wonTo)}` : "Won"}{filters.uninvoiced === "1" ? ", not invoiced" : ""} <X className="size-3" />
+          </button>
+        )}
 
         <SavedViews list="deals" />
         {filtersActive && (
@@ -277,9 +291,9 @@ export default function DealsPage() {
       {/* ── Totals over every matching deal ── */}
       {board.data && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[11px] tabular-nums text-muted-foreground sm:px-6">
-          <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open deals</span>
+          <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open {openCount === 1 ? "deal" : "deals"}</span>
           {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>}
-          {unassignedCount > 0 && <span>includes {formatNumber(unassignedCount)} unassigned {unassignedCount === 1 ? "deal" : "deals"}{valueHidden ? "" : ` (${formatCurrencyINR(unassignedValue)})`}</span>}
+          {unassignedCount > 0 && <span>includes {plural(unassignedCount, "unassigned deal")}{valueHidden ? "" : ` (${formatCurrencyINR(unassignedValue)})`}</span>}
           {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(weighted)}</span> weighted by stage</span>}
           {winRate !== null && <span><span className="font-semibold text-foreground">{winRate}%</span> won of {formatNumber(won + lost)} closed</span>}
         </div>
@@ -346,17 +360,18 @@ export default function DealsPage() {
 
       <NewDealDialog open={creating} onOpenChange={setCreating} crmParam={multiCrm && crmId ? `&crm_id=${crmId}` : ""} onSaved={() => { setCreating(false); reload(); }} />
 
-      {editing && (
+      {drawerDeal && (
         <DealDetailSheet
-          deal={editing}
+          deal={drawerDeal}
           open
-          onOpenChange={(o) => { if (!o) setEditing(null); }}
+          onOpenChange={(o) => { if (!o) closeDrawer(); }}
           stages={stages}
           writable={canWrite}
           sessionUserId={session.user.id}
           sessionUserName={session.user.name}
-          onMove={(stage) => { void move(editing, stage); setEditing(null); }}
-          onSaved={() => { setEditing(null); reload(); toast.success("Deal saved"); }}
+          onMove={(stage) => { void move(drawerDeal, stage); closeDrawer(); }}
+          onSaved={() => { closeDrawer(); reload(); toast.success("Deal saved"); }}
+          startLosing={drawerDeal === losing}
         />
       )}
     </div>

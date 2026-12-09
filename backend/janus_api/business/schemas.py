@@ -204,6 +204,8 @@ class WorkflowUpdate(BaseModel):
 class ExecutionOut(BaseModel):
     id: str
     workflowId: str
+    # On the company-wide list: someone who only approves runs cannot read the workflows.
+    workflowName: str | None = None
     status: str
     event: dict[str, Any]
     result: dict[str, Any]

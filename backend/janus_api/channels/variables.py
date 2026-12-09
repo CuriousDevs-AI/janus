@@ -29,7 +29,7 @@ VARIABLE_CATALOGUE: list[dict[str, str]] = [
         "sample": "123 Main St, Mumbai",
     },
     {"key": "deal.name", "label": "Deal Name", "group": "Deal", "sample": "Enterprise License"},
-    {"key": "deal.value", "label": "Deal Value", "group": "Deal", "sample": "50,000"},
+    {"key": "deal.value", "label": "Deal Value", "group": "Deal", "sample": "₹50,000"},
     {
         "key": "deal.expected_close",
         "label": "Expected Close Date",

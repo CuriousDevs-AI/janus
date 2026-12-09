@@ -117,3 +117,6 @@ class SsoSettingsUpdate(BaseModel):
     samlMetadataUrl: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None
     ) = None
+    # The Owner's password (and 2-step code) again, to change who vouches for sign-ins.
+    password: str | None = Field(default=None, max_length=128)
+    code: str = Field(default="", max_length=20)

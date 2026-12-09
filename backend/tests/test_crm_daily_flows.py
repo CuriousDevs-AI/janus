@@ -92,6 +92,103 @@ async def test_winning_a_deal_withdraws_its_reminders_and_next_step(
     assert await _open_follow_ups(admin_engine, lead["id"]) == 0
     got = (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()
     assert got.get("nextFollowUpOn") is None
+    # The follow-up the rep wrote is not closed silently: they are told, and the history names it.
+    bell = (await client.get("/v1/notifications", headers=owner.headers)).json()["items"]
+    told = [e for e in bell if e["kind"] == "tasks_withdrawn"]
+    assert [(e["title"], e["link"]) for e in told] == [
+        ("1 follow-up closed: Deal won.", f"/deals/{deal['id']}?workspace=crm-sales")
+    ]
+    journey = (
+        await client.get(f"/v1/contacts/{lead['customerId']}/journey", headers=owner.headers)
+    ).json()
+    closed = [e for e in journey if e["action"] == "activity.withdrawn"]
+    assert [(e["title"], e["detail"]) for e in closed] == [
+        ("Follow-ups closed", f"{told[0]['body']} (Deal won)")
+    ]
+
+
+async def test_a_withdrawn_follow_up_is_on_the_deal_history_and_can_be_reopened(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, rep, "won-3", "9000000508")
+    deal = (
+        await client.post(
+            f"/v1/leads/{lead['id']}/deal", headers=rep, json={"name": "Order", "amount": "9000"}
+        )
+    ).json()
+    await _follow_up(client, rep, lead["id"])
+    won = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=owner.headers,
+        json={"name": "Order", "amount": "9000", "stage": "won", "version": deal["version"]},
+    )
+    assert won.status_code == 200, won.text
+    history = (await client.get(f"/v1/deals/{deal['id']}/events", headers=rep)).json()
+    closed = [e for e in history if e["action"] == "activity.withdrawn"]
+    assert len(closed) == 1 and closed[0]["details"]["why"] == "Deal won."
+    # The rep finds it among the withdrawn, not on the open list, and puts it back.
+    gone = (await client.get("/v1/activities?bucket=withdrawn", headers=rep)).json()
+    assert [(a["id"], a["outcomeNote"]) for a in gone] == [
+        (closed[0]["details"]["ids"], "Deal won.")
+    ]
+    task = gone[0]["id"]
+    assert (await client.get("/v1/activities?bucket=open", headers=rep)).json() == []
+    other = await accept_new(client, await invite(client, mailbox, owner, "rep2@example.com"))
+    assert (await client.get("/v1/activities?bucket=withdrawn", headers=other)).json() == []
+    assert (await client.post(f"/v1/activities/{task}/reopen", headers=other)).status_code == 403
+    back = await client.post(f"/v1/activities/{task}/reopen", headers=rep)
+    assert back.status_code == 200, back.text
+    assert (back.json()["outcome"], back.json()["completedAt"]) == (None, None)
+    assert await _open_follow_ups(admin_engine, lead["id"]) == 1
+    assert (await client.get("/v1/activities?bucket=withdrawn", headers=rep)).json() == []
+    # A task its owner deleted is not "withdrawn" and stays deleted.
+    assert (await client.delete(f"/v1/activities/{task}", headers=rep)).status_code == 204
+    assert (await client.post(f"/v1/activities/{task}/reopen", headers=rep)).status_code == 404
+
+
+async def test_a_task_given_to_someone_else_tells_them(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    rep_id = (await client.get("/v1/me", headers=rep)).json()["user"]["id"]
+    lead = await _lead(client, owner.headers, "given-1", "9000000509")
+    task = {
+        "kind": "call",
+        "subject": "Call about the sample",
+        "leadId": lead["id"],
+        "contactId": lead["customerId"],
+        "dueAt": "2026-12-10T05:30:00Z",
+    }
+    mine = await client.post("/v1/activities", headers=owner.headers, json=task)
+    assert mine.status_code == 201, mine.text
+    given = await client.post(
+        "/v1/activities", headers=owner.headers, json={**task, "assignedTo": rep_id}
+    )
+    assert given.status_code == 201, given.text
+
+    def told(rows: list[dict]) -> list[tuple[str, str, str]]:
+        return [(e["title"], e["body"], e["link"]) for e in rows if e["kind"] == "task_assigned"]
+
+    bell = (await client.get("/v1/notifications", headers=rep)).json()["items"]
+    assert told(bell) == [
+        (
+            "Owner gave you a task: Call about the sample",
+            "Lead given-1 · due 10 Dec, 11:00 AM",
+            f"/activities?open={given.json()['id']}&workspace=crm-sales",
+        )
+    ]
+    # Handing one over tells the new person; your own tasks never tell you.
+    moved = await client.patch(
+        f"/v1/activities/{mine.json()['id']}", headers=owner.headers, json={"assignedTo": rep_id}
+    )
+    assert moved.status_code == 200, moved.text
+    bell = (await client.get("/v1/notifications", headers=rep)).json()["items"]
+    assert len(told(bell)) == 2
+    me = (await client.get("/v1/notifications", headers=owner.headers)).json()["items"]
+    assert told(me) == []
 
 
 async def test_losing_a_lead_withdraws_its_reminders(
@@ -153,6 +250,16 @@ async def test_a_reps_pipeline_leaves_out_the_unassigned_pool(
     overview = (await client.get("/v1/crm/analytics/summary", headers=rep)).json()["now"]
     assert customers["openDealValue"] == overview["openValue"]
     assert customers["openDealValue"] == "7000.00"
+    # The card says what it leaves out, and the pooled customer it lists opens for the rep.
+    assert (customers["unassignedDeals"], customers["unassignedDealValue"]) == (1, "100000.00")
+    pooled_customer = f"/v1/contacts/{pooled['customerId']}"
+    for path in (pooled_customer, f"{pooled_customer}/account", f"{pooled_customer}/calls"):
+        assert (await client.get(path, headers=rep)).status_code == 200, path
+    other = await accept_new(client, await invite(client, mailbox, owner, "rep2@example.com"))
+    theirs = await _lead(client, other, "pipe-3", "9000000507")
+    assert (
+        await client.get(f"/v1/contacts/{theirs['customerId']}", headers=rep)
+    ).status_code == 404
     # The owner, who hands leads out, sees both.
     stats = (await client.get("/v1/crm/analytics/summary", headers=owner.headers)).json()["now"]
     assert stats["openValue"] == "107000.00"
@@ -207,6 +314,91 @@ async def test_forecast_shows_commit_slipped_and_undated_and_agrees_on_target(
     f = (await client.get(f"/v1/forecast?period={this_month}", headers=owner.headers)).json()
     t = (await client.get("/v1/crm/analytics/target", headers=owner.headers)).json()
     assert f["targetAmount"] == "50000.00" and t["target"] == "50000.00"
+
+
+async def test_attainment_is_none_without_a_target_and_people_with_one_come_first(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    me = (await client.get("/v1/me", headers=owner.headers)).json()["user"]["id"]
+    # The company's month, not this machine's.
+    meta = (await client.get("/v1/crm/analytics/meta", headers=owner.headers)).json()
+    month = meta["today"][:7]
+    lead = await _lead(client, owner.headers, "att-1", "9000000901")
+    won = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Won order", "amount": "376000", "stage": "won"},
+    )
+    assert won.status_code == 200, won.text
+
+    reps = (await client.get(f"/v1/forecast/reps?period={month}", headers=owner.headers)).json()
+    assert [(r["ownerId"], r["attainmentPct"]) for r in reps] == [(str(me), None)]
+
+    goal = await client.post(
+        "/v1/targets",
+        headers=owner.headers,
+        json={"period": month, "targetAmount": "500000", "ownerId": str(me)},
+    )
+    assert goal.status_code in (200, 201), goal.text
+    reps = (await client.get(f"/v1/forecast/reps?period={month}", headers=owner.headers)).json()
+    assert [(r["ownerId"], r["attainmentPct"]) for r in reps] == [(str(me), "75.2")]
+
+
+async def test_a_deal_history_says_each_change_once_with_readable_dates(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "once-1", "9000000911")
+    await _follow_up(client, owner.headers, lead["id"])
+    deal = (
+        await client.post(
+            f"/v1/leads/{lead['id']}/deal",
+            headers=owner.headers,
+            json={"name": "Order", "amount": "240000", "stage": "new"},
+        )
+    ).json()
+    version = deal["version"]
+    for stage in ("proposal", "won"):
+        moved = await client.put(
+            f"/v1/deals/{deal['id']}",
+            headers=owner.headers,
+            # As the deal form sends it: the forecast category follows the stage.
+            json={
+                "name": "Order",
+                "amount": "240000",
+                "stage": stage,
+                "forecastCategory": "auto",
+                "version": version,
+            },
+        )
+        assert moved.status_code == 200, moved.text
+        version = moved.json()["version"]
+
+    journey = (
+        await client.get(f"/v1/contacts/{lead['customerId']}/journey", headers=owner.headers)
+    ).json()
+    said = [
+        (e["title"], e["detail"]) for e in journey if e["action"].startswith(("deal.", "lead.f"))
+    ]
+    assert said == [
+        ("Follow-up logged", "Next follow-up: 15 Dec 2026"),
+        ("Converted to deal", "Order · new"),
+        ("Deal stage changed", "New → Proposal"),
+        ("Deal won", "Amount: ₹2,40,000"),
+    ]
+    history = (await client.get(f"/v1/deals/{deal['id']}/events", headers=owner.headers)).json()
+    # Every row of each change, in order, for the page to say once; a forecast category that
+    # follows the stage is no change of details of its own.
+    assert [e["action"] for e in history] == [
+        "deal.won",
+        "deal.stage_changed",
+        "deal.updated",
+        "activity.withdrawn",
+        "deal.stage_changed",
+        "deal.updated",
+        "deal.created",
+    ]
 
 
 async def test_workspaces_refuse_a_taken_name_and_count_what_each_person_sees(

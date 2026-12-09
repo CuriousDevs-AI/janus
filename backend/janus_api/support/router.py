@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import BigInteger, cast, func, select, text
+from sqlalchemy import BigInteger, cast, func, or_, select, text
 
 from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
@@ -37,6 +37,7 @@ class TicketCreate(BaseModel):
     number: str | None = Field(default=None, max_length=20)
     subject: str = Field(min_length=3, max_length=200)
     description: str | None = Field(default=None, max_length=5000)
+    customer: str | None = Field(default=None, max_length=200)
     priority: Priority
     status: AnyStatus = "open"
 
@@ -59,11 +60,20 @@ class TicketOut(BaseModel):
     number: str
     subject: str
     description: str | None
+    customer: str | None
     priority: str
     status: str
     assignee: str | None
     resolution: str | None
     raised_on: date
+
+
+class TicketCounts(BaseModel):
+    """The company's tickets by where they stand, as the Tickets list's tiles count them."""
+
+    open: int
+    escalated: int
+    resolved: int
 
 
 def _out(row: SupportTicket) -> TicketOut:
@@ -73,6 +83,7 @@ def _out(row: SupportTicket) -> TicketOut:
         number=row.number,
         subject=row.subject,
         description=row.description,
+        customer=row.customer,
         priority=row.priority,
         status=row.status,
         assignee=row.assignee,
@@ -111,19 +122,55 @@ async def next_number(db: Db, tenant_id: int) -> str:
 async def list_tickets(
     actor: Work,
     db: Db,
+    response: Response,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     after_id: Annotated[int | None, Query(ge=0)] = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    status: AnyStatus | None = None,
+    urgent: bool = False,
 ) -> list[TicketOut]:
-    query = (
-        select(SupportTicket)
-        .where(SupportTicket.tenant_id == actor.session.tenant_id)
-        .order_by(SupportTicket.id.desc())
-        .limit(limit)
-    )
-    if after_id is not None:
+    """The company's tickets, newest first, a page at a time (after_id 0 is the first page).
+    `q` finds the issue, number or customer; `urgent` keeps open urgent and high-priority ones,
+    the tickets the Business Overview counts. X-Total-Count is every match."""
+    where = [SupportTicket.tenant_id == actor.session.tenant_id]
+    if status is not None:
+        where.append(SupportTicket.status == status)
+    if urgent:
+        where += [
+            SupportTicket.status.not_in(CLOSED),
+            SupportTicket.priority.in_(("urgent", "high")),
+        ]
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        where.append(
+            or_(
+                SupportTicket.subject.ilike(like),
+                SupportTicket.number.ilike(like),
+                SupportTicket.customer.ilike(like),
+            )
+        )
+    total = await db.scalar(select(func.count(SupportTicket.id)).where(*where))
+    response.headers["X-Total-Count"] = str(total or 0)
+    query = select(SupportTicket).where(*where).order_by(SupportTicket.id.desc()).limit(limit)
+    if after_id:
         query = query.where(SupportTicket.id < after_id)
     rows = await db.scalars(query)
     return [_out(row) for row in rows.all()]
+
+
+@router.get("/tickets/summary", response_model=TicketCounts)
+async def ticket_counts(actor: Work, db: Db) -> TicketCounts:
+    count = func.count(SupportTicket.id)
+    open_, escalated, resolved = (
+        await db.execute(
+            select(
+                count.filter(SupportTicket.status.in_(("open", "in_progress"))),
+                count.filter(SupportTicket.status == "escalated"),
+                count.filter(SupportTicket.status.in_(CLOSED)),
+            ).where(SupportTicket.tenant_id == actor.session.tenant_id)
+        )
+    ).one()
+    return TicketCounts(open=open_, escalated=escalated, resolved=resolved)
 
 
 @router.post("/tickets", response_model=TicketOut, status_code=201)
@@ -146,6 +193,7 @@ async def create_ticket(
         number=await next_number(db, tenant_id),
         subject=data.subject.strip(),
         description=(data.description or "").strip() or None,
+        customer=(data.customer or "").strip() or None,
         priority=data.priority,
         status=data.status,
         opened_by=actor.user.id,

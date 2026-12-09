@@ -14,6 +14,7 @@ import { TwoStepCard } from "@/components/settings/two-step-card";
 import { formatSettings, setFormatSettings } from "@/lib/format";
 import { wipeOffline } from "@/lib/offline/store";
 import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
+import { signInFor } from "@/lib/sign-in-path";
 
 const SessionContext = createContext<Me | null>(null);
 /** Fired to re-read the session, e.g. after a plan change archives or restores a company. */
@@ -90,7 +91,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           scopeApiCache(null);
           // The session expired: the offline copy goes with it.
           setOfflineScope(null);
-          void wipeOffline().catch(() => undefined).finally(() => window.location.replace("/login"));
+          void wipeOffline().catch(() => undefined).finally(() => window.location.replace(signInFor(window.location.pathname + window.location.search)));
         }
         else setError(message(error));
       });

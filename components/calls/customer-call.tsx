@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { useSession } from "@/components/auth/session-provider";
 import { api, message as errorText } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { Contact, WhatsAppConversation } from "@/lib/api/types";
+import type { Activity, Contact, WhatsAppConversation } from "@/lib/api/types";
 import { can } from "@/lib/permissions";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -701,7 +701,17 @@ function useAgentCall(contactId: string, audioRef: React.RefObject<HTMLAudioElem
   };
 }
 
-/** The calls with a contact, newest first, with a way to call them. Used on lead and deal pages. */
+/** A call logged with the activity form, as one line of the calls card. */
+function loggedSummary(call: Activity) {
+  const outcome = OUTCOMES.find((item) => item.id === call.outcome)?.label ?? (call.outcome ? call.outcome.replace(/_/g, " ") : "");
+  return ["Call logged", call.subject, outcome, durationText(call.durationSeconds)].filter(Boolean).join(" · ");
+}
+
+/**
+ * The calls with a contact, newest first, with a way to call them: calls made from Janus and
+ * calls logged with the activity form (a recorded browser call's own task is one of the first).
+ * Used on lead and deal pages.
+ */
 export function CustomerCalls({ contactId }: { contactId: string }) {
   const session = useSession();
   const allowed = can(session, "leads:read_own");
@@ -710,8 +720,15 @@ export function CustomerCalls({ contactId }: { contactId: string }) {
     allowed ? `/whatsapp/contacts/${encodeURIComponent(contactId)}/conversation` : null,
   );
   const calls = useApi<CustomerCall[]>(allowed ? `/contacts/${encodeURIComponent(contactId)}/calls` : null);
+  const logged = useApi<Activity[]>(
+    allowed ? `/activities?contact_id=${encodeURIComponent(contactId)}&kind=call&bucket=done&scope=all&limit=5` : null,
+  );
   if (!allowed) return null;
-  const rows = calls.data ?? [];
+  const made = calls.data ?? [];
+  const rows = [
+    ...made.map((call) => ({ key: `call-${call.id}`, at: call.createdAt, call, logged: null as Activity | null })),
+    ...(logged.data ?? []).filter((a) => !a.recording).map((a) => ({ key: `activity-${a.id}`, at: a.completedAt ?? a.createdAt, call: null as CustomerCall | null, logged: a })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
   const person = contact.data;
 
   return (
@@ -722,7 +739,7 @@ export function CustomerCalls({ contactId }: { contactId: string }) {
           <div>
             <h2 className="text-sm font-semibold">Calls</h2>
             <p className="text-xs text-muted-foreground">
-              {calls.loading && !calls.data ? "Loading…" : rows.length ? `${rows.length} logged` : "No calls yet."}
+              {(calls.loading && !calls.data) || (logged.loading && !logged.data) ? "Loading…" : rows.length ? `${rows.length} logged` : "No calls yet."}
             </p>
           </div>
         </div>
@@ -733,28 +750,30 @@ export function CustomerCalls({ contactId }: { contactId: string }) {
             phone={person.phone}
             doNotContact={person.doNotContact}
             conversation={conversation.data}
-            onChanged={calls.reload}
+            onChanged={() => { calls.reload(); logged.reload(); }}
           />
         ) : null}
       </div>
-      {calls.error ? <p className="mt-3 text-xs text-destructive">{calls.error}</p> : null}
+      {calls.error || logged.error ? <p className="mt-3 text-xs text-destructive">{calls.error || logged.error}</p> : null}
       {rows.length ? (
         <ul className="mt-3 divide-y divide-border">
-          {rows.slice(0, 5).map((row) => (
-            <li key={row.id} className="py-2">
+          {rows.slice(0, 5).map(({ key, at, call, logged: task }) => (
+            <li key={key} className="py-2">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span className="text-sm">{callSummary(row)}</span>
-                <span className="text-[11px] text-muted-foreground">{row.agentName} · {formatDateTime(row.createdAt)}</span>
+                <span className="text-sm">{call ? callSummary(call) : task ? loggedSummary(task) : ""}</span>
+                <span className="text-[11px] text-muted-foreground">{call?.agentName ?? task?.assigneeName ?? task?.ownerName} · {formatDateTime(at)}</span>
               </div>
-              {row.method === "browser" && row.recording && row.recording !== "off" ? (
+              {call?.method === "browser" && call.recording && call.recording !== "off" ? (
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  {row.recordingId ? "Recorded with the customer's consent (see Recorded calls)" :
-                    row.recording === "declined" ? "Not recorded: customer declined" :
-                    row.recording === "agreed" ? "Customer agreed to recording; no recording was saved" :
+                  {call.recordingId ? "Recorded with the customer's consent (see Recorded calls)" :
+                    call.recording === "declined" ? "Not recorded: customer declined" :
+                    call.recording === "agreed" ? "Customer agreed to recording; no recording was saved" :
                     "Recording was asked; the customer did not answer"}
                 </p>
               ) : null}
-              {row.notes ? <p className="mt-0.5 whitespace-pre-wrap text-xs text-muted-foreground">{row.notes}</p> : null}
+              {call?.notes || task?.outcomeNote || task?.description ? (
+                <p className="mt-0.5 whitespace-pre-wrap text-xs text-muted-foreground">{call?.notes || task?.outcomeNote || task?.description}</p>
+              ) : null}
             </li>
           ))}
         </ul>

@@ -13,8 +13,8 @@ from janus_api.calls.models import CustomerCall, CustomerCallSignal
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
-from janus_api.crm.models import Contact, Lead
-from janus_api.crm.service import visible_owners
+from janus_api.crm.models import Contact
+from janus_api.crm.service import contact_seen
 from janus_api.org.models import Tenant
 from janus_api.team.service import ice_for
 
@@ -69,14 +69,9 @@ async def _agent_name(db: AsyncSession, user_id: int) -> str:
 async def _contact(db: AsyncSession, actor: Actor, contact_id: int) -> Contact:
     """The contact, if this person can see one of its leads; the same rule as the contact page."""
     tenant_id = actor.session.tenant_id
-    owners = await visible_owners(db, tenant_id, actor.user.id, actor.permissions)
-    visible = select(Lead.id).where(Lead.contact_id == Contact.id, Lead.tenant_id == tenant_id)
-    if owners is not None:
-        visible = visible.where(Lead.owner_id.in_(owners))
+    seen = await contact_seen(db, tenant_id, actor.user.id, actor.permissions)
     contact = await db.scalar(
-        select(Contact).where(
-            Contact.id == contact_id, Contact.tenant_id == tenant_id, visible.exists()
-        )
+        select(Contact).where(Contact.id == contact_id, Contact.tenant_id == tenant_id, seen)
     )
     if contact is None:
         raise ApiError("not_found", "Contact not found.", 404)

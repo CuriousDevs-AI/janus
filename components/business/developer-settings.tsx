@@ -85,6 +85,9 @@ function KeysCard({ overview }: { overview?: DevelopersOverview }) {
   const [busy, setBusy] = React.useState<string | null>(null);
   const [secret, setSecret] = React.useState<string | null>(null);
   const labels = new Map((overview?.scopes ?? []).map((item) => [item.id, item.label]));
+  // The server lists only the scopes this person's role allows; a key never does more than they may.
+  const offered = (scope: string) => !overview || labels.has(scope);
+  const chosen = scopes.filter(offered);
 
   const toggle = (scope: string, on: boolean) => setScopes((current) => {
     let next = on ? [...new Set([...current, scope])] : current.filter((item) => item !== scope);
@@ -99,7 +102,7 @@ function KeysCard({ overview }: { overview?: DevelopersOverview }) {
     setBusy("create");
     try {
       const expiresAt = expiry === "never" ? null : new Date(Date.now() + Number(expiry) * 86400000).toISOString();
-      const made = await api<ApiKey & { key: string }>("/developers/keys", { method: "POST", body: JSON.stringify({ name: name.trim(), scopes, expiresAt }) });
+      const made = await api<ApiKey & { key: string }>("/developers/keys", { method: "POST", body: JSON.stringify({ name: name.trim(), scopes: chosen, expiresAt }) });
       setSecret(made.key);
       setAdding(false);
       setName("");
@@ -132,10 +135,11 @@ function KeysCard({ overview }: { overview?: DevelopersOverview }) {
       </label>
       <div className="text-sm">
         <p className="font-medium">What it may do</p>
+        {overview && labels.size === 0 ? <p className="mt-1 text-xs text-muted-foreground">Your role has no access to CRM &amp; Sales records, so a key you make could not read or change any. Ask an admin.</p> : null}
         <div className="mt-1 grid gap-2 sm:grid-cols-3">
-          {AREAS.map(([area, title]) => <div key={area} className="border border-border p-2">
+          {AREAS.filter(([area]) => offered(`${area}:read`) || offered(`${area}:write`)).map(([area, title]) => <div key={area} className="border border-border p-2">
             <p className="text-xs font-semibold">{title}</p>
-            {(["read", "write"] as const).map((kind) => {
+            {(["read", "write"] as const).filter((kind) => offered(`${area}:${kind}`)).map((kind) => {
               const scope = `${area}:${kind}`;
               return <label key={scope} className="mt-1.5 flex items-center gap-2 text-xs">
                 <Checkbox checked={scopes.includes(scope)} onCheckedChange={(checked) => toggle(scope, checked === true)} />
@@ -152,7 +156,7 @@ function KeysCard({ overview }: { overview?: DevelopersOverview }) {
         </Select>
       </label>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy !== null || !name.trim() || scopes.length === 0} onClick={() => void create()}>{busy === "create" ? <Loader2 className="animate-spin" /> : <KeyRound />}Make key</Button>
+        <Button size="sm" disabled={busy !== null || !name.trim() || chosen.length === 0} onClick={() => void create()}>{busy === "create" ? <Loader2 className="animate-spin" /> : <KeyRound />}Make key</Button>
         <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setAdding(false)}>Cancel</Button>
       </div>
     </div>}

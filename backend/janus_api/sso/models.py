@@ -28,6 +28,9 @@ class SsoSettings(Base):
     jit_enabled: Mapped[bool] = mapped_column(default=False, server_default="false")
     jit_role_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("roles.id"))
     updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    # The Owner who last chose the identity provider, with their password. Until one has, the
+    # provider cannot sign an Owner in.
+    idp_approved_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

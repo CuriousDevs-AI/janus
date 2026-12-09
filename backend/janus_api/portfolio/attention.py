@@ -104,6 +104,8 @@ def attention(
             f"{inr(bills_week)} of supplier bills due within 7 days",
             f"{FINANCE}?view=payables&workspace=finance-accounting",
         )
+    # What needs the reader: the approvals they can decide, not those waiting on someone else.
+    approvals = [item for item in approvals if item.waitingFor is None]
     waiting = sum(item.count for item in approvals)
     if waiting:
         add(

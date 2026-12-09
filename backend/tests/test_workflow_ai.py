@@ -349,6 +349,57 @@ async def test_extract_fills_empty_fields_and_draft_is_kept_for_a_person(
     assert latest["status"] == "failed" and "not a number" in latest["error"]
 
 
+async def test_a_draft_reached_after_the_deal_is_decided_adds_no_task(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = Provider(monkeypatch)
+    owner = await signup(client, mailbox)
+    await _key(client, owner)
+    flow = await _flow(
+        client,
+        owner.headers,
+        "Draft a reply later",
+        {"type": "lead_created"},
+        [
+            _step("wait", "wait", {"mode": "for", "amount": 2, "unit": "hours"}),
+            _step(
+                "write",
+                "ai_draft",
+                {"channel": "whatsapp", "keepAs": "task", "instructions": "Ask for the date."},
+            ),
+        ],
+    )
+    lead = await _lead(client, owner, "ai-decided", requirement="200 m rayon")
+    assert await _drain(worker) == 1
+    # While the run waits, the lead becomes a deal and the deal is decided.
+    made = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Rayon order", "amount": "1000", "stage": "won"},
+    )
+    assert made.status_code == 200, made.text
+    await _sql(
+        admin_engine, "UPDATE automation_executions SET wake_at = now() - interval '1 minute'"
+    )
+    provider.replies.append(_reply([("answer", {"body": "Namaste! When do you need it?"})]))
+    await _drain(worker)
+    [run] = await _runs(client, owner.headers, flow)
+    step = run["steps"][-1]
+    assert (step["status"], step["detail"]) == ("skipped", "Deal is won; no task added.")
+    assert (
+        await _sql(
+            admin_engine,
+            "SELECT id FROM crm_activities WHERE lead_id = :id AND source = 'ai'",
+            id=int(lead["id"]),
+        )
+        == []
+    )
+
+
 async def test_a_test_run_calls_the_ai_only_when_asked(
     client: httpx.AsyncClient,
     mailbox: Mailbox,

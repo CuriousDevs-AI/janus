@@ -15,7 +15,6 @@ How a sign-in goes:
 
 import asyncio
 import hmac
-import ipaddress
 import re
 import secrets
 from datetime import timedelta
@@ -28,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth import schemas as auth_schemas
 from janus_api.auth.models import Session, User
+from janus_api.business import webhooks
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import digest, now
@@ -209,31 +209,51 @@ async def view(
 
 
 async def _fetch_metadata(url: str) -> bytes:
-    production = get_settings().environment == "production"
-    if not url.startswith("https://") and (production or not url.startswith("http://")):
-        raise ApiError("validation_error", "The metadata URL must start with https://.", 422)
-    host = httpx.URL(url).host
+    """The IdP's metadata from a public https address only, in every environment: the name is
+    looked up and refused when it points inside, and the request goes to the address checked (as
+    a workflow webhook). What answered is not repeated back."""
     try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        address = None
-    if production and (host in ("localhost",) or (address is not None and not address.is_global)):
-        raise ApiError("validation_error", "The metadata URL must be a public address.", 422)
-    try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
-            response = await client.get(url, headers={"Accept": "application/xml"})
-    except httpx.HTTPError as error:
+        host, target, host_header = await webhooks.pinned(url)
+    except webhooks.WebhookError as error:
         raise ApiError(
-            "metadata_unreachable", "Janus could not download the metadata from that URL.", 422
+            "validation_error",
+            "The metadata URL must be a public https:// address. Or paste the XML instead.",
+            422,
         ) from error
-    if response.status_code != 200:
+    try:
+        async with httpx.AsyncClient(
+            timeout=10, transport=webhooks.TRANSPORT, follow_redirects=False, trust_env=False
+        ) as client:
+            response = await client.get(
+                target,
+                headers={"Host": host_header, "Accept": "application/xml"},
+                extensions={"sni_hostname": host},
+            )
+    except httpx.HTTPError:
+        response = None
+    if response is None or response.status_code != 200:
         raise ApiError(
             "metadata_unreachable",
-            f"The metadata URL answered {response.status_code}. Check the address, or paste the"
-            " XML instead.",
+            "Janus could not download the metadata from that URL. Check the address, or paste"
+            " the XML instead.",
             422,
         )
     return response.content[: saml.MAX_XML_BYTES + 1]
+
+
+def _changes_trust(row: SsoSettings, data: s.SsoSettingsUpdate) -> bool:
+    """Whether this change decides who vouches for sign-ins: the provider, its directory or
+    certificates, or switching single sign-on on."""
+    return (
+        (data.provider is not None and data.provider != row.provider)
+        or (
+            data.microsoftTenantId is not None
+            and data.microsoftTenantId.casefold() != row.microsoft_tenant_id
+        )
+        or bool(data.samlMetadataXml and data.samlMetadataXml.strip())
+        or bool(data.samlMetadataUrl)
+        or (data.enabled is True and not row.enabled)
+    )
 
 
 async def update_settings(
@@ -245,11 +265,33 @@ async def update_settings(
     data: s.SsoSettingsUpdate,
     ip: str,
 ) -> s.SsoSettingsOut:
-    from janus_api.org.service import lock_workspace, resolve_role
+    from janus_api.auth.service import reauthenticate
+    from janus_api.org.service import (
+        ensure_can_give,
+        lock_workspace,
+        membership,
+        resolve_role,
+        system_role,
+    )
 
     await lock_workspace(db, tenant_id, user.id, "settings:manage")
     row = await settings_row(db, tenant_id, lock=True)
     changed: dict[str, str | int | bool] = {}
+    if _changes_trust(row, data):
+        # The identity provider can sign in anyone on the company's domains, the Owner included,
+        # so choosing it is the Owner's, with their password.
+        if role != "owner":
+            raise ApiError(
+                "forbidden",
+                "Only the Owner can change the identity provider or switch single sign-on on.",
+                403,
+            )
+        if not data.password:
+            raise ApiError(
+                "reauth_required", "Confirm your password to change single sign-on.", 403
+            )
+        await reauthenticate(db, user.id, tenant_id, data.password, data.code, ip, "sso_setup")
+        row.idp_approved_by = user.id
     if data.provider is not None and data.provider != row.provider:
         row.provider = data.provider
         changed["provider"] = data.provider
@@ -290,6 +332,16 @@ async def update_settings(
         if jit_role.id != row.jit_role_id:
             row.jit_role_id = jit_role.id
             changed["jit_role"] = jit_role.name
+    if "jit_role" in changed or changed.get("jit_enabled") is True:
+        # Choosing who newcomers join as (or letting them in as it) is handing out that role.
+        giver, giver_role = await membership(db, user.id, tenant_id)
+        joins_as = (
+            await db.get(Role, row.jit_role_id)
+            if row.jit_role_id
+            else await system_role(db, "agent")
+        )
+        assert joins_as is not None
+        ensure_can_give(giver, giver_role, joins_as)
     if data.allowPassword is not None and data.allowPassword != row.allow_password:
         if role != "owner":
             raise ApiError(
@@ -706,6 +758,11 @@ async def _jit_member(
     return user
 
 
+async def _is_owner(db: AsyncSession, member: Membership) -> bool:
+    role = await db.scalar(select(Role.name).where(Role.id == member.role_id))
+    return role == "owner"
+
+
 async def finish(
     db: AsyncSession, data: s.SsoFinish, ip: str, device: str
 ) -> auth_schemas.TokenPair | auth_schemas.TwoStepChallenge:
@@ -781,6 +838,15 @@ async def finish(
             ApiError(
                 "membership_inactive",
                 "Your access to this company is switched off. Ask your Janus admin.",
+                403,
+            )
+        )
+    if member is not None and row.idp_approved_by is None and await _is_owner(db, member):
+        raise failed(
+            ApiError(
+                "sso_owner_unconfirmed",
+                "An Owner signs in through single sign-on only once an Owner has confirmed the"
+                " identity provider with their password. Sign in with your password.",
                 403,
             )
         )

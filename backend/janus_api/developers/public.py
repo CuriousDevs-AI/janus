@@ -95,6 +95,13 @@ def scope(name: str) -> Any:
             raise ApiError(
                 "insufficient_scope", f"This API key does not have the {name} scope.", 403
             )
+        # A key never does more than the person it acts for may do in the app today.
+        if keys.scope_permission(name) not in principal.actor.permissions:
+            raise ApiError(
+                "insufficient_scope",
+                f"The person who made this API key may no longer use {name} in Janus.",
+                403,
+            )
         return principal
 
     return check
@@ -165,8 +172,8 @@ async def create_lead(
     response: Response,
     idempotency_key: IdempotencyKey = None,
 ) -> Any:
-    """Adds a lead (a phone number or an email is needed). A customer with active leads is
-    refused with 409 `duplicate_contact_leads` unless `skipDuplicateCheck` is true."""
+    """Adds a lead (a phone number or an email is needed). A phone or email of an existing
+    customer is refused with 409 `duplicate_contact_leads` unless `skipDuplicateCheck` is true."""
     _a, tid, uid, perms = _args(key)
     lead, created = await service.create_manual_lead(
         db,

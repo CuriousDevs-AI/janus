@@ -25,6 +25,8 @@ export interface Me {
     currency?: string;
     /** A sandbox copy of another company: nothing is sent from it (Business → Backups & sandbox). */
     sandbox?: boolean;
+    /** Made by restoring a backup into a new company: a copy until its Owner closes it. */
+    restored?: boolean;
   };
   role: string;
   permissions: string[];
@@ -379,6 +381,8 @@ export interface LeadEvent {
   userName: string | null;
   details: Record<string, string | number | boolean>;
   createdAt: string;
+  /** The change in words, where the details cannot say it (an assignment: from whom to whom). */
+  summary?: string;
 }
 
 export type ActivityKind = "call" | "meeting" | "email" | "task" | "note";
@@ -758,7 +762,8 @@ export interface RepAttainment {
   targetAmount: string;
   wonAmount: string;
   weightedPipeline: string;
-  attainmentPct: string;
+  /** null: no target for the month. */
+  attainmentPct: string | null;
 }
 
 export interface CustomFieldDef {

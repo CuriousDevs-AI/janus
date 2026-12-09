@@ -4,6 +4,7 @@ the two group roles."""
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
+from janus_api.auth import reach
 from janus_api.auth.service import user_directory, user_id_for_email
 from janus_api.core.email import send_portfolio_invite
 from janus_api.core.errors import ApiError
@@ -45,14 +46,23 @@ MONEY_EDITORS = frozenset({"owner", "admin", "group_admin", "company_admin", "fi
 
 
 async def _companies(
-    db: AsyncSession, user_id: int, permission: str, keep: int | None = None
+    db: AsyncSession,
+    user_id: int,
+    permission: str,
+    keep: int | None = None,
+    *,
+    reachable: bool = True,
 ) -> list[int]:
     """The companies where this person's role holds the permission, leaving out sandboxes: a
     sandbox is a copy for trying things, never one of the group's companies. `keep` is a
-    sandbox to leave in, the one Business Management has open."""
-    sandboxes = await org.my_sandboxes(db) - {keep}
+    sandbox to leave in, the one Business Management has open. Companies whose sign-in rules
+    this session has not met (single sign-on, approved networks: auth/reach.py) are left out
+    too, unless `reachable` is False."""
+    left_out = await org.my_sandboxes(db) - {keep}
+    if reachable:
+        left_out |= await reach.shut_out(db, user_id)
     ids = await org.tenants_with_permission(db, user_id, permission)
-    return [tenant_id for tenant_id in ids if tenant_id not in sandboxes]
+    return [tenant_id for tenant_id in ids if tenant_id not in left_out]
 
 
 async def readable_companies(db: AsyncSession, user_id: int, keep: int | None = None) -> list[int]:
@@ -69,9 +79,11 @@ async def enter_company(db: AsyncSession, user_id: int, company_id: str, need: s
     if not company_id.isdigit():
         raise ApiError("not_found", "Company not found.", 404)
     tenant_id = int(company_id)
-    if tenant_id not in await readable_companies(db, user_id):
+    if tenant_id not in await _companies(db, user_id, "portfolio:read", reachable=False):
         raise ApiError("not_found", "Company not found.", 404)
     await set_context(db, user_id=user_id, tenant_id=tenant_id)
+    # Refused with the company's own reason when this session has not met its sign-in rules.
+    await reach.check(db, user_id, tenant_id)
     _, role = await org_service.membership(db, user_id, tenant_id)
     if need == "owner":
         allowed = role.name == "owner"

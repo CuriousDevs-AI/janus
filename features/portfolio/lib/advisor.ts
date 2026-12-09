@@ -19,7 +19,8 @@ export type Finding = {
   plan: string;
   measure: { label: string; now: number; target: number; better: "lower" | "higher"; money: boolean };
 };
-export type AdvisorOut = { company: string; areas: { area: Area; status: "red" | "amber" | "green"; reason: string }[]; findings: Finding[] };
+/** failedRuns: workflows whose runs failed in the last seven days, counted on the server. */
+export type AdvisorOut = { company: string; areas: { area: Area; status: "red" | "amber" | "green"; reason: string }[]; findings: Finding[]; failedRuns?: { workflowId: string; name: string; count: number; reason: string }[] };
 
 export const areaNames: Record<Area, string> = { sales: "Sales", money: "Money", compliance: "Compliance", team: "Team", operations: "Operations" };
 

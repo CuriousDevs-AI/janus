@@ -2,6 +2,8 @@
 
 The worker finds them (crm/background.py); opening the page only reads what it found."""
 
+import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 
@@ -199,3 +201,267 @@ async def test_only_company_wide_people_can_ask_for_a_check(
     rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
     assert (await client.post("/v1/duplicates/scan", headers=rep)).status_code == 403
     assert (await client.get("/v1/duplicates/scan", headers=rep)).status_code == 403
+
+
+async def _merge_pair(
+    client: httpx.AsyncClient,
+    owner: Account,
+    admin_engine: AsyncEngine,
+    key: str,
+    kept: dict[str, str],
+    other: dict[str, str],
+) -> tuple[str, str]:
+    """Two leads for one person; returns their customers (the one to keep first)."""
+    ids = []
+    for n, body in enumerate((kept, other)):
+        lead = await _lead(client, owner.headers, f"{key}{n}", company=f"{key} Co", **body)
+        async with admin_engine.begin() as db:
+            ids.append(
+                str(
+                    await db.scalar(
+                        text("SELECT contact_id FROM leads WHERE id = :id"), {"id": int(lead["id"])}
+                    )
+                )
+            )
+    return ids[0], ids[1]
+
+
+async def test_merging_keeps_the_stricter_consent_and_its_history(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "consent",
+        {"name": "Meera Kumar", "phone": "9000002001"},
+        {"name": "Meera Kumar", "phone": "9000002002", "email": "meera@kumar.in"},
+    )
+    # The other record said do not contact; the kept one had opted in to email and WhatsApp.
+    for contact, body in (
+        (other, {"doNotContact": True, "emailOptIn": False, "whatsappOptIn": False}),
+        (
+            kept,
+            {
+                "emailOptIn": True,
+                "whatsappOptIn": True,
+                "doNotContact": False,
+                "consentSource": "Signed order form",
+            },
+        ),
+    ):
+        saved = await client.patch(
+            f"/v1/contacts/{contact}/consent", headers=owner.headers, json=body
+        )
+        assert saved.status_code == 200, saved.text
+    [group] = await _scan(client, owner, worker)
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    detail = (await client.get(f"/v1/contacts/{kept}/detail", headers=owner.headers)).json()[
+        "contact"
+    ]
+    assert detail["email"] == "meera@kumar.in"
+    assert detail["doNotContact"] is True and detail["emailOptIn"] is False
+    async with admin_engine.begin() as db:
+        moved = await db.scalar(
+            text("SELECT count(*) FROM crm_consent_events WHERE contact_id = :o"),
+            {"o": int(other)},
+        )
+        history = await db.scalar(
+            text("SELECT count(*) FROM crm_consent_events WHERE contact_id = :k"),
+            {"k": int(kept)},
+        )
+    assert moved == 0 and history >= 5
+
+    # Two customers who may both be reached stay reachable.
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "open",
+        {"name": "Arun Patel", "phone": "9000002003"},
+        {"name": "Arun Patel", "email": "arun@patel.in"},
+    )
+    [group] = await _scan(client, owner, worker)
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    detail = (await client.get(f"/v1/contacts/{kept}/detail", headers=owner.headers)).json()[
+        "contact"
+    ]
+    assert detail["doNotContact"] is False and detail["email"] == "arun@patel.in"
+
+
+async def test_after_a_merge_the_kept_customer_holds_everything_for_export_and_erasure(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "files",
+        {"name": "Sunil Verma", "phone": "9000002011"},
+        {"name": "Sunil Verma", "phone": "9000002012", "email": "sunil@verma.in"},
+    )
+    uploaded = await client.post(
+        f"/v1/attachments/contact/{other}",
+        headers=owner.headers,
+        files={"file": ("order.txt", b"40 chairs", "text/plain")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    saved = await client.patch(
+        f"/v1/contacts/{other}/consent",
+        headers=owner.headers,
+        json={"emailOptIn": True, "whatsappOptIn": False, "consentSource": "Website form"},
+    )
+    assert saved.status_code == 200, saved.text
+    [group] = await _scan(client, owner, worker)
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    files = (await client.get(f"/v1/attachments/contact/{kept}", headers=owner.headers)).json()
+    assert [f["filename"] for f in files] == ["order.txt"]
+
+    async def request(kind: str) -> str:
+        made = await client.post(
+            "/v1/privacy/requests",
+            headers=owner.headers,
+            json={
+                "kind": kind,
+                "requesterName": "Sunil Verma",
+                "requesterEmail": "sunil@verma.in",
+                "contactId": kept,
+                "verified": True,
+            },
+        )
+        assert made.status_code == 201, made.text
+        return str(made.json()["id"])
+
+    export = await client.get(
+        f"/v1/privacy/requests/{await request('access')}/export", headers=owner.headers
+    )
+    assert export.status_code == 200, export.text
+    data = export.json()["data"]
+    assert [f["filename"] for f in data["files"]] == ["order.txt"]
+    # The other record's consent (given on the website form) is in the kept one's history.
+    assert any("Website form" in json.dumps(e) for e in data["consentHistory"])
+    erased = await client.post(
+        f"/v1/privacy/requests/{await request('erasure')}/erase",
+        headers=owner.headers,
+        json={"confirm": "ERASE"},
+    )
+    assert erased.status_code == 200, erased.text
+    async with admin_engine.begin() as db:
+        left = (
+            await db.execute(
+                text(
+                    "SELECT name, company, (SELECT count(*) FROM crm_attachments a"
+                    " WHERE a.entity_id = c.id AND a.entity_type = 'contact'),"
+                    " (SELECT count(*) FROM crm_consent_events e WHERE e.contact_id = c.id)"
+                    " FROM contacts c WHERE id = :o"
+                ),
+                {"o": int(other)},
+            )
+        ).one()
+        files_left = await db.scalar(
+            text("SELECT count(*) FROM crm_attachments WHERE tenant_id = :t"),
+            {"t": owner.tenant_id},
+        )
+    assert left == (f"Merged into customer #{kept}", "", 0, 0) and files_left == 0
+
+
+async def test_a_merge_keeps_an_opt_out_from_the_other_records_consent_log(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "calls",
+        {"name": "Meera Kumar", "phone": "9000002101"},
+        {"name": "Meera Kumar", "phone": "9000002102", "email": "meera@kumar.in"},
+    )
+    # The other record withdrew calls and SMS; the kept one granted them later.
+    for contact, action in ((other, "withdrawn"), (kept, "granted")):
+        for purpose in ("calls", "sms"):
+            said = await client.post(
+                f"/v1/privacy/people/{contact}/consent",
+                headers=owner.headers,
+                json={"purpose": purpose, "action": action, "note": "Told us"},
+            )
+            assert said.status_code == 201, said.text
+    [group] = await _scan(client, owner, worker)
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    now = (await client.get(f"/v1/privacy/people/{kept}/consent", headers=owner.headers)).json()
+    for purpose in ("calls", "sms"):
+        assert now["state"][purpose]["action"] == "withdrawn"
+        assert now["state"][purpose]["note"] == f"Merged with customer #{other}, who had opted out"
+    call = await client.post(f"/v1/contacts/{kept}/calls/browser", headers=owner.headers)
+    assert call.status_code == 422, call.text
+
+
+async def test_a_merge_keeps_no_archived_customer_and_runs_once(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    kept, other = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "shah",
+        {"name": "Nikhil Shah", "phone": "9000002201"},
+        {"name": "Nikhil Shah", "phone": "9000002202", "email": "nikhil@shah.in"},
+    )
+    [group] = await _scan(client, owner, worker)
+    archived = await client.post(f"/v1/contacts/{kept}/archive", headers=owner.headers)
+    assert archived.status_code == 204, archived.text
+    refused = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "winner_archived"
+    assert "Restore the customer first" in refused.json()["error"]["message"]
+    async with admin_engine.begin() as db:
+        left = await db.scalar(
+            text("SELECT archived_at IS NULL FROM contacts WHERE id = :o"), {"o": int(other)}
+        )
+    assert left is True
+
+    # Two people merging the same group at once: one merges, the other is told it is done.
+    restored = await client.post(f"/v1/contacts/{kept}/restore", headers=owner.headers)
+    assert restored.status_code == 204, restored.text
+    both = await asyncio.gather(
+        *(
+            client.post(
+                f"/v1/duplicates/{group['id']}/merge",
+                headers=owner.headers,
+                json={"winnerId": winner},
+            )
+            for winner in (kept, other)
+        )
+    )
+    assert sorted(r.status_code for r in both) == [200, 409], [r.text for r in both]
+    assert next(r for r in both if r.status_code == 409).json()["error"]["code"] == (
+        "group_resolved"
+    )

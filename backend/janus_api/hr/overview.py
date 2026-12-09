@@ -40,7 +40,6 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         or_(field.is_(None), field != "archived"),
         or_(joining.is_(None), joining <= today_text),
     )
-    headcount = await db.scalar(select(func.count(HrRecord.id)).where(active))
     # Leave and claims count only for people on the employee list (not archived), as HR's own
     # pages show them: one left behind for someone with no employee record is counted nowhere.
     staff = aliased(HrRecord)
@@ -51,23 +50,27 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         or_(status.is_(None), status != "archived"),
     )
     of_listed = HrRecord.data["employeeId"].astext.in_(listed)
-    payroll = await db.scalar(
-        select(
-            func.coalesce(func.sum(cast(HrRecord.data["salaryMonthly"].astext, Numeric)), 0)
-        ).where(active)
-    )
-    leave = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "leave", of_listed)
-    pending_leave = await db.scalar(
-        select(func.count(HrRecord.id)).where(leave, field.in_(PENDING_LEAVE))
-    )
-    on_leave = await db.scalar(
-        select(func.count(HrRecord.id)).where(
-            leave,
-            field == "approved",
-            HrRecord.data["from"].astext <= today_text,
-            HrRecord.data["to"].astext >= today_text,
+    headcount, payroll = (
+        await db.execute(
+            select(
+                func.count(HrRecord.id),
+                func.coalesce(func.sum(cast(HrRecord.data["salaryMonthly"].astext, Numeric)), 0),
+            ).where(active)
         )
-    )
+    ).one()
+    leave = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "leave", of_listed)
+    pending_leave, on_leave = (
+        await db.execute(
+            select(
+                func.count(HrRecord.id).filter(field.in_(PENDING_LEAVE)),
+                func.count(HrRecord.id).filter(
+                    field == "approved",
+                    HrRecord.data["from"].astext <= today_text,
+                    HrRecord.data["to"].astext >= today_text,
+                ),
+            ).where(leave)
+        )
+    ).one()
     claims = and_(
         HrRecord.tenant_id == tenant_id,
         HrRecord.kind == "expense",

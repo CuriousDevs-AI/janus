@@ -348,3 +348,40 @@ async def test_petty_cash_pays_an_expense_with_its_gst(
     )
     assert again.status_code == 422, again.text
     assert "Petty cash has ₹410.00" in again.json()["error"]["message"]
+
+
+async def test_a_credit_note_needs_only_those_who_may_decide_it(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    finance = await accept_new(
+        client, await invite(client, mailbox, owner, "fm@example.com", role="finance_manager")
+    )
+    invoice = await _invoice(client, owner)
+    raised = await client.post(
+        f"/v1/finance/invoices/{invoice['id']}/credit-notes",
+        headers={**owner.headers, **_key("cn-own")},
+        json={
+            "amount_paise": 100000,
+            "kind": "credit",
+            "reason": "Short supply",
+            "noted_on": "2026-10-12",
+        },
+    )
+    assert raised.status_code == 201, raised.text
+
+    async def seen_by(headers: dict[str, str]) -> tuple[list[tuple[str, int, str | None]], str]:
+        summary = await client.get("/v1/portfolio/summary", headers=headers)
+        assert summary.status_code == 200, summary.text
+        [company] = summary.json()["companies"]
+        approvals = [(a["kind"], a["count"], a["waitingFor"]) for a in company["approvals"]]
+        return approvals, " | ".join(item["text"] for item in company["attention"])
+
+    # The Owner raised it, so it waits for the Finance manager and is not among what needs him.
+    approvals, needs = await seen_by(owner.headers)
+    assert approvals == [("credit_notes_elsewhere", 1, "Member")]
+    assert "credit note" not in needs
+    # The Finance manager may decide it: it needs her.
+    approvals, needs = await seen_by(finance)
+    assert approvals == [("credit_notes", 1, None)]
+    assert "1 approval waiting: 1 credit note" in needs

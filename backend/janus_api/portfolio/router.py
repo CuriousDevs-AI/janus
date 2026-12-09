@@ -4,11 +4,11 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 
 from janus_api.ai import service as ai
+from janus_api.auth import reach
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
-from janus_api.finance.bills import BillOut
-from janus_api.finance.records import InvoiceOut
+from janus_api.finance.service import BillOut, InvoiceOut
 from janus_api.portfolio import (
     access,
     activity,
@@ -122,8 +122,10 @@ async def set_digest(
 
 @router.get("/digest/preview", response_model=schemas.DigestPreview)
 async def digest_preview(actor: CurrentActor, db: Db) -> schemas.DigestPreview:
-    # Kept a few minutes, and dropped as soon as any company in it changes.
-    key = f"digest:{actor.user.id}:{actor.session.tenant_id}"
+    # Kept a few minutes, and dropped as soon as any company in it changes. Which companies the
+    # session may reach (auth/reach.py) is part of the key, as it is of the summary's.
+    shut = sorted(await reach.shut_out(db, actor.user.id))
+    key = f"digest:{actor.user.id}:{actor.session.tenant_id}:{shut}"
     cached = cache.get(key, _DIGEST_TTL, schemas.DigestPreview)
     if cached is not None:
         return cached
@@ -234,11 +236,10 @@ async def update_details(
 
 @router.get("/companies/{company_id}/logo")
 async def read_logo(company_id: str, actor: CurrentActor, db: Db) -> Response:
-    tenant_id = await enter_company(db, actor.user.id, company_id, "portfolio:read")
-    await set_context(db, user_id=actor.user.id, tenant_id=actor.session.tenant_id)
-    row = await logos.read(db, tenant_id)
+    row = await logos.read(db, actor.user.id, actor.session.tenant_id, company_id)
+    # No logo is a company's ordinary state, not a missing page.
     if row is None:
-        raise ApiError("not_found", "No logo uploaded.", 404)
+        return Response(status_code=204)
     return Response(content=row.data, media_type=row.content_type)
 
 

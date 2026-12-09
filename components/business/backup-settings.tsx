@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useSession } from "@/components/auth/session-provider";
+import { sessionChanged, useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { switchTenant } from "@/lib/live-company";
@@ -28,7 +28,21 @@ type Overview = { backups: Backup[]; schedule: Schedule; leftOut: { group: strin
 type Job = {
   id: string; kind: string; status: "queued" | "running" | "done" | "failed"; targetCompanyId: string; targetCompanyName: string;
   backupId: string | null; sample: boolean; rowsDone: number; tablesDone: number; tablesTotal: number;
-  result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number }; error: string | null; createdAt: string; finishedAt: string | null;
+  result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number; tables?: Record<string, { left_out: number }> }; error: string | null; createdAt: string; finishedAt: string | null; closable: boolean;
+};
+/** A restored table's records in the owner's words, one and many; any other table is named as
+ * the records in it ("1 record in deal statuses"), since a singular can't be guessed from a name. */
+const TABLE_WORDS: Record<string, [string, string]> = {
+  crm_members: ["CRM member", "CRM members"],
+  crm_attachments: ["attached file", "attached files"],
+  crm_custom_field_vals: ["custom field value", "custom field values"],
+  crm_custom_record_links: ["link between custom records", "links between custom records"],
+  contact_entries: ["contact entry", "contact entries"],
+};
+const tableWords = (name: string, count: number) => {
+  const words = TABLE_WORDS[name];
+  if (words) return words[count === 1 ? 0 : 1];
+  return `${count === 1 ? "record" : "records"} in ${name.replace(/^crm_/, "").replaceAll("_", " ")}`;
 };
 type SandboxState = {
   isSandbox: boolean;
@@ -88,7 +102,7 @@ function OwnerView() {
     <BackupsCard data={data} onChange={reloadAll} />
     <ScheduleCard key={`${data.schedule.frequency}-${data.schedule.keep}`} schedule={data.schedule} onChange={overview.reload} />
     <IncludedCard data={data} />
-    <JobsCard jobs={sandbox.data?.jobs ?? []} />
+    <JobsCard jobs={sandbox.data?.jobs ?? []} onChange={reloadAll} />
     <SandboxCard state={sandbox.data ?? null} loading={sandbox.loading} error={sandbox.error ?? null} onChange={reloadAll} />
   </>;
 }
@@ -133,7 +147,7 @@ function BackupsCard({ data, onChange }: { data: Overview; onChange: () => void 
         </span>}
         {item.status === "failed" && <Button size="icon" variant="ghost" aria-label="Delete backup" onClick={() => void remove(item)}><Trash2 /></Button>}
       </li>)}</ul>}
-    <p className="mt-3 text-[11px] text-muted-foreground">Making, downloading, restoring and deleting a backup are all recorded in the audit log with who did it. Downloading asks for your password again (and your 2-step code if you use one).</p>
+    <p className="mt-3 text-[11px] text-muted-foreground">Making, downloading, restoring and deleting a backup are all recorded in the audit log with who did it. Downloading, and restoring over this company, ask for your password again (and your 2-step code if you use one).</p>
     <DownloadDialog key={`download-${download?.id ?? "none"}`} backup={download} onClose={() => { setDownload(null); onChange(); }} />
     <RestoreDialog key={`restore-${restore?.id ?? "none"}`} backup={restore} onClose={() => { setRestore(null); onChange(); }} />
   </SectionCard>;
@@ -178,16 +192,22 @@ function DownloadDialog({ backup, onClose }: { backup: Backup | null; onClose: (
 
 function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: () => void }) {
   const session = useSession();
+  const twoStep = Boolean(session.twoStep?.enabled);
   const [mode, setMode] = React.useState<"new_company" | "replace">("new_company");
   const [typed, setTyped] = React.useState("");
+  const [password, setPassword] = React.useState("");
+  const [code, setCode] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const name = session.tenant.name;
+  const replaceReady = typed.trim() === name.trim() && Boolean(password) && (!twoStep || Boolean(code));
   async function confirm() {
     if (!backup) return;
     setBusy(true);
     try {
-      const job = await api<Job>(`/business/backups/${backup.id}/restore`, { method: "POST", body: JSON.stringify({ mode, confirmName: typed }) });
+      const job = await api<Job>(`/business/backups/${backup.id}/restore`, { method: "POST", body: JSON.stringify(mode === "replace" ? { mode, confirmName: typed, password, code } : { mode }) });
       toast.success(mode === "new_company" ? `Restoring into “${job.targetCompanyName}”. It appears in your company switcher; open it when the restore shows done.` : "Restoring over this company. Records will change when it finishes.");
+      // The new company is in the switcher at once, not after a reload.
+      if (mode === "new_company") window.dispatchEvent(new Event(sessionChanged));
       onClose();
     } catch (error) { toast.error(message(error)); } finally { setBusy(false); }
   }
@@ -205,10 +225,14 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
         {option("new_company", "Into a new company (safe)", "A new company is made with you as Owner. This company is not touched; compare the two, then carry on in either.")}
         {option("replace", "Replace this company's records", "Every record in this company is replaced with the backup's. Anything added since the backup is lost. Members, roles and connections stay.")}
       </div>
-      {mode === "replace" && <label className="flex flex-col gap-1 text-sm">Type <span className="font-semibold">{name}</span> to confirm<Input value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" /></label>}
+      {mode === "replace" && <>
+        <label className="flex flex-col gap-1 text-sm">Type <span className="font-semibold">{name}</span> to confirm<Input value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" /></label>
+        <label className="flex flex-col gap-1 text-sm">Your password<Input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        {twoStep && <label className="flex flex-col gap-1 text-sm">Code from your authenticator app<Input inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value)} /></label>}
+      </>}
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Cancel</Button>
-        <Button variant={mode === "replace" ? "destructive" : "default"} disabled={busy || (mode === "replace" && typed.trim() !== name.trim())} onClick={() => void confirm()}>{busy ? <Loader2 className="animate-spin" /> : <ArchiveRestore />}{mode === "replace" ? "Replace records" : "Restore into a new company"}</Button>
+        <Button variant={mode === "replace" ? "destructive" : "default"} disabled={busy || (mode === "replace" && !replaceReady)} onClick={() => void confirm()}>{busy ? <Loader2 className="animate-spin" /> : <ArchiveRestore />}{mode === "replace" ? "Replace records" : "Restore into a new company"}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;
@@ -253,7 +277,8 @@ function IncludedCard({ data }: { data: Overview }) {
   </SectionCard>;
 }
 
-function JobsCard({ jobs }: { jobs: Job[] }) {
+function JobsCard({ jobs, onChange }: { jobs: Job[]; onChange: () => void }) {
+  const [closing, setClosing] = React.useState<Job | null>(null);
   if (jobs.length === 0) return null;
   return <SectionCard title="Restores and sandbox copies" description="Done in the background. A restore either finishes completely or changes nothing.">
     <ul className="divide-y divide-border border border-border">{jobs.map((job) => <li key={job.id} className="flex flex-col gap-1 p-3 text-sm">
@@ -267,8 +292,46 @@ function JobsCard({ jobs }: { jobs: Job[] }) {
         {job.status === "done" && job.result.links_cleared ? ` · ${job.result.links_cleared.toLocaleString("en-IN")} ${job.result.links_cleared === 1 ? "setting" : "settings"} in workflows, layouts or reports cleared (they named something not in the backup)` : ""}
         {job.status === "failed" ? ` · ${job.error ?? "It did not finish; nothing was changed."}` : ""}
       </span>
+      {job.status === "done" && job.result.rows_left_out ? <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">Which records were left out</summary>
+        <ul className="mt-1 grid gap-0.5 pl-4">{Object.entries(job.result.tables ?? {}).filter(([, table]) => table.left_out > 0).sort(([, a], [, b]) => b.left_out - a.left_out).map(([name, table]) => <li key={name}><span className="tabular-nums">{table.left_out.toLocaleString("en-IN")}</span> {tableWords(name, table.left_out)}</li>)}</ul>
+      </details> : null}
+      {job.closable && <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">A restored copy: it counts as a company of yours until you close it.<Button size="sm" variant="outline" onClick={() => setClosing(job)}><Trash2 />Close this copy</Button></span>}
     </li>)}</ul>
+    <CloseCopyDialog job={closing} onClose={() => setClosing(null)} onDone={onChange} />
   </SectionCard>;
+}
+
+/** Closes a company restored from a backup, once the Owner has chosen to keep this one. */
+function CloseCopyDialog({ job, onClose, onDone }: { job: Job | null; onClose: () => void; onDone: () => void }) {
+  const [typed, setTyped] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const name = job?.targetCompanyName ?? "";
+  async function confirm() {
+    if (!job) return;
+    setBusy(true);
+    try {
+      await api(`/business/backups/copies/${job.targetCompanyId}/close`, { method: "POST", body: JSON.stringify({ confirmName: typed }) });
+      toast.success(`Closed “${name}”.`);
+      window.dispatchEvent(new Event(sessionChanged));
+      setTyped("");
+      onClose();
+      onDone();
+    } catch (error) { toast.error(message(error)); } finally { setBusy(false); }
+  }
+  return <Dialog open={job !== null} onOpenChange={(open) => { if (!open) { setTyped(""); onClose(); } }}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Close {name}?</DialogTitle>
+        <DialogDescription>Nobody can open it afterwards. It leaves your company switcher, the Portfolio and your plan, and its scheduled reports stop. Its records are kept, not deleted. This company is not touched.</DialogDescription>
+      </DialogHeader>
+      <label className="flex flex-col gap-1 text-sm">Type <span className="font-semibold">{name}</span> to confirm<Input value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" /></label>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => { setTyped(""); onClose(); }}>Cancel</Button>
+        <Button variant="destructive" disabled={busy || typed.trim() !== name.trim()} onClick={() => void confirm()}>{busy ? <Loader2 className="animate-spin" /> : <Trash2 />}Close the copy</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
 }
 
 function SandboxCard({ state, loading, error, onChange }: { state: SandboxState | null; loading: boolean; error: string | null; onChange: () => void }) {

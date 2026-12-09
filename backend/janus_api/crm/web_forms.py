@@ -4,13 +4,14 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now, random_token
 from janus_api.crm import schemas
+from janus_api.crm.crm_access import CrmScope
 from janus_api.crm.models import WebForm
 from janus_api.sources.models import SourceConnection
 from janus_api.sources.schemas import ReceiptOut
@@ -43,10 +44,16 @@ async def list_forms(
     db: AsyncSession,
     tenant_id: int,
     crm_id: int | None = None,
+    scope: CrmScope | None = None,
 ) -> list[schemas.WebFormOut]:
+    """Active forms; with `scope`, only those of the CRM workspaces that person may use (a form
+    with no workspace belongs to the default one, as leads do)."""
     q = select(WebForm).where(WebForm.tenant_id == tenant_id, WebForm.active.is_(True))
     if crm_id is not None:
         q = q.where(WebForm.crm_id == crm_id)
+    if scope is not None and scope.crm_ids is not None:
+        mine = WebForm.crm_id.in_(scope.crm_ids)
+        q = q.where(or_(mine, WebForm.crm_id.is_(None)) if scope.include_no_crm else mine)
     rows = (await db.execute(q.order_by(WebForm.name))).scalars().all()
     return [_out(f) for f in rows]
 

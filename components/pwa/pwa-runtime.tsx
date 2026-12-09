@@ -5,7 +5,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { InstallBanner } from "@/components/pwa/install-janus";
 import { businessHome } from "@/lib/company";
-import { scopeKey } from "@/lib/offline/core";
+import { keepsOfflineLists, scopeKey } from "@/lib/offline/core";
 import { HOME_POINTER, readPointer, wipeOffline, writePointer } from "@/lib/offline/store";
 import { refreshOfflineLists, setOfflineScope, syncChanges } from "@/lib/offline/sync";
 import type { WorkspaceId } from "@/lib/workspace-config";
@@ -33,13 +33,14 @@ export function PwaRuntime() {
   const companyName = session.tenant.name;
   const timeZone = session.tenant.timezone || "Asia/Kolkata";
   const canWrite = session.permissions.includes("leads:write");
+  const keepsLists = keepsOfflineLists(session.permissions);
 
   React.useEffect(() => {
     if (!scope) return;
     let live = true;
     const cleanups: Array<() => void> = [];
     const who = { userName, companyName, timeZone, canWrite };
-    const refresh = (force = false) => { if (navigator.onLine) void refreshOfflineLists(scope, who, force).catch(() => undefined); };
+    const refresh = (force = false) => { if (navigator.onLine && keepsLists) void refreshOfflineLists(scope, who, force).catch(() => undefined); };
     const sync = (now = false) => { if (navigator.onLine) void syncChanges(scope, { now }); };
     void (async () => {
       // Another person or company used this browser last: their copy goes before anything is kept.
@@ -66,7 +67,7 @@ export function PwaRuntime() {
       });
     })();
     return () => { live = false; cleanups.forEach((cleanup) => cleanup()); };
-  }, [scope, userName, companyName, timeZone, canWrite]);
+  }, [scope, userName, companyName, timeZone, canWrite, keepsLists]);
 
   React.useEffect(() => {
     try { window.localStorage.setItem(HOME_POINTER, homeOf(workspaceId)); } catch { /* private mode */ }

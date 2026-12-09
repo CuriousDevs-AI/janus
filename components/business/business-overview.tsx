@@ -102,11 +102,11 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
     {money && books && !financeOff && <div>
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Money</h3>
       <div className={`grid gap-3 sm:grid-cols-2 ${cash?.total != null ? "lg:grid-cols-3 xl:grid-cols-5" : "xl:grid-cols-4"}`}>
-        <StatTile label="Sales" value={inr(n(books.netSales))} detail={`${change(n(books.netSales), n(company.books?.previous.netSales))} · before GST`} href={finance("invoices")} />
+        <StatTile label="Sales" value={inr(n(books.netSales))} detail={`${change(n(books.netSales), n(company.books?.previous.netSales))} · before GST`} href={finance("invoices", { from: period.start, to: period.end })} />
         <StatTile label="Collected" value={inr(n(now.collected))} detail={change(n(now.collected), n(before.collected))} href={finance("invoices", { paidFrom: period.start, paidTo: period.end })} />
         <StatTile label="Customers owe" value={inr(n(money.receivable))} detail={n(money.overdue) > 0 ? `${inr(n(money.overdue))} overdue on ${money.overdueInvoices} invoices` : "Nothing overdue"} tone={n(money.overdue) > 0 ? "warning" : undefined} href={n(money.overdue) > 0 ? finance("invoices", { status: "overdue" }) : finance("receivables")} />
-        {profit ? <StatTile label={profit.estimate ? "Profit after salaries, about" : "Profit after salaries"} value={inr(profit.value)} detail={`${inr(n(books.profitBeforePayroll))} before ${profit.estimate ? `about ${inr(profit.salaries)} of salaries, from HR` : `${inr(profit.salaries)} of salaries`}`} tone={profit.value < 0 ? "warning" : undefined} href={finance("profit-loss")} />
-          : <StatTile label="Profit before salaries" value={inr(n(books.profitBeforePayroll))} detail={`Sales ${inr(n(books.netSales))} less bills ${inr(n(books.costs))}`} tone={n(books.profitBeforePayroll) < 0 ? "warning" : undefined} href={finance("profit-loss")} />}
+        {profit ? <StatTile label={profit.estimate ? "Profit after salaries, about" : "Profit after salaries"} value={inr(profit.value)} detail={`${inr(n(books.profitBeforePayroll))} before ${profit.estimate ? `about ${inr(profit.salaries)} of salaries, from HR` : `${inr(profit.salaries)} of salaries`}`} tone={profit.value < 0 ? "warning" : undefined} href={finance("profit-loss", { from: period.start, to: period.end })} />
+          : <StatTile label="Profit before salaries" value={inr(n(books.profitBeforePayroll))} detail={`Sales ${inr(n(books.netSales))} less bills ${inr(n(books.costs))}`} tone={n(books.profitBeforePayroll) < 0 ? "warning" : undefined} href={finance("profit-loss", { from: period.start, to: period.end })} />}
         {cash?.total != null && <StatTile label="Cash in the bank" value={inr(n(cash.total))} detail={cash.runwayMonths != null ? `About ${cash.runwayMonths} months at this spend · ${day(cash.asOf)}` : `As of ${day(cash.asOf)}`} tone={cash.runwayMonths != null && cash.runwayMonths < 3 ? "warning" : undefined} href={finance("cash-flow")} />}
       </div>
     </div>}
@@ -133,13 +133,13 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
       </div>
     </div>
 
-    <KeyRatios company={company} financeHref={finance("receivables")} salesHref={sales} />
+    <KeyRatios company={company} invoicesHref={(filter) => finance("invoices", filter)} salesHref={sales} />
 
     <div className="grid gap-4 xl:grid-cols-2">
       <section className={card} aria-label="Waiting for a decision">
         <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold"><Gavel className="size-4 text-muted-foreground" aria-hidden />Waiting for a decision{waiting > 0 && <Badge variant="warning">{waiting}</Badge>}</h3>
         {company.approvals.length === 0 ? <p className="text-sm text-muted-foreground">No approvals are waiting.</p>
-          : <ul className="flex flex-col">{company.approvals.map((item) => <li key={item.kind}><Link href={item.to} className="-mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2 text-sm transition-colors hover:bg-surface-2"><span>{item.count} {item.count === 1 ? item.one : item.label}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}</ul>}
+          : <ul className="flex flex-col">{company.approvals.map((item) => <li key={item.kind}><Link href={item.to} className="-mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2 text-sm transition-colors hover:bg-surface-2"><span>{item.count} {item.count === 1 ? item.one : item.label}{item.waitingFor && <span className="text-muted-foreground"> · waiting for {item.waitingFor}</span>}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}</ul>}
       </section>
       <section className={card} aria-label="Filings">
         <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold"><FileCheck2 className="size-4 text-muted-foreground" aria-hidden />Filings{late > 0 && <Badge variant="danger">{late} past due</Badge>}</h3>

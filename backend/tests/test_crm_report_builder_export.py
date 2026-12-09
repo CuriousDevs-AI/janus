@@ -89,6 +89,9 @@ async def test_csv_and_pdf_downloads_are_the_report_as_the_viewer_sees_it(
     table = rows[header + 1 :]
     assert len(table) == 4 and all(r[0].startswith("Deal ") for r in table[:-1])
     assert table[-1][0] == "Total" and float(table[-1][1]) == pytest.approx(195000.5)
+    # Money as exact rupees and paise, as the PDF prints it, never a float ("195000.5", "…0002").
+    assert table[-1][1] == "195000.50"
+    assert all(r[1].endswith((".00", ".50")) and r[1].count(".") == 1 for r in table)
 
     # The rep's file: only the rep's deal, no amount column, and a note saying why.
     rep_csv = await client.post(

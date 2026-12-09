@@ -20,10 +20,6 @@ OUTSIDE_MODELS = {
     "chat_waits",  # crm/analytics.py, in SQL
     "crm_jobs",  # crm/background.py and the worker, in SQL
     "crm_lead_stage_history",  # crm/analytics.py, in SQL
-    # Kept from earlier designs, no longer read by the app (migrations 0010 and 0152).
-    "business_agents",
-    "business_workspace_members",
-    "channel_connections_legacy",
 }
 
 

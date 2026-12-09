@@ -5,8 +5,8 @@ only: changing them stays in that company's own Finance."""
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.tenancy import set_context
-from janus_api.finance.bills import BillOut, bill_page
-from janus_api.finance.records import InvoiceOut, invoice_page
+from janus_api.finance import service as finance_service
+from janus_api.finance.service import BillOut, InvoiceOut
 from janus_api.portfolio.access import enter_company
 
 
@@ -20,7 +20,7 @@ async def invoices(
 ) -> list[InvoiceOut]:
     try:
         tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
-        return await invoice_page(db, tenant_id, limit, after_id)
+        return await finance_service.invoice_page(db, tenant_id, limit, after_id)
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)
 
@@ -35,6 +35,6 @@ async def bills(
 ) -> list[BillOut]:
     try:
         tenant_id = await enter_company(db, user_id, company_id, "portfolio:finance")
-        return await bill_page(db, tenant_id, limit, after_id)
+        return await finance_service.bill_page(db, tenant_id, limit, after_id)
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)

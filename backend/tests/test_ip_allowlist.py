@@ -170,6 +170,22 @@ async def test_webhooks_health_and_other_companies_are_not_affected(
         assert rules["enabled"] is False
 
 
+async def test_api_keys_are_held_to_the_approved_networks(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    from tests.test_public_api import _auth, _key
+
+    owner = await signup(client, mailbox)
+    key = await _key(client, owner, ["leads:read"])
+    await switch_on(client, owner)
+    async with at("203.0.113.8") as inside:
+        assert (await inside.get("/public/v1/leads", headers=_auth(key))).status_code == 200
+    async with at("198.51.100.9") as outside:
+        refused = await outside.get("/public/v1/leads", headers=_auth(key))
+        assert refused.status_code == 403
+        assert refused.json()["error"]["code"] == "network_not_allowed"
+
+
 async def test_support_can_switch_it_off(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
     owner = await signup(client, mailbox)
     await switch_on(client, owner)
@@ -223,3 +239,39 @@ def test_matching_rules() -> None:
     assert str(ip_allowlist.parse_network("2001:DB8::1")) == "2001:db8::1/128"
     with pytest.raises(ApiError):
         ip_allowlist.parse_network("::/8")
+
+
+async def test_a_switch_refused_for_networks_keeps_you_where_you_were(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    created = await client.post(
+        "/v1/portfolio/companies", headers=owner.headers, json={"name": "Pune Retail"}
+    )
+    assert created.status_code == 201, created.text
+    second = int(created.json()["id"])
+    switched = await client.post(
+        "/v1/me/switch-tenant", headers=owner.headers, json={"tenant_id": second}
+    )
+    assert switched.status_code == 200, switched.text
+    in_second = {"Authorization": f"Bearer {switched.json()['access_token']}"}
+    # A successful switch signs the old session out.
+    assert (await client.get("/v1/me", headers=owner.headers)).status_code == 401
+    assert (await put(client, in_second, enabled=True, entries=[HERE])).status_code == 200
+
+    async with at("198.51.100.9") as outside:
+        first = await client.post(
+            "/v1/auth/login", json={"email": owner.email, "password": PASSWORD}
+        )
+        assert first.status_code == 200, first.text
+        mine = {"Authorization": f"Bearer {first.json()['access_token']}"}
+        me = (await client.get("/v1/me", headers=mine)).json()
+        assert me["tenant"]["id"] == str(owner.tenant_id)
+        refused = await outside.post(
+            "/v1/me/switch-tenant", headers=mine, json={"tenant_id": second}
+        )
+        assert refused.status_code == 403
+        assert refused.json()["error"]["code"] == "network_not_allowed"
+        assert await audit_count(admin_engine, "auth.sign_in_blocked_network") == 1
+        # Still signed in to the company she was in.
+        assert (await outside.get("/v1/me", headers=mine)).status_code == 200

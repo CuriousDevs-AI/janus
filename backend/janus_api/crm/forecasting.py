@@ -350,21 +350,29 @@ async def rep_attainment(
     for person in people:
         target = target_by.get(person, Decimal(0))
         won = won_by.get(person, Decimal(0))
-        pct = (won / target * 100) if target > 0 else Decimal(0)
+        pct = f"{won / target * 100:.1f}" if target > 0 else None
         result.append(
             schemas.RepAttainmentOut(
                 ownerId=str(person),
                 name=names.get(person, "A former member"),
                 targetAmount=_fmt(target),
                 wonAmount=_fmt(won),
-                attainmentPct=f"{pct:.1f}",
+                attainmentPct=pct,
                 weightedPipeline=_fmt(pipeline_by.get(person, Decimal(0))),
             )
         )
     if not _value_shown():
         # Deal value hidden from the asker: by name, so the order does not rank what they won.
         return sorted(result, key=lambda r: r.name.casefold())
-    return sorted(result, key=lambda r: (-Decimal(r.attainmentPct), -Decimal(r.wonAmount)))
+    # People with a target first, by attainment; then those without, by what they won.
+    return sorted(
+        result,
+        key=lambda r: (
+            r.attainmentPct is None,
+            -Decimal(r.attainmentPct or 0),
+            -Decimal(r.wonAmount),
+        ),
+    )
 
 
 async def set_target(

@@ -48,6 +48,8 @@ class TenantOut(BaseModel):
     currency: str = "INR"
     # A sandbox copy of another company (backup/sandbox.py): nothing is sent from it.
     sandbox: bool = False
+    # Made by restoring a backup into a new company: a copy, until the Owner closes it.
+    restored: bool = False
 
 
 class BusinessHours(BaseModel):

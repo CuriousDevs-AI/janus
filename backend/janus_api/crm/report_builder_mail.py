@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from janus_api.backup import sandbox
 from janus_api.business.report_mail import next_due
 from janus_api.core import email
 from janus_api.core.config import get_settings
@@ -129,6 +130,10 @@ def attachments_for(
 
 
 async def deliver(db: AsyncSession, saved: BuilderReport, recipients: list[dict[str, Any]]) -> None:
+    # A sandbox company sends nothing, and the report says so.
+    if await sandbox.is_sandbox(db, saved.tenant_id):
+        saved.last_problem = sandbox.NOT_SENT
+        return
     problems: list[str] = []
     sent = 0
     company = await _company_name(db, saved.tenant_id)

@@ -24,7 +24,7 @@ import { HIDDEN_FOR_ROLE, count, inr, minutes, pct, pipelineBasis } from "@/comp
 import { useFieldAccess } from "@/lib/field-access";
 import { AnalyticsProvider, Card, Definition, DrillLink, Kpi, type DrillTarget } from "@/components/analytics/sales/kit";
 import { FunnelCard, LossesCard, RepsCard } from "@/components/analytics/sales/sales-analytics";
-import { companyDay } from "@/lib/format";
+import { companyDay, plural } from "@/lib/format";
 import { PinnedReport } from "@/components/reports/report-builder";
 import type { SavedReport } from "@/lib/api/report-builder-types";
 
@@ -112,7 +112,7 @@ export default function DashboardPage() {
           </Card>
           <Card title="Response" description={`This month. Clock time, India.`} loading={!r && response.loading} error={response.error} onRetry={response.reload}>
             {r && <div className="grid grid-cols-3 gap-3">
-              <ResponseFigure label="Speed to lead" definition="speed_to_lead" value={minutes(r.current.speedMedianMinutes)} detail={`${count(r.current.touched)} of ${count(r.current.leadsIn)} contacted`} />
+              <ResponseFigure label="Speed to lead" definition="speed_to_lead" value={minutes(r.current.speedMedianMinutes)} detail={`${count(r.current.touched)} of ${count(r.current.leadsIn)} new leads got a first call or message`} />
               <ResponseFigure label="Chat first reply" definition="frt" value={minutes(r.current.frtMedianMinutes)} detail={`${count(r.current.firstWaits)} new chats`} />
               <ResponseFigure label="Target met" definition="sla_met" value={pct(r.current.slaMetPct)} detail={r.current.slaMeasured ? `${count(r.current.slaMet)} of ${count(r.current.slaMeasured)}` : "No reply target set"} />
             </div>}
@@ -135,10 +135,10 @@ export default function DashboardPage() {
               </Link></li>
             ))}</ul>
           </Card>
-          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? [valueHidden ? `${count(s.now.openDeals)} open deals · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${count(s.now.openDeals)} open deals · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`, pipelineBasis(meta.data?.scope)].filter(Boolean).join(". ") : "As of now, before GST."}
+          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? [valueHidden ? `${plural(s.now.openDeals, "open deal")} · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${plural(s.now.openDeals, "open deal")} · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`, pipelineBasis(meta.data?.scope, s.now.unassignedIncluded)].filter(Boolean).join(". ") : "As of now, before GST."}
             loading={!pipeline.data && pipeline.loading} error={pipeline.error} onRetry={pipeline.reload} empty={pipeline.data && pipeline.data.stages.length === 0 ? "No open deals right now." : false}
             action={<Button asChild size="sm" variant="ghost"><Link href="/deals?workspace=crm-sales">All deals</Link></Button>}>
-            {pipeline.data && <BarList format={(n) => valueHidden ? count(n) : inr(n, true)} rows={pipeline.data.stages.map((st) => ({ key: st.stage, label: st.label, value: valueHidden ? st.deals : Number(st.value), note: `${count(st.deals)} ${st.deals === 1 ? "deal" : "deals"}`, drill: { metric: "stage", bucket: st.stage, title: `Open at ${st.label}` } }))} />}
+            {pipeline.data && <BarList format={(n) => valueHidden ? count(n) : inr(n, true)} rows={pipeline.data.stages.map((st) => ({ key: st.stage, label: st.label, value: valueHidden ? st.deals : Number(st.value), note: plural(st.deals, "deal"), drill: { metric: "stage", bucket: st.stage, title: `Open at ${st.label}` } }))} />}
           </Card>
         </div>
 
@@ -154,10 +154,14 @@ export default function DashboardPage() {
 
 function ActionRow({ label, value, warn, drill, href, definition }: { label: string; value: string; warn?: boolean; drill?: DrillTarget; href?: string; definition?: string }) {
   const tone = cn("text-sm font-semibold", warn && "text-amber-700 dark:text-amber-400");
+  // The number's link covers the whole row (one tab stop, labelled by the row); the definition's
+  // own button stays above it.
+  const cover = cn(tone, "after:absolute after:inset-0 focus-visible:outline-none focus-visible:ring-0");
+  const opens = Boolean(drill || href);
   return (
-    <li className="flex items-center justify-between gap-3 py-2.5">
-      <span className="flex min-w-0 items-center gap-1.5 text-sm"><span className="truncate">{label}</span>{definition && <Definition id={definition} />}</span>
-      {drill ? <DrillLink target={drill} className={tone}>{value}</DrillLink> : href ? <Link href={href} className={cn(tone, "hover:underline")}>{value}</Link> : <span className={tone}>{value}</span>}
+    <li className={cn("relative flex items-center justify-between gap-3 py-2.5", opens && "cursor-pointer hover:bg-surface-2/50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent")}>
+      <span className="flex min-w-0 items-center gap-1.5 text-sm"><span className="truncate">{label}</span>{definition && <span className="relative z-10"><Definition id={definition} /></span>}</span>
+      {drill ? <DrillLink target={drill} className={cover} label={`${label}: ${value}`}>{value}</DrillLink> : href ? <Link href={href} aria-label={`${label}: ${value}`} className={cover}>{value}</Link> : <span className={tone}>{value}</span>}
     </li>
   );
 }

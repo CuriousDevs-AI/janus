@@ -167,6 +167,8 @@ class Approval(BaseModel):
     one: str
     count: int
     to: str
+    # Who decides these when the reader may not ("Meera Iyer"); None when the reader can.
+    waitingFor: str | None = None
 
 
 class AttentionItem(BaseModel):

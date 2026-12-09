@@ -63,7 +63,7 @@ export function ApiDocs() {
 
         <SectionCard title="Leads" description="Needs leads:read to read and leads:write to add or change.">
           <Code>{`# Add a lead. Send the same Idempotency-Key when you retry, so it is never added twice.\ncurl -X POST ${auth} \\\n  -H "Content-Type: application/json" \\\n  -H "Idempotency-Key: website-enquiry-8841" \\\n  -d '{"name": "Rakesh Gupta", "phone": "+91 98111 22334", "email": "rakesh@guptasteels.in", "company": "Gupta Steels", "requirement": "500 m MS pipe, 2 inch"}' \\\n  "${base}/leads"\n\n# One lead\ncurl ${auth} "${base}/leads/123"\n\n# Change only what you send\ncurl -X PATCH ${auth} \\\n  -H "Content-Type: application/json" \\\n  -d '{"stage": "contacted"}' \\\n  "${base}/leads/123"`}</Code>
-          <p className="mt-2 text-sm text-muted-foreground">A customer who already has an open lead is refused with 409 <code className="font-mono text-xs">duplicate_contact_leads</code>; send <code className="font-mono text-xs">{`"skipDuplicateCheck": true`}</code> when it really is a separate enquiry.</p>
+          <p className="mt-2 text-sm text-muted-foreground">A phone or email that belongs to an existing customer is refused with 409 <code className="font-mono text-xs">duplicate_contact_leads</code>; send <code className="font-mono text-xs">{`"skipDuplicateCheck": true`}</code> when it really is a separate enquiry.</p>
         </SectionCard>
 
         <SectionCard title="Deals" description="Needs deals:read to read and deals:write to add or change. Amounts are in rupees.">

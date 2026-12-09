@@ -26,6 +26,8 @@ import { CustomerCalls } from "@/components/calls/customer-call";
 import { CallRecordings } from "@/components/calls/call-recordings";
 import { DealCredit } from "@/components/deals/deal-credit";
 import { DealForm } from "@/components/deals/deal-form";
+import { ChangeLines, dealChanges } from "@/components/crm/deals/deal-changes";
+import { moveDealStage } from "@/components/crm/deals/move-stage";
 import { DealQuotes } from "@/components/deals/deal-quotes";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -85,62 +87,21 @@ function followUpWords(day: string) {
   return days < 0 ? `${date} · ${-days}d overdue` : days === 0 ? `${date} · today` : days === 1 ? `${date} · tomorrow` : `${date} · in ${days}d`;
 }
 
-function stageWord(stage: unknown) {
-  const key = String(stage) as keyof typeof dealStageMeta;
-  return dealStageMeta[key]?.label ?? String(stage);
-}
-
-/** Why the server moved a deal's value by itself (deals.set_amount `reason`), in the words the History shows. */
-const VALUE_REASONS: Record<string, string> = { line_items: "the total of the pricing lines" };
-
-/** A value change the server made by itself, not an edit; an edit's change is on its deal.updated. */
-const setByServer = (event: DealEvent) => event.action === "deal.amount_changed" && Boolean(event.details.reason);
-
-function DealChanges({ event }: { event: DealEvent }) {
-  const d = event.details;
-  const lines: string[] = [];
-  const day = (v: unknown) => (v ? formatDate(String(v), undefined, "none") : "none");
-  if (setByServer(event)) {
-    const why = VALUE_REASONS[String(d.reason)];
-    lines.push(`Value changed from ${formatCurrencyINR(Number(d.from), false)} to ${formatCurrencyINR(Number(d.to), false)}${why ? `: ${why}` : ""}`);
-  }
-  if (d.from_stage && d.to_stage && d.from_stage !== d.to_stage) lines.push(`Stage changed from ${stageWord(d.from_stage)} to ${stageWord(d.to_stage)}`);
-  if (d.from_name && d.to_name && d.from_name !== d.to_name) lines.push(`Name changed from "${d.from_name}" to "${d.to_name}"`);
-  if (d.from_amount && d.to_amount && d.from_amount !== d.to_amount)
-    lines.push(`Value changed from ${formatCurrencyINR(Number(d.from_amount), false)} to ${formatCurrencyINR(Number(d.to_amount), false)}${d.amount_from_quote ? `: the accepted quote ${d.amount_from_quote}, before GST` : ""}`);
-  if (d.from_expected_close_at !== undefined && d.to_expected_close_at !== undefined && d.from_expected_close_at !== d.to_expected_close_at)
-    lines.push(`Expected close changed from ${day(d.from_expected_close_at)} to ${day(d.to_expected_close_at)}`);
-  if (d.lost_category || d.lost_reason) lines.push(`Lost reason: ${lostWords(String(d.lost_category || ""), String(d.lost_reason || ""))}`);
-  if (event.action === "deal.created") {
-    if (d.name) lines.push(`Deal: ${d.name}`);
-    if (d.amount) lines.push(`Value: ${formatCurrencyINR(Number(d.amount), false)}`);
-    if (d.stage) lines.push(`Stage: ${stageWord(d.stage)}`);
-    if (d.expected_close_at) lines.push(`Close date: ${day(d.expected_close_at)}`);
-  }
-  if (lines.length === 0) return null;
-  return <ul className="mt-1 space-y-0.5">{lines.map((line) => <li key={line} className="text-xs text-muted-foreground">• {line}</li>)}</ul>;
-}
-
-function eventTitle(event: DealEvent) {
-  return event.action === "deal.created" ? "Deal created"
-    : setByServer(event) ? "Value changed"
-    : event.details.from_stage !== event.details.to_stage ? `Stage: ${stageWord(event.details.from_stage)} → ${stageWord(event.details.to_stage)}`
-    : "Deal updated";
-}
-
 type Tab = "overview" | "pricing" | "quotes" | "history" | "documents";
 
 /**
  * One deal, everything about it: the full page (/deals/[id]) and the drawer on the Deals board
  * both render this. `variant` changes only the layout; in the drawer, `stages` and `onMove` let the
- * board move the deal (its own rules for won and lost), and `onSaved` closes the drawer.
+ * board move the deal to an open stage or Won, `startLosing` opens it asking why it was lost, and
+ * `onSaved` closes the drawer.
  */
-export function DealDetail({ dealId, variant = "page", stages: boardStages, onMove, onSaved }: {
+export function DealDetail({ dealId, variant = "page", stages: boardStages, onMove, onSaved, startLosing = false }: {
   dealId: string;
   variant?: "page" | "drawer";
   stages?: PipelineStage[];
   onMove?: (stage: string) => void;
   onSaved?: () => void;
+  startLosing?: boolean;
 }) {
   const id = encodeURIComponent(dealId);
   const session = useSession();
@@ -159,6 +120,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
 
   const [eventCursors, setEventCursors] = useState<string[]>([]);
   const history = useApi<DealEvent[]>(result.data ? `/deals/${id}/events?limit=50${eventCursors.length ? `&before_id=${eventCursors.at(-1)}` : ""}` : null);
+  const changes = useMemo(() => (history.data ? dealChanges(history.data) : undefined), [history.data]);
   // Everyone's tasks on this deal that this person may see (a manager sees the reps'), not only theirs.
   const activities = useApi<Activity[]>(result.data ? `/activities?deal_id=${id}&scope=all&limit=50` : null);
   // The deal's notes, its lead's and its customer's: one store, shown on every record they concern.
@@ -177,6 +139,9 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   const [followBody, setFollowBody] = useState("");
   const [followDate, setFollowDate] = useState<string | null>(() => inDays(3));
   const [followSaving, setFollowSaving] = useState(false);
+  // Losing a deal from Move stage: the form below asks why before it is saved.
+  const [losing, setLosing] = useState(startLosing);
+  const [moving, setMoving] = useState(false);
 
   async function refresh() {
     setRefreshing(true);
@@ -213,6 +178,29 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
       setFollowSaving(false);
     }
   }
+
+  // The full page moves a stage itself, as the board does: one click, and Lost asks for the reason.
+  function askWhyLost() {
+    setTab("overview");
+    setLosing(true);
+    toast.info("Choose why the deal was lost, then save.");
+  }
+
+  async function move(stage: string) {
+    if (!deal || moving) return;
+    setMoving(true);
+    try {
+      const asked = await moveDealStage(deal, stage, stages.find((s) => s.key === stage)?.label ?? stage, askWhyLost);
+      if (asked) {
+        setEventCursors([]);
+        await refresh();
+      }
+    } finally {
+      setMoving(false);
+    }
+  }
+  // Losing a deal asks why here, in the page or the drawer; other stages move in one click.
+  const moveTo = (stage: string) => (stage === "lost" ? askWhyLost() : onMove ? onMove(stage) : void move(stage));
 
   const pipelineStages = stages.filter((s) => s.key !== "lost");
   const currentIdx = pipelineStages.findIndex((s) => s.key === deal?.stage);
@@ -282,7 +270,12 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               <span className="flex items-center gap-1 text-xs text-muted-foreground">Value{fields.readOnly("amount") && <FieldLock label="Deal value" />}</span>
               <p className="flex items-center gap-1 text-xl font-semibold"><IndianRupee className="size-4" />{formatCurrencyINR(Number(deal.amount), false).replace("₹", "").trim()}</p>
             </div>}
-            {deal.expectedCloseAt && !arrange.off("expected_close") && (
+            {(isWon || isLost) && deal.closedAt ? (
+              <div>
+                <span className="text-xs text-muted-foreground">{isWon ? "Won on" : "Lost on"}</span>
+                <p className="text-sm font-medium">{formatDate(deal.closedAt)}</p>
+              </div>
+            ) : deal.expectedCloseAt && !arrange.off("expected_close") && (
               <div>
                 <span className="text-xs text-muted-foreground">Expected close</span>
                 <p className={cn("text-sm font-medium", deal.expectedCloseAt < todayIst() && !isWon && !isLost && "text-warning")}>
@@ -343,13 +336,14 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
         </div>
       )}
 
-      {/* The board's own stage move (it asks for a reason when a deal is lost). */}
-      {onMove && canWrite && !isWon && !isLost && (
+      {/* One-click stage move: the board's own in the drawer, this page's on the full page (both
+          ask for a reason when a deal is lost). */}
+      {canWrite && !isWon && !isLost && (
         <div>
           <p className="mb-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">Move stage</p>
           <div className="flex flex-wrap gap-1.5">
             {stages.filter((s) => s.key !== deal.stage).map((s) => (
-              <button key={s.key} type="button" onClick={() => onMove(s.key)} className="inline-flex items-center gap-1.5 border border-border px-2 py-1 text-[11px] font-medium transition-colors hover:bg-surface-2">
+              <button key={s.key} type="button" disabled={moving} onClick={() => moveTo(s.key)} className="inline-flex items-center gap-1.5 border border-border px-2 py-1 text-[11px] font-medium transition-colors hover:bg-surface-2">
                 <span className={cn("size-2 rounded-full", s.color)} /> {s.label}
               </button>
             ))}
@@ -380,11 +374,12 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 <h2 className="mb-4 text-sm font-semibold">Deal details</h2>
                 {canWrite ? (
                   <DealForm
-                    key={`${deal.id}-${deal.version}-${deal.stage}`}
-                    deal={deal}
+                    key={`${deal.id}-${deal.version}-${deal.stage}-${losing}`}
+                    deal={losing ? { ...deal, stage: "lost" } : deal}
                     amountFromItems={(dealItems.data?.length ?? 0) > 0}
                     onSaved={() => {
                       if (onSaved) return onSaved();
+                      setLosing(false);
                       void refresh();
                       setEventCursors([]);
                       toast.success("Deal saved");
@@ -550,16 +545,16 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
               {history.error && <p className="text-sm text-danger">{history.error}</p>}
               {!history.data && !history.error && <p className="text-sm text-muted-foreground">Loading…</p>}
               <ol className="space-y-3">
-                {history.data?.slice(0, 5).map((event) => (
-                  <li key={event.id} className="border-l-2 border-border pl-3">
-                    <p className="text-sm font-medium">{eventTitle(event)}</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{formatRelativeTime(event.createdAt)}{event.userName && ` · by ${event.userName}`}</p>
-                    <DealChanges event={event} />
+                {changes?.slice(0, 5).map((change) => (
+                  <li key={change.id} className="border-l-2 border-border pl-3">
+                    <p className="text-sm font-medium">{change.title}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{formatRelativeTime(change.createdAt)}{change.userName && ` · by ${change.userName}`}</p>
+                    <ChangeLines lines={change.lines} />
                   </li>
                 ))}
               </ol>
-              {history.data?.length === 0 && <p className="text-sm text-muted-foreground">No events yet.</p>}
-              {(history.data?.length ?? 0) > 5 && <button type="button" onClick={() => setTab("history")} className="mt-3 text-xs text-accent hover:underline">View all history →</button>}
+              {changes?.length === 0 && <p className="text-sm text-muted-foreground">No events yet.</p>}
+              {(changes?.length ?? 0) > 5 && <button type="button" onClick={() => setTab("history")} className="mt-3 text-xs text-accent hover:underline">View all history →</button>}
             </section>
           </div>
           {/* People who may edit change built-in fields in the form above; the rest read them here. */}
@@ -608,15 +603,15 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
           {history.error && <p className="text-sm text-danger">{history.error}</p>}
           {!history.data && !history.error && <p className="text-sm text-muted-foreground">Loading…</p>}
           <ol className="space-y-4">
-            {history.data?.map((event) => (
-              <li key={event.id} className="border-l-2 border-border pl-3">
-                <p className="text-sm font-medium">{eventTitle(event)}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{formatDateTime(event.createdAt)} · {event.userName || (event.userId ? `Member #${event.userId}` : "System")}</p>
-                <DealChanges event={event} />
+            {changes?.map((change) => (
+              <li key={change.id} className="border-l-2 border-border pl-3">
+                <p className="text-sm font-medium">{change.title}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{formatDateTime(change.createdAt)} · {change.userName || (change.userId ? `Member #${change.userId}` : "System")}</p>
+                <ChangeLines lines={change.lines} />
               </li>
             ))}
           </ol>
-          {history.data?.length === 0 && <p className="text-sm text-muted-foreground">No events.</p>}
+          {changes?.length === 0 && <p className="text-sm text-muted-foreground">No events.</p>}
           <div className="mt-4 flex justify-between">
             <Button size="sm" variant="ghost" disabled={!eventCursors.length} onClick={() => setEventCursors(eventCursors.slice(0, -1))}>Newer</Button>
             <Button size="sm" variant="ghost" disabled={history.data?.length !== 50} onClick={() => setEventCursors([...eventCursors, history.data!.at(-1)!.id])}>Older</Button>

@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, APIError, message } from "@/lib/api/client";
-import { afterSignIn, SSO_BROWSER_KEY } from "@/lib/after-sign-in";
+import { afterSignIn, SSO_BROWSER_KEY, SSO_NEXT_KEY } from "@/lib/after-sign-in";
 
 /**
  * Where the company's identity provider sends the browser back: Google and Microsoft with a code,
@@ -28,6 +28,8 @@ function Finish() {
   const [code, setCode] = React.useState("");
   const [checking, setChecking] = React.useState(false);
   const started = React.useRef(false);
+  // The page asked for before the sign-in started (kept by the sign-in page).
+  const next = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     if (started.current) return;
@@ -36,6 +38,7 @@ function Finish() {
     const state = params.get("state");
     let browserKey: string | null = null;
     try { browserKey = sessionStorage.getItem(SSO_BROWSER_KEY); } catch { browserKey = null; }
+    try { next.current = sessionStorage.getItem(SSO_NEXT_KEY); sessionStorage.removeItem(SSO_NEXT_KEY); } catch { next.current = null; }
     const fail = (text: string) => queueMicrotask(() => setProblem(text));
     if (error) return fail(error === "access_denied" ? "The sign-in was cancelled at your identity provider." : error);
     if (!state) return fail("This page needs a sign-in to finish. Start again from the sign-in page.");
@@ -47,7 +50,7 @@ function Finish() {
       .then(async (result) => {
         try { sessionStorage.removeItem(SSO_BROWSER_KEY); } catch { /* nothing kept */ }
         if (result?.two_step_required && result.challenge) { setChallenge(result.challenge); return; }
-        await afterSignIn((href) => router.replace(href));
+        await afterSignIn((href) => router.replace(href), next.current);
       })
       .catch((reason) => setProblem(message(reason)));
   }, [params, router]);
@@ -58,7 +61,7 @@ function Finish() {
     setChecking(true);
     try {
       await api("/auth/two-step", { method: "POST", body: JSON.stringify({ challenge, code: code.trim() }) });
-      await afterSignIn((href) => router.replace(href));
+      await afterSignIn((href) => router.replace(href), next.current);
     } catch (error) {
       toast.error(message(error));
       if (error instanceof APIError && error.code === "challenge_expired") { setChallenge(null); setProblem("That sign-in has expired. Start again."); }

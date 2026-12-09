@@ -74,3 +74,41 @@ async def test_people_show_when_they_were_last_active_and_access_changes_read_in
     assert (await client.get("/v1/audit/events?area=money", headers=keeper)).status_code == 403
     agent = await accept_new(client, await invite(client, mailbox, owner, "agent@example.com"))
     assert (await client.get("/v1/audit/events?area=people", headers=agent)).status_code == 403
+
+
+async def test_an_admin_gives_the_roles_she_holds_counting_access_given_on_top(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "shalini@example.com", "admin")
+    )
+    await accept_new(client, await invite(client, mailbox, owner, "ravi@example.com"))
+    members = {
+        m["email"]: m["id"] for m in (await client.get("/v1/members", headers=owner.headers)).json()
+    }
+
+    async def give() -> tuple[int, int]:
+        invited = await client.post(
+            "/v1/invitations",
+            headers=admin,
+            json={"email": "fm@example.com", "role": "finance_manager"},
+        )
+        changed = await client.patch(
+            f"/v1/members/{members['ravi@example.com']}",
+            headers=admin,
+            json={"role": "finance_manager"},
+        )
+        return invited.status_code, changed.status_code
+
+    # An Admin does not hold Finance (billing:manage), so the Finance Manager role is not hers.
+    assert await give() == (403, 403)
+    # Given Finance on top of her role, she holds every permission of it, as her session says.
+    given = await client.put(
+        f"/v1/members/{members['shalini@example.com']}/workspace-access",
+        headers=owner.headers,
+        json={"permissions": ["billing:manage"]},
+    )
+    assert given.status_code == 200, given.text
+    assert "billing:manage" in (await client.get("/v1/me", headers=admin)).json()["permissions"]
+    assert await give() == (201, 200)

@@ -174,7 +174,7 @@ async def membership(db: AsyncSession, user_id: int, tenant_id: int) -> tuple[Me
 async def list_workspaces(
     db: AsyncSession, user_id: int, current_tenant: int | None
 ) -> list[TenantOut]:
-    from janus_api.backup.service import is_sandbox
+    from janus_api.backup.service import is_restored_copy, is_sandbox
 
     memberships = list(
         (
@@ -202,6 +202,7 @@ async def list_workspaces(
                     locale=number_locale(tenant.default_language),
                     currency=tenant.currency or "INR",
                     sandbox=await is_sandbox(db, tenant.id),
+                    restored=await is_restored_copy(db, tenant.id),
                 )
             )
     await set_context(db, user_id=user_id, tenant_id=current_tenant)
@@ -251,6 +252,20 @@ async def create_invitation(
     return created
 
 
+def holds_all(giver: Membership, giver_role: Role, wanted: Iterable[str]) -> bool:
+    """Nobody hands out more than they hold: what they hold is their role's permissions and the
+    access given to them on top (permissions_of), the same as their session; the Owner holds
+    everything. One rule for invitations, role changes, custom roles and extra access."""
+    return giver_role.name == "owner" or set(wanted) <= set(permissions_of(giver, giver_role))
+
+
+def ensure_can_give(giver: Membership, giver_role: Role, role: Role) -> None:
+    """A role with a permission the giver does not hold is the Owner's to give (an invitation, a
+    role change, the role single sign-on newcomers get)."""
+    if not holds_all(giver, giver_role, role.permissions):
+        raise ApiError("forbidden", "That role can do more than yours. Ask an Owner.", 403)
+
+
 async def make_invitation(
     db: AsyncSession, tenant_id: int, user_id: int, email: str, role_name: str, ip: str
 ) -> tuple[dict[str, str], str]:
@@ -258,13 +273,10 @@ async def make_invitation(
     sends one email for every company at once."""
     await lock_workspace(db, tenant_id, user_id, "members:manage")
     role = await resolve_role(db, tenant_id, role_name)
-    _, caller_role = await membership(db, user_id, tenant_id)
+    caller, caller_role = await membership(db, user_id, tenant_id)
     if role_name == "owner" and caller_role.name != "owner":
         raise ApiError("forbidden", "Only an Owner can invite another Owner.", 403)
-    # Nobody hands out more than they hold: a role with a permission the inviter lacks is the
-    # Owner's to give.
-    if caller_role.name != "owner" and not set(role.permissions) <= set(caller_role.permissions):
-        raise ApiError("forbidden", "That role can do more than yours. Ask an Owner.", 403)
+    ensure_can_give(caller, caller_role, role)
     await check_invitee(db, tenant_id, email.casefold())
     await billing.check_room(db, tenant_id)
     token = random_token()
@@ -434,19 +446,14 @@ async def update_membership(
     )
     if member is None:
         raise ApiError("not_found", "Member not found.", 404)
-    _, actor_role = await membership(db, actor_id, tenant_id)
+    actor, actor_role = await membership(db, actor_id, tenant_id)
     role = await db.get(Role, member.role_id)
     assert role is not None
     next_role = await resolve_role(db, tenant_id, data.role) if data.role is not None else role
     if data.role is not None and "roles:manage" not in actor_role.permissions:
         raise ApiError("forbidden", "You do not have permission to change roles.", 403)
-    # Nobody hands out more than they hold (as for invitations); an Owner gives any role.
-    if (
-        next_role.id != role.id
-        and actor_role.name != "owner"
-        and not set(next_role.permissions) <= set(actor_role.permissions)
-    ):
-        raise ApiError("forbidden", "That role can do more than yours. Ask an Owner.", 403)
+    if next_role.id != role.id:
+        ensure_can_give(actor, actor_role, next_role)
     if "owner" in (role.name, next_role.name) and actor_role.name != "owner":
         raise ApiError("forbidden", "Only an Owner can change ownership or another Owner.", 403)
     next_status = data.status or member.status
@@ -716,7 +723,7 @@ async def _check_role_permissions(
             422,
         )
     caller, caller_role = await membership(db, actor_id, tenant_id)
-    if caller_role.name != "owner" and not chosen <= set(permissions_of(caller, caller_role)):
+    if not holds_all(caller, caller_role, chosen):
         raise ApiError(
             "forbidden", "A role cannot do more than you can. Ask an Owner to set it up.", 403
         )
@@ -1315,7 +1322,7 @@ async def set_workspace_access(
             "invalid_permissions", f"These cannot be given here: {', '.join(sorted(unknown))}.", 422
         )
     caller, caller_role = await membership(db, user_id, tenant_id)
-    if caller_role.name != "owner" and not set(wanted) <= set(permissions_of(caller, caller_role)):
+    if not holds_all(caller, caller_role, wanted):
         raise ApiError("forbidden", "You can only give access you hold yourself.", 403)
     row = (
         await db.execute(

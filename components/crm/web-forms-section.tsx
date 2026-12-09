@@ -99,7 +99,6 @@ interface EditState {
   checks: Record<string, boolean>;
   redirectUrl: string;
   notifyEmail: string;
-  active: boolean;
 }
 
 /**
@@ -132,7 +131,6 @@ export function WebFormsSection({ canWrite, manageHref, onChanged }: { canWrite:
       checks: { name: true, phone: true, email: true, company: false, requirement: true },
       redirectUrl: "",
       notifyEmail: "",
-      active: true,
     });
   }
 
@@ -144,7 +142,6 @@ export function WebFormsSection({ canWrite, manageHref, onChanged }: { canWrite:
       checks: configToChecks(form.fieldsConfig),
       redirectUrl: form.redirectUrl ?? "",
       notifyEmail: form.notifyEmail ?? "",
-      active: form.active,
     });
   }
 
@@ -156,17 +153,18 @@ export function WebFormsSection({ canWrite, manageHref, onChanged }: { canWrite:
     try {
       const body = {
         name: editing.name.trim(),
-        slug: editing.slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, "-"),
         fieldsConfig: checksToConfig(editing.checks),
         redirectUrl: editing.redirectUrl.trim() || null,
         notifyEmail: editing.notifyEmail.trim() || null,
-        active: editing.active,
       };
+      // A new form starts active (the list's toggle turns it off); its address is set once, here,
+      // because the page and embeds already published point at it.
       if (editing.id) {
         await api(`/web-forms/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) });
         toast.success("Form updated");
       } else {
-        await api("/web-forms", { method: "POST", body: JSON.stringify(body) });
+        const slug = editing.slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, "-");
+        await api("/web-forms", { method: "POST", body: JSON.stringify({ ...body, slug }) });
         toast.success("Form created");
       }
       setEditing(null);
@@ -309,7 +307,8 @@ export function WebFormsSection({ canWrite, manageHref, onChanged }: { canWrite:
               <div><Label>Form Name *</Label><Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></div>
               <div>
                 <Label>URL Slug *</Label>
-                <Input value={editing.slug} onChange={(e) => setEditing({ ...editing, slug: e.target.value })} placeholder="e.g. contact-us" />
+                <Input value={editing.slug} disabled={Boolean(editing.id)} onChange={(e) => setEditing({ ...editing, slug: e.target.value })} placeholder="e.g. contact-us" />
+                {editing.id && <p className="mt-1 text-xs text-muted-foreground">The form&apos;s address stays the same once made, so links and embeds keep working.</p>}
               </div>
               <div>
                 <Label className="mb-2 block">Form Fields</Label>

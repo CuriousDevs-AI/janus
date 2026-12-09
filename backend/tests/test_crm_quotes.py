@@ -320,6 +320,29 @@ async def test_quote_gst_state_split_supply_type_and_place_of_supply(
     assert "without payment of IGST" in doc["document"]["legend"]
 
 
+async def test_a_sent_quote_keeps_the_place_of_supply_words_it_was_issued_with(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    await _seller(admin_engine, owner)
+    deal_id = await _deal(client, owner.headers, "pos-1")
+    await _item(client, owner.headers, deal_id, hsn="998314")
+    await _buyer(client, owner, MAHARASHTRA)
+    quote = await _quote(client, owner.headers, deal_id)
+    await _send_manual(client, owner.headers, quote["id"])
+    issued = quote["gstBasis"]
+    assert "Maharashtra" in issued
+    # The company moves state: the sent quote's screen still says what its document says.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE compliance_profiles SET gstin = :g WHERE tenant_id = :t"),
+            {"g": KARNATAKA, "t": owner.tenant_id},
+        )
+    got = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
+    doc = (await client.get(f"/v1/quotes/{quote['id']}/document", headers=owner.headers)).json()
+    assert got["gstBasis"] == doc["document"]["gstBasis"] == issued
+
+
 async def test_editing_a_draft_lines_discount_charges_and_locks(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
@@ -1098,6 +1121,58 @@ async def test_reminders_go_before_expiry_by_the_same_channel(
     async with admin_engine.begin() as db:
         await db.execute(text("UPDATE crm_quotes SET last_reminder_at = now() - interval '2 days'"))
     assert not await remind_once(worker)
+
+
+async def test_a_reminder_that_cannot_go_is_said_once_not_every_day(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    monkeypatch.setattr(email_provider, "_smtp", lambda account: FakeSmtp())
+    owner = await signup(client, mailbox)
+    inbox = await client.post(
+        "/v1/whatsapp/numbers/email",
+        headers=owner.headers,
+        json={
+            "label": "Sales mail",
+            "address": "sales@shop.example",
+            "fromName": "Shop Sales",
+            "smtpHost": "smtp.example.com",
+            "smtpPort": 587,
+            "smtpUsername": "sales@shop.example",
+            "smtpPassword": "app-password",
+        },
+    )
+    deal_id = await _deal(client, owner.headers, "rem-2", email="ravi@buyer.example")
+    await _item(client, owner.headers, deal_id, hsn="9403")
+    quote = await _quote(client, owner.headers, deal_id, sameState=True)
+    sent = await client.post(
+        f"/v1/quotes/{quote['id']}/send",
+        headers=owner.headers,
+        json={"channel": "email", "numberId": inbox.json()["id"]},
+    )
+    assert sent.status_code == 200, sent.text
+    async with admin_engine.begin() as db:
+        await db.execute(text("UPDATE contacts SET do_not_contact = true"))
+        await db.execute(
+            text("UPDATE crm_quotes SET valid_until = :d, sent_at = now() - interval '2 days'"),
+            {"d": ist_today() + timedelta(days=3)},
+        )
+    for _day in range(3):
+        assert await remind_once(worker)
+        async with admin_engine.begin() as db:  # a day passes
+            await db.execute(
+                text("UPDATE crm_quotes SET last_reminder_at = now() - interval '25 hours'")
+            )
+    async with admin_engine.connect() as db:
+        skipped = await db.scalar(
+            text("SELECT count(*) FROM crm_quote_events WHERE kind = 'reminder_skipped'")
+        )
+    assert skipped == 1
+    q = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
+    assert q["remindersSent"] == 0
 
 
 # ---------------------------------------------------------------------------------------------

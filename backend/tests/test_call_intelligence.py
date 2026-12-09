@@ -560,7 +560,8 @@ async def test_who_sees_calls_isolation_erasure_and_retention(
         json={
             "kind": "erasure",
             "requesterName": "Asha Rao",
-            "requesterEmail": "asha@example.in",
+            # The number the call came from, so the request matches the customer it is linked to.
+            "requesterPhone": "09876543210",
             "contactId": str(contact[0]),
         },
     )
@@ -710,3 +711,46 @@ async def test_call_insights_count_connected_calls_as_sales_analytics_does(
     ]
     assert (totals["calls"], totals["connected"], totals["connectRate"]) == (5, 3, 60)
     assert totals["talkSeconds"] == 210
+
+
+async def test_the_average_call_is_over_calls_with_a_length_as_on_the_rep_rows(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "insights-average"},
+        json={"name": "Meena Fabrics", "phone": "9001100232"},
+    )
+    assert lead.status_code in (200, 201), lead.text
+
+    async def log(seconds: int | None) -> None:
+        logged = await client.post(
+            "/v1/activities",
+            headers=owner.headers,
+            json={
+                "kind": "call",
+                "subject": "Call",
+                "leadId": lead.json()["id"],
+                "contactId": lead.json()["customerId"],
+                "done": True,
+                "outcome": "connected",
+                "durationSeconds": seconds,
+            },
+        )
+        assert logged.status_code == 201, logged.text
+
+    async def insights() -> dict[str, Any]:
+        path = "/v1/call-intel/insights?days=7"
+        return dict((await client.get(path, headers=owner.headers)).json())
+
+    for _ in range(3):
+        await log(None)
+    page = await insights()
+    # Connected calls with no length: nothing to show, not 0 min and 0:00.
+    assert page["totals"]["connected"] == 3
+    assert (page["totals"]["talkSeconds"], page["totals"]["averageSeconds"]) == (None, None)
+    await log(300)
+    page = await insights()
+    assert (page["totals"]["talkSeconds"], page["totals"]["averageSeconds"]) == (300, 300)
+    assert page["reps"][0]["averageSeconds"] == page["totals"]["averageSeconds"]

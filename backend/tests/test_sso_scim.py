@@ -14,8 +14,11 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from lxml import etree
 from signxml import XMLSigner
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from janus_api.auth.two_step import code_at, current_step
+from janus_api.business import webhooks
 from janus_api.core.errors import ApiError
 from janus_api.sso import saml
 from janus_api.sso import service as sso_service
@@ -239,6 +242,63 @@ async def add_and_verify(
     return response.json()
 
 
+async def test_metadata_url_is_fetched_only_from_a_public_address(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    dns: dict[str, list[str]],
+    idp: FakeIdp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked_up = {"idp.acme-test.in": ["93.184.216.34"], "inside.acme-test.in": ["10.0.0.5"]}
+
+    async def resolve(host: str, port: int) -> list[str]:
+        return looked_up.get(host, ["127.0.0.1"])
+
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path == "/gone":
+            return httpx.Response(404, text="not here")
+        return httpx.Response(200, content=idp.metadata().encode())
+
+    monkeypatch.setattr(webhooks, "RESOLVE", resolve)
+    monkeypatch.setattr(webhooks, "TRANSPORT", httpx.MockTransport(answer))
+    # Never called, in any environment: plain http, loopback in all its spellings, inside names.
+    for url in (
+        "http://idp.acme-test.in/metadata",
+        "https://localhost:8011/x",
+        "https://localhost.:8011/x",
+        "https://127.0.0.1:8011/x",
+        "https://127.1:8011/x",
+        "https://inside.acme-test.in/metadata",
+    ):
+        with pytest.raises(ApiError) as refused:
+            await sso_service._fetch_metadata(url)
+        assert refused.value.message.startswith("The metadata URL must be a public"), url
+    with pytest.raises(ApiError) as missing:
+        await sso_service._fetch_metadata("https://idp.acme-test.in/gone")
+    assert missing.value.code == "metadata_unreachable" and "404" not in missing.value.message
+    assert [str(request.url.host) for request in sent] == ["93.184.216.34"]
+
+    # A public address loads, asked of the address that was checked, under its own name.
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    await add_and_verify(client, owner, dns, "acme-test.in")
+    saved = await client.patch(
+        "/v1/security/sso",
+        headers=owner.headers,
+        json={
+            "provider": "saml",
+            "samlMetadataUrl": "https://idp.acme-test.in/metadata",
+            "password": PASSWORD,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["saml"]["idpEntityId"] == IDP
+    assert sent[-1].url.host == "93.184.216.34"
+    assert sent[-1].headers["host"] == "idp.acme-test.in"
+
+
 async def test_domain_verification_is_honest_and_unique(
     client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]]
 ) -> None:
@@ -302,13 +362,17 @@ async def test_google_waits_for_janus_client(
     owner = await signup(client, mailbox)
     await add_and_verify(client, owner, dns, "acme-test.in")
     response = await client.patch(
-        "/v1/security/sso", headers=owner.headers, json={"provider": "google"}
+        "/v1/security/sso",
+        headers=owner.headers,
+        json={"provider": "google", "password": PASSWORD},
     )
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["googleReady"] is False
     assert any("waiting for setup" in item for item in body["missing"])
-    response = await client.patch("/v1/security/sso", headers=owner.headers, json={"enabled": True})
+    response = await client.patch(
+        "/v1/security/sso", headers=owner.headers, json={"enabled": True, "password": PASSWORD}
+    )
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "sso_not_ready"
 
@@ -327,7 +391,13 @@ async def setup_saml(
     response = await client.patch(
         "/v1/security/sso",
         headers=owner.headers,
-        json={"provider": "saml", "samlMetadataXml": idp.metadata(), "enabled": True, **extra},
+        json={
+            "provider": "saml",
+            "samlMetadataXml": idp.metadata(),
+            "enabled": True,
+            "password": PASSWORD,
+            **extra,
+        },
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -409,6 +479,129 @@ async def test_saml_sign_in_member_jit_and_required(
     assert (await login(client, "owner@acme-test.in")).tenant_id == owner.tenant_id
 
 
+async def test_only_the_owner_with_her_password_chooses_the_identity_provider(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    dns: dict[str, list[str]],
+    idp: FakeIdp,
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    second = await client.post(
+        "/v1/portfolio/companies", headers=owner.headers, json={"name": "Acme Foods"}
+    )
+    assert second.status_code == 201, second.text
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "hr@acme-test.in", "admin")
+    )
+    member = await accept_new(client, await invite(client, mailbox, owner, "asha@acme-test.in"))
+    assert member
+    config = await setup_saml(client, owner, dns, idp)
+
+    # An Admin reads the card and keeps the domains, but cannot swap the identity provider.
+    seen = await client.get("/v1/security/sso", headers=admin)
+    assert seen.status_code == 200 and seen.json()["canRequire"] is False
+    other = FakeIdp()
+    for change in (
+        {"samlMetadataXml": other.metadata()},
+        {"samlMetadataUrl": "https://idp.example.com/metadata"},
+        {"provider": "google"},
+        {"microsoftTenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47"},
+    ):
+        refused = await client.patch(
+            "/v1/security/sso", headers=admin, json={**change, "password": PASSWORD}
+        )
+        assert refused.status_code == 403, (change, refused.text)
+        assert refused.json()["error"]["code"] == "forbidden"
+    # The Owner confirms it is her.
+    unconfirmed = await client.patch(
+        "/v1/security/sso", headers=owner.headers, json={"samlMetadataXml": other.metadata()}
+    )
+    assert unconfirmed.status_code == 403
+    assert unconfirmed.json()["error"]["code"] == "reauth_required"
+    wrong = await client.patch(
+        "/v1/security/sso",
+        headers=owner.headers,
+        json={"samlMetadataXml": other.metadata(), "password": "not-her-password"},
+    )
+    assert wrong.status_code == 400
+    assert wrong.json()["error"]["code"] == "invalid_password"
+    after = await client.get("/v1/security/sso", headers=owner.headers)
+    assert after.json()["saml"]["certificates"] == config["saml"]["certificates"]  # type: ignore[index]
+
+    # A provider no Owner confirmed (one set up before) does not sign an Owner in; members still go.
+    async with admin_engine.begin() as conn:
+        await conn.execute(text("UPDATE sso_settings SET idp_approved_by = NULL"))
+    refused = await saml_sign_in(client, idp, config, "owner@acme-test.in")
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "sso_owner_unconfirmed"
+    signed_in = await saml_sign_in(client, idp, config, "asha@acme-test.in")
+    assert signed_in.status_code == 200, signed_in.text
+
+    # Once the Owner saves it again, she may use it; the session stays in this company.
+    resaved = await client.patch(
+        "/v1/security/sso",
+        headers=owner.headers,
+        json={"samlMetadataXml": idp.metadata(), "password": PASSWORD},
+    )
+    assert resaved.status_code == 200, resaved.text
+    response = await saml_sign_in(client, idp, config, "owner@acme-test.in")
+    assert response.status_code == 200, response.text
+    sso_session = {"Authorization": f"Bearer {response.json()['access_token']}"}
+    switched = await client.post(
+        "/v1/me/switch-tenant",
+        headers=sso_session,
+        json={"tenant_id": int(second.json()["id"])},
+    )
+    assert switched.status_code == 403
+    assert switched.json()["error"]["code"] == "reauth_required"
+    # With her password she moves between her companies as before.
+    switched = await client.post(
+        "/v1/me/switch-tenant",
+        headers=owner.headers,
+        json={"tenant_id": int(second.json()["id"])},
+    )
+    assert switched.status_code == 200, switched.text
+
+
+async def test_newcomers_never_join_with_more_than_the_setter_holds(
+    client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]], idp: FakeIdp
+) -> None:
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "Settings keeper", "permissions": ["settings:manage"]},
+    )
+    assert role.status_code == 201, role.text
+    invited = await client.post(
+        "/v1/invitations",
+        headers=owner.headers,
+        json={"email": "keeper@acme-test.in", "role": role.json()["name"]},
+    )
+    assert invited.status_code == 201, invited.text
+    keeper = await accept_new(client, mailbox.token("keeper@acme-test.in", "invite"))
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "hr@acme-test.in", "admin")
+    )
+    await setup_saml(client, owner, dns, idp)
+
+    for change in ({"jitRole": "admin"}, {"jitEnabled": True}):
+        refused = await client.patch("/v1/security/sso", headers=keeper, json=change)
+        assert refused.status_code == 403, (change, refused.text)
+        assert (
+            refused.json()["error"]["message"] == "That role can do more than yours. Ask an Owner."
+        )
+    for who, joins_as in ((admin, "manager"), (admin, "agent"), (owner.headers, "admin")):
+        saved = await client.patch(
+            "/v1/security/sso", headers=who, json={"jitEnabled": True, "jitRole": joins_as}
+        )
+        assert saved.status_code == 200, saved.text
+    # The keeper can still switch newcomers off.
+    off = await client.patch("/v1/security/sso", headers=keeper, json={"jitEnabled": False})
+    assert off.status_code == 200, off.text
+
+
 async def test_saml_finish_is_bound_to_the_browser_and_single_use(
     client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]], idp: FakeIdp
 ) -> None:
@@ -471,9 +664,10 @@ def bearer(token: str) -> dict[str, str]:
 
 
 async def test_scim_create_filter_and_deactivate_ends_sessions(
-    client: httpx.AsyncClient, mailbox: Mailbox
+    client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]]
 ) -> None:
     owner = await signup(client, mailbox)
+    await add_and_verify(client, owner, dns, "example.com")
     token = await scim_token(client, owner)
     response = await client.post(
         "/scim/v2/Users",
@@ -563,6 +757,61 @@ async def test_scim_create_filter_and_deactivate_ends_sessions(
     assert response.json()["members"] == []
 
 
+async def test_scim_follows_the_same_rules_as_people_and_access(
+    client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]]
+) -> None:
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    co_owner = await accept_new(
+        client, await invite(client, mailbox, owner, "coowner@acme-test.in", "owner")
+    )
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "hr@acme-test.in", "admin")
+    )
+    await signup(client, mailbox, "someone@other-company.in")
+    await signup(client, mailbox, "own@acme-test.in")
+    await add_and_verify(client, owner, dns, "acme-test.in")
+    made = await client.post(
+        "/v1/security/scim-tokens", headers=admin, json={"label": "Admin's Okta"}
+    )
+    assert made.status_code == 201, made.text
+    admins = made.json()["token"]
+
+    # Only addresses on the company's verified domains, and never an existing account.
+    for address, status in (
+        ("someone@other-company.in", 400),
+        ("ceo@bigbank-test.com", 400),
+        ("own@acme-test.in", 409),
+    ):
+        refused = await client.post(
+            "/scim/v2/Users", headers=bearer(admins), json={"userName": address}
+        )
+        assert refused.status_code == status, (address, refused.text)
+    mine = await login(client, "someone@other-company.in")
+    companies = await client.get("/v1/me", headers=mine.headers)
+    assert "acme" not in companies.text.lower()
+    joined = await client.post(
+        "/scim/v2/Users", headers=bearer(admins), json={"userName": "new@acme-test.in"}
+    )
+    assert joined.status_code == 201, joined.text
+
+    # A token an Admin made cannot switch an Owner off; an Owner's can.
+    off = {"Operations": [{"op": "replace", "value": {"active": False}}]}
+    found = await client.get(
+        '/scim/v2/Users?filter=userName eq "coowner@acme-test.in"', headers=bearer(admins)
+    )
+    co_owner_id = found.json()["Resources"][0]["id"]
+    refused = await client.patch(f"/scim/v2/Users/{co_owner_id}", headers=bearer(admins), json=off)
+    assert refused.status_code == 403, refused.text
+    assert (
+        await client.delete(f"/scim/v2/Users/{co_owner_id}", headers=bearer(admins))
+    ).status_code == 403
+    assert (await client.get("/v1/me", headers=co_owner)).status_code == 200
+    owners = await scim_token(client, owner)
+    switched = await client.patch(f"/scim/v2/Users/{co_owner_id}", headers=bearer(owners), json=off)
+    assert switched.status_code == 200, switched.text
+    assert (await client.get("/v1/me", headers=co_owner)).status_code == 401
+
+
 async def test_scim_tokens_are_per_company_and_revocable(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
@@ -600,14 +849,42 @@ async def test_scim_tokens_are_per_company_and_revocable(
     assert (await client.get("/scim/v2/Users", headers=bearer(token_a))).status_code == 401
 
 
+async def test_scim_tokens_need_the_sign_in_settings_as_well_as_people(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "People admin", "permissions": ["members:manage"]},
+    )
+    assert role.status_code == 201, role.text
+    people = await accept_new(
+        client, await invite(client, mailbox, owner, "people@example.com", role.json()["name"])
+    )
+    await scim_token(client, owner)
+    listed = (await client.get("/v1/security/sso", headers=owner.headers)).json()["scimTokens"]
+    # Without Sign-in & security they cannot see tokens, so they cannot make or revoke one.
+    assert (await client.get("/v1/security/sso", headers=people)).status_code == 403
+    made = await client.post("/v1/security/scim-tokens", headers=people, json={"label": "HR"})
+    assert made.status_code == 403
+    revoke = await client.delete(f"/v1/security/scim-tokens/{listed[0]['id']}", headers=people)
+    assert revoke.status_code == 403
+    # The Owner (and an Admin) still can.
+    assert (
+        await client.post("/v1/security/scim-tokens", headers=owner.headers, json={"label": "HR"})
+    ).status_code == 201
+
+
 async def test_sso_still_asks_for_the_two_step_code(
     client: httpx.AsyncClient, mailbox: Mailbox, dns: dict[str, list[str]], idp: FakeIdp
 ) -> None:
     from tests.test_auth_two_step import _switch_on
 
     owner = await signup(client, mailbox, "owner@acme-test.in")
-    secret, _ = await _switch_on(client, owner)
-    config = await setup_saml(client, owner, dns, idp)
+    secret, recovery = await _switch_on(client, owner)
+    # Choosing the identity provider asks for her password and a code, here a recovery code.
+    config = await setup_saml(client, owner, dns, idp, code=recovery[0])
     response = await saml_sign_in(client, idp, config, "owner@acme-test.in")
     assert response.status_code == 200, response.text
     body = response.json()

@@ -7,6 +7,7 @@ hangs off a record follows the record; company-wide set-up is a manager's.
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,6 +16,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from janus_api.business.engine import run_once
+from janus_api.core.errors import ApiError
+from janus_api.crm import attachments
+from janus_api.crm import service as crm_service
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 from tests.test_workflow_runner import worker  # noqa: F401
@@ -154,6 +158,34 @@ async def test_files_feedback_and_custom_values_follow_their_record(crew: Crew) 
     assert [a["id"] for a in mine.json()] == [file_id]
 
 
+async def test_an_uploaded_page_or_drawing_downloads_and_never_runs(crew: Crew) -> None:
+    c, o = crew.client, crew.owner.headers
+    lead = (await crew.lead(crew.rohan, "r9", "9800010009"))["id"]
+    script = b"<script>document.title='ran'</script>"
+    for name, kind, inline in (
+        ("page.html", "text/html", False),
+        ("logo.svg", "image/svg+xml", False),
+        ("notes.txt", "text/plain", False),
+        ("photo.png", "image/png", True),
+        ("quote.pdf", "application/pdf", True),
+    ):
+        made = await c.post(
+            f"/v1/attachments/lead/{lead}", headers=crew.rohan, files={"file": (name, script, kind)}
+        )
+        assert made.status_code == 201, made.text
+        got = await c.get(f"/v1/attachments/{made.json()['id']}/file", headers=o)
+        assert got.status_code == 200
+        assert got.headers["content-security-policy"] == "sandbox"
+        assert got.headers["x-content-type-options"] == "nosniff"
+        if inline:
+            assert got.headers["content-type"] == kind
+            assert got.headers["content-disposition"].startswith("inline;")
+        else:
+            assert got.headers["content-type"] == "application/octet-stream", name
+            assert got.headers["content-disposition"].startswith("attachment;"), name
+        assert got.content == script
+
+
 async def test_company_wide_setup_is_for_managers(crew: Crew) -> None:
     c, o, p = crew.client, crew.owner.headers, crew.priya
     product = await c.post(
@@ -213,6 +245,90 @@ async def test_deleting_leads_needs_a_manager(crew: Crew) -> None:
         "/v1/leads/bulk-delete", headers=crew.arjun, json={"leadIds": [priyas["id"]]}
     )
     assert gone.status_code == 200 and gone.json()["affected"] == 1
+
+
+async def test_deleting_a_lead_or_customer_removes_their_documents_and_files(
+    crew: Crew, admin_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", str(tmp_path))
+    c, o = crew.client, crew.owner.headers
+    made = await crew.lead(o, "doc-1", "9800010021")
+    lead, customer = made["id"], made["customerId"]
+
+    async def upload(kind: str, record: str, name: str) -> str:
+        sent = await c.post(
+            f"/v1/attachments/{kind}/{record}",
+            headers=o,
+            files={"file": (name, b"price sheet", "text/plain")},
+        )
+        assert sent.status_code == 201, sent.text
+        return str(sent.json()["id"])
+
+    kept = await upload("lead", lead, "kept.txt")
+    await upload("lead", lead, "quote.txt")
+    await upload("contact", customer, "kyc.txt")
+    # One document deleted on its own goes with its file.
+    assert (await c.delete(f"/v1/attachments/{kept}", headers=o)).status_code == 204
+    assert sorted(p.name for p in tmp_path.rglob("*.txt")) == ["kyc.txt", "quote.txt"]
+
+    assert (await c.delete(f"/v1/leads/{lead}", headers=o)).status_code == 204
+    assert [p.name for p in tmp_path.rglob("*.txt")] == ["kyc.txt"]
+    assert (await c.delete(f"/v1/contacts/{customer}", headers=o)).status_code == 204
+    assert list(tmp_path.rglob("*.txt")) == []
+    async with admin_engine.connect() as conn:
+        left = await conn.scalar(
+            text("SELECT count(*) FROM crm_attachments WHERE tenant_id = :t"),
+            {"t": crew.owner.tenant_id},
+        )
+    assert left == 0
+
+
+async def test_document_files_go_only_when_the_whole_request_commits(
+    crew: Crew, admin_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A savepoint is not the commit: a customer delete that fails after its savepoint keeps the
+    file, and a savepoint rolled back later in a committed lead delete does not keep its files."""
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", str(tmp_path))
+    c, o = crew.client, crew.owner.headers
+    made = await crew.lead(o, "doc-2", "9800010022")
+    lead, customer = made["id"], made["customerId"]
+    for kind, entity, name in (("contact", customer, "kyc.txt"), ("lead", lead, "quote.txt")):
+        sent = await c.post(
+            f"/v1/attachments/{kind}/{entity}",
+            headers=o,
+            files={"file": (name, b"x", "text/plain")},
+        )
+        assert sent.status_code == 201, sent.text
+
+    # The lead delete commits; another savepoint is rolled back after its documents went.
+    end_runs = crm_service.end_runs_about
+
+    async def then_a_savepoint_rolled_back(db: AsyncSession, *args: Any, **kw: Any) -> None:
+        await end_runs(db, *args, **kw)
+        await (await db.begin_nested()).rollback()
+
+    monkeypatch.setattr(crm_service, "end_runs_about", then_a_savepoint_rolled_back)
+    assert (await c.delete(f"/v1/leads/{lead}", headers=o)).status_code == 204
+    assert [p.name for p in tmp_path.rglob("*.txt")] == ["kyc.txt"]
+
+    # The customer delete fails after its savepoint, before the request commits.
+    record = crm_service.record
+
+    def fail_at_the_end(db: AsyncSession, action: str, **kw: Any) -> None:
+        if action == "contact.deleted":
+            raise ApiError("failed", "The request failed.", 500)
+        record(db, action, **kw)
+
+    monkeypatch.setattr(crm_service, "record", fail_at_the_end)
+    assert (await c.delete(f"/v1/contacts/{customer}", headers=o)).status_code == 500
+    monkeypatch.setattr(crm_service, "record", record)
+    listed = await c.get(f"/v1/attachments/contact/{customer}", headers=o)
+    assert [doc["filename"] for doc in listed.json()] == ["kyc.txt"]
+    kept = await c.get(f"/v1/attachments/{listed.json()[0]['id']}/file", headers=o)
+    assert kept.status_code == 200 and kept.content == b"x"
+
+    assert (await c.delete(f"/v1/contacts/{customer}", headers=o)).status_code == 204
+    assert list(tmp_path.rglob("*.txt")) == []
 
 
 async def test_targets_are_set_within_reach_and_quotas_stay_private(crew: Crew) -> None:

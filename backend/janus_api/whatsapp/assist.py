@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.ai import service as ai
 from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
+from janus_api.core.money import inr_exact, rupees_to_paise
 from janus_api.crm.models import Contact, Deal, Lead
 from janus_api.knowledge import retrieve
 from janus_api.knowledge.schemas import Citation
@@ -91,7 +92,10 @@ async def _context(db: AsyncSession, thread: Conversation, limit: int = 30) -> t
         f"Company: {contact.company}" if contact and contact.company else "",
         f"Lead stage: {lead.stage}" if lead else "",
         f"What they asked for: {lead.requirement}" if lead and lead.requirement else "",
-        f"Open deal: {deal.name}, value ₹{deal.amount:,.2f}, stage {deal.stage}" if deal else "",
+        f"Open deal: {deal.name}, value {inr_exact(rupees_to_paise(deal.amount))},"
+        f" stage {deal.stage}"
+        if deal
+        else "",
         f"Business name: {account.verified_name}" if account and account.verified_name else "",
     ]
     rows = (

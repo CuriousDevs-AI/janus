@@ -80,7 +80,7 @@ async def add(
         who = service.Who(tenant_id, user_id)
         if data.kind == "fact":
             row = await service.add_fact(
-                db, who, k.FactIn(answer=data.body[:2000]), ip or "", review=False
+                db, who, k.FactIn(answer=data.body[:2000]), ip or "", review=False, title=data.title
             )
         else:
             row = await service.add_text(

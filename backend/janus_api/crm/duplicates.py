@@ -9,6 +9,7 @@ from janus_api.core.security import now
 from janus_api.crm import schemas
 from janus_api.crm.custom_objects import repoint_targets
 from janus_api.crm.models import Contact, DuplicateGroup, Lead
+from janus_api.privacy import consent as consent_log
 
 
 def _out(
@@ -253,7 +254,8 @@ async def find_duplicates(
     return await _enrich_groups(db, tenant_id, still)
 
 
-# Everything that belongs to a customer moves to the one kept. Tags and live sequences the kept
+# Everything that belongs to a customer moves to the one kept, so the person's data export and
+# erasure find it there. Tags, custom field values, a price book and live sequences the kept
 # customer already has, and a chat on a number they already chat on, cannot be moved twice.
 _MOVE = (
     "leads",
@@ -263,6 +265,19 @@ _MOVE = (
     "contact_entries",
     "finance_invoices",
     "messages_outbound",
+    "crm_consent_events",
+    "call_recordings",
+    "crm_email_tracking",
+    "bookings",
+    "privacy_requests",
+    "suppression_list",
+    "raw_events",
+)
+# Rows that name the customer by kind and id, one per customer and `unique` column (a price book
+# link, one per customer): the kept customer's own row wins.
+_ONE_EACH = (
+    ("crm_custom_field_vals", "entity_type", "entity_id", "field_def_id"),
+    ("crm_price_book_links", "record_kind", "record_id", "tenant_id"),
 )
 
 
@@ -273,6 +288,34 @@ async def _move_everything(db: AsyncSession, tenant_id: int, loser: int, winner:
             text(f"UPDATE {table} SET contact_id = :w WHERE tenant_id = :t AND contact_id = :l"),
             args,
         )
+    await db.execute(
+        text(
+            "UPDATE crm_attachments SET entity_id = :w WHERE tenant_id = :t"
+            " AND entity_type IN ('contact', 'customer') AND entity_id = :l"
+        ),
+        args,
+    )
+    for table, kind, ref, unique in _ONE_EACH:
+        mine = f"{kind} = 'contact' AND {ref}"
+        await db.execute(
+            text(
+                f"DELETE FROM {table} l WHERE l.tenant_id = :t AND l.{mine} = :l AND EXISTS"
+                f" (SELECT 1 FROM {table} w WHERE w.tenant_id = :t AND w.{mine} = :w"
+                f" AND w.{unique} = l.{unique})"
+            ),
+            args,
+        )
+        await db.execute(
+            text(f"UPDATE {table} SET {ref} = :w WHERE tenant_id = :t AND {mine} = :l"), args
+        )
+    # The summary written about the other record is out of date; the kept one's is rewritten.
+    await db.execute(
+        text(
+            "DELETE FROM crm_record_briefs WHERE tenant_id = :t"
+            " AND record_kind IN ('contact', 'customer') AND record_id IN (:l, :w)"
+        ),
+        args,
+    )
     await db.execute(
         text(
             "DELETE FROM crm_contact_tags l WHERE l.tenant_id = :t AND l.contact_id = :l AND"
@@ -314,6 +357,49 @@ async def _move_everything(db: AsyncSession, tenant_id: int, loser: int, winner:
     )
 
 
+def _same(mine: str | None, theirs: str | None) -> bool:
+    """Whether the kept customer ends up with the other's address: it had none, or the same."""
+    return bool(theirs) and (not mine or mine.casefold() == (theirs or "").casefold())
+
+
+async def _keep_the_stricter_consent(
+    db: AsyncSession, winner: Contact, loser: Contact, loser_said: list[str], user_id: int
+) -> None:
+    """Both records are one person: the kept one is as hard to reach as the stricter of the two.
+    Do not contact and email tracking opt-out carry over, and so does every purpose the other
+    record's consent log last withdrew (`loser_said`); an opt-out flag of email or WhatsApp
+    carries over with the address the kept customer takes on. The withdrawal is logged."""
+    withdraw: list[str] = list(loser_said)
+    if loser.do_not_contact and not winner.do_not_contact:
+        winner.do_not_contact = True
+        withdraw = list(consent_log.PURPOSES)
+    if winner.email_opt_in and not loser.email_opt_in and _same(winner.email, loser.email):
+        withdraw.append("marketing_email")
+    if (
+        winner.whatsapp_opt_in
+        and not loser.whatsapp_opt_in
+        and _same(winner.phone_e164, loser.phone_e164)
+    ):
+        withdraw.append("whatsapp")
+    winner.email_tracking_opt_out = winner.email_tracking_opt_out or loser.email_tracking_opt_out
+    if not withdraw:
+        return
+    await consent_log.record_many(
+        db,
+        winner,
+        list(dict.fromkeys(withdraw)),
+        "withdrawn",
+        "manual",
+        user_id=user_id,
+        note=f"Merged with customer #{loser.id}, who had opted out",
+    )
+    # The log may already end in the other record's withdrawal; the flags follow it either way.
+    if "marketing_email" in withdraw:
+        winner.email_opt_in = False
+    if "whatsapp" in withdraw:
+        winner.whatsapp_opt_in = False
+
+
 async def merge_contacts(
     db: AsyncSession,
     tenant_id: int,
@@ -321,15 +407,20 @@ async def merge_contacts(
     group_id: int,
     winner_id: int,
 ) -> schemas.MergeResult:
+    # One merge of a group at a time: a second waits, then finds it merged.
     g = await db.scalar(
-        select(DuplicateGroup).where(
-            DuplicateGroup.tenant_id == tenant_id,
-            DuplicateGroup.id == group_id,
-            DuplicateGroup.status == "pending",
-        )
+        select(DuplicateGroup)
+        .where(DuplicateGroup.tenant_id == tenant_id, DuplicateGroup.id == group_id)
+        .with_for_update()
     )
     if not g:
         raise ApiError("group_not_found", "Duplicate group not found or already resolved", 404)
+    if g.status != "pending":
+        raise ApiError(
+            "group_resolved",
+            "These customers were already merged or dismissed. Refresh the list.",
+            409,
+        )
 
     entity_ids = [int(eid) for eid in (g.entity_ids or [])]
     if winner_id not in entity_ids:
@@ -338,11 +429,25 @@ async def merge_contacts(
     loser_ids = [eid for eid in entity_ids if eid != winner_id]
     merged = 0
 
+    # The customers are locked in one order, so merges of groups that share one never deadlock.
+    await db.execute(
+        select(Contact.id)
+        .where(Contact.tenant_id == tenant_id, Contact.id.in_(entity_ids))
+        .order_by(Contact.id)
+        .with_for_update()
+    )
     winner = await db.scalar(
         select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == winner_id)
     )
     if winner is None:
         raise ApiError("invalid_winner", "That customer no longer exists.", 422)
+    if winner.archived_at is not None:
+        raise ApiError(
+            "winner_archived",
+            f"{winner.name or 'That customer'} is archived. Restore the customer first, or keep"
+            " the other one.",
+            409,
+        )
     ts = now()
     for loser_id in loser_ids:
         loser = await db.scalar(
@@ -350,6 +455,12 @@ async def merge_contacts(
         )
         if loser is None or loser.archived_at is not None:
             continue
+        # Read before its log moves: on the kept customer a newer grant would decide.
+        loser_said = [
+            purpose
+            for purpose, last in (await consent_log.state(db, tenant_id, loser_id)).items()
+            if last["action"] == "withdrawn"
+        ]
         merged += int(
             await db.scalar(
                 select(func.count(Lead.id)).where(
@@ -363,12 +474,18 @@ async def merge_contacts(
         # The kept customer takes what it lacks: a phone, an email, a company. Each is one per
         # customer, so the other record lets go first.
         phone, email = loser.phone_e164, loser.email
+        await _keep_the_stricter_consent(db, winner, loser, loser_said, user_id)
+        winner.company = winner.company or loser.company
+        winner.gstin = winner.gstin or loser.gstin
+        winner.place_of_supply = winner.place_of_supply or loser.place_of_supply
+        # The archived record keeps nothing that names the person: it all lives on the kept one.
         loser.phone_e164, loser.email = None, None
+        loser.name, loser.company = f"Merged into customer #{winner_id}", ""
+        loser.gstin = loser.place_of_supply = None
         loser.archived_at, loser.archived_by = ts, user_id
         await db.flush()
         winner.phone_e164 = winner.phone_e164 or phone
         winner.email = winner.email or email
-        winner.company = winner.company or loser.company
         await db.flush()
 
     g.status = "merged"

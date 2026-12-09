@@ -267,11 +267,11 @@ export default function ForecastPage() {
                 {(reps.data ?? []).map((r) => (
                   <TableRow key={r.ownerId} className="hover:bg-surface-2">
                     <TableCell className="font-medium">{r.name}</TableCell>
-                    <TableCell className="text-right">{formatCurrencyINR(Number(r.targetAmount))}</TableCell>
+                    <TableCell className="text-right">{r.attainmentPct === null ? "—" : formatCurrencyINR(Number(r.targetAmount))}</TableCell>
                     <TableCell className="text-right">{formatCurrencyINR(Number(r.wonAmount))}</TableCell>
                     <TableCell className="text-right">{formatCurrencyINR(Number(r.weightedPipeline))}</TableCell>
                     <TableCell className="text-right">
-                      <div className="flex items-center justify-end gap-2">
+                      {r.attainmentPct === null ? <Badge variant="neutral">No target</Badge> : <div className="flex items-center justify-end gap-2">
                         <div className="hidden w-20 sm:block">
                           <div className="h-2 overflow-hidden rounded-full bg-surface-3">
                             <div
@@ -283,7 +283,7 @@ export default function ForecastPage() {
                         <Badge variant={Number(r.attainmentPct) >= 100 ? "success" : Number(r.attainmentPct) >= 50 ? "accent" : "neutral"}>
                           {r.attainmentPct}%
                         </Badge>
-                      </div>
+                      </div>}
                     </TableCell>
                   </TableRow>
                 ))}

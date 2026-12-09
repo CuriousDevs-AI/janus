@@ -11,7 +11,7 @@ import { api, APIError } from "@/lib/api/client";
 import type { Me } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 import {
-  changeProblems, pendingDone, scopeKey, telHref, updatedWords, whatsappHref,
+  changeProblems, keepsOfflineLists, pendingDone, scopeKey, telHref, updatedWords, whatsappHref,
   type CallOutcome, type NewLeadInput, type OfflineLead, type OfflineTask, type QueueItem,
 } from "@/lib/offline/core";
 import { OFFLINE_CHANGED, readPointer, readQueue, readRecord, readRecords, wipeOffline, writePointer, type ListsMeta } from "@/lib/offline/store";
@@ -104,7 +104,7 @@ export function OfflineLists() {
       setScope(now);
       await load(now);
       await syncChanges(now, { now: true });
-      await refreshOfflineLists(now, { userName: me.user.name, companyName: me.tenant.name, timeZone: me.tenant.timezone || "Asia/Kolkata", canWrite: me.permissions.includes("leads:write") }, force);
+      if (keepsOfflineLists(me.permissions)) await refreshOfflineLists(now, { userName: me.user.name, companyName: me.tenant.name, timeZone: me.tenant.timezone || "Asia/Kolkata", canWrite: me.permissions.includes("leads:write") }, force);
       await load(now);
     } catch (error) {
       if (error instanceof APIError && error.status === 401) {

@@ -11,6 +11,7 @@ from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require, require_any
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
+from janus_api.crm.field_security import hidden_for
 
 router = APIRouter(prefix="/v1", tags=["Audit"])
 SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
@@ -60,7 +61,8 @@ async def audit_events(
     after this one. Someone who manages members but not settings reads the people and sign-in
     areas only."""
     readable(actor, chosen)
-    return await trail.events(db, actor.session.tenant_id, chosen, before, limit)
+    hidden = await hidden_for(db, actor.session.tenant_id, actor.user.id)
+    return await trail.events(db, actor.session.tenant_id, chosen, before, limit, hidden)
 
 
 class AuditExport(BaseModel):
@@ -76,7 +78,8 @@ async def audit_export(
 ) -> AuditExport:
     """The same filtered trail as a CSV file (up to 50,000 events, newest first). Audited."""
     readable(actor, chosen)
-    body, rows, truncated = await trail.export_csv(db, actor.session.tenant_id, chosen)
+    hidden = await hidden_for(db, actor.session.tenant_id, actor.user.id)
+    body, rows, truncated = await trail.export_csv(db, actor.session.tenant_id, chosen, hidden)
     details: dict[str, str | int | bool] = {"rows": rows}
     if chosen.area:
         details["area"] = chosen.area

@@ -75,3 +75,40 @@ async def test_a_crm_with_no_members_counts_everyone_with_crm_access(
     assert added.status_code == 201, added.text
     one = (await client.get(f"/v1/crm-workspaces/{default['id']}", headers=owner.headers)).json()
     assert (one["memberCount"], one["membersOpen"]) == (1, False)
+
+
+async def test_web_forms_are_listed_only_to_people_who_may_use_their_workspace(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rohan = await accept_new(client, await invite(client, mailbox, owner, "rohan@example.com"))
+    priya = await accept_new(client, await invite(client, mailbox, owner, "priya@example.com"))
+    made = await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    assert made.status_code == 201, made.text
+    crm = made.json()["id"]
+    rohan_id = (await client.get("/v1/me", headers=rohan)).json()["user"]["id"]
+    added = await client.post(
+        f"/v1/crm-workspaces/{crm}/members", headers=owner.headers, json={"userId": rohan_id}
+    )
+    assert added.status_code == 201, added.text
+    for query, body in (
+        (f"?crm_id={crm}", {"name": "Export desk", "slug": "export-desk-form"}),
+        ("", {"name": "Contact us", "slug": "contact-us-form"}),
+    ):
+        form = await client.post(
+            f"/v1/web-forms{query}",
+            headers=owner.headers,
+            json={**body, "notifyEmail": "desk@example.com"},
+        )
+        assert form.status_code == 201, form.text
+
+    async def names(who: dict[str, str]) -> list[str]:
+        listed = await client.get("/v1/web-forms", headers=who)
+        assert listed.status_code == 200, listed.text
+        return [f["name"] for f in listed.json()]
+
+    assert await names(owner.headers) == ["Contact us", "Export desk"]
+    assert await names(rohan) == ["Contact us", "Export desk"]
+    assert await names(priya) == ["Contact us"]
+    asked = await client.get(f"/v1/web-forms?crm_id={crm}", headers=priya)
+    assert asked.status_code == 404

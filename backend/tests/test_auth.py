@@ -198,10 +198,20 @@ async def test_lockout_email_ip_pair_and_expiry(
             "/v1/auth/login", json={"email": account.email, "password": "wrong-value"}
         )
         assert response.status_code == 401 and response.json() == unknown.json()
+    # Locked from this address: said plainly, the same for an address with no account.
     response = await client.post(
         "/v1/auth/login", json={"email": account.email, "password": PASSWORD}
     )
-    assert response.status_code == 401 and response.json() == unknown.json()
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "too_many_attempts"
+    for _ in range(5):
+        await client.post(
+            "/v1/auth/login", json={"email": "unknown@example.com", "password": "wrong-value"}
+        )
+    nobody = await client.post(
+        "/v1/auth/login", json={"email": "unknown@example.com", "password": "wrong-value"}
+    )
+    assert nobody.status_code == 429 and nobody.json() == response.json()
     async with admin_engine.begin() as db:
         row = (await db.execute(text("SELECT failed_login_count, locked_until FROM users"))).one()
         assert row.failed_login_count == 5
@@ -326,3 +336,89 @@ async def test_signup_with_username_and_no_company_then_sign_in_by_username(
         "/v1/auth/signup", json={**body, "email": "r@example.com", "username": "no spaces"}
     )
     assert bad.status_code == 422
+
+
+def _from(address: str) -> httpx.AsyncClient:
+    from janus_api.main import app
+
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=(address, 1)), base_url="http://test"
+    )
+
+
+async def test_a_stranger_cannot_lock_the_owner_out_and_spread_guesses_stay_slow(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    account = await signup(client, mailbox)
+    wrong = {"email": account.email, "password": "wrong-value"}
+    right = {"email": account.email, "password": PASSWORD}
+    # Five wrong passwords from one address lock that address only.
+    async with _from("10.0.0.1") as stranger:
+        for _ in range(5):
+            assert (await stranger.post("/v1/auth/login", json=wrong)).status_code == 401
+        assert (await stranger.post("/v1/auth/login", json=right)).status_code == 429
+    async with _from("10.0.0.50") as owner:
+        assert (await owner.post("/v1/auth/login", json=right)).status_code == 200
+
+    # Guesses spread over many addresses: past 20 for the account, one try every 30 seconds.
+    for n in range(2, 5):
+        async with _from(f"10.0.0.{n}") as stranger:
+            for _ in range(5):
+                assert (await stranger.post("/v1/auth/login", json=wrong)).status_code == 401
+    async with _from("10.0.0.99") as another:
+        slowed = await another.post("/v1/auth/login", json=right)
+        assert slowed.status_code == 429, slowed.text
+        assert "30 seconds" in slowed.json()["error"]["message"]
+        async with admin_engine.begin() as db:
+            await db.execute(
+                text("UPDATE login_attempts SET updated_at = now() - interval '31 seconds'")
+            )
+        assert (await another.post("/v1/auth/login", json=right)).status_code == 200
+
+    # Resetting the password lets the owner straight back in from a locked address.
+    await client.post("/v1/auth/forgot-password", json={"email": account.email})
+    token = mailbox.token(account.email, "reset-password")
+    reset = await client.post(
+        "/v1/auth/reset-password", json={"token": token, "new_password": NEW_PASSWORD}
+    )
+    assert reset.status_code == 200, reset.text
+    async with _from("10.0.0.1") as stranger:
+        again = {"email": account.email, "password": NEW_PASSWORD}
+        assert (await stranger.post("/v1/auth/login", json=again)).status_code == 200
+
+
+async def test_paced_guessing_never_keeps_the_owner_out(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    account = await signup(client, mailbox)
+    right = {"email": account.email, "password": PASSWORD}
+
+    async def guess(address: str) -> None:
+        async with _from(address) as stranger:
+            wrong = {"email": account.email, "password": "wrong-value"}
+            assert (await stranger.post("/v1/auth/login", json=wrong)).status_code == 401
+
+    async def later() -> None:
+        async with admin_engine.begin() as db:
+            await db.execute(
+                text("UPDATE login_attempts SET updated_at = updated_at - interval '31 seconds'")
+            )
+
+    for n in range(1, 6):
+        for _ in range(4):
+            await guess(f"10.0.0.{n}")
+    # 31 seconds after the last wrong guess, a first try from a new address is not spaced by
+    # its own new count.
+    await later()
+    async with _from("10.0.0.98") as fresh:
+        assert (await fresh.post("/v1/auth/login", json=right)).status_code == 200
+
+    # One guess every 30 seconds: a new address waits and is told the way out; the address the
+    # owner signed in from before (the signup) gets in.
+    await later()
+    await guess("10.0.0.1")
+    async with _from("10.0.0.99") as unknown:
+        slowed = await unknown.post("/v1/auth/login", json=right)
+    assert slowed.status_code == 429
+    assert "Forgot password" in slowed.json()["error"]["message"]
+    assert (await client.post("/v1/auth/login", json=right)).status_code == 200

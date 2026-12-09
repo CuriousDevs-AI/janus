@@ -136,6 +136,17 @@ async def checked_address(url: str) -> tuple[str, str, int]:
     return host, str(parsed[0]), port
 
 
+async def pinned(url: str) -> tuple[str, str, str]:
+    """The host, the address to send the request to (the checked public address, so the name
+    cannot answer differently on the call), and the Host header; WebhookError as checked_address.
+    Send with `extensions={"sni_hostname": host}` so TLS still checks the name."""
+    host, address, port = await checked_address(url)
+    parts = urlsplit(url.strip())
+    shown = f"[{address}]" if ":" in address else address
+    target = urlunsplit(("https", f"{shown}:{port}", parts.path or "/", parts.query, ""))
+    return host, target, host if port == 443 else f"{host}:{port}"
+
+
 def signing_secret(tenant_id: int, workflow_id: int, generation: int = 1) -> str:
     """The workflow's signing secret: derived, never stored, and new for each generation (making a
     new secret on the step moves the generation on, and the old one stops working)."""
@@ -159,15 +170,12 @@ async def post(
 ) -> int:
     """POST the payload; the HTTP status when the receiver took it (2xx). WebhookError otherwise,
     with `retry` when trying again later may work."""
-    host, address, port = await checked_address(url)
-    parts = urlsplit(url.strip())
-    shown = f"[{address}]" if ":" in address else address
-    target = urlunsplit(("https", f"{shown}:{port}", parts.path or "/", parts.query, ""))
+    host, target, host_header = await pinned(url)
     body = json.dumps(payload, default=str, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(time.time()))
     sent = {
         **(headers or {}),
-        "Host": host if port == 443 else f"{host}:{port}",
+        "Host": host_header,
         "Content-Type": "application/json",
         "User-Agent": "Janus-Webhooks/1.0",
         "X-Janus-Delivery": delivery,

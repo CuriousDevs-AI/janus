@@ -2,13 +2,23 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import type { Me } from "@/lib/api/types";
 import { PORTFOLIO_ROLES, homeForPermissions, managesBusiness } from "@/lib/access";
+import { samePath } from "@/lib/sign-in-path";
 
-/** Where someone lands once signed in (by password, two-step code or single sign-on). */
-export async function afterSignIn(replace: (href: string) => void) {
+/** The page asked for before signing in, kept in this tab while it is away at single sign-on. */
+export const SSO_NEXT_KEY = "janus.sso.next";
+
+/** Where someone lands once signed in (by password, two-step code or single sign-on): the page
+ * they asked for (`next`, same site only), or their home. */
+export async function afterSignIn(replace: (href: string) => void, next?: string | null) {
   try {
     const me = await api<Me>("/me");
     if (!me.user.email_verified_at) {
       replace(`/verify-email?email=${encodeURIComponent(me.user.email)}`);
+      return;
+    }
+    const asked = samePath(next);
+    if (asked) {
+      replace(asked);
       return;
     }
     // Someone who owns or oversees two or more companies starts on the Portfolio, across them;

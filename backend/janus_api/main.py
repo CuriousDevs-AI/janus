@@ -177,7 +177,8 @@ app.include_router(forms_family_router)
 app.include_router(plugin_comms_router)
 app.include_router(imports_router)
 app.include_router(plugins_meta_router)
-app.include_router(calls_router)
+# Calls with customers (CRM & Sales); the customer's side of a call is by its link.
+app.include_router(calls_router, dependencies=[workspace_on("crm_sales")])
 app.include_router(calls_public_router)
 # Call recordings: transcripts, summaries and insights (CRM & Sales); the audio by signed link.
 app.include_router(call_intel_router, dependencies=[workspace_on("crm_sales")])

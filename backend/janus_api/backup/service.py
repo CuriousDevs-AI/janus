@@ -16,17 +16,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
-from janus_api.auth.service import active_user
-from janus_api.auth.two_step import check_code
+from janus_api.auth.service import reauthenticate
 from janus_api.backup import crypto, plan
 from janus_api.backup import schemas as s
 from janus_api.backup.archive import PROFILE
 from janus_api.backup.models import BackupSettings, CompanyBackup, DataJob, Sandbox
+from janus_api.backup.sandbox import is_restored_copy as is_restored_copy
 from janus_api.backup.sandbox import is_sandbox as is_sandbox
 from janus_api.billing import service as billing
 from janus_api.core import blobstore
 from janus_api.core.errors import ApiError
-from janus_api.core.security import digest, now, verify_password
+from janus_api.core.security import digest, now
 from janus_api.core.tenancy import current_tenant, set_context
 from janus_api.org import overview as org_overview
 from janus_api.org import service as org
@@ -189,37 +189,13 @@ async def _backup(db: AsyncSession, tenant_id: int, backup_id: int) -> CompanyBa
     return backup
 
 
-async def reauthenticate(
-    db: AsyncSession, user_id: int, tenant_id: int, data: s.Reauth, ip: str, action: str
-) -> None:
-    """The Owner's password again, and their 2-step code when they use 2-step sign-in."""
-    user = await active_user(db, user_id, lock=True)
-    ok = await verify_password(user.password_hash, data.password)
-    if ok and user.totp_enabled_at is not None:
-        if not data.code.strip():
-            raise ApiError("two_step_code_required", "Enter the code from your authenticator.", 400)
-        ok = check_code(user, data.code) is not None
-    if not ok:
-        record(
-            db,
-            "company.reauth_failed",
-            tenant_id=tenant_id,
-            user_id=user_id,
-            ip=ip,
-            details={"for": action},
-        )
-        error = ApiError("invalid_password", "That password or code is not right.", 400)
-        error.commit = True
-        raise error
-
-
 async def download_pass(
     db: AsyncSession, tenant_id: int, user_id: int, backup_id: int, data: s.Reauth, ip: str
 ) -> s.DownloadPass:
     backup = await _backup(db, tenant_id, backup_id)
     if backup.status != "ready":
         raise ApiError("backup_not_ready", "This backup is not ready.", 409)
-    await reauthenticate(db, user_id, tenant_id, data, ip, "backup_download")
+    await reauthenticate(db, user_id, tenant_id, data.password, data.code, ip, "backup_download")
     ticket = secrets.token_urlsafe(24)
     backup.ticket_hash, backup.ticket_expires_at = digest(ticket), now() + TICKET_FOR
     return s.DownloadPass(ticket=ticket, expiresAt=backup.ticket_expires_at)
@@ -334,6 +310,11 @@ async def start_restore(
                 "Type the company's name exactly as shown to replace its records.",
                 400,
             )
+        if not data.password:
+            raise ApiError(
+                "reauth_required", "Confirm your password to replace this company's records.", 403
+            )
+        await reauthenticate(db, user_id, tenant_id, data.password, data.code, ip, "backup_restore")
         target = tenant_id
         kind = "restore_replace"
     else:
@@ -368,6 +349,66 @@ async def start_restore(
     return (await _jobs_out(db, [job], user_id, tenant_id))[0]
 
 
+async def close_restored_copy(
+    db: AsyncSession, tenant_id: int, user_id: int, copy_id: int, data: s.CloseCopyIn, ip: str
+) -> None:
+    """Closes a company made by restoring a backup into a new company, from it or from the
+    company it was restored from: nobody can open it any more, it leaves the Portfolio, the plan
+    and the company switcher, and its scheduled reports stop (they go only to active members).
+    Its records stay as they are. Only a restored copy can be closed this way."""
+    job = await db.scalar(
+        select(DataJob)
+        .where(
+            DataJob.kind == "restore_new",
+            DataJob.target_tenant_id == copy_id,
+            or_(DataJob.tenant_id == tenant_id, DataJob.target_tenant_id == tenant_id),
+        )
+        .order_by(DataJob.id.desc())
+        .limit(1)
+    )
+    if job is None:
+        raise ApiError("not_found", "That restored company was not found.", 404)
+    if job.status in ("queued", "running"):
+        raise ApiError("job_running", "Wait for the restore to finish first.", 409)
+    await set_context(db, tenant_id=copy_id, user_id=user_id)
+    try:
+        require_owner((await org.membership(db, user_id, copy_id))[1].name)
+        copy = await db.get(Tenant, copy_id)
+        assert copy is not None
+        if data.confirmName.strip() != copy.name.strip():
+            raise ApiError(
+                "confirm_name",
+                "Type the restored company's name exactly as shown to close it.",
+                400,
+            )
+        _, invites = await org.seat_holders(db, copy_id)
+        await org.withdraw_invitations(db, copy_id, [i_id for i_id, _ in invites])
+        await db.execute(
+            update(Membership)
+            .where(Membership.tenant_id == copy_id, Membership.status != "disabled")
+            .values(status="disabled")
+        )
+        record(
+            db,
+            "company.restored_copy_closed",
+            tenant_id=copy_id,
+            user_id=user_id,
+            ip=ip,
+            details={"from_tenant_id": job.tenant_id},
+        )
+    finally:
+        await set_context(db, tenant_id=tenant_id, user_id=user_id)
+    if tenant_id != copy_id:
+        record(
+            db,
+            "company.restored_copy_closed",
+            tenant_id=tenant_id,
+            user_id=user_id,
+            ip=ip,
+            details={"copy_tenant_id": copy_id},
+        )
+
+
 async def _jobs_out(
     db: AsyncSession, jobs: list[DataJob], user_id: int, current: int
 ) -> list[s.JobOut]:
@@ -375,6 +416,7 @@ async def _jobs_out(
     for job in jobs:
         await db.refresh(job)
     names: dict[int, str] = {}
+    owned = set(await org_overview.owned_tenants(db, user_id))
     for job in jobs:
         if job.target_tenant_id not in names:
             names[job.target_tenant_id] = await _company_name(
@@ -397,6 +439,10 @@ async def _jobs_out(
                 error=job.error,
                 createdAt=job.created_at,
                 finishedAt=job.finished_at,
+                closable=job.kind == "restore_new"
+                and job.status in ("done", "failed")
+                and job.target_tenant_id != current
+                and job.target_tenant_id in owned,
             )
         )
     return out

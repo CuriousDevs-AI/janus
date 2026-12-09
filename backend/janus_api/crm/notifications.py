@@ -56,6 +56,8 @@ Kind = Literal[
     "workflow_approval",
     "email_engaged",
     "booking",
+    "tasks_withdrawn",
+    "task_assigned",
 ]
 WS = "workspace=crm-sales"
 # A browser notification about something that happened long ago (the worker was down) is noise.
@@ -129,6 +131,33 @@ def _source(source: str) -> str:
     from janus_api.crm.schemas import _SOURCE_LABELS
 
     return _SOURCE_LABELS.get(source, source.replace("_", " ").title())
+
+
+async def task_given(
+    db: AsyncSession,
+    tenant_id: int,
+    assignee: int | None,
+    actor_id: int,
+    tasks: Sequence[tuple[int, str, str]],
+) -> None:
+    """Open tasks someone gave `assignee`, in one notice: (id, subject, what it is about and when
+    it is due) each. Nobody is told about tasks they gave themselves."""
+    if not tasks or assignee is None or assignee == actor_id:
+        return
+    by = await _name(db, actor_id) or "A colleague"
+    first, subject, about = tasks[0]
+    one = len(tasks) == 1
+    await tell(
+        db,
+        tenant_id,
+        assignee,
+        "task_assigned",
+        f"{by} gave you a task: {subject}" if one else f"{by} gave you {len(tasks)} tasks",
+        f"/activities?open={first}&{WS}" if one else f"/activities?{WS}",
+        body=about if one else "; ".join(t[1] for t in tasks),
+        actor_id=actor_id,
+        record_id=first,
+    )
 
 
 async def lead_given(
@@ -334,7 +363,7 @@ class SummaryOut(BaseModel):
     needs: list[NeedItem]
 
 
-def _out(row: NotificationEvent) -> EventOut:
+def _out(row: NotificationEvent, settled: bool = False) -> EventOut:
     return EventOut(
         id=str(row.id),
         kind=row.kind,
@@ -342,7 +371,17 @@ def _out(row: NotificationEvent) -> EventOut:
         body=row.body,
         link=row.link,
         createdAt=row.created_at,
-        read=row.read_at is not None,
+        read=row.read_at is not None or settled,
+    )
+
+
+def _settled() -> ColumnElement[bool]:
+    """A request to approve a workflow run that someone has decided: read for every approver,
+    though only the one who decided could mark their own (each person's rows are their own)."""
+    from janus_api.business.service import awaiting_approval
+
+    return (NotificationEvent.kind == "workflow_approval") & ~awaiting_approval(
+        NotificationEvent.record_id
     )
 
 
@@ -364,16 +403,17 @@ async def list_events(
 ) -> EventPage:
     """This person's notifications, newest first, `limit` at a time (`before` the last id)."""
     prefs = await notification_prefs.mine(db, actor.session.tenant_id, actor.user.id)
-    q = select(NotificationEvent).where(
+    q = select(NotificationEvent, _settled()).where(
         *_mine(actor), NotificationEvent.kind.in_(notification_prefs.shown(prefs))
     )
     if before is not None:
         q = q.where(NotificationEvent.id < before)
-    rows = (await db.scalars(q.order_by(NotificationEvent.id.desc()).limit(limit + 1))).all()
+    rows = (await db.execute(q.order_by(NotificationEvent.id.desc()).limit(limit + 1))).all()
     more = len(rows) > limit
     rows = rows[:limit]
     return EventPage(
-        items=[_out(r) for r in rows], nextBefore=str(rows[-1].id) if more and rows else None
+        items=[_out(row, bool(settled)) for row, settled in rows],
+        nextBefore=str(rows[-1][0].id) if more and rows else None,
     )
 
 
@@ -438,6 +478,7 @@ async def unread(actor: Reader, db: Db, c: NeedsContext) -> SummaryOut:
                 *_mine(actor),
                 NotificationEvent.read_at.is_(None),
                 NotificationEvent.kind.in_(notification_prefs.shown(prefs)),
+                ~_settled(),
             )
         )
         or 0

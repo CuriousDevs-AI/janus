@@ -19,6 +19,7 @@ import { useProfileStore } from "@/lib/stores/profile-store";
 import { loadAndApplyAppearance } from "@/lib/appearance";
 import { PwaRuntime } from "@/components/pwa/pwa-runtime";
 import { PendingCallUploads } from "@/components/calls/call-recorder";
+import { BusinessRefused } from "@/components/business/business-refused";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
@@ -38,11 +39,12 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const allowed = true;
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, businessRefused } = useWorkspace();
   React.useEffect(() => { loadAndApplyAppearance(workspaceId); }, [workspaceId]);
-  // A workspace the role cannot open (Business Management is for owners and admins) sends the
-  // person to the workspace they work in, rather than showing its menu with nothing behind it.
-  // "/" only picks the start page (app/(app)/page.tsx), so it is never sent away from here.
+  // A workspace the role cannot open sends the person to the workspace they work in, rather than
+  // showing its menu with nothing behind it; a Business Management page says why instead
+  // (businessRefused, in their own menus). "/" only picks the start page (app/(app)/page.tsx),
+  // so it is never sent away from here.
   const isPersonalPage = pathname === "/" || pathname === "/account" || pathname.startsWith("/account/");
   const blocked = !isPersonalPage && workspaceId !== "portfolio" && !mayOpenWorkspace(workspaceId, session.permissions);
   React.useEffect(() => {
@@ -143,7 +145,7 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           )}
-          {allowed && !blocked ? <div key={pathname} style={{ animation: "var(--animate-slide-in)" }}>{children}</div> : <div className="p-8 text-sm text-muted-foreground" role="status">You do not have access to this page. Taking you to your home…</div>}
+          {businessRefused ? <BusinessRefused /> : allowed && !blocked ? <div key={pathname} style={{ animation: "var(--animate-slide-in)" }}>{children}</div> : <div className="p-8 text-sm text-muted-foreground" role="status">You do not have access to this page. Taking you to your home…</div>}
         </main>
       </div>
       <CommandPalette />

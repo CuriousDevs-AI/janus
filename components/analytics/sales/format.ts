@@ -6,10 +6,12 @@ export const DASH = "—";
 export const HIDDEN_FOR_ROLE = "Hidden for your role";
 
 /** What a person's or team's pipeline counts, so it reconciles with the Deals board (whole deals,
- * including nobody's); empty when the figures are the company's. */
-export function pipelineBasis(scope: "own" | "team" | "company" | undefined): string {
-  if (scope === "own") return "Your share of split deals; unassigned deals not included.";
-  if (scope === "team") return "Your team's share of split deals; unassigned deals not included.";
+ * including nobody's); empty when the figures are the company's. `unassigned`: whether the
+ * figure counted deals nobody owns, as the API says. */
+export function pipelineBasis(scope: "own" | "team" | "company" | undefined, unassigned: boolean | undefined): string {
+  const pool = unassigned ? "unassigned deals included" : "unassigned deals not included";
+  if (scope === "own") return `Your share of split deals; ${pool}.`;
+  if (scope === "team") return `Your team's share of split deals; ${pool}.`;
   return "";
 }
 
@@ -22,7 +24,15 @@ export function inr(value: string | number | null | undefined, compact = false):
     if (Math.abs(n) >= 1e7) return `${currencySymbol()}${(n / 1e7).toFixed(2)} Cr`;
     if (Math.abs(n) >= 1e5) return `${currencySymbol()}${(n / 1e5).toFixed(2)} L`;
   }
-  return formatMoney(n, { minimumFractionDigits: 0, maximumFractionDigits: n % 1 === 0 ? 0 : 2 });
+  // Exact money: whole rupees, or rupees and two paise digits ("₹1,40,687.50"), never one.
+  const paise = n % 1 === 0 ? 0 : 2;
+  return formatMoney(n, { minimumFractionDigits: paise, maximumFractionDigits: paise });
+}
+
+/** An average of money (average deal), in whole rupees: its paise are arithmetic, not a price. */
+export function inrAverage(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return DASH;
+  return inr(Math.round(Number(value)));
 }
 
 export function count(value: number | null | undefined): string {

@@ -23,6 +23,7 @@ from janus_api.business.models import (
     AutomationWorkflowVersion,
     BusinessWorkspace,
 )
+from janus_api.business.overview import FAILED
 from janus_api.business.templates import TEMPLATES
 from janus_api.core.deps import Db, request_ip, require, require_any
 from janus_api.core.errors import ApiError
@@ -51,7 +52,6 @@ MODULE_LABELS = {
 # Runs that are not a real run of a published workflow: never counted.
 NOT_RUNS = ("dry_run", "test")
 WAITING = ("pending_approval", "waiting")
-FAILED = ("failed", "refused")
 LINKS = {
     "quote_id": "/quotes?quote={}",
     "deal_id": "/deals/{}",
@@ -209,13 +209,14 @@ def _subject(event: dict[str, Any], result: dict[str, Any]) -> tuple[str, str | 
     return "Started by hand", None
 
 
-def execution_out(item: AutomationExecution) -> schemas.ExecutionOut:
+def execution_out(item: AutomationExecution, name: str | None = None) -> schemas.ExecutionOut:
     result = item.result or {}
     subject, link = _subject(item.event or {}, result)
     error = result.get("error")
     return schemas.ExecutionOut(
         id=str(item.id),
         workflowId=str(item.workflow_id),
+        workflowName=name,
         status=item.status,
         event=item.event,
         result=result,
@@ -294,7 +295,24 @@ async def _check_permissions(db: Db, actor: Actor, actions: list[Any]) -> None:
             + ". Ask someone who can to publish it, or remove those steps.",
             422,
         )
+    await _check_hidden_fields(db, actor, actions)
     await _check_assignees(db, actor, actions)
+
+
+async def _check_hidden_fields(db: Db, actor: Actor, actions: list[Any]) -> None:
+    """Runs act as the publisher, so an If/else or wait may not read a field hidden from them."""
+    from janus_api.crm.field_security import hidden_for
+
+    hidden = await hidden_for(db, actor.session.tenant_id, actor.user.id)
+    for path, step in engine.walk(actions):
+        unseen = engine.hidden_reads(engine.step_action(step)[0], engine._config(step), hidden)
+        if unseen:
+            raise ApiError(
+                "field_hidden",
+                f"{engine.path_label(path)}: your role can't see {', '.join(unseen)}, so this "
+                "step can't use it. Ask someone who can see it to publish, or change the step.",
+                422,
+            )
 
 
 async def assignable_owners(db: Db, actor: Actor) -> list[tuple[int, str]]:
@@ -733,6 +751,11 @@ async def automation_notices(actor: RunReaders, db: Db) -> list[schemas.NoticeOu
                 AutomationNotice.tenant_id == actor.session.tenant_id,
                 AutomationNotice.user_id == actor.user.id,
                 AutomationNotice.read_at.is_(None),
+                # An approval someone has decided no longer waits for anyone.
+                or_(
+                    AutomationNotice.kind != "approval",
+                    service.awaiting_approval(AutomationNotice.execution_id),
+                ),
             )
             .order_by(AutomationNotice.id.desc())
             .limit(20)
@@ -1105,15 +1128,15 @@ async def create_automation(
     return await workflow_out(db, item)
 
 
-def _run_filters(
-    query: Select[tuple[AutomationExecution]],
+def _run_filters[Q: Select[Any]](
+    query: Q,
     status: str | None,
     since: date | None,
     until: date | None,
     record_type: str | None,
     record_id: int | None,
     before: int | None,
-) -> Select[tuple[AutomationExecution]]:
+) -> Q:
     if status == "failed":
         query = query.where(AutomationExecution.status.in_(FAILED))
     elif status == "waiting":
@@ -1158,7 +1181,7 @@ async def executions_for_business(
 ) -> list[schemas.ExecutionOut]:
     """The latest runs across the workflows the person can see; `before` pages back by id."""
     query = (
-        select(AutomationExecution)
+        select(AutomationExecution, AutomationWorkflow.name)
         .join(AutomationWorkflow, AutomationWorkflow.id == AutomationExecution.workflow_id)
         .where(
             AutomationExecution.tenant_id == actor.session.tenant_id,
@@ -1170,8 +1193,8 @@ async def executions_for_business(
         # Approvers see what waits for them, not every run's details.
         query = query.where(AutomationExecution.status == "pending_approval")
     query = _run_filters(query, status, since, until, None, None, before)
-    items = (await db.scalars(query.order_by(AutomationExecution.id.desc()).limit(limit))).all()
-    return [execution_out(item) for item in items]
+    rows = await db.execute(query.order_by(AutomationExecution.id.desc()).limit(limit))
+    return [execution_out(item, name) for item, name in rows.all()]
 
 
 @router.get("/business/automations/{workflow_id}/runs", response_model=list[schemas.ExecutionOut])
@@ -1613,6 +1636,7 @@ async def retry_execution(
     if steps and steps[-1].get("status") == "failed":
         steps[-1] = {**steps[-1], "status": "retried"}
     result.pop("error", None)
+    result.pop("broken_tries", None)
     result.update(
         steps=steps, retries=int(result.get("retries", 0)) + 1, retried_by=actor.user.name
     )

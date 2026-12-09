@@ -31,6 +31,7 @@ import { ContactConversation } from "@/components/chat/contact-conversation";
 import { CustomerCalls } from "@/components/calls/customer-call";
 import { CallRecordings } from "@/components/calls/call-recordings";
 import { LeadDeal } from "@/components/deals/deal-form";
+import { dealChanges } from "@/components/crm/deals/deal-changes";
 import { WhatsAppButton } from "@/components/inbox/whatsapp-button";
 import { SourceBadge } from "@/components/shared/source-badge";
 import { Badge } from "@/components/ui/badge";
@@ -43,7 +44,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { lostWords } from "@/lib/lost-reasons";
 import { LEAD_STAGES as stages, TERMINAL_LEAD_STAGES, stageLabel as label, stageBadgeVariant as stageVariant } from "@/lib/lead-stages";
-import { cn, formatCurrencyINR, formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime } from "@/lib/utils";
 import { formatDate, formatNumber } from "@/lib/format";
 import { notesCursor, useOlderNotes } from "@/lib/hooks/use-older-notes";
 import { LoadOlderNotes } from "@/components/crm/load-older-notes";
@@ -54,25 +55,6 @@ const IN_CRM = "workspace=crm-sales";
 
 function initials(value: string) {
   return value.split(" ").filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "L";
-}
-
-function dealChangeDetail(event: DealEvent): string {
-  const d = event.details;
-  const lines: string[] = [];
-  if (d.from_stage && d.to_stage && d.from_stage !== d.to_stage) lines.push(`Stage: ${label(String(d.from_stage))} → ${label(String(d.to_stage))}`);
-  if (d.from_name && d.to_name && d.from_name !== d.to_name) lines.push(`Name: "${d.from_name}" → "${d.to_name}"`);
-  if (d.from_amount && d.to_amount && d.from_amount !== d.to_amount)
-    lines.push(`Value: ${formatCurrencyINR(Number(d.from_amount), false)} → ${formatCurrencyINR(Number(d.to_amount), false)}`);
-  if (d.from_expected_close_at !== undefined && d.to_expected_close_at !== undefined && d.from_expected_close_at !== d.to_expected_close_at)
-    lines.push(`Close date: ${d.from_expected_close_at || "none"} → ${d.to_expected_close_at || "none"}`);
-  if (d.lost_category || d.lost_reason) lines.push(`Lost: ${lostWords(String(d.lost_category || ""), String(d.lost_reason || ""))}`);
-  if (event.action === "deal.created") {
-    if (d.name) lines.push(`Deal: ${d.name}`);
-    if (d.amount) lines.push(`Value: ${formatCurrencyINR(Number(d.amount), false)}`);
-    if (d.stage) lines.push(`Stage: ${label(String(d.stage))}`);
-  }
-  if (event.userName) lines.push(`by ${event.userName}`);
-  return lines.join(" · ") || "Deal details changed.";
 }
 
 function leadChangeDetail(event: LeadEvent): string {
@@ -373,13 +355,13 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           ),
         }]
       : []),
-    ...(dealEvents.data ?? []).map((event) => ({
-      key: `deal-${event.id}`,
-      at: event.createdAt,
+    ...dealChanges(dealEvents.data ?? []).map((change) => ({
+      key: `deal-${change.id}`,
+      at: change.createdAt,
       node: (
-        <TimelineItem key={`deal-${event.id}`} icon={<CalendarClock className="size-4" />}
-          title={event.action === "deal.created" ? "Deal created" : "Deal updated"}
-          detail={dealChangeDetail(event)} time={formatDateTime(event.createdAt)} tone="accent" />
+        <TimelineItem key={`deal-${change.id}`} icon={<CalendarClock className="size-4" />} title={change.title}
+          detail={[...change.lines, ...(change.userName ? [`by ${change.userName}`] : [])].join(" · ") || "Deal details changed."}
+          time={formatDateTime(change.createdAt)} tone="accent" />
       ),
     })),
     // A typed lead that renamed the customer the team already had shows what it changed.
@@ -390,6 +372,24 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         <TimelineItem key={`lead-event-${event.id}`} icon={<ChevronRight className="size-4" />}
           title={event.action === "lead.captured" ? "Customer details changed" : event.details.from_stage !== event.details.to_stage ? "Stage changed" : "Lead updated"}
           detail={leadChangeDetail(event)} time={formatDateTime(event.createdAt)} tone="info" />
+      ),
+    })),
+    // Follow-ups closed when the lead was lost; a deal's own say so in its history above.
+    ...(leadEvents.data ?? []).filter((e) => e.action === "activity.withdrawn" && !e.details.deal_id).map((event) => ({
+      key: `lead-event-${event.id}`,
+      at: event.createdAt,
+      node: (
+        <TimelineItem key={`lead-event-${event.id}`} icon={<ChevronRight className="size-4" />} title="Follow-ups closed"
+          detail={`${event.details.subjects ?? ""} (${String(event.details.why ?? "").replace(/\.$/, "")}) · reopen from Activities, Show withdrawn`}
+          time={formatDateTime(event.createdAt)} tone="info" />
+      ),
+    })),
+    ...(leadEvents.data ?? []).filter((e) => e.action === "lead.assigned").map((event) => ({
+      key: `lead-event-${event.id}`,
+      at: event.createdAt,
+      node: (
+        <TimelineItem key={`lead-event-${event.id}`} icon={<ChevronRight className="size-4" />} title="Lead assigned"
+          detail={`${event.summary ?? ""}${event.userName ? ` · by ${event.userName}` : ""}`} time={formatDateTime(event.createdAt)} tone="info" />
       ),
     })),
     ...(leadData.recordingUrl && /^https?:\/\//.test(leadData.recordingUrl)

@@ -3,7 +3,7 @@ does) and then the Owner role, as the whole-business export does."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Path, Request, Response
 from fastapi.responses import StreamingResponse
 
 from janus_api.auth.service import Actor
@@ -88,6 +88,21 @@ async def restore(
     typed to confirm. Done by the worker."""
     tenant_id, user_id = _owner(actor)
     return await service.start_restore(db, tenant_id, user_id, backup_id, data, request_ip(request))
+
+
+@router.post("/backups/copies/{company_id}/close", status_code=204)
+async def close_restored_copy(
+    company_id: Annotated[int, Path(gt=0, le=2**63 - 1)],
+    data: s.CloseCopyIn,
+    actor: Manager,
+    db: Db,
+    request: Request,
+) -> Response:
+    """Closes a company restored from a backup into a new company, once the Owner has chosen
+    which of the two to keep."""
+    tenant_id, user_id = _owner(actor)
+    await service.close_restored_copy(db, tenant_id, user_id, company_id, data, request_ip(request))
+    return Response(status_code=204)
 
 
 @router.get("/backups/jobs", response_model=list[s.JobOut])

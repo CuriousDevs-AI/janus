@@ -13,19 +13,18 @@ previewed first and needs the admin to type ERASE.
 
 from __future__ import annotations
 
-import os
 import secrets
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import Select, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.core.config import get_settings
-from janus_api.core.errors import ApiError
+from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import now
 from janus_api.crm.models import (
     Activity,
@@ -239,8 +238,14 @@ def request_out(
 
 async def _out_one(db: AsyncSession, r: PrivacyRequest) -> dict[str, Any]:
     names = await _names(db, {r.assignee_id})
-    people = await _people(db, r.tenant_id, {r.contact_id})
-    return request_out(r, names, people)
+    # Not linked: the customer with the phone they typed is offered, never linked by itself.
+    suggested = (
+        await phone_match(db, r.tenant_id, r.requester_phone)
+        if r.contact_id is None and r.requester_phone
+        else None
+    )
+    people = await _people(db, r.tenant_id, {r.contact_id, suggested})
+    return {**request_out(r, names, people), "suggestion": _person(people.get(suggested or 0))}
 
 
 async def list_requests(
@@ -326,26 +331,33 @@ def _note(r: PrivacyRequest, by: int | None, by_name: str, text: str, kind: str 
     ]
 
 
-async def match_person(db: AsyncSession, tenant_id: int, email: str, phone: str) -> int | None:
-    """The one CRM person with this email (or else phone), if exactly one."""
+async def _only_one(db: AsyncSession, tenant_id: int, column: Any, value: str) -> int | None:
+    ids = (
+        await db.scalars(
+            select(Contact.id)
+            .where(Contact.tenant_id == tenant_id, column == value, Contact.erased_at.is_(None))
+            .limit(2)
+        )
+    ).all()
+    return int(ids[0]) if len(ids) == 1 else None
+
+
+async def match_person(db: AsyncSession, tenant_id: int, email: str) -> int | None:
+    """The one CRM person with this email, if exactly one. Only the email links a request by
+    itself: it is what the requester proved they hold; a phone number they typed proves nothing."""
+    email = email.strip().lower()
+    return await _only_one(db, tenant_id, func.lower(Contact.email), email) if email else None
+
+
+async def phone_match(db: AsyncSession, tenant_id: int, phone: str) -> int | None:
+    """The one CRM person with this phone, offered to the team as a possible match only."""
     from janus_api.crm.service import normalize_phone
 
-    for column, value in (
-        (func.lower(Contact.email), email.strip().lower()),
-        (Contact.phone_e164, normalize_phone(phone) if phone else None),
-    ):
-        if not value:
-            continue
-        ids = (
-            await db.scalars(
-                select(Contact.id)
-                .where(Contact.tenant_id == tenant_id, column == value, Contact.erased_at.is_(None))
-                .limit(2)
-            )
-        ).all()
-        if len(ids) == 1:
-            return int(ids[0])
-    return None
+    try:
+        e164 = normalize_phone(phone)
+    except ProcessingError:
+        return None
+    return await _only_one(db, tenant_id, Contact.phone_e164, e164) if e164 else None
 
 
 async def _link(
@@ -355,9 +367,10 @@ async def _link(
     requester: tuple[str, str, str],
     reason: str | None,
 ) -> tuple[Contact, str]:
-    """The customer a request is linked to, and the words for its history. A customer with
-    neither the requester's email nor their phone is linked only with a reason, which goes into
-    the history: otherwise one click would hand one person's data to another."""
+    """The customer a request is linked to, and the words for its history. A customer without the
+    requester's email (or, when they gave none, their phone) is linked only with a reason, which
+    goes into the history: otherwise one click would hand one person's data to another. A phone
+    the requester typed does not stand in for an email that differs."""
     from janus_api.crm.service import normalize_phone
 
     contact = await _contact(db, tenant_id, contact_id)
@@ -368,9 +381,10 @@ async def _link(
     ]
     given = [item for item in given if item[1]]
     words = f"linked to {contact.name or 'a customer'}"
-    if not given or any(theirs == asked for _, asked, theirs in given):
+    proof = given[:1]
+    if not proof or proof[0][1] == proof[0][2]:
         return contact, words
-    differs = [what for what, _, _ in given]
+    differs = [what for what, asked, theirs in given if asked != theirs]
     if " ".join(name.casefold().split()) != " ".join((contact.name or "").casefold().split()):
         differs.insert(0, "name")
     what = ", ".join(differs[:-1]) + f" and {differs[-1]}" if len(differs) > 1 else differs[0]
@@ -407,7 +421,7 @@ async def create_request(
         requester_email=email,
         requester_phone=data.requesterPhone.strip(),
         details=data.details.strip(),
-        contact_id=contact_id or await match_person(db, tenant_id, email, data.requesterPhone),
+        contact_id=contact_id or await match_person(db, tenant_id, email),
         verification="manually_verified" if data.verified else "unverified",
         verified_at=now() if data.verified else None,
         due_on=today() + timedelta(days=settings.due_days),
@@ -546,6 +560,18 @@ def _iso(value: object) -> object:
     return value
 
 
+def _files_of(contact_id: int, lead_ids: list[int], deal_ids: list[int]) -> ColumnElement[bool]:
+    """Files and links kept on the person, their leads and their deals."""
+    from janus_api.crm.models import CrmAttachment
+
+    return or_(
+        CrmAttachment.entity_type.in_(("contact", "customer"))
+        & (CrmAttachment.entity_id == contact_id),
+        (CrmAttachment.entity_type == "lead") & CrmAttachment.entity_id.in_(lead_ids or [0]),
+        (CrmAttachment.entity_type == "deal") & CrmAttachment.entity_id.in_(deal_ids or [0]),
+    )
+
+
 def _rows(items: list[Any], fields: list[str]) -> list[dict[str, Any]]:
     return [{f: _iso(getattr(i, f)) for f in fields} for i in items]
 
@@ -576,6 +602,7 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
     from janus_api.calls.models import CustomerCall
     from janus_api.channels.models import SuppressionEntry
     from janus_api.crm.email_tracking import EmailTracking
+    from janus_api.crm.models import CrmAttachment
     from janus_api.crm.quote_models import CrmQuote
     from janus_api.finance.models import FinanceInvoice
     from janus_api.whatsapp.models import Conversation, Message
@@ -729,6 +756,17 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
         ),
         "consentHistory": await consent_log.history(db, tenant_id, c.id),
         "callRecordings": await _call_recordings(db, tenant_id, c.id, lead_ids),
+        "files": _rows(
+            await all_of(
+                select(CrmAttachment)
+                .where(
+                    CrmAttachment.tenant_id == tenant_id,
+                    _files_of(c.id, lead_ids, deal_ids),
+                )
+                .order_by(CrmAttachment.id)
+            ),
+            ["entity_type", "kind", "filename", "content_type", "size_bytes", "url", "created_at"],
+        ),
     }
     return data
 
@@ -838,7 +876,7 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
     from janus_api.calls.models import CustomerCall
     from janus_api.crm.custom_objects import CustomRecordLink
     from janus_api.crm.models import CrmAttachment
-    from janus_api.crm.quote_models import CrmQuote
+    from janus_api.crm.quote_models import CrmQuote, CrmQuoteVersion
     from janus_api.finance.models import FinanceInvoice
     from janus_api.sources.models import RawEvent
     from janus_api.whatsapp.models import Conversation, Message
@@ -994,16 +1032,11 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
         ),
         (
             "attachments",
-            "Files attached to the customer or their leads",
+            "Files attached to the customer, their leads or deals",
             await _count(
                 db,
                 select(CrmAttachment.id).where(
-                    CrmAttachment.tenant_id == tenant_id,
-                    or_(
-                        (CrmAttachment.entity_type.in_(("contact", "customer")))
-                        & (CrmAttachment.entity_id == c.id),
-                        (CrmAttachment.entity_type == "lead") & CrmAttachment.entity_id.in_(leads0),
-                    ),
+                    CrmAttachment.tenant_id == tenant_id, _files_of(c.id, lead_ids, deal_ids)
                 ),
             ),
             "delete",
@@ -1042,6 +1075,19 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             "quotes",
             "Quotes not invoiced: who accepted, billing and shipping address",
             await _count(db, quotes.where(CrmQuote.id.not_in(invoiced_quotes))),
+            "anonymise",
+        ),
+        (
+            "quote_documents",
+            "Quote copies sent to them: the quote link, PDFs and their e-signatures",
+            await _count(
+                db,
+                select(CrmQuoteVersion.id).where(
+                    CrmQuoteVersion.tenant_id == tenant_id,
+                    CrmQuoteVersion.quote_id.in_(quotes.where(CrmQuote.id.not_in(invoiced_quotes))),
+                    CrmQuoteVersion.document.is_not(None),
+                ),
+            ),
             "anonymise",
         ),
         (
@@ -1091,12 +1137,12 @@ async def erase(
     from janus_api.calls.models import CustomerCall
     from janus_api.channels.models import OutboundMessage, SuppressionEntry
     from janus_api.core import blobstore
+    from janus_api.crm import quotes_privacy
     from janus_api.crm.ai_record import RecordBrief
-    from janus_api.crm.attachments import UPLOAD_DIR
+    from janus_api.crm.attachments import remove_files_after_commit
     from janus_api.crm.custom_objects import unlink_targets
     from janus_api.crm.email_tracking import EmailTracking
     from janus_api.crm.models import CrmAttachment
-    from janus_api.crm.quote_models import CrmQuote
     from janus_api.crm.sequences import stop_for_contact
     from janus_api.finance.models import FinanceInvoice
     from janus_api.sources.models import RawEvent
@@ -1281,10 +1327,7 @@ async def erase(
             ),
         )
     )
-    attachment_scope = or_(
-        CrmAttachment.entity_type.in_(("contact", "customer")) & (CrmAttachment.entity_id == c.id),
-        (CrmAttachment.entity_type == "lead") & CrmAttachment.entity_id.in_(leads0),
-    )
+    attachment_scope = _files_of(c.id, lead_ids, deal_ids)
     files = [
         k
         for k in (
@@ -1343,23 +1386,7 @@ async def erase(
     invoiced_quotes = select(FinanceInvoice.quote_id).where(
         FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id.is_not(None)
     )
-    if deal_ids:
-        await db.execute(
-            update(CrmQuote)
-            .where(
-                CrmQuote.tenant_id == tenant_id,
-                CrmQuote.deal_id.in_(deal_ids),
-                CrmQuote.id.not_in(invoiced_quotes),
-            )
-            .values(
-                bill_to={},
-                ship_to=None,
-                accepted_by_name=None,
-                accepted_contact=None,
-                acceptance_ip=None,
-                acceptance_ua=None,
-            )
-        )
+    blobs += await quotes_privacy.erase_customer(db, tenant_id, deal_ids, invoiced_quotes)
     erased_at = now()
     r.erasure = {
         "at": erased_at.isoformat(),
@@ -1396,9 +1423,5 @@ async def erase(
             await blobstore.delete(key)
         except OSError:
             pass
-    for key in files:
-        try:
-            os.remove(os.path.join(UPLOAD_DIR, key))
-        except OSError:
-            pass
+    remove_files_after_commit(db, files)
     return await _out_one(db, r)

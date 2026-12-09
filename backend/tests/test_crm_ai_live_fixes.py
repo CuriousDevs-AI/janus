@@ -475,3 +475,50 @@ def test_record_numbers_without_a_hash_are_understood() -> None:
         assert found and found.groups() == want, text
     for text in ("a deal 5 lakh big", "lead 3 days old", "deal 2 crore"):
         assert action_rules.REF_BARE.search(text) is None, text
+
+
+async def test_a_proposal_answer_never_says_the_change_was_made(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "Meena Rao", "9876500221")
+    replies: list[httpx.Response] = []
+    provider_transport(monkeypatch, lambda request: replies.pop(0))
+    await _key(client, owner)
+    # Whatever the model says (done, "1 lead updated", "is now"), the answer is the proposal.
+    for said in (
+        "The email address for Meena Rao has been set to meena@rao.in and is ready for "
+        "your approval. I've updated the lead.",
+        "**Summary:** 1 lead updated.",
+        "Done! The email is now meena@rao.in. I've gone ahead and updated the email address.",
+    ):
+        replies += [
+            _tool_call(
+                "propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1
+            ),
+            _said(said),
+        ]
+        asked = await client.post(
+            f"/v1/crm/ai/records/lead/{lead['id']}/ask",
+            headers=owner.headers,
+            json={"question": "Update the email of this lead to meena@rao.in"},
+        )
+        assert asked.status_code == 200, asked.text
+        found = asked.json()
+        assert found["mode"] == "ai" and [p["kind"] for p in found["proposals"]] == ["update_lead"]
+        assert found["answer"] == "Ready for you to approve: Update Meena Rao: email"
+    replies += [
+        _tool_call("propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1),
+        _said("Email changed to meena@rao.in."),
+    ]
+    main = await _ask(client, owner.headers, "Update the email of Meena Rao to meena@rao.in")
+    assert main["answer"] == "Ready for you to approve: Update Meena Rao: email"
+    stored = await _rows(
+        admin_engine,
+        "SELECT c.email FROM leads l JOIN contacts c ON c.id = l.contact_id WHERE l.id = :i",
+        i=int(lead["id"]),
+    )
+    assert stored == [(None,)]

@@ -30,7 +30,13 @@ from janus_api.core.security import digest, now
 from janus_api.core.tenancy import set_context
 from janus_api.org.models import Membership, Role, Team, TeamMember, Tenant
 from janus_api.sso.models import ScimLink, ScimToken
-from janus_api.sso.service import end_sessions, scim_base_url, settings_row
+from janus_api.sso.service import (
+    email_domain,
+    end_sessions,
+    scim_base_url,
+    settings_row,
+    verified_domains,
+)
 
 router = APIRouter(prefix="/scim/v2", tags=["SCIM provisioning"])
 
@@ -58,7 +64,7 @@ def scim_json(body: dict[str, Any], status: int = 200) -> JSONResponse:
 # --- Authentication ----------------------------------------------------------------------------
 
 
-async def scim_tenant(db: Db, credentials: Credentials) -> int:
+async def scim_tenant(db: Db, credentials: Credentials, request: Request) -> int:
     if credentials is None or not credentials.credentials:
         raise ScimError(401, "A bearer token is required.")
     token_hash = digest(credentials.credentials)
@@ -67,6 +73,8 @@ async def scim_tenant(db: Db, credentials: Credentials) -> int:
         raise ScimError(401, "This token is not valid or was revoked.")
     await set_context(db, tenant_id=int(tenant_id))
     token = await db.scalar(select(ScimToken).where(ScimToken.token_hash == token_hash))
+    # Who made the token decides what it may change (an Owner, or not: see _by_owner).
+    request.state.scim_token_maker = token.created_by if token is not None else None
     if token is not None and (
         token.last_used_at is None or (now() - token.last_used_at).total_seconds() > 300
     ):
@@ -202,14 +210,40 @@ def _email_from(body: dict[str, Any]) -> str:
     return address.casefold()
 
 
+async def _by_owner(db: AsyncSession, tenant_id: int, request: Request) -> bool:
+    """Whether the token in use was made by someone who is an Owner of this company now."""
+    maker = getattr(request.state, "scim_token_maker", None)
+    if maker is None:
+        return False
+    role = await db.scalar(
+        select(Role.name)
+        .join(Membership, Membership.role_id == Role.id)
+        .where(
+            Membership.tenant_id == tenant_id,
+            Membership.user_id == maker,
+            Membership.status == "active",
+        )
+    )
+    return role == "owner"
+
+
 async def _set_active(
-    db: AsyncSession, tenant_id: int, user: User, member: Membership, active: bool
+    db: AsyncSession,
+    tenant_id: int,
+    user: User,
+    member: Membership,
+    active: bool,
+    request: Request,
 ) -> None:
     from janus_api.auth.service import account_is_active
     from janus_api.org.service import ensure_other_owner
 
     if active == (member.status == "active"):
         return
+    role = await db.get(Role, member.role_id)
+    if role is not None and role.name == "owner" and not await _by_owner(db, tenant_id, request):
+        # As in People & Access: only an Owner changes another Owner.
+        raise ScimError(403, "Only a token made by an Owner can switch an Owner on or off.")
     if active:
         if not await account_is_active(db, user.id):
             raise ScimError(409, "This Janus account was deleted and cannot be switched on.")
@@ -221,7 +255,6 @@ async def _set_active(
             details={"membership_id": member.id, "status": "active", "via": "scim"},
         )
         return
-    role = await db.get(Role, member.role_id)
     if role is not None and role.name == "owner":
         try:
             await ensure_other_owner(db, tenant_id, member.id)
@@ -324,6 +357,14 @@ async def create_user(request: Request, tenant_id: Company, db: Db) -> JSONRespo
     body = await _body(request)
     address = _email_from(body)
     active = _truthy(body.get("active", True))
+    # The company's identity provider speaks only for addresses on the company's own domains.
+    if email_domain(address) not in await verified_domains(db, tenant_id):
+        raise ScimError(
+            400,
+            f"{address} is not on one of your company's verified domains. Verify the domain"
+            " under Sign-in & security, or invite the person instead.",
+            "invalidValue",
+        )
     await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
     user = await db.scalar(select(User).where(User.email == address))
     if user is not None and user.deleted_at is not None:
@@ -334,19 +375,25 @@ async def create_user(request: Request, tenant_id: Company, db: Db) -> JSONRespo
         )
     ):
         raise ScimError(409, "This person is already a member of this company.", "uniqueness")
+    if user is not None:
+        # Someone who already has a Janus account (often with another company) joins only by
+        # accepting an invitation, never by the IdP alone.
+        raise ScimError(
+            409,
+            "This person already has a Janus account. Invite them from People & Access; they"
+            " join when they accept.",
+            "uniqueness",
+        )
     if active:
         await billing.check_room(db, tenant_id)
-    via = "linked"
-    if user is None:
-        user = await new_account(
-            db,
-            _name_from(body, address.split("@", 1)[0]),
-            address,
-            secrets.token_urlsafe(32),
-            verified=True,
-        )
-        await set_context(db, tenant_id=tenant_id)
-        via = "scim"
+    user = await new_account(
+        db,
+        _name_from(body, address.split("@", 1)[0]),
+        address,
+        secrets.token_urlsafe(32),
+        verified=True,
+    )
+    await set_context(db, tenant_id=tenant_id)
     settings = await settings_row(db, tenant_id)
     role_id = settings.jit_role_id or (await system_role(db, "agent")).id
     member = Membership(
@@ -363,7 +410,7 @@ async def create_user(request: Request, tenant_id: Company, db: Db) -> JSONRespo
             kind="user",
             local_id=user.id,
             external_id=str(body.get("externalId") or "")[:300],
-            created_via=via,
+            created_via="scim",
         )
     )
     await db.flush()
@@ -389,7 +436,7 @@ async def replace_user(user_id: str, request: Request, tenant_id: Company, db: D
         )
     await _rename(db, tenant_id, user, _name_from(body, user.name))
     await _set_external(db, tenant_id, "user", user.id, body.get("externalId"), "linked")
-    await _set_active(db, tenant_id, user, member, _truthy(body.get("active", True)))
+    await _set_active(db, tenant_id, user, member, _truthy(body.get("active", True)), request)
     await db.flush()
     return scim_json(_user_resource(user, member, await _link(db, tenant_id, "user", user.id)))
 
@@ -417,7 +464,7 @@ async def patch_user(user_id: str, request: Request, tenant_id: Company, db: Db)
             if op == "remove" and field != "externalid":
                 continue
             if field == "active":
-                await _set_active(db, tenant_id, user, member, _truthy(item))
+                await _set_active(db, tenant_id, user, member, _truthy(item), request)
             elif field in ("displayname", "name.formatted"):
                 await _rename(db, tenant_id, user, str(item or "").strip()[:120])
             elif field in ("name.givenname", "name.familyname", "name"):
@@ -444,10 +491,10 @@ async def patch_user(user_id: str, request: Request, tenant_id: Company, db: Db)
 
 
 @router.delete("/Users/{user_id}", status_code=204)
-async def delete_user(user_id: str, tenant_id: Company, db: Db) -> Response:
+async def delete_user(user_id: str, request: Request, tenant_id: Company, db: Db) -> Response:
     """Switches the membership off; the account and everything it did stay."""
     user, member = await _member(db, tenant_id, user_id)
-    await _set_active(db, tenant_id, user, member, False)
+    await _set_active(db, tenant_id, user, member, False, request)
     return Response(status_code=204)
 
 

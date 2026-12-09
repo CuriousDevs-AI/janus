@@ -19,6 +19,26 @@ test.describe("A customer's order moves from Sales to Operations to Finance", ()
     await priya.context.close();
   });
 
+  test("Vikram makes a website form for enquiries and renames it", async ({ browser }) => {
+    const vikram = await signIn(browser, "vikram");
+    await open(vikram.page, "/plugins?workspace=business&plugin=website_form");
+    await vikram.page.getByRole("button", { name: "New Form" }).click();
+    const dialog = vikram.page.getByRole("dialog");
+    await dialog.locator("input").first().fill("Website enquiry");
+    await dialog.getByPlaceholder("e.g. contact-us").fill(`enquiry-${Date.now()}`);
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expectToast(vikram.page, /Form created/);
+    const made = (await api("vikram", "GET", "/web-forms")).find((form: { name: string }) => form.name === "Website enquiry");
+    expect(made.active).toBe(true);
+    await vikram.page.locator("tr", { hasText: "Website enquiry" }).getByRole("button", { name: "Edit" }).click();
+    await expect(dialog.getByPlaceholder("e.g. contact-us")).toBeDisabled();
+    await dialog.locator("input").first().fill("Website enquiry (Surat)");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expectToast(vikram.page, /Form updated/);
+    expectNoProblems(vikram);
+    await vikram.context.close();
+  });
+
   test("Rohan, a teammate, does not see Priya's lead, but their manager Arjun does", async () => {
     await api("vikram", "POST", "/teams", { name: "Sales", description: "Sales team" });
     const teams = await api("vikram", "GET", "/teams");
@@ -114,8 +134,11 @@ test.describe("A customer's order moves from Sales to Operations to Finance", ()
     await field(dialog, "Quantity 1").fill("500");
     await field(dialog, "Rate 1").fill("170");
     await choose(dialog, "GST rate 1", /5%/);
-    await dialog.getByRole("button", { name: "Create invoice" }).click();
+    // A double click books one invoice, not two.
+    await dialog.getByRole("button", { name: "Create invoice" }).dblclick();
     await expectToast(vikram.page, /Invoice INV-.* created/);
+    const raised = (await api("vikram", "GET", "/finance/invoices")).filter((item: { customer_company: string }) => item.customer_company === "Agarwal Garments");
+    expect(raised).toHaveLength(1);
 
     await open(vikram.page, workspaceUrl(FIN, "invoices"));
     await expectVisibleText(vikram.page, "Agarwal Garments");

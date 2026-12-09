@@ -229,6 +229,57 @@ async def test_only_admins_manage_keys_and_a_key_follows_its_maker(
     assert left.status_code == 401 and left.json()["error"]["code"] == "api_key_owner_left"
 
 
+async def test_a_key_never_does_more_than_its_maker_may_in_the_app(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "Settings desk", "permissions": ["settings:manage", "leads:read_own"]},
+    )
+    assert role.status_code == 201, role.text
+    desk = await accept_new(
+        client, await invite(client, mailbox, owner, "desk@example.com", "Settings desk")
+    )
+    offered = (await client.get("/v1/developers/overview", headers=desk)).json()["scopes"]
+    assert [s["id"] for s in offered] == [
+        "leads:read",
+        "deals:read",
+        "customers:read",
+        "tasks:read",
+        "quotes:read",
+    ]
+    refused = await client.post(
+        "/v1/developers/keys",
+        headers=desk,
+        json={"name": "Desk", "scopes": ["leads:read", "leads:write"]},
+    )
+    assert refused.status_code == 403 and "leads:write" in refused.json()["error"]["message"]
+    made = await client.post(
+        "/v1/developers/keys", headers=desk, json={"name": "Desk", "scopes": ["leads:read"]}
+    )
+    assert made.status_code == 201, made.text
+    key = made.json()["key"]
+    assert (await client.get("/public/v1/leads", headers=_auth(key))).status_code == 200
+
+    # The role loses CRM access: the key it made is refused, and no new key may read leads.
+    changed = await client.patch(
+        f"/v1/roles/{role.json()['id']}",
+        headers=owner.headers,
+        json={"permissions": ["settings:manage"]},
+    )
+    assert changed.status_code == 200, changed.text
+    now_refused = await client.get("/public/v1/leads", headers=_auth(key))
+    assert now_refused.status_code == 403
+    assert now_refused.json()["error"]["code"] == "insufficient_scope"
+    assert (await client.get("/v1/developers/overview", headers=desk)).json()["scopes"] == []
+    again = await client.post(
+        "/v1/developers/keys", headers=desk, json={"name": "Desk 2", "scopes": ["leads:read"]}
+    )
+    assert again.status_code == 403
+
+
 async def test_rate_limit_and_openapi(
     client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -25,9 +25,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSession } from "@/components/auth/session-provider";
 import { useAppStore } from "@/lib/stores/app-store";
-import { assignSupportTicket, createSupportTicket, syncSupportTickets } from "@/lib/ticket-records";
+import { assignSupportTicket, createSupportTicket, syncSupportTickets, withServerState, type ServerTicket } from "@/lib/ticket-records";
 import { useApi } from "@/lib/api/use-api";
-import { api, message } from "@/lib/api/client";
+import { apiPage, message } from "@/lib/api/client";
+import { ListPager, useCursorPages } from "@/components/crm/list-paging";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { Lead } from "@/lib/api/types";
 import { customersFromLeads } from "@/lib/customers-from-leads";
 import { useRenewalsStore } from "@/lib/stores/renewals-store";
@@ -412,9 +414,13 @@ const ticketSchema = z.object({
 });
 type TicketFormValues = z.infer<typeof ticketSchema>;
 
+interface TicketCounts { open: number; escalated: number; resolved: number }
+
+const TICKETS_PER_PAGE = 50;
+
 function TicketsView() {
-  const allTickets = useAppStore((s) => s.tickets);
-  const tickets = allTickets;
+  // Conversations and SLA timers are kept on this screen only; the list itself comes from the server.
+  const screenTickets = useAppStore((s) => s.tickets);
   const leadsApi = useApi<Lead[]>("/leads?limit=100&after_id=0");
   const membersApi = useApi<{ id: number; name: string }[]>("/team/people");
   const customers = React.useMemo(() => customersFromLeads(leadsApi.data ?? []), [leadsApi.data]);
@@ -424,15 +430,33 @@ function TicketsView() {
     return map;
   }, [membersApi.data]);
   const router = useRouter();
-  React.useEffect(() => {
-    syncSupportTickets().catch((error: unknown) => toast.error(message(error)));
-  }, []);
 
   const [query, setQuery] = React.useState("");
+  const [search, setSearch] = React.useState("");
+  React.useEffect(() => {
+    if (query.trim() === search) return;
+    const timer = setTimeout(() => setSearch(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query, search]);
   const [status, setStatus] = React.useState<"all" | TicketStatus>("all");
   // "N urgent or high-priority tickets open" on the Business Overview opens those tickets (?priority=urgent).
   const params = useSearchParams();
   const [urgentOnly, setUrgentOnly] = React.useState(() => params.get("priority") === "urgent");
+
+  // The server pages, searches and filters every ticket the company has; this page shows what it sent.
+  const filters = new URLSearchParams({ ...(search ? { q: search } : {}), ...(status !== "all" ? { status } : {}), ...(urgentOnly ? { urgent: "true" } : {}) }).toString();
+  const pages = useCursorPages(filters);
+  const pageKey = `${filters}|${pages.after}`;
+  const [page, setPage] = React.useState<{ key: string; rows: ServerTicket[]; total: number | null; error?: string } | null>(null);
+  const [version, setVersion] = React.useState(0);
+  React.useEffect(() => {
+    const controller = new AbortController();
+    apiPage<ServerTicket>(`/support/tickets?limit=${TICKETS_PER_PAGE}${pages.after !== "0" ? `&after_id=${pages.after}` : ""}${filters ? `&${filters}` : ""}`, { signal: controller.signal })
+      .then(({ rows, total }) => { if (!controller.signal.aborted) setPage({ key: pageKey, rows, total }); })
+      .catch((error: unknown) => { if (!controller.signal.aborted) setPage({ key: pageKey, rows: [], total: null, error: message(error) }); });
+    return () => controller.abort();
+  }, [pageKey, pages.after, filters, version]);
+  const counts = useApi<TicketCounts>("/support/tickets/summary");
   const [createOpen, setCreateOpen] = React.useState(false);
 
   const {
@@ -447,25 +471,26 @@ function TicketsView() {
   const customerId = useWatch({ control, name: "customerId" });
   const priority = useWatch({ control, name: "priority" });
 
-  const rows = tickets
-    .map((t) => ({ ticket: t, customer: customers.find((c) => c.id === t.customerId) }))
-    .filter((r) => status === "all" || r.ticket.status === status)
-    .filter((r) => !urgentOnly || (!closed(r.ticket) && (r.ticket.priority === "urgent" || r.ticket.priority === "high")))
-    .filter((r) => {
-      if (!query) return true;
-      const q = query.toLowerCase();
-      return r.ticket.subject.toLowerCase().includes(q) || (r.customer?.name.toLowerCase().includes(q) ?? false) || r.ticket.number.includes(q);
-    })
-    .sort((a, b) => (a.ticket.updatedAt < b.ticket.updatedAt ? 1 : -1));
+  const rows = React.useMemo(() => {
+    const onScreen = new Map(screenTickets.map((t) => [t.id, t]));
+    return (page?.rows ?? []).map((row) => {
+      const ticket = withServerState(row, onScreen.get(row.external_key));
+      return { ticket, customer: customers.find((c) => c.id === ticket.customerId), customerName: row.customer };
+    });
+  }, [page, screenTickets, customers]);
+  const loading = page?.key !== pageKey;
+  const filtered = Boolean(search || status !== "all" || urgentOnly);
 
-  const openCount = tickets.filter((t) => t.status === "open" || t.status === "in_progress").length;
-  const breachedCount = tickets.filter((t) => !closed(t) && slaState(t) === "breached").length;
-  const escalatedCount = tickets.filter((t) => t.status === "escalated").length;
-  const resolvedCount = tickets.filter((t) => closed(t)).length;
+  const openCount = counts.data?.open ?? 0;
+  // SLA timers are kept on this screen only, so breaches are counted from the tickets here.
+  const breachedCount = screenTickets.filter((t) => !closed(t) && slaState(t) === "breached").length;
+  const escalatedCount = counts.data?.escalated ?? 0;
+  const resolvedCount = counts.data?.resolved ?? 0;
 
   async function onCreate(values: TicketFormValues) {
     const { id, error } = await createSupportTicket({
       customerId: values.customerId,
+      customerName: customers.find((c) => c.id === values.customerId)?.name,
       subject: values.subject,
       description: values.description,
       priority: values.priority as TicketPriority,
@@ -518,15 +543,24 @@ function TicketsView() {
       </div>
       {urgentOnly ? <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Showing open urgent and high-priority tickets.<button type="button" className="text-accent hover:underline" onClick={() => setUrgentOnly(false)}>Show all tickets</button></p> : null}
 
-      {rows.length === 0 ? (
+      {page?.error ? (
         <EmptyState
           icon={LifeBuoy}
-          title={tickets.length === 0 ? "No tickets" : "No tickets match"}
-          description={tickets.length === 0 ? "Support issues will appear here as customers reach out." : "Try a different search term or status filter."}
+          title="Tickets could not be loaded"
+          description={page.error}
+          action={<Button size="sm" variant="secondary" onClick={() => setVersion((v) => v + 1)}>Try again</Button>}
+        />
+      ) : !page ? (
+        <Card><CardContent className="flex flex-col gap-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-8 w-full" />)}</CardContent></Card>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={LifeBuoy}
+          title={filtered ? "No tickets match" : "No tickets"}
+          description={filtered ? "Try a different search term or status filter." : "Support issues will appear here as customers reach out."}
         />
       ) : (
         <Card>
-          <CardContent className="overflow-x-auto p-0">
+          <CardContent className={cn("overflow-x-auto p-0", loading && "opacity-60")}>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -541,7 +575,7 @@ function TicketsView() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map(({ ticket, customer }) => {
+                {rows.map(({ ticket, customer, customerName }) => {
                   const assigneeName = membersByServerId.get(ticket.assigneeId ?? "");
                   return (
                     <TableRow key={ticket.id} className="cursor-pointer" onClick={() => router.push(`/tickets/${ticket.id}?workspace=customer-support`)}>
@@ -553,7 +587,7 @@ function TicketsView() {
                             <p className="font-medium text-foreground leading-tight">{customer.name}</p>
                             <p className="text-[11px] leading-tight text-muted-foreground">{customer.companyId}</p>
                           </div>
-                        </div> : <span className="text-muted-foreground">Not recorded</span>}
+                        </div> : customerName ? <p className="font-medium text-foreground">{customerName}</p> : <span className="text-muted-foreground">Not recorded</span>}
                       </TableCell>
                       <TableCell className="max-w-[240px] truncate text-muted-foreground">{ticket.subject}</TableCell>
                       <TableCell><TicketPriorityBadge priority={ticket.priority} /></TableCell>
@@ -575,6 +609,16 @@ function TicketsView() {
               </TableBody>
             </Table>
           </CardContent>
+          <ListPager
+            page={pages.page}
+            perPage={TICKETS_PER_PAGE}
+            shown={rows.length}
+            total={page.total}
+            noun={["ticket", "tickets"]}
+            onPrev={pages.prev}
+            onNext={() => pages.next(page.rows[page.rows.length - 1].id)}
+            nextDisabled={loading}
+          />
         </Card>
       )}
 

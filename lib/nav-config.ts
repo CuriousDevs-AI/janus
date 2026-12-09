@@ -49,24 +49,73 @@ import {
   Workflow,
 } from "lucide-react";
 import type { WorkspaceId } from "@/lib/workspace-config";
+import { managesBusiness, seesBusiness } from "@/lib/access";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 
 export interface NavItem {
   label: string;
   href: string;
   icon: LucideIcon | React.ComponentType<{ className?: string }>;
-  requiredPermission?: string;
+  /** The permission the page checks; with a list, any one of them opens it. */
+  requiredPermission?: string | string[];
   /** Only in the preview; on real accounts this lives elsewhere (Engage is in Team Chat). */
   demoOnly?: boolean;
   /** Always visible in the sidebar — cannot be hidden by the user. */
   essential?: boolean;
   /** Other pages that live under this item and light it (Products under Quote Settings). */
   alsoFor?: string[];
+  /** The server allows the company's Owner alone (by role, not a permission): only they see it listed. */
+  ownerOnly?: boolean;
+}
+
+/** Whether someone with these permissions sees a menu item that needs `required`. */
+export function mayOpenItem(required: NavItem["requiredPermission"], permissions: string[]) {
+  if (!required || permissions.includes("*")) return true;
+  return (Array.isArray(required) ? required : [required]).some((permission) => permissions.includes(permission));
+}
+
+/** Whether a menu (sidebar, ⌘K) lists the item for this person. Opened by address, a page still
+ * says why it refuses someone; the menu just doesn't offer what would only refuse them. */
+export function listsItem(item: NavItem, session: { permissions: string[]; role: string }) {
+  if (item.demoOnly || !mayOpenItem(item.requiredPermission, session.permissions)) return false;
+  return !item.ownerOnly || session.role === "owner" || session.permissions.includes("*");
 }
 
 export interface NavSection {
   title: string;
   items: NavItem[];
+}
+
+/**
+ * The menu item a page belongs to: the page is its page (or one that lives under it) and every
+ * parameter in its link is on the page; parameters a page adds itself (a chat, an open task, a
+ * tab, filters) do not count against it. When two items fit (Quotes and Quote Settings, HR
+ * Overview and Employees) the most specific one wins.
+ */
+export function navItemFor(sections: NavSection[], pathname: string, searchParams: { get(key: string): string | null }): NavItem | undefined {
+  const under = (path: string) => pathname === path || pathname.startsWith(`${path}/`);
+  const ignored = new Set(["workspace", "period", "company", "preview", "add"]);
+  function score(item: NavItem): number {
+    const [itemPath, itemQuery] = item.href.split("?");
+    // A page that lives under the item (Products under Quote Settings) belongs to it.
+    const also = item.alsoFor?.find(under);
+    if (also) return also.length * 10;
+    if (!under(itemPath)) return -1;
+    let matched = 0;
+    for (const [key, value] of new URLSearchParams(itemQuery ?? "").entries()) {
+      if (ignored.has(key)) continue;
+      if (searchParams.get(key) !== value) return -1;
+      matched += 1;
+    }
+    return itemPath.length * 10 + matched;
+  }
+  let best: NavItem | undefined;
+  let bestScore = -1;
+  for (const item of sections.flatMap((section) => section.items)) {
+    const itemScore = score(item);
+    if (itemScore > bestScore) { best = item; bestScore = itemScore; }
+  }
+  return best;
 }
 
 /** CRM navigation stays on the existing routes and is never duplicated. */
@@ -85,7 +134,8 @@ export function aiAutomationSection(workspace: WorkspaceId): NavSection {
       // The server's agent routes require agents:manage.
       { label: "AI Agents", href: at("/agents"), icon: Bot, requiredPermission: "agents:manage" },
       { label: "Knowledge", href: at("/knowledge"), icon: Database },
-      { label: "Workflows", href: at("/automations"), icon: Workflow, requiredPermission: "automations:manage" },
+      // Approvers (approvals:manage) see the runs waiting for them there.
+      { label: "Workflows", href: at("/automations"), icon: Workflow, requiredPermission: ["automations:manage", "approvals:manage"] },
       // Everyone sees their own part of it (how their AI answers did); ai:manage adds the company's.
       { label: "AI Dashboard", href: at("/evaluations"), icon: FlaskConical },
       { label: "AI Usage & Cost", href: at("/usage"), icon: Gauge, requiredPermission: "ai:manage" },
@@ -173,7 +223,7 @@ export const businessNavSections: NavSection[] = [
       // DPDP Act 2023: requests from the people in the CRM, the consent log and the public request form.
       { label: "Privacy & DPDP", href: "/business/privacy", icon: ShieldCheck, requiredPermission: "settings:manage" },
       // Full backups (now and scheduled), restore, and the sandbox company. The server allows the Owner alone.
-      { label: "Backups & sandbox", href: "/business/backups", icon: Database, requiredPermission: "workspaces:manage" },
+      { label: "Backups & sandbox", href: "/business/backups", icon: Database, requiredPermission: "workspaces:manage", ownerOnly: true },
       // Everything Janus connects to, connected once for the company; workspaces switch it on.
       { label: "Plugins", href: "/plugins?workspace=business", icon: Plug, requiredPermission: "sources:manage" },
       // API keys for the public REST API and outbound webhooks; its API docs page lives under it.
@@ -423,6 +473,16 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
     aiAutomationSection("it-infrastructure"),
   ],
 };
+
+/** Whether a person may open a Business Management page: the workspace, and the permission of the
+ * menu item the page belongs to. Other pages (setup, the AI key) are the Owner's and admins';
+ * /business and its old addresses (/business/overview) only lead on to a page that checks itself. */
+export function mayOpenBusinessPage(pathname: string, searchParams: { get(key: string): string | null }, permissions: string[]) {
+  if (!seesBusiness(permissions)) return false;
+  const item = navItemFor(businessNavSections, pathname, searchParams);
+  if (item) return mayOpenItem(item.requiredPermission, permissions);
+  return pathname === "/business" || pathname.startsWith("/business/") || managesBusiness(permissions);
+}
 
 export function getNavSectionsForWorkspace(workspaceId: WorkspaceId): NavSection[] {
   if (workspaceId === "crm-sales") return crmNavSections;

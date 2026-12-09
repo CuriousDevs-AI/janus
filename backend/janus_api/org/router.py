@@ -17,6 +17,9 @@ MemberReader = Annotated[
 ]
 SettingsManager = Annotated[Actor, Depends(require("settings:manage"))]
 RoleManager = Annotated[Actor, Depends(require("roles:manage"))]
+RoleReader = Annotated[
+    Actor, Depends(require_any("members:manage", "roles:manage", "settings:manage"))
+]
 Limit = Annotated[int, Query(ge=1, le=100)]
 AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
 
@@ -66,8 +69,10 @@ async def update_member(
 
 
 @router.get("/roles", response_model=list[schemas.RoleOut])
-async def roles(actor: CurrentActor, db: Db) -> list[schemas.RoleOut]:
-    """Janus's built-in roles, then the company's own, with how many people hold each."""
+async def roles(actor: RoleReader, db: Db) -> list[schemas.RoleOut]:
+    """Janus's built-in roles, then the company's own, with how many people hold each: for those
+    who give people roles or set up who may do what (People & Access, sign-in, custom objects).
+    Everyone else has their own role from /v1/me."""
     return await service.list_roles(db, actor.session.tenant_id)
 
 
@@ -178,7 +183,7 @@ async def delete_team(
 
 @router.get("/teams/{team_id}/members", response_model=list[schemas.MemberOut])
 async def team_members(
-    team_id: Identifier, actor: CurrentActor, db: Db, after_id: AfterId = 0, limit: Limit = 100
+    team_id: Identifier, actor: MemberManager, db: Db, after_id: AfterId = 0, limit: Limit = 100
 ) -> list[schemas.MemberOut]:
     return await service.list_team_members(db, actor.session.tenant_id, team_id, after_id, limit)
 

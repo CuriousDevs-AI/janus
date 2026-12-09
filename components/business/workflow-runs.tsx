@@ -67,7 +67,6 @@ export function WorkflowRuns({ workflowId, onChanged, onShowOnCanvas }: { workfl
   const [open, setOpen] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [rejecting, setRejecting] = React.useState<WorkflowRun | null>(null);
-  const [reason, setReason] = React.useState("");
   const PAGE = 50;
 
   const filters = React.useMemo(() => {
@@ -143,7 +142,7 @@ export function WorkflowRuns({ workflowId, onChanged, onShowOnCanvas }: { workfl
               {run.status === "failed" && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(run, "retry")}>{busy === run.id + "retry" ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}Retry</Button>}
               {run.status === "pending_approval" && canApprove && <>
                 <Button size="sm" disabled={busy !== null} onClick={() => void act(run, "approve")}><ThumbsUp className="size-3.5" />Approve</Button>
-                <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => { setReason(""); setRejecting(run); }}><ThumbsDown className="size-3.5" />Turn down</Button>
+                <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => setRejecting(run)}><ThumbsDown className="size-3.5" />Turn down</Button>
               </>}
               {["queued", "approved", "waiting", "pending_approval"].includes(run.status) && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void act(run, "cancel")}><Square className="size-3.5" />Cancel</Button>}
             </span>
@@ -166,12 +165,19 @@ export function WorkflowRuns({ workflowId, onChanged, onShowOnCanvas }: { workfl
         </li>;
       })}</ul>}
     {more && <Button variant="secondary" size="sm" className="justify-self-center" disabled={paging} onClick={() => void older()}>{paging && <Loader2 className="size-3.5 animate-spin" />}Show older runs</Button>}
-    <Dialog open={Boolean(rejecting)} onOpenChange={(value) => { if (!value) setRejecting(null); }}>
-      <DialogContent>
-        <DialogHeader><DialogTitle>Turn down this run?</DialogTitle><DialogDescription>Nothing after the approval step happens. Steps already done stay done.</DialogDescription></DialogHeader>
-        <div className="grid gap-1.5"><Label htmlFor="reject-reason">Why (optional, kept on the run)</Label><Textarea id="reject-reason" value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} /></div>
-        <DialogFooter><Button variant="secondary" onClick={() => setRejecting(null)}>Keep waiting</Button><Button onClick={() => { const run = rejecting; setRejecting(null); if (run) void act(run, "reject", { reason: reason.trim() }); }}>Turn down</Button></DialogFooter>
-      </DialogContent>
-    </Dialog>
+    {rejecting && <TurnDownDialog onClose={() => setRejecting(null)} onTurnDown={(reason) => { const run = rejecting; setRejecting(null); void act(run, "reject", { reason }); }} />}
   </section>;
+}
+
+/** Turning down a run waiting for approval: one dialog wherever it is decided, with the reason
+ * kept on the run. */
+export function TurnDownDialog({ onClose, onTurnDown }: { onClose: () => void; onTurnDown: (reason: string) => void }) {
+  const [reason, setReason] = React.useState("");
+  return <Dialog open onOpenChange={(value) => { if (!value) onClose(); }}>
+    <DialogContent>
+      <DialogHeader><DialogTitle>Turn down this run?</DialogTitle><DialogDescription>Nothing after the approval step happens. Steps already done stay done.</DialogDescription></DialogHeader>
+      <div className="grid gap-1.5"><Label htmlFor="reject-reason">Why (optional, kept on the run)</Label><Textarea id="reject-reason" value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} /></div>
+      <DialogFooter><Button variant="secondary" onClick={onClose}>Keep waiting</Button><Button onClick={() => onTurnDown(reason.trim())}>Turn down</Button></DialogFooter>
+    </DialogContent>
+  </Dialog>;
 }

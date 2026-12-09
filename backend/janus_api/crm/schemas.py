@@ -513,6 +513,8 @@ class LeadEvent(BaseModel):
     userName: str | None = None
     details: dict[str, str | int | bool]
     createdAt: datetime
+    # The change in words where the screen cannot make them from the details (an assignment).
+    summary: str = ""
 
 
 class NoteIn(BaseModel):
@@ -1230,7 +1232,8 @@ class RepAttainmentOut(BaseModel):
     name: str
     targetAmount: str
     wonAmount: str
-    attainmentPct: str
+    # None when the person has no target for the month: nothing to measure against.
+    attainmentPct: str | None
     weightedPipeline: str
 
 
@@ -1515,6 +1518,9 @@ class CustomerSummaryOut(BaseModel):
     openDealValue: str
     needsAttention: int
     unassigned: int
+    # Open deals in the unassigned pool that the pipeline figures leave out (a rep's own view).
+    unassignedDeals: int = 0
+    unassignedDealValue: str = "0.00"
 
 
 class AccountIn(BaseModel):

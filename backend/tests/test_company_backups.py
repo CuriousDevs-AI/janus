@@ -221,17 +221,41 @@ async def test_backup_then_restore_into_a_new_company_keeps_counts_and_links(
         >= 3
     )
 
-    # Replacing this company's own records needs its name typed exactly.
-    wrong = await client.post(
-        f"/v1/business/backups/{backup['id']}/restore",
-        headers=owner.headers,
-        json={"mode": "replace", "confirmName": "mumbai traders"},
+    # The copy is marked as one, and its Owner closes it from here once they keep this company.
+    assert next(t for t in me["tenants"] if t["id"] == str(target))["restored"] is True
+    assert done["closable"] is True
+    close = f"/v1/business/backups/copies/{target}/close"
+    name = done["targetCompanyName"]
+    assert (
+        await client.post(close, headers=owner.headers, json={"confirmName": "x"})
+    ).status_code == 400
+    not_a_copy = f"/v1/business/backups/copies/{owner.tenant_id}/close"
+    refused = await client.post(not_a_copy, headers=owner.headers, json={"confirmName": "x"})
+    assert refused.status_code == 404
+    closed = await client.post(close, headers=owner.headers, json={"confirmName": name})
+    assert closed.status_code == 204, closed.text
+    me = (await client.get("/v1/me", headers=owner.headers)).json()
+    assert not any(t["id"] == str(target) and t["status"] == "active" for t in me["tenants"])
+    group = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    assert [c["id"] for c in group["companies"]] == [str(owner.tenant_id)]
+    assert await _counts(admin_engine, owner.tenant_id) == before
+
+    # Replacing this company's own records needs its name typed exactly and the password again.
+    url = f"/v1/business/backups/{backup['id']}/restore"
+    for typed, status in (
+        ({"confirmName": "mumbai traders", "password": PASSWORD}, 400),
+        ({"confirmName": "Mumbai Traders"}, 403),
+        ({"confirmName": "Mumbai Traders", "password": "wrong-password"}, 400),
+    ):
+        refused = await client.post(url, headers=owner.headers, json={"mode": "replace", **typed})
+        assert refused.status_code == status, refused.text
+    assert not await _rows(
+        admin_engine, "SELECT id FROM company_data_jobs WHERE kind = 'restore_replace'"
     )
-    assert wrong.status_code == 400
     replace = await client.post(
-        f"/v1/business/backups/{backup['id']}/restore",
+        url,
         headers=owner.headers,
-        json={"mode": "replace", "confirmName": "Mumbai Traders"},
+        json={"mode": "replace", "confirmName": "Mumbai Traders", "password": PASSWORD},
     )
     assert replace.status_code == 202, replace.text
     assert await jobs.data_once(worker, wait=True)
@@ -472,6 +496,25 @@ async def _back(client: httpx.AsyncClient, inside: Account, owner: Account) -> d
     )
     assert back.status_code == 200, back.text
     return {"Authorization": f"Bearer {back.json()['access_token']}"}
+
+
+async def test_the_worker_reads_people_names_but_never_their_sign_in_secrets(
+    admin_engine: AsyncEngine,
+) -> None:
+    rows = await _rows(
+        admin_engine,
+        "SELECT column_name, has_column_privilege('janus_worker', 'public.users', column_name, "
+        "'SELECT') FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = 'users'",
+    )
+    readable = {name for name, allowed in rows if allowed}
+    assert readable == {"id", "name", "email", "phone", "email_verified_at"}
+    assert not await _one(
+        admin_engine, "SELECT has_table_privilege('janus_worker', 'users', 'SELECT')"
+    )
+    assert not await _one(
+        admin_engine, "SELECT count(*) FROM company_backup_worker_grants WHERE object = 'users'"
+    )
 
 
 def test_ids_inside_json_are_translated_or_removed() -> None:

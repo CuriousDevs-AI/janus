@@ -149,6 +149,9 @@ class FieldPolicy:
 
 
 OPEN = FieldPolicy()
+# Someone with no active membership here (disabled, removed, or not known): every field their role
+# could hide is hidden, so a gap in who they are never shows more.
+CLOSED = FieldPolicy(dict.fromkeys(FIELD_KEYS, "hidden"))
 _current: ContextVar[FieldPolicy] = ContextVar("crm_field_policy", default=OPEN)
 
 
@@ -193,20 +196,20 @@ async def policy_for(db: AsyncSession, actor: Actor) -> FieldPolicy:
         )
     )
     if role_id is None:
-        return OPEN
+        return CLOSED
     rules = await rules_of(db, tenant_id, int(role_id))
     return FieldPolicy(rules) if rules else OPEN
 
 
 async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozenset[str]:
     """Fields hidden from this person by their role, outside a request (report builder, worker).
-    The Owner has everything."""
+    The Owner has everything; someone not an active member here, nothing."""
     return (await member_policy(db, tenant_id, user_id)).hidden
 
 
 async def member_policy(db: AsyncSession, tenant_id: int, user_id: int) -> FieldPolicy:
     """This person's field access from their role in this company, without a signed-in Actor.
-    The Owner has everything."""
+    The Owner has everything; someone not an active member here may see no hideable field."""
     row = (
         await db.execute(
             select(Membership.role_id, Role.name)
@@ -218,7 +221,9 @@ async def member_policy(db: AsyncSession, tenant_id: int, user_id: int) -> Field
             )
         )
     ).first()
-    if row is None or row.name == "owner":
+    if row is None:
+        return CLOSED
+    if row.name == "owner":
         return OPEN
     rules = await rules_of(db, tenant_id, int(row.role_id))
     return FieldPolicy(rules) if rules else OPEN
@@ -233,6 +238,7 @@ def _registry() -> dict[type, dict[str, str]]:
     from janus_api.crm import analytics_router as ar
     from janus_api.crm import quote_schemas as qs
     from janus_api.crm import schemas as s
+    from janus_api.crm import sequences_schemas as ss
 
     owner = {"ownerId": "owner", "ownerName": "owner"}
 
@@ -282,7 +288,7 @@ def _registry() -> dict[type, dict[str, str]]:
         s.CustomerListRow: {"phone": "phone", "email": "email", "dealValue": "amount", **owner},
         s.ContactLeadSummary: {"dealAmount": "amount"},
         s.ContactDetailOut: {"totalDealValue": "amount", "openDealValue": "amount"},
-        s.CustomerSummaryOut: {"openDealValue": "amount"},
+        s.CustomerSummaryOut: {"openDealValue": "amount", "unassignedDealValue": "amount"},
         s.DealStageTotal: {"amount": "amount", "unassignedAmount": "amount"},
         s.SplitOut: {"amount": "amount"},
         s.ForecastDeal: {"amount": "amount", "owner": "owner"},
@@ -350,6 +356,8 @@ def _registry() -> dict[type, dict[str, str]]:
             "discount": "discount",
         },
         qs.QuoteVersionOut: {"total": "amount"},
+        ss.QueueItem: {"phone": "phone"},
+        ss.EnrollmentOut: owner,
         qs.QuoteSummary: {"openValue": "amount", "acceptedThisMonthValue": "amount"},
     }
 
@@ -377,6 +385,7 @@ def _text_models() -> tuple[type, ...]:
     of their words."""
     from janus_api.crm import ai_record
     from janus_api.crm import schemas as s
+    from janus_api.crm import sequences_schemas as ss
 
     found: list[type] = [
         ai_record.BriefOut,
@@ -385,6 +394,8 @@ def _text_models() -> tuple[type, ...]:
         s.JourneyEvent,
         # Task subjects written by automations and AI can carry the deal's value ("… (₹7,50,000)").
         s.ActivityOut,
+        # A sequence's call and task steps were written with the customer's details filled in.
+        ss.QueueItem,
     ]
     try:
         from janus_api.crm.analytics_router import AssistantOut, DrillRowOut, HighlightOut
@@ -521,6 +532,12 @@ def _norm(key: str) -> str:
     return key.casefold().replace("_", "").replace("-", "")
 
 
+def field_of(name: str) -> str | None:
+    """The catalogue field a record key carries (`amount` for a deal's `amount`), if any."""
+    norm = _norm(name)
+    return next((key for key, names in _KEYS.items() if norm in names), None)
+
+
 def redact_keys(data: Any, hidden: frozenset[str]) -> Any:
     """`data` (dicts and lists, any depth) without keys that carry a hidden field."""
     if not hidden:
@@ -567,6 +584,48 @@ def scrub_text(text: str, hidden: frozenset[str]) -> str:
     if "gstin" in hidden:
         text = _GSTIN.sub("(GSTIN hidden)", text)
     return text
+
+
+# What a hidden value reads as where text stands in for it (sequence previews, audit details).
+HIDDEN_WORDS = {
+    "amount": "₹ (hidden)",
+    "phone": "(phone hidden)",
+    "email": "(email hidden)",
+    "owner": "(owner hidden)",
+}
+
+
+def contact_label(name: str | None, phone: str | None, email: str | None, fallback: str) -> str:
+    """A customer's name for a list, or their phone or email when they have none, unless that is
+    hidden from the asker: then `fallback` ("Lead #12")."""
+    hidden = current().hidden
+    return (
+        name
+        or (phone if "phone" not in hidden else None)
+        or (email if "email" not in hidden else None)
+        or fallback
+    )
+
+
+def hide_details(action: str, details: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
+    """An audit event's details with the values of hidden fields read as "Hidden". A change of
+    a hidden field (a deal's amount changed) hides its from and to as well."""
+    if not hidden or not details:
+        return details
+    names: set[str] = set()
+    for key in hidden:
+        names |= _KEYS.get(key, frozenset())
+    about_hidden = EVENT_ACTIONS.get(action) in hidden
+
+    def hides(key: str, value: Any) -> bool:
+        n = _norm(key)
+        if about_hidden and n in ("from", "to"):
+            return True
+        return n in names and not (
+            n in _COUNT_NAMES and isinstance(value, int) and not isinstance(value, bool)
+        )
+
+    return {k: "Hidden" if hides(k, v) else v for k, v in details.items()}
 
 
 def _scrub_all(data: Any, hidden: frozenset[str]) -> Any:

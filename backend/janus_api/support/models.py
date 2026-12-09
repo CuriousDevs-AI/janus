@@ -1,6 +1,15 @@
 from datetime import date
 
-from sqlalchemy import BigInteger, CheckConstraint, Date, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Date,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from janus_api.core.db import Base
@@ -17,6 +26,8 @@ class SupportTicket(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "external_key", name="uq_support_tickets_key"),
         UniqueConstraint("tenant_id", "number", name="uq_support_tickets_number"),
+        # The Tickets list filters by status and pages newest first.
+        Index("ix_support_tickets_tenant_status", "tenant_id", "status", "id"),
         CheckConstraint(
             "priority IN ('low', 'medium', 'high', 'urgent')", name="ck_support_tickets_priority"
         ),
@@ -31,6 +42,9 @@ class SupportTicket(Base):
     number: Mapped[str] = mapped_column(String(20))
     subject: Mapped[str] = mapped_column(String(200))
     description: Mapped[str | None] = mapped_column(Text)
+    # The customer's name as the screen showed it when the ticket was opened, so the Tickets list
+    # shows and searches it on the server, for tickets opened in any browser.
+    customer: Mapped[str | None] = mapped_column(String(200))
     priority: Mapped[str] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(20))
     assignee: Mapped[str | None] = mapped_column(String(64))

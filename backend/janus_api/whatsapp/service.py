@@ -16,6 +16,7 @@ from janus_api.auth.service import Actor
 from janus_api.core import blobstore, paging
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
+from janus_api.core.money import inr_exact, rupees_to_paise
 from janus_api.core.phones import phone_like
 from janus_api.core.security import cipher, digest, now, random_token
 from janus_api.core.tenancy import current_tenant
@@ -1803,7 +1804,7 @@ async def variables(db: AsyncSession, actor: Actor, conversation_id: int) -> dic
         "agent_first_name": me.split(" ")[0],
         "business": account.verified_name or "",
         "deal": deal.name if deal else "",
-        "deal_value": f"₹{deal.amount:,.2f}" if deal else "",
+        "deal_value": inr_exact(rupees_to_paise(deal.amount)) if deal else "",
     }
 
 

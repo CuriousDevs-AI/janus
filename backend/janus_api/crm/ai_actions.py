@@ -38,7 +38,7 @@ from janus_api.auth.service import Actor
 from janus_api.core import calendar as cal
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import crm_access, crm_workspace, schemas
+from janus_api.crm import crm_access, crm_workspace, field_security, schemas
 from janus_api.crm.analytics import LOST_LABELS
 from janus_api.crm.crm_access import CrmScope
 from janus_api.crm.models import Activity, Contact, CrmTag, Deal, Lead
@@ -758,6 +758,14 @@ class ActionOut(BaseModel):
     editable: list[EditableOut] = []
 
 
+def ready_to_approve(proposals: list[ActionOut]) -> str:
+    """The answer for a model's proposals, written from the proposals themselves: nothing has
+    changed until the person approves a card, and the model's own words may say otherwise."""
+    if len(proposals) == 1:
+        return f"Ready for you to approve: {proposals[0].summary}"
+    return "Ready for you to approve:\n" + "\n".join(f"- {p.summary}" for p in proposals)
+
+
 def _lapsed(row: AIAction) -> bool:
     return row.status in ("proposed", "failed") and row.expires_at <= now()
 
@@ -799,12 +807,25 @@ async def out(
 
 
 # ── Checking a proposal against what this person may do ──
+async def fields_allow(db: AsyncSession, asker: Asker, p: Any) -> None:
+    """Refuses (403) a change to a field this person's role may only read or not see, as the
+    same change by hand would be."""
+    locked = (await field_security.member_policy(db, asker.tenant_id, asker.user_id)).locked
+    if isinstance(p, UpdateLead) and p.email is not None and "email" in locked:
+        raise field_security.refuse("email")
+    if isinstance(p, AssignLead) and "owner" in locked:
+        raise field_security.refuse("owner")
+    if isinstance(p, CreateLead) and p.owner_id not in (None, asker.user_id) and "owner" in locked:
+        raise field_security.refuse("owner")
+
+
 async def check(db: AsyncSession, asker: Asker, kind: str, p: Any) -> None:
     """Refuses (422/403/404) a change this person could not make by hand right now. The same
     services check again when it runs; this keeps a card from offering what will fail."""
     why = may(asker, kind)
     if why:
         raise ApiError("forbidden", why, 403)
+    await fields_allow(db, asker, p)
     scope = asker.scope
     lead_id = getattr(p, "lead_id", None)
     deal_id = getattr(p, "deal_id", None)
@@ -936,6 +957,8 @@ async def approve(
     try:
         if why:
             raise ApiError("forbidden", why, 403)
+        # The role's field access may have changed since the card was made.
+        await fields_allow(db, asker, p)
         async with db.begin_nested():
             result = await execute(db, actor, row, p)
     except ApiError as error:

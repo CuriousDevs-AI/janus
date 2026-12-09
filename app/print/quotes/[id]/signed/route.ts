@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { sessionCookieNames } from "@/lib/session-cookies";
+import { signInFor } from "@/lib/sign-in-path";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 /**
@@ -11,7 +12,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/print/quotes
   const { id } = await ctx.params;
   if (!/^\d{1,18}$/.test(id)) return new Response("Not found", { status: 404 });
   const access = request.cookies.get(sessionCookieNames(request.url).accessCookie)?.value;
-  if (!access) return Response.redirect(new URL("/login", request.url), 303);
+  if (!access) return Response.redirect(new URL(signInFor(request.nextUrl.pathname + request.nextUrl.search), request.url), 303);
   const origin = process.env.JANUS_API_URL || "http://127.0.0.1:8000";
   const ip = clientIp((name) => request.headers.get(name));
   const upstream = await fetch(`${origin}/v1/quotes/${id}/signed-pdf`, {

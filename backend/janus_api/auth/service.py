@@ -1,11 +1,11 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import and_, func, select, text, update
+from sqlalchemy import and_, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
-from janus_api.auth import ip_allowlist, schemas, two_step
+from janus_api.auth import attempts, ip_allowlist, reach, schemas, two_step
 from janus_api.auth.models import (
     EmailChange,
     EmailVerification,
@@ -75,6 +75,36 @@ async def active_user(db: AsyncSession, user_id: int, *, lock: bool = False) -> 
     if user is None:
         raise ApiError("unauthorized", "Invalid or expired session.", 401)
     return user
+
+
+async def reauthenticate(
+    db: AsyncSession,
+    user_id: int,
+    tenant_id: int,
+    password: str,
+    code: str,
+    ip: str,
+    action: str,
+) -> None:
+    """The person's password again, and their 2-step code when they use 2-step sign-in."""
+    user = await active_user(db, user_id, lock=True)
+    ok = await verify_password(user.password_hash, password)
+    if ok and user.totp_enabled_at is not None:
+        if not code.strip():
+            raise ApiError("two_step_code_required", "Enter the code from your authenticator.", 400)
+        ok = two_step.check_code(user, code) is not None
+    if not ok:
+        record(
+            db,
+            "company.reauth_failed",
+            tenant_id=tenant_id,
+            user_id=user_id,
+            ip=ip,
+            details={"for": action},
+        )
+        error = ApiError("invalid_password", "That password or code is not right.", 400)
+        error.commit = True
+        raise error
 
 
 async def create_user(
@@ -186,33 +216,26 @@ async def login(
         # username, so guessing passwords for it is limited the same way.
         found = await db.scalar(select(User.email).where(User.username == address))
         address = found or address
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"login:{address}:{ip}"},
-    )
-    attempt = await db.scalar(
-        select(LoginAttempt).where(
-            LoginAttempt.email_hash == digest(address), LoginAttempt.ip == ip
-        )
-    )
-    if attempt is None:
-        attempt = LoginAttempt(email_hash=digest(address), ip=ip, failed_count=0)
-        db.add(attempt)
+    attempt = await attempts.for_address(db, address, ip)
     user = await db.scalar(
         select(User).where(User.email == address, User.deleted_at.is_(None)).with_for_update()
     )
     await set_context(db, user_id=user.id if user else None)
+    try:
+        await attempts.check(db, address, attempt, "passwords")
+    except ApiError as error:
+        record(
+            db,
+            "auth.login_failed",
+            user_id=user.id if user else None,
+            ip=ip,
+            details={"email_hash": digest(address), "reason": "too_many_attempts"},
+        )
+        error.commit = True
+        raise
     valid = await verify_password(user.password_hash if user else DUMMY_HASH, data.password)
-    locked = attempt.locked_until is not None and attempt.locked_until > now()
-    if locked or not valid or user is None:
-        if not locked:
-            if attempt.locked_until is not None:
-                attempt.failed_count = 0
-            attempt.failed_count += 1
-            attempt.locked_until = (
-                now() + timedelta(minutes=15) if attempt.failed_count >= 5 else None
-            )
-        attempt.updated_at = now()
+    if not valid or user is None:
+        attempts.failed(attempt)
         if user:
             user.failed_login_count, user.locked_until = attempt.failed_count, attempt.locked_until
         record(
@@ -482,6 +505,9 @@ async def reset_password(db: AsyncSession, data: schemas.ResetPassword, ip: str)
     user.password_hash = await hash_password(data.new_password)
     await invalidate_email_tokens(db, user.id)
     await revoke_sessions(db, user.id)
+    # Wrong guesses by others no longer keep the owner of the email out.
+    await db.execute(delete(LoginAttempt).where(LoginAttempt.email_hash == digest(user.email)))
+    user.failed_login_count, user.locked_until = 0, None
     record(db, "auth.password_reset", user_id=user.id, ip=ip)
     return schemas.Message(message="Password reset. Sign in again.")
 
@@ -661,13 +687,18 @@ async def change_email(
 async def switch_tenant(
     db: AsyncSession, actor: Actor, tenant_id: int, ip: str, device: str
 ) -> schemas.TokenPair:
+    if actor.session.via == "sso" and tenant_id != actor.session.tenant_id:
+        # The identity provider vouches for this person in its own company only.
+        raise reach.reauth_required()
     user = await active_user(db, actor.user.id, lock=True)
     await set_context(db, user_id=user.id, tenant_id=tenant_id)
     await org.membership(db, user.id, tenant_id)
-    actor.session.revoked_at = now()
     # A single sign-on is the company's own: another company that requires one asks for its own.
     same = actor.session.via == "sso" and tenant_id == actor.session.tenant_id
     pair = await issue_session(db, user, tenant_id, ip, device, via="sso" if same else "switch")
+    # Only once the new company has let the person in: a refusal that is recorded (and so
+    # committed) leaves them signed in where they were.
+    actor.session.revoked_at = now()
     record(db, "auth.tenant_switched", user_id=user.id, tenant_id=tenant_id, ip=ip)
     return pair
 

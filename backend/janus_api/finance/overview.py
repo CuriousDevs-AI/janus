@@ -5,11 +5,24 @@ Other modules read Finance through these functions, never its tables. Each runs 
 company's own context (the caller sets it), so row-level security applies.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import Numeric, and_, func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Date,
+    Numeric,
+    Select,
+    SQLColumnExpression,
+    String,
+    and_,
+    cast,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.names import document_key, party_key
@@ -163,48 +176,59 @@ async def money(db: AsyncSession, tenant_id: int, today: date) -> Money:
     )
 
 
+async def _figures(db: AsyncSession, *queries: Select[Any]) -> Sequence[Any]:
+    """Several one-value queries in one round trip: the Portfolio reads these for every company
+    and period, and one query each would be a long row of round trips."""
+    return (await db.execute(select(*(query.scalar_subquery() for query in queries)))).one()
+
+
 def _whole_months(start: date, end: date) -> int:
     return (end.year - start.year) * 12 + end.month - start.month - (end.day < start.day)
 
 
 async def flow(db: AsyncSession, tenant_id: int, start: date, end: date) -> Flow:
     """Invoiced and collected between two days, both included."""
-    invoiced = await db.scalar(
+    invoiced, collected, raised = await _figures(
+        db,
         select(func.coalesce(func.sum(FinanceInvoice.total_paise), 0)).where(
             FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.invoice_date.between(start, end)
-        )
-    )
-    collected = await db.scalar(
+        ),
         select(func.coalesce(func.sum(FinancePayment.amount_paise), 0)).where(
             FinancePayment.tenant_id == tenant_id, FinancePayment.paid_on.between(start, end)
-        )
-    )
-    raised = await db.scalar(
+        ),
         select(func.count(FinanceInvoice.id)).where(
             FinanceInvoice.tenant_id == tenant_id,
             FinanceInvoice.opening.is_(False),
             FinanceInvoice.invoice_date.between(start, end),
-        )
+        ),
     )
     return Flow(
         invoiced=int(invoiced or 0), collected=int(collected or 0), invoices=int(raised or 0)
     )
 
 
-async def pending_approvals(db: AsyncSession, tenant_id: int) -> dict[str, int]:
-    """Fund requests and credit notes waiting for a decision."""
+async def pending_approvals(db: AsyncSession, tenant_id: int, reader: int) -> dict[str, int]:
+    """Fund requests and credit notes waiting for a decision; of the credit notes, how many the
+    reader raised (the person who raised one may not decide it)."""
     funds = await db.scalar(
         select(func.count(FinanceFundRequest.id)).where(
             FinanceFundRequest.tenant_id == tenant_id,
             FinanceFundRequest.status.in_(("pending", "awaiting_finance")),
         )
     )
-    credit_notes = await db.scalar(
-        select(func.count(FinanceCreditNote.id)).where(
-            FinanceCreditNote.tenant_id == tenant_id, FinanceCreditNote.status == "pending"
+    credit_notes, raised = (
+        await db.execute(
+            select(
+                func.count(FinanceCreditNote.id),
+                func.count(FinanceCreditNote.id).filter(FinanceCreditNote.created_by == reader),
+            ).where(FinanceCreditNote.tenant_id == tenant_id, FinanceCreditNote.status == "pending")
         )
-    )
-    return {"funds": int(funds or 0), "credit_notes": int(credit_notes or 0)}
+    ).one()
+    return {
+        "funds": int(funds or 0),
+        "credit_notes": int(credit_notes or 0),
+        "credit_notes_raised": int(raised or 0),
+    }
 
 
 @dataclass(frozen=True)
@@ -224,65 +248,56 @@ class Books:
 
 async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Books:
     """Sales, costs and money paid out between two days, both included."""
-    taxable = await db.scalar(
+    taxable, credit_taxable, write_offs, bills, paid, topped = await _figures(
+        db,
         select(func.coalesce(func.sum(FinanceInvoice.taxable_paise), 0)).where(
             FinanceInvoice.tenant_id == tenant_id,
             FinanceInvoice.opening.is_(False),
             FinanceInvoice.invoice_date.between(start, end),
-        )
-    )
-    # Credit notes: the taxable share of each credit note is its amount times the invoice's
-    # taxable/total ratio, so a ₹10,000 CN on a ₹1,18,000 invoice (₹1,00,000 taxable) deducts
-    # ₹8,474.58 from net sales, not the full ₹10,000.  Write-offs use the raw amount (they are
-    # a cost, not a sales adjustment).
-    credit_taxable = int(
-        await db.scalar(
-            select(
-                func.coalesce(
-                    func.sum(
-                        func.round(
-                            FinanceCreditNote.amount_paise
-                            * FinanceInvoice.taxable_paise.cast(Numeric)
-                            / func.nullif(FinanceInvoice.total_paise, 0)
-                        )
-                    ),
-                    0,
-                )
-            )
-            .join(FinanceInvoice, FinanceInvoice.id == FinanceCreditNote.invoice_id)
-            .where(
-                FinanceCreditNote.tenant_id == tenant_id,
-                FinanceCreditNote.status == "approved",
-                FinanceCreditNote.kind == "credit",
-                FinanceInvoice.opening.is_(False),
-                FinanceCreditNote.noted_on.between(start, end),
+        ),
+        # Credit notes: the taxable share of each credit note is its amount times the invoice's
+        # taxable/total ratio, so a ₹10,000 CN on a ₹1,18,000 invoice (₹1,00,000 taxable)
+        # deducts ₹8,474.58 from net sales, not the full ₹10,000.  Write-offs use the raw amount
+        # (they are a cost, not a sales adjustment).
+        select(
+            func.coalesce(
+                func.sum(
+                    func.round(
+                        FinanceCreditNote.amount_paise
+                        * FinanceInvoice.taxable_paise.cast(Numeric)
+                        / func.nullif(FinanceInvoice.total_paise, 0)
+                    )
+                ),
+                0,
             )
         )
-        or 0
-    )
-    write_offs = int(
-        await db.scalar(
-            select(func.coalesce(func.sum(FinanceCreditNote.amount_paise), 0)).where(
-                FinanceCreditNote.tenant_id == tenant_id,
-                FinanceCreditNote.status == "approved",
-                FinanceCreditNote.kind == "write-off",
-                FinanceCreditNote.noted_on.between(start, end),
-            )
-        )
-        or 0
-    )
-    bills = await db.scalar(
+        .join(FinanceInvoice, FinanceInvoice.id == FinanceCreditNote.invoice_id)
+        .where(
+            FinanceCreditNote.tenant_id == tenant_id,
+            FinanceCreditNote.status == "approved",
+            FinanceCreditNote.kind == "credit",
+            FinanceInvoice.opening.is_(False),
+            FinanceCreditNote.noted_on.between(start, end),
+        ),
+        select(func.coalesce(func.sum(FinanceCreditNote.amount_paise), 0)).where(
+            FinanceCreditNote.tenant_id == tenant_id,
+            FinanceCreditNote.status == "approved",
+            FinanceCreditNote.kind == "write-off",
+            FinanceCreditNote.noted_on.between(start, end),
+        ),
         select(func.coalesce(func.sum(FinanceBill.amount_paise - FinanceBill.gst_paise), 0)).where(
             FinanceBill.tenant_id == tenant_id,
             FinanceBill.opening.is_(False),
             FinanceBill.bill_date.between(start, end),
-        )
-    )
-    paid = await db.scalar(
+        ),
         select(func.coalesce(func.sum(FinanceBillPayment.amount_paise), 0)).where(
             FinanceBillPayment.tenant_id == tenant_id,
             FinanceBillPayment.paid_on.between(start, end),
-        )
+        ),
+        select(func.coalesce(func.sum(FinancePettyCashTopUp.amount_paise), 0)).where(
+            FinancePettyCashTopUp.tenant_id == tenant_id,
+            FinancePettyCashTopUp.topped_on.between(start, end),
+        ),
     )
     # Expenses outside vendor bills (travel, office, repairs) are entered before GST and are a cost
     # at that amount; one paid from the bank leaves it with its GST (petty cash left the bank when
@@ -303,15 +318,9 @@ async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Boo
         for row in spent
         if row.paid_from == "bank"
     )
-    topped = await db.scalar(
-        select(func.coalesce(func.sum(FinancePettyCashTopUp.amount_paise), 0)).where(
-            FinancePettyCashTopUp.tenant_id == tenant_id,
-            FinancePettyCashTopUp.topped_on.between(start, end),
-        )
-    )
     return Books(
-        net_sales=int(taxable or 0) - credit_taxable,
-        costs=int(bills or 0) + write_offs + expenses,
+        net_sales=int(taxable or 0) - int(credit_taxable or 0),
+        costs=int(bills or 0) + int(write_offs or 0) + expenses,
         paid_out=int(paid or 0) + from_bank + int(topped or 0),
         paid_suppliers=int(paid or 0),
     )
@@ -459,6 +468,12 @@ class Gst:
         return self.output - self.credit_notes - self.input
 
 
+def _month_of(day: Any) -> Any:
+    """The first of the day's month, as a date: date_trunc alone gives a timestamp with time
+    zone, which reads as the evening before in UTC."""
+    return cast(func.date_trunc("month", day), Date)
+
+
 async def _gst_by_month(
     db: AsyncSession, tenant_id: int, start: date | None, end: date
 ) -> dict[date, Gst]:
@@ -469,16 +484,15 @@ async def _gst_by_month(
 
     figures: dict[date, dict[str, int]] = {}
 
-    def add(month: Any, **values: Any) -> None:
-        day = month.date() if hasattr(month, "date") else month
+    def add(month: date, **values: Any) -> None:
         row = figures.setdefault(
-            day, {"output": 0, "credit": 0, "input": 0, "blocked": 0, "bare": 0}
+            month, {"output": 0, "credit": 0, "input": 0, "blocked": 0, "bare": 0}
         )
         for key, value in values.items():
             row[key] += int(value or 0)
 
     invoice_gst = FinanceInvoice.cgst_paise + FinanceInvoice.sgst_paise + FinanceInvoice.igst_paise
-    month = func.date_trunc("month", FinanceInvoice.invoice_date)
+    month = _month_of(FinanceInvoice.invoice_date)
     for first, paise in (
         await db.execute(
             select(month, func.sum(invoice_gst))
@@ -491,7 +505,7 @@ async def _gst_by_month(
         )
     ).all():
         add(first, output=paise)
-    month = func.date_trunc("month", FinanceCreditNote.noted_on)
+    month = _month_of(FinanceCreditNote.noted_on)
     share = func.round(
         FinanceCreditNote.amount_paise
         * invoice_gst.cast(Numeric)
@@ -512,7 +526,7 @@ async def _gst_by_month(
         )
     ).all():
         add(first, credit=paise)
-    month = func.date_trunc("month", FinanceBill.bill_date)
+    month = _month_of(FinanceBill.bill_date)
     for first, taken, blocked, bare in (
         await db.execute(
             select(
@@ -542,25 +556,29 @@ async def _gst_by_month(
     }
 
 
-async def gst(db: AsyncSession, tenant_id: int, start: date, end: date) -> Gst:
-    months = (await _gst_by_month(db, tenant_id, start, end)).values()
-    return Gst(
-        output=sum(m.output for m in months),
-        credit_notes=sum(m.credit_notes for m in months),
-        input=sum(m.input for m in months),
-        blocked=sum(m.blocked for m in months),
-        bills_without_gst=sum(m.bills_without_gst for m in months),
-    )
-
-
-async def gst_carried(db: AsyncSession, tenant_id: int, before: date) -> int:
+def _carried(months: dict[date, Gst], before: date) -> int:
     """Input credit left over from the months before `before` (a month's first day), carried
     into it: each month's credit beyond its GST charged is used against the next month's."""
     carry = 0
-    months = await _gst_by_month(db, tenant_id, None, before - timedelta(days=1))
-    for first in sorted(months):
+    for first in sorted(month for month in months if month < before):
         carry = max(0, carry - months[first].net)
     return carry
+
+
+NO_GST = Gst(output=0, credit_notes=0, input=0, blocked=0, bills_without_gst=0)
+
+
+async def gst_recent(db: AsyncSession, tenant_id: int, today: date) -> tuple[int, Gst, Gst]:
+    """Input credit carried into last month, last month's GST and this month's so far, from one
+    pass over the books."""
+    months = await _gst_by_month(db, tenant_id, None, today)
+    this_start = today.replace(day=1)
+    last_start = (this_start - timedelta(days=1)).replace(day=1)
+    return (
+        _carried(months, last_start),
+        months.get(last_start, NO_GST),
+        months.get(this_start, NO_GST),
+    )
 
 
 @dataclass(frozen=True)
@@ -883,18 +901,68 @@ async def invoiced_deals(db: AsyncSession, tenant_id: int) -> set[str]:
     return {str(ref) for ref in rows if ref}
 
 
-async def invoices_for_quotes(
-    db: AsyncSession, tenant_id: int, quote_ids: list[int]
-) -> dict[int, tuple[int, str]]:
-    """The invoice raised from each of these CRM quotes, as (invoice id, number)."""
-    if not quote_ids:
-        return {}
-    rows = await db.execute(
-        select(FinanceInvoice.quote_id, FinanceInvoice.id, FinanceInvoice.number).where(
-            FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id.in_(quote_ids)
+def deal_invoiced(tenant_id: int, deal_id: SQLColumnExpression[int]) -> ColumnElement[bool]:
+    """True where a CRM deal (by id) has an invoice raised against it."""
+    return (
+        select(FinanceInvoice.id)
+        .where(
+            FinanceInvoice.tenant_id == tenant_id,
+            FinanceInvoice.deal_ref == cast(deal_id, String),
         )
+        .exists()
     )
-    return {int(q): (int(i), str(n)) for q, i, n in rows.all()}
+
+
+async def invoices_for_quotes(
+    db: AsyncSession, tenant_id: int, quote_deals: dict[int, int]
+) -> dict[int, tuple[int, str]]:
+    """The invoice that bills each of these CRM quotes (quote id -> its deal id), as (invoice id,
+    number): the one raised from the quote, else one raised against its deal. A deal is billed
+    once, whichever way it was invoiced; a deal invoice credited in full no longer bills it."""
+    if not quote_deals:
+        return {}
+    credited = (
+        select(func.coalesce(func.sum(FinanceCreditNote.amount_paise), 0))
+        .where(
+            FinanceCreditNote.invoice_id == FinanceInvoice.id,
+            FinanceCreditNote.status == "approved",
+        )
+        .scalar_subquery()
+    )
+    live = credited < FinanceInvoice.total_paise
+    rows = await db.execute(
+        select(
+            FinanceInvoice.quote_id,
+            FinanceInvoice.deal_ref,
+            FinanceInvoice.id,
+            FinanceInvoice.number,
+            live.label("live"),
+        )
+        .where(
+            FinanceInvoice.tenant_id == tenant_id,
+            or_(
+                FinanceInvoice.quote_id.in_(quote_deals),
+                and_(
+                    FinanceInvoice.deal_ref.in_({str(d) for d in quote_deals.values()}),
+                    live,
+                ),
+            ),
+        )
+        .order_by(FinanceInvoice.id)
+    )
+    by_quote: dict[int, tuple[int, str]] = {}
+    by_deal: dict[str, tuple[int, str]] = {}
+    for quote_id, deal_ref, invoice_id, number, is_live in rows.all():
+        if quote_id in quote_deals:
+            by_quote[int(quote_id)] = (int(invoice_id), str(number))
+        if deal_ref and is_live:
+            by_deal.setdefault(str(deal_ref), (int(invoice_id), str(number)))
+    out: dict[int, tuple[int, str]] = {}
+    for quote_id, deal_id in quote_deals.items():
+        invoice = by_quote.get(quote_id) or by_deal.get(str(deal_id))
+        if invoice:
+            out[quote_id] = invoice
+    return out
 
 
 @dataclass(frozen=True)

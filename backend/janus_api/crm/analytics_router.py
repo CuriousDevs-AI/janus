@@ -201,6 +201,8 @@ class NowFigures(BaseModel):
     weightedValue: str
     overdueActivities: int
     overdueFollowUps: int
+    # Whether deals nobody owns are in the open figures (a manager who hands out leads sees them).
+    unassignedIncluded: bool
 
 
 class SummaryOut(BaseModel):
@@ -245,6 +247,7 @@ async def summary(c: Context, db: Db, compare: CompareQ = "previous") -> Summary
             weightedValue=engine.money(now.weighted),
             overdueActivities=now.overdue_activities,
             overdueFollowUps=now.overdue_followups,
+            unassignedIncluded=c.pool,
         ),
     )
 
@@ -309,6 +312,7 @@ class PipelineOut(BaseModel):
     stages: list[StageOut]
     slipped: int
     undated: int
+    unassignedIncluded: bool
 
 
 @router.get("/pipeline", response_model=PipelineOut)
@@ -328,6 +332,7 @@ async def pipeline(c: Context, db: Db) -> PipelineOut:
         ],
         slipped=slipped,
         undated=undated,
+        unassignedIncluded=c.pool,
     )
 
 
@@ -456,10 +461,9 @@ async def reps(actor: Reader, c: Context, db: Db) -> RepsOut:
         ]
         if mates:
             month = engine.whole_month(c.f, c.today)
-            team = [
-                await engine.rep_line(db, c, person, "", month)
-                for person in [actor.user.id, *mates]
-            ]
+            team = await engine.rep_lines(
+                db, c, [(person, "") for person in [actor.user.id, *mates]], month
+            )
             rows.append(_rep(engine.team_median(team), "median"))
     return RepsOut(
         rows=rows, ownOnly=own_only, targetsShown=engine.whole_month(c.f, c.today) is not None

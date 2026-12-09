@@ -6,10 +6,11 @@ leads.next_follow_up_on is derived from the earliest open activity, by the datab
 0533), so tasks made anywhere (automations, booking links, calls, AI) keep it.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, case, func, literal_column, or_, select, text, update
+from sqlalchemy import ColumnElement, and_, case, func, literal_column, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -206,10 +207,20 @@ def _base_query():
     )
 
 
-def _apply_scope(query, tenant_id: int, owners: list[int] | None):
-    """Filter by tenant and optionally by visible owner set."""
+def withdrawn() -> ColumnElement[bool]:
+    """Tasks Janus withdrew (close_follow_ups) when their deal or lead was decided: kept, not
+    done, outcome cancelled, so their owner can find and reopen them."""
+    return and_(
+        Activity.deleted_at.is_not(None),
+        Activity.completed_at.is_(None),
+        Activity.outcome == "cancelled",
+    )
+
+
+def _apply_scope(query, tenant_id: int, owners: list[int] | None, *, gone: bool = False):
+    """Filter by tenant and optionally by visible owner set; `gone`: the withdrawn ones."""
     query = query.where(Activity.tenant_id == tenant_id)
-    query = query.where(Activity.deleted_at.is_(None))
+    query = query.where(withdrawn() if gone else Activity.deleted_at.is_(None))
     if owners is not None:
         query = query.where(Activity.assigned_to.in_(owners))
     return query
@@ -280,7 +291,7 @@ async def list_activities(
         owners = await visible_owners(db, tenant_id, user_id, permissions)
 
     q_base, *_ = _base_query()
-    q_base = _apply_scope(q_base, tenant_id, owners)
+    q_base = _apply_scope(q_base, tenant_id, owners, gone=bucket == "withdrawn")
     # Only workspaces this person may see; a workspace they may not see is a 404.
     workspaces = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
     q_base = q_base.where(*workspaces.workspace(Activity.crm_id))
@@ -656,12 +667,19 @@ async def _can_write(
 
 
 async def _get_activity(
-    db: AsyncSession, tenant_id: int, activity_id: int, *, lock: bool = False
+    db: AsyncSession,
+    tenant_id: int,
+    activity_id: int,
+    *,
+    lock: bool = False,
+    withdrawn_too: bool = False,
 ) -> Activity:
     stmt = select(Activity).where(
         Activity.tenant_id == tenant_id,
         Activity.id == activity_id,
-        Activity.deleted_at.is_(None),
+        or_(Activity.deleted_at.is_(None), withdrawn())
+        if withdrawn_too
+        else Activity.deleted_at.is_(None),
     )
     if lock:
         stmt = stmt.with_for_update()
@@ -802,7 +820,10 @@ async def create_activity(
     if a.lead_id:
         await background.rescore_later(db, tenant_id, a.lead_id)
     await calendar_changed(db, tenant_id, a.id)
-    return await _enrich(db, a)
+    out = await _enrich(db, a)
+    if not done:
+        await _tell_given(db, tenant_id, user_id, out)
+    return out
 
 
 async def update_activity(
@@ -846,10 +867,12 @@ async def update_activity(
         if new_contact is not None and new_contact != a.contact_id:
             await _linked(db, tenant_id, user_id, permissions, None, None, new_contact)
         a.contact_id = new_contact
+    handed_over = False
     if "assignedTo" in fields:
         new_assignee = int(data.assignedTo) if data.assignedTo else None
         if new_assignee is not None and new_assignee != a.assigned_to:
             await check_assignable(db, tenant_id, user_id, permissions, new_assignee)
+            handed_over = a.completed_at is None
         a.assigned_to = new_assignee
 
     await db.flush()
@@ -865,7 +888,21 @@ async def update_activity(
     if a.lead_id and a.source == "follow_up":
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
 
-    return await _enrich(db, a)
+    out = await _enrich(db, a)
+    if handed_over:
+        await _tell_given(db, tenant_id, user_id, out)
+    return out
+
+
+async def _tell_given(db: AsyncSession, tenant_id: int, by: int, task: schemas.ActivityOut) -> None:
+    """The person an open task was planned for or handed to by someone else is told: the task,
+    the customer and deal or lead, and when it is due."""
+    from janus_api.crm.notifications import task_given
+
+    due = f"due {_ist_words(task.dueAt.isoformat())}" if task.dueAt else "no due date"
+    about = " · ".join(filter(None, [task.contactName, task.dealName or task.leadName, due]))
+    assignee = int(task.assignedTo) if task.assignedTo else None
+    await task_given(db, tenant_id, assignee, by, [(int(task.id), task.subject, about)])
 
 
 async def complete_activity(
@@ -998,10 +1035,14 @@ async def reopen_activity(
     permissions: list[str],
     activity_id: int,
 ) -> schemas.ActivityOut:
-    a = await _get_activity(db, tenant_id, activity_id, lock=True)
+    """A done task back to open, or a withdrawn one back on its owner's list."""
+    a = await _get_activity(db, tenant_id, activity_id, lock=True, withdrawn_too=True)
     if not await _can_write(db, tenant_id, user_id, permissions, a):
         raise ApiError("forbidden", "You cannot reopen this activity.", 403)
-    if a.completed_at is None:
+    was_withdrawn = a.deleted_at is not None
+    if was_withdrawn:
+        a.deleted_at, a.outcome, a.outcome_note = None, None, ""
+    elif a.completed_at is None:
         raise ApiError("not_completed", "This activity is not completed.", 409)
 
     a.completed_at = None
@@ -1012,8 +1053,10 @@ async def reopen_activity(
         "activity.reopened",
         user_id=user_id,
         tenant_id=tenant_id,
-        details={"activity_id": a.id},
+        details={"activity_id": a.id, **({"withdrawn": True} if was_withdrawn else {})},
     )
+    if was_withdrawn:
+        await calendar_changed(db, tenant_id, a.id)
 
     if a.lead_id:
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
@@ -1070,6 +1113,7 @@ async def bulk_action(
 
     done = 0
     completed_now: list[int] = []
+    handed: list[tuple[int, str, str]] = []
     for a in activities:
         if not await _can_write(db, tenant_id, user_id, permissions, a):
             continue
@@ -1084,6 +1128,8 @@ async def bulk_action(
         elif data.action == "reassign" and data.assigneeId:
             # A refused assignee stops the whole batch rather than half-applying it.
             await check_assignable(db, tenant_id, user_id, permissions, int(data.assigneeId))
+            if a.assigned_to != int(data.assigneeId) and a.completed_at is None:
+                handed.append((a.id, a.subject, ""))
             a.assigned_to = int(data.assigneeId)
             done += 1
         elif data.action == "reschedule" and data.dueAt:
@@ -1106,6 +1152,10 @@ async def bulk_action(
     )
     if data.action in ("reassign", "reschedule", "delete"):
         await calendar_changed(db, tenant_id, [a.id for a in activities])
+    if handed and data.assigneeId:
+        from janus_api.crm.notifications import task_given
+
+        await task_given(db, tenant_id, int(data.assigneeId), user_id, handed)
     if completed_now:
         from janus_api.developers.outbound import emit
 
@@ -1125,12 +1175,14 @@ async def close_follow_ups(
     lead_id: int | None,
     deal_id: int | None,
     why: str,
+    by: int | None,
     sources: tuple[str, ...] = SYSTEM_FOLLOW_UPS,
     kinds: tuple[str, ...] | None = None,
 ) -> int:
     """A deal won or lost, or a lead lost: its open follow-up reminders are withdrawn, so they
     leave the Task Center and nobody calls a customer about a decided deal. Returns how many.
-    Withdrawn tasks are not completed, so they never count as calls made."""
+    Withdrawn tasks are not completed, so they never count as calls made. The record's history
+    names them, and whoever wrote a follow-up of their own is told it was closed and why."""
     links = [Activity.lead_id == lead_id] if lead_id else []
     links += [Activity.deal_id == deal_id] if deal_id else []
     if not links:
@@ -1150,13 +1202,56 @@ async def close_follow_ups(
     ).all()
     for activity in found:
         activity.deleted_at, activity.outcome, activity.outcome_note = ts, "cancelled", why
-    if found and lead_id:
+    if not found:
+        return 0
+    record(
+        db,
+        "activity.withdrawn",
+        user_id=by,
+        tenant_id=tenant_id,
+        details={
+            **({"lead_id": lead_id} if lead_id else {}),
+            **({"deal_id": deal_id} if deal_id else {}),
+            "ids": ",".join(str(a.id) for a in found),
+            "subjects": "; ".join(a.subject for a in found)[:500],
+            "why": why[:200],
+        },
+    )
+    link = f"/deals/{deal_id}" if deal_id else f"/leads/{lead_id}"
+    mine = [a for a in found if a.source == "follow_up"]
+    await _tell_withdrawn(db, tenant_id, mine, why, link)
+    if lead_id:
         await db.flush()
         await _sync_lead_follow_up(db, tenant_id, lead_id)
     return len(found)
 
 
-async def lead_converted(db: AsyncSession, tenant_id: int, lead_id: int, deal_id: int) -> None:
+async def _tell_withdrawn(
+    db: AsyncSession, tenant_id: int, withdrawn: Sequence[Activity], why: str, link: str
+) -> None:
+    """One notice to each person whose own follow-ups were closed, naming them."""
+    from janus_api.crm.notifications import WS, tell
+
+    by_owner: dict[int, list[Activity]] = {}
+    for activity in withdrawn:
+        if activity.owner_id is not None:
+            by_owner.setdefault(activity.owner_id, []).append(activity)
+    for owner_id, theirs in by_owner.items():
+        await tell(
+            db,
+            tenant_id,
+            owner_id,
+            "tasks_withdrawn",
+            f"{len(theirs)} follow-up{'s' if len(theirs) > 1 else ''} closed: {why}",
+            f"{link}?{WS}",
+            body="; ".join(a.subject for a in theirs),
+            record_id=theirs[0].id,
+        )
+
+
+async def lead_converted(
+    db: AsyncSession, tenant_id: int, lead_id: int, deal_id: int, *, by: int | None
+) -> None:
     """A lead became a deal. The reminders automations and the AI made to get it there are
     withdrawn (the lead was worked), and every other open task moves onto the deal, where its
     follow-ups now live, so the deal shows them and nothing stale stays on the lead."""
@@ -1166,6 +1261,7 @@ async def lead_converted(db: AsyncSession, tenant_id: int, lead_id: int, deal_id
         lead_id=lead_id,
         deal_id=None,
         why="Lead converted to a deal.",
+        by=by,
         sources=("automation", "ai"),
     )
     await db.execute(

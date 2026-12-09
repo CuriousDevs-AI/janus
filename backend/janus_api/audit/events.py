@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
 from janus_api.audit.words import WORDS
+from janus_api.crm.field_security import hide_details
 
 IST = ZoneInfo("Asia/Kolkata")
 Area = Literal[
@@ -191,6 +192,14 @@ LABELS = {
     "rows": "Rows",
     "version": "Version",
     "saves": "Saves",
+    # Company registration (org/company.py registration_changes).
+    "pan": "PAN",
+    "tan": "TAN",
+    "cin": "CIN",
+    "udyam": "Udyam number",
+    "epfCode": "EPF code",
+    "esiCode": "ESI code",
+    "ptState": "Professional tax state",
 }
 WORKSPACE_NAMES = {
     "crm_sales": "CRM & Sales",
@@ -313,7 +322,12 @@ async def _sentences(db: AsyncSession, tenant_id: int, rows: list[AuditLog]) -> 
     return said | await access_words(db, tenant_id, rows)
 
 
-def _event(row: AuditLog, people: dict[int, Any], said: dict[int, str] | None = None) -> AuditEvent:
+def _event(
+    row: AuditLog,
+    people: dict[int, Any],
+    said: dict[int, str] | None = None,
+    hidden: frozenset[str] = frozenset(),
+) -> AuditEvent:
     return AuditEvent(
         id=str(row.id),
         at=row.created_at.isoformat(),
@@ -326,13 +340,19 @@ def _event(row: AuditLog, people: dict[int, Any], said: dict[int, str] | None = 
         else (people[row.user_id].name if row.user_id in people else None),
         whoId=str(row.user_id) if row.user_id else None,
         ip=row.ip,
-        details=details_out(row.details),
+        details=details_out(hide_details(row.action, row.details or {}, hidden)),
     )
 
 
 async def events(
-    db: AsyncSession, tenant_id: int, filters: Filters, before: int | None, limit: int
+    db: AsyncSession,
+    tenant_id: int,
+    filters: Filters,
+    before: int | None,
+    limit: int,
+    hidden: frozenset[str] = frozenset(),
 ) -> AuditPage:
+    """`hidden`: the CRM fields hidden from the reader's role; their values read as Hidden."""
     query = _query(tenant_id, filters)
     if before:
         query = query.where(AuditLog.id < before)
@@ -342,12 +362,14 @@ async def events(
     people = await _people(db, rows)
     said = await _sentences(db, tenant_id, rows)
     return AuditPage(
-        events=[_event(row, people, said) for row in rows],
+        events=[_event(row, people, said, hidden) for row in rows],
         next=str(rows[-1].id) if more and rows else None,
     )
 
 
-async def export_csv(db: AsyncSession, tenant_id: int, filters: Filters) -> tuple[str, int, bool]:
+async def export_csv(
+    db: AsyncSession, tenant_id: int, filters: Filters, hidden: frozenset[str] = frozenset()
+) -> tuple[str, int, bool]:
     """The filtered trail as CSV (newest first), how many rows it holds, and whether it was cut."""
     rows = list(
         (
@@ -364,7 +386,7 @@ async def export_csv(db: AsyncSession, tenant_id: int, filters: Filters) -> tupl
     writer = csv.writer(out)
     writer.writerow(["When (India time)", "Who", "Email", "What", "Area", "From", "Details"])
     for row in rows:
-        event = _event(row, people, said)
+        event = _event(row, people, said, hidden)
         person = people.get(row.user_id) if row.user_id else None
         writer.writerow(
             [

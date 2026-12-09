@@ -2,8 +2,9 @@
 
 Anyone may send a request; it counts only once they confirm by the link emailed to them, which
 proves they hold the address. Until then it waits as "awaiting verification" and its due date has
-not started. Sends are limited per address (5 an hour) and per company (100 a day), and a hidden
-field catches simple bots.
+not started. Sends are limited per requester email address (5 an hour), per visitor's network
+address when it is known (5 an hour; see core.deps.visitor_ip) and per company (100 a day), and a
+hidden field catches simple bots.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from datetime import timedelta
 from typing import Any
 
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import false, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -40,6 +41,7 @@ ASKED_FOR = {
 
 KEY = re.compile(r"^[A-Za-z0-9_-]{16,40}$")
 TOKEN = re.compile(r"^[A-Za-z0-9_-]{30,80}$")
+PER_EMAIL_HOUR = 5
 PER_IP_HOUR = 5
 PER_COMPANY_DAY = 100
 VERIFY_HOURS = 48
@@ -87,29 +89,37 @@ async def form_info(db: AsyncSession, key: str) -> dict[str, Any]:
     }
 
 
-async def submit(db: AsyncSession, key: str, data: PublicRequestIn, ip: str) -> dict[str, Any]:
+async def submit(
+    db: AsyncSession, key: str, data: PublicRequestIn, ip: str | None
+) -> dict[str, Any]:
     row, company = await _form(db, key)
     if data.website.strip():
         # Answer as if it went through, so a bot learns nothing.
         return {"sent": True}
-    hashed = _ip_hash(ip)
-    mine, total = (
+    email = str(data.email).lower()
+    hashed = _ip_hash(ip) if ip else None
+    hour_ago = now() - timedelta(hours=1)
+    to_email, from_ip, total = (
         await db.execute(
             select(
                 func.count().filter(
-                    PrivacyRequest.ip_hash == hashed,
-                    PrivacyRequest.created_at > now() - timedelta(hours=1),
+                    PrivacyRequest.requester_email == email, PrivacyRequest.created_at > hour_ago
                 ),
-                func.count().filter(PrivacyRequest.created_at > now() - timedelta(days=1)),
+                func.count().filter(
+                    PrivacyRequest.ip_hash == hashed if hashed else false(),
+                    PrivacyRequest.created_at > hour_ago,
+                ),
+                func.count(),
             ).where(
-                PrivacyRequest.tenant_id == row.tenant_id, PrivacyRequest.channel == "public_form"
+                PrivacyRequest.tenant_id == row.tenant_id,
+                PrivacyRequest.channel == "public_form",
+                PrivacyRequest.created_at > now() - timedelta(days=1),
             )
         )
     ).one()
-    if mine >= PER_IP_HOUR or total >= PER_COMPANY_DAY:
+    if to_email >= PER_EMAIL_HOUR or from_ip >= PER_IP_HOUR or total >= PER_COMPANY_DAY:
         raise ApiError("rate_limited", "Too many requests. Please try again in an hour.", 429)
     token = random_token()
-    email = str(data.email).lower()
     r = PrivacyRequest(
         tenant_id=row.tenant_id,
         kind=data.kind,
@@ -179,9 +189,7 @@ async def verify(db: AsyncSession, token: str) -> dict[str, Any]:
         r.verification, r.verified_at = "email_verified", now()
         r.status = "open"
         r.due_on = today() + timedelta(days=settings.due_days)
-        r.contact_id = r.contact_id or await match_person(
-            db, r.tenant_id, r.requester_email, r.requester_phone
-        )
+        r.contact_id = r.contact_id or await match_person(db, r.tenant_id, r.requester_email)
         r.notes = [
             *(r.notes or []),
             {

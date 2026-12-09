@@ -169,6 +169,11 @@ class DealFilters:
     stale: bool = False
     # overdue | this_month | next_30
     closing: str | None = None
+    # Won between these India days, both included (the Advisor's "won this period").
+    won_from: date | None = None
+    won_to: date | None = None
+    # Won with no invoice raised against it in Finance.
+    uninvoiced: bool = False
 
 
 def _owner_col() -> Any:
@@ -189,6 +194,12 @@ def _deal_where(f: DealFilters, today: date, at: datetime) -> list[Any]:
         where.append(Deal.stage.not_in(("won", "lost")))
     if f.status in ("won", "lost"):
         where.append(Deal.stage == f.status)
+    if f.won_from is not None:
+        where.append(Deal.won_at >= datetime.combine(f.won_from, datetime.min.time(), IST))
+    if f.won_to is not None:
+        where.append(
+            Deal.won_at < datetime.combine(f.won_to + timedelta(days=1), datetime.min.time(), IST)
+        )
     if f.closing == "overdue":
         where.append(Deal.expected_close_at < today)
     elif f.closing == "this_month":
@@ -230,7 +241,12 @@ async def filtered(
             db, actor.session.tenant_id, actor.user.id, actor.permissions, f.crm_id
         )
     at = now()
-    return (await query_for(db, actor)).where(*_deal_where(f, at.astimezone(IST).date(), at))
+    query = (await query_for(db, actor)).where(*_deal_where(f, at.astimezone(IST).date(), at))
+    if f.uninvoiced:
+        from janus_api.finance.overview import deal_invoiced
+
+        query = query.where(Deal.stage == "won", ~deal_invoiced(actor.session.tenant_id, Deal.id))
+    return query
 
 
 def _deal_sort(sort: str | None) -> list[paging.SortKey]:
@@ -410,7 +426,7 @@ async def create(
     await db.flush()
     from janus_api.crm.activities import lead_converted
 
-    await lead_converted(db, tenant_id, lead_id, deal.id)
+    await lead_converted(db, tenant_id, lead_id, deal.id, by=actor.user.id)
     record(
         db,
         "deal.created",
@@ -452,6 +468,7 @@ async def update(
     amount_from_quote: str | None = None,
 ) -> schemas.DealOut:
     deal, lead, contact, owner = await get(db, actor, deal_id, lock=True)
+    _may_forecast(actor, deal, data)
     await apply_update(
         db,
         actor.session.tenant_id,
@@ -462,6 +479,24 @@ async def update(
         amount_from_quote=amount_from_quote,
     )
     return output(deal, lead, contact, owner)
+
+
+def _may_forecast(actor: Actor, deal: Deal, data: schemas.DealUpdate) -> None:
+    """Choosing a deal's forecast category is submitting a forecast: on one's own deal with
+    forecast:submit, on someone else's with forecast:adjust. Sending the category as it is
+    changes nothing and needs neither."""
+    wanted = data.forecastCategory if "forecastCategory" in data.model_fields_set else None
+    now_is = deal.forecast_category if deal.forecast_category_locked else "auto"
+    if not wanted or wanted == now_is:
+        return
+    needed = "forecast:submit" if deal.owner_id == actor.user.id else "forecast:adjust"
+    if needed not in actor.permissions:
+        raise ApiError(
+            "forbidden",
+            "Your role can't change the forecast category of "
+            + ("your deals." if needed == "forecast:submit" else "other people's deals."),
+            403,
+        )
 
 
 async def apply_update(
@@ -522,8 +557,11 @@ async def apply_update(
         deal.next_step = (data.nextStep or "").strip() or None
     if "forecastCategory" in sent and data.forecastCategory:
         if data.forecastCategory == "auto":
-            deal.forecast_category_locked = False
-            deal.forecast_category = FORECAST_CATEGORY_FROM_STAGE.get(data.stage, "pipeline")
+            # Unlocked, the category already follows the stage (a stage move sets it below), so
+            # only unlocking is the person's own change of details.
+            if deal.forecast_category_locked:
+                deal.forecast_category_locked = False
+                deal.forecast_category = FORECAST_CATEGORY_FROM_STAGE.get(data.stage, "pipeline")
         else:
             deal.forecast_category, deal.forecast_category_locked = data.forecastCategory, True
     details_after = (
@@ -596,7 +634,12 @@ async def apply_update(
             from janus_api.crm.activities import close_follow_ups
 
             await close_follow_ups(
-                db, tenant_id, lead_id=lead.id, deal_id=deal.id, why=f"Deal {deal.stage}."
+                db,
+                tenant_id,
+                lead_id=lead.id,
+                deal_id=deal.id,
+                why=f"Deal {deal.stage}.",
+                by=user_id,
             )
 
     new_amount = format(deal.amount, ".2f")
@@ -730,6 +773,8 @@ async def events(
                     "deal.details_changed",
                     "deal.owner_changed",
                     "deal.splits_changed",
+                    # Follow-ups Janus withdrew when the deal was decided, named on its history.
+                    "activity.withdrawn",
                     "quote.created",
                     "quote.status_changed",
                     "quote.revised",
@@ -744,6 +789,7 @@ async def events(
     )
     if before_id:
         query = query.where(AuditLog.id < before_id)
+    # Every row, so pages follow on by id; the deal page says the rows of one change as one.
     rows = (await db.execute(query.order_by(AuditLog.id.desc()).limit(limit))).all()
     return [
         schemas.DealEvent(

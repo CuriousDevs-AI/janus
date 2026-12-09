@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, Field
 
 from janus_api.auth.service import Actor
-from janus_api.core.deps import Db, request_ip, require
+from janus_api.core.deps import Db, request_ip, require, visitor_ip
 from janus_api.core.errors import ApiError
 from janus_api.privacy import consent, public, service
 
@@ -185,4 +185,4 @@ async def public_submit(
     db: Db,
     request: Request,
 ) -> dict[str, Any]:
-    return await public.submit(db, key, data, request_ip(request))
+    return await public.submit(db, key, data, visitor_ip(request))

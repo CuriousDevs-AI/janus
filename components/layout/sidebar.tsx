@@ -3,7 +3,7 @@
 import * as React from "react";
 import { activeCompanyId, portfolioHome, scoped } from "@/lib/company";
 import { CompanyLogo } from "@/components/shared/company-logo";
-import { readPortfolioLogo } from "@/features/portfolio";
+import { usePortfolioLogos } from "@/features/portfolio";
 import { LiveCompanySwitcher } from "@/components/layout/company-switcher";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -17,6 +17,8 @@ import {
 import {
   appendWorkspace,
   getNavSectionsForWorkspace,
+  listsItem,
+  navItemFor,
   type NavItem,
   type NavSection,
 } from "@/lib/nav-config";
@@ -29,7 +31,7 @@ import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
 import { coIcon, type CustomObject } from "@/lib/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
-import { managesBusiness, openableWorkspaces, seesPortfolio } from "@/lib/access";
+import { managesBusiness, openableWorkspaces, portfolioCompany, seesPortfolio } from "@/lib/access";
 import { TeamChatSidebarList } from "@/components/team/chat-list";
 import {
   DropdownMenu,
@@ -62,6 +64,7 @@ export function SidebarNav({
   const session = useSession();
   const { workspaceId, workspace } = useWorkspace();
   const tenant = session.tenant;
+  const logos = usePortfolioLogos(portfolioCompany(tenant) ? [tenant.id] : []);
   const workspacesApi = useApi<Array<{ id: string; type: string; name: string; description: string; status: string }>>("/workspaces");
   const setupApi = useApi<{ completedSteps: string[]; setupCompleted: boolean }>("/business/setup");
   const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];
@@ -123,43 +126,14 @@ export function SidebarNav({
       return {
         ...section,
         items: section.items.filter(
-          (item) => !item.demoOnly && (item.essential || (!isCollapsed && !hiddenItems.includes(item.href))) && (!item.requiredPermission || session.permissions.includes("*") || session.permissions.includes(item.requiredPermission)),
+          (item) => (item.essential || (!isCollapsed && !hiddenItems.includes(item.href))) && listsItem(item, session),
         ),
       };
     })
     .filter((section) => section.items.length > 0);
 
-  // A menu item is lit when the page is its page and every parameter in its link is on the page;
-  // parameters a page adds itself (a chat, an open task, a tab, filters) do not unlight it. When two
-  // items fit (Quotes and Quote Settings, HR Overview and Employees) the most specific one wins.
-  function matchScore(item: NavItem): number {
-    const [itemPath, itemQuery] = item.href.split("?");
-    const under = (path: string) => pathname === path || pathname.startsWith(`${path}/`);
-    // A page that lives under the item (Products under Quote Settings) lights it.
-    const also = item.alsoFor?.find(under);
-    if (also) return also.length * 10;
-    if (!under(itemPath)) return -1;
-    const params = new URLSearchParams(itemQuery ?? "");
-    const ignored = new Set(["workspace", "period", "company", "preview", "add"]);
-    let matched = 0;
-    for (const [key, value] of params.entries()) {
-      if (ignored.has(key)) continue;
-      if (searchParams.get(key) !== value) return -1;
-      matched += 1;
-    }
-    return itemPath.length * 10 + matched;
-  }
-  const activeHref = (() => {
-    let best: string | null = null;
-    let bestScore = -1;
-    for (const section of visibleSections) {
-      for (const item of section.items) {
-        const score = matchScore(item);
-        if (score > bestScore) { best = item.href; bestScore = score; }
-      }
-    }
-    return best;
-  })();
+  // A menu item is lit when the page is its page; the most specific item wins.
+  const activeHref = navItemFor(visibleSections, pathname, searchParams)?.href ?? null;
   function isActive(item: NavItem) {
     return item.href === activeHref;
   }
@@ -222,7 +196,7 @@ export function SidebarNav({
                 collapsed && "justify-center px-0",
               )}
             >
-              <CompanyLogo company={{ id: activeCompanyId(), name: tenant.name, logo: readPortfolioLogo(tenant.id) }} size={32} />
+              <CompanyLogo company={{ id: activeCompanyId(), name: tenant.name, logo: logos[tenant.id] }} size={32} />
               {!collapsed && (
                 <>
                   <span className="flex min-w-0 flex-1 flex-col items-start leading-tight">

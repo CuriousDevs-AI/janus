@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from janus_api.business import engine
 from janus_api.business.engine import run_once
 from tests.conftest import Mailbox
-from tests.helpers import Account, signup
+from tests.helpers import Account, accept_new, invite, signup
 
 PROJECT = {
     "external_key": "prj-200",
@@ -120,8 +120,20 @@ async def test_an_approved_run_carries_out_its_steps_and_records_each_one(
     assert await run_once(worker) is False
     assert await _messages(client, owner, space) == []
 
+    # The finance manager approves runs without building workflows: she reads the runs waiting,
+    # named, and decides them.
+    approver = await accept_new(
+        client, await invite(client, mailbox, owner, "fm@example.com", "finance_manager")
+    )
+    assert (await client.get("/v1/business/automations", headers=approver)).status_code == 403
+    listed = await client.get(
+        "/v1/business/automations/executions?status=pending_approval", headers=approver
+    )
+    assert [(r["id"], r["workflowName"]) for r in listed.json()] == [
+        (run.json()["id"], "Lead follow-up")
+    ]
     url = f"/v1/business/automations/executions/{run.json()['id']}/approve"
-    approved = await client.post(url, headers=owner.headers)
+    approved = await client.post(url, headers=approver)
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
     assert (await client.post(url, headers=owner.headers)).status_code == 409
 

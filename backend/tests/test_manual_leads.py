@@ -85,6 +85,41 @@ async def test_an_agent_can_add_a_lead_and_the_same_phone_is_not_taken_twice(
     assert second.json()["customerId"] == first.json()["customerId"]
 
 
+async def test_a_lead_on_a_converted_customers_phone_warns_before_renaming_them(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    first = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, **_key("customer-1")},
+        json={"name": "Kavya Silks", "company": "Kavya Silks Pvt Ltd", "phone": "9000000701"},
+    )
+    assert first.status_code == 201, first.text
+    converted = await client.post(
+        f"/v1/leads/{first.json()['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Saree order", "amount": "100000"},
+    )
+    assert converted.status_code == 200, converted.text
+    body = {"name": "Rakesh Gupta", "phone": "9000000701"}
+    warned = await client.post(
+        "/v1/leads", headers={**owner.headers, **_key("customer-2")}, json=body
+    )
+    assert warned.status_code == 409, warned.text
+    said = warned.json()["error"]["message"]
+    assert "already a customer: Kavya Silks (Kavya Silks Pvt Ltd)" in said
+    assert 'renames the customer from "Kavya Silks" to "Rakesh Gupta"' in said
+    customer = f"/v1/contacts/{first.json()['customerId']}"
+    assert (await client.get(customer, headers=owner.headers)).json()["name"] == "Kavya Silks"
+    added = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, **_key("customer-3")},
+        json={**body, "skipDuplicateCheck": True},
+    )
+    assert added.status_code == 201, added.text
+    assert (await client.get(customer, headers=owner.headers)).json()["name"] == "Rakesh Gupta"
+
+
 async def test_a_typed_lead_that_renames_the_customer_records_it_and_moves_the_company(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
@@ -260,3 +295,50 @@ async def test_the_journey_shows_the_lead_source_and_what_each_change_was(
         ("Email changed", ""),
         ("Stage changed", "New → Contacted"),
     ]
+
+
+async def test_each_reassignment_is_on_the_lead_and_the_journey_from_whom_to_whom(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    members = (await client.get("/v1/members", headers=owner.headers)).json()
+    rep_id = next(m["user_id"] for m in members if m["email"] == "rep@example.com")
+    leads = [
+        (
+            await client.post(
+                "/v1/leads",
+                headers={**owner.headers, **_key(f"assign-{n}")},
+                json={"name": f"Buyer {n}", "phone": f"900000090{n}"},
+            )
+        ).json()
+        for n in (1, 2)
+    ]
+    ids = [lead["id"] for lead in leads]
+    path = "/v1/leads/assign"
+    given = await client.post(path, headers=owner.headers, json={"leadIds": ids, "ownerId": rep_id})
+    assert given.status_code == 200, given.text
+    back = await client.post(
+        "/v1/contacts/bulk-assign",
+        headers=owner.headers,
+        json={"contactIds": [leads[0]["customerId"]], "ownerId": None},
+    )
+    assert back.status_code == 200, back.text
+    claimed = await client.post(f"/v1/leads/{ids[0]}/claim", headers=rep)
+    assert claimed.status_code == 200, claimed.text
+
+    events = (await client.get(f"/v1/leads/{ids[0]}/events", headers=owner.headers)).json()
+    said = [e["summary"] for e in events if e["action"] == "lead.assigned"]
+    assert said == [
+        "Member took it from the unassigned leads",
+        "Unassigned (was with Member)",
+        "Reassigned from Owner to Member",
+    ]
+    other = (await client.get(f"/v1/leads/{ids[1]}/events", headers=owner.headers)).json()
+    assert [e["summary"] for e in other if e["action"] == "lead.assigned"] == [
+        "Reassigned from Owner to Member"
+    ]
+    journey = (
+        await client.get(f"/v1/contacts/{leads[0]['customerId']}/journey", headers=owner.headers)
+    ).json()
+    assert "Reassigned from Owner to Member" in [e["detail"] for e in journey]

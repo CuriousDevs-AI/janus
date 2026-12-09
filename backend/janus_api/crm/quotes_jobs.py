@@ -8,14 +8,14 @@
 Each claims one quote at a time (locked, skipped by other workers), so it is safe to run many.
 """
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import record
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.crm import quotes, quotes_send
-from janus_api.crm.quote_models import CrmQuote
+from janus_api.crm.quote_models import CrmQuote, CrmQuoteEvent
 
 
 async def expire_once(factory: async_sessionmaker[AsyncSession]) -> bool:
@@ -62,6 +62,24 @@ async def expire_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         return True
 
 
+async def _last_reminder(db: AsyncSession, quote: CrmQuote) -> tuple[str, str] | None:
+    """The quote version's last reminder event: its kind and, for a skip, why."""
+    row = (
+        await db.execute(
+            select(CrmQuoteEvent.kind, CrmQuoteEvent.details["reason"].astext)
+            .where(
+                CrmQuoteEvent.tenant_id == quote.tenant_id,
+                CrmQuoteEvent.quote_id == quote.id,
+                CrmQuoteEvent.version == (quote.version or 1),
+                CrmQuoteEvent.kind.in_(("reminder_sent", "reminder_skipped")),
+            )
+            .order_by(CrmQuoteEvent.id.desc())
+            .limit(1)
+        )
+    ).first()
+    return (row[0], row[1] or "") if row else None
+
+
 async def remind_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     """Sends one due reminder; False when none is due."""
     async with factory() as db, db.begin():
@@ -79,7 +97,8 @@ async def remind_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         if outcome == "sent":
             quote.reminders_sent = (quote.reminders_sent or 0) + 1
             quotes.event(db, quote, "reminder_sent", label="Janus", channel=quote.sent_channel)
-        else:
+        elif await _last_reminder(db, quote) != ("reminder_skipped", outcome):
+            # Tried again each day (a closed WhatsApp window may open), said once per reason.
             quotes.event(db, quote, "reminder_skipped", label="Janus", details={"reason": outcome})
         await db.flush()
         return True

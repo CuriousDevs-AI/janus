@@ -79,7 +79,7 @@ function facts(category: string, company: PortfolioCompany): [string, string][] 
  * and a button to the screen where it is dealt with, inside its company.
  */
 export function NotificationDetail({ item, read, onMarkRead, onClose }: { item: NoticeItem; read: boolean; onMarkRead?: () => void; onClose: () => void }) {
-  const { owns, handlesMoney } = useRoles();
+  const { owns, handlesMoney, approves } = useRoles();
   const category = categoryOf(item.text, item.to);
   // A few notifications need their own words: no filings set up is not a filing past due. A company
   // with no filings set up has nothing due, so its Compliance items ("Compliance not set up",
@@ -94,9 +94,12 @@ export function NotificationDetail({ item, read, onMarkRead, onClose }: { item: 
         : guidance[category] ?? guidance.Other;
   const money = item.company.money;
   const rows: [string, string][] = fema && money ? [["Unpaid over 9 months", `${inr(n(money.unpaidOver9Months))} on ${money.unpaidOver9MonthsInvoices} invoice${money.unpaidOver9MonthsInvoices === 1 ? "" : "s"}`], ...(money.unpaidOldestMonths ? [["Oldest unpaid for", `${money.unpaidOldestMonths} months (the limit is 9)`]] as [string, string][] : []), ["Past due in all", `${inr(n(money.overdue))} on ${money.overdueInvoices} invoice${money.overdueInvoices === 1 ? "" : "s"}`], ["Customers owe", inr(n(money.receivable))]] : facts(category, item.company);
-  const to = forCompany(item.to, item.company);
+  // Someone who decides workflow runs but does not run the company opens them under the Portfolio's
+  // menus: Business Management is not theirs to open.
+  const approvesRun = !owns(item.company) && item.to.startsWith("/automations") && approves(item.company);
+  const to = approvesRun ? "/automations?workspace=portfolio#approvals" : forCompany(item.to, item.company);
   const inPortfolio = to.startsWith("/portfolio");
-  const canGo = inPortfolio || owns(item.company);
+  const canGo = inPortfolio || owns(item.company) || approvesRun;
   const [going, setGoing] = React.useState(false);
   const go = () => { setGoing(true); onMarkRead?.(); if (inPortfolio) window.location.assign(to); else openIn(item.company, to); };
   return <Dialog open onOpenChange={(open) => !open && !going && onClose()}>

@@ -20,6 +20,7 @@ from tests.test_crm_deals_quotes import _deal, _items
 from tests.test_workflow_runner import worker
 
 assert worker  # The worker's restricted login, shared with the runner tests.
+ALWAYS = {"windowStart": "00:00", "windowEnd": "23:59", "days": [0, 1, 2, 3, 4, 5, 6]}
 
 # Steps with a worker-role test in this file; chat steps are in test_chat_automation.py.
 TESTED_HERE = {
@@ -321,6 +322,53 @@ async def test_a_wait_puts_the_run_to_sleep_and_it_carries_on_with_the_record_as
     assert done["steps"][1]["detail"].startswith("No: Lead stage is new (it is Qualified)")
 
 
+async def test_a_task_step_reached_after_the_deal_is_decided_adds_no_task(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Call new leads later",
+        {"type": "lead_created"},
+        [
+            _step("wait", "wait", {"mode": "for", "amount": 2, "unit": "hours"}),
+            _step("call", "create_activity", {"activityType": "call", "subject": "Call them"}),
+        ],
+    )
+    won = await _lead(client, owner, "decided-1")
+    still_open = await _lead(client, owner, "decided-2")
+    assert await _drain(worker) == 2
+    # While the runs wait, one lead becomes a won deal and the other an open deal.
+    deals = {}
+    for lead, stage in ((won, "won"), (still_open, "new")):
+        made = await client.post(
+            f"/v1/leads/{lead['id']}/deal",
+            headers=owner.headers,
+            json={"name": f"Order {lead['id']}", "amount": "1000", "stage": stage},
+        )
+        assert made.status_code == 200, made.text
+        deals[lead["id"]] = made.json()["id"]
+    await _sql(
+        admin_engine, "UPDATE automation_executions SET wake_at = now() - interval '1 minute'"
+    )
+    await _drain(worker)
+    runs = {run["link"]: run for run in await _runs(client, owner.headers, workflow)}
+    decided = runs[f"/leads/{won['id']}"]["steps"][-1]
+    assert (decided["status"], decided["detail"]) == ("skipped", "Deal is won; no task added.")
+    assert runs[f"/leads/{still_open['id']}"]["steps"][-1]["status"] == "done"
+    tasks = await _sql(
+        admin_engine,
+        "SELECT lead_id, deal_id FROM crm_activities WHERE subject = 'Call them' AND kind = 'call'",
+    )
+    assert [(str(lead), str(deal)) for lead, deal in tasks] == [
+        (still_open["id"], deals[still_open["id"]])
+    ]
+
+
 async def test_deal_triggers_give_the_deal_and_its_lead(
     client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
 ) -> None:
@@ -528,6 +576,16 @@ async def test_a_failed_run_tells_its_owner_and_can_be_retried_once_fixed(
     assert "cannot assign leads" in notice["message"]
     failures = await _runs(client, owner.headers, workflow, status="failed")
     assert [run["id"] for run in failures] == [failed["id"]]
+    # The Advisor's incidents name the workflow, how many runs failed and why, from the server.
+    advice = (await client.get("/v1/business/advisor", headers=owner.headers)).json()
+    assert advice["failedRuns"] == [
+        {
+            "workflowId": workflow,
+            "name": "Assign to owner",
+            "count": 1,
+            "reason": "Step 1 failed: The person this run acts for cannot assign leads.",
+        }
+    ]
 
     restored = await client.patch(
         f"/v1/members/{priya['id']}", headers=owner.headers, json={"role": "manager"}
@@ -841,3 +899,262 @@ def test_every_step_has_a_worker_test_and_the_helpers_say_things_plainly() -> No
     assert "The waits add up to more than 90 days. Shorten them." in engine.problems(
         {"type": "manual"}, long
     )
+
+
+async def test_a_lead_with_calls_tasks_and_a_sequence_can_be_deleted(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    made = await client.post(
+        "/v1/sequences",
+        headers=owner.headers,
+        json={"name": "Welcome drip", "visibility": "company", "settings": ALWAYS},
+    )
+    assert made.status_code == 201, made.text
+    sid = made.json()["id"]
+    call = {"kind": "call", "config": {"subject": "Call {{contact.first_name}}"}}
+    put = await client.put(
+        f"/v1/sequences/{sid}/steps", headers=owner.headers, json={"steps": [call]}
+    )
+    assert put.status_code == 200, put.text
+    assert (
+        await client.post(f"/v1/sequences/{sid}/activate", headers=owner.headers)
+    ).status_code == 200
+
+    lead = await _lead(client, owner, "gone-1")
+    lead_id, contact = int(lead["id"]), lead["customerId"]
+    activity = {"leadId": lead["id"], "contactId": contact}
+    done = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={"kind": "call", "subject": "First call", **activity},
+    )
+    assert done.status_code == 201, done.text
+    completed = await client.post(
+        f"/v1/activities/{done.json()['id']}/complete", headers=owner.headers, json={}
+    )
+    assert completed.status_code == 200, completed.text
+    task = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={"kind": "task", "subject": "Send the price list", **activity},
+    )
+    assert task.status_code == 201, task.text
+    enrolled = await client.post(
+        f"/v1/sequences/{sid}/enrollments", headers=owner.headers, json={"leadIds": [lead["id"]]}
+    )
+    assert enrolled.status_code == 200, enrolled.text
+
+    gone = await client.delete(f"/v1/leads/{lead_id}", headers=owner.headers)
+    assert gone.status_code == 204, gone.text
+    # The call already made stays on the customer's history; the open task is withdrawn; the
+    # sequence enrolment went with the lead.
+    rows = await _sql(
+        admin_engine,
+        "SELECT id, lead_id, contact_id, deleted_at IS NOT NULL FROM crm_activities"
+        " WHERE id IN (:done, :task) ORDER BY id",
+        done=int(done.json()["id"]),
+        task=int(task.json()["id"]),
+    )
+    assert [tuple(r[1:]) for r in rows] == [(None, int(contact), False), (None, int(contact), True)]
+    assert (
+        await _sql(
+            admin_engine, "SELECT id FROM crm_sequence_enrollments WHERE lead_id = :l", l=lead_id
+        )
+        == []
+    )
+
+    # A bulk delete removes what it can and keeps a lead with a deal.
+    deal = await _deal(client, owner, "gone-deal")
+    [(with_deal,)] = await _sql(
+        admin_engine, "SELECT lead_id FROM deals WHERE id = :d", d=int(deal)
+    )
+    busy = await _lead(client, owner, "gone-2")
+    await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={"kind": "task", "subject": "Follow up", "leadId": busy["id"]},
+    )
+    bulk = await client.post(
+        "/v1/leads/bulk-delete",
+        headers=owner.headers,
+        json={"leadIds": [busy["id"], str(with_deal)]},
+    )
+    assert bulk.status_code == 200, bulk.text
+    assert bulk.json()["affected"] == 1
+    kept = await client.delete(f"/v1/leads/{with_deal}", headers=owner.headers)
+    assert kept.status_code == 409 and kept.json()["error"]["code"] == "lead_has_deal"
+
+
+async def test_a_deleted_lead_ends_its_runs_and_a_broken_run_never_holds_the_queue(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Chase new leads",
+        {"type": "lead_created"},
+        [
+            _step("wait", "wait", {"mode": "for", "amount": 2, "unit": "hours"}),
+            _step("chase", "add_tag", {"tagName": "Still new"}),
+        ],
+    )
+    first = await _lead(client, owner, "runs-1")
+    second = await _lead(client, owner, "runs-2")
+    assert await _drain(worker) == 2
+    runs = {r["recordRef"]["lead_id"]: r for r in await _runs(client, owner.headers, workflow)}
+    assert {r["status"] for r in runs.values()} == {"waiting"}
+
+    # Deleting a lead ends its waiting run, saying why.
+    gone = await client.delete(f"/v1/leads/{first['id']}", headers=owner.headers)
+    assert gone.status_code == 204, gone.text
+    runs = {r["recordRef"]["lead_id"]: r for r in await _runs(client, owner.headers, workflow)}
+    ended = runs[int(first["id"])]
+    assert ended["status"] == "cancelled"
+    assert ended["error"] == "The lead was deleted."
+    assert ended["steps"][-1]["status"] == "cancelled"
+
+    # A run that wakes to find its record gone (and was acted on before) fails cleanly.
+    await _sql(
+        admin_engine,
+        "UPDATE automation_executions SET event = jsonb_set(event, '{lead_id}', '999999999'),"
+        " wake_at = now() - interval '1 minute' WHERE id = :id",
+        id=int(runs[int(second["id"])]["id"]),
+    )
+    assert await run_once(worker) is True
+    [failed] = [r for r in await _runs(client, owner.headers, workflow) if r["status"] == "failed"]
+    assert failed["error"] == "The lead this run is about no longer exists."
+
+    # A run whose pass keeps breaking is failed after a few tries; the next run then goes.
+    real = engine.carry_out
+
+    async def breaks(db: AsyncSession, run: Any) -> None:
+        if run.workflow_id == int(workflow_now) and run.event.get("lead_id") == int(third["id"]):
+            raise RuntimeError("boom")
+        await real(db, run)
+
+    monkeypatch.setattr(engine, "carry_out", breaks)
+    workflow_now = await _flow(
+        client,
+        owner.headers,
+        "Tag at once",
+        {"type": "lead_created"},
+        [_step("tag", "add_tag", {"tagName": "Seen"})],
+    )
+    third = await _lead(client, owner, "runs-3")
+    fourth = await _lead(client, owner, "runs-4")
+    broke = 0
+    for _ in range(10):
+        try:
+            if not await run_once(worker):
+                break
+        except RuntimeError:
+            broke += 1
+    assert broke == engine.MAX_BROKEN_TRIES
+    after = {r["recordRef"]["lead_id"]: r for r in await _runs(client, owner.headers, workflow_now)}
+    assert after[int(third["id"])]["status"] == "failed"
+    assert "could not carry out this run" in after[int(third["id"])]["error"]
+    assert after[int(fourth["id"])]["status"] == "completed"
+
+
+async def test_ending_a_deleted_leads_runs_reads_only_the_open_runs(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Tag at once",
+        {"type": "lead_created"},
+        [_step("tag", "add_tag", {"tagName": "Seen"})],
+    )
+    async with admin_engine.connect() as conn:
+        tx = await conn.begin()
+        # Years of finished runs: ending a deleted lead's runs must not read them.
+        tenant = await conn.scalar(
+            text("SELECT tenant_id FROM automation_workflows WHERE id = :w"), {"w": int(workflow)}
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO automation_executions (tenant_id, workflow_id, status, event)"
+                " SELECT :t, :w, 'completed', jsonb_build_object('lead_id', g)"
+                " FROM generate_series(1, 20000) g"
+            ),
+            {"t": tenant, "w": int(workflow)},
+        )
+        await conn.execute(text("ANALYZE automation_executions"))
+        plan = "\n".join(
+            row[0]
+            for row in await conn.execute(
+                text(
+                    "EXPLAIN SELECT id FROM automation_executions WHERE tenant_id = :t"
+                    " AND status IN ('queued', 'approved', 'waiting', 'pending_approval')"
+                    " AND event->>'lead_id' IN ('7') FOR UPDATE SKIP LOCKED"
+                ),
+                {"t": tenant},
+            )
+        )
+        assert "ix_automation_executions_open" in plan, plan
+        await tx.rollback()
+
+
+async def test_an_if_else_never_reads_a_field_hidden_from_the_person_it_runs_as(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.test_workflow_reach_out import _deal as _team_deal
+
+    owner = await signup(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    check = _step(
+        "check",
+        "condition",
+        {"match": "all", "rules": [{"field": "deal.amount", "op": "gt", "value": "300000"}]},
+        yes=[_step("big", "add_tag", {"tagName": "Big"})],
+        no=[_step("small", "add_tag", {"tagName": "Small"})],
+    )
+    live = await _flow(client, manager, "Big deals", {"type": "deal_stage_changed"}, [check])
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"amount": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+
+    # Publishing a condition on a field the publisher can't see is refused, naming the field.
+    draft = await _flow(
+        client, manager, "Bigger deals", {"type": "deal_stage_changed"}, [check], publish=False
+    )
+    refused = await client.post(
+        f"/v1/business/automations/{draft}/publish", headers=manager, json={}
+    )
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "field_hidden"
+    assert "Deal value" in refused.json()["error"]["message"]
+
+    # A workflow already live fails its run, taking no branch.
+    deal_id = await _team_deal(client, manager, "hidden-value")
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+    moved = await client.put(
+        f"/v1/deals/{deal_id}",
+        headers=owner.headers,
+        json={
+            "name": deal["name"],
+            "amount": "456789",
+            "stage": "proposal",
+            "version": deal["version"],
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    await _drain(worker)
+    [run] = await _runs(client, manager, live)
+    assert run["status"] == "failed", run
+    [step] = run["steps"]
+    assert step["status"] == "failed" and "branch" not in step
+    assert step["error"]["code"] == "field_hidden" and "Deal value" in step["error"]["message"]
+    assert "4,56,789" not in str(run)

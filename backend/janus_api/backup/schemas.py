@@ -59,8 +59,16 @@ class DownloadPass(BaseModel):
 
 class RestoreIn(BaseModel):
     mode: Literal["new_company", "replace"]
-    # For "replace": the company's name, typed exactly, to confirm.
+    # For "replace": the company's name, typed exactly, to confirm, and the Owner's password (and
+    # 2-step code) again, as for a download: it overwrites every record since the backup.
     confirmName: str = Field(default="", max_length=200)
+    password: str = Field(default="", max_length=128)
+    code: str = Field(default="", max_length=20)
+
+
+class CloseCopyIn(BaseModel):
+    # The restored company's name, typed exactly, to confirm.
+    confirmName: str = Field(max_length=200)
 
 
 class JobOut(BaseModel):
@@ -78,6 +86,9 @@ class JobOut(BaseModel):
     error: str | None
     createdAt: datetime
     finishedAt: datetime | None
+    # A company restored from a backup that its Owner, asking from the company it came from, may
+    # still close (it is open to them, and the restore has ended).
+    closable: bool = False
 
 
 class SandboxIn(BaseModel):

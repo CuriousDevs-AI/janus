@@ -5,10 +5,11 @@ own context (the caller sets it), so row-level security applies.
 """
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,8 +33,22 @@ async def _ctx(
     scope = engine.company_scope(tenant_id, crm_id)
     if crm_id is not None:
         scope = replace(scope, include_no_crm=False)
-    clock = await company_calendar(db, tenant_id)
+    clock = await _once(db, ("clock", tenant_id), lambda: company_calendar(db, tenant_id))
     return engine.context(scope, clock, engine.Filters(start=start, end=end), may_assign=True)
+
+
+async def _once[T](db: AsyncSession, key: tuple[str, int], read: Callable[[], Awaitable[T]]) -> T:
+    """A company's setting read once per session. The Portfolio asks this module for a dozen
+    figures of one company on one short read-only session; reading its clock and pipeline
+    stages again for each would be a dozen extra round trips per company."""
+    kept = db.info.setdefault("crm.overview", {})
+    if key not in kept:
+        kept[key] = await read()
+    return cast(T, kept[key])
+
+
+async def _stages(db: AsyncSession, tenant_id: int) -> engine.Stages:
+    return await _once(db, ("stages", tenant_id), lambda: engine.stages(db, tenant_id))
 
 
 @dataclass(frozen=True)
@@ -86,7 +101,7 @@ async def activity(
 ) -> Activity:
     """Leads that came in and deals won between two days, both included, in the company's clock."""
     c = await _ctx(db, tenant_id, start, end, crm_id)
-    s = await engine.period_summary(db, c)
+    s = await engine.period_summary(db, c, await _stages(db, tenant_id))
     return Activity(leads=s.leads_in, won_deals=s.deals_won, won_value=s.won_value)
 
 
@@ -144,25 +159,32 @@ class QuietLead:
 QUIET_DAYS = 3
 
 
-async def quiet_leads(
-    db: AsyncSession, tenant_id: int, today: date, limit: int = 5, crm_id: int | None = None
-) -> tuple[int, list[QuietLead]]:
-    """Open leads nobody has touched for QUIET_DAYS or more: how many, and the longest-waiting."""
+def quiet_lead_where(today: date) -> list[Any]:
+    """An open lead with no call, message or stage change for QUIET_DAYS or more and no follow-up
+    still ahead: the same for the count that needs the owner and the Leads list it opens."""
     from datetime import datetime, time, timedelta
     from zoneinfo import ZoneInfo
-
-    from janus_api.crm.models import Contact
 
     # The end of that India day, so "quiet for N days" counts whole India days.
     cutoff = datetime.combine(
         today - timedelta(days=QUIET_DAYS), time.max, ZoneInfo("Asia/Kolkata")
     )
-    quiet = [
-        Lead.tenant_id == tenant_id,
+    return [
         Lead.stage.not_in(("converted", "lost")),
         Lead.last_activity_at <= cutoff,
         or_(Lead.next_follow_up_on.is_(None), Lead.next_follow_up_on < today),
     ]
+
+
+async def quiet_leads(
+    db: AsyncSession, tenant_id: int, today: date, limit: int = 5, crm_id: int | None = None
+) -> tuple[int, list[QuietLead]]:
+    """Open leads nobody has touched for QUIET_DAYS or more: how many, and the longest-waiting."""
+    from zoneinfo import ZoneInfo
+
+    from janus_api.crm.models import Contact
+
+    quiet = [Lead.tenant_id == tenant_id, *quiet_lead_where(today)]
     if crm_id is not None:
         quiet.append(Lead.crm_id == crm_id)
     count = await db.scalar(select(func.count(Lead.id)).where(*quiet))
@@ -201,7 +223,8 @@ async def funnel(
 ) -> Funnel:
     """How far the leads that came in between two days, both included, have got by now: the lead
     stage, then its deal's stages, then won or lost (crm.analytics.funnel)."""
-    steps = await engine.funnel(db, await _ctx(db, tenant_id, start, end, crm_id))
+    c = await _ctx(db, tenant_id, start, end, crm_id)
+    steps = await engine.funnel(db, c, await _stages(db, tenant_id))
     return Funnel(
         leads=steps["leads"],
         qualified=steps["qualified"],
@@ -246,6 +269,8 @@ async def reps(
 # CRM's list of overdue calls, meetings and tasks, for everyone the reader may see: where a count
 # of overdue follow-ups (follow_ups) opens on the Business Overview and in the Portfolio.
 OVERDUE_FOLLOW_UPS = "/activities?workspace=crm-sales&scope=all&bucket=overdue"
+# The Leads list of the quiet leads above (quiet_lead_where), for every line that counts them.
+QUIET_LEADS = "/leads?workspace=crm-sales&quiet=1"
 
 
 @dataclass
@@ -324,7 +349,8 @@ async def lost_reasons(
     db: AsyncSession, tenant_id: int, start: date, end: date, crm_id: int | None = None
 ) -> list[LostReason]:
     """Why deals and leads were lost between two days, both included, the most common first."""
-    lines = await engine.losses(db, await _ctx(db, tenant_id, start, end, crm_id))
+    c = await _ctx(db, tenant_id, start, end, crm_id)
+    lines = await engine.losses(db, c, await _stages(db, tenant_id))
     return [
         LostReason(
             category=line.category,
@@ -351,7 +377,8 @@ async def closed(
     db: AsyncSession, tenant_id: int, start: date, end: date, crm_id: int | None = None
 ) -> Closed:
     """Deals won, by the day they were won, and lost, by the day lost, between two days."""
-    s = await engine.period_summary(db, await _ctx(db, tenant_id, start, end, crm_id))
+    c = await _ctx(db, tenant_id, start, end, crm_id)
+    s = await engine.period_summary(db, c, await _stages(db, tenant_id))
     return Closed(
         won=s.deals_won, lost=s.deals_lost, won_value=s.won_value, cycle_days=s.cycle_mean
     )
@@ -377,6 +404,91 @@ async def deal_customer(db: AsyncSession, tenant_id: int, deal_id: int) -> int |
         .where(Deal.tenant_id == tenant_id, Deal.id == deal_id)
     )
     return int(found) if found is not None else None
+
+
+@dataclass(frozen=True)
+class BillableLine:
+    description: str
+    product: str | None
+    quantity: Decimal
+    unit_price: Decimal
+    taxable: Decimal
+    hsn: str | None
+    unit: str | None
+    gst_rate: Decimal
+
+
+@dataclass(frozen=True)
+class BillableDeal:
+    """A won deal as Finance invoices it: who bought, its value and its priced lines."""
+
+    id: int
+    name: str
+    amount: Decimal
+    customer: str
+    company: str
+    lines: list[BillableLine]
+
+
+async def deals_to_invoice(
+    db: AsyncSession,
+    tenant_id: int,
+    *,
+    search: str | None,
+    after_id: int,
+    limit: int,
+    also: int | None = None,
+) -> list[BillableDeal]:
+    """Won deals not invoiced yet, newest first, a page at a time, for whoever raises invoices
+    (they need not see the CRM). `also` adds that won deal even if it is invoiced, so Finance can
+    bill a further part of it."""
+    from janus_api.crm.deal_items import _taxable
+    from janus_api.crm.models import CrmProduct, DealItem
+    from janus_api.finance.overview import deal_invoiced
+
+    wanted = ~deal_invoiced(tenant_id, Deal.id)
+    if also is not None:
+        wanted = or_(wanted, Deal.id == also)
+    query = (
+        select(Deal.id, Deal.name, Deal.amount, Contact.name, Contact.company)
+        .join(Lead, (Lead.id == Deal.lead_id) & (Lead.tenant_id == Deal.tenant_id))
+        .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+        .where(Deal.tenant_id == tenant_id, Deal.stage == "won", wanted)
+        .order_by(Deal.id.desc())
+        .limit(limit)
+    )
+    if after_id:
+        query = query.where(Deal.id < after_id)
+    if search:
+        like = f"%{search}%"
+        query = query.where(
+            or_(Deal.name.ilike(like), Contact.name.ilike(like), Contact.company.ilike(like))
+        )
+    deals = (await db.execute(query)).all()
+    lines: dict[int, list[BillableLine]] = {}
+    if deals:
+        for item, product in await db.execute(
+            select(DealItem, CrmProduct.name)
+            .outerjoin(CrmProduct, CrmProduct.id == DealItem.product_id)
+            .where(DealItem.tenant_id == tenant_id, DealItem.deal_id.in_([d[0] for d in deals]))
+            .order_by(DealItem.id)
+        ):
+            lines.setdefault(item.deal_id, []).append(
+                BillableLine(
+                    description=item.description,
+                    product=product,
+                    quantity=item.quantity,
+                    unit_price=item.unit_price,
+                    taxable=_taxable(item),
+                    hsn=item.hsn,
+                    unit=item.unit,
+                    gst_rate=item.gst_rate,
+                )
+            )
+    return [
+        BillableDeal(int(i), str(n), Decimal(a), str(c or ""), str(co or ""), lines.get(int(i), []))
+        for i, n, a, c, co in deals
+    ]
 
 
 async def customer_exists(db: AsyncSession, tenant_id: int, contact_id: int) -> bool:

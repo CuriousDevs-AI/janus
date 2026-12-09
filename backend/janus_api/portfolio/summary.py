@@ -13,6 +13,7 @@ from typing import NamedTuple
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
+from janus_api.auth import reach
 from janus_api.business import overview as business
 from janus_api.business import service as business_service
 from janus_api.core.db import side_session_factory
@@ -138,23 +139,45 @@ async def money_summary(db: AsyncSession, tenant_id: int, today: date) -> schema
     )
 
 
-async def approvals(db: AsyncSession, tenant_id: int, staff: hr.People) -> list[schemas.Approval]:
-    """Everything in the company waiting on a decision, by kind, with where to decide it."""
+async def approvals(
+    db: AsyncSession, tenant_id: int, staff: hr.People, reader: int
+) -> list[schemas.Approval]:
+    """Everything in the company waiting on a decision, by kind, with where to decide it. Credit
+    notes the reader may not decide (they raised them, or their role does not include Finance)
+    are a line of their own that says who decides them."""
+    money = await finance.pending_approvals(db, tenant_id, reader)
+    deciders = await org.holders(db, tenant_id, "billing:manage")
+    theirs = money["credit_notes"] - money["credit_notes_raised"] if reader in deciders else 0
     counts = {
         "leave": staff.pending_leave,
         "claims": staff.pending_claims,
-        **await finance.pending_approvals(db, tenant_id),
+        "funds": money["funds"],
+        "credit_notes": theirs,
         "vendor_banks": await vault.pending_bank_details(db, tenant_id),
         **await operations.pending_approvals(db, tenant_id),
         "project_changes": await projects.pending_changes(db, tenant_id),
         "it_changes": await it.pending_changes(db, tenant_id),
         "workflow_runs": await business.pending_workflow_runs(db, tenant_id),
     }
-    return [
+    found = [
         schemas.Approval(kind=kind, label=label, one=one, count=counts[kind], to=to)
         for kind, (label, one, to) in APPROVALS.items()
         if counts[kind]
     ]
+    if money["credit_notes"] > theirs:
+        label, one, to = APPROVALS["credit_notes"]
+        others = [name for user_id, name in deciders.items() if user_id != reader]
+        found.append(
+            schemas.Approval(
+                kind="credit_notes_elsewhere",
+                label=label,
+                one=one,
+                count=money["credit_notes"] - theirs,
+                to=to,
+                waitingFor=", ".join(others) or "someone else in Finance",
+            )
+        )
+    return found
 
 
 def sales_ratios(item: crm.Closed) -> schemas.SalesRatios:
@@ -300,7 +323,7 @@ async def company_summary(
     )
 
     # ── Detail analytics ──
-    appr_list = await approvals(db, tenant_id, staff)
+    appr_list = await approvals(db, tenant_id, staff, user_id)
     comp_plan_obj, comp_data = await compliance_view(db, tenant_id, today)
     reg = await compliance_plan.registration(db, tenant_id)
     tgts = await targets_view(db, tenant_id, money=money)
@@ -402,7 +425,6 @@ async def company_summary(
             ),
             "/portfolio?view=compliance",
         )
-    leads_page = "/leads?workspace=crm-sales"
     if overdue:
         # Follow-ups as CRM counts them (calls, meetings and tasks past their day, and leads past
         # their date with no task), opening CRM's own list of them.
@@ -417,7 +439,7 @@ async def company_summary(
             out.attention,
             "medium",
             f"{quiet_count} open leads have had no call or message for 3 days or more",
-            leads_page,
+            crm.QUIET_LEADS,
         )
     out.documents = docs
     for severity, text in documents.attention_lines(docs):
@@ -568,10 +590,7 @@ async def tds_month(
     )
 
 
-async def gst_month(
-    db: AsyncSession, tenant_id: int, first: date, last: date, carried: int
-) -> schemas.GstMonth:
-    figures = await finance.gst(db, tenant_id, first, last)
+def gst_month(first: date, figures: finance.Gst, carried: int) -> schemas.GstMonth:
     return schemas.GstMonth(
         month=f"{first:%Y-%m}",
         label=f"{first:%b %Y}",
@@ -591,16 +610,12 @@ async def gst_position(
     """GST for last month (what GSTR-3B pays on the 20th) and this month so far, per GSTIN; a
     company has one GSTIN in Janus."""
     this_start = today.replace(day=1)
-    last_end = this_start - timedelta(days=1)
-    last_start = last_end.replace(day=1)
-    last = await gst_month(
-        db, tenant_id, last_start, last_end, await finance.gst_carried(db, tenant_id, last_start)
-    )
+    last_start = (this_start - timedelta(days=1)).replace(day=1)
+    carried_in, last_figures, this_figures = await finance.gst_recent(db, tenant_id, today)
+    last = gst_month(last_start, last_figures, carried_in)
     carried = max(0, -int(Decimal(last.payable) * 100))
     return schemas.GstPosition(
-        gstin=gstin,
-        lastMonth=last,
-        thisMonth=await gst_month(db, tenant_id, this_start, today, carried),
+        gstin=gstin, lastMonth=last, thisMonth=gst_month(this_start, this_figures, carried)
     )
 
 
@@ -730,16 +745,24 @@ def invalidate_summary(user_id: int) -> None:
     cache.drop(users=[user_id])
 
 
-# Each recently active person, when they last asked and which company they had open, so the
-# warm-up refreshes the summary they will read next (the open company is marked in it).
-_warm_users: dict[int, tuple[float, int | None]] = {}
+# Each recently active person, when they last asked, which company they had open and how that
+# session signed in, so the warm-up refreshes the summary they will read next (the open company
+# is marked in it) with the companies that session reaches.
+_warm_users: dict[int, tuple[float, int | None, reach.SignedIn | None]] = {}
 
 
 def _cache_key(
-    user_id: int, current_tenant: int | None, period_key: str, detail: bool, only_current: bool
+    user_id: int,
+    current_tenant: int | None,
+    period_key: str,
+    detail: bool,
+    only_current: bool,
+    shut: frozenset[int],
 ) -> str:
-    # The open company is part of the answer (it is marked current), so it is part of the key.
-    return f"summary:{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}"
+    # The open company is part of the answer (it is marked current), and so are the companies the
+    # session may not reach (auth/reach.py), so both are part of the key.
+    left_out = ",".join(str(tenant_id) for tenant_id in sorted(shut))
+    return f"summary:{user_id}:{current_tenant}:{period_key}:{detail}:{only_current}:{left_out}"
 
 
 def _keep(cache_key: str, user_id: int, result: schemas.PortfolioSummary, since: int) -> None:
@@ -786,9 +809,10 @@ async def summary(
             as_of=as_of,
             only_current=only_current,
         )
+    shut = await reach.shut_out(db, user_id)
     if not only_current:
-        _warm_users[user_id] = (time.monotonic(), current_tenant)
-    cache_key = _cache_key(user_id, current_tenant, period_key, detail, only_current)
+        _warm_users[user_id] = (time.monotonic(), current_tenant, reach.current())
+    cache_key = _cache_key(user_id, current_tenant, period_key, detail, only_current, shut)
     cached = cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary)
     if cached is not None:
         return cached
@@ -905,17 +929,19 @@ async def _warm_loop() -> None:
     while True:
         await asyncio.sleep(_WARM_INTERVAL)
         now = time.monotonic()
-        stale = [uid for uid, (ts, _) in _warm_users.items() if now - ts > _WARM_USER_TTL]
+        stale = [uid for uid, (ts, _, _) in _warm_users.items() if now - ts > _WARM_USER_TTL]
         for uid in stale:
             _warm_users.pop(uid, None)
-        for user_id, (_, tenant) in list(_warm_users.items()):
+        for user_id, (_, tenant, signed) in list(_warm_users.items()):
+            shut = frozenset(signed.refused or {}) if signed else frozenset[int]()
             for period_key in ("month",):
-                cache_key = _cache_key(user_id, tenant, period_key, True, False)
+                cache_key = _cache_key(user_id, tenant, period_key, True, False, shut)
                 if cache.get(cache_key, _SUMMARY_TTL, schemas.PortfolioSummary) is not None:
                     continue
                 try:
                     since = cache.generation()
-                    result = await _summary_uncached(None, user_id, tenant, None, period_key)
+                    with reach.use(signed):
+                        result = await _summary_uncached(None, user_id, tenant, None, period_key)
                     _keep(cache_key, user_id, result, since)
                 except Exception:
                     log.debug("portfolio warm-up failed for user %s", user_id, exc_info=True)

@@ -53,6 +53,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -101,9 +102,13 @@ const LEAD_FILTERS = {
   followUp: "all",
   tag: "",
   notContacted: "",
+  // Open leads with no call, message or move for 3 days (the Business Overview's "Needs you" line).
+  quiet: "",
   grade: "all",
   sort: "newest",
   new: "",
+  // Go to… opens this page with ?add=lead or ?add=import, from here or any other page.
+  add: "",
 };
 
 export default function LeadsPage() {
@@ -116,12 +121,13 @@ export default function LeadsPage() {
   const { filters, setFilters, clear: clearFilters, active: filtersActive } = useUrlFilters(LEAD_FILTERS);
   const stageFilter = filters.stage;
   const sourceFilter = filters.source;
-  const ownerFilter = filters.owner === "me" ? "mine" : filters.owner === "none" ? "none" : "all";
+  // "mine", "none" (nobody's), a person's id (a manager looking at one person), or "all".
+  const ownerFilter = filters.owner === "me" ? "mine" : filters.owner;
   const followUpFilter = filters.followUp as "all" | "has" | "overdue" | "none" | "due";
   const sortBy = filters.sort as SortKey;
   const setStageFilter = (stage: string) => setFilters({ stage });
   const setSourceFilter = (source: string) => setFilters({ source });
-  const setOwnerFilter = (owner: "all" | "mine" | "none") => setFilters({ owner: owner === "mine" ? "me" : owner });
+  const setOwnerFilter = (owner: string) => setFilters({ owner: owner === "mine" ? "me" : owner });
   const setFollowUpFilter = (followUp: string) => setFilters({ followUp });
   const setSortBy = (sort: SortKey) => setFilters({ sort });
   const [version, setVersion] = useState(0);
@@ -170,6 +176,7 @@ export default function LeadsPage() {
     owner: filters.owner !== "all" ? filters.owner : null,
     follow_up: followUpFilter !== "all" ? followUpFilter : null,
     not_contacted: filters.notContacted === "1",
+    quiet: filters.quiet === "1",
     tag_id: filters.tag || null,
     crm_id: multiCrm && crmId ? crmId : null,
     grade: filters.grade !== "all" ? filters.grade : null,
@@ -212,12 +219,25 @@ export default function LeadsPage() {
     return () => controller.abort();
   }, [listKey, after, version, apiFilters, sortBy, perPage]);
 
-  // A link with ?new=1 (from a CRM Workspace) opens Add lead.
-  const addOpen = adding || (filters.new === "1" && canWrite);
+  // A link with ?new=1 (from a CRM Workspace) or ?add=lead (Go to…) opens Add lead; ?add=import
+  // opens the import for people who manage sources, as the Import button.
+  const canImport = can(session, "sources:manage");
+  const addOpen = adding || ((filters.new === "1" || filters.add === "lead") && canWrite);
   const setAddOpen = (open: boolean) => {
     setAdding(open);
-    if (!open && filters.new) setFilters({ new: null }, { replace: true });
+    if (!open && (filters.new || filters.add)) setFilters({ new: null, add: null }, { replace: true });
   };
+  const importOpen = importing || (filters.add === "import" && canImport);
+  const setImportOpen = (open: boolean) => {
+    setImporting(open);
+    if (!open && filters.add) setFilters({ add: null }, { replace: true });
+  };
+  // A link to the import for someone who can't import says who can, instead of doing nothing.
+  useEffect(() => {
+    if (filters.add !== "import" || canImport) return;
+    toast.error("Importing leads is for people who manage lead sources, such as the owner or an admin. Add leads one at a time, or ask them to import the file.", { id: "leads-import-refused" });
+    setFilters({ add: null }, { replace: true });
+  }, [filters.add, canImport, setFilters]);
 
   useEffect(() => {
     const onAdd = () => setAdding(true);
@@ -232,10 +252,6 @@ export default function LeadsPage() {
     window.addEventListener("janus:add-lead", onAdd);
     window.addEventListener("janus:import-leads", onImport);
     document.addEventListener("keydown", onKey);
-    // The command palette opens this page with ?add=lead or ?add=import.
-    const asked = new URLSearchParams(window.location.search).get("add");
-    if (canWrite && asked === "lead") window.setTimeout(onAdd, 0);
-    if (canWrite && asked === "import") window.setTimeout(onImport, 0);
     return () => { window.removeEventListener("janus:add-lead", onAdd); window.removeEventListener("janus:import-leads", onImport); document.removeEventListener("keydown", onKey); };
   }, [canWrite]);
 
@@ -253,6 +269,8 @@ export default function LeadsPage() {
   const [assignTo, setAssignTo] = useState("none");
   const leadSummary = useApi<LeadSummary>(`/leads/summary?_=1${crmParam}&v=${version}`);
   const filterOpts = useApi<{ stages: string[]; sources: string[]; stageCounts: Record<string, number>; sourceCounts: Record<string, number>; owners: { id: string; name: string; count: number }[] }>(`/leads/filter-options?_=1${crmParam}&v=${version}`);
+  // The other people whose leads this person sees (a manager's team): one can be picked to filter by.
+  const otherOwners = (filterOpts.data?.owners ?? []).filter((item) => item.id !== String(session.user.id));
   const tags = useApi<{ id: string; name: string }[]>("/tags");
   const sources = filterOpts.data?.sources ?? [];
   // Counted on the server over every lead this person may see, not the page on screen.
@@ -438,7 +456,7 @@ export default function LeadsPage() {
                   Add lead
                 </Button>
                 {/* Importing creates many leads at once: a job for people who manage sources. */}
-                {can(session, "sources:manage") && (
+                {canImport && (
                   <Button size="sm" variant="secondary" onClick={() => setImporting(true)}>
                     <FileSpreadsheet className="size-3.5" />
                     Import
@@ -488,13 +506,19 @@ export default function LeadsPage() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", ownerFilter !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-              {ownerFilter === "all" ? "Assignment" : ownerFilter === "mine" ? "My leads" : "Unassigned"}
+              {ownerFilter === "all" ? "Assignment" : ownerFilter === "mine" ? "My leads" : ownerFilter === "none" ? "Unassigned" : (otherOwners.find((item) => item.id === ownerFilter)?.name ?? "One person's leads")}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <DropdownMenuItem onSelect={() => setOwnerFilter("all")} className={ownerFilter === "all" ? "font-semibold" : ""}>Everyone&apos;s</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setOwnerFilter("mine")} className={ownerFilter === "mine" ? "font-semibold" : ""}>My leads</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setOwnerFilter("none")} className={ownerFilter === "none" ? "font-semibold" : ""}>Unassigned</DropdownMenuItem>
+            {otherOwners.length > 0 && <DropdownMenuSeparator />}
+            {otherOwners.map((item) => (
+              <DropdownMenuItem key={item.id} onSelect={() => setOwnerFilter(item.id)} className={ownerFilter === item.id ? "font-semibold" : ""}>
+                {item.name}<span className="ml-auto pl-3 text-muted-foreground tabular-nums">{item.count}</span>
+              </DropdownMenuItem>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
         <DropdownMenu>
@@ -539,6 +563,11 @@ export default function LeadsPage() {
         {filters.notContacted === "1" && (
           <button type="button" onClick={() => setFilters({ notContacted: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
             Nobody has contacted <X className="size-3" />
+          </button>
+        )}
+        {filters.quiet === "1" && (
+          <button type="button" onClick={() => setFilters({ quiet: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
+            No call or message for 3 days <X className="size-3" />
           </button>
         )}
         <SavedViews list="leads" />
@@ -681,7 +710,7 @@ export default function LeadsPage() {
       </ListPager>
 
       <AddLeadDialog open={addOpen} onOpenChange={setAddOpen} onAdded={() => { pages.first(); setVersion((value) => value + 1); }} />
-      <GuidedImport open={importing} onOpenChange={setImporting} object="leads" crmId={multiCrm && crmId ? crmId : null} onDone={() => { pages.first(); setVersion((value) => value + 1); }} />
+      <GuidedImport open={importOpen} onOpenChange={setImportOpen} object="leads" crmId={multiCrm && crmId ? crmId : null} onDone={() => { pages.first(); setVersion((value) => value + 1); }} />
       <LeadDetailDrawer lead={drawerLead} open={Boolean(drawerLead)} onOpenChange={(open) => { if (!open) setDrawerLead(null); }} onUpdated={() => setVersion((value) => value + 1)} />
 
       <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>

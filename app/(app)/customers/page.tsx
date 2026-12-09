@@ -103,6 +103,9 @@ interface CustomerSummary {
   openDealValue?: string;
   needsAttention: number;
   unassigned: number;
+  /** Open deals in the unassigned pool the pipeline figures leave out (a rep's own view). */
+  unassignedDeals?: number;
+  unassignedDealValue?: string;
 }
 
 interface CustomerRow {
@@ -302,6 +305,8 @@ export default function CustomersPage() {
       totalRev: Number(s?.openDealValue ?? 0),
       totalDeals: s?.openDeals ?? 0,
       unassigned: s?.unassigned ?? 0,
+      leftOutDeals: s?.unassignedDeals ?? 0,
+      leftOutValue: s?.unassignedDealValue === undefined ? null : Number(s.unassignedDealValue),
       needsAttCount: s?.needsAttention ?? 0,
     };
   }, [summary.data]);
@@ -433,6 +438,7 @@ export default function CustomersPage() {
             {valueHidden ? <p className="mt-1 text-sm text-muted-foreground sm:mt-2">Hidden for your role</p> : <p className="mt-0.5 text-xl font-semibold sm:mt-1 sm:text-2xl">{formatCurrencyINR(stats.totalRev)}</p>}
             <p className="mt-0.5 text-[10px] text-muted-foreground sm:text-xs">
               {stats.totalDeals} deal{stats.totalDeals !== 1 ? "s" : ""} open
+              {stats.leftOutDeals > 0 && <> · leaves out {formatNumber(stats.leftOutDeals)} unassigned {stats.leftOutDeals === 1 ? "deal" : "deals"}{valueHidden || stats.leftOutValue === null ? "" : ` (${formatCurrencyINR(stats.leftOutValue)})`}</>}
             </p>
           </div>
           <div className="rounded-lg border border-border bg-surface px-3 py-2.5 sm:p-4">

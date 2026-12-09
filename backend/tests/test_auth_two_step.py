@@ -135,10 +135,10 @@ async def test_wrong_codes_lock_the_account_and_challenge_expires(
         json={"challenge": challenge, "code": await _code(admin_engine, secret)},
     )
     assert locked.status_code == 429
-    # The password step is locked too, by the same count.
-    assert (
-        await client.post("/v1/auth/login", json={"email": owner.email, "password": PASSWORD})
-    ).status_code == 401
+    # The password step is locked too, by the same count, and says so.
+    blocked = await client.post("/v1/auth/login", json={"email": owner.email, "password": PASSWORD})
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "too_many_attempts"
     assert (
         await client.post("/v1/auth/two-step", json={"challenge": "x" * 40, "code": "123456"})
     ).status_code == 401

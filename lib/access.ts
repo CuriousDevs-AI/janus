@@ -22,9 +22,16 @@ export function managesBusiness(permissions: string[]) {
   return has(permissions, "workspaces:manage") || has(permissions, "settings:manage");
 }
 
+/** Business Management opens for those who manage the business and for roles given the company's
+ * figures (reports:read: Business Overview and Business Reports, as a Finance manager has); each of
+ * its pages still needs the permission its menu item names. */
+export function seesBusiness(permissions: string[]) {
+  return managesBusiness(permissions) || has(permissions, "reports:read");
+}
+
 export function mayOpenWorkspace(id: string, permissions: string[]) {
   if (id === "team-chat") return true;
-  if (id === "business") return managesBusiness(permissions);
+  if (id === "business") return seesBusiness(permissions);
   // People managers see HR & People for the company's people, without their own HR record.
   if (id === "hr-people" && has(permissions, "members:manage")) return true;
   const required = WORKSPACE_PERMISSION[id];
@@ -56,6 +63,11 @@ export const PORTFOLIO_ROLES = ["owner", "admin", "group_admin", "company_admin"
 /** Whether any of a person's companies shows them the Portfolio. */
 export function seesPortfolio(tenants: { role: string; status: string }[]) {
   return tenants.some((item) => item.status === "active" && PORTFOLIO_ROLES.includes(item.role));
+}
+/** Whether a company is one of the person's Portfolio companies, whose logo and figures they read:
+ * an active membership in a Portfolio role, and not a sandbox (a copy for trying things). */
+export function portfolioCompany(tenant: { role: string; status: string; sandbox?: boolean }) {
+  return tenant.status === "active" && !tenant.sandbox && PORTFOLIO_ROLES.includes(tenant.role);
 }
 /** Portfolio roles that include money. */
 export const MONEY_ROLES = ["owner", "group_admin", "company_admin", "finance_manager", "group_finance"];

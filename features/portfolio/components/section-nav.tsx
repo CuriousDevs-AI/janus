@@ -26,9 +26,15 @@ export function SectionNav({ sections, label = "On this page" }: { sections: Nav
     };
     let raf = 0;
     const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; mark(); }); };
-    const frame = window.setTimeout(() => { setPresent(found); mark(); }, 0);
+    // A link to a part (/portfolio?view=analytics#an-kept) lands on it, from another page or a load.
+    const named = window.location.hash.slice(1);
+    let release = () => {};
+    const frame = window.setTimeout(() => {
+      setPresent(found);
+      if (found.some((section) => section.id === named)) { release = holdInView(named); setCurrent(named); } else mark();
+    }, 0);
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => { window.clearTimeout(frame); cancelAnimationFrame(raf); document.removeEventListener("scroll", onScroll, { capture: true }); };
+    return () => { window.clearTimeout(frame); release(); cancelAnimationFrame(raf); document.removeEventListener("scroll", onScroll, { capture: true }); };
     // The list of ids is the dependency; a new array with the same ids changes nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -40,6 +46,22 @@ export function SectionNav({ sections, label = "On this page" }: { sections: Nav
       <button type="button" aria-current={current === section.id ? "location" : undefined} onClick={() => jump(section.id)} className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${current === section.id ? "bg-foreground text-background" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>{section.label}</button>
     </li>)}</ul>
   </nav>;
+}
+
+/** Scrolls a part to the top and keeps it there while the parts above it finish loading and grow,
+ * until the person scrolls, clicks or types, or a few seconds pass. Returns how to let go early. */
+function holdInView(id: string) {
+  const element = document.getElementById(id);
+  const page = element?.parentElement;
+  if (!element || !page) return () => {};
+  const align = () => element.scrollIntoView({ block: "start" });
+  const observer = new ResizeObserver(align);
+  const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+  const release = () => { observer.disconnect(); window.clearTimeout(timer); events.forEach((name) => document.removeEventListener(name, release, true)); };
+  const timer = window.setTimeout(release, 5000);
+  events.forEach((name) => document.addEventListener(name, release, { capture: true, passive: true }));
+  observer.observe(page);
+  return release;
 }
 
 /** A part of a long page that the section links can jump to, clear of the bar above it. */

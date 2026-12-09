@@ -28,7 +28,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -44,6 +44,9 @@ from janus_api.business.models import (
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
+
+if TYPE_CHECKING:
+    from janus_api.crm.models import Lead
 
 log = logging.getLogger("janus")
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -1287,6 +1290,39 @@ async def start_run(
     return run
 
 
+# Runs that have not finished: queued, approved, waiting for time or for an approval.
+OPEN_RUNS = ("queued", "approved", "waiting", "pending_approval")
+
+
+async def end_runs_about(
+    db: AsyncSession, tenant_id: int, ref: str, record_ids: list[int], why: str
+) -> int:
+    """Runs not yet finished about records being deleted (`ref` "lead_id", "deal_id" …) end now
+    as cancelled, saying why, so none wakes later about a record that is gone. A run the worker
+    is carrying out right now is left to fail on its own. Returns how many ended."""
+    if not record_ids:
+        return 0
+    runs = (
+        await db.scalars(
+            select(AutomationExecution)
+            .where(
+                AutomationExecution.tenant_id == tenant_id,
+                AutomationExecution.status.in_(OPEN_RUNS),
+                AutomationExecution.event[ref].astext.in_([str(i) for i in record_ids]),
+            )
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    for run in runs:
+        result = dict(run.result or {})
+        steps = list(result.get("steps", []))
+        if steps and steps[-1].get("status") == "waiting":
+            steps[-1] = {**steps[-1], "status": "cancelled", "detail": why}
+        result.update(steps=steps, error={"code": "record_deleted", "message": why})
+        run.result, run.status, run.completed_at, run.wake_at = result, "cancelled", now(), None
+    return len(runs)
+
+
 async def enqueue_event(
     db: AsyncSession,
     tenant_id: int,
@@ -1397,6 +1433,8 @@ class Record:
     labels: dict[str, str] = field(default_factory=dict)
     # The type of each run variable an AI step set ("ai.temperature": "choice"), for If/else.
     kinds: dict[str, str] = field(default_factory=dict)
+    # Fields hidden from the person the run acts as (crm/field_security): no step reads them.
+    hidden: frozenset[str] = frozenset()
 
 
 # A same-day follow-up made this close to the end of the working day is due the next one.
@@ -1725,8 +1763,40 @@ def _compare(kind: str, op: str, actual: Any, wanted: Any) -> bool:
     }.get(op, False)
 
 
+def hidden_reads(action: str, config: dict[str, Any], hidden: frozenset[str]) -> list[str]:
+    """The names of the fields in `hidden` an If/else or a Wait until step compares or waits on."""
+    from janus_api.crm.field_security import LABELS, field_of
+
+    if action == "condition":
+        targets = [
+            str(r.get("field") or "") for r in config.get("rules") or [] if isinstance(r, dict)
+        ]
+    elif action == "wait" and config.get("mode") == "until":
+        targets = [str(config.get("field") or "")]
+    else:
+        return []
+    names: list[str] = []
+    for target in targets:
+        record_name, _, key = target.partition(".")
+        found = field_of(key) if record_name in CRM_RECORDS else None
+        if found in hidden and LABELS[str(found)] not in names:
+            names.append(LABELS[str(found)])
+    return names
+
+
+def _refuse_hidden(action: str, config: dict[str, Any], record_obj: Record) -> None:
+    unseen = hidden_reads(action, config, record_obj.hidden)
+    if unseen:
+        raise StepError(
+            "field_hidden",
+            f"{', '.join(unseen)} is hidden from the person this run acts as, so this step "
+            "can't use it. Ask someone who can see it to publish the workflow, or change the step.",
+        )
+
+
 def evaluate(config: dict[str, Any], record_obj: Record) -> tuple[bool, str]:
     """Whether a record meets an If/else step's rules, and what was checked, in words."""
+    _refuse_hidden("condition", config, record_obj)
     rules = [rule for rule in config.get("rules") or [] if isinstance(rule, dict)]
     want_all = config.get("match") != "any"
     results = []
@@ -1762,6 +1832,7 @@ def wake_time(
 ) -> tuple[datetime | None, str]:
     """When a Wait step ends, and the wait in words. None: no date to wait for, carry on now."""
     if config.get("mode") == "until":
+        _refuse_hidden("wait", config, record_obj)
         target = str(config.get("field") or "")
         record_name, _, key = target.partition(".")
         raw = str(record_obj.raw.get(record_name, {}).get(key) or "")
@@ -2085,7 +2156,7 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     The new owner is told, as when a lead is given by hand."""
     from janus_api.crm import notifications
     from janus_api.crm.models import Contact, Lead
-    from janus_api.crm.service import next_in_rotation, visible_owners
+    from janus_api.crm.service import next_in_rotation, record_assigned, visible_owners
     from janus_api.org import overview as org
 
     if "leads:assign" not in call.who.permissions:
@@ -2131,14 +2202,16 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     if call.test:
         how = " (next in the round robin)" if rotate else ""
         return {"detail": f"Would assign the lead to {owner_name}{how}", "output": {}}
+    was = lead.owner_id
     lead.owner_id = owner_id
     await db.flush()
-    record(
+    await record_assigned(
         db,
-        "lead.assigned",
-        user_id=call.who.user_id,
-        tenant_id=call.run.tenant_id,
-        details={"lead_id": lead_id, "owner_id": owner_id, "execution_id": call.run.id},
+        call.run.tenant_id,
+        call.who.user_id,
+        {lead_id: was},
+        owner_id,
+        execution_id=call.run.id,
     )
     customer = await db.scalar(
         select(Contact.name).where(
@@ -2163,6 +2236,33 @@ async def _assign_owner(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     }
 
 
+async def task_deal_id(db: AsyncSession, call: StepCall, lead: "Lead") -> int | None:
+    """The deal an open task added by this run goes on, read as the records are now, or Skipped.
+
+    A run can reach a task minutes after it began (an AI step, a wait). Nobody is asked to act on
+    a decided lead or deal, and a lead converted since has its task on the deal. Every workflow
+    path that adds an open CRM task (the activity step, AI drafts) asks here first."""
+    from janus_api.crm.models import Deal
+
+    if lead.stage == "lost":
+        raise Skipped("record_closed", "Lead is lost; no task added.")
+    deal_id = call.record.refs.get("deal_id")
+    deal = await db.scalar(
+        select(Deal)
+        .where(
+            Deal.tenant_id == call.run.tenant_id,
+            Deal.id == deal_id if deal_id else Deal.lead_id == lead.id,
+        )
+        .order_by(Deal.id.desc())
+        .limit(1)
+    )
+    if deal is None:
+        return deal_id if isinstance(deal_id, int) else None
+    if deal.stage in ("won", "lost"):
+        raise Skipped("record_closed", f"Deal is {deal.stage}; no task added.")
+    return deal.id
+
+
 async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     """Log a CRM activity (call, meeting, email, task, note) on the run's lead."""
     from janus_api.crm.models import Activity, Lead
@@ -2184,6 +2284,7 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     due_days = call.config.get("dueInDays")
     days = int(due_days) if isinstance(due_days, int) and 0 <= due_days <= 365 else 0
     logged = kind == "note"
+    deal_id = call.record.refs.get("deal_id") if logged else await task_deal_id(db, call, lead)
     for_whom = await _user_name(db, lead.owner_id or call.who.user_id)
     due = None if logged else await _working_due(db, call.run.tenant_id, now(), days)
     if call.test:
@@ -2202,7 +2303,7 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             kind=kind,
             subject=subject,
             lead_id=lead_id,
-            deal_id=call.record.refs.get("deal_id"),
+            deal_id=deal_id,
             contact_id=lead.contact_id,
             owner_id=call.who.user_id,
             # The lead's owner does the work; an unassigned lead's task goes to the person the
@@ -2362,7 +2463,7 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     await db.flush()
     from janus_api.crm.activities import lead_converted
 
-    await lead_converted(db, tenant_id, lead_id, deal.id)
+    await lead_converted(db, tenant_id, lead_id, deal.id, by=call.who.user_id)
     record(
         db,
         "deal.created",
@@ -2736,7 +2837,18 @@ async def _do(db: AsyncSession, step: dict[str, Any], path: Path, st: Walk) -> b
         _pause(st, path, "waiting")
         return False
     if action == "condition":
-        matched, detail = evaluate(config, st.record)
+        try:
+            matched, detail = evaluate(config, st.record)
+        except StepError as error:
+            st.steps.append(
+                {
+                    **entry,
+                    "status": "would_fail" if st.test else "failed",
+                    "error": {"code": error.code, "message": error.message},
+                }
+            )
+            st.stop = "failed"
+            return False
         branch = "yes" if matched else "no"
         st.steps.append({**entry, "status": done, "detail": detail, "branch": branch})
         return await _walk(db, _branch(step, branch), [], (*path, branch), st)
@@ -2905,6 +3017,26 @@ async def plan_of(
     return dict(version.trigger or {}), list(version.actions or []), version
 
 
+# The CRM records whose fields a role can hide.
+CRM_RECORDS = ("lead", "deal", "quote", "contact")
+
+
+async def _keep_hidden_fields_out(
+    db: AsyncSession, tenant_id: int, who: Runner, found: Record
+) -> None:
+    """A run sends no more than the person it acts as may see: fields hidden from their role
+    leave the values steps write with (text, emails, webhooks), and If/else and waits refuse to
+    read them from `raw`."""
+    from janus_api.crm.field_security import hidden_for, redact_keys
+
+    hidden = await hidden_for(db, tenant_id, who.user_id)
+    found.hidden = hidden
+    if hidden:
+        for name in CRM_RECORDS:
+            if name in found.values:
+                found.values[name] = redact_keys(found.values[name], hidden)
+
+
 async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
     """Carry out a claimed run from where it is until it ends, waits or waits for an approval."""
     workflow = await db.get(AutomationWorkflow, run.workflow_id)
@@ -2947,6 +3079,7 @@ async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
     except StepError as error:
         finish("failed", {"code": error.code, "message": error.message})
         return
+    await _keep_hidden_fields_out(db, run.tenant_id, who, found)
     result["acted_as"] = str(who.user_id)
     result["acted_as_name"] = who.name
     # Audit rows, and anything else a step writes, are written as that person.
@@ -3127,6 +3260,7 @@ async def test_run(
     savepoint = await db.begin_nested()
     try:
         found = await load_record(db, workflow.tenant_id, event)
+        await _keep_hidden_fields_out(db, workflow.tenant_id, who, found)
         if event.get("summary"):
             await add_summary(db, workflow.tenant_id, who, found)
         found.values["workflow"] = {"name": workflow.name}
@@ -3278,32 +3412,69 @@ async def _after_run(
     return pushes
 
 
+# A run whose pass keeps breaking (its transaction rolls back) is failed after this many tries,
+# so it never holds up the runs queued after it, in any company.
+MAX_BROKEN_TRIES = 3
+
+
+async def _count_broken_try(
+    factory: async_sessionmaker[AsyncSession], run_id: int, tenant_id: int
+) -> None:
+    async with factory() as db, db.begin():
+        await set_context(db, tenant_id=tenant_id)
+        run = await db.get(AutomationExecution, run_id, with_for_update=True)
+        if run is None or run.status not in OPEN_RUNS:
+            return
+        result = dict(run.result or {})
+        tries = int(result.get("broken_tries", 0)) + 1
+        result["broken_tries"] = tries
+        if tries >= MAX_BROKEN_TRIES:
+            result["error"] = {
+                "code": "run_broke",
+                "message": f"Janus could not carry out this run after {tries} tries. Retry it,"
+                " or tell support if it fails again.",
+            }
+            run.status, run.completed_at, run.wake_at = "failed", now(), None
+        run.result = result
+
+
 async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     pushes: list[tuple[int, dict[str, str]]] = []
-    async with factory() as db, db.begin():
-        claim = (
-            await db.execute(text("SELECT * FROM public.claim_automation_execution()"))
-        ).first()
-        if claim is None:
-            return False
-        tenant_id = int(claim.tenant_id)
-        await set_context(db, tenant_id=tenant_id)
-        run = await db.get(AutomationExecution, claim.id)
-        if run is None:
-            raise RuntimeError("Claimed workflow run is missing")
-        await carry_out(db, run)
-        acted_as = (run.result or {}).get("acted_as")
-        record(
-            db,
-            "business.automation_run_finished",
-            user_id=int(acted_as) if acted_as else None,
-            tenant_id=run.tenant_id,
-            details={"execution_id": run.id, "status": run.status},
-        )
-        await db.flush()
-        # Approvers of a run that now waits are told in ask_approvers (the bell, then the
-        # worker's push and email as their notification settings say).
-        pushes = await _after_run(db, run)
+    claimed: tuple[int, int] | None = None
+    try:
+        async with factory() as db, db.begin():
+            claim = (
+                await db.execute(text("SELECT * FROM public.claim_automation_execution()"))
+            ).first()
+            if claim is None:
+                return False
+            tenant_id = int(claim.tenant_id)
+            claimed = (int(claim.id), tenant_id)
+            await set_context(db, tenant_id=tenant_id)
+            run = await db.get(AutomationExecution, claim.id)
+            if run is None:
+                raise RuntimeError("Claimed workflow run is missing")
+            await carry_out(db, run)
+            acted_as = (run.result or {}).get("acted_as")
+            actor = int(acted_as) if acted_as else None
+            # A run can end before it takes on its runner (its record is gone), with the runner
+            # of an earlier pass still on it: the audit row is written in that person's context.
+            await set_context(db, tenant_id=run.tenant_id, user_id=actor)
+            record(
+                db,
+                "business.automation_run_finished",
+                user_id=actor,
+                tenant_id=run.tenant_id,
+                details={"execution_id": run.id, "status": run.status},
+            )
+            await db.flush()
+            # Approvers of a run that now waits are told in ask_approvers (the bell, then the
+            # worker's push and email as their notification settings say).
+            pushes = await _after_run(db, run)
+    except Exception:
+        if claimed is not None:
+            await _count_broken_try(factory, *claimed)
+        raise
     for user_id, message in pushes:
         # Browser notifications are best effort, sent once the run is saved.
         try:

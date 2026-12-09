@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { api, APIError, message } from "@/lib/api/client";
-import { afterSignIn as afterSignInTo, SSO_BROWSER_KEY } from "@/lib/after-sign-in";
+import { afterSignIn as afterSignInTo, SSO_BROWSER_KEY, SSO_NEXT_KEY } from "@/lib/after-sign-in";
 
 const schema = z.object({
   // An email, or the username chosen at signup. The preview's accounts sign in by email only.
@@ -70,8 +70,12 @@ export default function LoginPage() {
     }
   }
 
+  // The page opened before signing in (`/login?next=/leads/12`): read when it is needed, so the
+  // page needs no Suspense boundary for search params.
+  const asked = () => new URLSearchParams(window.location.search).get("next");
+
   async function afterSignIn() {
-    await afterSignInTo((href) => router.replace(href));
+    await afterSignInTo((href) => router.replace(href), asked());
   }
 
   // "Continue with SSO": the work email finds the company by its verified domain, and the browser
@@ -87,6 +91,9 @@ export default function LoginPage() {
       const bytes = crypto.getRandomValues(new Uint8Array(32));
       const browserKey = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
       sessionStorage.setItem(SSO_BROWSER_KEY, browserKey);
+      const next = asked();
+      if (next) sessionStorage.setItem(SSO_NEXT_KEY, next);
+      else sessionStorage.removeItem(SSO_NEXT_KEY);
       const result = await api<{ redirectUrl: string }>("/auth/sso/start", { method: "POST", body: JSON.stringify({ email: ssoEmail.trim(), browserKey }) });
       window.location.assign(result.redirectUrl);
     } catch (error) {

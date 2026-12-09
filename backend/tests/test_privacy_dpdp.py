@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from janus_api.core.config import get_settings
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 from tests.test_customer_chats import number  # noqa: F401
@@ -357,6 +358,52 @@ async def test_a_customer_who_is_not_the_person_asking_is_linked_only_with_a_rea
     assert back.status_code == 200, back.text
 
 
+async def test_a_phone_alone_suggests_a_customer_but_never_links_one(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "Meena Shah", "9800004321", "meena@example.in")
+    contact = await _contact_id(admin_engine, lead["id"])
+    saved = await client.put(
+        "/v1/privacy/settings",
+        headers=owner.headers,
+        json={
+            "publicEnabled": True,
+            "grievanceName": "Priya Menon",
+            "grievanceEmail": "grievance@mumbaitraders.in",
+        },
+    )
+    key = saved.json()["publicUrl"].rsplit("/", 1)[1]
+    sent = await client.post(
+        f"/v1/public/privacy/{key}",
+        json={
+            "kind": "access",
+            "name": "Meena Shah",
+            "email": "someone.else@example.in",
+            "phone": "+91 98000 04321",
+        },
+    )
+    assert sent.status_code == 202, sent.text
+    token = _verify_token(mailbox, "someone.else@example.in")
+    assert (await client.post(f"/v1/public/privacy/verify/{token}")).status_code == 200
+
+    rid = (await client.get("/v1/privacy/requests", headers=owner.headers)).json()[0]["id"]
+    path = f"/v1/privacy/requests/{rid}"
+    detail = (await client.get(path, headers=owner.headers)).json()
+    assert detail["person"] is None and detail["suggestion"]["id"] == str(contact)
+    assert (await client.get(f"{path}/export", headers=owner.headers)).status_code != 200
+    refused = await client.patch(path, headers=owner.headers, json={"contactId": str(contact)})
+    assert refused.status_code == 409 and "the email differs" in refused.text
+    linked = await client.patch(
+        path,
+        headers=owner.headers,
+        json={"contactId": str(contact), "linkReason": "She called from the number on record."},
+    )
+    assert linked.status_code == 200, linked.text
+    notes = (await client.get(path, headers=owner.headers)).json()["notes"]
+    assert any("although the email differs" in n["text"] for n in notes)
+
+
 # ── Tenant isolation and permissions ─────────────────────────────────────────────────────────
 
 
@@ -415,7 +462,10 @@ def _verify_token(mailbox: Mailbox, address: str) -> str:
 
 
 async def test_public_form_counts_a_request_only_once_the_email_is_confirmed(
-    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = await signup(client, mailbox)
     lead = await _lead(client, owner, "Farah Khan", "9800004501", "farah@example.in")
@@ -488,18 +538,23 @@ async def test_public_form_counts_a_request_only_once_the_email_is_confirmed(
     count = await _sql(admin_engine, "SELECT count(*) FROM privacy_requests")
     assert count[0] == 1
 
-    # Five an hour from one address, then refused.
-    for i in range(4):
-        ok = await client.post(
+    async def ask(email: str, visitor: str | None = None) -> int:
+        sent = await client.post(
             f"/v1/public/privacy/{key}",
-            json={"kind": "grievance", "name": "Same", "email": f"same{i}@example.in"},
+            headers={"X-Janus-Client-IP": visitor} if visitor else {},
+            json={"kind": "grievance", "name": "Visitor", "email": email},
         )
-        assert ok.status_code == 202, ok.text
-    limited = await client.post(
-        f"/v1/public/privacy/{key}",
-        json={"kind": "grievance", "name": "Same", "email": "same9@example.in"},
-    )
-    assert limited.status_code == 429
+        return sent.status_code
+
+    # Through the web app every visitor arrives from its address: one visitor's requests do not
+    # refuse another's, but one email address is written to at most five times an hour.
+    assert [await ask(f"visitor{i}@example.in") for i in range(6)] == [202] * 6
+    assert [await ask("same@example.in") for _ in range(6)] == [202] * 5 + [429]
+    # A visitor's own address, named by a trusted proxy, is limited to five an hour.
+    monkeypatch.setattr(get_settings(), "trusted_proxies", ["127.0.0.0/8"])
+    sent = [await ask(f"one{i}@example.in", "198.51.100.7") for i in range(6)]
+    assert sent == [202] * 5 + [429]
+    assert await ask("two@example.in", "198.51.100.8") == 202
 
     # Switched off, the form is gone.
     await client.put("/v1/privacy/settings", headers=owner.headers, json={"publicEnabled": False})
@@ -521,3 +576,94 @@ def test_form_consent_ticks_are_read_only_when_explicit(
     from janus_api.privacy.consent import purposes_in
 
     assert purposes_in(payload) == expected
+
+
+async def test_erasure_takes_the_customer_off_their_quote_link_copies_and_history(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    from tests.test_crm_quotes import _deal, _item, _quote, _seller, _send_manual
+
+    owner = await signup(client, mailbox)
+    await _seller(admin_engine, owner)
+    deal = await _deal(client, owner.headers, "erase-q", company="Rao Traders", email="asha@rao.in")
+    await _item(client, owner.headers, deal, hsn="998314")
+    quote = await _quote(client, owner.headers, deal, sameState=True)
+    token = await _send_manual(client, owner.headers, quote["id"])
+    link = f"/v1/public/quotes/{token}"
+    seen = await client.get(link, headers={"User-Agent": "AshaPhone"})
+    assert seen.status_code == 200 and "asha@rao.in" in seen.text
+    accepted = await client.post(
+        f"{link}/accept",
+        json={"name": "Asha Rao", "contact": "asha.personal@rao.in", "agree": True, "version": 1},
+    )
+    assert accepted.status_code == 200, accepted.text
+    phone = seen.json()["document"]["billTo"]["phone"]
+    before = await client.get(f"/v1/quotes/{quote['id']}/events", headers=owner.headers)
+    assert phone and phone in before.text
+    [(contact,)] = [
+        await _sql(
+            admin_engine,
+            "SELECT contact_id FROM deals d JOIN leads l ON l.id = d.lead_id WHERE d.id = :d",
+            d=int(deal),
+        )
+    ]
+    request = await _request(
+        client,
+        owner,
+        "erasure",
+        contact,
+        requesterName="Ravi erase-q",
+        requesterEmail="asha@rao.in",
+        verified=True,
+    )
+    preview = await client.get(
+        f"/v1/privacy/requests/{request['id']}/erasure-preview", headers=owner.headers
+    )
+    items = {i["key"]: i for i in preview.json()["items"]}
+    assert items["quote_documents"]["count"] == 1 and items["quote_documents"]["action"] == (
+        "anonymise"
+    )
+    done = await client.post(
+        f"/v1/privacy/requests/{request['id']}/erase",
+        headers=owner.headers,
+        json={"confirm": "ERASE"},
+    )
+    assert done.status_code == 200, done.text
+
+    # The link is withdrawn, its PDF with it.
+    assert (await client.get(link)).status_code == 404
+    assert (await client.get(f"{link}/pdf")).status_code == 404
+    copy = await _sql(
+        admin_engine,
+        "SELECT document->'billTo', document->'shipTo', pdf_key FROM crm_quote_versions"
+        " WHERE quote_id = :q",
+        q=int(quote["id"]),
+    )
+    assert copy[0] == {} and copy[1] is None and copy[2] is None
+    views = await _sql(
+        admin_engine,
+        "SELECT count(*) FILTER (WHERE ip IS NOT NULL OR user_agent IS NOT NULL), count(*)"
+        " FROM crm_quote_events WHERE quote_id = :q",
+        q=int(quote["id"]),
+    )
+    assert views[0] == 0 and views[1] >= 3
+    # No event keeps where the quote went or who accepted it, whoever recorded it.
+    kept = await _sql(
+        admin_engine,
+        "SELECT count(*) FROM crm_quote_events WHERE quote_id = :q"
+        " AND (details ?| ARRAY['email', 'name', 'contact'] OR (kind = 'sent' AND details ? 'to'))",
+        q=int(quote["id"]),
+    )
+    assert kept[0] == 0
+    history = await client.get(f"/v1/quotes/{quote['id']}/events", headers=owner.headers)
+    assert history.status_code == 200
+    assert not any(v in history.text for v in (phone, "Asha Rao", "asha.personal@rao.in"))
+    # The history is still append-only outside an erasure.
+    with pytest.raises(Exception, match="append-only"):
+        await _sql(
+            admin_engine,
+            "UPDATE crm_quote_events SET kind = 'viewed' WHERE quote_id = :q",
+            q=int(quote["id"]),
+        )
+    staff = await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)
+    assert "asha@rao.in" not in staff.text and "Rao Traders" not in staff.text

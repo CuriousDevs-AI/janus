@@ -24,7 +24,8 @@ interface RepRow {
 }
 interface InsightsOut {
   days: number; since: string; seesTeam: boolean;
-  totals: { calls: number; connected: number; connectRate: number | null; talkSeconds: number; averageSeconds: number | null; analysed: number };
+  /** Talk time and average are over connected calls that have a length; null when none has one. */
+  totals: { calls: number; connected: number; connectRate: number | null; talkSeconds: number | null; averageSeconds: number | null; analysed: number };
   reps: RepRow[]; trackers: { name: string; count: number }[];
   sentiment: { positive: number; neutral: number; negative: number };
   weeks: { week: string; calls: number; connected: number; connectRate: number | null }[];
@@ -76,8 +77,8 @@ export function CallInsights() {
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             <StatTile label="Calls" value={String(page.totals.calls)} detail={`since ${formatDate(page.since, { day: "numeric", month: "short" })}`} />
             <StatTile label="Connect rate" value={page.totals.connectRate === null ? "—" : `${page.totals.connectRate}%`} detail={`${page.totals.connected} connected`} />
-            <StatTile label="Talk time" value={hours(page.totals.talkSeconds)} detail="Connected calls" />
-            <StatTile label="Average call" value={clock(page.totals.averageSeconds)} detail="Connected calls" />
+            <StatTile label="Talk time" value={page.totals.talkSeconds === null ? "—" : hours(page.totals.talkSeconds)} detail={page.totals.talkSeconds === null ? "No call lengths recorded" : "Connected calls"} />
+            <StatTile label="Average call" value={clock(page.totals.averageSeconds)} detail={page.totals.averageSeconds === null ? "No call lengths recorded" : "Connected calls with a length"} />
             <StatTile label="Transcribed" value={String(page.totals.analysed)} detail={page.totals.analysed ? "With insights" : "Switch on transcription"} />
           </div>
 

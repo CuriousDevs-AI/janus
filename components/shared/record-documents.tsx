@@ -56,7 +56,8 @@ function formatSize(bytes: number) {
 
 function FilePreview({ file }: { file: CrmAttachment }) {
   const url = `/api/backend/attachments/${file.id}/file`;
-  if (file.contentType.startsWith("image/")) {
+  // A drawing (SVG) can carry a script, so the server sends it as a download: show it as text.
+  if (file.contentType.startsWith("image/") && file.contentType !== "image/svg+xml") {
     return <img src={url} alt={file.filename} className="max-h-80 rounded-md object-contain" />;
   }
   if (file.contentType === "application/pdf") {

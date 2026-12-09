@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { AlertTriangle, BookOpen, Building2, Cpu, FileCheck2, FileText, History, Landmark, Lock, Paperclip, Scale, Trash2, TrendingDown, TriangleAlert, X } from "lucide-react";
 import { PrivateChatFooter, RecentQuestions, useSavedChat } from "@/components/ai/saved-chat";
 import { AssistantChat, AnswerSource, sidebarLink, type ChatTurn, type Suggestion } from "@/components/ai/assistant-chat";
@@ -275,7 +276,7 @@ export function Intelligence({ list: all, period, company, department, offset, w
           <p className="flex items-start gap-2 px-2.5 py-1.5 text-[11px] leading-snug text-muted-foreground"><Lock className="mt-0.5 size-3 shrink-0" aria-hidden />Only you can see your questions here.</p>
           {(history.data ?? []).length > 0 && !cleared && <button type="button" className={sidebarLink} onClick={forget}><Trash2 className="size-3.5 shrink-0" />Forget history</button>}
         </>}
-      {available.options.length > 1 && <a className={sidebarLink} href="/portfolio?view=ai-keys"><Cpu className="size-3.5 shrink-0" />Manage AI keys</a>}
+      {available.options.length > 1 && <Link className={sidebarLink} href="/portfolio?view=ai-keys"><Cpu className="size-3.5 shrink-0" />Manage AI keys</Link>}
     </>}
     placeholder={department ? department.placeholder : company ? "Ask about sales, profit, money owed, customers or filings…" : "Ask about sales, profit, money owed, filings or a company…"}
     hint={`Enter to send · ${model.label}${model.company ? ` (${model.company})` : ""}${model.free ? " · free" : ""}`}

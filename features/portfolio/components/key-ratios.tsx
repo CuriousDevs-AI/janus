@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { StatTile } from "@/components/shared/stat-tile";
 import { HIDDEN_FOR_ROLE, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { CustomerFigures, PortfolioCompany, SalesRatios } from "@/features/portfolio/types";
@@ -23,22 +24,24 @@ function was(now: number | null, before: number | null, unit = "%") {
 }
 
 /** Customers and closed deals as ratios: churn, repeat buyers, revenue per customer, how much rests
- * on the largest customers, win rate, average deal and days to win. Each tile opens where it is
- * worked on; a deals tile opens the period's deals it counts (salesHref of the drill-down). */
-export function KeyRatios({ company, financeHref, salesHref }: { company: PortfolioCompany; financeHref: string; salesHref: (drill?: "deals_won" | "deals_lost") => string }) {
+ * on the largest customers, win rate, average deal and days to win. Each tile opens the records it
+ * counts: the invoices of the twelve months (invoicesHref, by date and customer) or the period's
+ * deals (salesHref of the drill-down). */
+export function KeyRatios({ company, invoicesHref, salesHref }: { company: PortfolioCompany; invoicesHref: (filter: Record<string, string>) => string; salesHref: (drill?: "deals_won" | "deals_lost") => string }) {
   const kept = company.customerFigures, sales = company.sales;
+  const months: Record<string, string> = kept ? { from: kept.recentStart, to: kept.recentEnd } : {};
   // With money but no invoices in a finished month yet, say when the customer figures start.
   const waiting = !kept && company.money != null;
   if (!kept && !sales && !waiting) return null;
   return <div className="flex flex-col gap-4">
-    {waiting && <p className="text-xs text-muted-foreground">Churn, repeat buyers and revenue per customer appear here once a full month of invoices is on record. To see them sooner, import a customer-wise sales report from Tally or Zoho Books under <a href="/portfolio?view=analytics#an-kept" className="text-accent hover:underline">Customers kept</a>.</p>}
+    {waiting && <p className="text-xs text-muted-foreground">Churn, repeat buyers and revenue per customer appear here once a full month of invoices is on record. To see them sooner, import a customer-wise sales report from Tally or Zoho Books under <Link href="/portfolio?view=analytics#an-kept" className="text-accent hover:underline">Customers kept</Link>.</p>}
     {kept && <div>
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Customers · {twelveMonths(kept)}</h3>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile label="Customers" value={String(kept.customers)} detail={`${kept.new} new · ${kept.repeatCustomers} bought in two or more months (${pct(kept.repeatRate)})`} href={financeHref} />
+        <StatTile label="Customers" value={String(kept.customers)} detail={`${kept.new} new · ${kept.repeatCustomers} bought in two or more months (${pct(kept.repeatRate)})`} href={invoicesHref(months)} />
         <StatTile label="Churn" value={pct(kept.churnRate)} detail={kept.before ? `${kept.before - kept.kept} of ${plural(kept.before, "customer")} from the year before stopped buying · ${pct(kept.retentionRate)} kept` : "No customers on record for the year before"} tone={churnHigh(kept) ? "warning" : undefined} href="/portfolio?view=analytics#an-kept" />
-        <StatTile label="Revenue per customer" value={kept.revenuePerCustomer ? inr(n(kept.revenuePerCustomer)) : "—"} detail={`${inr(n(kept.sales))} sales before GST ÷ ${plural(kept.customers, "customer")}`} href={financeHref} />
-        <StatTile label="Largest customer" value={pct(kept.topShare)} detail={kept.topCustomer ? `of sales: ${kept.topCustomer} · five largest ${pct(kept.top5Share)}` : "No sales yet"} tone={concentrated(kept) ? "warning" : undefined} href={financeHref} />
+        <StatTile label="Revenue per customer" value={kept.revenuePerCustomer ? inr(n(kept.revenuePerCustomer)) : "—"} detail={`${inr(n(kept.sales))} sales before GST ÷ ${plural(kept.customers, "customer")}`} href={invoicesHref(months)} />
+        <StatTile label="Largest customer" value={pct(kept.topShare)} detail={kept.topCustomer ? `of sales: ${kept.topCustomer} · five largest ${pct(kept.top5Share)}` : "No sales yet"} tone={concentrated(kept) ? "warning" : undefined} href={invoicesHref(kept.topCustomer ? { ...months, q: kept.topCustomer } : months)} />
       </div>
     </div>}
     {sales && <SalesTiles now={sales.current} before={sales.previous} href={salesHref} hidden={Boolean(company.dealValueHidden)} />}
