@@ -11,7 +11,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { roleLabel } from "@/lib/access";
-import { groupsFor, permissionLabel, PERMISSION_GROUPS } from "@/components/business/role-permissions";
+import { groupsFor, permissionLabel, PERMISSION_GROUPS, toggled } from "@/components/business/role-permissions";
 
 type Role = { id: string; name: string; permissions: string[]; builtIn?: boolean; members?: number };
 
@@ -39,7 +39,7 @@ export function RoleEditor({ role, from, onClose, onSaved }: { role?: Role; from
   const [saving, setSaving] = React.useState(false);
   const groups = groupsFor(allowed.data?.permissions ?? []);
   const mayGive = (key: string) => owner || mine.has(key);
-  const toggle = (key: string) => setChosen((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
+  const toggle = (key: string) => setChosen((current) => toggled(current, key));
   const valid = name.trim().length >= 2;
 
   async function save(event: React.FormEvent) {
