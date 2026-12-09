@@ -403,6 +403,43 @@ async def test_group_finance_sees_money_and_a_co_owner_stays_on_removal(
     assert removed["done"] == [] and "Co-owner" in removed["skipped"][0]["reason"]
 
 
+async def test_a_company_logo_is_kept_on_the_server_for_everyone_who_sees_the_company(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    await client.post(
+        "/v1/portfolio/access",
+        headers=owner.headers,
+        json={"email": "cfo@example.com", "role": "group_finance"},
+    )
+    finance = await _join(client, mailbox, "cfo@example.com")
+    stranger = await signup(client, mailbox, "stranger@example.com")
+    url = f"/v1/portfolio/companies/{owner.tenant_id}/logo"
+    png = b"\x89PNG\r\n\x1a\n" + bytes(32)
+
+    def upload(data: bytes) -> dict[str, Any]:
+        return {"files": {"file": ("logo", data, "image/png")}}
+
+    saved = await client.put(url, headers=owner.headers, **upload(png))
+    assert saved.status_code == 204, saved.text
+    async with admin_engine.connect() as connection:
+        stored = (await connection.execute(text("SELECT tenant_id FROM portfolio_logos"))).all()
+    assert stored == [(owner.tenant_id,)]
+    for headers in (owner.headers, finance):
+        shown = await client.get(url, headers=headers)
+        assert shown.status_code == 200, shown.text
+        assert shown.content == png and shown.headers["content-type"] == "image/png"
+    assert (await client.get(url, headers=stranger.headers)).status_code == 404
+    too_big = await client.put(url, headers=owner.headers, **upload(png + bytes(200 * 1024)))
+    assert too_big.status_code == 413
+    not_image = await client.put(url, headers=owner.headers, **upload(b"plain words"))
+    assert not_image.status_code == 422
+
+    removed = await client.delete(url, headers=owner.headers)
+    assert removed.status_code == 204, removed.text
+    assert (await client.get(url, headers=finance)).status_code == 204
+
+
 def test_periods_compare_to_date_with_the_same_days_before() -> None:
     def bounds(key: str, day: str) -> tuple[str, str, str, str, str]:
         period = period_for(key, date.fromisoformat(day))

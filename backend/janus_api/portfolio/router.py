@@ -237,11 +237,10 @@ async def update_details(
 
 @router.get("/companies/{company_id}/logo")
 async def read_logo(company_id: str, actor: CurrentActor, db: Db) -> Response:
-    tenant_id = await enter_company(db, actor.user.id, company_id, "portfolio:read")
-    await set_context(db, user_id=actor.user.id, tenant_id=actor.session.tenant_id)
-    row = await logos.read(db, tenant_id)
+    row = await logos.read(db, actor.user.id, actor.session.tenant_id, company_id)
+    # No logo is a company's ordinary state, not a missing page.
     if row is None:
-        raise ApiError("not_found", "No logo uploaded.", 404)
+        return Response(status_code=204)
     return Response(content=row.data, media_type=row.content_type)
 
 

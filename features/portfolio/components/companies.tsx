@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { SectionCard } from "@/components/settings/section-ui";
 import { api, message } from "@/lib/api/client";
 import { switchTenant } from "@/lib/live-company";
-import { readPortfolioLogo } from "@/features/portfolio/lib/logos";
+import { usePortfolioLogos } from "@/features/portfolio/lib/logos";
 import { CompanyLogo } from "@/components/shared/company-logo";
 import { Kpi } from "@/features/portfolio/components/figures";
 import { RegistrationCard } from "@/features/portfolio/components/compliance";
@@ -130,6 +130,7 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
   const { owns, handlesMoney } = useRoles();
   const payroll = payrollFor(item, period);
   const reg = item.registration;
+  const logo = usePortfolioLogos([item.id])[item.id];
   const contact: [React.ReactNode, string | null | undefined, string?][] = [
     [<Globe key="w" className="size-3.5" />, reg?.website, reg?.website ? (reg.website.startsWith("http") ? reg.website : `https://${reg.website}`) : undefined],
     [<Mail key="e" className="size-3.5" />, reg?.email, reg?.email ? `mailto:${reg.email}` : undefined],
@@ -148,7 +149,7 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
     </div>
 
     <section className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-5 md:flex-row md:items-start">
-      <CompanyLogo company={{ id: item.id, name: item.name, logo: readPortfolioLogo(item.id) }} size={56} className="rounded-xl" />
+      <CompanyLogo company={{ id: item.id, name: item.name, logo }} size={56} className="rounded-xl" />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-semibold">{item.name}</h2>{item.health && <Badge variant={healthTone[item.health.status]}>{healthName[item.health.status]}</Badge>}{item.current && <Badge variant="neutral">Open now</Badge>}</div>
         <p className="mt-0.5 text-sm text-muted-foreground">{[reg?.legalName && reg.legalName !== item.name ? reg.legalName : null, reg?.entityType ? entityNames[reg.entityType] : null, businessLine(item), item.companySize || null, reg?.incorporatedOn ? `founded ${reg.incorporatedOn.slice(0, 4)}` : null].filter(Boolean).join(" · ")}</p>

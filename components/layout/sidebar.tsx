@@ -3,7 +3,7 @@
 import * as React from "react";
 import { activeCompanyId, portfolioHome, scoped } from "@/lib/company";
 import { CompanyLogo } from "@/components/shared/company-logo";
-import { readPortfolioLogo } from "@/features/portfolio";
+import { usePortfolioLogos } from "@/features/portfolio";
 import { LiveCompanySwitcher } from "@/components/layout/company-switcher";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -64,6 +64,7 @@ export function SidebarNav({
   const session = useSession();
   const { workspaceId, workspace } = useWorkspace();
   const tenant = session.tenant;
+  const logos = usePortfolioLogos(seesPortfolio(session.tenants) ? [tenant.id] : []);
   const workspacesApi = useApi<Array<{ id: string; type: string; name: string; description: string; status: string }>>("/workspaces");
   const setupApi = useApi<{ completedSteps: string[]; setupCompleted: boolean }>("/business/setup");
   const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];
@@ -195,7 +196,7 @@ export function SidebarNav({
                 collapsed && "justify-center px-0",
               )}
             >
-              <CompanyLogo company={{ id: activeCompanyId(), name: tenant.name, logo: readPortfolioLogo(tenant.id) }} size={32} />
+              <CompanyLogo company={{ id: activeCompanyId(), name: tenant.name, logo: logos[tenant.id] }} size={32} />
               {!collapsed && (
                 <>
                   <span className="flex min-w-0 flex-1 flex-col items-start leading-tight">

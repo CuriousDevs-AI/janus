@@ -25,8 +25,18 @@ def _detect(data: bytes) -> str:
     raise ApiError("invalid_file", "Upload a PNG, JPEG or WebP image.", 422)
 
 
-async def read(db: AsyncSession, tenant_id: int) -> PortfolioLogo | None:
-    return await db.scalar(select(PortfolioLogo).where(PortfolioLogo.tenant_id == tenant_id))
+async def read(
+    db: AsyncSession, user_id: int, current_tenant: int | None, company_id: str
+) -> PortfolioLogo | None:
+    # Read inside the company: its logo row is visible only there.
+    try:
+        tenant_id = await enter_company(db, user_id, company_id, "portfolio:read")
+        row: PortfolioLogo | None = await db.scalar(
+            select(PortfolioLogo).where(PortfolioLogo.tenant_id == tenant_id)
+        )
+        return row
+    finally:
+        await set_context(db, user_id=user_id, tenant_id=current_tenant)
 
 
 async def save(

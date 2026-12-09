@@ -1,70 +1,107 @@
+"use client";
+
+import * as React from "react";
+import { api } from "@/lib/api/client";
+
 /**
- * Portfolio company logos — stored server-side via /portfolio/companies/:id/logo.
- * A local cache in localStorage avoids a network round-trip on every render; the cache is
- * refreshed when a logo is saved or removed.
+ * Portfolio company logos, stored on the server at /portfolio/companies/:id/logo. A copy in
+ * localStorage shows the last known logo at once; each company's logo is asked of the server once
+ * per page load, so a logo saved in another browser (or removed there) shows here too.
  */
 
 const KEY = "janus.portfolio.logos";
-const EVENT = "janus-portfolio-logos";
+const none: Record<string, string> = {};
+const listeners = new Set<() => void>();
+const asked = new Set<string>();
+let logos: Record<string, string> | null = null;
 
-function readCache(): Record<string, string> {
-  try {
-    return JSON.parse(window.localStorage.getItem(KEY) ?? "{}");
-  } catch {
-    return {};
+function current(): Record<string, string> {
+  if (typeof window === "undefined") return none;
+  if (logos === null) {
+    try {
+      logos = JSON.parse(window.localStorage.getItem(KEY) ?? "{}") as Record<string, string>;
+    } catch {
+      logos = {};
+    }
   }
+  return logos;
 }
 
-function writeCache(logos: Record<string, string>) {
+function remember(companyId: string, dataUrl: string | undefined) {
+  const next = { ...current() };
+  if (dataUrl) next[companyId] = dataUrl;
+  else delete next[companyId];
+  logos = next;
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(logos));
+    window.localStorage.setItem(KEY, JSON.stringify(next));
   } catch { /* private mode */ }
-  window.dispatchEvent(new Event(EVENT));
+  listeners.forEach((listener) => listener());
+}
+
+function subscribe(listener: () => void): () => void {
+  const fromOtherTab = (event: StorageEvent) => {
+    if (event.key !== KEY) return;
+    logos = null;
+    listener();
+  };
+  listeners.add(listener);
+  window.addEventListener("storage", fromOtherTab);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener("storage", fromOtherTab);
+  };
+}
+
+function asDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function refresh(companyId: string) {
+  if (asked.has(companyId)) return;
+  asked.add(companyId);
+  try {
+    const response = await fetch(`/api/backend/portfolio/companies/${companyId}/logo`, { cache: "no-store", credentials: "same-origin" });
+    // 204: the company has no logo; 404: not a company this person sees in the Portfolio.
+    if (response.status === 204 || response.status === 404) {
+      if (current()[companyId]) remember(companyId, undefined);
+      return;
+    }
+    if (!response.ok) return;
+    const dataUrl = await asDataUrl(await response.blob());
+    if (current()[companyId] !== dataUrl) remember(companyId, dataUrl);
+  } catch {
+    asked.delete(companyId);
+  }
 }
 
 export function readPortfolioLogo(companyId: string): string | undefined {
-  return readCache()[companyId];
+  return current()[companyId];
 }
 
+/** The logos of these companies, kept up to date with the server. */
+export function usePortfolioLogos(companyIds: readonly string[]): Record<string, string> {
+  const shown = React.useSyncExternalStore(subscribe, current, () => none);
+  const wanted = companyIds.join(",");
+  React.useEffect(() => {
+    for (const id of wanted.split(",")) if (id) void refresh(id);
+  }, [wanted]);
+  return shown;
+}
+
+/** Saves or removes the logo on the server; the copy here changes only once the server has it. */
 export async function savePortfolioLogo(companyId: string, dataUrl: string | undefined) {
+  const path = `/portfolio/companies/${companyId}/logo`;
   if (dataUrl) {
-    const res = await fetch(dataUrl);
-    const blob = await res.blob();
     const body = new FormData();
-    body.append("file", blob, "logo.png");
-    await fetch(`/api/v1/portfolio/companies/${companyId}/logo`, { method: "PUT", body });
-    const cache = readCache();
-    cache[companyId] = dataUrl;
-    writeCache(cache);
+    body.append("file", await (await fetch(dataUrl)).blob(), "logo");
+    await api(path, { method: "PUT", body });
   } else {
-    await fetch(`/api/v1/portfolio/companies/${companyId}/logo`, { method: "DELETE" });
-    const cache = readCache();
-    delete cache[companyId];
-    writeCache(cache);
+    await api(path, { method: "DELETE" });
   }
-}
-
-export async function fetchPortfolioLogo(companyId: string): Promise<string | undefined> {
-  try {
-    const res = await fetch(`/api/v1/portfolio/companies/${companyId}/logo`);
-    if (!res.ok) return undefined;
-    const blob = await res.blob();
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(reader.result as string);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return undefined;
-  }
-}
-
-export function subscribePortfolioLogos(callback: () => void): () => void {
-  const listener = () => callback();
-  window.addEventListener(EVENT, listener);
-  window.addEventListener("storage", listener);
-  return () => {
-    window.removeEventListener(EVENT, listener);
-    window.removeEventListener("storage", listener);
-  };
+  remember(companyId, dataUrl);
 }
