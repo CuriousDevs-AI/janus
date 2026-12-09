@@ -27,6 +27,7 @@ import { useCrmContext } from "@/lib/hooks/use-crm-context";
 import { apiQuery, useUrlFilters } from "@/lib/hooks/use-url-filters";
 import { Badge } from "@/components/ui/badge";
 import { DealCard } from "@/components/crm/deals/deal-card";
+import { moveDealStage } from "@/components/crm/deals/move-stage";
 import { PipelineStagesDialog } from "@/components/crm/pipeline-stages-dialog";
 import { DealDetailSheet } from "@/components/crm/deals/deal-detail-sheet";
 import { DealForm } from "@/components/deals/deal-form";
@@ -103,6 +104,10 @@ export default function DealsPage() {
   const [version, setVersion] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [editing, setEditing] = useState<Deal | null>(null);
+  // A deal dragged or moved to Lost on the board: its drawer opens asking why.
+  const [losing, setLosing] = useState<Deal | null>(null);
+  const drawerDeal = losing ?? editing;
+  const closeDrawer = () => { setEditing(null); setLosing(null); };
   const [creating, setCreating] = useState(false);
   const [stageSettingsOpen, setStageSettingsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -149,14 +154,11 @@ export default function DealsPage() {
   }, []);
 
   async function move(deal: Deal, stage: string) {
-    if (!canWrite || busy || deal.stage === stage) return;
-    if (stage === "lost") { setEditing({ ...deal, stage: stage as Deal["stage"] }); return; }
+    if (!canWrite || busy) return;
     setBusy(true);
-    try {
-      await api<Deal>(`/deals/${deal.id}`, { method: "PUT", body: JSON.stringify({ name: deal.name, amount: deal.amount, stage, expectedCloseAt: deal.expectedCloseAt, lostReason: "", version: deal.version }) });
-      toast.success(`Moved to ${stageMap.get(stage)?.label ?? stage}`);
-    } catch (e) { toast.error(message(e)); }
-    finally { setBusy(false); reload(); }
+    const asked = await moveDealStage(deal, stage, stageMap.get(stage)?.label ?? stage, () => setLosing(deal));
+    setBusy(false);
+    if (asked) reload();
   }
 
   const resetFilters = () => { setQuery(""); clear(); };
@@ -358,17 +360,18 @@ export default function DealsPage() {
 
       <NewDealDialog open={creating} onOpenChange={setCreating} crmParam={multiCrm && crmId ? `&crm_id=${crmId}` : ""} onSaved={() => { setCreating(false); reload(); }} />
 
-      {editing && (
+      {drawerDeal && (
         <DealDetailSheet
-          deal={editing}
+          deal={drawerDeal}
           open
-          onOpenChange={(o) => { if (!o) setEditing(null); }}
+          onOpenChange={(o) => { if (!o) closeDrawer(); }}
           stages={stages}
           writable={canWrite}
           sessionUserId={session.user.id}
           sessionUserName={session.user.name}
-          onMove={(stage) => { void move(editing, stage); setEditing(null); }}
-          onSaved={() => { setEditing(null); reload(); toast.success("Deal saved"); }}
+          onMove={(stage) => { void move(drawerDeal, stage); closeDrawer(); }}
+          onSaved={() => { closeDrawer(); reload(); toast.success("Deal saved"); }}
+          startLosing={drawerDeal === losing}
         />
       )}
     </div>

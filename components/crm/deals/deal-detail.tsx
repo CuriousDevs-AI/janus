@@ -27,6 +27,7 @@ import { CallRecordings } from "@/components/calls/call-recordings";
 import { DealCredit } from "@/components/deals/deal-credit";
 import { DealForm } from "@/components/deals/deal-form";
 import { ChangeLines, dealChanges } from "@/components/crm/deals/deal-changes";
+import { moveDealStage } from "@/components/crm/deals/move-stage";
 import { DealQuotes } from "@/components/deals/deal-quotes";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -91,14 +92,16 @@ type Tab = "overview" | "pricing" | "quotes" | "history" | "documents";
 /**
  * One deal, everything about it: the full page (/deals/[id]) and the drawer on the Deals board
  * both render this. `variant` changes only the layout; in the drawer, `stages` and `onMove` let the
- * board move the deal (its own rules for won and lost), and `onSaved` closes the drawer.
+ * board move the deal to an open stage or Won, `startLosing` opens it asking why it was lost, and
+ * `onSaved` closes the drawer.
  */
-export function DealDetail({ dealId, variant = "page", stages: boardStages, onMove, onSaved }: {
+export function DealDetail({ dealId, variant = "page", stages: boardStages, onMove, onSaved, startLosing = false }: {
   dealId: string;
   variant?: "page" | "drawer";
   stages?: PipelineStage[];
   onMove?: (stage: string) => void;
   onSaved?: () => void;
+  startLosing?: boolean;
 }) {
   const id = encodeURIComponent(dealId);
   const session = useSession();
@@ -136,8 +139,8 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   const [followBody, setFollowBody] = useState("");
   const [followDate, setFollowDate] = useState<string | null>(() => inDays(3));
   const [followSaving, setFollowSaving] = useState(false);
-  // Losing a deal from Move stage on the full page: the form below asks why before it is saved.
-  const [losing, setLosing] = useState(false);
+  // Losing a deal from Move stage: the form below asks why before it is saved.
+  const [losing, setLosing] = useState(startLosing);
   const [moving, setMoving] = useState(false);
 
   async function refresh() {
@@ -177,27 +180,27 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   }
 
   // The full page moves a stage itself, as the board does: one click, and Lost asks for the reason.
+  function askWhyLost() {
+    setTab("overview");
+    setLosing(true);
+    toast.info("Choose why the deal was lost, then save.");
+  }
+
   async function move(stage: string) {
-    if (!deal || moving || deal.stage === stage) return;
-    if (stage === "lost") {
-      setTab("overview");
-      setLosing(true);
-      toast.info("Choose why the deal was lost, then save.");
-      return;
-    }
+    if (!deal || moving) return;
     setMoving(true);
     try {
-      await api<Deal>(`/deals/${deal.id}`, { method: "PUT", body: JSON.stringify({ name: deal.name, amount: deal.amount, stage, expectedCloseAt: deal.expectedCloseAt, lostReason: "", version: deal.version }) });
-      toast.success(`Moved to ${stages.find((s) => s.key === stage)?.label ?? stage}`);
-      setEventCursors([]);
-      await refresh();
-    } catch (e) {
-      toast.error(message(e));
+      const asked = await moveDealStage(deal, stage, stages.find((s) => s.key === stage)?.label ?? stage, askWhyLost);
+      if (asked) {
+        setEventCursors([]);
+        await refresh();
+      }
     } finally {
       setMoving(false);
     }
   }
-  const moveTo = onMove ?? ((stage: string) => void move(stage));
+  // Losing a deal asks why here, in the page or the drawer; other stages move in one click.
+  const moveTo = (stage: string) => (stage === "lost" ? askWhyLost() : onMove ? onMove(stage) : void move(stage));
 
   const pipelineStages = stages.filter((s) => s.key !== "lost");
   const currentIdx = pipelineStages.findIndex((s) => s.key === deal?.stage);

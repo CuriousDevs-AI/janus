@@ -10,11 +10,13 @@ import { DealDetail } from "./deal-detail";
  * column, with the board's stage move. `writable` and the session props are kept for the board;
  * DealDetail reads the session itself.
  */
-export function DealDetailSheet({ deal, open, onOpenChange, stages, onMove, onSaved }: {
+export function DealDetailSheet({ deal, open, onOpenChange, stages, onMove, onSaved, startLosing }: {
   deal: Deal; open: boolean; onOpenChange: (o: boolean) => void;
   stages: PipelineStage[]; writable: boolean;
   sessionUserId: string; sessionUserName: string;
   onMove: (stage: string) => void; onSaved: () => void;
+  /** Opened by moving the deal to Lost on the board: the drawer asks why first. */
+  startLosing?: boolean;
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -27,6 +29,7 @@ export function DealDetailSheet({ deal, open, onOpenChange, stages, onMove, onSa
           stages={stages}
           onMove={onMove}
           onSaved={onSaved}
+          startLosing={startLosing}
         />
       </SheetContent>
     </Sheet>
