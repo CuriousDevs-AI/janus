@@ -2,6 +2,7 @@
 steps, deal and quote triggers with their records, lead trigger filters, test runs that keep
 nothing, and runs people can act on (retry, cancel, reject), failure notices and auto-pause."""
 
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -1118,6 +1119,57 @@ async def test_runs_that_keep_breaking_pause_their_workflow_and_tell_the_owner(
         w=int(workflow),
     )
     assert [n[0] for n in notices] == ["failed", "paused"]
+
+
+async def test_a_broken_run_whose_failure_handling_breaks_too_still_ends_and_frees_the_queue(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Tag at once",
+        {"type": "lead_created"},
+        [_step("tag", "add_tag", {"tagName": "Seen"})],
+    )
+
+    async def after_breaks(db: AsyncSession, run: Any) -> list[tuple[int, dict[str, str]]]:
+        await db.execute(
+            text("UPDATE automation_workflows SET failure_streak = 99 WHERE id = :id"),
+            {"id": run.workflow_id},
+        )
+        raise RuntimeError("after broke")
+
+    monkeypatch.setattr(engine, "_after_run", after_breaks)
+    await _lead(client, owner, "after-1")
+    await _lead(client, owner, "after-2")
+    broke = 0
+    with caplog.at_level(logging.ERROR, logger="janus"):
+        for _ in range(4 * engine.MAX_BROKEN_TRIES):
+            try:
+                if not await run_once(worker):
+                    break
+            except RuntimeError:
+                broke += 1
+    # Both runs end failed after their tries and nothing is left queued.
+    assert broke == 2 * engine.MAX_BROKEN_TRIES
+    runs = await _runs(client, owner.headers, workflow)
+    assert sorted(r["status"] for r in runs) == ["failed", "failed"]
+    assert all("could not carry out this run" in r["error"] for r in runs)
+    # What the broken handling wrote was rolled back with its savepoint, and it was logged.
+    [(streak,)] = await _sql(
+        admin_engine,
+        "SELECT failure_streak FROM automation_workflows WHERE id = :w",
+        w=int(workflow),
+    )
+    assert streak == 0
+    crashed = [r for r in caplog.records if "workflow_failure_handling_crashed" in r.getMessage()]
+    assert len(crashed) == 2
 
 
 async def test_ending_a_deleted_leads_runs_reads_only_the_open_runs(

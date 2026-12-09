@@ -3467,8 +3467,25 @@ async def _count_broken_try(
             }
             run.status, run.completed_at, run.wake_at = "failed", now(), None
         run.result = result
-        # The broken pass rolled back, so this failure was not counted there.
-        return await _after_run(db, run)
+        if run.status != "failed":
+            return []
+        # The broken pass rolled back, so this failure was not counted there. Should the failure
+        # handling break too, the run still ends failed and the queue moves on.
+        try:
+            async with db.begin_nested():
+                return await _after_run(db, run)
+        except Exception as error:
+            log.error(
+                json.dumps(
+                    {
+                        "event": "workflow_failure_handling_crashed",
+                        "execution_id": run_id,
+                        "exception_type": type(error).__name__,
+                        "detail": str(error)[:300],
+                    }
+                )
+            )
+            return []
 
 
 async def _send_pushes(
