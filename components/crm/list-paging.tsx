@@ -71,6 +71,35 @@ export function ListPager({
 }
 
 /**
+ * Fetch a list export and save it, then say how many rows went out, or warn when the server
+ * stopped at its row limit (the API's X-Export-Rows / X-Export-Truncated). Never throws: a
+ * failure is a toast.
+ */
+export async function downloadExport(path: string, fallbackName: string, noun: string): Promise<void> {
+  try {
+    const response = await apiFetch(path);
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error?.message || "The export could not be made. Please try again.");
+    }
+    const blob = await response.blob();
+    const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") || "")?.[1] || fallbackName;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    URL.revokeObjectURL(url);
+    const rows = response.headers.get("x-export-rows");
+    const cut = response.headers.get("x-export-truncated");
+    if (cut) toast.warning(`Exported the first ${formatNumber(Number(cut))} rows. Narrow the filters to export the rest.`);
+    else toast.success(`Exported ${formatNumber(Number(rows ?? 0))} ${noun}`);
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : "The export could not be made.");
+  }
+}
+
+/**
  * Download the list as it is filtered, as CSV or Excel. The server applies the same filters and
  * the same reach as the list, so the file holds every matching row, not just this page.
  */
@@ -78,29 +107,8 @@ export function ExportMenu({ kind, query, total }: { kind: "leads" | "deals" | "
   const [busy, setBusy] = useState(false);
   const download = async (format: "csv" | "xlsx") => {
     setBusy(true);
-    try {
-      const response = await apiFetch(`/crm/exports/${kind}?${query}${query ? "&" : ""}format=${format}`);
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(body?.error?.message || "The export could not be made. Please try again.");
-      }
-      const blob = await response.blob();
-      const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") || "")?.[1] || `janus-${kind}.${format}`;
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = name;
-      link.click();
-      URL.revokeObjectURL(url);
-      const rows = response.headers.get("x-export-rows");
-      const cut = response.headers.get("x-export-truncated");
-      if (cut) toast.warning(`Exported the first ${formatNumber(Number(cut))} rows. Narrow the filters to export the rest.`);
-      else toast.success(`Exported ${formatNumber(Number(rows ?? 0))} ${kind}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "The export could not be made.");
-    } finally {
-      setBusy(false);
-    }
+    await downloadExport(`/crm/exports/${kind}?${query}${query ? "&" : ""}format=${format}`, `janus-${kind}.${format}`, kind);
+    setBusy(false);
   };
   return (
     <DropdownMenu>

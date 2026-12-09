@@ -4,19 +4,17 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, ArrowDown, ArrowUp, Download, Plus, Search } from "lucide-react";
-import { toast } from "sonner";
 import { useApi } from "@/lib/api/use-api";
-import { apiFetch } from "@/lib/api/client";
 import { PageHeader } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ListPager } from "@/components/crm/list-paging";
+import { downloadExport, ListPager } from "@/components/crm/list-paging";
 import { CoIcon } from "@/components/crm/custom-objects/co-icon";
 import { RecordFormDialog } from "@/components/crm/custom-objects/record-form";
 import { inSentence, linkHref, shownValue, type CoField, type CoRecordPage, type CustomObject } from "@/lib/custom-objects";
-import { formatDate, formatNumber } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 
 const PER_PAGE = 25;
 const selectClass = "h-8 border border-input bg-surface px-2 text-xs text-foreground";
@@ -72,29 +70,8 @@ export function RecordsList({ objectKey }: { objectKey: string }) {
 
   async function download(format: "csv" | "xlsx") {
     setExporting(true);
-    try {
-      const response = await apiFetch(`/custom-objects/${objectKey}/records/export?${query}&format=${format}`);
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(body?.error?.message || "The export could not be made. Please try again.");
-      }
-      const blob = await response.blob();
-      const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") || "")?.[1] || `janus-${objectKey}.${format}`;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = name;
-      a.click();
-      URL.revokeObjectURL(url);
-      const rows = response.headers.get("x-export-rows");
-      const cut = response.headers.get("x-export-truncated");
-      if (cut) toast.warning(`Exported the first ${formatNumber(Number(cut))} rows. Narrow the filters to export the rest.`);
-      else toast.success(`Exported ${formatNumber(Number(rows ?? 0))} ${inSentence(obj!.plural)}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "The export could not be made.");
-    } finally {
-      setExporting(false);
-    }
+    await downloadExport(`/custom-objects/${objectKey}/records/export?${query}&format=${format}`, `janus-${objectKey}.${format}`, inSentence(obj!.plural));
+    setExporting(false);
   }
 
   const items = records.data?.items ?? [];

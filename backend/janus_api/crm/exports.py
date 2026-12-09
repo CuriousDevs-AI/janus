@@ -146,9 +146,10 @@ async def _rows(pager: Pager) -> tuple[list[Any], bool]:
     rows: list[Any] = []
     cursor: str | None = None
     while True:
-        batch, cursor = await pager(cursor, BATCH)
+        # One row past the limit tells a list of exactly MAX_ROWS from a longer one.
+        batch, cursor = await pager(cursor, min(BATCH, MAX_ROWS + 1 - len(rows)))
         rows.extend(batch)
-        if len(rows) >= MAX_ROWS:
+        if len(rows) > MAX_ROWS:
             return rows[:MAX_ROWS], True
         if cursor is None or not batch:
             return rows, False

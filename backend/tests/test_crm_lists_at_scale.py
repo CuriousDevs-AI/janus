@@ -4,6 +4,7 @@ import csv
 import io
 
 import httpx
+import pytest
 from openpyxl import load_workbook  # type: ignore[import-untyped]
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -133,6 +134,30 @@ async def test_a_rep_counts_and_exports_only_their_own_leads(
     for kind in ("deals", "customers", "activities", "quotes"):
         response = await client.get(f"/v1/crm/exports/{kind}", headers=agent)
         assert response.status_code == 200, (kind, response.text)
+
+
+async def test_an_export_warns_only_when_rows_were_left_out(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from janus_api.crm import exports
+
+    owner = await signup(client, mailbox)
+    for i in range(3):
+        await _lead(client, owner.headers, f"Lead {i}", f"98333333{i:02d}")
+
+    # Exactly the limit: every row went out, so no warning.
+    monkeypatch.setattr(exports, "MAX_ROWS", 3)
+    exact = await client.get("/v1/crm/exports/leads?format=csv", headers=owner.headers)
+    assert exact.status_code == 200, exact.text
+    assert exact.headers["X-Export-Rows"] == "3"
+    assert "X-Export-Truncated" not in exact.headers
+    assert len(list(csv.reader(io.StringIO(exact.content.decode("utf-8-sig"))))) == 4
+
+    # One more than the limit: the file stops at the limit and says so.
+    monkeypatch.setattr(exports, "MAX_ROWS", 2)
+    cut = await client.get("/v1/crm/exports/leads?format=csv", headers=owner.headers)
+    assert cut.headers["X-Export-Rows"] == "2" and cut.headers["X-Export-Truncated"] == "2"
+    assert len(list(csv.reader(io.StringIO(cut.content.decode("utf-8-sig"))))) == 3
 
 
 async def test_deals_board_totals_paging_and_bulk_changes(
