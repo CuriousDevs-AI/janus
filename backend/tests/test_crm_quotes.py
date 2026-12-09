@@ -1123,6 +1123,58 @@ async def test_reminders_go_before_expiry_by_the_same_channel(
     assert not await remind_once(worker)
 
 
+async def test_a_reminder_that_cannot_go_is_said_once_not_every_day(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    monkeypatch.setattr(email_provider, "_smtp", lambda account: FakeSmtp())
+    owner = await signup(client, mailbox)
+    inbox = await client.post(
+        "/v1/whatsapp/numbers/email",
+        headers=owner.headers,
+        json={
+            "label": "Sales mail",
+            "address": "sales@shop.example",
+            "fromName": "Shop Sales",
+            "smtpHost": "smtp.example.com",
+            "smtpPort": 587,
+            "smtpUsername": "sales@shop.example",
+            "smtpPassword": "app-password",
+        },
+    )
+    deal_id = await _deal(client, owner.headers, "rem-2", email="ravi@buyer.example")
+    await _item(client, owner.headers, deal_id, hsn="9403")
+    quote = await _quote(client, owner.headers, deal_id, sameState=True)
+    sent = await client.post(
+        f"/v1/quotes/{quote['id']}/send",
+        headers=owner.headers,
+        json={"channel": "email", "numberId": inbox.json()["id"]},
+    )
+    assert sent.status_code == 200, sent.text
+    async with admin_engine.begin() as db:
+        await db.execute(text("UPDATE contacts SET do_not_contact = true"))
+        await db.execute(
+            text("UPDATE crm_quotes SET valid_until = :d, sent_at = now() - interval '2 days'"),
+            {"d": ist_today() + timedelta(days=3)},
+        )
+    for _day in range(3):
+        assert await remind_once(worker)
+        async with admin_engine.begin() as db:  # a day passes
+            await db.execute(
+                text("UPDATE crm_quotes SET last_reminder_at = now() - interval '25 hours'")
+            )
+    async with admin_engine.connect() as db:
+        skipped = await db.scalar(
+            text("SELECT count(*) FROM crm_quote_events WHERE kind = 'reminder_skipped'")
+        )
+    assert skipped == 1
+    q = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
+    assert q["remindersSent"] == 0
+
+
 # ---------------------------------------------------------------------------------------------
 # P0-9 and scope: lists, search, summary, duplicate, another rep's quotes
 # ---------------------------------------------------------------------------------------------
