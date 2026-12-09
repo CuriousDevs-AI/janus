@@ -82,6 +82,49 @@ async def test_saves_at_once_behave_like_saves_one_after_another(
     assert sorted(n for _, n in counts) == [1, 1]
 
 
+async def test_a_key_makes_one_note_task_or_lead_and_is_not_reused_for_another(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    h = owner.headers
+    lead = await client.post(
+        "/v1/leads", headers={**h, **_key("lead-k")}, json={"name": "Keyed", "phone": "9811100003"}
+    )
+    assert lead.status_code == 201
+    lead_id = lead.json()["id"]
+    other = await client.post(
+        "/v1/leads", headers={**h, **_key("lead-k")}, json={"name": "Other", "phone": "9811100004"}
+    )
+    assert other.status_code == 422 and other.json()["error"]["code"] == "idempotency_key_reused"
+
+    note = {"body": "Asked for the rate card"}
+    notes = f"/v1/leads/{lead_id}/notes"
+    at_once = await asyncio.gather(
+        *(client.post(notes, headers={**h, **_key("note-k")}, json=note) for _ in range(2))
+    )
+    assert sorted(r.status_code for r in at_once) == [200, 201], [r.text for r in at_once]
+    again = await client.post(notes, headers={**h, **_key("note-k")}, json=note)
+    assert again.status_code == 200 and again.json()["id"] == at_once[0].json()["id"]
+    assert again.json()["body"] == "Asked for the rate card"
+    changed = await client.post(notes, headers={**h, **_key("note-k")}, json={"body": "Else"})
+    assert changed.status_code == 422
+
+    task = {"kind": "task", "subject": "Send the rate card", "leadId": lead_id}
+    first = await client.post("/v1/activities", headers={**h, **_key("task-k")}, json=task)
+    second = await client.post("/v1/activities", headers={**h, **_key("task-k")}, json=task)
+    assert (first.status_code, second.status_code) == (201, 200)
+    assert first.json()["id"] == second.json()["id"]
+    reused = await client.post(
+        "/v1/activities", headers={**h, **_key("task-k")}, json={**task, "subject": "Other"}
+    )
+    assert reused.status_code == 422
+    # Without a key (the web app's own forms), each save is its own note.
+    plain = [await client.post(notes, headers=h, json=note) for _ in range(2)]
+    assert [r.status_code for r in plain] == [201, 201]
+    listed = (await client.get(notes, headers=h)).json()
+    assert sum(1 for n in listed if n["body"] == "Asked for the rate card") == 3
+
+
 async def test_a_lead_needs_a_way_to_reach_the_person(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

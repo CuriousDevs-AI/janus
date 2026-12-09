@@ -260,11 +260,29 @@ async def lead_notes(
 
 @router.post("/leads/{lead_id}/notes", response_model=schemas.NoteOut, status_code=201)
 async def add_lead_note(
-    lead_id: Identifier, data: schemas.NoteIn, actor: Writer, db: Db
+    lead_id: Identifier,
+    data: schemas.NoteIn,
+    actor: Writer,
+    db: Db,
+    response: Response,
+    idempotency_key: Annotated[str | None, Header(min_length=1, max_length=80)] = None,
 ) -> schemas.NoteOut:
-    return await service.add_note(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, lead_id, data
-    )
+    """With an Idempotency-Key, a retry of the same note returns it (200) instead of a second."""
+    tenant_id = actor.session.tenant_id
+    made: list[schemas.NoteOut] = []
+
+    async def make() -> int:
+        made.append(
+            await service.add_note(db, tenant_id, actor.user.id, actor.permissions, lead_id, data)
+        )
+        return int(made[0].id)
+
+    payload = {"leadId": lead_id, **data.model_dump(mode="json")}
+    note_id, _ = await service.once_per_key(db, tenant_id, idempotency_key, "note", payload, make)
+    if made:
+        return made[0]
+    response.status_code = 200
+    return await service.note_of(db, tenant_id, note_id)
 
 
 @router.get(
@@ -833,14 +851,27 @@ async def create_activity(
     data: schemas.ActivityIn,
     actor: Writer,
     db: Db,
+    response: Response,
+    idempotency_key: Annotated[str | None, Header(min_length=1, max_length=80)] = None,
 ) -> schemas.ActivityOut:
-    return await activities.create_activity(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        actor.permissions,
-        data,
+    """With an Idempotency-Key, a retry of the same request returns the first activity (200)."""
+    tenant_id = actor.session.tenant_id
+    made: list[schemas.ActivityOut] = []
+
+    async def make() -> int:
+        made.append(
+            await activities.create_activity(db, tenant_id, actor.user.id, actor.permissions, data)
+        )
+        return int(made[0].id)
+
+    payload = data.model_dump(mode="json")
+    activity_id, _ = await service.once_per_key(
+        db, tenant_id, idempotency_key, "activity", payload, make
     )
+    if made:
+        return made[0]
+    response.status_code = 200
+    return await activities.get_one(db, tenant_id, actor.user.id, actor.permissions, activity_id)
 
 
 @router.get("/activities/morning-summary", response_model=schemas.MorningSummaryOut)

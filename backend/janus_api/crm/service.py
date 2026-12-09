@@ -140,6 +140,76 @@ async def lock_leads(db: AsyncSession, tenant_id: int) -> None:
     )
 
 
+async def keyed(
+    db: AsyncSession, tenant_id: int, connection_id: int, key: str, payload: Mapping[str, Any]
+) -> tuple[IngestReceipt, bool]:
+    """The receipt of a write sent with an Idempotency-Key: (its receipt, True) for a retry of the
+    same request, (a new receipt, False) the first time. The same key with another request is
+    refused. Requests with one key wait for each other, so a retry sent at once is a retry."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"crm-key:{tenant_id}:{connection_id}:{key}"},
+    )
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    found = await db.scalar(
+        select(IngestReceipt).where(
+            IngestReceipt.tenant_id == tenant_id,
+            IngestReceipt.connection_id == connection_id,
+            IngestReceipt.idempotency_key == key,
+        )
+    )
+    if found is not None:
+        if found.payload_hash != digest:
+            raise ApiError(
+                "idempotency_key_reused",
+                "This Idempotency-Key was used for a different request. Send a new key.",
+                422,
+            )
+        return found, True
+    receipt = IngestReceipt(
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+        idempotency_key=key,
+        payload_hash=digest,
+        received_day=now().date(),
+    )
+    db.add(receipt)
+    await db.flush()
+    return receipt, False
+
+
+async def once_per_key(
+    db: AsyncSession,
+    tenant_id: int,
+    key: str | None,
+    scope: str,
+    payload: Mapping[str, Any],
+    make: Callable[[], Awaitable[int]],
+) -> tuple[int, bool]:
+    """Makes an activity or note (`make` returns its id) once per Idempotency-Key: a retry of the
+    same request returns the first one's id. Returns (id, made now). Without a key it is made."""
+    if not key:
+        return await make(), True
+    connection = await manual_connection(db, tenant_id)
+    receipt, again = await keyed(db, tenant_id, connection.id, f"{scope}:{key}", payload)
+    if again:
+        made = await db.scalar(
+            select(Activity.id).where(
+                Activity.tenant_id == tenant_id, Activity.receipt_id == receipt.id
+            )
+        )
+        if made is None:
+            raise ApiError("not_found", "What this request made is no longer there.", 404)
+        return made, False
+    made = await make()
+    await db.execute(
+        update(Activity)
+        .where(Activity.tenant_id == tenant_id, Activity.id == made)
+        .values(receipt_id=receipt.id)
+    )
+    return made, True
+
+
 async def capture(
     db: AsyncSession,
     tenant_id: int,
@@ -1540,16 +1610,10 @@ async def create_manual_lead(
     # Two saves at once wait for each other here, so the second sees the first's key and lead.
     await lock_leads(db, tenant_id)
     # Idempotency: an exact retry with the same key returns the earlier lead, no duplicate check.
-    existing = await db.scalar(
-        select(IngestReceipt).where(
-            IngestReceipt.tenant_id == tenant_id,
-            IngestReceipt.connection_id == connection.id,
-            IngestReceipt.idempotency_key == idempotency_key,
-        )
-    )
-    if existing is not None:
+    receipt, again = await keyed(db, tenant_id, connection.id, idempotency_key, fields)
+    if again:
         replayed = await db.scalar(
-            select(Lead.id).where(Lead.tenant_id == tenant_id, Lead.receipt_id == existing.id)
+            select(Lead.id).where(Lead.tenant_id == tenant_id, Lead.receipt_id == receipt.id)
         )
         if replayed is None:
             raise ApiError("not_found", "Lead not found.", 404)
@@ -1565,16 +1629,6 @@ async def create_manual_lead(
         warning = await _duplicate_warning(db, tenant_id, phone, email, data.name)
         if warning:
             raise ApiError("duplicate_contact_leads", warning, 409)
-    payload = json.dumps(fields, sort_keys=True).encode()
-    receipt = IngestReceipt(
-        tenant_id=tenant_id,
-        connection_id=connection.id,
-        idempotency_key=idempotency_key,
-        payload_hash=hashlib.sha256(payload).hexdigest(),
-        received_day=now().date(),
-    )
-    db.add(receipt)
-    await db.flush()
     try:
         _, lead_id, _ = await capture(
             db,
@@ -2357,6 +2411,18 @@ def note_out(note: Activity, author: str | None) -> schemas.NoteOut:
         createdAt=note.created_at,
         about=note_store.about(note),
     )
+
+
+async def note_of(db: AsyncSession, tenant_id: int, note_id: int) -> schemas.NoteOut:
+    """A note already written, as add_note returned it (a retry of the same note)."""
+    row = (
+        await db.execute(
+            select(Activity, User.name)
+            .outerjoin(User, User.id == Activity.created_by)
+            .where(Activity.tenant_id == tenant_id, Activity.id == note_id)
+        )
+    ).one()
+    return note_out(row[0], row[1])
 
 
 async def add_note(

@@ -271,6 +271,14 @@ class Activity(Base):
             name="fk_crm_activities_contact",
         ),
         Index("ix_crm_activities_tenant_contact", "tenant_id", "contact_id"),
+        # A keyed POST's receipt (migration 0546): a retry with the same key finds this one.
+        UniqueConstraint("tenant_id", "receipt_id", name="uq_crm_activities_receipt"),
+        ForeignKeyConstraint(
+            ["tenant_id", "receipt_id"],
+            ["ingest_receipts.tenant_id", "ingest_receipts.id"],
+            name="fk_crm_activities_receipt",
+            ondelete="SET NULL (receipt_id)",
+        ),
         Index("ix_crm_activities_tenant_lead", "tenant_id", "lead_id"),
         Index("ix_crm_activities_tenant_deal", "tenant_id", "deal_id"),
         Index(
@@ -298,6 +306,7 @@ class Activity(Base):
     deal_id: Mapped[int | None] = mapped_column(BigInteger)
     contact_id: Mapped[int | None] = mapped_column(BigInteger)
     owner_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    receipt_id: Mapped[int | None] = mapped_column(BigInteger)
     assigned_to: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     completed_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
