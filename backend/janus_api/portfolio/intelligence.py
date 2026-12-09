@@ -413,14 +413,7 @@ async def ask(
                 f"You have asked {asked_today} questions in the last day, the most allowed.",
                 429,
             )
-        history = list(
-            await db.scalars(
-                select(PortfolioQuestion)
-                .where(PortfolioQuestion.user_id == user_id)
-                .order_by(PortfolioQuestion.id.desc())
-                .limit(MEMORY)
-            )
-        )[::-1]
+        history = await _kept(db, user_id, MEMORY)
 
         view = await portfolio.summary(db, user_id, current_tenant, ip, data.period)
         if data.companyId is not None:
@@ -549,6 +542,11 @@ async def ask(
             question=data.question,
             answer=text[:8000],
             sources=[source.model_dump() for source in used],
+            # The model may repeat any figure it was given, cited or not, and its memory's too.
+            company_ids=sorted(
+                {int(company.id) for company in view.companies}
+                | {tenant for asked in history for tenant in asked.company_ids}
+            ),
             cost_usd=result.usage.costUsd,
         )
         db.add(row)
@@ -583,13 +581,24 @@ async def ask(
         await set_context(db, user_id=user_id, tenant_id=current_tenant)
 
 
-async def history(db: AsyncSession, user_id: int) -> list[schemas.AskOut]:
+async def _kept(db: AsyncSession, user_id: int, limit: int) -> list[PortfolioQuestion]:
+    """The person's latest questions, oldest first, leaving out each one that drew on a company
+    this session does not read in the Portfolio now (its sign-in rules, access taken away)."""
+    reads = await readable_companies(db, user_id)
     rows = await db.scalars(
         select(PortfolioQuestion)
-        .where(PortfolioQuestion.user_id == user_id)
+        .where(
+            PortfolioQuestion.user_id == user_id,
+            PortfolioQuestion.company_ids.contained_by(reads),
+        )
         .order_by(PortfolioQuestion.id.desc())
-        .limit(50)
+        .limit(limit)
     )
+    return list(rows)[::-1]
+
+
+async def history(db: AsyncSession, user_id: int) -> list[schemas.AskOut]:
+    rows = await _kept(db, user_id, 50)
     return [
         schemas.AskOut(
             id=str(row.id),
@@ -602,7 +611,7 @@ async def history(db: AsyncSession, user_id: int) -> list[schemas.AskOut]:
             suggested=[],
             createdAt=row.created_at.isoformat(),
         )
-        for row in list(rows)[::-1]
+        for row in rows
     ]
 
 

@@ -15,7 +15,7 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from janus_api.core.db import Base
@@ -116,6 +116,9 @@ class PortfolioQuestion(Base):
     question: Mapped[str] = mapped_column(String(2000))
     answer: Mapped[str] = mapped_column(String(8000))
     sources: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    # Every company whose figures the model was given, its memory included: the question is shown
+    # and remembered only while the session still reads all of them.
+    company_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger))
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(20, 10))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

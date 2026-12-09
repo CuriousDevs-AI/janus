@@ -12,8 +12,9 @@ from janus_api.core.config import get_settings
 from janus_api.portfolio import schemas
 from janus_api.portfolio.intelligence import SYSTEM, facts_for
 from tests.conftest import Mailbox
-from tests.helpers import signup
+from tests.helpers import Account, login, signup
 from tests.test_ai import provider_transport
+from tests.test_ip_allowlist import at
 
 
 def _chat(content: str) -> httpx.Response:
@@ -465,3 +466,94 @@ async def test_the_model_is_told_follow_ups_due_and_won_deals_not_invoiced(
 
     # Hinglish typed in Roman letters is answered in Roman letters.
     assert "Roman-letter Hinglish answer, never Devanagari" in SYSTEM
+
+
+async def test_history_and_memory_leave_out_a_company_the_session_cannot_reach(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A question that drew on a company is not shown, nor sent to a model as memory, while the
+    session does not meet that company's sign-in rules (auth/reach.py); it is back once it does."""
+    secret = "Acme Foods overdraft limit is 40 lakh with Canara"
+    sent: list[list[dict[str, str]]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        sent.append(messages)
+        lines = [line for line in messages[0]["content"].splitlines() if "Acme Foods" in line]
+        return _chat(" ".join(lines) or "Nothing about Acme Foods.")
+
+    provider_transport(monkeypatch, respond)
+    owner = await signup(client, mailbox, "owner@acme-test.in")
+    a = owner.tenant_id
+    created = await client.post(
+        "/v1/portfolio/companies", headers=owner.headers, json={"name": "Acme Foods"}
+    )
+    assert created.status_code == 201, created.text
+    b = int(created.json()["id"])
+    key = await client.put(
+        f"/v1/portfolio/companies/{a}/ai/openai",
+        headers=owner.headers,
+        json={"model": "gpt-4o-mini", "apiKey": "sk-test-key-1234"},
+    )
+    assert key.status_code == 200, key.text
+    fact = await client.post(
+        "/v1/portfolio/knowledge",
+        headers=owner.headers,
+        json={"companyId": str(b), "kind": "fact", "title": "Overdraft", "body": secret},
+    )
+    assert fact.status_code == 201, fact.text
+    model = f"{a}:openai"
+    first = await client.post(
+        "/v1/portfolio/intelligence/ask",
+        headers=owner.headers,
+        json={"question": "What is the Acme Foods overdraft?", "model": model},
+    )
+    assert first.status_code == 200 and secret in first.text, first.text
+
+    # B now admits only its office network; the session in A, from elsewhere, cannot reach it.
+    pair = await client.post("/v1/me/switch-tenant", headers=owner.headers, json={"tenant_id": b})
+    assert pair.status_code == 200, pair.text
+    in_b = Account(owner.email, pair.json()["access_token"], "", owner.user_id, b).headers
+    networks = {"enabled": True, "entries": [{"cidr": "198.51.100.7", "label": "Office"}]}
+    async with at("198.51.100.7") as office:
+        on = await office.put("/v1/security/networks", headers=in_b, json=networks)
+        assert on.status_code == 200, on.text
+    signed_in = await login(client, owner.email)
+    assert signed_in.tenant_id == a
+    in_a = signed_in.headers
+
+    async def history(http: httpx.AsyncClient = client) -> list[str]:
+        shown = await http.get("/v1/portfolio/intelligence/history", headers=in_a)
+        assert shown.status_code == 200, shown.text
+        assert (secret in shown.text) == any(q["id"] == first.json()["id"] for q in shown.json())
+        return [q["question"] for q in shown.json()]
+
+    assert await history() == []
+    follow_up = await client.post(
+        "/v1/portfolio/intelligence/ask",
+        headers=in_a,
+        json={"question": "And what should I do about it?", "model": model},
+    )
+    assert follow_up.status_code == 200, follow_up.text
+    assert [m["role"] for m in sent[-1]] == ["system", "user"]
+    assert not any("Acme Foods" in m["content"] for m in sent[-1])
+    assert await history() == ["And what should I do about it?"]
+
+    # From the office the session meets B's rules: both questions, and the first as memory.
+    both = ["What is the Acme Foods overdraft?", "And what should I do about it?"]
+    async with at("198.51.100.7") as office:
+        assert await history(office) == both
+        again = await office.post(
+            "/v1/portfolio/intelligence/ask",
+            headers=in_a,
+            json={"question": "Anything else?", "model": model},
+        )
+        assert again.status_code == 200, again.text
+        assert any(secret in m["content"] for m in sent[-1][1:])
+        off = await office.put("/v1/security/networks", headers=in_b, json={"enabled": False})
+        assert off.status_code == 200, off.text
+    # B's rules off again: everywhere.
+    assert await history() == [*both, "Anything else?"]
+    cleared = await client.delete("/v1/portfolio/intelligence/history", headers=in_a)
+    assert cleared.status_code == 204
+    assert await history() == []
