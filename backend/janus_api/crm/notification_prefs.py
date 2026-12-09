@@ -55,6 +55,8 @@ DEFAULTS: dict[str, dict[Channel, bool]] = {
     "booking": {"in_app": True, "push": True, "email": False},
     # Janus closed follow-ups you wrote because their deal was decided or the lead was lost.
     "tasks_withdrawn": {"in_app": True, "push": False, "email": False},
+    # A colleague gave you a task (planned for you, or handed over).
+    "task_assigned": {"in_app": True, "push": True, "email": False},
 }
 KINDS = tuple(DEFAULTS)
 

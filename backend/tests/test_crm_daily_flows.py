@@ -148,6 +148,49 @@ async def test_a_withdrawn_follow_up_is_on_the_deal_history_and_can_be_reopened(
     assert (await client.post(f"/v1/activities/{task}/reopen", headers=rep)).status_code == 404
 
 
+async def test_a_task_given_to_someone_else_tells_them(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    rep_id = (await client.get("/v1/me", headers=rep)).json()["user"]["id"]
+    lead = await _lead(client, owner.headers, "given-1", "9000000509")
+    task = {
+        "kind": "call",
+        "subject": "Call about the sample",
+        "leadId": lead["id"],
+        "contactId": lead["customerId"],
+        "dueAt": "2026-12-10T05:30:00Z",
+    }
+    mine = await client.post("/v1/activities", headers=owner.headers, json=task)
+    assert mine.status_code == 201, mine.text
+    given = await client.post(
+        "/v1/activities", headers=owner.headers, json={**task, "assignedTo": rep_id}
+    )
+    assert given.status_code == 201, given.text
+
+    def told(rows: list[dict]) -> list[tuple[str, str, str]]:
+        return [(e["title"], e["body"], e["link"]) for e in rows if e["kind"] == "task_assigned"]
+
+    bell = (await client.get("/v1/notifications", headers=rep)).json()["items"]
+    assert told(bell) == [
+        (
+            "Owner gave you a task: Call about the sample",
+            "Lead given-1 · due 10 Dec, 11:00 AM",
+            f"/activities?open={given.json()['id']}&workspace=crm-sales",
+        )
+    ]
+    # Handing one over tells the new person; your own tasks never tell you.
+    moved = await client.patch(
+        f"/v1/activities/{mine.json()['id']}", headers=owner.headers, json={"assignedTo": rep_id}
+    )
+    assert moved.status_code == 200, moved.text
+    bell = (await client.get("/v1/notifications", headers=rep)).json()["items"]
+    assert len(told(bell)) == 2
+    me = (await client.get("/v1/notifications", headers=owner.headers)).json()["items"]
+    assert told(me) == []
+
+
 async def test_losing_a_lead_withdraws_its_reminders(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:

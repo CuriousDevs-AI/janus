@@ -820,7 +820,10 @@ async def create_activity(
     if a.lead_id:
         await background.rescore_later(db, tenant_id, a.lead_id)
     await calendar_changed(db, tenant_id, a.id)
-    return await _enrich(db, a)
+    out = await _enrich(db, a)
+    if not done:
+        await _tell_given(db, tenant_id, user_id, out)
+    return out
 
 
 async def update_activity(
@@ -864,10 +867,12 @@ async def update_activity(
         if new_contact is not None and new_contact != a.contact_id:
             await _linked(db, tenant_id, user_id, permissions, None, None, new_contact)
         a.contact_id = new_contact
+    handed_over = False
     if "assignedTo" in fields:
         new_assignee = int(data.assignedTo) if data.assignedTo else None
         if new_assignee is not None and new_assignee != a.assigned_to:
             await check_assignable(db, tenant_id, user_id, permissions, new_assignee)
+            handed_over = a.completed_at is None
         a.assigned_to = new_assignee
 
     await db.flush()
@@ -883,7 +888,21 @@ async def update_activity(
     if a.lead_id and a.source == "follow_up":
         await _sync_lead_follow_up(db, tenant_id, a.lead_id)
 
-    return await _enrich(db, a)
+    out = await _enrich(db, a)
+    if handed_over:
+        await _tell_given(db, tenant_id, user_id, out)
+    return out
+
+
+async def _tell_given(db: AsyncSession, tenant_id: int, by: int, task: schemas.ActivityOut) -> None:
+    """The person an open task was planned for or handed to by someone else is told: the task,
+    the customer and deal or lead, and when it is due."""
+    from janus_api.crm.notifications import task_given
+
+    due = f"due {_ist_words(task.dueAt.isoformat())}" if task.dueAt else "no due date"
+    about = " · ".join(filter(None, [task.contactName, task.dealName or task.leadName, due]))
+    assignee = int(task.assignedTo) if task.assignedTo else None
+    await task_given(db, tenant_id, assignee, by, [(int(task.id), task.subject, about)])
 
 
 async def complete_activity(
@@ -1094,6 +1113,7 @@ async def bulk_action(
 
     done = 0
     completed_now: list[int] = []
+    handed: list[tuple[int, str, str]] = []
     for a in activities:
         if not await _can_write(db, tenant_id, user_id, permissions, a):
             continue
@@ -1108,6 +1128,8 @@ async def bulk_action(
         elif data.action == "reassign" and data.assigneeId:
             # A refused assignee stops the whole batch rather than half-applying it.
             await check_assignable(db, tenant_id, user_id, permissions, int(data.assigneeId))
+            if a.assigned_to != int(data.assigneeId) and a.completed_at is None:
+                handed.append((a.id, a.subject, ""))
             a.assigned_to = int(data.assigneeId)
             done += 1
         elif data.action == "reschedule" and data.dueAt:
@@ -1130,6 +1152,10 @@ async def bulk_action(
     )
     if data.action in ("reassign", "reschedule", "delete"):
         await calendar_changed(db, tenant_id, [a.id for a in activities])
+    if handed and data.assigneeId:
+        from janus_api.crm.notifications import task_given
+
+        await task_given(db, tenant_id, int(data.assigneeId), user_id, handed)
     if completed_now:
         from janus_api.developers.outbound import emit
 

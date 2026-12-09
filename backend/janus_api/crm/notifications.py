@@ -57,6 +57,7 @@ Kind = Literal[
     "email_engaged",
     "booking",
     "tasks_withdrawn",
+    "task_assigned",
 ]
 WS = "workspace=crm-sales"
 # A browser notification about something that happened long ago (the worker was down) is noise.
@@ -130,6 +131,33 @@ def _source(source: str) -> str:
     from janus_api.crm.schemas import _SOURCE_LABELS
 
     return _SOURCE_LABELS.get(source, source.replace("_", " ").title())
+
+
+async def task_given(
+    db: AsyncSession,
+    tenant_id: int,
+    assignee: int | None,
+    actor_id: int,
+    tasks: Sequence[tuple[int, str, str]],
+) -> None:
+    """Open tasks someone gave `assignee`, in one notice: (id, subject, what it is about and when
+    it is due) each. Nobody is told about tasks they gave themselves."""
+    if not tasks or assignee is None or assignee == actor_id:
+        return
+    by = await _name(db, actor_id) or "A colleague"
+    first, subject, about = tasks[0]
+    one = len(tasks) == 1
+    await tell(
+        db,
+        tenant_id,
+        assignee,
+        "task_assigned",
+        f"{by} gave you a task: {subject}" if one else f"{by} gave you {len(tasks)} tasks",
+        f"/activities?open={first}&{WS}" if one else f"/activities?{WS}",
+        body=about if one else "; ".join(t[1] for t in tasks),
+        actor_id=actor_id,
+        record_id=first,
+    )
 
 
 async def lead_given(
