@@ -202,7 +202,18 @@ def _review(company: portfolio.CompanySummary) -> Figures:
 
 
 def _share(part: int, whole: int) -> str:
-    return f"{part} · {_round(part * 100 / whole)}%" if whole else str(part)
+    """A share under 1% keeps one decimal ("6 · 0.3%"; under 0.1% reads "< 0.1%"), so a few
+    leads out of thousands never read as none."""
+    if not whole:
+        return str(part)
+    share = part * 100 / whole
+    if part and share < 0.1:
+        words = "< 0.1"
+    elif share < 1:
+        words = f"{math.floor(share * 10 + 0.5) / 10:g}"
+    else:
+        words = str(_round(share))
+    return f"{part} · {words}%"
 
 
 def _funnel(funnel: portfolio.FunnelCompare | None) -> Figures | None:

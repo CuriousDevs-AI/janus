@@ -163,6 +163,17 @@ def test_every_report_and_agent_can_be_saved_and_scheduled() -> None:
     assert set(get_args(ReportId)) == set(ALL_NAMES)
 
 
+def test_small_funnel_shares_keep_a_decimal() -> None:
+    from janus_api.business.report_figures import _share
+
+    assert _share(6, 2038) == "6 · 0.3%"
+    assert _share(4, 2038) == "4 · 0.2%"
+    assert _share(1, 5000) == "1 · < 0.1%"
+    assert _share(0, 2038) == "0 · 0%"
+    assert _share(50, 200) == "50 · 25%"
+    assert _share(3, 0) == "3"
+
+
 def test_schedules_fall_due_at_nine_in_india() -> None:
     ist = ZoneInfo("Asia/Kolkata")
     friday = datetime(2026, 11, 13, 10, 0, tzinfo=ist)
