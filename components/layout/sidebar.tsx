@@ -17,7 +17,7 @@ import {
 import {
   appendWorkspace,
   getNavSectionsForWorkspace,
-  mayOpenItem,
+  listsItem,
   navItemFor,
   type NavItem,
   type NavSection,
@@ -125,7 +125,7 @@ export function SidebarNav({
       return {
         ...section,
         items: section.items.filter(
-          (item) => !item.demoOnly && (item.essential || (!isCollapsed && !hiddenItems.includes(item.href))) && mayOpenItem(item.requiredPermission, session.permissions),
+          (item) => (item.essential || (!isCollapsed && !hiddenItems.includes(item.href))) && listsItem(item, session),
         ),
       };
     })

@@ -64,12 +64,21 @@ export interface NavItem {
   essential?: boolean;
   /** Other pages that live under this item and light it (Products under Quote Settings). */
   alsoFor?: string[];
+  /** The server allows the company's Owner alone (by role, not a permission): only they see it listed. */
+  ownerOnly?: boolean;
 }
 
 /** Whether someone with these permissions sees a menu item that needs `required`. */
 export function mayOpenItem(required: NavItem["requiredPermission"], permissions: string[]) {
   if (!required || permissions.includes("*")) return true;
   return (Array.isArray(required) ? required : [required]).some((permission) => permissions.includes(permission));
+}
+
+/** Whether a menu (sidebar, ⌘K) lists the item for this person. Opened by address, a page still
+ * says why it refuses someone; the menu just doesn't offer what would only refuse them. */
+export function listsItem(item: NavItem, session: { permissions: string[]; role: string }) {
+  if (item.demoOnly || !mayOpenItem(item.requiredPermission, session.permissions)) return false;
+  return !item.ownerOnly || session.role === "owner" || session.permissions.includes("*");
 }
 
 export interface NavSection {
@@ -214,7 +223,7 @@ export const businessNavSections: NavSection[] = [
       // DPDP Act 2023: requests from the people in the CRM, the consent log and the public request form.
       { label: "Privacy & DPDP", href: "/business/privacy", icon: ShieldCheck, requiredPermission: "settings:manage" },
       // Full backups (now and scheduled), restore, and the sandbox company. The server allows the Owner alone.
-      { label: "Backups & sandbox", href: "/business/backups", icon: Database, requiredPermission: "workspaces:manage" },
+      { label: "Backups & sandbox", href: "/business/backups", icon: Database, requiredPermission: "workspaces:manage", ownerOnly: true },
       // Everything Janus connects to, connected once for the company; workspaces switch it on.
       { label: "Plugins", href: "/plugins?workspace=business", icon: Plug, requiredPermission: "sources:manage" },
       // API keys for the public REST API and outbound webhooks; its API docs page lives under it.

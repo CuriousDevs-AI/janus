@@ -65,6 +65,23 @@ test.describe("Each department can work in its own workspace", () => {
     await arjun.context.close();
   });
 
+  test("Backups & sandbox is listed for the Owner alone, whom the server allows", async ({ browser }) => {
+    const vikram = await signIn(browser, "vikram");
+    await open(vikram.page, "/business/overview");
+    await expect(vikram.page.locator("nav").getByRole("link", { name: "Backups & sandbox" })).toBeVisible();
+    await vikram.context.close();
+
+    const shalini = await signIn(browser, "shalini");
+    await open(shalini.page, "/business/overview");
+    const nav = shalini.page.locator("nav");
+    await expect(nav.getByRole("link", { name: "Workspaces" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Backups & sandbox" })).toHaveCount(0);
+    // Opened by address, the page still says who it is for.
+    await open(shalini.page, "/business/backups");
+    await expect(shalini.page.locator("main")).toContainText("Only the company's Owner");
+    await shalini.context.close();
+  });
+
   test("the Finance manager opens the Business pages her role is for, and no others", async ({ browser }) => {
     const meera = await signIn(browser, "meera");
     await open(meera.page, "/business/overview");
