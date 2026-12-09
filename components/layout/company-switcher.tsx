@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { useSession } from "@/components/auth/session-provider";
 import { message } from "@/lib/api/client";
 import { switchTenant } from "@/lib/live-company";
-import { roleLabel, seesPortfolio } from "@/lib/access";
+import { portfolioCompany, roleLabel, seesPortfolio } from "@/lib/access";
 import { usePortfolioLogos } from "@/features/portfolio";
 
 
@@ -78,7 +78,7 @@ export function LiveCompanySwitcher({ inPortfolio, collapsed }: { inPortfolio: b
   const owner = session.tenants.some((item) => item.role === "owner" && item.status === "active");
   const portfolio = seesPortfolio(session.tenants);
   const companies = session.tenants.filter((item) => item.status === "active");
-  const logos = usePortfolioLogos(portfolio ? companies.map((item) => item.id) : []);
+  const logos = usePortfolioLogos(companies.filter(portfolioCompany).map((item) => item.id));
   const open = async (id: string) => {
     setBusy(true);
     try { await switchTenant(id, businessHome, companies.find((item) => item.id === id)?.name); } catch (error) { toast.error(message(error)); setBusy(false); }

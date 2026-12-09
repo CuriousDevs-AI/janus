@@ -31,7 +31,7 @@ import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
 import { coIcon, type CustomObject } from "@/lib/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
-import { managesBusiness, openableWorkspaces, seesPortfolio } from "@/lib/access";
+import { managesBusiness, openableWorkspaces, portfolioCompany, seesPortfolio } from "@/lib/access";
 import { TeamChatSidebarList } from "@/components/team/chat-list";
 import {
   DropdownMenu,
@@ -64,7 +64,7 @@ export function SidebarNav({
   const session = useSession();
   const { workspaceId, workspace } = useWorkspace();
   const tenant = session.tenant;
-  const logos = usePortfolioLogos(seesPortfolio(session.tenants) ? [tenant.id] : []);
+  const logos = usePortfolioLogos(portfolioCompany(tenant) ? [tenant.id] : []);
   const workspacesApi = useApi<Array<{ id: string; type: string; name: string; description: string; status: string }>>("/workspaces");
   const setupApi = useApi<{ completedSteps: string[]; setupCompleted: boolean }>("/business/setup");
   const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];

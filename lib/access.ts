@@ -64,6 +64,11 @@ export const PORTFOLIO_ROLES = ["owner", "admin", "group_admin", "company_admin"
 export function seesPortfolio(tenants: { role: string; status: string }[]) {
   return tenants.some((item) => item.status === "active" && PORTFOLIO_ROLES.includes(item.role));
 }
+/** Whether a company is one of the person's Portfolio companies, whose logo and figures they read:
+ * an active membership in a Portfolio role, and not a sandbox (a copy for trying things). */
+export function portfolioCompany(tenant: { role: string; status: string; sandbox?: boolean }) {
+  return tenant.status === "active" && !tenant.sandbox && PORTFOLIO_ROLES.includes(tenant.role);
+}
 /** Portfolio roles that include money. */
 export const MONEY_ROLES = ["owner", "group_admin", "company_admin", "finance_manager", "group_finance"];
 export const roleLabel = (role: string) => ({ owner: "Owner", admin: "Admin", manager: "Manager", agent: "Agent", group_finance: "Group finance", group_analyst: "Read-only", group_admin: "Portfolio administrator", company_admin: "Company administrator", finance_manager: "Finance manager", operations_manager: "Operations manager" } as Record<string, string>)[role] ?? role;

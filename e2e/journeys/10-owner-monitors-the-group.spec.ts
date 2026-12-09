@@ -24,6 +24,26 @@ test.describe("Vikram monitors all three companies from the Portfolio", () => {
     await vikram.context.close();
   });
 
+  test("a link to a part of Analytics opens the page at that part, loaded or followed in the app", async ({ browser }) => {
+    const vikram = await signIn(browser, "vikram");
+    const missingLogos: string[] = [];
+    vikram.page.on("response", (response) => { if (response.url().includes("/logo") && response.status() === 404) missingLogos.push(response.url()); });
+    const landed = async () => {
+      await expect(vikram.page.locator("#an-kept")).toBeInViewport();
+      await expect(vikram.page.getByRole("navigation", { name: "On this page" }).getByRole("button", { name: "Customers kept" })).toHaveAttribute("aria-current", "location");
+    };
+    await open(vikram.page, "/portfolio?view=analytics#an-kept");
+    await landed();
+    // The Key ratios on the Business Overview link to it too ("Churn", or "Customers kept" before a full month of invoices).
+    await open(vikram.page, "/settings?tab=workspace&view=overview&workspace=business");
+    await vikram.page.locator('a[href="/portfolio?view=analytics#an-kept"]').first().click();
+    await vikram.page.waitForURL(/view=analytics#an-kept$/);
+    await landed();
+    expect(missingLogos, "logos are asked only of the person's Portfolio companies").toEqual([]);
+    expectNoProblems(vikram);
+    await vikram.context.close();
+  });
+
   test("he shares the Portfolio with his Group CFO, who can read but not manage", async () => {
     const grant = await api("vikram", "POST", "/portfolio/access", { email: emailOf("anita"), role: GROUP_CFO.role, companies: [] });
     expect(grant).toBeTruthy();
