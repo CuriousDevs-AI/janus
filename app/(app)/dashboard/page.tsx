@@ -135,7 +135,7 @@ export default function DashboardPage() {
               </Link></li>
             ))}</ul>
           </Card>
-          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? [valueHidden ? `${count(s.now.openDeals)} open deals · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${count(s.now.openDeals)} open deals · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`, pipelineBasis(meta.data?.scope, s.now.unassignedIncluded)].filter(Boolean).join(". ") : "As of now, before GST."}
+          <Card title="Open pipeline by stage" definition="open_pipeline" description={s ? [valueHidden ? `${count(s.now.openDeals)} open ${s.now.openDeals === 1 ? "deal" : "deals"} · value ${HIDDEN_FOR_ROLE.toLowerCase()}` : `${count(s.now.openDeals)} open ${s.now.openDeals === 1 ? "deal" : "deals"} · ${inr(s.now.openValue, true)} · weighted ${inr(s.now.weightedValue, true)}`, pipelineBasis(meta.data?.scope, s.now.unassignedIncluded)].filter(Boolean).join(". ") : "As of now, before GST."}
             loading={!pipeline.data && pipeline.loading} error={pipeline.error} onRetry={pipeline.reload} empty={pipeline.data && pipeline.data.stages.length === 0 ? "No open deals right now." : false}
             action={<Button asChild size="sm" variant="ghost"><Link href="/deals?workspace=crm-sales">All deals</Link></Button>}>
             {pipeline.data && <BarList format={(n) => valueHidden ? count(n) : inr(n, true)} rows={pipeline.data.stages.map((st) => ({ key: st.stage, label: st.label, value: valueHidden ? st.deals : Number(st.value), note: `${count(st.deals)} ${st.deals === 1 ? "deal" : "deals"}`, drill: { metric: "stage", bucket: st.stage, title: `Open at ${st.label}` } }))} />}
@@ -154,10 +154,14 @@ export default function DashboardPage() {
 
 function ActionRow({ label, value, warn, drill, href, definition }: { label: string; value: string; warn?: boolean; drill?: DrillTarget; href?: string; definition?: string }) {
   const tone = cn("text-sm font-semibold", warn && "text-amber-700 dark:text-amber-400");
+  // The number's link covers the whole row (one tab stop, labelled by the row); the definition's
+  // own button stays above it.
+  const cover = cn(tone, "after:absolute after:inset-0 focus-visible:outline-none focus-visible:ring-0");
+  const opens = Boolean(drill || href);
   return (
-    <li className="flex items-center justify-between gap-3 py-2.5">
-      <span className="flex min-w-0 items-center gap-1.5 text-sm"><span className="truncate">{label}</span>{definition && <Definition id={definition} />}</span>
-      {drill ? <DrillLink target={drill} className={tone}>{value}</DrillLink> : href ? <Link href={href} className={cn(tone, "hover:underline")}>{value}</Link> : <span className={tone}>{value}</span>}
+    <li className={cn("relative flex items-center justify-between gap-3 py-2.5", opens && "cursor-pointer hover:bg-surface-2/50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent")}>
+      <span className="flex min-w-0 items-center gap-1.5 text-sm"><span className="truncate">{label}</span>{definition && <span className="relative z-10"><Definition id={definition} /></span>}</span>
+      {drill ? <DrillLink target={drill} className={cover} label={`${label}: ${value}`}>{value}</DrillLink> : href ? <Link href={href} aria-label={`${label}: ${value}`} className={cover}>{value}</Link> : <span className={tone}>{value}</span>}
     </li>
   );
 }

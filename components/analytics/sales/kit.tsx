@@ -198,9 +198,9 @@ export function Card({ title, definition, description, action, loading, error, o
 }
 
 /** A number that opens the records behind it. */
-export function DrillLink({ children, target, className }: { children: React.ReactNode; target: DrillTarget; className?: string }) {
+export function DrillLink({ children, target, className, label }: { children: React.ReactNode; target: DrillTarget; className?: string; label?: string }) {
   const { openDrill } = useAnalytics();
-  return <button type="button" onClick={() => openDrill(target)} className={cn("tabular-nums underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent", className)}>{children}</button>;
+  return <button type="button" aria-label={label} onClick={() => openDrill(target)} className={cn("tabular-nums underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent", className)}>{children}</button>;
 }
 
 // ── CSV ──

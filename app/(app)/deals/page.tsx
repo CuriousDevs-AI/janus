@@ -291,7 +291,7 @@ export default function DealsPage() {
       {/* ── Totals over every matching deal ── */}
       {board.data && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[11px] tabular-nums text-muted-foreground sm:px-6">
-          <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open deals</span>
+          <span><span className="font-semibold text-foreground">{formatNumber(openCount)}</span> open {openCount === 1 ? "deal" : "deals"}</span>
           {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(openValue)}</span> pipeline value</span>}
           {unassignedCount > 0 && <span>includes {formatNumber(unassignedCount)} unassigned {unassignedCount === 1 ? "deal" : "deals"}{valueHidden ? "" : ` (${formatCurrencyINR(unassignedValue)})`}</span>}
           {!valueHidden && <span><span className="font-semibold text-foreground">{formatCurrencyINR(weighted)}</span> weighted by stage</span>}
