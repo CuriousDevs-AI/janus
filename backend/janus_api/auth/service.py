@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import and_, delete, func, select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import record
 from janus_api.auth import attempts, ip_allowlist, reach, schemas, two_step
@@ -321,6 +321,8 @@ async def mark_used(db: AsyncSession, session: Session) -> None:
 # A browser that sends two refreshes at once loses one to the other; the loser's token is retired
 # by then, and within this window that is a race, not a copied token.
 REUSE_GRACE = timedelta(seconds=30)
+# Retired tokens the worker deletes per pass, every ten minutes: far more than ten minutes retire.
+PRUNE_BATCH = 5000
 
 
 async def _end_reused(db: AsyncSession, token_hash: str, ip: str) -> bool:
@@ -379,6 +381,16 @@ async def refresh(db: AsyncSession, token: str, ip: str) -> schemas.TokenPair:
     return schemas.TokenPair(
         access_token=access_token(user.id, session.tenant_id, session.id), refresh_token=new_refresh
     )
+
+
+async def prune_retired_refreshes(factory: async_sessionmaker[AsyncSession]) -> int:
+    """Deletes a batch of retired refresh tokens that can no longer be used: older than a session
+    lasts, or of a session that expired or ended (migration 0563). Returns how many went."""
+    async with factory() as db, db.begin():
+        pruned = await db.scalar(
+            text("SELECT public.prune_retired_refreshes(:batch)"), {"batch": PRUNE_BATCH}
+        )
+        return int(pruned or 0)
 
 
 async def revoke_sessions(db: AsyncSession, user_id: int, *, except_id: int | None = None) -> int:

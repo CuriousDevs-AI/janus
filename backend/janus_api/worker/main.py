@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from janus_api.audit.service import purge_expired as purge_expired_audit
 from janus_api.auth import models as auth_models
+from janus_api.auth.service import prune_retired_refreshes
 from janus_api.backup import jobs as backup_jobs
 from janus_api.business.automation_scan import lead_changes_once as workflow_lead_stages_once
 from janus_api.business.automation_scan import scan_once as workflow_clock_once
@@ -172,6 +173,7 @@ async def main() -> None:
                 try:
                     await add_owner_defaults(factory)
                     await prune_events(factory)
+                    await prune_retired_refreshes(factory)
                     # Audit events past what each company keeps them for, once a day.
                     if loop.time() >= audit_purge_due:
                         audit_purge_due = loop.time() + AUDIT_PURGE_EVERY

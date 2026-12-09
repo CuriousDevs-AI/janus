@@ -1,10 +1,11 @@
 import asyncio
+import os
 from datetime import timedelta
 
 import httpx
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from janus_api.core.security import digest, now
 from tests.conftest import Mailbox
@@ -100,6 +101,65 @@ async def test_a_rotated_refresh_token_presented_again_ends_the_session(
     async with admin_engine.connect() as db:
         actions = (await db.scalars(text("SELECT action FROM audit_log"))).all()
     assert actions.count("auth.refresh_reused") == 1
+
+
+async def test_the_worker_prunes_retired_refresh_tokens_that_can_no_longer_be_used(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    from janus_api.auth.service import prune_retired_refreshes
+
+    async def rotate(token: str) -> dict[str, str]:
+        response = await client.post("/v1/auth/refresh", json={"refresh_token": token})
+        assert response.status_code == 200, response.text
+        tokens: dict[str, str] = response.json()
+        return tokens
+
+    kept = await signup(client, mailbox)
+    first = await rotate(kept.refresh)
+    latest = await rotate(first["refresh_token"])
+    ended = await signup(client, mailbox, "ended@example.com")
+    ended_tokens = await rotate(ended.refresh)
+    out = await client.post(
+        "/v1/auth/logout", headers={"Authorization": f"Bearer {ended_tokens['access_token']}"}
+    )
+    assert out.status_code == 200, out.text
+    expired = await signup(client, mailbox, "expired@example.com")
+    await rotate(expired.refresh)
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE user_id ="
+                " (SELECT id FROM users WHERE email = 'expired@example.com')"
+            )
+        )
+        # The first token of the kept session was retired longer ago than a session lasts.
+        await db.execute(
+            text("UPDATE session_retired_refreshes SET retired_at = :at WHERE refresh_hash = :h"),
+            {"at": now() - timedelta(days=31), "h": digest(kept.refresh)},
+        )
+    engine = create_async_engine(os.environ["JANUS_TEST_WORKER_URL"])
+    try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as db, db.begin():
+            # A batch at a time.
+            assert await db.scalar(text("SELECT public.prune_retired_refreshes(1)")) == 1
+        assert await prune_retired_refreshes(factory) == 2
+        assert await prune_retired_refreshes(factory) == 0
+    finally:
+        await engine.dispose()
+    async with admin_engine.connect() as db:
+        left = (await db.scalars(text("SELECT refresh_hash FROM session_retired_refreshes"))).all()
+    assert left == [digest(first["refresh_token"])]
+    # A token retired inside the session's life still ends the session when it comes back.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE session_retired_refreshes SET retired_at = :at"),
+            {"at": now() - timedelta(minutes=5)},
+        )
+    replayed = await client.post("/v1/auth/refresh", json={"refresh_token": first["refresh_token"]})
+    assert replayed.status_code == 401
+    after = await client.post("/v1/auth/refresh", json={"refresh_token": latest["refresh_token"]})
+    assert after.status_code == 401
 
 
 async def test_signed_in_requests_never_wait_on_the_person_or_session_row(
