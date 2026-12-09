@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Building2, Globe, Mail, MapPin, Pencil, Phone, Plus, Search, Settings2, Users } from "lucide-react";
 import { toast } from "sonner";
@@ -192,7 +193,7 @@ function CompanyProfile({ item, period, onBack, onSaved, onEdit }: { item: Portf
         <RegistrationCard item={item} canEdit={handlesMoney(item)} onSaved={onSaved} />
         <DocumentsCard item={item} canEdit={handlesMoney(item)} onSaved={onSaved} />
         {item.complianceGaps.length > 0 && <ul className="grid gap-1 text-xs">{item.complianceGaps.map((gap) => <li key={gap.text} className={gap.kind === "missing" ? "text-warning" : "text-muted-foreground"}>{gap.kind === "missing" ? "Missing: " : "Suggested: "}{gap.text}</li>)}</ul>}
-        <p className="text-sm">{pastDue(item) ? <span className="text-danger">{pastDue(item)} filing{pastDue(item) === 1 ? "" : "s"} past due and not recorded.</span> : item.complianceSetUp ? "No filing past due." : <span className="text-warning">No filings are tracked yet.</span>} <a className="text-accent hover:underline" href="/portfolio?view=compliance">Open Compliance</a></p>
+        <p className="text-sm">{pastDue(item) ? <span className="text-danger">{pastDue(item)} filing{pastDue(item) === 1 ? "" : "s"} past due and not recorded.</span> : item.complianceSetUp ? "No filing past due." : <span className="text-warning">No filings are tracked yet.</span>} <Link className="text-accent hover:underline" href="/portfolio?view=compliance">Open Compliance</Link></p>
       </div>
     </SectionCard>
     {owns(item) && <SectionCard title="Monthly targets" description="What you expect each month. The Overview shows progress against them."><TargetsForm item={item} onSaved={onSaved} /></SectionCard>}
@@ -257,7 +258,7 @@ export function AddCompany({ onClose }: { onClose: () => void }) {
   </DialogContent></Dialog>;
   return <Dialog open onOpenChange={(value) => !value && !saving && onClose()}><DialogContent><DialogHeader><DialogTitle>Add a company</DialogTitle><DialogDescription>You become its Owner. It starts empty, with its own people, records and settings, and you set it up next.</DialogDescription></DialogHeader>
     <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      {full && plan && <p role="alert" className="rounded-md border border-warning/30 bg-warning-muted/40 px-3 py-2 text-sm">The {plan.name} plan includes {plan.companies} {plan.companies === 1 ? "company" : "companies"}, and all are in use. <a href="/portfolio?view=billing" className="font-medium text-accent underline-offset-2 hover:underline">Move to a bigger plan</a> to add another.</p>}
+      {full && plan && <p role="alert" className="rounded-md border border-warning/30 bg-warning-muted/40 px-3 py-2 text-sm">The {plan.name} plan includes {plan.companies} {plan.companies === 1 ? "company" : "companies"}, and all are in use. <Link href="/portfolio?view=billing" className="font-medium text-accent underline-offset-2 hover:underline">Move to a bigger plan</Link> to add another.</p>}
       <label className="grid gap-1.5 text-xs text-muted-foreground">Name<Input autoFocus value={name} maxLength={160} onChange={(event) => setName(event.target.value)} /></label>
       <label className="grid gap-1.5 text-xs text-muted-foreground">Kind of business<BusinessModelSelect value={model} onChange={setModel} /><span className="text-[11px]">{model ? businessModels[model].hint : "Decides which figures lead for it: a holding company is not shown sales."}</span></label>
       <label className="grid gap-1.5 text-xs text-muted-foreground">Industry (optional)<Input value={industry} maxLength={120} placeholder="Textiles" onChange={(event) => setIndustry(event.target.value)} /></label>
@@ -273,6 +274,6 @@ function ArchivedByPlan({ owner }: { owner: boolean }) {
   if (!archived.length) return null;
   return <SectionCard title="Archived by your plan" description="Kept as they were, with their people and records. Nobody can open them until your plan has room; they come back on their own when you move up.">
     <ul className="flex flex-col divide-y divide-border">{archived.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm first:pt-0 last:pb-0"><span className="flex items-center gap-2"><Building2 className="size-4 text-muted-foreground" aria-hidden />{item.name}</span><Badge variant="neutral">Archived by your plan</Badge></li>)}</ul>
-    <Button size="sm" variant="outline" className="mt-3" asChild><a href="/portfolio?view=billing">Plan and billing</a></Button>
+    <Button size="sm" variant="outline" className="mt-3" asChild><Link href="/portfolio?view=billing">Plan and billing</Link></Button>
   </SectionCard>;
 }

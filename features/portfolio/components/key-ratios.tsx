@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { StatTile } from "@/components/shared/stat-tile";
 import { HIDDEN_FOR_ROLE, inr, inrExact } from "@/features/portfolio/lib/format";
 import type { CustomerFigures, PortfolioCompany, SalesRatios } from "@/features/portfolio/types";
@@ -33,7 +34,7 @@ export function KeyRatios({ company, invoicesHref, salesHref }: { company: Portf
   const waiting = !kept && company.money != null;
   if (!kept && !sales && !waiting) return null;
   return <div className="flex flex-col gap-4">
-    {waiting && <p className="text-xs text-muted-foreground">Churn, repeat buyers and revenue per customer appear here once a full month of invoices is on record. To see them sooner, import a customer-wise sales report from Tally or Zoho Books under <a href="/portfolio?view=analytics#an-kept" className="text-accent hover:underline">Customers kept</a>.</p>}
+    {waiting && <p className="text-xs text-muted-foreground">Churn, repeat buyers and revenue per customer appear here once a full month of invoices is on record. To see them sooner, import a customer-wise sales report from Tally or Zoho Books under <Link href="/portfolio?view=analytics#an-kept" className="text-accent hover:underline">Customers kept</Link>.</p>}
     {kept && <div>
       <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Customers · {twelveMonths(kept)}</h3>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
