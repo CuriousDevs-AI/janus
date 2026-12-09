@@ -3,6 +3,8 @@ role, and never a way round the Owner. IT has its own permission, so IT access i
 business setting."""
 
 import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
@@ -219,3 +221,64 @@ async def test_it_access_is_its_own_permission(client: httpx.AsyncClient, mailbo
     ).status_code == 403
     # The Owner holds it with everything else.
     assert "it:manage" in (await client.get("/v1/me", headers=owner.headers)).json()["permissions"]
+
+
+async def test_seeing_leads_opens_the_crm_and_changing_them_needs_a_way_to_open_them(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "l1"},
+        json={"name": "Asha", "phone": "9000022221"},
+    )
+    deal = (
+        await client.post(
+            f"/v1/leads/{lead.json()['id']}/deal",
+            headers=owner.headers,
+            json={"name": "Big", "amount": "75000"},
+        )
+    ).json()
+
+    alone = await client.post(
+        "/v1/roles", headers=owner.headers, json={"name": "Writer", "permissions": ["leads:write"]}
+    )
+    assert alone.status_code == 422, alone.text
+    desk = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "Lead Desk", "permissions": ["leads:read_all", "leads:write"]},
+    )
+    assert desk.status_code == 201, desk.text
+    assert "leads:read_own" in desk.json()["permissions"]
+    person = await accept_new(
+        client, await invite(client, mailbox, owner, "desk@example.com", "Lead Desk")
+    )
+    for path in ("/v1/leads", f"/v1/deals/{deal['id']}", "/v1/customers"):
+        assert (await client.get(path, headers=person)).status_code == 200, path
+    changed = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=person,
+        json={"name": "Big", "amount": "80000", "version": deal["version"]},
+    )
+    assert changed.status_code == 200, changed.text
+
+    # A role saved before this rule with only leads:write changes nothing it cannot open, and
+    # can be put right.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE roles SET permissions = ARRAY['leads:write'] WHERE id = :r"),
+            {"r": int(desk.json()["id"])},
+        )
+    refused = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=person,
+        json={"name": "Big", "amount": "1", "version": changed.json()["version"]},
+    )
+    assert refused.status_code == 403, refused.text
+    mended = await client.patch(
+        f"/v1/roles/{desk.json()['id']}",
+        headers=owner.headers,
+        json={"permissions": ["leads:read_own", "leads:write"]},
+    )
+    assert mended.status_code == 200, mended.text

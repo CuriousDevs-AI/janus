@@ -78,10 +78,25 @@ GRANTABLE = frozenset(
 )
 
 
+# Reading leads beyond one's own (a team's, the company's) includes opening CRM & Sales.
+LEAD_READS = frozenset({"leads:read_team", "leads:read_all"})
+
+
+def with_implied(permissions: Iterable[str]) -> set[str]:
+    """Permissions with what they bring: a wider lead read carries the CRM's own (read_own), and
+    changing leads and deals needs a way to open them, so leads:write never stands alone."""
+    held = set(permissions)
+    if held & LEAD_READS:
+        held.add("leads:read_own")
+    if "leads:read_own" not in held:
+        held.discard("leads:write")
+    return held
+
+
 def permissions_of(member: Membership, role: Role) -> list[str]:
     """A member's permissions: their role's, every member's own, and workspace access given."""
     extra = set(member.extra_permissions or []) & GRANTABLE
-    return sorted(set(role.permissions) | MEMBER_PERMISSIONS | extra)
+    return sorted(with_implied(set(role.permissions) | MEMBER_PERMISSIONS | extra))
 
 
 SYSTEM_ROLES = {
@@ -722,12 +737,24 @@ async def _check_role_permissions(
             "include it.",
             422,
         )
+    if "leads:write" in chosen and not chosen & {"leads:read_own", *LEAD_READS}:
+        raise ApiError(
+            "invalid_permissions",
+            "Changing leads, deals and customers needs a way to open them: also tick “Open CRM & "
+            "Sales and work their own leads and deals” or “See every lead and deal”.",
+            422,
+        )
+    chosen = with_implied(chosen)
+    await _check_holds(db, tenant_id, actor_id, chosen)
+    return sorted(chosen)
+
+
+async def _check_holds(db: AsyncSession, tenant_id: int, actor_id: int, chosen: set[str]) -> None:
     caller, caller_role = await membership(db, actor_id, tenant_id)
     if not holds_all(caller, caller_role, chosen):
         raise ApiError(
             "forbidden", "A role cannot do more than you can. Ask an Owner to set it up.", 403
         )
-    return sorted(chosen)
 
 
 async def _check_role_name(db: AsyncSession, tenant_id: int, name: str, exclude_id: int = 0) -> str:
@@ -792,7 +819,7 @@ async def update_role(
     await lock_workspace(db, tenant_id, actor_id, "roles:manage")
     role = await _own_role(db, tenant_id, role_id)
     # Nobody changes a role that already does more than they can.
-    await _check_role_permissions(db, tenant_id, actor_id, role.permissions)
+    await _check_holds(db, tenant_id, actor_id, set(role.permissions))
     if data.name is not None:
         role.name = await _check_role_name(db, tenant_id, data.name, exclude_id=role.id)
     if data.permissions is not None:
@@ -961,6 +988,24 @@ async def get_team(db: AsyncSession, tenant_id: int, team_id: int) -> Team:
     return team
 
 
+async def _check_team_links(
+    db: AsyncSession, tenant_id: int, parent_id: int | None, lead_id: int | None
+) -> None:
+    """A team's parent and lead are this company's own team and member."""
+    if parent_id is not None:
+        parent = select(Team.id).where(Team.tenant_id == tenant_id, Team.id == parent_id)
+        if await db.scalar(parent) is None:
+            raise ApiError("invalid_team", "Choose a parent team from this company.", 422)
+    if lead_id is not None:
+        lead = select(Membership.id).where(
+            Membership.tenant_id == tenant_id, Membership.id == lead_id
+        )
+        if await db.scalar(lead) is None:
+            raise ApiError(
+                "invalid_team", "Choose a team lead who is a member of this company.", 422
+            )
+
+
 def team_output(team: Team, member_count: int) -> schemas.TeamOut:
     return schemas.TeamOut(
         id=str(team.id),
@@ -1014,6 +1059,7 @@ async def create_team(
     ip: str,
 ) -> schemas.TeamOut:
     await lock_workspace(db, tenant_id, actor_id, "members:manage")
+    await _check_team_links(db, tenant_id, data.parent_id, data.lead_id)
     team = Team(tenant_id=tenant_id, **data.model_dump())
     db.add(team)
     await db.flush()
@@ -1038,6 +1084,7 @@ async def update_team(
 ) -> schemas.TeamOut:
     await lock_workspace(db, tenant_id, actor_id, "members:manage")
     team = await get_team(db, tenant_id, team_id)
+    await _check_team_links(db, tenant_id, data.parent_id, data.lead_id)
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(team, key, value)
     record(

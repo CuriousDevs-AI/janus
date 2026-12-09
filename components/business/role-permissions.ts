@@ -66,6 +66,25 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
 
 const LABELS = new Map(PERMISSION_GROUPS.flatMap((group) => group.items));
 
+/**
+ * What a permission needs, as the server applies it (org/service.py with_implied): seeing a team's
+ * or every lead, and changing leads and deals, come with opening CRM & Sales.
+ */
+const NEEDS: Record<string, string> = { "leads:read_team": "leads:read_own", "leads:read_all": "leads:read_own", "leads:write": "leads:read_own" };
+
+/** The ticks after ticking or unticking one: ticking brings what it needs, unticking drops what needs it. */
+export function toggled(current: Set<string>, key: string): Set<string> {
+  const next = new Set(current);
+  if (next.has(key)) {
+    next.delete(key);
+    for (const [other, need] of Object.entries(NEEDS)) if (need === key) next.delete(other);
+  } else {
+    next.add(key);
+    if (NEEDS[key]) next.add(NEEDS[key]);
+  }
+  return next;
+}
+
 /** The plain-English name of a permission, or its key when Janus has no words for it yet. */
 export const permissionLabel = (key: string) => LABELS.get(key) ?? key;
 

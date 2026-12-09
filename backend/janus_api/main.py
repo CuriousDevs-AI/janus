@@ -3,6 +3,7 @@ import hmac
 import json
 import logging
 import pathlib
+import re
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -129,7 +130,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     stop_warm_up()
 
 
-app = FastAPI(title="Janus API", version="0.1.0", lifespan=lifespan)
+def shows_docs(environment: str) -> bool:
+    """The API map (/docs, /redoc, /openapi.json) is for people building Janus: in development and
+    tests only. The public API keeps its own docs (developers/public.py)."""
+    return environment in ("development", "test")
+
+
+_DOCS = shows_docs(get_settings().environment)
+app = FastAPI(
+    title="Janus API",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _DOCS else None,
+    redoc_url="/redoc" if _DOCS else None,
+    openapi_url="/openapi.json" if _DOCS else None,
+)
 install_errors(app)
 app.include_router(auth_router)
 app.include_router(notes_router)
@@ -285,6 +300,24 @@ async def health_db(request: Request) -> dict[str, object]:
     return info
 
 
+# A web form's thank-you note shows where the customer's site put the form, which may be a frame.
+FRAMEABLE = re.compile(r"/v1/web-forms/[^/]+/submit")
+
+
+def _protect(path: str, response: Response) -> None:
+    """The API answers data and files, never pages to frame or sniff; HTTPS only in production."""
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if not FRAMEABLE.fullmatch(path):
+        response.headers["X-Frame-Options"] = "DENY"
+        policy = response.headers.get("Content-Security-Policy")
+        ancestors = "frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = (
+            f"{policy}; {ancestors}" if policy else ancestors
+        )
+    if get_settings().environment == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+
+
 @app.middleware("http")
 async def request_metadata(request: Request, call_next: RequestResponseEndpoint) -> Response:
     request.state.request_id = uuid4().hex
@@ -292,6 +325,7 @@ async def request_metadata(request: Request, call_next: RequestResponseEndpoint)
     response = await call_next(request)
     response.headers["X-Request-ID"] = request.state.request_id
     response.headers["Cache-Control"] = "no-store"
+    _protect(request.url.path, response)
     if origin := getattr(request.state, "website_origin", None):
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Vary"] = "Origin"

@@ -765,6 +765,9 @@ async def create_activity(
     crm_id: int | None = int(data.crmId) if data.crmId else None
     if crm_id is None:
         crm_id = (lead.crm_id if lead else None) or (deal.crm_id if deal else None)
+    else:
+        # A workspace this person may not use is "not found", as on every CRM list.
+        await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
     follow_up_on = None
     if data.kind == "note":
         # A note belongs to the lead and its deal alike, so it shows on both (crm/notes.py).

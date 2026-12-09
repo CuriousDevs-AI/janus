@@ -2,11 +2,14 @@
 people of this company can be added, however they are named."""
 
 import httpx
+import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
+from tests.test_calendar_booking import ALL_WEEK
 
 
 async def test_people_are_added_by_user_id_from_the_directory(
@@ -112,3 +115,145 @@ async def test_web_forms_are_listed_only_to_people_who_may_use_their_workspace(
     assert await names(priya) == ["Contact us"]
     asked = await client.get(f"/v1/web-forms?crm_id={crm}", headers=priya)
     assert asked.status_code == 404
+
+
+async def test_records_are_filed_only_in_a_workspace_of_ones_own_company_one_may_use(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    a = await signup(client, mailbox, "a@example.com")
+    b = await signup(client, mailbox, "b@example.com")
+
+    async def default_crm(who: dict[str, str]) -> str:
+        spaces = (await client.get("/v1/crm-workspaces", headers=who)).json()
+        return str(next(x["id"] for x in spaces if x["isDefault"]))
+
+    async def file_in(who: dict[str, str], crm: str, n: int) -> list[httpx.Response]:
+        return [
+            await client.post(
+                f"/v1/leads?crm_id={crm}",
+                headers={**who, "Idempotency-Key": f"l{n}"},
+                json={"name": f"Lead {n}", "phone": f"900001{n:04d}"},
+            ),
+            await client.post(
+                "/v1/activities", headers=who, json={"kind": "task", "subject": "x", "crmId": crm}
+            ),
+            await client.post(
+                "/v1/booking-pages",
+                headers=who,
+                json={"title": "Demo", "durations": [30], "workingHours": ALL_WEEK, "crmId": crm},
+            ),
+            await client.post(
+                f"/v1/web-forms?crm_id={crm}", headers=who, json={"name": "F", "slug": f"qa-f-{n}"}
+            ),
+        ]
+
+    a_crm = await default_crm(a.headers)
+    for refused in await file_in(b.headers, a_crm, 1):
+        assert refused.status_code == 404, refused.text
+        assert refused.json()["error"]["message"] == "CRM workspace not found."
+    for made in await file_in(b.headers, await default_crm(b.headers), 2):
+        assert made.status_code == 201, made.text
+    # The database refuses the link too, whatever path writes it.
+    with pytest.raises(IntegrityError):
+        async with admin_engine.begin() as db:
+            await db.execute(text("UPDATE leads SET crm_id = :c"), {"c": int(a_crm)})
+
+    a_team = (await client.post("/v1/teams", headers=a.headers, json={"name": "A"})).json()["id"]
+    async with admin_engine.connect() as db:
+        a_member = await db.scalar(
+            text("SELECT id FROM memberships WHERE user_id = :u"), {"u": a.user_id}
+        )
+        b_member = await db.scalar(
+            text("SELECT id FROM memberships WHERE user_id = :u"), {"u": b.user_id}
+        )
+    for body in ({"lead_id": str(a_member)}, {"parent_id": str(a_team)}):
+        refused = await client.post("/v1/teams", headers=b.headers, json={"name": "B", **body})
+        assert refused.status_code == 422, refused.text
+    made = await client.post(
+        "/v1/teams", headers=b.headers, json={"name": "B", "lead_id": b_member}
+    )
+    assert made.status_code == 201, made.text
+    moved = await client.patch(
+        f"/v1/teams/{made.json()['id']}", headers=b.headers, json={"parent_id": a_team}
+    )
+    assert moved.status_code == 422, moved.text
+
+    # Within a company: a rep outside a workspace that has members files nothing in it.
+    rep = await accept_new(client, await invite(client, mailbox, b, "rep@example.com"))
+    exports = (
+        await client.post("/v1/crm-workspaces", headers=b.headers, json={"name": "Exports"})
+    ).json()["id"]
+    member = await accept_new(client, await invite(client, mailbox, b, "rep2@example.com"))
+    member_id = (await client.get("/v1/me", headers=member)).json()["user"]["id"]
+    await client.post(
+        f"/v1/crm-workspaces/{exports}/members", headers=b.headers, json={"userId": member_id}
+    )
+    for refused in (await file_in(rep, str(exports), 3))[:2]:
+        assert refused.status_code == 404, refused.text
+        assert refused.json()["error"]["message"] == "CRM workspace not found."
+    async with admin_engine.connect() as db:
+        filed = await db.scalar(
+            text(
+                "SELECT (SELECT count(*) FROM leads WHERE crm_id = :c)"
+                " + (SELECT count(*) FROM crm_activities WHERE crm_id = :c)"
+            ),
+            {"c": int(exports)},
+        )
+    assert filed == 0
+
+
+async def test_only_people_in_a_leads_workspace_turn_it_into_a_deal(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    member = await accept_new(client, await invite(client, mailbox, owner, "rep2@example.com"))
+    rep_id = (await client.get("/v1/me", headers=rep)).json()["user"]["id"]
+    member_id = (await client.get("/v1/me", headers=member)).json()["user"]["id"]
+    exports = (
+        await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    ).json()["id"]
+    await client.post(
+        f"/v1/crm-workspaces/{exports}/members", headers=owner.headers, json={"userId": member_id}
+    )
+
+    async def lead_for(who: str, key: str, phone: str) -> str:
+        made = await client.post(
+            f"/v1/leads?crm_id={exports}",
+            headers={**owner.headers, "Idempotency-Key": key},
+            json={"name": f"Lead {key}", "phone": phone},
+        )
+        assert made.status_code == 201, made.text
+        given = await client.post(
+            "/v1/leads/assign",
+            headers=owner.headers,
+            json={"leadIds": [made.json()["id"]], "ownerId": who},
+        )
+        assert given.status_code == 200, given.text
+        return str(made.json()["id"])
+
+    # A rep given a lead in a workspace he is not in neither makes nor gets back its deal.
+    outside = await lead_for(str(rep_id), "x1", "9000011114")
+    for body in ({"name": "Hidden", "amount": "12345"}, {"name": "Again", "amount": "1"}):
+        refused = await client.post(f"/v1/leads/{outside}/deal", headers=rep, json=body)
+        assert refused.status_code == 404, refused.text
+        assert refused.json()["error"]["message"] == "Lead not found."
+    made = await client.post(
+        f"/v1/leads/{outside}/deal", headers=owner.headers, json={"name": "Big", "amount": "500"}
+    )
+    assert made.status_code == 200, made.text
+    again = await client.post(
+        f"/v1/leads/{outside}/deal", headers=owner.headers, json={"name": "Big", "amount": "9"}
+    )
+    assert again.json()["id"] == made.json()["id"] and again.json()["amount"] == "500.00"
+
+    # A member converts her own lead there, once.
+    inside = await lead_for(str(member_id), "x2", "9000011115")
+    first = await client.post(
+        f"/v1/leads/{inside}/deal", headers=member, json={"name": "Ok", "amount": "10"}
+    )
+    assert first.status_code == 200, first.text
+    second = await client.post(
+        f"/v1/leads/{inside}/deal", headers=member, json={"name": "Ok", "amount": "20"}
+    )
+    assert second.status_code == 200 and second.json()["id"] == first.json()["id"]

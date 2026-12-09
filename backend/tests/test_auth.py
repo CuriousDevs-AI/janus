@@ -69,6 +69,39 @@ async def test_concurrent_refresh_only_one_wins(
     assert sorted(r.status_code for r in results) == [200, 401]
 
 
+async def test_a_rotated_refresh_token_presented_again_ends_the_session(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    account = await signup(client, mailbox)
+    first = await client.post("/v1/auth/refresh", json={"refresh_token": account.refresh})
+    assert first.status_code == 200, first.text
+    # Straight after a rotation the old token is refused but ends nothing: the other of two
+    # refreshes a browser sent at once.
+    raced = await client.post("/v1/auth/refresh", json={"refresh_token": account.refresh})
+    assert raced.status_code == 401
+    second = await client.post(
+        "/v1/auth/refresh", json={"refresh_token": first.json()["refresh_token"]}
+    )
+    assert second.status_code == 200, second.text
+    # Later, a copy of the first token is used: the session ends for both holders.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE session_retired_refreshes SET retired_at = :at"),
+            {"at": now() - timedelta(minutes=5)},
+        )
+    replayed = await client.post("/v1/auth/refresh", json={"refresh_token": account.refresh})
+    assert replayed.status_code == 401
+    latest = second.json()
+    assert (
+        await client.post("/v1/auth/refresh", json={"refresh_token": latest["refresh_token"]})
+    ).status_code == 401
+    me = await client.get("/v1/me", headers={"Authorization": f"Bearer {latest['access_token']}"})
+    assert me.status_code == 401
+    async with admin_engine.connect() as db:
+        actions = (await db.scalars(text("SELECT action FROM audit_log"))).all()
+    assert actions.count("auth.refresh_reused") == 1
+
+
 async def test_signed_in_requests_never_wait_on_the_person_or_session_row(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
@@ -302,6 +335,30 @@ async def test_bad_and_expired_access_tokens(client: httpx.AsyncClient, mailbox:
     response = await client.get("/v1/me", headers=account.headers)
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-request-id"]
+
+
+async def test_the_api_is_never_framed_or_sniffed_and_its_map_is_for_development(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from janus_api.core.config import get_settings
+    from janus_api.main import shows_docs
+
+    answer = await client.get("/v1/me")
+    assert answer.status_code == 401
+    assert answer.headers["x-content-type-options"] == "nosniff"
+    assert answer.headers["x-frame-options"] == "DENY"
+    assert answer.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert "strict-transport-security" not in answer.headers
+    # A web form's thank-you note may show inside the frame a company put the form in.
+    posted = await client.post("/v1/web-forms/no-such-form/submit", json={"data": {}})
+    assert posted.headers["x-content-type-options"] == "nosniff"
+    assert "x-frame-options" not in posted.headers
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert (await client.get(path)).status_code == 200
+    assert shows_docs("development") and not shows_docs("production")
+    monkeypatch.setattr(get_settings(), "environment", "production")
+    secured = await client.get("/v1/me")
+    assert secured.headers["strict-transport-security"].startswith("max-age=")
 
 
 async def test_signup_with_username_and_no_company_then_sign_in_by_username(

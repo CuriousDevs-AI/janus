@@ -1,10 +1,12 @@
 from typing import Any
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from janus_api.business.engine import run_once
 from tests.conftest import Mailbox
+from tests.helpers import Account, accept_new, invite
 from tests.test_finance_funds import LINE, SMALL
 from tests.test_finance_records import _invoice, _key
 from tests.test_workflow_runner import _company, _messages, _post, _runs, worker
@@ -294,3 +296,92 @@ async def test_saving_a_draft_never_changes_or_switches_off_the_live_workflow(
     assert restored.status_code == 200, restored.text
     assert restored.json()["actions"][0]["config"]["message"] == "New lead: {{lead.name}}"
     assert restored.json()["liveVersion"] == 2 and restored.json()["draftChanged"] is True
+
+
+async def test_only_people_who_open_finance_build_workflows_on_its_records(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner, space = await _company(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "mgr@example.com", "manager")
+    )
+    as_manager = Account("mgr@example.com", manager["Authorization"][7:], "", 0, 0)
+    catalog = (await client.get("/v1/business/automation-catalog", headers=manager)).json()
+    offered = {item["type"] for item in catalog["triggers"]}
+    assert "lead_created" in offered and "ticket_created" in offered
+    assert not {"spend_requested", "credit_note_raised"} & offered
+    templates = (await client.get("/v1/business/automation-templates", headers=manager)).json()
+    assert "spend-request-alert" not in {item["id"] for item in templates}
+    refused = await client.post(
+        "/v1/business/automations",
+        headers=manager,
+        json={"name": "Spend", "trigger": {"type": "spend_requested"}, "actions": [_post("x")]},
+    )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "trigger_closed"
+    assert "Finance & Accounting" in refused.json()["error"]["message"]
+    # A manager's own CRM workflow is unchanged.
+    assert await _workflow(client, as_manager, [_post("Lead")], trigger={"type": "lead_created"})
+
+    line = await client.post("/v1/finance/budget-lines", headers=owner.headers, json=LINE)
+    assert line.status_code == 201, line.text
+    spend = await client.post(
+        "/v1/finance/fund-requests", headers={**owner.headers, **_key("fr-1")}, json=SMALL
+    )
+    assert spend.status_code == 201, spend.text
+    # The Owner's spend workflow: the manager can't test, edit, publish or switch it on.
+    theirs = await _workflow(
+        client,
+        owner,
+        [_post("{{spend.number}} {{spend.purpose}}")],
+        name="Spend alert",
+        trigger={"type": "spend_requested"},
+        requiresApproval=False,
+    )
+    base = f"/v1/business/automations/{theirs}"
+    async with admin_engine.connect() as db:
+        spend_id = await db.scalar(text("SELECT max(id) FROM finance_fund_requests"))
+    tried = await client.post(
+        f"{base}/test", headers=manager, json={"recordType": "spend", "recordId": spend_id}
+    )
+    assert tried.status_code == 404, tried.text
+    for path, method, body in (
+        ("/draft", "PATCH", {"name": "Spend alert 2"}),
+        ("/publish", "POST", {}),
+        ("/on", "POST", None),
+    ):
+        answer = await client.request(method, base + path, headers=manager, json=body)
+        assert answer.status_code == 422, (path, answer.text)
+        assert answer.json()["error"]["code"] == "trigger_closed"
+
+    # Published by someone with Finance who then loses it: its runs skip the record.
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "Finance builder", "permissions": ["automations:manage", "billing:manage"]},
+    )
+    assert role.status_code == 201, role.text
+    builder = await accept_new(
+        client, await invite(client, mailbox, owner, "fin@example.com", "Finance builder")
+    )
+    on = await client.post(f"{base}/on", headers=builder)
+    assert on.status_code == 200, on.text
+    members = (await client.get("/v1/members", headers=owner.headers)).json()
+    member_id = next(m["id"] for m in members if m["email"] == "fin@example.com")
+    moved = await client.patch(
+        f"/v1/members/{member_id}", headers=owner.headers, json={"role": "manager"}
+    )
+    assert moved.status_code == 200, moved.text
+    later = await client.post(
+        "/v1/finance/fund-requests",
+        headers={**owner.headers, **_key("fr-2")},
+        json={**SMALL, "key": "fund-2"},
+    )
+    assert later.status_code == 201, later.text
+    assert await run_once(worker) is True
+    [run] = [r for r in await _runs(client, owner, theirs) if r["status"] != "queued"]
+    assert run["status"] == "skipped", run
+    assert await _messages(client, owner, space) == []

@@ -21,7 +21,7 @@ from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
 from janus_api.crm.field_security import safe_sort, searchable
 from janus_api.crm.models import Activity, Contact, Deal, DealHistory, DealItem, DealSplit, Lead
-from janus_api.crm.service import set_lost, visible_owners
+from janus_api.crm.service import set_lost
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -392,10 +392,14 @@ async def create(
     db: AsyncSession, actor: Actor, lead_id: int, data: schemas.DealValues
 ) -> schemas.DealOut:
     tenant_id = actor.session.tenant_id
-    owners = await visible_owners(db, tenant_id, actor.user.id, actor.permissions)
-    query = select(Lead).where(Lead.tenant_id == tenant_id, Lead.id == lead_id)
-    if owners is not None:
-        query = query.where(Lead.owner_id.in_(owners))
+    # The lead's workspace must be one this person may use, as on every read; within it, only
+    # leads they own or oversee become deals (an unassigned one is claimed first).
+    scope = await crm_access.crm_scope(db, tenant_id, actor.user.id, actor.permissions)
+    query = select(Lead).where(
+        Lead.tenant_id == tenant_id, Lead.id == lead_id, *scope.workspace(Lead.crm_id)
+    )
+    if scope.owners is not None:
+        query = query.where(Lead.owner_id.in_(scope.owners))
     # Serializes duplicate creation requests for the same lead, including lost HTTP responses.
     lead = await db.scalar(query.with_for_update())
     if lead is None:

@@ -83,6 +83,7 @@ WORDS: dict[str, str] = {
     "auth.password_reset": "Reset their password",
     "auth.profile_updated": "Updated their profile",
     "auth.refresh_rejected": "Session refresh rejected",
+    "auth.refresh_reused": "Session ended: an old sign-in token was used again",
     "auth.reset_email_failed": "Password-reset email failed to send",
     "auth.verification_resent": "Resent the verification email",
     "billing.checkout": "Started a checkout",

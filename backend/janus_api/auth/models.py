@@ -56,6 +56,19 @@ class Session(Base):
     via: Mapped[str] = mapped_column(String(12), server_default="password", default="password")
 
 
+class RetiredRefresh(Base):
+    """A refresh token a session has rotated away from (migration 0561): presented again, it
+    shows the token was copied, and the session it came from is ended."""
+
+    __tablename__ = "session_retired_refreshes"
+    session_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("sessions.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    retired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class LoginAttempt(Base):
     __tablename__ = "login_attempts"
     __table_args__ = (UniqueConstraint("email_hash", "ip"),)
