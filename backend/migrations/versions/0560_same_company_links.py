@@ -9,7 +9,7 @@ crm_workspaces gets the (tenant_id, id) key memberships and teams already have (
 from alembic import op
 
 revision = "0560"
-down_revision = "0545"
+down_revision = "0546"
 
 # (table, column, old constraint, new constraint, referenced table)
 LINKS = (
