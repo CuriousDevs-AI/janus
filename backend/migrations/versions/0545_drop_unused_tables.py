@@ -7,7 +7,7 @@ connections were folded into plugins. messages_outbound.connection_id still had 
 that legacy table; the column stays, without it. No view, function, trigger or policy names these
 tables.
 
-The downgrade recreates them empty, as they were.
+The downgrade recreates them empty, as they were, and clears the connection ids the messages kept.
 """
 
 from alembic import op
@@ -112,6 +112,9 @@ def downgrade() -> None:
     # Read-only, as 0152 left it (default privileges would grant more).
     op.execute("REVOKE ALL ON channel_connections_legacy FROM janus_app, janus_worker")
     op.execute("GRANT SELECT ON channel_connections_legacy TO janus_app")
+    # The upgrade dropped the legacy rows, so an id a message kept names nothing any more; it is
+    # cleared, as the key now requires, rather than the key being left unchecked.
+    op.execute("UPDATE messages_outbound SET connection_id = NULL WHERE connection_id IS NOT NULL")
     op.execute(
         "ALTER TABLE messages_outbound ADD CONSTRAINT messages_outbound_connection_id_fkey "
         "FOREIGN KEY (connection_id) REFERENCES channel_connections_legacy(id)"
