@@ -16,7 +16,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from janus_api.business.engine import run_once
+from janus_api.core.errors import ApiError
 from janus_api.crm import attachments
+from janus_api.crm import service as crm_service
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 from tests.test_workflow_runner import worker  # noqa: F401
@@ -279,6 +281,54 @@ async def test_deleting_a_lead_or_customer_removes_their_documents_and_files(
             {"t": crew.owner.tenant_id},
         )
     assert left == 0
+
+
+async def test_document_files_go_only_when_the_whole_request_commits(
+    crew: Crew, admin_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A savepoint is not the commit: a customer delete that fails after its savepoint keeps the
+    file, and a savepoint rolled back later in a committed lead delete does not keep its files."""
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", str(tmp_path))
+    c, o = crew.client, crew.owner.headers
+    made = await crew.lead(o, "doc-2", "9800010022")
+    lead, customer = made["id"], made["customerId"]
+    for kind, entity, name in (("contact", customer, "kyc.txt"), ("lead", lead, "quote.txt")):
+        sent = await c.post(
+            f"/v1/attachments/{kind}/{entity}",
+            headers=o,
+            files={"file": (name, b"x", "text/plain")},
+        )
+        assert sent.status_code == 201, sent.text
+
+    # The lead delete commits; another savepoint is rolled back after its documents went.
+    end_runs = crm_service.end_runs_about
+
+    async def then_a_savepoint_rolled_back(db: AsyncSession, *args: Any, **kw: Any) -> None:
+        await end_runs(db, *args, **kw)
+        await (await db.begin_nested()).rollback()
+
+    monkeypatch.setattr(crm_service, "end_runs_about", then_a_savepoint_rolled_back)
+    assert (await c.delete(f"/v1/leads/{lead}", headers=o)).status_code == 204
+    assert [p.name for p in tmp_path.rglob("*.txt")] == ["kyc.txt"]
+
+    # The customer delete fails after its savepoint, before the request commits.
+    record = crm_service.record
+
+    def fail_at_the_end(db: AsyncSession, action: str, **kw: Any) -> None:
+        if action == "contact.deleted":
+            raise ApiError("failed", "The request failed.", 500)
+        record(db, action, **kw)
+
+    monkeypatch.setattr(crm_service, "record", fail_at_the_end)
+    assert (await c.delete(f"/v1/contacts/{customer}", headers=o)).status_code == 500
+    monkeypatch.setattr(crm_service, "record", record)
+    listed = await c.get(f"/v1/attachments/contact/{customer}", headers=o)
+    assert [doc["filename"] for doc in listed.json()] == ["kyc.txt"]
+    kept = await c.get(f"/v1/attachments/{listed.json()[0]['id']}/file", headers=o)
+    assert kept.status_code == 200 and kept.content == b"x"
+
+    assert (await c.delete(f"/v1/contacts/{customer}", headers=o)).status_code == 204
+    assert list(tmp_path.rglob("*.txt")) == []
 
 
 async def test_targets_are_set_within_reach_and_quotas_stay_private(crew: Crew) -> None:

@@ -9,7 +9,7 @@ import uuid
 
 from sqlalchemy import delete, event, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
@@ -23,24 +23,47 @@ _GONE = "janus.attachment_files_gone"
 
 def remove_files_after_commit(db: AsyncSession, storage_keys: list[str]) -> None:
     """Stored files go once the delete of their rows is committed: a delete that is rolled back
-    keeps its files, and a committed one leaves none behind."""
-    db.sync_session.info.setdefault(_GONE, []).extend(key for key in storage_keys if key)
+    keeps its files, and a committed one leaves none behind. Each key is queued with the
+    savepoint (or transaction) it was deleted in, so rolling a savepoint back keeps only the
+    files deleted inside it, and a savepoint's release removes nothing yet."""
+    session = db.sync_session
+    within = session.get_nested_transaction() or session.get_transaction()
+    queued = session.info.setdefault(_GONE, [])
+    queued.extend((within, key) for key in storage_keys if key)
+
+
+def _inside(transaction: SessionTransaction | None, boundary: SessionTransaction) -> bool:
+    while transaction is not None:
+        if transaction is boundary:
+            return True
+        transaction = transaction.parent
+    return False
 
 
 def _remove_files(session: Session) -> None:
-    for key in session.info.pop(_GONE, []):
+    if session.in_nested_transaction():
+        return  # A savepoint released: its files go with the outermost commit.
+    for _, key in session.info.pop(_GONE, []):
         try:
             os.remove(os.path.join(UPLOAD_DIR, key))
         except OSError:
             pass
 
 
-def _keep_files(session: Session) -> None:
-    session.info.pop(_GONE, None)
+def _keep_files(session: Session, rolled_back: SessionTransaction) -> None:
+    queued = session.info.get(_GONE)
+    if queued:
+        session.info[_GONE] = [(t, key) for t, key in queued if not _inside(t, rolled_back)]
+
+
+def _forget_files(session: Session, transaction: SessionTransaction) -> None:
+    if transaction.parent is None:
+        session.info.pop(_GONE, None)  # Ended without a commit: its deletes never happened.
 
 
 event.listen(Session, "after_commit", _remove_files)
-event.listen(Session, "after_rollback", _keep_files)
+event.listen(Session, "after_soft_rollback", _keep_files)
+event.listen(Session, "after_transaction_end", _forget_files)
 
 
 async def delete_on_records(
