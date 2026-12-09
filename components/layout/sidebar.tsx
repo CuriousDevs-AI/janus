@@ -29,6 +29,7 @@ import { useCollapsed } from "@/lib/use-collapsed";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
+import { isSetupDone } from "@/lib/setup-steps";
 import { coIcon, type CustomObject } from "@/lib/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { managesBusiness, openableWorkspaces, portfolioCompany, seesPortfolio } from "@/lib/access";
@@ -67,8 +68,7 @@ export function SidebarNav({
   const logos = usePortfolioLogos(portfolioCompany(tenant) ? [tenant.id] : []);
   const workspacesApi = useApi<Array<{ id: string; type: string; name: string; description: string; status: string }>>("/workspaces");
   const setupApi = useApi<{ completedSteps: string[]; setupCompleted: boolean }>("/business/setup");
-  const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];
-  const setupComplete = setupApi.data ? (setupApi.data.setupCompleted || allStepIds.every((s) => setupApi.data!.completedSteps.includes(s))) : true;
+  const setupComplete = setupApi.data ? isSetupDone(setupApi.data) : true;
   React.useEffect(() => {
     const refresh = () => { setupApi.reload(); workspacesApi.reload(); };
     window.addEventListener("janus:setup-changed", refresh);

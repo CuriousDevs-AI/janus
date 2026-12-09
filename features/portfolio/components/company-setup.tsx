@@ -8,6 +8,7 @@ import { InviteTeam } from "@/components/setup/invite-team";
 import { ArrowRight, Building2, Check, CheckCircle2, CircleHelp, MessageSquare, SkipForward, Sparkles, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
+import { SETUP_STEPS, isSetupDone, setupProgress, type SetupStepId } from "@/lib/setup-steps";
 import { COMPANY_SIZES, listedSize } from "@/lib/company-size";
 import { workspaceDefinitions } from "@/lib/workspace-config";
 import { Button } from "@/components/ui/button";
@@ -25,14 +26,16 @@ type Workspace = { id: string; type: string; name: string; description: string; 
 type WizardStep = "profile" | "workspace" | "members" | "team_chat" | "ai" | "connections";
 
 const defaultSetup: Setup = { businessName: "", industry: "", companySize: "", timezone: "Asia/Kolkata", setupCompleted: false, completedSteps: [], nextStep: "business_details" };
-const steps: Array<{ id: WizardStep; apiId: string; label: string; description: string }> = [
-  { id: "profile", apiId: "business_details", label: "Company profile", description: "Tell Janus about your company and its timezone." },
-  { id: "workspace", apiId: "workspaces", label: "Activate a workspace", description: "Choose where your team will work. You can continue with Business Management only." },
-  { id: "members", apiId: "members", label: "Invite your team", description: "Add teammates now or skip and invite them later from People & Access." },
-  { id: "team_chat", apiId: "team_chat", label: "Team Chat", description: "Set up channels and messaging so your team can communicate." },
-  { id: "ai", apiId: "ai_setup", label: "Turn on AI", description: "Free with a Groq or Gemini key. Optional; Janus works without it." },
-  { id: "connections", apiId: "data_connections", label: "Connect data", description: "Connect a source when you are ready. This step is optional for the first session." },
-];
+// The wizard's screen for each of SETUP_STEPS; the order and the step names are that list's.
+const screens: Record<SetupStepId, { id: WizardStep; label: string; description: string }> = {
+  business_details: { id: "profile", label: "Company profile", description: "Tell Janus about your company and its timezone." },
+  workspaces: { id: "workspace", label: "Activate a workspace", description: "Choose where your team will work. You can continue with Business Management only." },
+  members: { id: "members", label: "Invite your team", description: "Add teammates now or skip and invite them later from People & Access." },
+  team_chat: { id: "team_chat", label: "Team Chat", description: "Set up channels and messaging so your team can communicate." },
+  ai_setup: { id: "ai", label: "Turn on AI", description: "Free with a Groq or Gemini key. Optional; Janus works without it." },
+  data_connections: { id: "connections", label: "Connect data", description: "Connect a source when you are ready. This step is optional for the first session." },
+};
+const steps = SETUP_STEPS.map((step) => ({ apiId: step.id, ...screens[step.id] }));
 const profileStorageKey = scoped("janus.setup.profile");
 
 export function CompanySetup() {
@@ -83,8 +86,8 @@ export function CompanySetup() {
 
   const completed = setup?.completedSteps ?? [];
   const profilePercent = Math.round(([name, industry, companySize].filter(Boolean).length / 3) * 100);
-  const completeCount = steps.filter((item) => completed.includes(item.apiId)).length;
-  const progressPercent = Math.round((completeCount / steps.length) * 100);
+  const { done: completeCount, total: stepCount } = setupProgress(completed);
+  const progressPercent = Math.round((completeCount / stepCount) * 100);
   const currentIndex = Math.max(0, steps.findIndex((item) => item.id === step));
   const current = steps[currentIndex] ?? steps[0];
   const canContinue = current.id === "profile" ? Boolean(name.trim() && industry.trim()) : completed.includes(current.apiId);
@@ -105,7 +108,7 @@ export function CompanySetup() {
     if (!setup) return null;
     const before = setup;
     const completedSteps = [...new Set([...setup.completedSteps, ...[apiIds].flat()])];
-    const next = { ...setup, ...values, completedSteps, nextStep: steps.find((item) => !completedSteps.includes(item.apiId))?.apiId ?? null, setupCompleted: steps.every((item) => completedSteps.includes(item.apiId)) };
+    const next = { ...setup, ...values, completedSteps, nextStep: steps.find((item) => !completedSteps.includes(item.apiId))?.apiId ?? null, setupCompleted: isSetupDone({ setupCompleted: false, completedSteps }) };
     setSetup(next);
     try {
       const updated = await api<Setup>("/business/setup", { method: "PATCH", body: JSON.stringify({ businessName: name.trim(), industry: industry.trim(), companySize, timezone, completedSteps }) });
@@ -179,7 +182,7 @@ export function CompanySetup() {
   if (setup.setupCompleted) return null;
 
   return <div className="mx-auto flex max-w-5xl flex-col gap-6 p-5 sm:p-8 lg:p-10">
-    <header className="flex flex-wrap items-start justify-between gap-5"><div><Badge variant="neutral">Owner setup</Badge><h1 className="mt-2 text-2xl font-semibold tracking-tight">Set up your business in Janus</h1><p className="mt-1 max-w-2xl text-sm text-muted-foreground">Finish the essentials once. You can invite people and activate more workspaces whenever you are ready.</p></div><div className="min-w-[190px] rounded-lg border border-border bg-surface p-3"><div className="flex items-center justify-between text-xs"><span className="font-medium">Setup progress</span><span className="tabular-nums text-muted-foreground">{progressPercent}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-3"><div className="h-full rounded-full bg-accent transition-all" style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-[11px] text-muted-foreground">{completeCount} of {steps.length} steps completed</p></div></header>
+    <header className="flex flex-wrap items-start justify-between gap-5"><div><Badge variant="neutral">Owner setup</Badge><h1 className="mt-2 text-2xl font-semibold tracking-tight">Set up your business in Janus</h1><p className="mt-1 max-w-2xl text-sm text-muted-foreground">Finish the essentials once. You can invite people and activate more workspaces whenever you are ready.</p></div><div className="min-w-[190px] rounded-lg border border-border bg-surface p-3"><div className="flex items-center justify-between text-xs"><span className="font-medium">Setup progress</span><span className="tabular-nums text-muted-foreground">{progressPercent}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-3"><div className="h-full rounded-full bg-accent transition-all" style={{ width: `${progressPercent}%` }} /></div><p className="mt-2 text-[11px] text-muted-foreground">{completeCount} of {stepCount} steps completed</p></div></header>
     <div className="grid gap-6 lg:grid-cols-[230px_minmax(0,1fr)]">
       <nav aria-label="Setup steps" className="flex gap-1 overflow-x-auto lg:grid lg:content-start lg:gap-2">{steps.map((item, index) => { const done = completed.includes(item.apiId); const selected = item.id === current.id; return <button key={item.id} type="button" onClick={() => (done || index <= currentIndex) && setStep(item.id)} className={`flex min-w-[180px] items-center gap-3 rounded-lg border p-3 text-left transition-colors lg:min-w-0 ${selected ? "border-accent-border bg-accent-muted" : "border-border bg-surface hover:bg-surface-2"}`}><span className={`flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${done ? "bg-success text-white" : selected ? "bg-accent text-white" : "bg-surface-3 text-muted-foreground"}`}>{done ? <Check className="size-3.5" /> : index + 1}</span><span className="min-w-0"><span className="block truncate text-xs font-medium">{item.label}</span><span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{done ? "Complete" : item.description}</span></span></button>; })}</nav>
       <main className="min-w-0"><SectionCard title={`${currentIndex + 1}. ${current.label}`} description={current.description}>{current.id === "profile" && <ProfileStep name={name} industry={industry} companySize={companySize} timezone={timezone} setName={setName} setIndustry={setIndustry} setCompanySize={setCompanySize} setTimezone={setTimezone} profilePercent={profilePercent} />}{current.id === "workspace" && <WorkspaceStep activeTypes={activeTypes} onActivate={activateWorkspace} onSkip={skipWorkspace} saving={saving} />}{current.id === "members" && <InviteTeam onSkip={() => void skipStep("members", "team_chat")} onContinue={() => void finishMembers()} saving={saving} />}{current.id === "team_chat" && <TeamChatStep onDone={() => void finishTeamChat()} onSkip={() => void skipStep("team_chat", "ai")} saving={saving} />}{current.id === "ai" && <AiStep onDone={() => void finishAi()} onSkip={() => void skipStep("ai_setup", "connections")} saving={saving} />}{current.id === "connections" && <ConnectionsStep onConnect={() => router.push("/lead-sources")} onSkip={() => void skipStep("data_connections", "connections")} />}</SectionCard><div className="mt-4 flex flex-wrap items-center justify-between gap-3"><Button variant="ghost" onClick={() => router.replace("/portfolio?view=overview")}>Save and exit</Button><div className="flex gap-2">{current.id === "profile" ? <Button onClick={() => void saveProfile()} disabled={saving || !canContinue}>{saving ? "Saving…" : "Save and continue"}<ArrowRight className="size-3.5" /></Button> : current.id === "workspace" ? null : current.id === "members" ? <Button onClick={() => void skipStep("members", "team_chat")} disabled={saving}>Continue to Team Chat <ArrowRight className="size-3.5" /></Button> : current.id === "team_chat" ? <Button onClick={() => void skipStep("team_chat", "ai")} disabled={saving}>Continue to AI <ArrowRight className="size-3.5" /></Button> : current.id === "ai" ? <Button onClick={() => void skipStep("ai_setup", "connections")} disabled={saving}>Continue to data <ArrowRight className="size-3.5" /></Button> : <Button onClick={() => void finish()} disabled={saving}>{saving ? "Finishing…" : "Finish Setup"}<ArrowRight className="size-3.5" /></Button>}</div></div></main>

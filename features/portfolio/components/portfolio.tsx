@@ -12,6 +12,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { PlanLocked, UpgradeAction } from "@/components/shared/plan-lock";
 import { CompanySetup } from "@/features/portfolio/components/company-setup";
 import { useApi } from "@/lib/api/use-api";
+import { isSetupDone, setupProgress } from "@/lib/setup-steps";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import { Access } from "@/features/portfolio/components/access";
 import { Activity } from "@/features/portfolio/components/activity";
@@ -65,11 +66,9 @@ const viewPlan: Record<string, string> = { analytics: "portfolio_analytics", fin
 
 function SetupBanner() {
   const setup = useApi<{ setupCompleted: boolean; completedSteps: string[] }>("/business/setup");
-  if (!setup.data || setup.data.setupCompleted) return null;
-  const total = 5;
-  const done = setup.data.completedSteps.length;
+  if (!setup.data || isSetupDone(setup.data)) return null;
+  const { done, total } = setupProgress(setup.data.completedSteps);
   const remaining = total - done;
-  if (remaining <= 0) return null;
   return (
     <div className="mx-6 mt-4">
       <Link href="/portfolio?view=companies" className="flex items-center justify-between gap-3 rounded-xl border border-accent-border bg-accent-muted px-4 py-3 text-sm transition-colors hover:bg-accent-muted/80">
@@ -107,8 +106,7 @@ export function Portfolio() {
   // An Owner or a Portfolio administrator shares the Portfolio.
   const shares = !preview && session.tenants.some((item) => (item.role === "owner" || item.role === "group_admin") && item.status === "active");
   const setupStatus = useApi<{ setupCompleted: boolean; completedSteps: string[] }>("/business/setup");
-  const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];
-  const setupDone = setupStatus.data ? (setupStatus.data.setupCompleted || allStepIds.every((s) => setupStatus.data!.completedSteps.includes(s))) : true;
+  const setupDone = setupStatus.data ? isSetupDone(setupStatus.data) : true;
   React.useEffect(() => {
     const refresh = () => setupStatus.reload();
     window.addEventListener("janus:setup-changed", refresh);

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
+import { isSetupDone } from "@/lib/setup-steps";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { Sidebar } from "@/components/layout/sidebar";
@@ -56,7 +57,6 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (session.role !== "owner") return;
     let live = true;
-    const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];
     Promise.all([
       api<{ owner: boolean; chosen: boolean }>("/billing"),
       api<{ setupCompleted: boolean; completedSteps?: string[] }>("/business/setup"),
@@ -64,16 +64,15 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
       .then(([billing, setup]) => {
         if (!live) return;
         if (billing.owner && !billing.chosen) setNeedsPlan(true);
-        setSetupDone(setup.setupCompleted || allStepIds.every((s) => (setup.completedSteps ?? []).includes(s)));
+        setSetupDone(isSetupDone(setup));
       })
       .catch(() => {});
     return () => { live = false; };
   }, [session.role]);
   React.useEffect(() => {
-    const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];
     const refresh = () => {
       api<{ setupCompleted: boolean; completedSteps?: string[] }>("/business/setup")
-        .then((setup) => setSetupDone(setup.setupCompleted || allStepIds.every((s) => (setup.completedSteps ?? []).includes(s))))
+        .then((setup) => setSetupDone(isSetupDone(setup)))
         .catch(() => {});
     };
     window.addEventListener("janus:setup-changed", refresh);

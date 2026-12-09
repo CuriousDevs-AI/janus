@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
+import { isSetupDone } from "@/lib/setup-steps";
 import type { Me } from "@/lib/api/types";
 import { PORTFOLIO_ROLES, homeForPermissions, managesBusiness } from "@/lib/access";
 import { samePath } from "@/lib/sign-in-path";
@@ -34,9 +35,7 @@ export async function afterSignIn(replace: (href: string) => void, next?: string
     }
     try {
       const setup = await api<{ setupCompleted: boolean; completedSteps?: string[] }>("/business/setup");
-      const allStepIds = ["business_details", "workspaces", "members", "team_chat", "data_connections"];
-      const done = setup.setupCompleted || allStepIds.every((s) => (setup.completedSteps ?? []).includes(s));
-      replace(done ? "/settings?tab=workspace&view=overview&workspace=business" : "/portfolio?view=companies");
+      replace(isSetupDone(setup) ? "/settings?tab=workspace&view=overview&workspace=business" : "/portfolio?view=companies");
     } catch {
       replace("/leads");
     }
