@@ -158,10 +158,10 @@ async def check_room(db: AsyncSession, tenant_id: int, *, company: bool = False)
     if usage is None:
         return
     plan = BY_ID.get(usage.plan, BY_ID["free"])
-    used, allowed, word = (
-        (usage.companies, plan.companies, "companies")
+    used, allowed, one, many = (
+        (usage.companies, plan.companies, "company", "companies")
         if company
-        else (usage.seats, plan.logins, "people")
+        else (usage.seats, plan.logins, "person", "people")
     )
     if allowed is not None and used >= allowed:
 
@@ -178,7 +178,8 @@ async def check_room(db: AsyncSession, tenant_id: int, *, company: bool = False)
         )
         raise ApiError(
             "plan_limit",
-            f"The {plan.name} plan includes {allowed} {word}, and all are in use."
+            f"The {plan.name} plan includes {allowed} {one if allowed == 1 else many}, and "
+            + ("it is in use." if allowed == 1 else "all are in use.")
             + (f" Upgrade to {better.name} in Portfolio, Plan and billing." if better else "")
             + " An Owner chooses the plan.",
             409,

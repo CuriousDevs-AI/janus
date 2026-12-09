@@ -109,7 +109,9 @@ async def test_the_plan_limits_companies_and_people(
         "/v1/portfolio/companies", headers=owner.headers, json={"name": "Pune Retail"}
     )
     assert second.status_code == 409 and second.json()["error"]["code"] == "plan_limit"
-    assert "Startup" in second.json()["error"]["message"]
+    assert second.json()["error"]["message"].startswith(
+        "The Free plan includes 1 company, and it is in use. Upgrade to Startup"
+    )
 
     # An admin is limited by the Owner's plan too, though they may not read it.
     admin = await accept_new(
@@ -123,6 +125,9 @@ async def test_the_plan_limits_companies_and_people(
         "/v1/invitations", headers=admin, json={"email": "fourth@example.com", "role": "agent"}
     )
     assert full.status_code == 409 and full.json()["error"]["code"] == "plan_limit"
+    assert full.json()["error"]["message"].startswith(
+        "The Free plan includes 3 people, and all are in use."
+    )
 
     upgraded = await client.put("/v1/billing/plan", headers=owner.headers, json={"plan": "startup"})
     assert upgraded.status_code == 200
