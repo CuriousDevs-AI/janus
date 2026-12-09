@@ -294,6 +294,39 @@ async def test_a_paid_plan_is_bought_through_razorpay(
     assert stolen.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("status", "words"), [(401, "Payments are not available"), (503, "Try again.")]
+)
+async def test_a_refused_order_is_logged_and_says_whether_to_try_again(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    words: str,
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "razorpay_key_id", "rzp_test_key")
+    monkeypatch.setattr(settings, "razorpay_key_secret", SecretStr("key-secret"))
+    answer = {"error": {"code": "BAD_REQUEST_ERROR", "description": "Authentication failed"}}
+    real = httpx.AsyncClient
+
+    def razorpay(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        return real(transport=httpx.MockTransport(lambda _: httpx.Response(status, json=answer)))
+
+    monkeypatch.setattr(billing.httpx, "AsyncClient", razorpay)
+    owner = await signup(client, mailbox)
+    caplog.set_level("WARNING")
+    order = await client.post(
+        "/v1/billing/checkout", headers=owner.headers, json={"plan": "startup"}
+    )
+    assert order.status_code == 502 and words in order.json()["error"]["message"]
+    logged = [m for m in caplog.messages if "razorpay_order_refused" in m]
+    assert logged and f'"status": {status}' in logged[0] and "Authentication failed" in logged[0]
+    assert "key-secret" not in " ".join(caplog.messages)
+    assert (await client.get("/v1/billing", headers=owner.headers)).json()["plan"] == "free"
+
+
 async def test_moving_down_archives_what_does_not_fit_and_refunds_the_unused_days(
     client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:

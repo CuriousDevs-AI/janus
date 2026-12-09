@@ -10,6 +10,7 @@ can also change at once with nothing charged (test mode), and sample invoices ca
 import hashlib
 import hmac
 import json
+import logging
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -45,6 +46,8 @@ from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
+
+log = logging.getLogger(__name__)
 
 
 def _today() -> date:
@@ -97,6 +100,31 @@ def _signed(message: bytes, secret: str, signature: str) -> bool:
     return hmac.compare_digest(expected, signature)
 
 
+def _order_refused(response: httpx.Response) -> None:
+    """Logs why Razorpay refused an order (its status and error, never the keys) and says what
+    it means: a 4xx is Janus's payment set-up, which waiting will not fix; a 5xx is Razorpay's."""
+    try:
+        error = response.json().get("error") or {}
+    except (ValueError, AttributeError):
+        error = {}
+    log.warning(
+        '{"event": "razorpay_order_refused", "status": %d, "code": %s, "description": %s}',
+        response.status_code,
+        json.dumps(str(error.get("code") or "")[:80]),
+        json.dumps(str(error.get("description") or "")[:300]),
+    )
+    if response.status_code < 500:
+        raise ApiError(
+            "payment_unavailable",
+            "Payments are not available right now, and the problem has been noted for Janus"
+            " support. Your plan is unchanged; nothing was charged.",
+            502,
+        )
+    raise ApiError(
+        "payment_unavailable", "Razorpay could not take the order just now. Try again.", 502
+    )
+
+
 async def _create_order(amount: int, receipt: str, notes: dict[str, str]) -> str:
     """Makes a Razorpay order for the amount, in paise, and returns its id."""
     keys = _razorpay()
@@ -109,11 +137,12 @@ async def _create_order(amount: int, receipt: str, notes: dict[str, str]) -> str
                 json={"amount": amount, "currency": "INR", "receipt": receipt, "notes": notes},
             )
     except httpx.HTTPError as error:
+        log.warning('{"event": "razorpay_order_unreachable", "type": "%s"}', type(error).__name__)
         raise ApiError(
             "payment_unavailable", "Razorpay could not be reached. Try again.", 502
         ) from error
     if response.status_code >= 300:
-        raise ApiError("payment_unavailable", "Razorpay refused the order. Try again later.", 502)
+        _order_refused(response)
     order_id: str = response.json()["id"]
     return order_id
 
