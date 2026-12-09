@@ -106,7 +106,7 @@ async def test_a_rotated_refresh_token_presented_again_ends_the_session(
 async def test_the_worker_prunes_retired_refresh_tokens_that_can_no_longer_be_used(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
-    from janus_api.auth.service import prune_retired_refreshes
+    from janus_api.auth.prune import prune_retired_refreshes
 
     async def rotate(token: str) -> dict[str, str]:
         response = await client.post("/v1/auth/refresh", json={"refresh_token": token})
