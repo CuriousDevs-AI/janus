@@ -40,6 +40,12 @@ test.describe("Vikram monitors all three companies from the Portfolio", () => {
     await vikram.page.waitForURL(/view=analytics#an-kept$/);
     await landed();
     expect(missingLogos, "logos are asked only of the person's Portfolio companies").toEqual([]);
+    // A part chosen in the row stays marked, even where the page is too short to bring it to the top.
+    await open(vikram.page, "/portfolio?view=finance");
+    const cash = vikram.page.getByRole("navigation", { name: "On this page" }).getByRole("button", { name: "Cash", exact: true });
+    await cash.click();
+    await vikram.page.waitForTimeout(2000);
+    await expect(cash).toHaveAttribute("aria-current", "location");
     // On a phone the row is wider than the screen; the marked part's button is scrolled into it.
     await vikram.page.setViewportSize({ width: 390, height: 844 });
     await open(vikram.page, "/portfolio?view=analytics#an-kept");

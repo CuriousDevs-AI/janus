@@ -10,6 +10,9 @@ export function SectionNav({ sections, label = "On this page" }: { sections: Nav
   const [present, setPresent] = React.useState<NavSection[]>([]);
   const [current, setCurrent] = React.useState<string | null>(null);
   const row = React.useRef<HTMLUListElement>(null);
+  // The part a button asked for stays marked until the person scrolls, clicks or types: the smooth
+  // scroll it starts, and a page too short to bring a later part to the top, must not move it.
+  const asked = React.useRef<string | null>(null);
   const key = sections.map((section) => section.id).join(",");
 
   React.useEffect(() => {
@@ -19,6 +22,7 @@ export function SectionNav({ sections, label = "On this page" }: { sections: Nav
     // The part on screen is the last one whose top has passed just below the bar; at the very end
     // of the page, the last part. Scrolling happens in the app's main pane, so listen for any scroll.
     const mark = () => {
+      if (asked.current) return;
       const tops = found.map((section) => ({ id: section.id, top: document.getElementById(section.id)?.getBoundingClientRect().top ?? Infinity }));
       const scroller = document.querySelector("main");
       const atEnd = scroller ? scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4 : false;
@@ -34,8 +38,15 @@ export function SectionNav({ sections, label = "On this page" }: { sections: Nav
       setPresent(found);
       if (found.some((section) => section.id === named)) { release = holdInView(named); setCurrent(named); } else mark();
     }, 0);
+    const letGo = () => { asked.current = null; };
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    inputs.forEach((name) => document.addEventListener(name, letGo, { capture: true, passive: true }));
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => { window.clearTimeout(frame); release(); cancelAnimationFrame(raf); document.removeEventListener("scroll", onScroll, { capture: true }); };
+    return () => {
+      window.clearTimeout(frame); release(); cancelAnimationFrame(raf);
+      inputs.forEach((name) => document.removeEventListener(name, letGo, true));
+      document.removeEventListener("scroll", onScroll, { capture: true });
+    };
     // The list of ids is the dependency; a new array with the same ids changes nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -61,7 +72,7 @@ export function SectionNav({ sections, label = "On this page" }: { sections: Nav
   }, [current, present]);
 
   if (present.length < 2) return null;
-  const jump = (id: string) => { setCurrent(id); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  const jump = (id: string) => { asked.current = id; setCurrent(id); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
   return <nav aria-label={label} className="sticky top-0 z-20 -mx-6 border-b border-border bg-background/90 px-6 py-2 backdrop-blur print:hidden">
     <ul ref={row} className="flex gap-1 overflow-x-auto [scrollbar-width:none]">{present.map((section) => <li key={section.id} className="shrink-0">
       <button type="button" aria-current={current === section.id ? "location" : undefined} onClick={() => jump(section.id)} className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${current === section.id ? "bg-foreground text-background" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>{section.label}</button>
