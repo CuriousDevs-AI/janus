@@ -1080,9 +1080,9 @@ async def lead_events(
 
 async def _let_go_of_leads(db: AsyncSession, tenant_id: int, lead_ids: list[int]) -> None:
     """What hangs off leads about to be deleted. Calls, meetings and notes already done stay on the
-    customer's history; open tasks (and anything tied to the lead alone) are withdrawn; documents
-    filed on the lead and sequence enrolments go with it; workflow runs still waiting on it end,
-    saying why."""
+    customer's history; open tasks (and anything tied to the lead alone) are withdrawn, still
+    linked to the customer; documents filed on the lead and sequence enrolments go with it;
+    workflow runs still waiting on it end, saying why."""
     from janus_api.crm.attachments import delete_on_records
     from janus_api.crm.custom_objects import unlink_targets
     from janus_api.crm.models import Activity
@@ -1106,10 +1106,16 @@ async def _let_go_of_leads(db: AsyncSession, tenant_id: int, lead_ids: list[int]
         .values(deleted_at=now())
         .execution_options(synchronize_session=False)
     )
+    # Each keeps its customer, withdrawn ones too, so the customer's erasure still reaches it.
+    customer = (
+        select(Lead.contact_id)
+        .where(Lead.tenant_id == tenant_id, Lead.id == Activity.lead_id)
+        .scalar_subquery()
+    )
     await db.execute(
         update(Activity)
         .where(*on_leads)
-        .values(lead_id=None)
+        .values(lead_id=None, contact_id=func.coalesce(Activity.contact_id, customer))
         .execution_options(synchronize_session=False)
     )
     await db.execute(

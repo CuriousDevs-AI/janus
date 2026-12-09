@@ -265,6 +265,57 @@ async def test_erasure_anonymises_the_person_but_keeps_invoices(
     assert again.status_code == 409
 
 
+async def test_erasure_reaches_a_task_filed_on_a_lead_that_was_since_deleted(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    first = await _lead(client, owner, "Asha Rao", "9800004301", "asha@example.in")
+    second = await _lead(client, owner, "Asha Rao", "9800004301", "asha@example.in")
+    contact = await _contact_id(admin_engine, second["id"])
+    task = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "kind": "task",
+            "subject": "Call Asha about her loan",
+            "description": "Home: 12 MG Road",
+            "leadId": first["id"],
+        },
+    )
+    assert task.status_code == 201 and task.json()["contactId"] is None, task.text
+    gone = await client.delete(f"/v1/leads/{first['id']}", headers=owner.headers)
+    assert gone.status_code == 204, gone.text
+    # Withdrawn with the lead, still on the customer, and not on any list of theirs.
+    row = await _sql(
+        admin_engine,
+        "SELECT contact_id, deleted_at IS NOT NULL FROM crm_activities WHERE id = :a",
+        a=int(task.json()["id"]),
+    )
+    assert tuple(row) == (contact, True)
+    for bucket in ("open", "withdrawn"):
+        listed = await client.get(
+            "/v1/activities",
+            headers=owner.headers,
+            params={"bucket": bucket, "contact_id": contact},
+        )
+        assert listed.status_code == 200, listed.text
+        assert task.json()["id"] not in {a["id"] for a in listed.json()}
+
+    request = await _request(client, owner, "erasure", contact, verified=True)
+    done = await client.post(
+        f"/v1/privacy/requests/{request['id']}/erase",
+        headers=owner.headers,
+        json={"confirm": "ERASE"},
+    )
+    assert done.status_code == 200, done.text
+    row = await _sql(
+        admin_engine,
+        "SELECT subject, description FROM crm_activities WHERE id = :a",
+        a=int(task.json()["id"]),
+    )
+    assert tuple(row) == ("[erased]", "")
+
+
 # ── Access export ────────────────────────────────────────────────────────────────────────────
 
 
