@@ -560,7 +560,8 @@ async def test_who_sees_calls_isolation_erasure_and_retention(
         json={
             "kind": "erasure",
             "requesterName": "Asha Rao",
-            "requesterEmail": "asha@example.in",
+            # The number the call came from, so the request matches the customer it is linked to.
+            "requesterPhone": "09876543210",
             "contactId": str(contact[0]),
         },
     )

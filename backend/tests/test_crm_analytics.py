@@ -15,6 +15,7 @@ import os
 import re
 from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -27,6 +28,10 @@ from tests.helpers import Account, accept_new, invite, login, signup
 
 NOV = "from=2025-11-01&to=2025-11-30"
 OCT = "from=2025-10-01&to=2025-10-31"
+_TODAY = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+# An open deal expected to close well ahead: the same month next year is never this month,
+# quarter or financial year, whenever the tests run.
+LATER = date(_TODAY.year + 1, _TODAY.month, 15).isoformat()
 
 LEADS = [
     # key, owner, source, created (IST), stage, follow-up
@@ -78,7 +83,7 @@ DEALS = [
         "2025-11-30",
         "rc",
     ),
-    ("L10", 60000, "demo", "2025-11-21 10:00+05:30", None, None, "2026-12-15", "ra"),
+    ("L10", 60000, "demo", "2025-11-21 10:00+05:30", None, None, LATER, "ra"),
     (
         "L12",
         30000,

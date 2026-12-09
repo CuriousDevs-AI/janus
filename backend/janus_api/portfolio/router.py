@@ -8,8 +8,7 @@ from janus_api.auth import reach
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
-from janus_api.finance.bills import BillOut
-from janus_api.finance.records import InvoiceOut
+from janus_api.finance.service import BillOut, InvoiceOut
 from janus_api.portfolio import (
     access,
     activity,

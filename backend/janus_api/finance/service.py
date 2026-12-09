@@ -10,6 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit import service as audit
 from janus_api.core.errors import ApiError
 from janus_api.core.money import inr_exact
+
+# A company's invoice and bill registers, a page at a time, as Finance's own lists read them.
+from janus_api.finance.bills import BillOut as BillOut
+from janus_api.finance.bills import bill_page as bill_page
 from janus_api.finance.models import (
     FinanceBankLine,
     FinanceBill,
@@ -22,6 +26,8 @@ from janus_api.finance.models import (
     FinancePayment,
     FinancePayrollPosting,
 )
+from janus_api.finance.records import InvoiceOut as InvoiceOut
+from janus_api.finance.records import invoice_page as invoice_page
 from janus_api.rules.service import ensure_open
 
 

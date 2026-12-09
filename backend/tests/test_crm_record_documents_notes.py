@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from tests.conftest import Mailbox
 from tests.helpers import signup
 from tests.test_crm_security import Crew, clear_company_lists  # noqa: F401
+from tests.test_crm_security import crew as crew  # noqa: F401  (fixture)
 
 VERSIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
 

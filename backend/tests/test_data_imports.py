@@ -191,7 +191,9 @@ async def test_large_csv_is_read_in_the_worker_and_imported_with_progress(
     assert (
         await count(
             admin_engine,
-            "SELECT count(*) FROM leads WHERE created_at::date = '2024-03-05' "
+            # "05/03/2024" is that day in India, whatever the session's time zone.
+            "SELECT count(*) FROM leads "
+            "WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = '2024-03-05' "
             "AND source_label = 'Imported from Spreadsheet / CSV / Excel'",
         )
         == 2500

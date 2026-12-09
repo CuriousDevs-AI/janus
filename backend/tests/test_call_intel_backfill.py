@@ -159,7 +159,8 @@ async def test_activities_show_the_recording_and_the_export_holds_the_transcript
         json={
             "kind": "access",
             "requesterName": "Asha Rao",
-            "requesterEmail": "asha@example.in",
+            # The number the call came from, so the request matches the customer it is linked to.
+            "requesterPhone": "09876543210",
             "contactId": str(contact_id),
         },
     )

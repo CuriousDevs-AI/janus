@@ -276,7 +276,7 @@ async def test_erasure_removes_links_to_the_person(
         json={
             "kind": "erasure",
             "requesterName": "Neha Rao",
-            "requesterEmail": "neha@example.in",
+            "requesterPhone": "9000007001",
             "contactId": lead["customerId"],
         },
     )
