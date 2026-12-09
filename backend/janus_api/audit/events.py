@@ -19,6 +19,7 @@ from sqlalchemy import ColumnElement, Select, and_, func, not_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
+from janus_api.audit.service import BY_CUSTOMER, customer_named
 from janus_api.audit.words import WORDS
 from janus_api.crm.field_security import hide_details
 
@@ -258,7 +259,7 @@ def details_out(details: dict[str, Any] | None) -> list[Detail]:
     return [
         Detail(label=_label(key), value=_value(key, value))
         for key, value in (details or {}).items()
-        if not SECRET.search(key) and value not in (None, "")
+        if not SECRET.search(key) and key != BY_CUSTOMER and value not in (None, "")
     ]
 
 
@@ -334,10 +335,12 @@ def _event(
         area=_area(row.action),
         what=(said or {}).get(row.id) or _words(row.action),
         action=row.action,
-        # A write made with a company API key (developers/keys.py) shows the key as who did it.
+        # A write made with a company API key (developers/keys.py) shows the key as who did it,
+        # and a customer's own answer on a quote link (audit.service.as_customer) the customer.
         who=f"API key {row.details['api_key']}"
         if (row.details or {}).get("api_key")
-        else (people[row.user_id].name if row.user_id in people else None),
+        else customer_named(row.details)
+        or (people[row.user_id].name if row.user_id in people else None),
         whoId=str(row.user_id) if row.user_id else None,
         ip=row.ip,
         details=details_out(hide_details(row.action, row.details or {}, hidden)),

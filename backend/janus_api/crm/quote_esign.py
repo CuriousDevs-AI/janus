@@ -28,14 +28,13 @@ from pypdf import PdfReader, PdfWriter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.audit.service import record
+from janus_api.audit.service import as_customer, record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.core import blobstore, email, pdf_fonts
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.core.tenancy import set_context
 from janus_api.crm import price_book_schemas as ps
 from janus_api.crm import quote_schemas as qs
 from janus_api.crm import quotes, quotes_doc
@@ -438,7 +437,7 @@ async def sign(
     original, _name = await quotes_doc.pdf_of(db, quote, row.version)
     pdf_hash = sha256(original)
     name = " ".join(data.name.split())
-    await set_context(db, tenant_id=quote.tenant_id, user_id=owner.id)
+    as_customer(db, name)
     await quotes.accept(
         db,
         quote,
@@ -499,7 +498,6 @@ async def sign(
     record(
         db,
         "quote.signed",
-        user_id=owner.id,
         tenant_id=quote.tenant_id,
         ip=ip,
         details={

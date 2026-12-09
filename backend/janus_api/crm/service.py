@@ -29,7 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
-from janus_api.audit.service import record
+from janus_api.audit.service import customer_named, record
 from janus_api.auth.models import User
 from janus_api.business.service import end_runs_about, enqueue_event
 from janus_api.core import paging
@@ -991,7 +991,7 @@ async def lead_events(
             id=str(row.id),
             action=row.action,
             userId=str(row.user_id) if row.user_id else None,
-            userName=user_name,
+            userName=user_name or customer_named(row.details),
             details={k: str(v) if k == "lead_id" else v for k, v in row.details.items()},
             createdAt=row.created_at,
             summary=assigned_words(row.details) if row.action == "lead.assigned" else "",
@@ -2132,9 +2132,12 @@ def _journey_title(action: str, details: dict[str, Any]) -> str:
 def _journey_by(
     action: str, details: dict[str, Any], user_id: int | None, user_name: str | None
 ) -> tuple[str | None, str | None]:
-    """Who the journey credits: an automation's work is its own, not the person it runs as."""
+    """Who the journey credits: an automation's work is its own, not the person it runs as, and a
+    customer's answer on a quote link is the customer's."""
     if action == "activity.created" and details.get("source") == "automation":
         return None, details.get("workflow") or "An automation"
+    if customer := customer_named(details):
+        return None, customer
     return (str(user_id) if user_id else None), user_name
 
 

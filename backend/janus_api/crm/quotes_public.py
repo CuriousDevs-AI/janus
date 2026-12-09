@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.audit.service import as_customer
 from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
 from janus_api.core.security import decode_access, now
@@ -229,8 +230,8 @@ async def accept(
             409,
         )
     name = " ".join(data.name.split())
-    # The deal moves as its owner would move it (audit rows are written as that person).
-    await set_context(db, tenant_id=quote.tenant_id, user_id=owner.id)
+    # The deal moves as its owner would move it; the audit rows name the customer.
+    as_customer(db, name)
     await quotes.accept(
         db,
         quote,
@@ -256,6 +257,7 @@ async def decline(
     _count(quote, "post")
     row = await _version(db, quote)
     _refuse_closed(quote, row, data.version)
+    as_customer(db, "")
     await quotes.decline(
         db,
         quote,

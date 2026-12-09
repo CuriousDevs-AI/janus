@@ -10,7 +10,7 @@ from sqlalchemy import Select, and_, exists, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
-from janus_api.audit.service import record
+from janus_api.audit.service import customer_named, record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.business.service import enqueue_event
@@ -796,7 +796,7 @@ async def events(
             id=str(row.id),
             action=row.action,
             userId=str(row.user_id) if row.user_id else None,
-            userName=user_name,
+            userName=user_name or customer_named(row.details),
             details={
                 key: str(value) if key in {"deal_id", "lead_id"} else value
                 for key, value in row.details.items()

@@ -1266,7 +1266,8 @@ async def duplicate_quote(db: AsyncSession, actor: Actor, quote_id: int) -> qs.Q
 
 
 def system_actor(user: User, tenant_id: int) -> Actor:
-    """Acts on the deal for a customer's own acceptance (the quote's owner is recorded)."""
+    """Acts on the deal for a customer's own acceptance, as its owner would (the audit rows name
+    the customer: audit.service.as_customer)."""
     session = cast(Session, SimpleNamespace(tenant_id=tenant_id, user_id=user.id))
     return Actor(
         user=user, session=session, role="system", permissions=["leads:read_all", "leads:write"]
@@ -1366,9 +1367,7 @@ async def accept(
         user_agent=user_agent,
         details={"via": via, "name": name, "contact": contact, "note": note, "sha256": doc_sha},
     )
-    # A customer's own acceptance is recorded against the quote's owner, who the deal moved for.
-    who = user_id if user_id is not None else deal_actor.user.id
-    _audit(db, quote, "quote.status_changed", who, status="accepted", via=via)
+    _audit(db, quote, "quote.status_changed", user_id, status="accepted", via=via)
     await enqueue(db, quote, "quote_accepted")
 
 

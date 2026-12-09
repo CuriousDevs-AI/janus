@@ -175,7 +175,7 @@ async def activity(
     totals: list[int | None] = []
     for tenant_id, name, event in found:
         area, text = EVENTS[event.action]
-        who = people[event.user_id].name if event.user_id in people else "Janus"
+        who = event.customer or (people[event.user_id].name if event.user_id in people else "Janus")
         money = area in MONEY_AREAS
         paise = _paise(event.details) if money else None
         last = items[-1] if items else None

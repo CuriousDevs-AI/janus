@@ -994,6 +994,27 @@ async def test_the_customer_accepts_on_the_link_with_evidence(
         ).one()
     assert evidence[0] == evidence[1] and evidence[2] == "Janus tests"
     assert evidence[3] == "Customer: Ravi Kumar"
+    # The audit log names the customer for what they did on the link, not the deal's owner.
+    trail = (
+        await client.get("/v1/audit/events?area=sales&limit=20", headers=owner.headers)
+    ).json()["events"]
+    theirs = {e["action"]: e for e in trail if e["who"] == "Customer: Ravi Kumar"}
+    assert {"quote.status_changed", "deal.won", "deal.stage_changed"} <= set(theirs)
+    assert all(e["whoId"] is None for e in theirs.values())
+    accepted_row = {"label": "Status", "value": "accepted"}
+    assert accepted_row in theirs["quote.status_changed"]["details"]
+    mine = (
+        await client.get(
+            f"/v1/audit/events?person={owner.user_id}&limit=100", headers=owner.headers
+        )
+    ).json()["events"]
+    assert "deal.won" not in {e["action"] for e in mine}
+    assert not [
+        e for e in mine if e["action"] == "quote.status_changed" and accepted_row in e["details"]
+    ]
+    history = (await client.get(f"/v1/deals/{deal_id}/events", headers=owner.headers)).json()
+    won = next(e for e in history if e["action"] == "deal.won")
+    assert (won["userId"], won["userName"]) == (None, "Customer: Ravi Kumar")
 
     assert (await client.get("/v1/public/quotes/" + "x" * 43)).status_code == 404
 
@@ -1016,6 +1037,11 @@ async def test_decline_cancel_and_rate_limit_on_the_link(
     assert declined.status_code == 200 and declined.json()["status"] == "rejected"
     q = (await client.get(f"/v1/quotes/{one['id']}", headers=owner.headers)).json()
     assert q["status"] == "rejected" and q["declineReason"] == "Price is too high"
+    trail = (
+        await client.get("/v1/audit/events?area=sales&limit=20", headers=owner.headers)
+    ).json()["events"]
+    said_no = next(e for e in trail if e["action"] == "quote.status_changed")
+    assert (said_no["who"], said_no["whoId"]) == ("Customer", None)
 
     cancel = await client.post(
         f"/v1/quotes/{two['id']}/cancel", headers=owner.headers, json={"reason": "Wrong items"}

@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
+from janus_api.audit.service import customer_named
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,8 @@ class Event:
     at: datetime
     # What the module recorded with it: a document number, an amount in paise, a name.
     details: dict[str, str | int | bool] = field(default_factory=dict)
+    # A customer's own answer on a quote link names them here ("Customer: Ravi Kumar").
+    customer: str | None = None
 
 
 async def recent(
@@ -38,6 +41,12 @@ async def recent(
         )
     ).all()
     return [
-        Event(action=action, user_id=user, at=at, details=details or {})
+        Event(
+            action=action,
+            user_id=user,
+            at=at,
+            details=details or {},
+            customer=customer_named(details),
+        )
         for action, user, at, details in rows
     ]

@@ -453,6 +453,14 @@ async def test_the_customer_signs_with_an_email_code_and_the_pdf_hash_matches(
     certificate = signed_pages[-1].extract_text()
     assert s["originalPdfSha256"] in certificate.replace("\n", "") and "Ravi Kumar" in certificate
     assert (await client.get(f"{base}/signed-pdf")).content == copy.content
+    # The audit log credits the customer with the signature and the win, not the deal's owner.
+    trail = (
+        await client.get("/v1/audit/events?area=sales&limit=30", headers=owner.headers)
+    ).json()["events"]
+    theirs = {e["action"] for e in trail if e["who"] == "Customer: Ravi Kumar"}
+    assert {"quote.signed", "quote.status_changed", "deal.won"} <= theirs
+    owners = {e["action"] for e in trail if e["whoId"] == str(owner.user_id)}
+    assert not owners & {"quote.signed", "deal.won"}
 
     # The company countersigns: a rep cannot; a manager can, once.
     rep_try = await client.post(
@@ -472,6 +480,12 @@ async def test_the_customer_signs_with_an_email_code_and_the_pdf_hash_matches(
         and c["originalPdfSha256"] == s["originalPdfSha256"]
     )
     assert c["canCountersign"] is False
+    # The company's own countersignature stays with the person who signed.
+    trail = (await client.get("/v1/audit/events?area=sales&limit=5", headers=owner.headers)).json()[
+        "events"
+    ]
+    countersigned = next(e for e in trail if e["action"] == "quote.countersigned")
+    assert countersigned["whoId"] == str(owner.user_id)
     twice = await client.post(
         f"/v1/quotes/{quote_id}/countersign",
         headers=owner.headers,

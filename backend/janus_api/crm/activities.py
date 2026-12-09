@@ -14,7 +14,7 @@ from sqlalchemy import ColumnElement, and_, case, func, literal_column, or_, sel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from janus_api.audit.service import record
+from janus_api.audit.service import customer_named, record
 from janus_api.auth.models import User
 from janus_api.calendars.service import activity_changed as calendar_changed
 from janus_api.core.errors import ApiError
@@ -1360,7 +1360,9 @@ async def history(
         schemas.ActivityHistoryEntry(
             id=str(row.id),
             action=row.action,
-            userName=name if row.action != "activity.reminded" else None,
+            userName=(name or customer_named(row.details))
+            if row.action != "activity.reminded"
+            else None,
             text=_history_text(row.action, dict(row.details or {})),
             createdAt=row.created_at,
         )
