@@ -44,7 +44,6 @@ from janus_api.org.schemas import (
 )
 from janus_api.org.service import membership
 from janus_api.portfolio import overview as portfolio
-from janus_api.portfolio import schemas as portfolio_schemas
 from janus_api.portfolio import service as portfolio_service
 
 router = APIRouter(tags=["Company profile"])
@@ -88,11 +87,11 @@ def _was(key: str, value: object) -> str:
 
 
 def registration_changes(
-    before: portfolio_schemas.Registration | None, after: portfolio_schemas.Registration
+    before: portfolio.Registration | None, after: portfolio.Registration
 ) -> dict[str, str]:
     """Each registration detail that changed, by its field name: "Punjab → Gujarat" for the
     audited ones and the registration numbers, "changed" for the rest."""
-    old = (before or portfolio_schemas.Registration()).model_dump(mode="json")
+    old = (before or portfolio.Registration()).model_dump(mode="json")
     new = after.model_dump(mode="json")
     return {
         key: f"{_was(key, old[key])} → {_was(key, value)}"
