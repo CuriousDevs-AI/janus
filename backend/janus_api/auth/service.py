@@ -693,10 +693,12 @@ async def switch_tenant(
     user = await active_user(db, actor.user.id, lock=True)
     await set_context(db, user_id=user.id, tenant_id=tenant_id)
     await org.membership(db, user.id, tenant_id)
-    actor.session.revoked_at = now()
     # A single sign-on is the company's own: another company that requires one asks for its own.
     same = actor.session.via == "sso" and tenant_id == actor.session.tenant_id
     pair = await issue_session(db, user, tenant_id, ip, device, via="sso" if same else "switch")
+    # Only once the new company has let the person in: a refusal that is recorded (and so
+    # committed) leaves them signed in where they were.
+    actor.session.revoked_at = now()
     record(db, "auth.tenant_switched", user_id=user.id, tenant_id=tenant_id, ip=ip)
     return pair
 
