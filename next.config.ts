@@ -20,9 +20,20 @@ const nextConfig: NextConfig = {
       { source: "/contacts/:id", destination: "/customers/:id", permanent: false },
     ];
   },
-  // The push service worker: always fetched fresh, and allowed to run only its own code.
   async headers() {
     return [
+      // No page is framed by another site or sniffed into another type; HTTPS only once deployed.
+      // A booking page (/b/…) is left frameable on purpose: companies put it on their own sites.
+      {
+        source: "/:path((?!b/).*)",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+          ...(process.env.NODE_ENV === "production" ? [{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" }] : []),
+        ],
+      },
+      // The push service worker: always fetched fresh, and allowed to run only its own code.
       {
         source: "/sw.js",
         headers: [

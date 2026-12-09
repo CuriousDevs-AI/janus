@@ -337,6 +337,30 @@ async def test_bad_and_expired_access_tokens(client: httpx.AsyncClient, mailbox:
     assert response.headers["x-request-id"]
 
 
+async def test_the_api_is_never_framed_or_sniffed_and_its_map_is_for_development(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from janus_api.core.config import get_settings
+    from janus_api.main import shows_docs
+
+    answer = await client.get("/v1/me")
+    assert answer.status_code == 401
+    assert answer.headers["x-content-type-options"] == "nosniff"
+    assert answer.headers["x-frame-options"] == "DENY"
+    assert answer.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert "strict-transport-security" not in answer.headers
+    # A web form's thank-you note may show inside the frame a company put the form in.
+    posted = await client.post("/v1/web-forms/no-such-form/submit", json={"data": {}})
+    assert posted.headers["x-content-type-options"] == "nosniff"
+    assert "x-frame-options" not in posted.headers
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert (await client.get(path)).status_code == 200
+    assert shows_docs("development") and not shows_docs("production")
+    monkeypatch.setattr(get_settings(), "environment", "production")
+    secured = await client.get("/v1/me")
+    assert secured.headers["strict-transport-security"].startswith("max-age=")
+
+
 async def test_signup_with_username_and_no_company_then_sign_in_by_username(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
