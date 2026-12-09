@@ -1,14 +1,30 @@
 "use client";
 
 export class APIError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-    public code: string,
-    /** What the screen needs to act on the error, e.g. the existing record to open instead. */
-    public detail?: Record<string, string>,
-  ) {
+  status: number;
+  code: string;
+  /** What the screen needs to act on the error, e.g. the existing record to open instead. */
+  detail?: Record<string, string>;
+  constructor(message: string, status: number, code: string, detail?: Record<string, string>) {
     super(message);
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+const UNREACHABLE = "You're offline or Janus can't be reached. Nothing was saved — try again when you're connected.";
+/** What browsers say when a request never reached the server (Chrome, Firefox, Safari). */
+const NETWORK_FAILURE = /^(Failed to fetch|NetworkError when attempting to fetch resource\.?|Load failed|Network request failed)$/;
+
+/** fetch, with a request that could not reach Janus thrown as an APIError (status 0) in plain words. */
+async function reach(input: string, init?: RequestInit) {
+  try {
+    return await fetch(input, init);
+  } catch (error) {
+    // fetch throws a TypeError only when the request never got an answer; a cancel stays as it is.
+    if (error instanceof TypeError) throw new APIError(UNREACHABLE, 0, "network");
+    throw error;
   }
 }
 
@@ -22,10 +38,10 @@ async function refreshSession() {
     throw refreshFailure.error;
   if (!refreshing) {
     const refresh = async () => {
-      const check = await fetch("/api/backend/me", { cache: "no-store" });
+      const check = await reach("/api/backend/me", { cache: "no-store" });
       if (check.ok) return; // Another tab may already have rotated the cookie.
       if (check.status !== 401) throw await responseError(check);
-      const response = await fetch("/api/backend/auth/refresh", {
+      const response = await reach("/api/backend/auth/refresh", {
         method: "POST",
       });
       if (!response.ok) throw await responseError(response);
@@ -82,7 +98,7 @@ async function send(path: string, init: RequestInit): Promise<Response> {
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
   const once = () =>
-    fetch(`/api/backend${path}`, {
+    reach(`/api/backend${path}`, {
       ...init,
       headers,
       cache: "no-store",
@@ -102,6 +118,7 @@ async function send(path: string, init: RequestInit): Promise<Response> {
 }
 
 export function message(error: unknown) {
+  if (error instanceof TypeError && NETWORK_FAILURE.test(error.message)) return UNREACHABLE;
   return error instanceof Error
     ? error.message
     : "Something went wrong. Please try again.";
