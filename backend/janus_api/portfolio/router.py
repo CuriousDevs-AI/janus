@@ -58,6 +58,10 @@ def _includes(key: str) -> Any:
 
 _DIGEST_TTL = 300
 
+# The trends every plan's own screens read: the Portfolio Overview's last 30 days and the Business
+# Overview's last 7 months. Weeks and longer ranges are Portfolio analytics.
+_TRENDS_IN_EVERY_PLAN = {"day": 30, "month": 7}
+
 router = APIRouter(
     prefix="/v1/portfolio",
     tags=["Portfolio"],
@@ -252,9 +256,10 @@ async def read_trends(
     limits = {"day": (30, 366), "week": (12, 104), "month": (6, 25)}
     default, most = limits[unit]
     wanted = count if count is not None else months if months is not None else default
-    return await trends.trends(
-        db, actor.user.id, actor.session.tenant_id, unit, max(2, min(wanted, most))
-    )
+    wanted = max(2, min(wanted, most))
+    if wanted > _TRENDS_IN_EVERY_PLAN.get(unit, 0):
+        await billing.check_entitled(db, actor.session.tenant_id, "portfolio_analytics")
+    return await trends.trends(db, actor.user.id, actor.session.tenant_id, unit, wanted)
 
 
 @router.put("/companies/{company_id}/details", response_model=schemas.CompanyDetails)

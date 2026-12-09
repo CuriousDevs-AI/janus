@@ -167,15 +167,32 @@ async def test_the_plan_includes_workspaces_and_portfolio_features(
     assert await status("POST", "/v1/portfolio/access", grant) == 409
     assert await status("PUT", "/v1/portfolio/digest", {"enabled": True}) == 409
     assert await status("PUT", "/v1/portfolio/alerts", {"enabled": True}) == 409
-    # What every plan has, and turning a paid email off, stay open.
-    for path in ("/v1/portfolio/summary", "/v1/portfolio/trends", "/v1/portfolio/access"):
+    # What every plan has, and turning a paid email off, stay open: the Overview's last 30 days
+    # and the Business Overview's last 7 months; weeks and longer ranges are Analytics.
+    for path in (
+        "/v1/portfolio/summary",
+        "/v1/portfolio/trends",
+        "/v1/portfolio/trends?unit=day&count=30",
+        "/v1/portfolio/trends?unit=month&count=7",
+        "/v1/portfolio/access",
+    ):
         assert await status("GET", path) == 200, path
+    analytics = (
+        "/v1/portfolio/trends?unit=month&count=25",
+        "/v1/portfolio/trends?months=12",
+        "/v1/portfolio/trends?unit=week&count=104",
+        "/v1/portfolio/trends?unit=day&count=60",
+    )
+    for path in analytics:
+        assert await status("GET", path) == 409, path
     assert await status("PUT", "/v1/portfolio/digest", {"enabled": False}) == 200
 
     # Startup: every workspace and group finance; compliance and sharing are Growth.
     assert await status("PUT", "/v1/billing/plan", {"plan": "startup"}) == 200
     assert await status("POST", "/v1/workspaces", {"type": "finance_accounting"}) == 201
     assert await status("GET", "/v1/portfolio/intercompany") == 200
+    for path in analytics:
+        assert await status("GET", path) == 200, path
     assert await status("PUT", "/v1/portfolio/digest", {"enabled": True}) == 200
     assert await status("GET", "/v1/portfolio/compliance/register") == 409
     assert set((await client.get("/v1/me", headers=h)).json()["locked"]) == {
