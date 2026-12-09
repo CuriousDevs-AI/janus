@@ -30,12 +30,19 @@ type Job = {
   backupId: string | null; sample: boolean; rowsDone: number; tablesDone: number; tablesTotal: number;
   result: { rows_restored?: number; rows_left_out?: number; files?: number; links_cleared?: number; tables?: Record<string, { left_out: number }> }; error: string | null; createdAt: string; finishedAt: string | null; closable: boolean;
 };
-/** A restored table's records in the owner's words, for a count; the rest are read from their
- * names (crm_tasks → tasks, 1 task). */
-const TABLE_WORDS: Record<string, string> = { crm_members: "CRM members", crm_attachments: "attached files", crm_custom_field_vals: "custom field values", crm_custom_record_links: "links between custom records" };
+/** A restored table's records in the owner's words, one and many; any other table is named as
+ * the records in it ("1 record in deal statuses"), since a singular can't be guessed from a name. */
+const TABLE_WORDS: Record<string, [string, string]> = {
+  crm_members: ["CRM member", "CRM members"],
+  crm_attachments: ["attached file", "attached files"],
+  crm_custom_field_vals: ["custom field value", "custom field values"],
+  crm_custom_record_links: ["link between custom records", "links between custom records"],
+  contact_entries: ["contact entry", "contact entries"],
+};
 const tableWords = (name: string, count: number) => {
-  const many = TABLE_WORDS[name] ?? name.replace(/^crm_/, "").replaceAll("_", " ");
-  return count === 1 ? many.replace(/ies$/, "y").replace(/s$/, "") : many;
+  const words = TABLE_WORDS[name];
+  if (words) return words[count === 1 ? 0 : 1];
+  return `${count === 1 ? "record" : "records"} in ${name.replace(/^crm_/, "").replaceAll("_", " ")}`;
 };
 type SandboxState = {
   isSandbox: boolean;
