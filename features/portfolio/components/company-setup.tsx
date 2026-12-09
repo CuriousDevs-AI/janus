@@ -100,17 +100,20 @@ export function CompanySetup() {
     }
   }, [setup, completed]);
 
-  async function updateStep(apiId: string, values: Partial<Setup> = {}) {
-    if (!setup) return false;
-    const completedSteps = [...new Set([...setup.completedSteps, apiId])];
+  /** Marks steps done, shown at once and saved; a failed save puts the steps back as they were
+   * and says why. Returns what the server saved, or null when it did not save. */
+  async function updateStep(apiIds: string | string[], values: Partial<Setup> = {}) {
+    if (!setup) return null;
+    const before = setup;
+    const completedSteps = [...new Set([...setup.completedSteps, ...[apiIds].flat()])];
     const next = { ...setup, ...values, completedSteps, nextStep: steps.find((item) => !completedSteps.includes(item.apiId))?.apiId ?? null, setupCompleted: steps.every((item) => completedSteps.includes(item.apiId)) };
     setSetup(next);
     try {
       const updated = await api<Setup>("/business/setup", { method: "PATCH", body: JSON.stringify({ businessName: name.trim(), industry: industry.trim(), companySize, timezone, completedSteps }) });
       setSetup(updated);
       window.dispatchEvent(new Event("janus:setup-changed"));
-      return true;
-    } catch (reason) { toast.error(message(reason)); return false; }
+      return updated;
+    } catch (reason) { setSetup(before); toast.error(message(reason)); return null; }
   }
 
   async function saveProfile() {
@@ -166,11 +169,10 @@ export function CompanySetup() {
   async function finish() {
     setSaving(true);
     try {
-      if (!completed.includes("members")) await updateStep("members");
-      if (!completed.includes("team_chat")) await updateStep("team_chat");
-      if (!completed.includes("ai_setup")) await updateStep("ai_setup");
-      if (!completed.includes("data_connections")) await updateStep("data_connections");
-      window.dispatchEvent(new Event("janus:setup-changed"));
+      // One save of every step left; done only when the server says setup is complete.
+      const saved = await updateStep(["members", "team_chat", "ai_setup", "data_connections"].filter((id) => !completed.includes(id)));
+      if (!saved) return;
+      if (!saved.setupCompleted) { toast.error("Janus did not mark setup complete. Try Finish Setup again."); return; }
       toast.success("Setup complete — your workspaces are unlocked.");
       window.location.assign("/portfolio?view=overview");
     } finally { setSaving(false); }
