@@ -38,6 +38,25 @@ function useOnline() {
   );
 }
 
+/**
+ * One queued change per thing typed: its key is made once and renewed only after it is queued, and
+ * Save is off meanwhile, so a double tap queues it once.
+ */
+function useQueueOnce() {
+  const [key, setKey] = React.useState(() => crypto.randomUUID());
+  const [busy, setBusy] = React.useState(false);
+  const queueOnce = async (save: (key: string) => Promise<void>) => {
+    setBusy(true);
+    try {
+      await save(key);
+      setKey(crypto.randomUUID());
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, queueOnce };
+}
+
 function words(slug: string) {
   return slug ? slug.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase()) : "";
 }
@@ -149,9 +168,9 @@ export function OfflineLists() {
   const timeZone = meta?.timeZone || "Asia/Kolkata";
   const lead = openLead ? leads.find((item) => item.id === openLead) ?? null : null;
 
-  const queueAndTell = async (change: Parameters<typeof queueChange>[1], saved: string) => {
+  const queueAndTell = async (change: Parameters<typeof queueChange>[1], saved: string, key?: string) => {
     if (!scope) return;
-    await queueChange(scope, change);
+    await queueChange(scope, change, key);
     setNotice(navigator.onLine ? `${saved} Sending to Janus…` : `${saved} It will be sent to Janus when you're back online.`);
   };
 
@@ -203,7 +222,7 @@ export function OfflineLists() {
           </nav>
           {tab === "today" && <TodayList now={now} tasks={tasks} done={done} timeZone={timeZone} canWrite={meta?.canWrite !== false} onDone={(task) => void queueAndTell({ kind: "complete-task", task }, `Marked done.`)} onOpenLead={(id) => setOpenLead(id)} leadIds={new Set(leads.map((item) => item.id))} />}
           {tab === "leads" && <LeadList leads={leads} onOpen={setOpenLead} />}
-          {tab === "add" && <AddLead onQueue={async (input) => { await queueAndTell({ kind: "create-lead", lead: input }, `Lead saved on this device.`); setTab("sync"); }} />}
+          {tab === "add" && <AddLead onQueue={async (input, key) => { await queueAndTell({ kind: "create-lead", lead: input }, `Lead saved on this device.`, key); setTab("sync"); }} />}
           {tab === "sync" && <SyncList now={now} items={queue} scope={scope} online={online} timeZone={timeZone} />}
         </>
       )}
@@ -291,8 +310,10 @@ function LeadList({ leads, onOpen }: { leads: OfflineLead[]; onOpen: (id: string
   );
 }
 
-function LeadView({ lead, queue, timeZone, canWrite, onBack, onQueue }: { lead: OfflineLead; queue: QueueItem[]; timeZone: string; canWrite: boolean; onBack: () => void; onQueue: (change: Parameters<typeof queueChange>[1], saved: string) => Promise<void> }) {
+function LeadView({ lead, queue, timeZone, canWrite, onBack, onQueue }: { lead: OfflineLead; queue: QueueItem[]; timeZone: string; canWrite: boolean; onBack: () => void; onQueue: (change: Parameters<typeof queueChange>[1], saved: string, key: string) => Promise<void> }) {
   const [note, setNote] = React.useState("");
+  const noteSave = useQueueOnce();
+  const callSave = useQueueOnce();
   const [outcome, setOutcome] = React.useState<CallOutcome>("connected");
   const [callNote, setCallNote] = React.useState("");
   const [error, setError] = React.useState("");
@@ -338,17 +359,17 @@ function LeadView({ lead, queue, timeZone, canWrite, onBack, onQueue }: { lead: 
             const problems = changeProblems({ kind: "add-note", body: note });
             if (problems.length) { setError(problems[0]); return; }
             setError("");
-            await onQueue({ kind: "add-note", lead, body: note }, "Note saved on this device.");
+            await noteSave.queueOnce((key) => onQueue({ kind: "add-note", lead, body: note }, "Note saved on this device.", key));
             setNote("");
           }}>
             <label htmlFor="offline-note" className="text-[13px] font-semibold">Add a note</label>
             <Textarea id="offline-note" value={note} onChange={(event) => setNote(event.target.value)} rows={3} maxLength={2000} placeholder="What happened, what they want next" className="text-[14px]" />
-            <Button type="submit" size="sm" className="self-start">Save note</Button>
+            <Button type="submit" size="sm" className="self-start" disabled={noteSave.busy}>Save note</Button>
           </form>
           <form className="flex flex-col gap-2" onSubmit={async (event) => {
             event.preventDefault();
             setError("");
-            await onQueue({ kind: "log-call", lead, outcome, note: callNote }, "Call logged on this device.");
+            await callSave.queueOnce((key) => onQueue({ kind: "log-call", lead, outcome, note: callNote }, "Call logged on this device.", key));
             setCallNote("");
           }}>
             <label htmlFor="offline-outcome" className="text-[13px] font-semibold">Log a call</label>
@@ -356,7 +377,7 @@ function LeadView({ lead, queue, timeZone, canWrite, onBack, onQueue }: { lead: 
               {OUTCOMES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
             <Textarea value={callNote} onChange={(event) => setCallNote(event.target.value)} rows={2} maxLength={5000} placeholder="Notes from the call (optional)" aria-label="Call notes" className="text-[14px]" />
-            <Button type="submit" size="sm" variant="secondary" className="self-start">Log call</Button>
+            <Button type="submit" size="sm" variant="secondary" className="self-start" disabled={callSave.busy}>Log call</Button>
           </form>
           {error && <p className="text-[13px] text-danger" role="alert">{error}</p>}
         </>
@@ -365,9 +386,10 @@ function LeadView({ lead, queue, timeZone, canWrite, onBack, onQueue }: { lead: 
   );
 }
 
-function AddLead({ onQueue }: { onQueue: (input: NewLeadInput) => Promise<void> }) {
+function AddLead({ onQueue }: { onQueue: (input: NewLeadInput, key: string) => Promise<void> }) {
   const empty: NewLeadInput = { name: "", phone: "", email: "", company: "", requirement: "" };
   const [form, setForm] = React.useState<NewLeadInput>(empty);
+  const save = useQueueOnce();
   const [error, setError] = React.useState("");
   const field = (key: keyof NewLeadInput) => ({ value: form[key], onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [key]: event.target.value }) });
   return (
@@ -376,7 +398,7 @@ function AddLead({ onQueue }: { onQueue: (input: NewLeadInput) => Promise<void> 
       const problems = changeProblems({ kind: "create-lead", lead: form });
       if (problems.length) { setError(problems[0]); return; }
       setError("");
-      await onQueue(form);
+      await save.queueOnce((key) => onQueue(form, key));
       setForm(empty);
     }}>
       <p className="text-[13px] text-muted-foreground">Saved on this device and added to Janus when you&apos;re online. If this person already has an open lead, Janus asks you before adding a second.</p>
@@ -386,7 +408,7 @@ function AddLead({ onQueue }: { onQueue: (input: NewLeadInput) => Promise<void> 
       <label className="flex flex-col gap-1 text-[13px]">Company<Input {...field("company")} maxLength={200} autoComplete="off" className="h-10 text-[14px]" /></label>
       <label className="flex flex-col gap-1 text-[13px]">Requirement<Textarea {...field("requirement")} maxLength={4000} rows={3} className="text-[14px]" /></label>
       {error && <p className="text-[13px] text-danger" role="alert">{error}</p>}
-      <Button type="submit" className="self-start">Save lead</Button>
+      <Button type="submit" className="self-start" disabled={save.busy}>Save lead</Button>
     </form>
   );
 }

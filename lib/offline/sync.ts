@@ -5,7 +5,7 @@ import {
   alreadySaved, makeChange, mergeLead, MAX_NOTES, outcomeOf, pickLead, pickNote, pickTask, prune, recentLeads, recoverInterrupted, retryDelay, sendOrder,
   type OfflineLead, type OfflineNote, type OfflineTask, type QueueItem,
 } from "./core";
-import { readQueue, readRecord, readRecords, writeChange, writeRecords, deleteChange, wipeOffline, type ListsMeta } from "./store";
+import { addChange, readQueue, readRecord, readRecords, writeChange, writeRecords, deleteChange, wipeOffline, type ListsMeta } from "./store";
 
 /**
  * Filling the offline copy while online, and sending changes made offline once Janus can be reached.
@@ -94,10 +94,12 @@ export async function rememberOpenedLead(lead: object, notes?: object[]) {
 
 export type QueueRequest = Parameters<typeof makeChange>[3];
 
-/** Queues a change made in the offline lists and tries to send it straight away. */
-export async function queueChange(scope: string, change: QueueRequest) {
-  const key = crypto.randomUUID();
-  await writeChange(makeChange(scope, key, Date.now(), change));
+/**
+ * Queues a change made in the offline lists and tries to send it straight away. The key is the
+ * change's, made when the person started it: queuing the same key again (a double tap) adds nothing.
+ */
+export async function queueChange(scope: string, change: QueueRequest, key: string = crypto.randomUUID()) {
+  await addChange(makeChange(scope, key, Date.now(), change));
   void askForBackgroundSync();
   if (navigator.onLine) void syncChanges(scope, { now: true });
   return key;

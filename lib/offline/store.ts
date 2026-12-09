@@ -127,6 +127,17 @@ export async function writeChange(item: QueueItem) {
   announce();
 }
 
+/** Queues a new change once: a change already queued under this key (a second tap) is left as it is. */
+export async function addChange(item: QueueItem) {
+  const db = await openDb();
+  const tx = db.transaction("queue", "readwrite");
+  const store = tx.objectStore("queue");
+  const queued = store.count(item.key);
+  queued.onsuccess = () => { if (!queued.result) store.add(item); };
+  await done(tx);
+  announce();
+}
+
 export async function deleteChange(key: string) {
   const db = await openDb();
   const tx = db.transaction("queue", "readwrite");
