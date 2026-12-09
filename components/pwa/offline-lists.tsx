@@ -75,7 +75,8 @@ export function OfflineLists() {
   const [tab, setTab] = React.useState<Tab>("today");
   const [openLead, setOpenLead] = React.useState<string | null>(null);
   const [checking, setChecking] = React.useState(false);
-  const [notice, setNotice] = React.useState("");
+  // What the last action said; a change just made (`key`) is then told by where it is in the queue.
+  const [notice, setNotice] = React.useState<{ text: string; saved?: string; key?: string } | null>(null);
   // The clock the lists read ("overdue", "last updated 10:42"), moved on every minute and on changes.
   const [now, setNow] = React.useState(() => Date.now());
   React.useEffect(() => {
@@ -98,7 +99,7 @@ export function OfflineLists() {
       setQueue(q.sort((a, b) => b.createdAt - a.createdAt));
       setNow(Date.now());
     } catch {
-      setNotice("This browser cannot keep data offline (private browsing, or storage is switched off).");
+      setNotice({ text: "This browser cannot keep data offline (private browsing, or storage is switched off)." });
     }
   }, []);
 
@@ -131,7 +132,7 @@ export function OfflineLists() {
         setOfflineScope(null);
         setScope(null);
         await load(null);
-        setNotice("You're signed out, so nothing is kept on this device. Sign in to use Janus.");
+        setNotice({ text: "You're signed out, so nothing is kept on this device. Sign in to use Janus." });
       } else {
         // Janus could not be reached: show what is on the device.
         setOfflineScope(pointer);
@@ -170,9 +171,11 @@ export function OfflineLists() {
 
   const queueAndTell = async (change: Parameters<typeof queueChange>[1], saved: string, key?: string) => {
     if (!scope) return;
-    await queueChange(scope, change, key);
-    setNotice(navigator.onLine ? `${saved} Sending to Janus…` : `${saved} It will be sent to Janus when you're back online.`);
+    const queued = await queueChange(scope, change, key);
+    setNotice({ text: navigator.onLine ? `${saved} Sending to Janus…` : `${saved} It will be sent to Janus when you're back online.`, saved, key: queued });
   };
+  const told = notice?.key ? queue.find((item) => item.key === notice.key) : undefined;
+  const noticeWords = told?.status === "synced" ? `${notice?.saved} Sent to Janus.` : told?.status === "needs-you" ? `${notice?.saved} Not sent: see To sync.` : notice?.text;
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-[720px] flex-col bg-background" style={{ paddingTop: "env(safe-area-inset-top)" }}>
@@ -195,7 +198,7 @@ export function OfflineLists() {
         {online && scope && <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check(true)}>{checking ? <Loader2 className="animate-spin" aria-hidden /> : <RefreshCw aria-hidden />}Update now</Button>}
       </div>
 
-      {notice && <p className="border-b border-border px-4 py-2 text-[13px]" role="status">{notice} <button className="text-accent underline-offset-4 hover:underline" onClick={() => setNotice("")}>OK</button></p>}
+      {noticeWords && <p className="border-b border-border px-4 py-2 text-[13px]" role="status">{noticeWords} <button className="text-accent underline-offset-4 hover:underline" onClick={() => setNotice(null)}>OK</button></p>}
 
       {scope === undefined ? (
         <p className="p-6 text-sm text-muted-foreground" role="status">Reading this device…</p>
