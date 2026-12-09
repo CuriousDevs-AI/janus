@@ -111,9 +111,11 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       for (const name of ["content-range", "content-length"]) { const value = upstream.headers.get(name); if (value) passed.set(name, value); }
       return new Response(upstream.body, { status: upstream.status, headers: passed });
     }
-    // A CRM list export (CSV or Excel) streams through as the file the API built.
+    // A CRM list export (CSV or Excel) streams through as the file the API built, with its row count and, when the API stopped at its limit, that limit.
     if (upstream.ok && (request.method === "GET" || request.method === "POST") && [...crmDownloads, ...customObjectDownloads].some((pattern) => pattern.test(route))) {
-      return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" } });
+      const passed = new Headers({ "Content-Type": upstream.headers.get("content-type") || "application/octet-stream", "Content-Disposition": upstream.headers.get("content-disposition") || "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" });
+      for (const name of ["X-Export-Rows", "X-Export-Truncated"]) { const value = upstream.headers.get(name); if (value && /^\d+$/.test(value)) passed.set(name, value); }
+      return new Response(upstream.body, { headers: passed });
     }
     if (streaming && upstream.ok) {
       return new Response(upstream.body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" } });

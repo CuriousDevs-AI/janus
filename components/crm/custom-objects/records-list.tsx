@@ -16,7 +16,7 @@ import { ListPager } from "@/components/crm/list-paging";
 import { CoIcon } from "@/components/crm/custom-objects/co-icon";
 import { RecordFormDialog } from "@/components/crm/custom-objects/record-form";
 import { inSentence, linkHref, shownValue, type CoField, type CoRecordPage, type CustomObject } from "@/lib/custom-objects";
-import { formatDate } from "@/lib/format";
+import { formatDate, formatNumber } from "@/lib/format";
 
 const PER_PAGE = 25;
 const selectClass = "h-8 border border-input bg-surface px-2 text-xs text-foreground";
@@ -86,7 +86,10 @@ export function RecordsList({ objectKey }: { objectKey: string }) {
       a.download = name;
       a.click();
       URL.revokeObjectURL(url);
-      toast.success(`Exported ${inSentence(obj!.plural)}`);
+      const rows = response.headers.get("x-export-rows");
+      const cut = response.headers.get("x-export-truncated");
+      if (cut) toast.warning(`Exported the first ${formatNumber(Number(cut))} rows. Narrow the filters to export the rest.`);
+      else toast.success(`Exported ${formatNumber(Number(rows ?? 0))} ${inSentence(obj!.plural)}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "The export could not be made.");
     } finally {

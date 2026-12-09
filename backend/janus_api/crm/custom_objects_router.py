@@ -156,8 +156,11 @@ async def export_records(
         given=_given(request),
         sort=sort,
         desc=dir == "desc",
-        limit=EXPORT_LIMIT,
+        limit=EXPORT_LIMIT + 1,
     )
+    # One row past the limit says the file was cut, so the page can warn.
+    truncated = len(rows) > EXPORT_LIMIT
+    rows = rows[:EXPORT_LIMIT]
     columns: list[exports.Column] = [
         (
             f["label"] + (" (₹)" if f["type"] == "currency" else ""),
@@ -192,14 +195,13 @@ async def export_records(
         for chunk in exports._chunks(file):
             yield chunk
 
-    return StreamingResponse(
-        body(),
-        media_type=media,
-        headers={
-            "Content-Disposition": f'attachment; filename="janus-{obj.key}-{stamp}.{format}"',
-            "X-Export-Rows": str(len(rows)),
-        },
-    )
+    headers = {
+        "Content-Disposition": f'attachment; filename="janus-{obj.key}-{stamp}.{format}"',
+        "X-Export-Rows": str(len(rows)),
+    }
+    if truncated:
+        headers["X-Export-Truncated"] = str(EXPORT_LIMIT)
+    return StreamingResponse(body(), media_type=media, headers=headers)
 
 
 @router.post("/custom-objects/{key}/records", response_model=co.RecordOut, status_code=201)

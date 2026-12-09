@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from openpyxl import load_workbook
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from janus_api.crm import custom_objects_router
 from tests.conftest import Mailbox
 from tests.helpers import signup
 from tests.test_crm_custom_objects import SITE_VISIT, _lead
@@ -296,7 +298,9 @@ async def test_erasure_removes_links_to_the_person(
     assert "lead" not in got["values"] and got["attention"]
 
 
-async def test_excel_export(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
+async def test_excel_export(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
     owner = await signup(client, mailbox)
     h = owner.headers
     assert (await client.post("/v1/custom-objects", headers=h, json=SITE_VISIT)).status_code == 201
@@ -312,6 +316,13 @@ async def test_excel_export(client: httpx.AsyncClient, mailbox: Mailbox) -> None
     assert rows[1][list(rows[0]).index("Visit fee (₹)")] == 1500
     csv = await client.get(f"{VISITS}/export", headers=h)
     assert csv.headers["content-type"].startswith("text/csv")
+    assert csv.headers["X-Export-Rows"] == "1" and "X-Export-Truncated" not in csv.headers
+    # At the limit the file stops and says so.
+    await client.post(VISITS, headers=h, json={"values": {"place": "Nashik"}})
+    monkeypatch.setattr(custom_objects_router, "EXPORT_LIMIT", 1)
+    cut = await client.get(f"{VISITS}/export", headers=h)
+    assert cut.headers["X-Export-Rows"] == "1" and cut.headers["X-Export-Truncated"] == "1"
+    assert len(cut.content.decode("utf-8-sig").splitlines()) == 2
     assert (await client.get(f"{VISITS}/export?format=pdf", headers=h)).status_code == 422
 
 
