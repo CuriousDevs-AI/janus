@@ -82,9 +82,9 @@ class OutboundMessage(Base):
     tenant_id: Mapped[int] = mapped_column(BigInteger, index=True)
     channel: Mapped[str] = mapped_column(String(20))
     provider: Mapped[str] = mapped_column(String(30))
-    connection_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("channel_connections.id")
-    )
+    # No foreign key: the channel connections it named were folded into plugins (0152), their
+    # table dropped in 0545.
+    connection_id: Mapped[int | None] = mapped_column(BigInteger)
     template_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("message_templates.id"))
     template_version: Mapped[int | None] = mapped_column(Integer)
     contact_id: Mapped[int | None] = mapped_column(BigInteger)
