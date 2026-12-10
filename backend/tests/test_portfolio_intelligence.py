@@ -12,7 +12,7 @@ from janus_api.core.config import get_settings
 from janus_api.portfolio import schemas
 from janus_api.portfolio.intelligence import SYSTEM, facts_for
 from tests.conftest import Mailbox
-from tests.helpers import Account, login, signup
+from tests.helpers import Account, accept_new, invite, login, signup
 from tests.test_ai import provider_transport
 from tests.test_ip_allowlist import at
 
@@ -557,3 +557,88 @@ async def test_history_and_memory_leave_out_a_company_the_session_cannot_reach(
     cleared = await client.delete("/v1/portfolio/intelligence/history", headers=in_a)
     assert cleared.status_code == 204
     assert await history() == []
+
+
+async def test_kept_answers_and_names_read_as_the_asker_may_see_them_now(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    monkeypatch: pytest.MonkeyPatch,
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    company = str(owner.tenant_id)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    saved = await client.put(
+        f"/v1/portfolio/companies/{company}/ai/openai",
+        headers=owner.headers,
+        json={"model": "gpt-4o-mini", "apiKey": "sk-test-key-1234"},
+    )
+    assert saved.status_code == 200, saved.text
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "quiet-ravi"},
+        json={"name": "Ravi 98111 79142", "phone": "+919811179142"},
+    )
+    assert made.status_code == 201, made.text
+    async with admin_engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE leads SET last_activity_at = now() - interval '5 days' WHERE id = :id"),
+            {"id": int(made.json()["id"])},
+        )
+
+    sent: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        deals = re.search(r"\[(F\d+)\] [^\n]* open deals: ", body["messages"][0]["content"])
+        assert deals, body["messages"][0]["content"]
+        return _chat(
+            f"Open deals are worth ₹18.2L [{deals.group(1)}]; customers owe ₹45,000."
+            " Call Ravi 98111 79142."
+        )
+
+    provider_transport(monkeypatch, respond)
+    model = f"{company}:openai"
+    asked = await client.post(
+        "/v1/portfolio/intelligence/ask",
+        headers=admin,
+        json={"question": "How is the pipeline?", "model": model},
+    )
+    assert asked.status_code == 200, asked.text
+    assert "worth ₹0" in asked.json()["sources"][0]["text"]
+
+    # Deal value and Phone hidden later: the kept answer reads as a live one would now.
+    listed = await client.get("/v1/field-access", headers=owner.headers)
+    role = next(r["id"] for r in listed.json()["roles"] if r["name"] == "admin")
+    put = await client.put(
+        f"/v1/field-access/{role}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    [kept] = (await client.get("/v1/portfolio/intelligence/history", headers=admin)).json()
+    assert kept["answer"].startswith("Open deals are worth ₹ (hidden) [F")
+    assert kept["answer"].endswith("; customers owe ₹45,000. Call Ravi (phone hidden).")
+    assert "₹0" not in kept["sources"][0]["text"] and "₹ (hidden)" in kept["sources"][0]["text"]
+
+    # A follow-up gives the model the earlier answer as it reads now, not as it was stored.
+    again = await client.post(
+        "/v1/portfolio/intelligence/ask",
+        headers=admin,
+        json={"question": "And now?", "model": model},
+    )
+    assert again.status_code == 200, again.text
+    earlier = sent[1]["messages"][2]
+    assert earlier["role"] == "assistant" and "₹18.2L" not in earlier["content"]
+    assert "98111" not in earlier["content"] and "₹45,000" in earlier["content"]
+
+    # The Portfolio's quiet leads name a lead as the CRM shows it to them.
+    crm = (await client.get("/v1/portfolio/summary", headers=admin)).json()["companies"][0]["crm"]
+    assert [lead["name"] for lead in crm["quietList"]] == ["Ravi (phone hidden)"]
+    mine = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    assert [lead["name"] for lead in mine["companies"][0]["crm"]["quietList"]] == [
+        "Ravi 98111 79142"
+    ]

@@ -328,7 +328,7 @@ async def intelligence_report(
 
 @router.get("/intelligence/history", response_model=list[schemas.AskOut])
 async def intelligence_history(actor: CurrentActor, db: Db) -> list[schemas.AskOut]:
-    return await intelligence.history(db, actor.user.id)
+    return await intelligence.history(db, actor.user.id, actor.session.tenant_id)
 
 
 @router.delete("/intelligence/history", status_code=204)

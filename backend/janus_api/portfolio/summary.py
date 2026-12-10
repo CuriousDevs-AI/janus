@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.auth import reach
 from janus_api.business import overview as business
-from janus_api.business import service as business_service
 from janus_api.core.db import side_session_factory
 from janus_api.core.names import party_key
 from janus_api.core.tenancy import set_context
@@ -706,8 +705,11 @@ async def _read_company(
             limits=limits,
             own=own,
         )
-        if await business_service.deal_value_hidden(conn, tenant_id, user_id):
+        hidden = await crm.hidden_for(conn, tenant_id, user_id)
+        if "amount" in hidden:
             result = without_deal_value(result)
+        if hidden:
+            result = with_names_as_read(result, hidden)
     return result, tenant_id, local_trade.get(tenant_id)
 
 
@@ -730,6 +732,21 @@ def without_deal_value(company: schemas.CompanySummary) -> schemas.CompanySummar
     for rep in out.reps:
         rep.wonValue = None
     out.wonNotInvoicedValue = None
+    return out
+
+
+def with_names_as_read(
+    company: schemas.CompanySummary, hidden: frozenset[str]
+) -> schemas.CompanySummary:
+    """The company with the names of its CRM lists (quiet leads, follow-ups due) as the CRM shows
+    them to this person: a phone or email their role hides, typed into a lead's name or a task's
+    subject, reads as hidden. Like `without_deal_value`, before the summary is kept per person."""
+    out = company.model_copy(deep=True)
+    for lead in out.crm.quietList:
+        lead.name = crm.record_text(lead.name, hidden)
+        lead.company = lead.company and crm.record_text(lead.company, hidden)
+    for item in out.crm.followUpList:
+        item.name = crm.record_text(item.name, hidden)
     return out
 
 
