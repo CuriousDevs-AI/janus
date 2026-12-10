@@ -3122,8 +3122,8 @@ async def _keep_hidden_fields_out(
     """A run sends no more than the person it acts as may see: fields hidden from their role
     leave the values steps send out with (messages, emails, webhooks, AI) and show in the run,
     and If/else and waits refuse to read them from `raw`. Text saved inside Janus is filled from
-    the record's own values (`Record.kept`)."""
-    from janus_api.crm.field_security import hidden_for, redact_all
+    the record's own values (`Record.kept`). The run's subject (`labels`) reads as `values` do."""
+    from janus_api.crm.field_security import hidden_for, redact_all, scrub_text
 
     hidden = await hidden_for(db, tenant_id, who.user_id)
     found.hidden = hidden
@@ -3132,6 +3132,8 @@ async def _keep_hidden_fields_out(
             if name in found.values:
                 found.kept[name] = found.values[name]
                 found.values[name] = redact_all(found.values[name], hidden)
+            if name in found.labels:
+                found.labels[name] = scrub_text(found.labels[name], hidden)
 
 
 async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:

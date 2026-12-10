@@ -1462,11 +1462,21 @@ async def test_steps_save_the_records_own_text_and_send_out_only_what_the_runner
         "Would create the deal “Caller (phone hidden)” at new, ₹0"
     )
     assert "98111" not in str(tried.json()["steps"])
+    assert tried.json()["subject"] == "Lead: Caller (phone hidden)"
+    # A test runs as the person testing: the Owner sees the record as it is.
+    owners = await client.post(
+        f"/v1/business/automations/{live}/test",
+        headers=owner.headers,
+        json={"recordType": "lead", "recordId": str(lead_id)},
+    )
+    assert owners.status_code == 200, owners.text
+    assert owners.json()["subject"] == "Lead: Caller 98111 77723"
     await _drain(worker)
 
     [run] = await _runs(client, manager, live)
     assert run["status"] == "completed", run
     assert run["steps"][-1]["detail"] == "Created the deal “Caller (phone hidden)”"
+    assert run["subject"] == "Lead: Caller (phone hidden)"
     assert "98111" not in str(run["steps"])
     # {{lead.phone}} stays refused for someone with Phone hidden.
     [refused] = await _runs(client, manager, dialler)
