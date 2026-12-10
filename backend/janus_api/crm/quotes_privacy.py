@@ -1,15 +1,17 @@
 """A customer's quotes under a privacy erasure (privacy/service.erase).
 
 A quote that became an invoice keeps what the invoice needs. Every other quote loses its customer:
-the bill-to and ship-to on the quote and on every copy that was sent, the public link, the stored
-PDFs, the customer's e-signatures and signing codes. On every quote, the customer's views and
-signing steps keep no address, browser, name or email, and no event keeps where the
-quote was sent or who accepted it.
+the bill-to and ship-to on the quote and on every copy that was sent, the title (the deal's name
+when it was made; it becomes "Deal <id>", as the deal does), the notes and every reason or note
+someone wrote on it, the public link, the stored PDFs (made again from the anonymised quote when
+asked for), the customer's e-signatures and signing codes. Amounts, lines, tax and numbering stay.
+On every quote, the customer's views and signing steps keep no address, browser, name or email,
+and no event keeps where the quote was sent or who accepted it.
 """
 
 from typing import Any
 
-from sqlalchemy import Select, delete, select, text, update
+from sqlalchemy import Select, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.crm.price_book_models import CrmQuoteEsign, CrmQuoteSignature, CrmQuoteSignOtp
@@ -75,6 +77,12 @@ async def erase_customer(
         update(CrmQuote)
         .where(*on_open)
         .values(
+            title=func.concat("Deal ", CrmQuote.deal_id),
+            notes="",
+            accepted_note=None,
+            decline_reason=None,
+            cancel_reason=None,
+            approval_note=None,
             bill_to={},
             ship_to=None,
             accepted_by_name=None,
@@ -98,8 +106,16 @@ async def erase_customer(
         .where(*on_versions)
         .values(
             document=text(
-                "CASE WHEN document IS NULL THEN NULL"
-                ' ELSE document || \'{"billTo": {}, "shipTo": null}\'::jsonb END'
+                "CASE WHEN document IS NULL THEN NULL ELSE document"
+                ' || \'{"billTo": {}, "shipTo": null, "notes": ""}\'::jsonb'
+                " || jsonb_build_object('title', (SELECT q.title FROM crm_quotes q"
+                " WHERE q.tenant_id = crm_quote_versions.tenant_id"
+                " AND q.id = crm_quote_versions.quote_id)) END"
+            ),
+            # The copy a revision keeps of the version before it holds that version's notes.
+            snapshot=text(
+                "CASE WHEN snapshot ? 'notes' THEN snapshot || '{\"notes\": \"\"}'::jsonb"
+                " ELSE snapshot END"
             ),
             pdf_key=None,
         )

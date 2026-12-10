@@ -816,3 +816,92 @@ async def test_erasure_takes_the_customer_off_their_quote_link_copies_and_histor
         )
     staff = await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)
     assert "asha@rao.in" not in staff.text and "Rao Traders" not in staff.text
+
+
+async def test_erasure_takes_the_customer_out_of_their_quotes_text_documents_and_pdfs(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    import io
+
+    import pypdf
+
+    from tests.test_crm_quotes import _deal, _edit, _item, _quote, _seller, _send_manual
+
+    owner = await signup(client, mailbox)
+    h = owner.headers
+    await _seller(admin_engine, owner)
+    deal = await _deal(client, h, "erase-t", email="ravi.t@example.com")
+    name, phone = "Ravi erase-t", "9000071234"
+    await _item(client, h, deal, hsn="998314")
+    # Declined on the link and cancelled by staff, each with a reason naming the person.
+    declined = await _quote(client, h, deal, sameState=True)
+    token = await _send_manual(client, h, declined["id"])
+    said = await client.post(
+        f"/v1/public/quotes/{token}/decline",
+        json={"reason": f"{name} here, too costly; ring {phone}", "version": 1},
+    )
+    assert said.status_code == 200, said.text
+    cancelled = await _quote(client, h, deal, sameState=True)
+    held = await client.post(
+        f"/v1/quotes/{cancelled['id']}/cancel", headers=h, json={"reason": f"{name} asked to wait"}
+    )
+    assert held.status_code == 200, held.text
+    # Titled and noted with the person's name, sent and accepted with notes naming them.
+    accepted = await _quote(client, h, deal, sameState=True)
+    edited = await client.put(
+        f"/v1/quotes/{accepted['id']}",
+        headers=h,
+        json=_edit(accepted, title=f"{name} - home", notes=f"For {name}, flat 4B"),
+    )
+    assert edited.status_code == 200, edited.text
+    sent = await client.post(
+        f"/v1/quotes/{accepted['id']}/send",
+        headers=h,
+        json={"channel": "manual", "note": f"Handed to {name} at site"},
+    )
+    assert sent.status_code == 200, sent.text
+    yes = await client.patch(
+        f"/v1/quotes/{accepted['id']}",
+        headers=h,
+        json={"status": "accepted", "note": f"{name} accepted by phone, {phone}"},
+    )
+    assert yes.status_code == 200, yes.text
+    quotes = [declined, cancelled, accepted]
+    kept = (
+        "SELECT q.number, q.status, q.total_paise, q.cgst_paise, q.sgst_paise,"
+        " string_agg(i.description || i.hsn || i.taxable_paise, ',')"
+        " FROM crm_quotes q JOIN crm_quote_items i ON i.quote_id = q.id WHERE q.id = :q"
+        " GROUP BY q.id"
+    )
+    before = [await _sql(admin_engine, kept, q=int(q["id"])) for q in quotes]
+    (contact,) = await _sql(
+        admin_engine,
+        "SELECT contact_id FROM deals d JOIN leads l ON l.id = d.lead_id WHERE d.id = :d",
+        d=int(deal),
+    )
+    request = await _request(
+        client, owner, "erasure", contact, requesterEmail="ravi.t@example.com", verified=True
+    )
+    done = await client.post(
+        f"/v1/privacy/requests/{request['id']}/erase", headers=h, json={"confirm": "ERASE"}
+    )
+    assert done.status_code == 200, done.text
+
+    for q, was in zip(quotes, before, strict=True):
+        shown = await client.get(f"/v1/quotes/{q['id']}", headers=h)
+        assert shown.json()["title"] == f"Deal {deal}"
+        document = await client.get(f"/v1/quotes/{q['id']}/document", headers=h)
+        assert document.json()["document"]["title"] == f"Deal {deal}"
+        pdf = await client.get(f"/v1/quotes/{q['id']}/pdf", headers=h)
+        assert pdf.status_code == 200
+        printed = "".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf.content)).pages)
+        stored = await _sql(
+            admin_engine,
+            "SELECT coalesce(string_agg(document::text || snapshot::text, ''), '')"
+            " FROM crm_quote_versions WHERE quote_id = :q",
+            q=int(q["id"]),
+        )
+        for text_ in (shown.text, document.text, printed, stored[0]):
+            assert name not in text_ and phone not in text_
+        # What the accounts need stays: number, status, amounts, tax and lines.
+        assert await _sql(admin_engine, kept, q=int(q["id"])) == was
