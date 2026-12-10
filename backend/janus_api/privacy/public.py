@@ -98,6 +98,12 @@ async def submit(
         return {"sent": True}
     email = str(data.email).lower()
     hashed = _ip_hash(ip) if ip else None
+    # One company's sends are counted and stored one at a time (held until the commit below), so
+    # simultaneous sends cannot all pass the same count. Other companies' forms are not held up.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"privacy-form:{row.tenant_id}"},
+    )
     hour_ago = now() - timedelta(hours=1)
     to_email, from_ip, total = (
         await db.execute(
@@ -145,6 +151,14 @@ async def submit(
     )
     db.add(r)
     await db.flush()
+    record(
+        db,
+        "privacy.request_received",
+        tenant_id=row.tenant_id,
+        details={"request_id": r.id, "kind": r.kind, "channel": "public_form"},
+    )
+    # Commit first: it releases the lock, and only a request that is stored is ever mailed.
+    await db.commit()
     link = f"{get_settings().frontend_url.rstrip('/')}/privacy/verify/{token}"
     await mailer.get_sender().send(
         email,
@@ -153,12 +167,6 @@ async def submit(
         f"You asked {company} for {ASKED_FOR[data.kind]} (request DPR-{r.id:05d}).\n"
         f"Confirm it is you by opening this link within {VERIFY_HOURS} hours:\n{link}\n\n"
         "If you did not ask for this, ignore this email and nothing will happen.\n",
-    )
-    record(
-        db,
-        "privacy.request_received",
-        tenant_id=row.tenant_id,
-        details={"request_id": r.id, "kind": r.kind, "channel": "public_form"},
     )
     return {"sent": True}
 

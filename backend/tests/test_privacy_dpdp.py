@@ -4,6 +4,7 @@ keeps their GST invoices; an access export holds what Janus has about them; one 
 another's requests or people; the public form counts a request only after email confirmation, and
 is rate-limited."""
 
+import asyncio
 import itertools
 import re
 from pathlib import Path
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from janus_api.core.config import get_settings
 from janus_api.crm import attachments
+from janus_api.privacy import public
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 from tests.test_customer_chats import number  # noqa: F401
@@ -651,6 +653,61 @@ async def test_public_form_counts_a_request_only_once_the_email_is_confirmed(
     # Switched off, the form is gone.
     await client.put("/v1/privacy/settings", headers=owner.headers, json={"publicEnabled": False})
     assert (await client.get(f"/v1/public/privacy/{key}")).status_code == 404
+
+
+async def test_public_form_limits_hold_for_simultaneous_sends(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await signup(client, mailbox)
+    saved = await client.put(
+        "/v1/privacy/settings",
+        headers=owner.headers,
+        json={
+            "publicEnabled": True,
+            "grievanceName": "Priya Menon",
+            "grievanceEmail": "grievance@mumbaitraders.in",
+            "dueDays": 15,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    key = saved.json()["publicUrl"].rsplit("/", 1)[1]
+
+    async def ask(email: str, visitor: str | None = None) -> httpx.Response:
+        return await client.post(
+            f"/v1/public/privacy/{key}",
+            headers={"X-Janus-Client-IP": visitor} if visitor else {},
+            json={"kind": "grievance", "name": "Visitor", "email": email},
+        )
+
+    async def stored(where: str) -> int:
+        row = await _sql(admin_engine, f"SELECT count(*) FROM privacy_requests WHERE {where}")
+        return int(row[0])
+
+    # Twelve at once for one address: five pass, the rest are refused alike, five emails go.
+    sent = await asyncio.gather(*(ask("burst@example.in") for _ in range(12)))
+    assert sorted(r.status_code for r in sent) == [202] * 5 + [429] * 7
+    assert len({r.text for r in sent if r.status_code == 429}) == 1
+    assert await stored("requester_email = 'burst@example.in'") == 5
+    assert sum(1 for to, _, _ in mailbox.messages if to == "burst@example.in") == 5
+
+    # Different visitors at once are not refused for one another.
+    sent = await asyncio.gather(*(ask(f"crowd{i}@example.in") for i in range(8)))
+    assert [r.status_code for r in sent] == [202] * 8
+
+    # One visitor's network address, named by a trusted proxy, holds at five at once too.
+    monkeypatch.setattr(get_settings(), "trusted_proxies", ["127.0.0.0/8"])
+    sent = await asyncio.gather(*(ask(f"net{i}@example.in", "198.51.100.9") for i in range(9)))
+    assert sorted(r.status_code for r in sent) == [202] * 5 + [429] * 4
+
+    # And the company's daily total: 5 + 8 + 5 stored, room for two more.
+    monkeypatch.setattr(public, "PER_COMPANY_DAY", 20)
+    sent = await asyncio.gather(*(ask(f"late{i}@example.in") for i in range(6)))
+    assert sorted(r.status_code for r in sent) == [202] * 2 + [429] * 4
+    assert await stored("requester_email LIKE 'late%'") == 2
+    assert await stored("channel = 'public_form'") == 20
 
 
 @pytest.mark.parametrize(
