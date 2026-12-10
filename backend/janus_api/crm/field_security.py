@@ -19,7 +19,9 @@ One place decides and enforces it, so no screen can forget:
   (`redact_all`). Nothing hidden: text reads as typed. Owner hidden: only the text a sequence step
   or a workflow wrote from {{owner.*}} (`task_text`, searched as `task_text_column`); names
   are never searched for. Text sent back as it was shown (`as_shown`) never replaces the stored
-  text, and a changed text still carrying a hidden marker is refused (`keep_stored_text`).
+  text, and a changed text still carrying a hidden marker is refused (`keep_stored_text`); a new
+  record made from shown text holds the stored names it came from, or is refused
+  (`kept_in_new`, `refuse_new_markers`).
 - Sales Analytics and the forecast lose their money figures with Deal value hidden (counts stay),
   and a sort by a hidden field falls back to the list's usual order (`safe_sort`). Claiming a lead
   needs an Owner field the asker may change (`refuse_claim`).
@@ -31,7 +33,7 @@ import functools
 import inspect
 import re
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -57,7 +59,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import inspect as inspect_row
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, Mapper, mapped_column
+from sqlalchemy.orm import Mapped, Mapper, Session, mapped_column
 from starlette.concurrency import run_in_threadpool
 
 from janus_api.auth.service import Actor
@@ -733,13 +735,22 @@ def task_text_column(activity: Any, part: Literal["subject", "description"]) -> 
 SESSION_POLICY = "crm_field_policy"
 
 
+def secure(db: AsyncSession, policy: FieldPolicy) -> AbstractContextManager[None]:
+    """`policy` applied to the code run in it as on a `FieldSecureRoute` request: what it reads
+    (`current()`) and, until the session ends, the text it saves (`keep_stored_text`,
+    `refuse_new_markers`)."""
+    if not policy.open:
+        db.info[SESSION_POLICY] = policy
+    return use(policy)
+
+
 def keep_stored_text(target: Any, value: Any, oldvalue: Any, initiator: Any) -> Any:
     """A text column of a saved row set to text carrying what a hidden field reads as (`as_shown`),
     on any form or route: sent back exactly as its writer was shown it, it keeps what it had;
     changed, it is refused (422), since saving it would put the markers in place of the figures
     (`kept_text`). Decided as the value is set, so nothing later in the request (company links,
     history, audit, duplicate checks, webhooks) ever reads the markers. Text with no marker is the
-    writer's own and is saved; so is any text of a new row."""
+    writer's own and is saved. A new row has no text of its own to keep (`refuse_new_markers`)."""
     if not isinstance(value, str):
         return value
     state = inspect_row(target)
@@ -784,6 +795,39 @@ def kept_text(
     raise hidden_text_refused(name, label)
 
 
+def kept_in_new(name: str, sent: str, sources: list[str | None], hidden: frozenset[str]) -> str:
+    """Text of a new row made from text shown with hidden values ("Ravi (phone hidden)", a deal
+    name or a task subject prefilled from the lead it is for): each of `sources` (the stored names
+    of the records it is made for) found in it as shown is put back as stored, so the new row holds
+    the real text. A marker left over is refused (`hidden_text_refused`)."""
+    if not as_shown(sent, hidden):
+        return sent
+    for source in sorted({s for s in sources if s}, key=len, reverse=True):
+        shown = scrub_text(source, hidden)
+        if shown != source:
+            sent = sent.replace(shown, source)
+    if as_shown(sent, hidden):
+        raise hidden_text_refused(name, new=True)
+    return sent
+
+
+@event.listens_for(Session, "before_flush")
+def refuse_new_markers(session: Session, _context: Any, _instances: Any) -> None:
+    """A new row saved in a field-secured request with text carrying what a field hidden from the
+    asker reads as is refused (422): it would save the markers, for everyone, in place of the real
+    text. Text made from what they were shown is resolved first where it is made (`kept_in_new`).
+    Checked at flush, since a row's text is set before it joins the session."""
+    policy = session.info.get(SESSION_POLICY)
+    if policy is None or not policy.hidden:
+        return
+    for row in session.new:
+        state = inspect_row(row)
+        for attr in state.mapper.column_attrs:
+            value = state.dict.get(attr.key)
+            if isinstance(value, str) and as_shown(value, policy.hidden):
+                raise hidden_text_refused(attr.key, new=True)
+
+
 def kept_among(name: str, sent: str, stored: list[str], hidden: frozenset[str]) -> str:
     """`kept_text` for text saved as a new row in place of old ones (quote lines): compared with
     the old text it reads the same as, if any."""
@@ -794,13 +838,18 @@ def kept_among(name: str, sent: str, stored: list[str], hidden: frozenset[str]) 
     return str(kept_text(name, sent, match, hidden))
 
 
-def hidden_text_refused(name: str, label: str | None = None) -> ApiError:
-    """A changed text that still carries a hidden field's marker (`keep_stored_text`), named by
-    its `label` or, without one, its key ("company_name" reads "Company name")."""
+def hidden_text_refused(name: str, label: str | None = None, *, new: bool = False) -> ApiError:
+    """A changed text that still carries a hidden field's marker (`keep_stored_text`), or the
+    text of a `new` row that does (`refuse_new_markers`), named by its `label` or, without one,
+    its key ("company_name" reads "Company name")."""
+    what = (
+        ". Type it without them."
+        if new
+        else ", so it can't be edited here. Ask someone who can see them."
+    )
     return ApiError(
         "text_has_hidden_values",
-        f"{label or name.replace('_', ' ').capitalize()}: this text contains hidden values, so "
-        "it can't be edited here. Ask someone who can see them.",
+        f"{label or name.replace('_', ' ').capitalize()}: this text contains hidden values{what}",
         422,
         detail={"field": name},
     )
@@ -1117,8 +1166,7 @@ def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callabl
             policy = await member_policy(db, c.tenant_id, c.scope.user_id)
         if policy.open:
             return await call(**kwargs)
-        db.info[SESSION_POLICY] = policy
-        with use(policy):
+        with secure(db, policy):
             path = {k: v for k, v in kwargs.items() if k.endswith("_id") and isinstance(v, int)}
             for value in kwargs.values():
                 if actor is not None and isinstance(value, BaseModel):

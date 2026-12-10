@@ -959,8 +959,12 @@ async def approve(
             raise ApiError("forbidden", why, 403)
         # The role's field access may have changed since the card was made.
         await fields_allow(db, asker, p)
+        # Made as by hand, with the same field access: text this person was shown with hidden
+        # values is resolved or refused as on their forms (`field_security.kept_in_new`).
+        policy = await field_security.member_policy(db, asker.tenant_id, asker.user_id)
         async with db.begin_nested():
-            result = await execute(db, actor, row, p)
+            with field_security.secure(db, policy):
+                result = await execute(db, actor, row, p)
     except ApiError as error:
         row.status, row.error = "failed", error.message
         await db.flush()

@@ -1302,3 +1302,153 @@ async def test_hidden_figures_in_text_are_found_alike_in_python_and_postgres(
         for typed, reads in READS:
             in_sql = await db.scalar(select(scrubbed_column(literal(typed), hidden)))
             assert in_sql == reads, typed
+
+
+async def test_a_new_record_made_from_shown_text_holds_the_real_text_or_is_refused(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    need = "Budget ₹2,40,000, call 98111 79126"
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "new-1"},
+        json={
+            "name": "Ravi 98111 79126",
+            "phone": "+919811179126",
+            "company": "Ravi Mills",
+            "requirement": need,
+        },
+    )
+    assert made.status_code == 201, made.text
+    lid = made.json()["id"]
+    seen = (await client.get(f"/v1/leads/{lid}", headers=admin)).json()
+    assert seen["contactName"] == "Ravi (phone hidden)"
+
+    # The deal form's name, left as prefilled from the lead as shown: the deal holds the real name.
+    deal = await client.post(
+        f"/v1/leads/{lid}/deal",
+        headers=admin,
+        json={"name": seen["contactName"], "amount": "50000", "stage": "new"},
+    )
+    assert deal.status_code == 200, deal.text
+    assert deal.json()["name"] == "Ravi (phone hidden)"
+    did = deal.json()["id"]
+    assert (await client.get(f"/v1/deals/{did}", headers=owner.headers)).json()[
+        "name"
+    ] == "Ravi 98111 79126"
+    # A call logged "with" the customer as shown, and Janus's proposed task for the lead.
+    call = await client.post(
+        "/v1/activities",
+        headers=admin,
+        json={
+            "kind": "task",
+            "subject": f"Call with {seen['contactName']} about {deal.json()['name']}",
+            "leadId": lid,
+            "dueAt": "2026-12-20T04:30:00Z",
+        },
+    )
+    assert call.status_code == 201, call.text
+    card = await client.post(
+        f"/v1/crm/ai/records/lead/{lid}/task",
+        headers=admin,
+        json={
+            "kind": "call",
+            "title": f"Call {seen['contactName']}",
+            "dueAt": "2026-12-21T04:30:00Z",
+        },
+    )
+    assert card.status_code == 200, card.text
+    done = await client.post(f"/v1/ai/actions/{card.json()['id']}/approve", headers=admin)
+    assert done.json()["status"] == "done", done.text
+    for tid, subject in (
+        (call.json()["id"], "Call with Ravi 98111 79126 about Ravi 98111 79126"),
+        (done.json()["result"]["recordId"], "Call Ravi 98111 79126"),
+    ):
+        mine = (await client.get(f"/v1/activities/{tid}", headers=owner.headers)).json()
+        assert mine["subject"] == subject
+
+    async def counts() -> tuple[int, ...]:
+        async with admin_engine.connect() as db:
+            row = (
+                await db.execute(
+                    text(
+                        "SELECT (SELECT count(*) FROM crm_activities),"
+                        " (SELECT count(*) FROM leads), (SELECT count(*) FROM deals),"
+                        " (SELECT count(*) FROM contacts)"
+                    )
+                )
+            ).one()
+        return tuple(row)
+
+    # Text with a marker that is no name of the record it is for: refused, naming the field, and
+    # nothing is made.
+    other = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "new-2"},
+        json={"name": "Shah Mills", "phone": "+919811179127"},
+    )
+    assert other.status_code == 201, other.text
+    before = await counts()
+    refused = [
+        (
+            "/v1/activities",
+            {
+                "kind": "task",
+                "subject": f"Follow up: {seen['requirement']}",
+                "leadId": lid,
+                "dueAt": "2026-12-20T04:30:00Z",
+            },
+            "subject",
+        ),
+        (
+            "/v1/leads",
+            {
+                "name": seen["contactName"] + " (2)",
+                "phone": "+919811179128",
+                "skipDuplicateCheck": True,
+            },
+            "name",
+        ),
+        (f"/v1/leads/{lid}/notes", {"body": f"Spoke: {seen['requirement']}"}, "description"),
+        (
+            f"/v1/leads/{other.json()['id']}/deal",
+            {"name": "Order ₹ (hidden)", "amount": "1000", "stage": "new"},
+            "name",
+        ),
+    ]
+    for url, body, field in refused:
+        answer = await client.post(url, headers={**admin, "Idempotency-Key": url}, json=body)
+        assert answer.status_code == 422, (url, answer.text)
+        error = answer.json()["error"]
+        assert error["code"] == "text_has_hidden_values" and error["detail"] == {"field": field}
+        assert "Type it without them" in error["message"]
+    unresolved = await client.post(
+        f"/v1/crm/ai/records/lead/{lid}/task",
+        headers=admin,
+        json={
+            "kind": "call",
+            "title": "Call (phone hidden) again",
+            "dueAt": "2026-12-22T04:30:00Z",
+        },
+    )
+    failed = await client.post(f"/v1/ai/actions/{unresolved.json()['id']}/approve", headers=admin)
+    assert failed.json()["status"] == "failed", failed.text
+    assert "contains hidden values" in failed.json()["error"]
+    assert await counts() == before
+
+    # Nothing hidden from the Owner: their text saves as typed, markers included.
+    typed = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={"kind": "task", "subject": "Ask why it read (phone hidden)", "leadId": lid},
+    )
+    assert typed.status_code == 201 and typed.json()["subject"] == "Ask why it read (phone hidden)"

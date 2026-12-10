@@ -19,7 +19,14 @@ from janus_api.core.errors import ApiError
 from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
-from janus_api.crm.field_security import current, kept_text, safe_sort, searchable, text_like
+from janus_api.crm.field_security import (
+    current,
+    kept_in_new,
+    kept_text,
+    safe_sort,
+    searchable,
+    text_like,
+)
 from janus_api.crm.models import Activity, Contact, Deal, DealHistory, DealItem, DealSplit, Lead
 from janus_api.crm.service import set_lost
 
@@ -412,11 +419,14 @@ async def create(
         return output(deal, lead, contact, owner)
     await crm_workspace.check_deal_stage(db, tenant_id, lead.crm_id, data.stage)
     ts = now()
+    # The form prefills the name with the customer's as this person reads it, hidden phone
+    # included: the deal takes the stored name.
+    name = kept_in_new("name", data.name, [contact.name, contact.company], current().hidden)
     deal = Deal(
         tenant_id=tenant_id,
         crm_id=lead.crm_id,
         lead_id=lead_id,
-        name=data.name,
+        name=name,
         amount=data.amount,
         stage=data.stage,
         expected_close_at=data.expectedCloseAt,

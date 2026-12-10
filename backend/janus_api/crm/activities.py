@@ -90,6 +90,39 @@ async def _linked(
     return lead, deal
 
 
+async def _new_text(
+    db: AsyncSession,
+    tenant_id: int,
+    data: schemas.ActivityIn,
+    lead: Lead | None,
+    deal: Deal | None,
+    contact_id: int | None,
+) -> dict[str, str]:
+    """A new activity's subject, description and location. Text made from a name this person was
+    shown with hidden values ("Call with Ravi (phone hidden)") takes the stored name of the
+    customer or deal it is for (`field_security.kept_in_new`)."""
+    texts = {
+        "subject": data.subject.strip(),
+        "description": data.description.strip(),
+        "location": data.location.strip(),
+    }
+    hidden = field_security.current().hidden
+    if not any(field_security.as_shown(t, hidden) for t in texts.values()):
+        return texts
+    leads = [i for i in (lead.id if lead else None, deal.lead_id if deal else None) if i]
+    contacts = select(Contact.name, Contact.company).where(
+        Contact.tenant_id == tenant_id,
+        or_(
+            Contact.id == contact_id,
+            Contact.id.in_(select(Lead.contact_id).where(Lead.id.in_(leads))),
+        ),
+    )
+    sources = [deal.name if deal else None]
+    for name, company in (await db.execute(contacts)).all():
+        sources += [name, company]
+    return {k: field_security.kept_in_new(k, t, sources, hidden) for k, t in texts.items()}
+
+
 def _follow_due(a: Activity, old_due: datetime | None) -> None:
     """When the due time moves, the reminder moves with it (same time before) and is sent again."""
     if a.remind_at is None:
@@ -752,6 +785,7 @@ async def create_activity(
     if contact_id is None and data.kind != "task":
         raise ApiError("validation_error", "Customer is required for this activity type.", 422)
     lead, deal = await _linked(db, tenant_id, user_id, permissions, lead_id, deal_id, contact_id)
+    typed = await _new_text(db, tenant_id, data, lead, deal, contact_id)
     if lead is not None:
         lead.last_activity_at = now()
 
@@ -785,8 +819,8 @@ async def create_activity(
     a = Activity(
         tenant_id=tenant_id,
         kind=data.kind,
-        subject=data.subject.strip(),
-        description=data.description.strip(),
+        subject=typed["subject"],
+        description=typed["description"],
         lead_id=lead_id,
         deal_id=deal_id,
         contact_id=contact_id,
@@ -801,7 +835,7 @@ async def create_activity(
         remind_at=None if done else data.remindAt,
         source=source,
         crm_id=crm_id,
-        location=data.location.strip(),
+        location=typed["location"],
         follow_up_on=follow_up_on,
         completed_at=(min(data.dueAt, ts) if data.dueAt else ts) if done else None,
         completed_by=user_id if done else None,
