@@ -198,7 +198,7 @@ async def wake_once(factory: async_sessionmaker[AsyncSession]) -> bool:
                 [thread.assigned_user_id],
                 {
                     "title": "A snoozed chat is back",
-                    "body": (thread.last_message_body or "")[:200],
+                    "body": thread.last_message_body or "",
                     "url": f"/inbox?c={thread.id}",
                     "tag": f"chat-{thread.id}",
                 },
@@ -332,7 +332,7 @@ async def sla_alert_once(factory: async_sessionmaker[AsyncSession]) -> bool:
                 [who],
                 {
                     "title": "Reply overdue",
-                    "body": (thread.last_message_body or "A customer is waiting")[:200],
+                    "body": thread.last_message_body or "A customer is waiting",
                     "url": f"/inbox?c={thread.id}",
                     "tag": f"chat-sla-{thread.id}",
                 },

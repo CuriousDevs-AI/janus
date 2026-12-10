@@ -588,7 +588,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
                     [fallback],
                     {
                         "title": "A chat is waiting in Unassigned",
-                        "body": f"{who}: {body[:150]}",
+                        "body": f"{who}: {body}",
                         "url": f"/inbox?c={thread.id}",
                         "tag": f"chat-{thread.id}",
                     },
@@ -600,7 +600,7 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             [current],
             {
                 "title": contact.name or contact.phone_e164 or contact.email or "Customer",
-                "body": body[:200],
+                "body": body,
                 "url": f"/inbox?c={thread.id}",
                 "tag": f"chat-{thread.id}",
             },

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
 from janus_api.core.security import now
+from janus_api.core.tenancy import set_context
 from janus_api.crm.models import CrmMember, CrmWorkspace, Lead
 from janus_api.org.models import Membership
 from janus_api.org.service import active_member
@@ -231,7 +232,7 @@ async def assign(
             [user_id],
             {
                 "title": "New chat for you",
-                "body": (thread.last_message_body or "A customer is waiting")[:200],
+                "body": thread.last_message_body or "A customer is waiting",
                 "url": f"/inbox?c={thread.id}",
                 "tag": f"chat-{thread.id}",
             },
@@ -276,7 +277,8 @@ def notify(
 ) -> None:
     """Browser notifications, sent after the request on their own connection so a slow push
     service never holds a transaction or delays the reply. With a `kind` (a customer waiting for
-    a reply), people who switched browser notifications off for it are skipped."""
+    a reply), people who switched browser notifications off for it are skipped. Title and body
+    are given whole: each person gets them as their role lets them read them, then cut."""
     from janus_api.push import service as push
 
     if not user_ids or push._private_key() is None:
@@ -293,11 +295,29 @@ def notify(
                         prefs = await notification_prefs.for_person(db, tenant_id, user_id)
                         if not notification_prefs.wants(prefs, kind, "push"):
                             continue
-                    await push.send_to_user(db, user_id, [tenant_id], message)
+                    shown = await as_read_by(db, tenant_id, user_id, message)
+                    await push.send_to_user(db, user_id, [tenant_id], shown)
         except Exception as error:  # Notifications are best effort; the chat itself is saved.
             log.warning('{"event": "chat_push_failed", "type": "%s"}', type(error).__name__)
 
     spawn(send())
+
+
+async def as_read_by(
+    db: AsyncSession, tenant_id: int, user_id: int, message: dict[str, str]
+) -> dict[str, str]:
+    """A push as this person may read it, as the bell shows the same chat: the figures of the
+    fields their role hides taken out of its title and body (crm/field_security), cut only after
+    that so no part of a number is left."""
+    from janus_api.crm import field_security
+
+    await set_context(db, user_id=user_id, tenant_id=tenant_id)
+    hidden = await field_security.hidden_for(db, tenant_id, user_id)
+    return {
+        **message,
+        "title": field_security.scrub_text(message["title"], hidden)[:120],
+        "body": field_security.scrub_text(message["body"], hidden)[:200],
+    }
 
 
 def spawn(work: Coroutine[object, object, None]) -> None:

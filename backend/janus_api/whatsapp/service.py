@@ -1417,7 +1417,7 @@ async def add_note(
         mentions,
         {
             "title": f"{actor.user.name} mentioned you",
-            "body": note.body[:200],
+            "body": note.body,
             "url": f"/inbox?c={thread.id}",
             "tag": f"chat-note-{note.id}",
         },
@@ -1459,7 +1459,7 @@ async def add_collaborator(
                 [user_id],
                 {
                     "title": f"{actor.user.name} added you to a chat",
-                    "body": (thread.last_message_body or "")[:200],
+                    "body": thread.last_message_body or "",
                     "url": f"/inbox?c={thread.id}",
                     "tag": f"chat-{thread.id}",
                 },

@@ -197,7 +197,7 @@ def _tell_owner(e: SequenceEnrollment, seq: Sequence, contact: Contact, body: st
             [e.owner_id],
             {
                 "title": f"{seq.name} · {contact.name or contact.phone_e164 or contact.email}",
-                "body": body[:200],
+                "body": body,
                 "url": f"/sequences/{seq.id}?tab=people",
                 "tag": f"sequence-{e.id}",
             },

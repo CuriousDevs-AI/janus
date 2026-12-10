@@ -2,6 +2,7 @@
 routing follows the order owner → rules → round-robin → queue, collaborators and notes stay with
 the team, statuses and STOP behave, and the live feed only carries what a person may see."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -802,3 +803,73 @@ async def test_with_phone_hidden_the_inbox_reads_the_customer_as_their_lead_does
         "/v1/whatsapp/conversations", headers=owner.headers, params={"q": "98111"}
     )
     assert [c["id"] for c in found.json()] == [chat_id]
+
+
+async def test_with_phone_hidden_chat_pushes_read_as_the_bell_does(
+    number: Number, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Browser notifications about a chat are read by each recipient's own field access, as the
+    bell is: no number for someone whose role hides Phone, the text as written for the Owner."""
+    from janus_api.push import service as push
+    from janus_api.whatsapp import routing
+
+    pushed: list[tuple[int, dict[str, str]]] = []
+
+    async def fake_send(
+        db: AsyncSession, user_id: int, tenant_ids: list[int], message: dict[str, str]
+    ) -> int:
+        pushed.append((user_id, message))
+        return 1
+
+    monkeypatch.setattr(push, "_private_key", lambda: object())
+    monkeypatch.setattr(push, "send_to_user", fake_send)
+
+    async def pushes() -> list[tuple[int, dict[str, str]]]:
+        await asyncio.gather(*routing._tasks)
+        got = pushed[:]
+        pushed.clear()
+        return got
+
+    client, owner = number.client, number.owner
+    owner_id = int((await client.get("/v1/me", headers=owner.headers)).json()["user"]["id"])
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    manager_id = int((await client.get("/v1/me", headers=manager)).json()["user"]["id"])
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"phone": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+    await number.customer_says("919811177723", "Call me on 98111 77723")
+    chat_id = (await number.chat(owner.headers, "919811177723"))["id"]
+    base = f"/v1/whatsapp/conversations/{chat_id}"
+    # The Owner, given the new chat, reads it as written.
+    assert [(u, m["title"], m["body"], m["url"]) for u, m in await pushes()] == [
+        (owner_id, "New chat for you", "Call me on 98111 77723", f"/inbox?c={chat_id}")
+    ]
+
+    given = await client.patch(
+        f"{base}/assign", headers=owner.headers, json={"userId": str(manager_id)}
+    )
+    assert given.status_code == 200, given.text
+    assert [(u, m["title"], m["body"]) for u, m in await pushes()] == [
+        (manager_id, "New chat for you", "Call me on (phone hidden)")
+    ]
+    # A customer with no name is named by their number in the title.
+    await number.sql("UPDATE contacts SET name = '' WHERE phone_e164 = '+919811177723'")
+    await number.customer_says("919811177723", "Still waiting, ring 98111 77723")
+    assert [(u, m["title"], m["body"]) for u, m in await pushes()] == [
+        (manager_id, "(phone hidden)", "Still waiting, ring (phone hidden)")
+    ]
+    # A note naming them, long enough that the number falls where the push is cut.
+    note = await client.post(
+        f"{base}/notes",
+        headers=owner.headers,
+        json={"body": "Note " * 39 + "98111 77799 is the office", "mentions": [str(manager_id)]},
+    )
+    assert note.status_code == 201, note.text
+    [(user_id, message)] = await pushes()
+    assert user_id == manager_id and message["title"].endswith("mentioned you")
+    assert message["body"] == ("Note " * 39 + "(phone hidden) is the office")[:200]
