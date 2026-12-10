@@ -1,6 +1,7 @@
 """What other modules may read about the company itself. Read only."""
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +10,18 @@ from janus_api.portfolio.compliance import plan as compliance
 from janus_api.portfolio.models import CompanyRegistration, ComplianceProfile
 from janus_api.portfolio.schemas import BusinessModel, CompliancePlan, Registration
 
-__all__ = ["BusinessModel", "Registration", "Seller", "filing_gaps", "registration", "seller"]
+if TYPE_CHECKING:
+    from janus_api.auth.service import Actor
+
+__all__ = [
+    "BusinessModel",
+    "Registration",
+    "Seller",
+    "chat_as_read",
+    "filing_gaps",
+    "registration",
+    "seller",
+]
 
 
 @dataclass(frozen=True)
@@ -72,3 +84,26 @@ async def filing_gaps(
     )
     gaps = compliance.gaps(plan, registration, 0, False)
     return plan.gstin, [gap.text for gap in gaps if gap.kind == "missing"]
+
+
+async def chat_as_read(
+    db: AsyncSession, actor: "Actor", turns: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """A Business or department chat's saved turns (ai/chats) as their answers read live for this
+    reader now. Those are Portfolio answers: a deal's value is never given to someone whose CRM
+    role hides it (deals are counted), but the books' figures are, so only deal-value rupees and
+    report columns go, with hidden phones and emails. The stored turns are not changed."""
+    # Here, not at the top: org reads this module, and the reports read org.
+    from janus_api.crm import overview as crm
+    from janus_api.portfolio import reports
+
+    hidden = await crm.hidden_for(db, actor.session.tenant_id, actor.user.id)
+    if not hidden:
+        return turns
+    out = []
+    for turn in turns:
+        meta = dict(turn.get("meta") or {})
+        if "amount" in hidden and isinstance(meta.get("report"), dict):
+            meta["report"] = reports.kept_without_deal_value(meta["report"])
+        out.append(dict(crm.read_outside_crm({**turn, "meta": meta}, hidden)))
+    return out

@@ -411,6 +411,19 @@ async def chat_as_read(
     return [field_security.chat_turn(turn, hidden) for turn in turns]
 
 
+async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozenset[str]:
+    """The CRM fields this person's role here hides from them (Deal value is "amount"), for
+    another module's text about CRM records. Under the company's own context."""
+    return await field_security.hidden_for(db, tenant_id, user_id)
+
+
+def read_outside_crm(data: Any, hidden: frozenset[str]) -> Any:
+    """Text written outside the CRM (Business and Portfolio answers, company knowledge), any
+    depth, as this reader may see it: hidden phones and emails go, and with Deal value hidden the
+    rupees of deals, not the books' figures."""
+    return field_security.read_outside_crm(data, hidden)
+
+
 async def deal_customer(db: AsyncSession, tenant_id: int, deal_id: int) -> int | None:
     """The customer (contact id) a deal belongs to, for other modules such as Finance."""
     found = await db.scalar(

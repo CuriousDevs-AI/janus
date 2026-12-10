@@ -692,6 +692,32 @@ def scrub_text(text: str, hidden: frozenset[str]) -> str:
     return "".join(parts)
 
 
+# Text written outside the CRM (Business, department and Portfolio answers, company knowledge)
+# also holds the books' figures (sales, invoices, what customers owe), which Deal value does not
+# hide. A rupee figure there is a deal's in a clause about deals ("open deals: 30 worth ₹18.2L",
+# "2 won (₹1.2L)", "₹4L open"); a clause ends at a sentence, a line, ";" or " · ".
+_CLAUSE = re.compile(r"((?<=[.!?])\s+(?=[^\d\s])|\n|;|\s·\s)")
+_ABOUT_DEALS = re.compile(
+    rf"\b(?:deals?|pipeline|won(?!['’])|wins?|weighted|forecast)\b|(?:{_MONEY.pattern})\s*open\b",
+    re.IGNORECASE,
+)
+
+
+def outside_crm(text: str, hidden: frozenset[str]) -> str:
+    """Text written outside the CRM as this reader may see it: phones, emails and GSTINs read as
+    hidden as everywhere (`scrub_text`), but with Deal value hidden only a deal's rupees do."""
+    shown = scrub_text(text, hidden - {"amount"})
+    if "amount" not in hidden:
+        return shown
+    parts = _CLAUSE.split(shown)
+    return "".join(
+        scrub_text(part, frozenset({"amount"}))
+        if i % 2 == 0 and _ABOUT_DEALS.search(part)
+        else part
+        for i, part in enumerate(parts)
+    )
+
+
 def scrubbed_column(column: Any, hidden: frozenset[str]) -> Any:
     """`column` as `scrub_text` reads it, in Postgres (the same patterns; a word boundary is \\y,
     and a number in a link is skipped by a look-behind instead of splitting)."""
@@ -934,13 +960,15 @@ def hide_details(action: str, details: dict[str, Any], hidden: frozenset[str]) -
     return {k: "Hidden" if hides(k, v) else v for k, v in details.items()}
 
 
-def _scrub_all(data: Any, hidden: frozenset[str]) -> Any:
+def _scrub_all(
+    data: Any, hidden: frozenset[str], read: Callable[[str, frozenset[str]], str] = scrub_text
+) -> Any:
     if isinstance(data, str):
-        return scrub_text(data, hidden)
+        return read(data, hidden)
     if isinstance(data, dict):
-        return {k: _scrub_all(v, hidden) for k, v in data.items()}
+        return {k: _scrub_all(v, hidden, read) for k, v in data.items()}
     if isinstance(data, list):
-        return [_scrub_all(v, hidden) for v in data]
+        return [_scrub_all(v, hidden, read) for v in data]
     return data
 
 
@@ -985,6 +1013,12 @@ def chat_turn(turn: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
     if isinstance(meta.get("report"), dict):
         meta["report"] = redact_report(copy.deepcopy(meta["report"]), hidden)
     return dict(_scrub_all({**turn, "meta": meta}, hidden))
+
+
+def read_outside_crm(data: Any, hidden: frozenset[str]) -> Any:
+    """`data` (dicts and lists, any depth) written outside the CRM with every text as this reader
+    may see it (`outside_crm`). Keys and figures that are not text stay."""
+    return _scrub_all(data, hidden, outside_crm)
 
 
 def export_columns(columns: list[Any], hidden: frozenset[str]) -> list[Any]:

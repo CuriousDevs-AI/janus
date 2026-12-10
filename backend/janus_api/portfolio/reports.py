@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.business import service as business_service
@@ -116,6 +117,14 @@ async def _companies(db: AsyncSession, user_id: int, company_id: str | None) -> 
 
 HIDDEN = "Hidden for your role"
 HIDDEN_NOTE = "Deal value is hidden for your role, so deals are counted, not valued."
+# The money columns each report takes from the books, which Deal value does not hide; every other
+# money column (the CRM's reports, won and open value) is deal value.
+BOOKS = {
+    "top_customers": frozenset({"sales"}),
+    "collections_by_month": frozenset({"invoiced", "collected", "owed"}),
+    "sales_by_company": frozenset({"invoiced"}),
+    "sales_by_workspace": frozenset({"invoiced"}),
+}
 
 
 def without_deal_value(report: Report, keep: frozenset[str] = frozenset()) -> Report:
@@ -159,6 +168,17 @@ def without_deal_value(report: Report, keep: frozenset[str] = frozenset()) -> Re
             "note": note,
         }
     )
+
+
+def kept_without_deal_value(report: dict[str, Any]) -> dict[str, Any] | None:
+    """A report kept in a saved chat as it reads live for someone whose CRM role hides deal value:
+    without its deal-value columns, the books' (`BOOKS`) kept. None when it is not a report."""
+    try:
+        found = Report.model_validate(report)
+    except ValidationError:
+        return None
+    kept = without_deal_value(found, BOOKS.get(found.kind, frozenset()))
+    return kept.model_dump(mode="json")
 
 
 def default_period(key: str, today: date) -> AskedPeriod:
@@ -436,7 +456,7 @@ async def _sales_by_unit(
     if not rows:
         return "There is no CRM workspace with figures yet.", report
     if len(hidden) == len(companies):
-        report = without_deal_value(report, frozenset({"invoiced"}))
+        report = without_deal_value(report, BOOKS[report.kind])
         won = sum(r["won"] for r in rows)
         return (
             f"Sales by {unit.lower()}, {p.label}: {won} {'deal' if won == 1 else 'deals'} won."

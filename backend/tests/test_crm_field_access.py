@@ -1680,12 +1680,43 @@ async def test_saved_janus_chats_read_with_the_readers_field_access(
     choice = next(c for c in asked["needs"]["choices"] if f"lead #{ids[0]}" in c["value"])
     card = await ask(admin, choice["value"])
     assert card["proposals"] and phone in json.dumps(card["proposals"])
-    kept = await client.post(
-        "/v1/ai/chats/business",
-        headers=admin,
-        json={"question": "Who is Ravi?", "answer": "Ravi 98111 79142 owes ₹45,000"},
-    )
-    assert kept.status_code == 204, kept.text
+
+    def report(kind: str, money: str) -> dict[str, Any]:
+        return {
+            "kind": kind,
+            "title": kind,
+            "period": None,
+            "columns": [
+                {"key": "name", "label": "Name", "type": "text"},
+                {"key": "n", "label": "Count", "type": "number"},
+                {"key": money, "label": money, "type": "money"},
+            ],
+            "rows": [{"name": "Ravi 98111 79142", "n": 2, money: 370000}],
+            "totals": {"name": "Total", "n": 2, money: 370000},
+            "chart": {"type": "bar", "x": "name", "y": money},
+            "asOf": "2026-12-10T10:00:00Z",
+        }
+
+    business_turns = [
+        ("Who is Ravi?", "Ravi 98111 79142 owes ₹45,000", {}),
+        (
+            "Top customers",
+            "Your top customer by sales before GST: Ravi 98111 79142 with ₹3.7L.",
+            {"report": report("top_customers", "sales")},
+        ),
+        (
+            "Pipeline",
+            "Open deals: 3 worth ₹18.2L; customers owe ₹45,000. ₹2L won this month.",
+            {"report": report("stages", "value")},
+        ),
+    ]
+    for question, answer, meta in business_turns:
+        kept = await client.post(
+            "/v1/ai/chats/business",
+            headers=admin,
+            json={"question": question, "answer": answer, "meta": meta},
+        )
+        assert kept.status_code == 204, kept.text
 
     # Hidden later: what was saved before reads as the reader may see it now, in every chat.
     put = await client.put(
@@ -1700,8 +1731,21 @@ async def test_saved_janus_chats_read_with_the_readers_field_access(
     assert "Ravi (phone hidden)" in chat[0]["answer"]
     assert all("(phone hidden)" in c["label"] for c in which["choices"])
     assert chat[1]["meta"]["proposals"][0]["id"] == card["proposals"][0]["id"]
+    # A Business chat reads as its live answer would: Deal value hides deals' rupees and report
+    # columns only, never the books' figures (sales, what customers owe).
     business = await saved(admin, "business")
-    assert business[0]["answer"] == "Ravi (phone hidden) owes ₹ (hidden)"
+    assert phone not in json.dumps(business, ensure_ascii=False)
+    assert business[0]["answer"] == "Ravi (phone hidden) owes ₹45,000"
+    top = business[1]["meta"]["report"]
+    assert "₹3.7L" in business[1]["answer"] and top["rows"][0]["sales"] == 370000
+    assert top["rows"][0]["name"] == "Ravi (phone hidden)" and top["chart"]["y"] == "sales"
+    assert business[2]["answer"] == (
+        "Open deals: 3 worth ₹ (hidden); customers owe ₹45,000. ₹ (hidden) won this month."
+    )
+    stages = business[2]["meta"]["report"]
+    assert [c["key"] for c in stages["columns"]] == ["name", "n"]
+    assert "value" not in stages["rows"][0] and "value" not in stages["totals"]
+    assert stages["chart"]["y"] == "n"
     # A choice from the saved chat still picks its record.
     again = next(c for c in which["choices"] if f"lead #{ids[0]}" in c["value"])
     picked = await ask(admin, again["value"])
