@@ -831,19 +831,20 @@ async def create_activity(
     return out
 
 
-# What an edit may change: its name in the API (and in `activity.updated`) and its column.
-_COLUMNS = {
-    "subject": "subject",
-    "description": "description",
-    "dueAt": "due_at",
-    "allDay": "all_day",
-    "priority": "priority",
-    "outcome": "outcome",
-    "durationSeconds": "duration_seconds",
-    "remindAt": "remind_at",
-    "location": "location",
-    "contactId": "contact_id",
-    "assignedTo": "assigned_to",
+# What an edit may change: its name in the API (and in `activity.updated`), its column, and the
+# words the task history uses for it.
+_FIELDS: dict[str, tuple[str, str]] = {
+    "subject": ("subject", "subject"),
+    "description": ("description", "details"),
+    "dueAt": ("due_at", "due time"),
+    "allDay": ("all_day", "all day"),
+    "priority": ("priority", "priority"),
+    "outcome": ("outcome", "outcome"),
+    "durationSeconds": ("duration_seconds", "duration"),
+    "remindAt": ("remind_at", "reminder"),
+    "location": ("location", "location"),
+    "contactId": ("contact_id", "customer"),
+    "assignedTo": ("assigned_to", "who it is for"),
 }
 
 
@@ -862,7 +863,7 @@ async def update_activity(
     fields = data.model_fields_set
     hidden = field_security.current().hidden
     shown = dict(zip(("subject", "description"), field_security.task_text(a, hidden), strict=True))
-    before = {name: getattr(a, column) for name, column in _COLUMNS.items()}
+    before = {name: getattr(a, column) for name, (column, _) in _FIELDS.items()}
     for key in ("subject", "description"):
         sent = getattr(data, key) if key in fields else None
         # The stored text, or the text as this person is shown it, sent back unchanged keeps the
@@ -912,7 +913,7 @@ async def update_activity(
 
     await db.flush()
     # Only what the save changed (text sent back as shown is kept at flush); nothing, no record.
-    changed = [name for name, column in _COLUMNS.items() if getattr(a, column) != before[name]]
+    changed = [name for name, (column, _) in _FIELDS.items() if getattr(a, column) != before[name]]
     if changed:
         record(
             db,
@@ -1328,21 +1329,6 @@ async def _sync_lead_follow_up(db: AsyncSession, tenant_id: int, lead_id: int) -
         await db.refresh(lead, ["next_follow_up_on"])
 
 
-_FIELD_WORDS = {
-    "subject": "subject",
-    "description": "details",
-    "dueAt": "due time",
-    "allDay": "all day",
-    "priority": "priority",
-    "outcome": "outcome",
-    "durationSeconds": "duration",
-    "remindAt": "reminder",
-    "location": "location",
-    "contactId": "customer",
-    "assignedTo": "who it is for",
-}
-
-
 def _ist_words(value: object) -> str:
     """'2026-12-02 10:30:00+00:00' as '2 Dec, 4:00 PM' in India time; '' when it is not a time."""
     if not value or not isinstance(value, str) or value == "None":
@@ -1362,7 +1348,7 @@ def _history_text(action: str, details: dict[str, Any]) -> str:
         fields = details.get("fields") or []
         if not isinstance(fields, list):
             fields = []
-        words = [_FIELD_WORDS.get(str(f), str(f)) for f in fields]
+        words = [_FIELDS[name][1] if name in _FIELDS else name for name in map(str, fields)]
         return f"Changed {', '.join(words)}" if words else "Edited"
     if action == "activity.rescheduled":
         return f"Moved from {_ist_words(details.get('from'))} to {_ist_words(details.get('to'))}"

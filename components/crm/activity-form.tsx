@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { companyDay, companyTimeValue } from "@/lib/format";
+import { companyDay, companyTimeValue, plural } from "@/lib/format";
 import { formatPhone } from "@/lib/phone";
 
 interface KindConfig {
@@ -142,11 +142,58 @@ function istParts(iso: string): [string, string] {
   return [companyDay(d), companyTimeValue(d)];
 }
 
+/** Minutes before it is due, as stored; a time the list doesn't offer (a sequence's 4 hours) too. */
 function reminderChoice(dueAt: string | null, remindAt: string | null): string {
   if (!dueAt || !remindAt) return "";
-  const minutes = Math.round((new Date(dueAt).getTime() - new Date(remindAt).getTime()) / 60000);
-  return REMINDERS.some((r) => r.value === String(minutes)) ? String(minutes) : "";
+  return String(Math.round((new Date(dueAt).getTime() - new Date(remindAt).getTime()) / 60000));
 }
+
+/** The reminder list, with a stored time it doesn't offer shown as it is, so it can stay. */
+function reminderOptions(stored: string): { value: string; label: string }[] {
+  if (REMINDERS.some((r) => r.value === stored)) return REMINDERS;
+  const minutes = Number(stored);
+  const label =
+    minutes % 1440 === 0 ? plural(minutes / 1440, "day") : minutes % 60 === 0 ? plural(minutes / 60, "hour") : `${minutes} min`;
+  return [...REMINDERS, { value: stored, label: `Custom: ${label} before` }];
+}
+
+/** What the inputs hold for a stored activity (empty for a new one). */
+function inputsOf(activity: Activity | null | undefined) {
+  const [date, time] = activity?.dueAt ? istParts(activity.dueAt) : ["", ""];
+  return {
+    subject: activity?.subject ?? "",
+    description: activity?.description ?? "",
+    outcome: activity?.outcome ?? "",
+    duration: activity?.durationSeconds ? String(Math.round(activity.durationSeconds / 60)) : "",
+    dueDate: date,
+    dueTime: activity?.allDay ? "" : time,
+    allDay: activity?.allDay ?? false,
+    priority: (activity?.priority as "low" | "normal" | "high") ?? "normal",
+    remind: reminderChoice(activity?.dueAt ?? null, activity?.remindAt ?? null),
+    location: activity?.location ?? "",
+    assignee: activity?.assignedTo ?? "",
+  };
+}
+
+type Inputs = ReturnType<typeof inputsOf>;
+
+/**
+ * The inputs each field of an edit is made from. An edit sends a field only when one of them
+ * changed: the inputs hold less than is stored (minutes, not seconds), so sending an untouched
+ * field back would change it.
+ */
+const EDITED_BY: Record<string, (keyof Inputs)[]> = {
+  subject: ["subject"],
+  description: ["description"],
+  outcome: ["outcome"],
+  durationSeconds: ["duration"],
+  dueAt: ["dueDate", "dueTime", "allDay"],
+  allDay: ["allDay"],
+  priority: ["priority"],
+  location: ["location"],
+  remindAt: ["remind"],
+  assignedTo: ["assignee"],
+};
 
 /**
  * Log something that happened (a call made, a meeting held, a note) or plan something to do, with
@@ -173,23 +220,23 @@ export function ActivityForm({
   const needsContactPicker = !fixedContactId && !editing;
   const session = useSession();
   const canGive = can(session, "leads:read_team") || can(session, "leads:read_all");
-  const [initialDate, initialTime] = activity?.dueAt ? istParts(activity.dueAt) : ["", ""];
+  const [start] = useState(() => inputsOf(activity));
 
   const [kind, setKind] = useState<ActivityKind>(activity?.kind ?? "call");
   const [mode, setMode] = useState<"log" | "plan">(
     activity ? (activity.completedAt ? "log" : "plan") : "plan",
   );
-  const [subject, setSubject] = useState(activity?.subject ?? "");
-  const [description, setDescription] = useState(activity?.description ?? "");
-  const [outcome, setOutcome] = useState(activity?.outcome ?? "");
-  const [duration, setDuration] = useState(activity?.durationSeconds ? String(Math.round(activity.durationSeconds / 60)) : "");
-  const [dueDate, setDueDate] = useState(initialDate);
-  const [dueTime, setDueTime] = useState(activity?.allDay ? "" : initialTime);
-  const [allDay, setAllDay] = useState(activity?.allDay ?? false);
-  const [priority, setPriority] = useState<"low" | "normal" | "high">((activity?.priority as "low" | "normal" | "high") ?? "normal");
-  const [remind, setRemind] = useState(reminderChoice(activity?.dueAt ?? null, activity?.remindAt ?? null));
-  const [location, setLocation] = useState(activity?.location ?? "");
-  const [assignee, setAssignee] = useState(activity?.assignedTo ?? "");
+  const [subject, setSubject] = useState(start.subject);
+  const [description, setDescription] = useState(start.description);
+  const [outcome, setOutcome] = useState(start.outcome);
+  const [duration, setDuration] = useState(start.duration);
+  const [dueDate, setDueDate] = useState(start.dueDate);
+  const [dueTime, setDueTime] = useState(start.dueTime);
+  const [allDay, setAllDay] = useState(start.allDay);
+  const [priority, setPriority] = useState(start.priority);
+  const [remind, setRemind] = useState(start.remind);
+  const [location, setLocation] = useState(start.location);
+  const [assignee, setAssignee] = useState(start.assignee);
   const [busy, setBusy] = useState(false);
   const people = useApi<{ user_id: string; name: string }[]>(open && canGive && mode === "plan" ? "/members/directory" : null);
   const logging = kind === "note" || mode === "log";
@@ -231,8 +278,11 @@ export function ActivityForm({
     }
     setBusy(true);
     try {
-      let dueAtISO: string | null = null;
-      if (dueDate) {
+      const inputs: Inputs = { subject, description, outcome, duration, dueDate, dueTime, allDay, priority, remind, location, assignee };
+      const touched = (field: string) => EDITED_BY[field].some((key) => inputs[key] !== start[key]);
+      // An untouched due time stays as stored (to the second), and a reminder set now counts from it.
+      let dueAtISO: string | null = editing && !touched("dueAt") ? (activity?.dueAt ?? null) : null;
+      if (dueDate && !dueAtISO) {
         // The picked date and time are India time; all-day items sit at 10 AM India time.
         dueAtISO = istToIso(dueDate, allDay || !dueTime ? "10:00" : dueTime);
       }
@@ -251,7 +301,13 @@ export function ActivityForm({
         ...(!logging && canGive && assignee ? { assignedTo: assignee } : {}),
       };
       if (editing && activity) {
-        await api<Activity>(`/activities/${activity.id}`, { method: "PATCH", body: JSON.stringify(fields) });
+        const changes = Object.fromEntries(Object.entries(fields).filter(([field]) => touched(field)));
+        if (Object.keys(changes).length === 0) {
+          toast("No changes to save");
+          onOpenChange(false);
+          return;
+        }
+        await api<Activity>(`/activities/${activity.id}`, { method: "PATCH", body: JSON.stringify(changes) });
       } else {
         await api<Activity>("/activities", {
           method: "POST",
@@ -504,7 +560,7 @@ export function ActivityForm({
                   onChange={(e) => setRemind(e.target.value)}
                   className="mt-1 h-8 w-full border border-input bg-surface-2 px-2 text-sm"
                 >
-                  {REMINDERS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                  {reminderOptions(start.remind).map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                 </select>
                 {remind && !dueDate && <p className="mt-1 text-[11px] text-warning">Pick when it is due.</p>}
               </div>
