@@ -8,6 +8,8 @@ only from Meta responses and webhooks.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -126,16 +128,10 @@ async def edit_on_provider(
     t.updated_by = user_id
     t.updated_at = now()
 
-    edits_today = (t.components or {}).get("_edits_today", 0) + 1
-    edits_month = (t.components or {}).get("_edits_month", 0) + 1
-    if t.components is None:
-        t.components = {}
-    t.components = {
-        **t.components,
-        "_edits_today": edits_today,
-        "_edits_month": edits_month,
-        "_last_edit_at": now().isoformat(),
-    }
+    edited = now()
+    parts = {k: v for k, v in (t.components or {}).items() if k not in _OLD_EDIT_COUNTS}
+    times = [*_recent_edits(t, edited), edited]
+    t.components = {**parts, "_edit_times": [at.isoformat() for at in times]}
 
     _record_status_change(db, tenant_id, t.id, old_status, t.status, "api")
     record(
@@ -299,19 +295,37 @@ async def apply_webhook_status(
     await db.flush()
 
 
+# Meta's rule for an approved template: one edit in any 24 hours, ten in any 30 days (rolling).
+# The times of its edits on Meta in the last 30 days are kept with its parts (`_edit_times`,
+# server-owned: never on the editor's form, kept by a save of it in crm/template_service).
+_EDIT_DAY = timedelta(hours=24)
+_EDIT_MONTH = timedelta(days=30)
+_EDITS_PER_MONTH = 10
+# Kept before `_edit_times`: counts that never aged, and the last edit's time.
+_OLD_EDIT_COUNTS = ("_edits_today", "_edits_month", "_last_edit_at")
+
+
+def _recent_edits(t: MessageTemplate, at: datetime) -> list[datetime]:
+    """When the template was edited on Meta in the 30 days before `at`, oldest first."""
+    comp = t.components or {}
+    last = comp.get("_last_edit_at")
+    kept = comp.get("_edit_times") or ([last] if last else [])
+    times = sorted(datetime.fromisoformat(str(x)) for x in cast(list[object], kept))
+    return [x for x in times if at - x < _EDIT_MONTH]
+
+
 def _check_edit_limits(t: MessageTemplate) -> None:
     if t.status in ("rejected", "paused"):
         return
-    comp = t.components or {}
-    edits_today = comp.get("_edits_today", 0)
-    edits_month = comp.get("_edits_month", 0)
-    if edits_today >= 1:
+    at = now()
+    edits = _recent_edits(t, at)
+    if edits and at - edits[-1] < _EDIT_DAY:
         raise ApiError(
             "edit_limit_daily",
             "An approved template can be edited once per 24 hours. Try again tomorrow.",
             429,
         )
-    if edits_month >= 10:
+    if len(edits) >= _EDITS_PER_MONTH:
         raise ApiError(
             "edit_limit_monthly",
             "An approved template can be edited at most 10 times per 30 days.",

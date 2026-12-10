@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from janus_api.core.config import get_settings
-from janus_api.core.security import cipher
+from janus_api.core.security import cipher, now
 from janus_api.worker.service import run_once
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
@@ -688,14 +689,13 @@ async def test_template_submission_uses_the_real_number(
     assert connections[0]["singleRoute"]
 
 
-async def test_saving_a_template_keeps_the_count_of_its_edits_on_meta(
+async def _edited_on_meta(
     client: httpx.AsyncClient,
     mailbox: Mailbox,
     admin_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Meta allows one edit of an approved template a day: the count Janus keeps with the
-    template's parts outlives a save of the form, which never sends it."""
+) -> tuple[Account, int]:
+    """An owner's approved WhatsApp template, edited once on Meta (mocked) and approved again."""
     from janus_api.channels import registry as channel_registry
     from janus_api.channels.provider import SubmitResult
 
@@ -723,31 +723,114 @@ async def test_saving_a_template_keeps_the_count_of_its_edits_on_meta(
     on_meta = f"/v1/channels/templates/{tid}"
     assert (await client.post(f"{on_meta}/submit", headers=owner.headers)).status_code == 200
     # Meta approves it, before and after the edit (its webhook sets the status).
-    async with admin_engine.begin() as db:
-        await db.execute(
-            text("UPDATE message_templates SET status = 'approved' WHERE id = :id"), {"id": tid}
-        )
+    await _approve(admin_engine, tid)
     edited = await client.post(f"{on_meta}/edit-on-provider", headers=owner.headers)
     assert edited.status_code == 200, edited.text
+    await _approve(admin_engine, tid)
+    return owner, tid
+
+
+async def _approve(admin_engine: AsyncEngine, tid: int) -> None:
     async with admin_engine.begin() as db:
         await db.execute(
             text("UPDATE message_templates SET status = 'approved' WHERE id = :id"), {"id": tid}
         )
 
-    form = made.json()["components"] | {"body": "Ready for pickup."}
+
+async def _parts(admin_engine: AsyncEngine, tid: int) -> dict[str, Any]:
+    async with admin_engine.connect() as db:
+        parts: dict[str, Any] = await db.scalar(
+            text("SELECT components FROM message_templates WHERE id = :id"), {"id": tid}
+        )
+    return parts
+
+
+async def test_saving_a_template_keeps_the_count_of_its_edits_on_meta(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Meta allows one edit of an approved template a day: the edit times Janus keeps with the
+    template's parts are never handed to the editor, and outlive a save of what it loaded."""
+    owner, tid = await _edited_on_meta(client, mailbox, admin_engine, monkeypatch)
+    listed = (await client.get("/v1/templates?channel=whatsapp", headers=owner.headers)).json()
+    loaded = next(t for t in listed if int(t["id"]) == tid)["components"]
+    assert sorted(loaded) == ["body", "buttons", "footer", "header"]
+
+    # The editor sends back the parts as it loaded them, with the body changed.
+    form = loaded | {"body": "Ready for pickup."}
     saved = await client.patch(
         f"/v1/templates/{tid}", headers=owner.headers, json={"components": form}
     )
     assert saved.status_code == 200, saved.text
-    async with admin_engine.connect() as db:
-        parts = await db.scalar(
-            text("SELECT components FROM message_templates WHERE id = :id"), {"id": tid}
-        )
+    assert "_edit_times" not in saved.json()["components"]
+    parts = await _parts(admin_engine, tid)
     assert parts["body"] == "Ready for pickup."
-    assert parts["_edits_today"] == 1 and parts["_edits_month"] == 1 and parts["_last_edit_at"]
-    again = await client.post(f"{on_meta}/edit-on-provider", headers=owner.headers)
+    assert len(parts["_edit_times"]) == 1
+    again = await client.post(
+        f"/v1/channels/templates/{tid}/edit-on-provider", headers=owner.headers
+    )
     assert again.status_code == 429, again.text
     assert again.json()["error"]["code"] == "edit_limit_daily"
+    # A copy is a new draft: it has not been edited on Meta.
+    copy = await client.post(f"/v1/templates/{tid}/duplicate", headers=owner.headers)
+    assert copy.status_code == 200, copy.text
+    assert "_edit_times" not in await _parts(admin_engine, int(copy.json()["id"]))
+
+
+async def test_meta_edit_limits_are_rolling_windows(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One edit in any 24 hours and ten in any 30 days, as Meta counts them: not a lock for good."""
+    owner, tid = await _edited_on_meta(client, mailbox, admin_engine, monkeypatch)
+    on_meta = f"/v1/channels/templates/{tid}/edit-on-provider"
+
+    async def edited_days_ago(*days: float) -> None:
+        times = [(now() - timedelta(days=d)).isoformat() for d in days]
+        async with admin_engine.begin() as db:
+            await db.execute(
+                text(
+                    "UPDATE message_templates SET status = 'approved', components = components"
+                    " - '{_edits_today,_edits_month,_last_edit_at}'::text[]"
+                    " || jsonb_build_object('_edit_times', CAST(:times AS jsonb)) WHERE id = :id"
+                ),
+                {"times": json.dumps(times), "id": tid},
+            )
+
+    # Two days after the last edit, it may be edited again; then not again that day.
+    await edited_days_ago(2)
+    assert (await client.post(on_meta, headers=owner.headers)).status_code == 200
+    assert len((await _parts(admin_engine, tid))["_edit_times"]) == 2
+    await _approve(admin_engine, tid)
+    second = await client.post(on_meta, headers=owner.headers)
+    assert second.status_code == 429 and second.json()["error"]["code"] == "edit_limit_daily"
+
+    # Ten edits in the last 30 days: refused until the oldest is 30 days old.
+    await edited_days_ago(*[29 - 3 * i for i in range(10)])
+    month = await client.post(on_meta, headers=owner.headers)
+    assert month.status_code == 429 and month.json()["error"]["code"] == "edit_limit_monthly"
+    await edited_days_ago(*[31 - 3 * i for i in range(10)])
+    assert (await client.post(on_meta, headers=owner.headers)).status_code == 200
+    # Edits older than 30 days are no longer kept.
+    assert len((await _parts(admin_engine, tid))["_edit_times"]) == 10
+
+    # A template last edited before Janus kept the times (old counts): read by its last edit.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "UPDATE message_templates SET status = 'approved', components = components"
+                " - '_edit_times' || jsonb_build_object('_edits_today', 1, '_edits_month', 1,"
+                " '_last_edit_at', CAST(:at AS text)) WHERE id = :id"
+            ),
+            {"at": (now() - timedelta(days=2)).isoformat(), "id": tid},
+        )
+    assert (await client.post(on_meta, headers=owner.headers)).status_code == 200
+    parts = await _parts(admin_engine, tid)
+    assert len(parts["_edit_times"]) == 2 and "_edits_today" not in parts
 
 
 def test_multifernet_reads_old_secrets_after_a_key_rotation(

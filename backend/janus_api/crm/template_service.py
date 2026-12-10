@@ -22,6 +22,15 @@ from janus_api.crm.template_schemas import (
 )
 
 
+def _form_parts(parts: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A template's parts as its editor edits them. What the server keeps beside them (the
+    times of its edits on Meta, channels/template_ops) stays off the form, so the editor can
+    send back what it loaded; a save keeps it (update_template)."""
+    if parts is None:
+        return None
+    return {k: v for k, v in parts.items() if k in WhatsAppComponents.model_fields}
+
+
 def _out(t: MessageTemplate) -> TemplateOut:
     return TemplateOut(
         id=str(t.id),
@@ -38,7 +47,7 @@ def _out(t: MessageTemplate) -> TemplateOut:
         replyTo=t.reply_to,
         bodyHtml=t.body_html,
         bodyText=t.body_text,
-        components=t.components,
+        components=_form_parts(t.components),
         variables=t.variables or [],
         tags=t.tags or [],
         folder=t.folder,
@@ -280,8 +289,7 @@ async def update_template(
     if data.bodyText is not None:
         t.body_text = data.bodyText
     if data.components is not None:
-        # What the server keeps with the parts (Meta edit counts, channels/template_ops) is never
-        # on the form: it stays.
+        # What the server keeps with the parts (`_form_parts`) is never on the form: it stays.
         stored = t.components or {}
         server = {k: v for k, v in stored.items() if k not in WhatsAppComponents.model_fields}
         t.components = {**server, **data.components.model_dump()}
@@ -335,7 +343,7 @@ async def duplicate_template(
         reply_to=t.reply_to,
         body_html=t.body_html,
         body_text=t.body_text,
-        components=t.components,
+        components=_form_parts(t.components),
         variables=t.variables,
         tags=t.tags,
         folder=t.folder,
