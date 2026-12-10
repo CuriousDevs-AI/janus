@@ -635,12 +635,16 @@ def _redact(data: Any, names: frozenset[str]) -> Any:
 
 # Figures that stand for a field in typed text (`scrub_text`).
 _MONEY = re.compile(
-    r"(?:₹\s?|\b[Ii][Nn][Rr]\s?|\bR[Ss]\.\s?|\bRs\s)-?\d[\d,]*(?:\.\d+)?"
+    r"(?:₹\s?|\b[Ii][Nn][Rr]\s?|\bR[Ss]\.\s?|\bRs\s)-?\d+(?:,\d+)*(?:\.\d+)?"
     r"(?:\s?(?:[Ll]akhs?|[Cc]rores?|[Cc]r|L|K|k)\b)?"
 )
-# Ten digits from 6-9, in groups of two or more split by one space or hyphen; what follows may be
-# another number ("9811177702 9811177703", "98111 77702 12 rolls"), not another digit.
-_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9](?:(?:(?<=\d\d)[\s-](?=\d\d))?\d){9}(?!\d)")
+# Ten digits from 6-9, unsplit or split by a space or hyphen only where people split a phone
+# (5-5, 4-3-3, 3-3-4, 2-3-5, 2-4-4); what follows may be another number ("9811177702 9811177703",
+# "98111 77702 12 rolls"), not another digit.
+_PHONE = re.compile(
+    r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9](?:\d{9}|\d{4}[\s-]\d{5}|\d{3}[\s-]\d{3}[\s-]\d{3}"
+    r"|\d{2}[\s-]\d{3}[\s-]\d{4}|\d[\s-]\d{3}[\s-]\d{5}|\d[\s-]\d{4}[\s-]\d{4})(?!\d)"
+)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _GSTIN = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 _LINK = r"(?:https?://|www\.)\S*"
@@ -665,11 +669,15 @@ def scrub_text(text: str, hidden: frozenset[str]) -> str:
     """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)".
 
     An amount needs a currency mark before its number (₹, INR, "Rs." or "Rs " then digits), so
-    product codes like "RS-485" or "rs 232 adaptor" stay. A phone is an Indian mobile number in its
-    usual forms ("9811177702", "+91 98111 77702", "098111 77702", "98-111-77702", "9811 177 702").
-    Any bare 10-digit number starting 6-9 reads as a phone, an order or PNR number too: text cannot
-    tell them apart. Numbers inside a link (http(s)://…, www.…) are left alone, so a meeting link
-    keeps working."""
+    product codes like "RS-485" or "rs 232 adaptor" stay; a comma after it is the sentence's.
+    A phone is an Indian mobile number: ten digits from 6-9, after +91, 91 or 0 or not, written
+    unsplit or split by a space or hyphen in the shapes people write phones in: 5-5 ("98111
+    77702"), 4-3-3 ("9811 177 702"), 3-3-4 ("981 117 7702"), 2-3-5 ("98-111-77702") and 2-4-4
+    ("98 1117 7702"). Any bare 10-digit number starting 6-9 reads as a phone, an order or PNR
+    number too: text cannot tell them apart. The trade-off of the shapes: a list of sizes or
+    counts ("dia 65 80 100 125 mm") reads as typed, and so does a phone split in other places
+    ("98 11 17 77 02"), which no list of numbers can be told from. Numbers inside a link
+    (http(s)://…, www.…) are left alone, so a meeting link keeps working."""
     if not hidden & _IN_TEXT.keys():
         return text
     # Odd parts are links: their numbers stay.

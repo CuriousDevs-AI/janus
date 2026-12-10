@@ -1285,6 +1285,38 @@ READS = [
     ("Call 9811177702 9811177703", "Call (phone hidden) (phone hidden)"),
     ("Call 98111 77702 12 rolls", "Call (phone hidden) 12 rolls"),
     ("98111 777021", "98111 777021"),
+    ("9811177702", "(phone hidden)"),
+    ("98111 77702", "(phone hidden)"),
+    ("98111-77702", "(phone hidden)"),
+    ("+91 98111 77702", "(phone hidden)"),
+    ("+91-98111-77702", "(phone hidden)"),
+    ("+919811177702", "(phone hidden)"),
+    ("098111 77702", "(phone hidden)"),
+    ("9811 177 702", "(phone hidden)"),
+    ("98-111-77702", "(phone hidden)"),
+    ("981 117 7702", "(phone hidden)"),
+    ("98 1117 7702", "(phone hidden)"),
+    ("Call 9811177702,9811177703", "Call (phone hidden),(phone hidden)"),
+    ("PO 12 98111 77702 rolls 4", "PO 12 (phone hidden) rolls 4"),
+    ("UPI 9811177702@ybl", "UPI (phone hidden)@ybl"),
+    ("ring 98111 77702.", "ring (phone hidden)."),
+    # Split only where people split a phone: lists of sizes and counts read as typed, and so
+    # does a phone split elsewhere ("98 11 17 77 02"), which no such list can be told from.
+    ("(98111) 77702", "(98111) 77702"),
+    ("dia 65 80 100 125 mm", "dia 65 80 100 125 mm"),
+    ("sizes 65 70 75 80 85", "sizes 65 70 75 80 85"),
+    ("width 44 58 60 72 inch", "width 44 58 60 72 inch"),
+    ("GSM 90 100 120 150", "GSM 90 100 120 150"),
+    ("rolls 6 8 10 12 14 16", "rolls 6 8 10 12 14 16"),
+    ("pipe 75 90 110 125 160 mm", "pipe 75 90 110 125 160 mm"),
+    ("qty 600 700 800 900 pcs", "qty 600 700 800 900 pcs"),
+    ("dates 7 8 9 10 11 12 Dec", "dates 7 8 9 10 11 12 Dec"),
+    ("bearings 6201 6202 6203", "bearings 6201 6202 6203"),
+    ("count 60 80 100 120", "count 60 80 100 120"),
+    ("lots 7 50 100 1000", "lots 7 50 100 1000"),
+    ("Sizes: 8 10 12 14 16 18 20", "Sizes: 8 10 12 14 16 18 20"),
+    ("98 11 17 77 02", "98 11 17 77 02"),
+    ("Budget ₹2,40,000, call 98111 79126", "Budget ₹ (hidden), call (phone hidden)"),
 ]
 
 
@@ -1452,3 +1484,39 @@ async def test_a_new_record_made_from_shown_text_holds_the_real_text_or_is_refus
         json={"kind": "task", "subject": "Ask why it read (phone hidden)", "leadId": lid},
     )
     assert typed.status_code == 201 and typed.json()["subject"] == "Ask why it read (phone hidden)"
+
+
+async def test_with_phone_hidden_a_list_of_sizes_reads_as_typed_is_found_and_can_be_edited(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    subject = "Quote HDPE pipe dia 65 80 100 125 mm"
+    description = "Sizes 65 70 75 80 85 mm, count 60 80 100 120; call 98111 79126"
+    task = await client.post(
+        "/v1/activities",
+        headers=admin,
+        json={"kind": "task", "subject": subject, "description": description},
+    )
+    assert task.status_code == 201, task.text
+    seen = (await client.get(f"/v1/activities/{task.json()['id']}", headers=admin)).json()
+    assert seen["subject"] == subject
+    assert (
+        seen["description"] == "Sizes 65 70 75 80 85 mm, count 60 80 100 120; call (phone hidden)"
+    )
+    found = await client.get("/v1/activities", headers=admin, params={"q": "100 125"})
+    assert [a["id"] for a in found.json()] == [task.json()["id"]]
+    edit = await client.patch(
+        f"/v1/activities/{task.json()['id']}",
+        headers=admin,
+        json={"subject": subject + " - urgent"},
+    )
+    assert edit.status_code == 200 and edit.json()["subject"] == subject + " - urgent", edit.text
