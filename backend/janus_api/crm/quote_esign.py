@@ -38,6 +38,7 @@ from janus_api.core.security import now
 from janus_api.crm import price_book_schemas as ps
 from janus_api.crm import quote_schemas as qs
 from janus_api.crm import quotes, quotes_doc
+from janus_api.crm.attachments import remove_files_after_commit
 from janus_api.crm.price_book_models import CrmQuoteEsign, CrmQuoteSignature, CrmQuoteSignOtp
 from janus_api.crm.quote_models import CrmQuote, CrmQuoteEvent
 
@@ -309,7 +310,11 @@ async def _rebuild(db: AsyncSession, quote: CrmQuote, esign: CrmQuoteEsign) -> N
         raise ApiError(
             "pdf_failed", "The signed PDF could not be saved. Try again.", 503
         ) from error
+    replaced = esign.signed_pdf_key
     esign.signed_pdf_key, esign.signed_pdf_sha256, esign.updated_at = key, digest, now()
+    if replaced and replaced != key:
+        # The copy it replaces (the customer's signature alone) has no row left pointing at it.
+        remove_files_after_commit(db, quote.tenant_id, [replaced])
     await db.flush()
 
 

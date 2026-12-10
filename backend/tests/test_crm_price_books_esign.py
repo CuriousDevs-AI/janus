@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from janus_api.core import blobstore
+from janus_api.crm import attachments
 from janus_api.crm.quotes import today as ist_today
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
@@ -27,6 +28,7 @@ from tests.helpers import accept_new, invite, signup
 @pytest.fixture(autouse=True)
 def files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(blobstore, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", str(tmp_path))  # Removes stored files.
     return tmp_path
 
 
@@ -480,6 +482,10 @@ async def test_the_customer_signs_with_an_email_code_and_the_pdf_hash_matches(
         and c["originalPdfSha256"] == s["originalPdfSha256"]
     )
     assert c["canCountersign"] is False
+    # The customer-only copy it replaces, with their name, email, IP and signature, is removed.
+    assert [p.name for p in files.rglob("*-signed-*.pdf")] == [
+        f"v1-signed-{c['signedPdfSha256'][:12]}.pdf"
+    ]
     # The company's own countersignature stays with the person who signed.
     trail = (await client.get("/v1/audit/events?area=sales&limit=5", headers=owner.headers)).json()[
         "events"
