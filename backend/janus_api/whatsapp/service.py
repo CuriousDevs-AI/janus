@@ -687,6 +687,17 @@ async def messages(
     ]
 
 
+def refuse_hidden_markers(data: schemas.SendMessage, hidden: frozenset[str]) -> None:
+    """A message carrying what a field hidden from its sender reads as ("(phone hidden)": a
+    suggested reply written from the chat as they read it) is refused (422) before it is sent:
+    the customer would get the markers in place of the figures."""
+    texts = [("body", "Message", data.body), ("subject", "Subject", data.subject)]
+    texts += [("parameters", "Template value", value) for value in data.parameters]
+    for name, label, typed in texts:
+        if field_security.as_shown(typed, hidden):
+            raise field_security.hidden_text_refused(name, label, new=True)
+
+
 async def queue_message(
     db: AsyncSession,
     actor: Actor,
@@ -700,6 +711,7 @@ async def queue_message(
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", key):
         raise ApiError("idempotency_required", "Provide a stable Idempotency-Key.", 422)
     thread = await get_conversation(db, actor, conversation_id)
+    refuse_hidden_markers(data, await hidden_from(db, actor))
     # Serialize only this conversation while reserving the outgoing idempotency key.
     await db.refresh(thread, with_for_update=True)
     fingerprint = hashlib.sha256(json.dumps(data.model_dump(), sort_keys=True).encode()).hexdigest()

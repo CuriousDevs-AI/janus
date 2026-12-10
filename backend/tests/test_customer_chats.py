@@ -873,3 +873,64 @@ async def test_with_phone_hidden_chat_pushes_read_as_the_bell_does(
     [(user_id, message)] = await pushes()
     assert user_id == manager_id and message["title"].endswith("mentioned you")
     assert message["body"] == ("Note " * 39 + "(phone hidden) is the office")[:200]
+
+
+async def test_a_reply_with_hidden_value_markers_is_not_sent(
+    number: Number, mailbox: Mailbox
+) -> None:
+    """A reply carrying what a field hidden from its sender reads as (a suggested reply written
+    from the chat as they read it) is refused before it reaches the customer; someone with
+    nothing hidden sends the same words."""
+    client, owner = number.client, number.owner
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert hidden.status_code == 200, hidden.text
+    await number.customer_says("919811177723", "Call me on 98111 77723 about Rs 45,000")
+    chat_id = (await number.chat(owner.headers, "919811177723"))["id"]
+    manager_id = (await client.get("/v1/me", headers=manager)).json()["user"]["id"]
+    given = await client.patch(
+        f"/v1/whatsapp/conversations/{chat_id}/assign",
+        headers=owner.headers,
+        json={"userId": manager_id},
+    )
+    assert given.status_code == 200, given.text
+    url = f"/v1/whatsapp/conversations/{chat_id}/messages"
+
+    for i, body in enumerate(
+        ["Sure, we will call you on (phone hidden) today", "Yes, ₹ (hidden) is the price"]
+    ):
+        refused = await client.post(
+            url,
+            headers={**manager, "Idempotency-Key": f"markers-{i}"},
+            json={"kind": "text", "body": body},
+        )
+        assert refused.status_code == 422, refused.text
+        error = refused.json()["error"]
+        assert error["code"] == "text_has_hidden_values"
+        assert (
+            error["message"] == "Message: this text contains hidden values. Type it without them."
+        )
+    assert not await send_once(number.worker)
+    timeline = await number.timeline(owner.headers, chat_id)
+    assert [m["direction"] for m in timeline if m["direction"] != "system"] == ["inbound"]
+
+    # Their own words are sent; so are the same words from the Owner, who has nothing hidden.
+    for headers, key, body in (
+        (manager, "own-words", "Calling you now"),
+        (owner.headers, "owner-words", "Sure, we will call you on (phone hidden) today"),
+    ):
+        sent = await client.post(
+            url,
+            headers={**headers, "Idempotency-Key": key},
+            json={"kind": "text", "body": body},
+        )
+        assert sent.status_code == 202, sent.text
+        assert await send_once(number.worker)
