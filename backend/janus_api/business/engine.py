@@ -2628,6 +2628,11 @@ async def _describe_chat(
     return "Would save an AI summary of the chat as a note (the AI is not called in a test)"
 
 
+# Chat steps that save their text inside Janus (a note, a tag, a close): filled from the record's
+# own values, as `_saved_text` does. A message to the customer keeps to what the run person sees.
+CHAT_SAVES = frozenset({"add_chat_note", "tag_chat", "close_chat"})
+
+
 def _chat(action: str) -> Any:
     async def step(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         from janus_api.whatsapp import automation
@@ -2636,14 +2641,19 @@ def _chat(action: str) -> Any:
         if not isinstance(chat_id, int):
             raise StepError("missing_record", "This run is not about a chat.")
 
-        def fill(key: str, value: Any) -> Any:
+        def fill(key: str, value: Any, values: Values) -> Any:
             if isinstance(value, str) and value.strip():
-                return _fill(value, call.record.values, key)
+                return _fill(value, values, key)
             if isinstance(value, list):
-                return [fill(key, item) for item in value]
+                return [fill(key, item, values) for item in value]
             return value
 
-        filled = {key: fill(key, value) for key, value in call.config.items()}
+        # Filled as shown first, so a field hidden from the run person is still refused.
+        filled = {key: fill(key, value, call.record.values) for key, value in call.config.items()}
+        saved = filled
+        if action in CHAT_SAVES and call.record.kept:
+            inside = call.record.inside()
+            saved = {key: fill(key, value, inside) for key, value in call.config.items()}
         if call.test:
             if "leads:write" not in call.who.permissions:
                 raise StepError("forbidden", "The person this run acts for cannot work on chats.")
@@ -2654,10 +2664,11 @@ def _chat(action: str) -> Any:
                 action,
                 call.run.tenant_id,
                 chat_id,
-                filled,
+                saved,
                 call.who.user_id,
                 call.who.permissions,
                 call.run,
+                shown=filled,
             )
         except automation.ChatStepError as error:
             raise StepError(error.code, error.message) from error

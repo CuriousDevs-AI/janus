@@ -12,6 +12,7 @@ from janus_api.whatsapp import assist
 from janus_api.whatsapp.worker import run_once as send_once
 from janus_api.whatsapp.worker import sla_alert_once
 from tests.conftest import Mailbox
+from tests.helpers import accept_new, invite
 from tests.test_customer_chats import Number, _rep, _rotate, number  # noqa: F401, F811
 
 
@@ -216,3 +217,74 @@ async def test_chat_steps_need_a_chat_trigger(number: Number) -> None:
         f"/v1/business/automations/{made.json()['id']}/on", headers=number.owner.headers
     )
     assert on.status_code == 422 and "starts from a chat" in on.json()["error"]["message"]
+
+
+async def test_chat_steps_save_the_leads_own_text_and_say_it_as_the_runner_sees_it(
+    number: Number, mailbox: Mailbox
+) -> None:
+    """A note and a tag a chat workflow saves hold the lead's real text (each reader then sees it
+    through their own field access); the run says it as the person it acts as sees it."""
+    client, owner = number.client, number.owner
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"phone": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+    made = await client.post(
+        "/v1/business/automations",
+        headers=manager,
+        json={
+            "name": "Callers",
+            "trigger": {"type": "chat_message", "keyword": "price"},
+            "actions": [
+                {
+                    "id": "tag",
+                    "module": "crm_sales",
+                    "action": "tag_chat",
+                    "config": {"tagName": "{{lead.requirement}}"},
+                },
+                {
+                    "id": "note",
+                    "module": "crm_sales",
+                    "action": "add_chat_note",
+                    "config": {"note": "Lead {{lead.name}}"},
+                },
+            ],
+            "requiresApproval": False,
+        },
+    )
+    assert made.status_code == 201, made.text
+    workflow = made.json()["id"]
+    on = await client.post(f"/v1/business/automations/{workflow}/on", headers=manager)
+    assert on.status_code == 200, on.text
+    await number.customer_says("919800001009", "hello")
+    # The chat's own lead, named and described with a number, in the manager's reach.
+    row = await number.sql(
+        "SELECT lead_id FROM whatsapp_conversations WHERE tenant_id = :t", t=owner.tenant_id
+    )
+    await number.sql(
+        "UPDATE leads SET owner_id = NULL, requirement = 'Ring 98111 77724' WHERE id = :id",
+        id=row.lead_id,
+    )
+    await number.sql(
+        "UPDATE contacts SET name = 'Caller 98111 77723'"
+        " WHERE id = (SELECT contact_id FROM leads WHERE id = :id)",
+        id=row.lead_id,
+    )
+    await number.customer_says("919800001009", "What is the price?")
+    while await run_workflow_once(number.worker):
+        pass
+
+    runs = (await client.get(f"/v1/business/automations/{workflow}/runs", headers=manager)).json()
+    [run] = runs
+    assert run["status"] == "completed", run
+    assert run["steps"][0]["detail"] == "Tagged “Ring (phone hidden)”"
+    assert "98111" not in str(run["steps"])
+    chat = await number.chat(owner.headers, "919800001009")
+    assert [t["name"] for t in chat["tags"]] == ["Ring 98111 77724"]
+    rows = await number.timeline(owner.headers, chat["id"])
+    assert [r["body"] for r in rows if r["direction"] == "note"] == ["Lead Caller 98111 77723"]
