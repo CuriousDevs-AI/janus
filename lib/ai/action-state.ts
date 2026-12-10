@@ -16,9 +16,9 @@ export interface ActionOption { value: string | number; label: string }
 export interface ActionEditable { name: string; label: string; type: EditableType; value: FieldValue; options?: ActionOption[] }
 export interface ActionResult { recordKind: string; recordId: string | number; href: string; label: string }
 
-/** One proposed change, as the server keeps it. */
+/** One proposed change, as the server keeps it. Its id is text, like every id the API sends. */
 export interface ActionOut {
-  id: number;
+  id: string;
   kind: ActionKind | string;
   summary: string;
   fields: ActionField[];
@@ -140,12 +140,21 @@ export function editedPayload(
   return payload;
 }
 
+/**
+ * An action's id as the server sends it (a positive whole number as text), from whatever a saved
+ * answer or a reply holds: "67" and 67 both give "67"; anything else gives null.
+ */
+export function actionId(value: unknown): string | null {
+  const text = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
+  return typeof text === "string" && /^[1-9]\d*$/.test(text) ? text : null;
+}
+
 /** The proposal ids a saved answer keeps (its metadata), in order, without repeats. */
-export function savedProposalIds(meta: Record<string, unknown> | null | undefined): number[] {
-  const ids: number[] = [];
+export function savedProposalIds(meta: Record<string, unknown> | null | undefined): string[] {
+  const ids: string[] = [];
   const add = (value: unknown) => {
-    const id = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
-    if (typeof id === "number" && Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id);
+    const id = actionId(value);
+    if (id && !ids.includes(id)) ids.push(id);
   };
   const proposals = meta?.proposals;
   if (Array.isArray(proposals)) for (const item of proposals) add(item && typeof item === "object" ? (item as { id?: unknown }).id : item);
@@ -160,18 +169,30 @@ export function savedProposalIds(meta: Record<string, unknown> | null | undefine
 export function savedProposals(meta: Record<string, unknown> | null | undefined): ActionOut[] {
   const proposals = meta?.proposals;
   if (!Array.isArray(proposals)) return [];
-  return proposals.filter((item): item is ActionOut => Boolean(item) && typeof item === "object" && typeof (item as ActionOut).id === "number" && typeof (item as ActionOut).summary === "string")
-    .map((item) => ({ ...item, fields: item.fields ?? [], editable: item.editable ?? [] }));
+  return proposals.flatMap((item: Partial<ActionOut> | null) => {
+    const id = item && typeof item === "object" ? actionId(item.id) : null;
+    if (!item || !id || typeof item.summary !== "string") return [];
+    return [{ ...item, id, fields: item.fields ?? [], editable: item.editable ?? [] } as ActionOut];
+  });
 }
+
+/** Actions by their id, the later ones winning. */
+const byActionId = (actions: ActionOut[]) => new Map(actions.flatMap((action) => {
+  const id = actionId(action.id);
+  return id ? [[id, action] as const] : [];
+}));
 
 /** Replaces each action with its fresh copy from the server, keeping the order. */
 export function mergeActions(current: ActionOut[], fresh: ActionOut[]): ActionOut[] {
-  const byId = new Map(fresh.map((action) => [action.id, action]));
-  return current.map((action) => byId.get(action.id) ?? action);
+  const byId = byActionId(fresh);
+  return current.map((action) => {
+    const id = actionId(action.id);
+    return (id && byId.get(id)) || action;
+  });
 }
 
 /** The saved answer's actions: the fresh copies for its ids, else its own snapshots. */
-export function actionsForIds(ids: number[], snapshots: ActionOut[], fresh: ActionOut[]): ActionOut[] {
-  const byId = new Map([...snapshots, ...fresh].map((action) => [action.id, action]));
+export function actionsForIds(ids: string[], snapshots: ActionOut[], fresh: ActionOut[]): ActionOut[] {
+  const byId = byActionId([...snapshots, ...fresh]);
   return ids.map((id) => byId.get(id)).filter((action): action is ActionOut => Boolean(action));
 }

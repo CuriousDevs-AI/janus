@@ -25,7 +25,7 @@ interface AssistantItem { label: string; detail: string; href: string }
  * made; `needs` asks which record was meant. A kept answer also carries its proposals' ids. */
 interface AssistantAnswer {
   question: string; answer: string; mode: "rules" | "ai"; intent: string | null; items: AssistantItem[]; canAnswer: string[];
-  proposals?: ActionOut[]; needs?: ActionNeeds | null; proposalIds?: number[];
+  proposals?: ActionOut[]; needs?: ActionNeeds | null; proposalIds?: string[];
   /** The table (and chart) under the answer, worked out by Janus; kept with the answer. */
   report?: Report | null;
   /** "export this", "make a chart": done once when the answer arrives, never after a reload. */

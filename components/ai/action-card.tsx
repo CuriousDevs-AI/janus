@@ -34,7 +34,7 @@ const toServer = (field: ActionEditable, text: string): FieldValue => {
   return day && time ? companyTimeToIso(day, time.slice(0, 5)) : null;
 };
 
-async function decide(id: number, decision: "approve" | "reject", payload?: Record<string, FieldValue>): Promise<Reply> {
+async function decide(id: string, decision: "approve" | "reject", payload?: Record<string, FieldValue>): Promise<Reply> {
   try {
     const body = decision === "approve" ? JSON.stringify(payload && Object.keys(payload).length ? { payload } : {}) : undefined;
     const action = await api<ActionOut>(decision === "approve" ? `/ai/actions/${id}/approve` : `/ai/actions/${id}/reject`, { method: "POST", body });
