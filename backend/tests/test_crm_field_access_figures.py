@@ -285,3 +285,56 @@ async def test_morning_emails_leave_out_what_the_role_hides(
     assert "Won value: Hidden for your role" in managers
     # The Owner, on the same schedule, gets the figure.
     assert "Won value: ₹" in mails[owner.email]
+
+
+async def test_workflow_record_picker_follows_field_access(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "adm@example.com", "admin")
+    )
+    lead = await _lead(client, owner.headers, "Picker Buyer", "9000001101")
+    made = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=owner.headers,
+        json={"name": "Silk order ₹9,000 advance", "amount": "45000", "stage": "new"},
+    )
+    assert made.status_code == 200, made.text
+    deal = made.json()["id"]
+    item = {"description": "Silk", "quantity": "1", "unitPrice": "45000.00", "gstRate": 0}
+    added = await client.post(f"/v1/deals/{deal}/items", headers=owner.headers, json=item)
+    assert added.status_code == 201, added.text
+    quoted = await client.post(
+        f"/v1/deals/{deal}/quote", headers=owner.headers, json={"sameState": True}
+    )
+    assert quoted.status_code == 201, quoted.text
+
+    async def picker(who: H, kind: str, q: str = "") -> list[dict[str, str]]:
+        got = await client.get(f"/v1/business/automation-records?type={kind}&q={q}", headers=who)
+        assert got.status_code == 200, got.text
+        return list(got.json())
+
+    # Nothing hidden: amounts show and a phone finds its lead, as before.
+    assert "₹45,000" in (await picker(admin, "deal"))[0]["detail"]
+    assert "₹" in (await picker(admin, "quote"))[0]["detail"]
+    assert [r["label"] for r in await picker(admin, "lead", "9000001101")] == ["Picker Buyer"]
+
+    await _set(client, owner, "admin", {"amount": "hidden", "phone": "hidden"})
+
+    deals, quotes = await picker(admin, "deal"), await picker(admin, "quote")
+    assert deals[0]["label"] == "Silk order ₹ (hidden) advance"
+    assert deals[0]["detail"] == "new · Picker Buyer"
+    assert quotes[0]["detail"] in ("Draft", "Sent", "Accepted")
+    assert "₹ (hidden)" in quotes[0]["label"]
+    _no_money(str(deals + quotes))
+    # Neither a hidden phone nor a hidden figure in a name finds a record; the name still does.
+    assert await picker(admin, "lead", "9000001101") == []
+    assert await picker(admin, "deal", "9,000") == []
+    assert len(await picker(admin, "lead", "Picker")) == 1
+    assert len(await picker(admin, "deal", "Silk")) == 1
+
+    # The Owner sees everything as before.
+    assert "₹45,000" in (await picker(owner.headers, "deal"))[0]["detail"]
+    assert len(await picker(owner.headers, "lead", "9000001101")) == 1
+    assert len(await picker(owner.headers, "deal", "9,000")) == 1

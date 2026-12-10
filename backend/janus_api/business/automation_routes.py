@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from sqlalchemy import Select, and_, case, func, or_, select, update
+from sqlalchemy import Select, and_, case, false, func, or_, select, update
 
 from janus_api.audit.service import record
 from janus_api.auth.models import User
@@ -826,9 +826,21 @@ async def automation_records(
     q: Annotated[str, Query(max_length=80)] = "",
 ) -> list[schemas.RecordOption]:
     """Recent records of one kind, or those matching a search, to test a workflow on."""
+    from janus_api.crm import field_security
+
+    # The picker lists CRM records, so it follows the asker's field access as the CRM lists do.
+    with field_security.use(await field_security.policy_for(db, actor)):
+        return await _record_options(actor, db, type, q)
+
+
+async def _record_options(
+    actor: Actor, db: Db, type: schemas.RecordType, q: str
+) -> list[schemas.RecordOption]:
     from janus_api.crm.crm_access import crm_scope
+    from janus_api.crm.field_security import current, scrub_text, searchable, text_like
     from janus_api.crm.models import Contact, CrmQuote, Deal, Lead
 
+    hidden = current().hidden
     tenant_id = actor.session.tenant_id
     like = f"%{q.strip()}%"
     term = q.strip()
@@ -843,19 +855,19 @@ async def automation_records(
         if term:
             lead_query = lead_query.where(
                 or_(
-                    Contact.name.ilike(like),
-                    Contact.company.ilike(like),
-                    Contact.phone_e164.ilike(phone_like(term)),
+                    text_like(Contact.name, like),
+                    text_like(Contact.company, like),
+                    Contact.phone_e164.ilike(phone_like(term)) if searchable("phone") else false(),
                 )
             )
         return [
             schemas.RecordOption(
                 id=str(r.id),
-                label=r.name or "New lead",
+                label=scrub_text(r.name or "New lead", hidden),
                 detail=" · ".join(
                     x
                     for x in (
-                        r.company,
+                        r.company and scrub_text(r.company, hidden),
                         r.stage.capitalize(),
                         engine.SOURCE_LABELS.get(r.source, r.source),
                     )
@@ -872,13 +884,21 @@ async def automation_records(
             .where(Deal.tenant_id == tenant_id, *scope.deals())
         )
         if term:
-            deal_query = deal_query.where(or_(Deal.name.ilike(like), Contact.name.ilike(like)))
+            deal_query = deal_query.where(
+                or_(text_like(Deal.name, like), text_like(Contact.name, like))
+            )
         return [
             schemas.RecordOption(
                 id=str(r.id),
-                label=r.name,
+                label=scrub_text(r.name, hidden),
                 detail=" · ".join(
-                    x for x in (engine.rupees(r.amount), r.stage.replace("_", " "), r.contact) if x
+                    x
+                    for x in (
+                        engine.rupees(r.amount) if "amount" not in hidden else "",
+                        r.stage.replace("_", " "),
+                        r.contact and scrub_text(r.contact, hidden),
+                    )
+                    if x
                 ),
             )
             for r in (await db.execute(deal_query.order_by(Deal.id.desc()).limit(20))).all()
@@ -890,12 +910,21 @@ async def automation_records(
             .where(CrmQuote.tenant_id == tenant_id, *scope.deals())
         )
         if term:
-            quote_query = quote_query.where(or_(CrmQuote.number.ilike(like), Deal.name.ilike(like)))
+            quote_query = quote_query.where(
+                or_(CrmQuote.number.ilike(like), text_like(Deal.name, like))
+            )
         return [
             schemas.RecordOption(
                 id=str(r.id),
-                label=f"{r.number} · {r.name}",
-                detail=f"{engine.QUOTE_STATUS.get(r.status, r.status)} · {engine.rupees(r.total)}",
+                label=scrub_text(f"{r.number} · {r.name}", hidden),
+                detail=" · ".join(
+                    x
+                    for x in (
+                        engine.QUOTE_STATUS.get(r.status, r.status),
+                        engine.rupees(r.total) if "amount" not in hidden else "",
+                    )
+                    if x
+                ),
             )
             for r in (await db.execute(quote_query.order_by(CrmQuote.id.desc()).limit(20))).all()
         ]
