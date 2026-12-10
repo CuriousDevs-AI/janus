@@ -9,7 +9,7 @@ import io
 import httpx
 
 from tests.conftest import Mailbox
-from tests.helpers import accept_new, invite, signup
+from tests.helpers import accept_new, api_routes, invite, signup
 
 VISIT = {
     "name": "Site visit",
@@ -30,24 +30,13 @@ SHOWN = "FLS visit agreed ₹ (hidden) call (phone hidden)"
 
 def test_custom_record_routes_apply_field_access() -> None:
     """Records are field-secured; the object definitions and layouts beside them are settings."""
-    from collections.abc import Iterator
-
-    from fastapi.routing import APIRoute
-    from starlette.routing import BaseRoute
-
     from janus_api.crm.custom_objects_router import router
     from janus_api.crm.field_security import FieldSecureRoute
 
-    def walk(routes: list[BaseRoute]) -> Iterator[BaseRoute]:
-        for r in routes:
-            # An included router stays one entry, holding its own routes.
-            inner = getattr(r, "original_router", None)
-            yield from walk(inner.routes) if inner is not None else [r]
-
     routes = [
         r
-        for r in walk(router.routes)
-        if isinstance(r, APIRoute) and ("/records" in r.path or "/custom-records/" in r.path)
+        for path, r in api_routes(router.routes)
+        if "/records" in path or "/custom-records/" in path
     ]
     assert len(routes) == 8
     assert all(isinstance(r, FieldSecureRoute) for r in routes), [

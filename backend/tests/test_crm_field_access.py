@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import Mailbox
-from tests.helpers import accept_new, invite, signup
+from tests.helpers import accept_new, api_routes, invite, signup
 
 H = dict[str, str]
 
@@ -486,37 +486,43 @@ def test_every_change_key_of_a_hidden_field_reads_hidden() -> None:
 
 
 def test_every_crm_router_applies_field_access() -> None:
-    """A router serving CRM records applies the asker's field access (FieldSecureRoute), or says
-    here why it does not need to."""
-    from fastapi.routing import APIRoute
+    """A CRM route applies the asker's field access (FieldSecureRoute), or its path is listed here
+    with why it does not need to."""
+    import re
 
     from janus_api.crm.field_security import FieldSecureRoute
     from janus_api.main import app
 
     known_open = {
-        # Each person's own proposals; field rules are checked when one is made and approved.
-        "janus_api.crm.ai_actions_router",
-        # The field rules themselves, for whoever manages roles.
-        "janus_api.crm.field_security_router",
-        # Saved filters: no record values.
-        "janus_api.crm.views",
-        # Reports apply the asker's hidden fields in crm/report_builder.py.
-        "janus_api.crm.report_builder_router",
-        # Not yet field-secured (listed in T-crm-sales-54): tracked emails, scoring rules,
-        # notifications, custom records.
-        "janus_api.crm.email_tracking_router",
-        "janus_api.crm.scoring_router",
-        "janus_api.crm.notifications",
-        "janus_api.crm.custom_objects_router",
+        r"/v1/ai/actions(/.*)?": "each person's own proposals; field rules are checked when one "
+        "is made and when it is approved",
+        r"/v1/field-access(/.*)?": "the field rules themselves, for whoever manages roles",
+        r"/v1/crm/views(/.*)?": "saved filters: no record values",
+        r"/v1/crm/report-builder/.*": "reports apply the asker's hidden fields in "
+        "crm/report_builder.py",
+        r"/v1/custom-objects(/manage(/removed)?|/\{key\}(/restore|/purge)?)?": "object "
+        "definitions (names, fields, labels), not records; their records are secured",
+        r"/v1/page-layouts/\{record_type\}": "which fields a record page shows, not their values",
+        r"/v1/public/(quotes|email)/.*": "a customer's own quote, signature or tracked link, "
+        "by its token: no signed-in asker with a role",
+        # Not yet field-secured (T-crm-sales-54, T-crm-sales-121): left for triage.
+        r"/v1/email-tracking/.*": "tracked email subjects and links on a record",
+        r"/v1/notifications(/.*)?": "the bell's titles and texts",
+        r"/v1/crm/lead-scoring(/.*)?": "scoring settings (settings:manage); the preview names "
+        "the 10 most recent leads",
     }
-    plain = {
-        route.endpoint.__module__
-        for route in app.routes
-        if isinstance(route, APIRoute)
-        and route.endpoint.__module__.startswith("janus_api.crm")
-        and not isinstance(route, FieldSecureRoute)
-    }
-    assert plain <= known_open, sorted(plain - known_open)
+    crm = [
+        (path, r)
+        for path, r in api_routes(app.routes)
+        if r.endpoint.__module__.startswith("janus_api.crm")
+    ]
+    # So the guard cannot pass by finding nothing, as it did while it read only app.routes.
+    assert sum(isinstance(r, FieldSecureRoute) for _, r in crm) > 200, len(crm)
+    plain = [path for path, r in crm if not isinstance(r, FieldSecureRoute)]
+    unlisted = {p for p in plain if not any(re.fullmatch(k, p) for k in known_open)}
+    assert not unlisted, sorted(unlisted)
+    stale = [k for k in known_open if not any(re.fullmatch(k, p) for p in plain)]
+    assert not stale, stale
 
 
 async def test_a_hidden_owner_stays_hidden_in_sequence_enrolments_and_previews(

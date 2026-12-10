@@ -1,6 +1,9 @@
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import httpx
+from fastapi.routing import APIRoute
+from starlette.routing import BaseRoute
 
 from tests.conftest import Mailbox
 
@@ -81,3 +84,15 @@ async def accept_new(client: httpx.AsyncClient, token: str) -> dict[str, str]:
     )
     assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def api_routes(routes: Sequence[BaseRoute], prefix: str = "") -> Iterator[tuple[str, APIRoute]]:
+    """Every API route under `routes`, with its full path. FastAPI keeps an included router as
+    one entry holding the router and its prefix (`include_context`), so a loop over `app.routes`
+    alone finds none of its routes, and a nested route's own `path` lacks that prefix."""
+    for route in routes:
+        included = getattr(route, "include_context", None)
+        if included is not None:
+            yield from api_routes(included.included_router.routes, prefix + included.prefix)
+        elif isinstance(route, APIRoute):
+            yield prefix + route.path, route
