@@ -1587,8 +1587,8 @@ async def queue(db: AsyncSession, who: Who, everyone: bool) -> list[s.QueueItem]
         s.QueueItem(
             activityId=str(a.id),
             kind="call" if a.kind == "call" else "task",
-            subject=field_security.task_text(a)[0],
-            instructions=field_security.task_text(a)[1] or "",
+            subject=subject,
+            instructions=instructions or "",
             priority=a.priority,
             dueAt=a.due_at,
             overdue=bool(a.due_at and a.due_at < moment),
@@ -1608,6 +1608,7 @@ async def queue(db: AsyncSession, who: Who, everyone: bool) -> list[s.QueueItem]
             assignedName=names.get(a.assigned_to or 0),
         )
         for a, x, e, name, c in rows
+        for subject, instructions in [field_security.task_text(a)]
     ]
 
 

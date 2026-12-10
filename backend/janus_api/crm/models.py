@@ -297,14 +297,19 @@ class Activity(Base):
             "source IN ('manual', 'follow_up', 'sequence', 'automation', 'ai', 'import')",
             name="ck_crm_activities_source",
         ),
+        CheckConstraint(
+            "jsonb_typeof(owner_hidden_text) = 'object'",
+            name="ck_crm_activities_owner_hidden_text",
+        ),
     )
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
     kind: Mapped[str] = mapped_column(String(20))
     subject: Mapped[str] = mapped_column(String(500), default="", server_default="")
     description: Mapped[str] = mapped_column(Text, default="", server_default="")
     # Its subject and description as they read with Owner hidden, when they were written with
-    # the owner's name, email or phone ({{owner.*}} in a sequence step; migration 0570).
-    owner_hidden_text: Mapped[dict[str, str] | None] = mapped_column(JSONB)
+    # the owner's name, email or phone ({{owner.*}} in a sequence step or workflow; migration
+    # 0570). None is SQL NULL: no copy (0571).
+    owner_hidden_text: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
     lead_id: Mapped[int | None] = mapped_column(BigInteger)
     deal_id: Mapped[int | None] = mapped_column(BigInteger)
     contact_id: Mapped[int | None] = mapped_column(BigInteger)

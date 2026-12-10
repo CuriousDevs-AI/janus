@@ -422,3 +422,98 @@ async def test_a_hidden_owner_is_hidden_in_call_step_text_and_the_queue(
     assert sent is not None
     assert sent.payload["data"]["task"]["subject"] == "Call Kiran Textiles for (owner hidden)"
     assert "assignedTo" not in sent.payload["data"]["task"]
+
+
+async def test_a_task_keeps_its_owner_hidden_text_through_edits_follow_ups_and_search(
+    kit: Kit, mailbox: Mailbox
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    client, owner = kit.client, kit.owner
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "admin")
+    put = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"owner": "hidden"}}
+    )
+    assert put.status_code == 200, put.text
+    await kit.sql("UPDATE users SET name = 'Kiran' WHERE email = :e", e=owner.email)
+    first, second = (
+        await kit.lead("Kiran Textiles", "9811166602"),
+        await kit.lead("Asha", "9811166603"),
+    )
+    seq = await kit.sequence(
+        [{"kind": "call", "config": {"subject": "Call {{contact.full_name}} for {{owner.name}}"}}]
+    )
+    plain = await kit.sequence(
+        [{"kind": "call", "config": {"subject": "Call {{contact.full_name}}"}}], name="Plain"
+    )
+    await kit.enroll(seq["id"], first["id"])
+    await kit.enroll(plain["id"], second["id"])
+    assert await _drain(kit) == 2
+    masked = await kit.sql(
+        "SELECT id FROM crm_activities WHERE lead_id = :l AND source = 'sequence'",
+        l=int(first["id"]),
+    )
+    # A task written with nothing about the owner has no copy: SQL NULL, not a JSON null.
+    none = await kit.sql(
+        "SELECT owner_hidden_text IS NULL AS empty FROM crm_activities"
+        " WHERE lead_id = :l AND source = 'sequence'",
+        l=int(second["id"]),
+    )
+    assert none.empty
+
+    async def subject(who: dict[str, str], activity: int) -> str:
+        got = await client.get(f"/v1/activities/{activity}", headers=who)
+        assert got.status_code == 200, got.text
+        return str(got.json()["subject"])
+
+    # The owner's form save (same subject and description, a new due date) keeps the copy.
+    task = (await client.get(f"/v1/activities/{masked.id}", headers=owner.headers)).json()
+    saved = await client.patch(
+        f"/v1/activities/{masked.id}",
+        headers=owner.headers,
+        json={
+            "subject": task["subject"],
+            "description": task["description"],
+            "dueAt": (datetime.now(IST) + timedelta(days=2)).isoformat(),
+            "priority": "high",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert await subject(admin, masked.id) == "Call Kiran Textiles for (owner hidden)"
+    assert await subject(owner.headers, masked.id) == "Call Kiran Textiles for Kiran"
+
+    # Search matches the text each person reads.
+    async def found(who: dict[str, str], q: str) -> list[str]:
+        got = await client.get("/v1/activities", headers=who, params={"q": q, "scope": "all"})
+        assert got.status_code == 200, got.text
+        return [a["id"] for a in got.json()]
+
+    assert await found(admin, "for Kiran") == []
+    assert await found(admin, "for (owner hidden)") == [str(masked.id)]
+    assert await found(owner.headers, "for Kiran") == [str(masked.id)]
+
+    # A follow-up with no subject of its own takes this one's with its copy.
+    done = await client.post(
+        f"/v1/activities/{masked.id}/complete",
+        headers=owner.headers,
+        json={"outcome": "connected", "next": {"kind": "call"}},
+    )
+    assert done.status_code == 200, done.text
+    after = int(done.json()["nextActivityId"])
+    assert await subject(admin, after) == "Call Kiran Textiles for (owner hidden)"
+    assert await subject(owner.headers, after) == "Call Kiran Textiles for Kiran"
+
+    # The owner rewriting the subject drops its copy, as SQL NULL.
+    changed = await client.patch(
+        f"/v1/activities/{after}", headers=owner.headers, json={"subject": "Call Kiran Textiles"}
+    )
+    assert changed.status_code == 200, changed.text
+    assert await subject(admin, after) == "Call Kiran Textiles"
+    gone = await kit.sql(
+        "SELECT owner_hidden_text IS NULL AS empty FROM crm_activities WHERE id = :i", i=after
+    )
+    assert gone.empty

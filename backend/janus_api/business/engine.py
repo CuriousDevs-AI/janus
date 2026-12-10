@@ -1725,6 +1725,16 @@ def subject_of(record_obj: Record, trigger_type: str) -> str:
     return next(iter(record_obj.labels.values()), "Started by hand")
 
 
+def _owner_hidden(values: Values) -> Values:
+    """`values` as someone with Owner hidden reads them: each record's owner "(owner hidden)"."""
+    from janus_api.crm.field_security import HIDDEN_WORDS
+
+    return {
+        group: {**fields, "owner": HIDDEN_WORDS["owner"]} if fields.get("owner") else fields
+        for group, fields in values.items()
+    }
+
+
 def _fill(template: object, values: Values, field_name: str) -> str:
     if not isinstance(template, str) or not template.strip():
         raise StepError("missing_config", f"Set “{field_name}” in this step's configuration.")
@@ -2315,6 +2325,9 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             "invalid_config", "Set “activityType” to call, meeting, email, task or note."
         )
     subject = _fill(call.config.get("subject"), call.record.values, "subject")[:500]
+    # As someone with Owner hidden reads it: written with {{lead.owner}}/{{deal.owner}} hidden.
+    values = _owner_hidden(call.record.values)
+    owner_hidden = _fill(call.config.get("subject"), values, "subject")[:500]
     lead = await db.scalar(
         select(Lead).where(Lead.tenant_id == call.run.tenant_id, Lead.id == lead_id)
     )
@@ -2341,6 +2354,7 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             tenant_id=call.run.tenant_id,
             kind=kind,
             subject=subject,
+            owner_hidden_text={"subject": owner_hidden} if owner_hidden != subject else None,
             lead_id=lead_id,
             deal_id=deal_id,
             contact_id=lead.contact_id,

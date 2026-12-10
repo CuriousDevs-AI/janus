@@ -317,7 +317,8 @@ async def list_activities(
         q_base = q_base.where(Activity.due_at < to_date)
     if q:
         pattern = f"%{q}%"
-        q_base = q_base.where(field_security.text_like(Activity.subject, pattern))
+        subject = field_security.task_text_column(Activity, "subject")
+        q_base = q_base.where(field_security.text_like(subject, pattern))
 
     # Keyset pagination on (due_at NULLS LAST, id); "done" pages on (completed_at DESC, id DESC).
     # The cursor is "<iso timestamp or null>,<id>" taken from the last row of the previous page.
@@ -846,8 +847,9 @@ async def update_activity(
     hidden = field_security.current().hidden
     for key in ("subject", "description"):
         sent = getattr(data, key) if key in fields else None
-        # Text as this person was shown it, sent back with the form, keeps the stored text.
-        if sent is None or field_security.as_shown(sent, hidden):
+        # Text as this person was shown it, sent back with the form, keeps the stored text, and
+        # so does the stored text sent back unchanged (the form sends both with every edit).
+        if sent is None or field_security.as_shown(sent, hidden) or sent.strip() == getattr(a, key):
             continue
         setattr(a, key, sent.strip())
         if a.owner_hidden_text and key in a.owner_hidden_text:
@@ -946,10 +948,14 @@ async def complete_activity(
             lead.last_activity_at = now()
 
     if data.next:
+        # With no subject of its own, the follow-up takes this one's, with its Owner-hidden copy.
+        same = not data.next.subject
+        copy = (a.owner_hidden_text or {}).get("subject") if same else None
         next_a = Activity(
             tenant_id=tenant_id,
             kind=data.next.kind,
-            subject=data.next.subject.strip() if data.next.subject else a.subject,
+            subject=a.subject if same else data.next.subject.strip(),
+            owner_hidden_text={"subject": copy} if copy else None,
             description="",
             lead_id=a.lead_id,
             deal_id=a.deal_id,

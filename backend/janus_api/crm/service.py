@@ -38,7 +38,7 @@ from janus_api.core.money import inr_exact, rupees_to_paise
 from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, schemas
-from janus_api.crm.field_security import safe_sort, searchable, text_like
+from janus_api.crm.field_security import safe_sort, searchable, task_text_column, text_like
 from janus_api.crm.models import (
     Activity,
     Contact,
@@ -758,7 +758,7 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
                 Activity.lead_id == Lead.id,
                 Activity.kind == "note",
                 Activity.deleted_at.is_(None),
-                text_like(Activity.description, pattern),
+                text_like(task_text_column(Activity, "description"), pattern),
             )
             .exists()
         )

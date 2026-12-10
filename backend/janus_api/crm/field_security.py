@@ -17,8 +17,9 @@ One place decides and enforces it, so no screen can forget:
   names, requirements, timelines, AI and report text) has it read as hidden (`scrub_text`), the
   same on every response, list, 360 page, export, search (`text_like`), webhook and workflow value
   (`redact_all`). Nothing hidden: text reads as typed. Owner hidden: only the text a sequence step
-  wrote from {{owner.*}} (`task_text`); names are never searched for. Text sent back as it was
-  shown (`as_shown`) never replaces the stored text (`keep_stored_text`).
+  or a workflow wrote from {{owner.*}} (`task_text`, searched as `task_text_column`); names
+  are never searched for. Text sent back as it was shown (`as_shown`) never replaces the stored
+  text (`keep_stored_text`).
 - Sales Analytics and the forecast lose their money figures with Deal value hidden (counts stay),
   and a sort by a hidden field falls back to the list's usual order (`safe_sort`). Claiming a lead
   needs an Owner field the asker may change (`refuse_claim`).
@@ -673,6 +674,15 @@ def task_text(a: "Activity", hidden: frozenset[str] | None = None) -> tuple[str,
     hidden = current().hidden if hidden is None else hidden
     masked = (a.owner_hidden_text or {}) if "owner" in hidden else {}
     return masked.get("subject", a.subject), masked.get("description", a.description)
+
+
+def task_text_column(activity: Any, part: Literal["subject", "description"]) -> Any:
+    """A task's subject or description column as the asker reads it (`task_text` in SQL), for
+    searches: with Owner hidden, its Owner-hidden copy where it has one."""
+    stored = getattr(activity, part)
+    if "owner" not in current().hidden:
+        return stored
+    return func.coalesce(activity.owner_hidden_text[part].astext, stored)
 
 
 # The asker's policy on their request's session, for `keep_stored_text` (set by `FieldSecureRoute`).

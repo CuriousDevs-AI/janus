@@ -345,7 +345,9 @@ def _record_text(call: StepCall) -> str:
         if group in ("workflow",):
             continue
         for key, value in values.items():
-            if key == "id" or value in (None, ""):
+            # The owner's name is left out: what the model writes becomes task and note text,
+            # which people with Owner hidden read.
+            if key in ("id", "owner") or value in (None, ""):
                 continue
             lines.append(f"{group}.{key}: {str(value)[:1500]}")
     body = "\n".join(lines)[:MAX_TEXT]
@@ -1105,7 +1107,8 @@ async def _read(db: AsyncSession, call: StepCall, args: dict[str, Any]) -> Any:
     """Read tools, always inside the publisher's reach and without the fields hidden from them."""
     from janus_api.crm.field_security import redact_all
 
-    return redact_all(await _read_all(db, call, args), call.record.hidden)
+    # Without owners, as the record text (`_record_text`).
+    return redact_all(await _read_all(db, call, args), call.record.hidden | {"owner"})
 
 
 async def _read_all(db: AsyncSession, call: StepCall, args: dict[str, Any]) -> Any:

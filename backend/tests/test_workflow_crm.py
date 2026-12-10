@@ -370,6 +370,47 @@ async def test_a_task_step_reached_after_the_deal_is_decided_adds_no_task(
     ]
 
 
+async def test_a_task_step_written_with_the_owner_keeps_a_copy_without_them(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    await _flow(
+        client,
+        owner.headers,
+        "Call new leads",
+        {"type": "lead_created"},
+        [
+            _step(
+                "named",
+                "create_activity",
+                {"activityType": "call", "subject": "Call {{lead.name}} for {{lead.owner}}"},
+            ),
+            _step(
+                "plain",
+                "create_activity",
+                {"activityType": "task", "subject": "Send {{lead.name}} the list"},
+            ),
+        ],
+    )
+    lead = await _lead(client, owner, "owner-copy-1")
+    assert await _drain(worker) == 1
+    rows = await _sql(
+        admin_engine,
+        "SELECT kind, subject, owner_hidden_text FROM crm_activities WHERE lead_id = :id"
+        " AND source = 'automation' ORDER BY id",
+        id=int(lead["id"]),
+    )
+    [(_, subject, copy), plain] = rows
+    assert subject.startswith("Call Buyer owner-copy-1 for ") and "(owner hidden)" not in subject
+    # Someone with Owner hidden reads the step's text with {{lead.owner}} hidden; a text that
+    # does not name the owner has no copy (SQL NULL).
+    assert copy == {"subject": "Call Buyer owner-copy-1 for (owner hidden)"}
+    assert plain == ("task", "Send Buyer owner-copy-1 the list", None)
+
+
 async def test_deal_triggers_give_the_deal_and_its_lead(
     client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
 ) -> None:
