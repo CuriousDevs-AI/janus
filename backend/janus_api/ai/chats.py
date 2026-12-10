@@ -58,7 +58,14 @@ async def save_turn(
     answer: str,
     meta: dict[str, Any] | None = None,
 ) -> None:
-    """Keeps one question and its answer in this person's chat for the workspace."""
+    """Keeps one question and its answer in this person's chat for the workspace, with the CRM
+    fields their role hides now: a model's answer reads as given only while no other is hidden
+    from them (`crm.saved_turn`)."""
+    # Here, not at the top: the CRM's field access reads auth, which this module is loaded before.
+    from janus_api.crm import overview as crm
+
+    hidden = await crm.hidden_for(db, tenant_id, user_id)
+    meta = {**(meta or {}), crm.HIDDEN_WHEN_ANSWERED: sorted(hidden)}
     chat = await _conversation(db, tenant_id, user_id, workspace, create=True)
     assert chat is not None
     db.add(AIMessage(conversation_id=chat.id, tenant_id=tenant_id, role="user", content=question))
@@ -68,7 +75,7 @@ async def save_turn(
             tenant_id=tenant_id,
             role="assistant",
             content=answer,
-            metadata_=meta or {},
+            metadata_=meta,
         )
     )
     chat.updated_at = now()

@@ -1015,6 +1015,46 @@ def chat_turn(turn: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
     return dict(_scrub_all({**turn, "meta": meta}, hidden))
 
 
+# A model's answer is kept with the fields hidden from its asker when it was given (a saved chat
+# turn's meta under this key; a Portfolio question's own column). Free text can't be read field by
+# field (a deal's value may be a bare number), so once a field the model was given is hidden from
+# the reader, the answer is not shown, only this.
+HIDDEN_WHEN_ANSWERED = "hiddenWhenAnswered"
+ASK_AGAIN = (
+    "This answer was given with access you no longer have. Ask again to see it with your current"
+    " access."
+)
+
+
+def hidden_since(hidden: frozenset[str], then: Any) -> bool:
+    """Whether a field is hidden from this reader now that was not when a model answer was given
+    (`then`, the fields recorded with it; none recorded, as before the record was kept, is none)."""
+    kept = {f for f in then if isinstance(f, str)} if isinstance(then, list) else set()
+    return bool(hidden - kept)
+
+
+def saved_turn(turn: dict[str, Any], hidden: frozenset[str]) -> tuple[dict[str, Any], bool]:
+    """A saved chat turn (ai/chats) without its record of what was hidden when it was answered,
+    and whether it is a model's answer read as it was given. Janus rules' answers are marked (the
+    CRM chat's `mode` "rules"; a page keeps its rules answer with its `rows`); any other turn may
+    be a model's words, and given before a field was hidden from this reader it reads as
+    `ASK_AGAIN`. What Janus worked out itself under it (report, links) stays, read as usual."""
+    meta = dict(turn.get("meta") or {})
+    then = meta.pop(HIDDEN_WHEN_ANSWERED, None)
+    if meta.get("mode") == "rules" or "rows" in meta:
+        return {**turn, "meta": meta}, False
+    if hidden_since(hidden, then):
+        return {**turn, "answer": ASK_AGAIN, "meta": meta}, False
+    return {**turn, "meta": meta}, True
+
+
+def chat_as_read(turns: list[dict[str, Any]], hidden: frozenset[str]) -> list[dict[str, Any]]:
+    """The CRM assistant's saved turns as this reader may read them now (`saved_turn`), each as
+    its answer reads live (`chat_turn`)."""
+    kept = [saved_turn(turn, hidden)[0] for turn in turns]
+    return [chat_turn(turn, hidden) for turn in kept] if hidden else kept
+
+
 def read_outside_crm(data: Any, hidden: frozenset[str]) -> Any:
     """`data` (dicts and lists, any depth) written outside the CRM with every text as this reader
     may see it (`outside_crm`). Keys and figures that are not text stay."""

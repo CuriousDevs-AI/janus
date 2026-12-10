@@ -561,6 +561,7 @@ async def ask(
                 {int(company.id) for company in view.companies}
                 | {tenant for asked in history for tenant in asked.company_ids}
             ),
+            hidden_when_asked={str(t): sorted(fields) for t, fields in hidden.items()},
             cost_usd=result.usage.costUsd,
         )
         db.add(row)
@@ -626,24 +627,32 @@ async def _hidden(
 
 
 def _as_read(row: PortfolioQuestion, hidden: dict[int, frozenset[str]]) -> schemas.AskOut:
-    """A kept question and answer as this person may read it now. It is stored as answered, so a
-    field their role hides in any company it drew on since (a deal's value, a phone) reads as
-    hidden, as a live answer would leave it out; the books' figures stay."""
-    shut = frozenset().union(*(hidden.get(tenant, frozenset()) for tenant in row.company_ids))
+    """A kept question and answer as this person may read it now. The model was given every
+    company's figures under the CRM fields their role hid there then (`hidden_when_asked`), and
+    its words can't be read field by field: once a field is hidden in any company it drew on that
+    was not then, the answer and the facts it cited (a report's bare figures among them) read as
+    `crm.ASK_AGAIN`. Otherwise it reads as given, a phone or email hidden from them read as
+    hidden."""
+    then = row.hidden_when_asked or {}
+    since = any(
+        crm.hidden_since(hidden.get(tenant, frozenset()), then.get(str(tenant)))
+        for tenant in row.company_ids
+    )
     out = schemas.AskOut(
         id=str(row.id),
         question=row.question,
-        answer=row.answer,
+        answer=crm.ASK_AGAIN if since else row.answer,
         model=row.model,
-        sources=[schemas.Source.model_validate(s) for s in row.sources],
+        sources=[] if since else [schemas.Source.model_validate(s) for s in row.sources],
         grounded=bool(row.sources),
         costUsd=str(row.cost_usd) if row.cost_usd is not None else None,
         suggested=[],
         createdAt=row.created_at.isoformat(),
     )
-    if not shut:
+    shut = frozenset().union(*(hidden.get(tenant, frozenset()) for tenant in row.company_ids))
+    if since or not shut - {"amount"}:
         return out
-    return schemas.AskOut.model_validate(crm.read_outside_crm(out.model_dump(), shut))
+    return schemas.AskOut.model_validate(crm.read_outside_crm(out.model_dump(), shut - {"amount"}))
 
 
 async def history(

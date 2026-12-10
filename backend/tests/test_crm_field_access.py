@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from janus_api.crm.field_security import ASK_AGAIN
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, api_routes, invite, signup
 
@@ -1697,17 +1698,28 @@ async def test_saved_janus_chats_read_with_the_readers_field_access(
             "asOf": "2026-12-10T10:00:00Z",
         }
 
+    # Janus rules' answers, kept by the page with their rows.
     business_turns = [
-        ("Who is Ravi?", "Ravi 98111 79142 owes ₹45,000", {}),
+        ("Who is Ravi?", "Ravi 98111 79142 owes ₹45,000", {"rows": []}),
         (
             "Top customers",
             "Your top customer by sales before GST: Ravi 98111 79142 with ₹3.7L.",
-            {"report": report("top_customers", "sales")},
+            {"rows": [], "report": report("top_customers", "sales")},
         ),
         (
             "Pipeline",
             "Open deals: 3 worth ₹18.2L; customers owe ₹45,000. ₹2L won this month.",
-            {"report": report("stages", "value")},
+            {"rows": [], "report": report("stages", "value")},
+        ),
+        # A model's answer, its deal values as plain figures; what it says was hidden is ignored.
+        (
+            "Sales by stage",
+            "| New | 27 | 1,602,799.5 |\n\nNegotiation holds ₹1.5L.",
+            {
+                "model": "gpt-4o-mini (openai)",
+                "report": report("stages", "value"),
+                "hiddenWhenAnswered": ["amount", "phone"],
+            },
         ),
     ]
     for question, answer, meta in business_turns:
@@ -1746,6 +1758,20 @@ async def test_saved_janus_chats_read_with_the_readers_field_access(
     assert [c["key"] for c in stages["columns"]] == ["name", "n"]
     assert "value" not in stages["rows"][0] and "value" not in stages["totals"]
     assert stages["chart"]["y"] == "n"
+    # The model was given deal values then: its words are not shown, Janus's report is.
+    assert business[3]["answer"] == ASK_AGAIN
+    assert business[3]["meta"]["report"] == stages
+    assert "hiddenWhenAnswered" not in json.dumps(business + chat)
+    # A model's answer given under the same access reads as given (a phone hidden still is).
+    given = "Sales ₹3.7L from 2 won deals. Call Ravi 98111 79142."
+    kept = await client.post(
+        "/v1/ai/chats/business",
+        headers=admin,
+        json={"question": "Sales?", "answer": given, "meta": {"model": "gpt-4o-mini (openai)"}},
+    )
+    assert kept.status_code == 204, kept.text
+    later = (await saved(admin, "business"))[4]
+    assert later["answer"] == "Sales ₹3.7L from 2 won deals. Call Ravi (phone hidden)."
     # A choice from the saved chat still picks its record.
     again = next(c for c in which["choices"] if f"lead #{ids[0]}" in c["value"])
     picked = await ask(admin, again["value"])
@@ -1755,6 +1781,36 @@ async def test_saved_janus_chats_read_with_the_readers_field_access(
     # Nothing is hidden from the Owner: their own chat reads as written.
     await ask(owner.headers, "Create a task to call Ravi tomorrow at 11")
     assert phone in json.dumps(await saved(owner.headers), ensure_ascii=False)
+
+
+def test_a_crm_model_answer_given_before_a_field_was_hidden_reads_as_ask_again() -> None:
+    from janus_api.crm.field_security import chat_as_read
+
+    report = {
+        "columns": [{"key": "name", "type": "text"}, {"key": "won", "type": "money"}],
+        "rows": [{"name": "Acme", "won": 45000}],
+    }
+    items = [{"label": "Acme", "detail": "2 deals", "href": "/deals/7"}]
+
+    def turn(mode: str, then: list[str] | None) -> dict[str, Any]:
+        meta = {"mode": mode, "report": report, "items": items, "hiddenWhenAnswered": then}
+        return {"id": "1", "question": "Pipeline?", "answer": "Acme 1,602,799.5", "meta": meta}
+
+    hidden = frozenset({"amount"})
+    old, before, same, rules = chat_as_read(
+        [turn("ai", None), turn("ai", []), turn("ai", ["amount"]), turn("rules", [])], hidden
+    )
+    assert old["answer"] == before["answer"] == ASK_AGAIN
+    # A turn not marked as Janus rules may be a model's words.
+    unmarked = {"id": "2", "question": "Pipeline?", "answer": "Acme 1,602,799.5", "meta": {}}
+    assert chat_as_read([unmarked], hidden)[0]["answer"] == ASK_AGAIN
+    assert before["meta"]["items"] == items and before["meta"]["report"]["columns"] == [
+        {"key": "name", "type": "text"}
+    ]
+    assert same["answer"] == rules["answer"] == "Acme 1,602,799.5"
+    assert all("hiddenWhenAnswered" not in t["meta"] for t in (old, before, same, rules))
+    # Nothing hidden from the reader (the Owner): every answer reads as written.
+    assert chat_as_read([turn("ai", None)], frozenset())[0]["answer"] == "Acme 1,602,799.5"
 
 
 def test_a_saved_chat_report_loses_its_hidden_columns_and_the_saved_copy_stays() -> None:
