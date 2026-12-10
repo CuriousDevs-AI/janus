@@ -737,23 +737,38 @@ def keep_stored_text(session: Session, _context: Any, _instances: Any) -> None:
             if not (history.added and history.deleted):
                 continue
             sent, stored = history.added[0], history.deleted[0]
-            if not (isinstance(sent, str) and as_shown(sent, policy.hidden)):
+            if not isinstance(sent, str):
                 continue
-            if (
-                isinstance(stored, str)
-                and sent.strip() == scrub_text(stored, policy.hidden).strip()
-            ):
-                setattr(row, attr.key, stored)
-                continue
-            raise hidden_text_refused(attr.key)
+            kept = kept_text(attr.key, sent, stored, policy.hidden)
+            if kept is not sent:
+                setattr(row, attr.key, kept)
 
 
-def hidden_text_refused(name: str) -> ApiError:
-    """A changed text that still carries a hidden field's marker (`keep_stored_text`)."""
+def kept_text(
+    name: str, sent: Any, stored: Any, hidden: frozenset[str], label: str | None = None
+) -> Any:
+    """What a text (or list of texts) sent in place of `stored` saves as (`keep_stored_text`): the
+    stored value when sent back exactly as its writer was shown it (`scrub_text`), as sent when it
+    carries no hidden marker; changed with a marker, it is refused (`hidden_text_refused`)."""
+    items = sent if isinstance(sent, list) else [sent]
+    if not any(isinstance(i, str) and as_shown(i, hidden) for i in items):
+        return sent
+    shown = _scrub_all(stored, hidden)
+    if isinstance(sent, str) and isinstance(shown, str):
+        if sent.strip() == shown.strip():
+            return stored
+    elif sent == shown:
+        return stored
+    raise hidden_text_refused(name, label)
+
+
+def hidden_text_refused(name: str, label: str | None = None) -> ApiError:
+    """A changed text that still carries a hidden field's marker (`keep_stored_text`), named by
+    its `label` or, without one, its key ("company_name" reads "Company name")."""
     return ApiError(
         "text_has_hidden_values",
-        f"{name.replace('_', ' ').capitalize()}: this text contains hidden values, so it can't "
-        "be edited here. Ask someone who can see them.",
+        f"{label or name.replace('_', ' ').capitalize()}: this text contains hidden values, so "
+        "it can't be edited here. Ask someone who can see them.",
         422,
         detail={"field": name},
     )

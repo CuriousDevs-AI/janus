@@ -1,7 +1,8 @@
 """Custom records follow field access like every CRM record: for someone with Deal value and Phone
 hidden, record text reads scrubbed in the list, record, related panel, picker and export, search
 does not find a hidden figure, the lookup picker neither shows nor matches a hidden phone, a field
-keyed like a hidden one is left out, and saving what they were shown keeps what was stored."""
+keyed like a hidden one is left out, and saving what they were shown keeps what was stored while
+a changed text still carrying a hidden marker is refused."""
 
 import csv
 import io
@@ -136,6 +137,17 @@ async def test_custom_records_follow_hidden_fields(
         f"/v1/custom-objects/site_visit/records/{rid}", headers=admin, json={"values": back}
     )
     assert saved.status_code == 200, saved.text
+    assert saved.json()["updatedAt"] == item["updatedAt"]  # nothing changed, no "Changed by"
+    # A changed text still carrying a hidden marker is refused, as on tasks, leads and deals.
+    edited = await client.patch(
+        f"/v1/custom-objects/site_visit/records/{rid}",
+        headers=admin,
+        json={"values": {"visit_title": f"{SHOWN} - moved to Monday"}},
+    )
+    assert edited.status_code == 422, edited.text
+    error = edited.json()["error"]
+    assert error["code"] == "text_has_hidden_values" and error["detail"] == {"field": "visit_title"}
+    assert error["message"].startswith("Visit: this text contains hidden values")
     refused = await client.patch(
         f"/v1/custom-objects/site_visit/records/{rid}",
         headers=admin,
@@ -153,3 +165,11 @@ async def test_custom_records_follow_hidden_fields(
     assert picked == [
         {"id": lead_id, "label": "Kiran Patel", "detail": "+919876541205 · Patel Textiles"}
     ]
+
+    # Their own text, with no hidden marker, is saved.
+    plain = await client.patch(
+        f"/v1/custom-objects/site_visit/records/{rid}",
+        headers=admin,
+        json={"values": {"visit_title": "Visit moved to Monday"}},
+    )
+    assert plain.status_code == 200 and plain.json()["title"] == "Visit moved to Monday"

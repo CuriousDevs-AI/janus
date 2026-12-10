@@ -53,10 +53,10 @@ from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm.custom_fields import EMAIL, _options
 from janus_api.crm.field_security import (
-    as_shown,
     contact_label,
     current,
     fields_of,
+    kept_text,
     refuse,
     searchable,
     text_like,
@@ -912,12 +912,6 @@ def shown_title(obj: CustomObject, record_id: int, title: str) -> str:
     return title if title and obj.primary_field not in unseen(obj) else f"{obj.name} {record_id}"
 
 
-def _as_shown(value: Any, hidden: frozenset[str]) -> bool:
-    """Whether a value sent back reads as the hidden text its sender was shown."""
-    items = value if isinstance(value, list) else [value]
-    return any(isinstance(i, str) and as_shown(i, hidden) for i in items)
-
-
 # ---------------------------------------------------------------------------
 # Lookups: who a person may link to, and the names of what is linked
 # ---------------------------------------------------------------------------
@@ -1253,7 +1247,9 @@ async def update_record(
     db: AsyncSession, actor: Actor, key: str, record_id: int, data: RecordIn
 ) -> RecordOut:
     """Changes the fields sent; fields not sent keep their values, and so do fields hidden from
-    the person (sent empty, as they never saw them) and text sent back as they were shown it."""
+    the person (sent empty, as they never saw them) and text sent back as they were shown it
+    (`kept_text`: changed text still carrying a hidden marker is refused). A save that changes
+    nothing leaves the record as it was."""
     obj = await get_object(db, actor, key, "edit")
     rec = await _record(db, obj, record_id)
     hidden = current().hidden
@@ -1261,10 +1257,11 @@ async def update_record(
     for k in hide:
         if data.values.get(k) not in (None, "", [], rec.values.get(k)):
             raise refuse(next(f for f in fields_of(k) if f in hidden))
+    labels = {f["key"]: f["label"] for f in obj.fields}
     sent = {
-        k: v
+        k: kept_text(k, v, rec.values.get(k), hidden, labels.get(k))
         for k, v in data.values.items()
-        if k not in hide and not (k in rec.values and _as_shown(v, hidden))
+        if k not in hide
     }
     merged = {**rec.values, **sent}
     # Values of fields the object no longer has are dropped as the record is saved.
@@ -1273,6 +1270,8 @@ async def update_record(
     values = check_values(obj, merged)
     await _check_links(db, actor, obj, values, rec.values)
     changed = sorted(k for k in set(values) | set(rec.values) if values.get(k) != rec.values.get(k))
+    if not changed and rec.attention is None:
+        return (await _outputs(db, actor, obj, [rec]))[0]
     rec.values = values
     rec.title = title_of(obj, values)
     rec.attention = None  # saved with every required field filled, so nothing is waiting
