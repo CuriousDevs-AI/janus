@@ -19,6 +19,7 @@ leaves out kinds switched off for it; the worker skips browser and email for kin
 """
 
 import logging
+import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
@@ -125,6 +126,21 @@ async def _name(db: AsyncSession, user_id: int | None) -> str | None:
         return None
     name: str | None = await db.scalar(select(User.name).where(User.id == user_id))
     return name
+
+
+# Who gave someone work opens its notice (`task_given`, `lead_given`, `leads_assigned`). Found by
+# the words after the name, so the name as it was written is found even after a rename.
+_GIVER = re.compile(
+    r"^.+? (?=gave you (?:a task: |\d+ tasks$|a new lead: )|assigned you (?:the lead |\d+ leads$))"
+)
+
+
+def _unnamed(kind: str, title: str, hidden: frozenset[str]) -> str:
+    """A notice's title as its recipient may read it: with Owner hidden from them, not naming who
+    gave them a task or a lead, as the task and the lead themselves do not."""
+    if "owner" not in hidden or kind not in ("task_assigned", "lead_assigned"):
+        return title
+    return _GIVER.sub("A colleague ", title, count=1)
 
 
 def _source(source: str) -> str:
@@ -283,7 +299,7 @@ async def push_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     except Exception as error:  # Unreadable preferences: send nothing rather than the wrong way.
         log.warning('{"event": "notification_prefs_failed", "type": "%s"}', type(error).__name__)
         return True
-    title = field_security.scrub_text(claim.title, hidden)
+    title = field_security.scrub_text(_unnamed(claim.kind, claim.title, hidden), hidden)
     body = field_security.scrub_text(claim.body, hidden)
     if notification_prefs.wants(prefs, claim.kind, "push") and push._private_key() is not None:
         try:
@@ -378,7 +394,7 @@ def _out(row: NotificationEvent, settled: bool = False) -> EventOut:
     return EventOut(
         id=str(row.id),
         kind=row.kind,
-        title=row.title,
+        title=_unnamed(row.kind, row.title, field_security.current().hidden),
         body=row.body,
         link=row.link,
         createdAt=row.created_at,

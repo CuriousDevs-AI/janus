@@ -334,3 +334,90 @@ async def test_notification_text_follows_the_recipients_field_access(
     texts = [body for to, _, body in mailbox.messages if to == "rep@example.com"]
     assert not any("98111" in body or "2,40,000" in body for body in texts)
     assert any(f"/activities?open={task.json()['id']}&workspace=crm-sales" in b for b in texts)
+
+
+async def test_with_owner_hidden_the_bell_does_not_name_who_gave_you_work(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With Owner hidden the task itself hides who made it, so its notice does not name them
+    either: not in the bell, the browser or the email. The rest of the text and the links stay."""
+    owner, rep, rep_id = await _team(client, mailbox, admin_engine)
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "n-131"},
+        json={"name": "Priya Sharma", "phone": "9000001131"},
+    )
+    assert lead.status_code in (200, 201), lead.text
+    lead_id = lead.json()["id"]
+    given = await client.post(
+        "/v1/leads/assign",
+        headers=owner.headers,
+        json={"leadIds": [lead_id], "ownerId": str(rep_id)},
+    )
+    assert given.status_code == 200, given.text
+    task = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "kind": "task",
+            "subject": "Ask Owner Mehta for the PO",
+            "leadId": lead_id,
+            "dueAt": "2026-12-12T05:30:00Z",
+            "assignedTo": str(rep_id),
+        },
+    )
+    assert task.status_code == 201, task.text
+    for kind in ("task_assigned", "lead_assigned"):
+        put = await client.put(
+            "/v1/notifications/preferences",
+            headers=rep,
+            json={"items": [{"kind": kind, "email": True}]},
+        )
+        assert put.status_code == 200, put.text
+    as_written = await _events(client, rep)
+    assert [e["title"] for e in as_written] == [
+        "Owner gave you a task: Ask Owner Mehta for the PO",
+        "Owner assigned you the lead Priya Sharma",
+    ]
+    agent = await _role_id(client, owner.headers, "agent")
+    hide = await client.put(
+        f"/v1/field-access/{agent}", headers=owner.headers, json={"fields": {"owner": "hidden"}}
+    )
+    assert hide.status_code == 200, hide.text
+    shown = await _events(client, rep)
+    assert [e["title"] for e in shown] == [
+        "A colleague gave you a task: Ask Owner Mehta for the PO",
+        "A colleague assigned you the lead Priya Sharma",
+    ]
+    keep = ("id", "kind", "body", "link", "createdAt", "read")
+    assert [{k: e[k] for k in keep} for e in shown] == [{k: e[k] for k in keep} for e in as_written]
+
+    sent: list[dict[str, str]] = []
+
+    async def fake_send(
+        db: AsyncSession, user_id: int, tenant_ids: list[int], message: dict[str, str]
+    ) -> int:
+        sent.append(message)
+        return 1
+
+    monkeypatch.setattr(push, "_private_key", lambda: object())
+    monkeypatch.setattr(push, "send_to_user", fake_send)
+    while await notifications.push_once(worker):
+        pass
+    assert {(m["title"], m["url"]) for m in sent} == {(e["title"], e["link"]) for e in shown}
+    emails = [
+        (s, b) for to, s, b in mailbox.messages if to == "rep@example.com" and "Open it in" in b
+    ]
+    assert {s for s, _ in emails} == {e["title"] for e in shown}
+    assert not any("Owner gave" in b or "Owner assigned" in b for _, b in emails)
+
+    # Read when it is read: shown again, the names come back.
+    put = await client.put(
+        f"/v1/field-access/{agent}", headers=owner.headers, json={"fields": {"owner": "edit"}}
+    )
+    assert put.status_code == 200, put.text
+    assert [e["title"] for e in await _events(client, rep)] == [e["title"] for e in as_written]
