@@ -508,8 +508,8 @@ def test_every_crm_router_applies_field_access() -> None:
         # Not yet field-secured (T-crm-sales-54, T-crm-sales-121): left for triage.
         r"/v1/email-tracking/.*": "tracked email subjects and links on a record",
         r"/v1/notifications(/.*)?": "the bell's titles and texts",
-        r"/v1/crm/lead-scoring(/.*)?": "scoring settings (settings:manage); the preview names "
-        "the 10 most recent leads",
+        r"/v1/crm/lead-scoring(/\{key\}(/versions|/retrain)?)?": "scoring settings "
+        "(settings:manage), not lead values; the preview of leads is secured",
     }
     crm = [
         (path, r)
@@ -523,6 +523,55 @@ def test_every_crm_router_applies_field_access() -> None:
     assert not unlisted, sorted(unlisted)
     stale = [k for k in known_open if not any(re.fullmatch(k, p) for p in plain)]
     assert not stale, stale
+
+
+async def test_a_hidden_lead_score_is_gone_under_every_name_and_the_preview_follows_access(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "score-lead"},
+        json={"name": "Meera", "company": "Iyer 9123456789 Pvt", "email": "meera@shop.in"},
+    )
+    assert made.status_code == 201, made.text
+    lead = made.json()["id"]
+    named = {"score", "grade", "factors", "reasons", "rulesScore", "learnedScore"}
+    mine = (await client.get(f"/v1/leads/{lead}/score", headers=owner.headers)).json()
+    assert named <= set(mine) and mine["rulesScore"] == mine["score"]
+    role = await _role_id(client, owner.headers, "admin")
+
+    async def hide(fields: dict[str, str]) -> None:
+        saved = await client.put(
+            f"/v1/field-access/{role}", headers=owner.headers, json={"fields": fields}
+        )
+        assert saved.status_code == 200, saved.text
+
+    async def preview(who: H) -> httpx.Response:
+        return await client.post("/v1/crm/lead-scoring/company/preview", headers=who, json={})
+
+    # Phone hidden: the preview's company reads as the leads list shows it.
+    await hide({"phone": "hidden"})
+    shown = (await preview(admin)).json()["leads"][0]
+    assert "9123456789" not in shown["company"] and shown["company"].startswith("Iyer")
+    assert shown["score"] == mine["score"]
+    listed = (await client.get("/v1/leads", headers=admin)).json()
+    assert shown["company"] == next(r["company"] for r in listed if r["id"] == lead)
+    assert (await preview(owner.headers)).json()["leads"][0]["company"] == "Iyer 9123456789 Pvt"
+
+    # Score hidden: no score under any name, and no preview of scores.
+    await hide({"score": "hidden"})
+    theirs = (await client.get(f"/v1/leads/{lead}/score", headers=admin)).json()
+    assert not named & set(theirs) and theirs["leadId"] == lead
+    refused = await preview(admin)
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "field_hidden"
+    assert "score" not in (await client.get("/v1/leads", headers=admin)).text.lower()
+    assert (await preview(owner.headers)).json()["leads"][0]["score"] == mine["score"]
+    again = (await client.get(f"/v1/leads/{lead}/score", headers=owner.headers)).json()
+    assert named <= set(again)
 
 
 async def test_a_hidden_owner_stays_hidden_in_sequence_enrolments_and_previews(

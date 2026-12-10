@@ -350,6 +350,8 @@ def _registry() -> dict[type, dict[str, Rule]]:
             "grade": "score",
             "factors": "score",
             "reasons": "score",
+            "rulesScore": "score",
+            "learnedScore": "score",
         },
         s.AccountRow: {"gstin": "gstin", "openValue": "amount", "wonValue": "amount", **owner},
         s.AccountOut: {"placeOfSupply": "address"},
@@ -554,7 +556,17 @@ _KEYS: dict[str, frozenset[str]] = {
     "email": frozenset({"email", "emailaddress"}),
     "gstin": frozenset({"gstin"}),
     "address": frozenset({"address", "city", "pin", "pincode", "placeofsupply"}),
-    "score": frozenset({"score", "grade", "leadscore"}),
+    "score": frozenset(
+        {
+            "score",
+            "grade",
+            "leadscore",
+            "rulesscore",
+            "learnedscore",
+            "currentscore",
+            "currentgrade",
+        }
+    ),
     "owner": frozenset(
         {"owner", "ownerid", "ownername", "assignedto", "assigneename", "assignedname"}
     ),

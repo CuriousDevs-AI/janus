@@ -17,6 +17,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
 from janus_api.crm import scoring_learn, scoring_signals
 from janus_api.crm.models import Contact, CrmWorkspace, CustomFieldDef, Deal, Lead, LeadScore
+from janus_api.crm.schemas import ScoreReason
 from janus_api.crm.scoring import custom_labels, score_facts
 from janus_api.crm.scoring_facts import gather
 from janus_api.crm.scoring_models import (
@@ -52,6 +53,32 @@ class ModelIn(BaseModel):
 
 class PreviewIn(ModelIn):
     pass
+
+
+Grade = Literal["hot", "warm", "cold"]
+
+
+class PreviewLead(BaseModel):
+    leadId: str
+    name: str
+    company: str
+    source: str
+    stage: str
+    currentScore: int | None
+    currentGrade: Grade | None
+    score: int
+    grade: Grade
+    rulesScore: int
+    learnedScore: int | None
+    reasons: list[ScoreReason]
+
+
+class PreviewOut(BaseModel):
+    """Typed so the asker's field access scrubs the leads' names and companies."""
+
+    method: Mode
+    learnedReady: bool
+    leads: list[PreviewLead]
 
 
 def _key(raw: str) -> int:
@@ -369,7 +396,7 @@ async def request_retrain(
 
 async def preview(
     db: AsyncSession, tenant_id: int, raw_key: str, data: ModelIn, limit: int = 10
-) -> dict[str, Any]:
+) -> PreviewOut:
     """With these settings, how the 10 most recent leads of this model would score, beside
     what they score now. Nothing is saved."""
     key = _key(raw_key)
@@ -413,26 +440,26 @@ async def preview(
         s = score_facts(candidate, facts[lead_id], now, names)
         now_score, now_grade = current.get(int(lead_id), (None, None))
         leads.append(
-            {
-                "leadId": str(lead_id),
-                "name": name or "New lead",
-                "company": company or "",
-                "source": source,
-                "stage": stage,
-                "currentScore": now_score,
-                "currentGrade": now_grade,
-                "score": s.score,
-                "grade": s.grade,
-                "rulesScore": s.rules_score,
-                "learnedScore": s.learned_score,
-                "reasons": s.reasons,
-            }
+            PreviewLead.model_validate(
+                {
+                    "leadId": str(lead_id),
+                    "name": name or "New lead",
+                    "company": company or "",
+                    "source": source,
+                    "stage": stage,
+                    "currentScore": now_score,
+                    "currentGrade": now_grade,
+                    "score": s.score,
+                    "grade": s.grade,
+                    "rulesScore": s.rules_score,
+                    "learnedScore": s.learned_score,
+                    "reasons": s.reasons,
+                }
+            )
         )
-    return {
-        "method": candidate.method,
-        "learnedReady": candidate.learned is not None,
-        "leads": leads,
-    }
+    return PreviewOut.model_validate(
+        {"method": candidate.method, "learnedReady": candidate.learned is not None, "leads": leads}
+    )
 
 
 # --- Learning -----------------------------------------------------------------------------------
