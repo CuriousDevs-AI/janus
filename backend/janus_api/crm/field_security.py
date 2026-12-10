@@ -32,7 +32,7 @@ One place decides and enforces it, so no screen can forget:
 import functools
 import inspect
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -741,14 +741,41 @@ def task_text_column(activity: Any, part: Literal["subject", "description"]) -> 
 
 # The asker's policy on their request's session, for `keep_stored_text` (set by `FieldSecureRoute`).
 SESSION_POLICY = "crm_field_policy"
+# The marker-carrying text the request was sent (`_plain`), for `refuse_new_markers`.
+SESSION_TYPED = "crm_typed_markers"
 
 
-def secure(db: AsyncSession, policy: FieldPolicy) -> AbstractContextManager[None]:
+def _plain(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _typed_markers(sent: Iterable[Any], hidden: frozenset[str]) -> set[str]:
+    """Every string in what was sent (bodies, form and query values) that carries what a hidden
+    field reads as."""
+    found: set[str] = set()
+    stack = list(sent)
+    while stack:
+        value = stack.pop()
+        if isinstance(value, BaseModel):
+            stack.append(value.model_dump())
+        elif isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            stack.extend(value)
+        elif isinstance(value, str) and as_shown(value, hidden):
+            found.add(_plain(value))
+    return found
+
+
+def secure(
+    db: AsyncSession, policy: FieldPolicy, sent: Iterable[Any] = ()
+) -> AbstractContextManager[None]:
     """`policy` applied to the code run in it as on a `FieldSecureRoute` request: what it reads
-    (`current()`) and, until the session ends, the text it saves (`keep_stored_text`,
-    `refuse_new_markers`)."""
+    (`current()`) and, until the session ends, the text it saves (`keep_stored_text`, and
+    `refuse_new_markers` for the text `sent`: the request's input, the card approved)."""
     if not policy.open:
         db.info[SESSION_POLICY] = policy
+        db.info.setdefault(SESSION_TYPED, set()).update(_typed_markers(sent, policy.hidden))
     return use(policy)
 
 
@@ -766,9 +793,13 @@ def keep_stored_text(target: Any, value: Any, oldvalue: Any, initiator: Any) -> 
     if policy is None or not policy.hidden or state.key is None:
         return value
     # Not loaded (`NO_VALUE`): nothing to compare with, so a marker is refused.
-    return kept_text(
+    kept = kept_text(
         initiator.key, value, oldvalue if isinstance(oldvalue, str) else None, policy.hidden
     )
+    if as_shown(value, policy.hidden):
+        # Sent back as shown: what it keeps was not typed, nor are copies of it.
+        state.session.info.get(SESSION_TYPED, set()).discard(_plain(value))
+    return kept
 
 
 def _watch_text(mapper: Mapper[Any], cls: type) -> None:
@@ -821,19 +852,24 @@ def kept_in_new(name: str, sent: str, sources: list[str | None], hidden: frozens
 
 @event.listens_for(Session, "before_flush")
 def refuse_new_markers(session: Session, _context: Any, _instances: Any) -> None:
-    """A new row saved in a field-secured request with text carrying what a field hidden from the
-    asker reads as is refused (422): it would save the markers, for everyone, in place of the real
-    text. Text made from what they were shown is resolved first where it is made (`kept_in_new`).
-    Checked at flush, since a row's text is set before it joins the session."""
+    """A new row saved in a field-secured request with text the asker sent carrying what a field
+    hidden from them reads as is refused (422): it would save the markers, for everyone, in place
+    of the real text. Text made from what they were shown is resolved first where it is made
+    (`kept_in_new`); text the server copies from stored rows (a deal's history, a quote's title
+    from its deal) is the rows' own and is saved as it is. Checked at flush, since a row's text is
+    set before it joins the session."""
     policy = session.info.get(SESSION_POLICY)
-    if policy is None or not policy.hidden:
+    typed = session.info.get(SESSION_TYPED)
+    if policy is None or not policy.hidden or not typed:
         return
     for row in session.new:
         state = inspect_row(row)
         for attr in state.mapper.column_attrs:
             value = state.dict.get(attr.key)
             if isinstance(value, str) and as_shown(value, policy.hidden):
-                raise hidden_text_refused(attr.key, new=True)
+                text = _plain(value)
+                if any(t in text or text in t for t in typed):
+                    raise hidden_text_refused(attr.key, new=True)
 
 
 def kept_among(name: str, sent: str, stored: list[str], hidden: frozenset[str]) -> str:
@@ -1174,7 +1210,7 @@ def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callabl
             policy = await member_policy(db, c.tenant_id, c.scope.user_id)
         if policy.open:
             return await call(**kwargs)
-        with secure(db, policy):
+        with secure(db, policy, kwargs.values()):
             path = {k: v for k, v in kwargs.items() if k.endswith("_id") and isinstance(v, int)}
             for value in kwargs.values():
                 if actor is not None and isinstance(value, BaseModel):

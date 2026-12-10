@@ -929,6 +929,18 @@ def _closed(row: AIAction) -> None:
         raise ApiError("action_expired", "This proposal expired. Ask again.", 409)
 
 
+# The card's own words for a text refused for its hidden values (`editable` labels).
+_CARD_TEXT = {"create_task": {"subject": "Task"}, "log_activity": {"description": "Note"}}
+
+
+def _as_on_card(kind: str, error: ApiError) -> str:
+    field = (error.detail or {}).get("field", "")
+    label = _CARD_TEXT.get(kind, {}).get(field)
+    if error.code != "text_has_hidden_values" or label is None:
+        return error.message
+    return field_security.hidden_text_refused(field, label, new=True).message
+
+
 async def approve(
     db: AsyncSession, actor: Actor, action_id: int, edits: dict[str, Any] | None
 ) -> ActionOut:
@@ -963,10 +975,10 @@ async def approve(
         # values is resolved or refused as on their forms (`field_security.kept_in_new`).
         policy = await field_security.member_policy(db, asker.tenant_id, asker.user_id)
         async with db.begin_nested():
-            with field_security.secure(db, policy):
+            with field_security.secure(db, policy, [p]):
                 result = await execute(db, actor, row, p)
     except ApiError as error:
-        row.status, row.error = "failed", error.message
+        row.status, row.error = "failed", _as_on_card(row.kind, error)
         await db.flush()
         return await out(db, asker, row)
     row.status, row.result, row.error = "done", result, None

@@ -1474,7 +1474,8 @@ async def test_a_new_record_made_from_shown_text_holds_the_real_text_or_is_refus
     )
     failed = await client.post(f"/v1/ai/actions/{unresolved.json()['id']}/approve", headers=admin)
     assert failed.json()["status"] == "failed", failed.text
-    assert "contains hidden values" in failed.json()["error"]
+    # Named as on the card ("Task"), not by the column it is saved in.
+    assert failed.json()["error"].startswith("Task: this text contains hidden values")
     assert await counts() == before
 
     # Nothing hidden from the Owner: their text saves as typed, markers included.
@@ -1484,6 +1485,89 @@ async def test_a_new_record_made_from_shown_text_holds_the_real_text_or_is_refus
         json={"kind": "task", "subject": "Ask why it read (phone hidden)", "leadId": lid},
     )
     assert typed.status_code == 201 and typed.json()["subject"] == "Ask why it read (phone hidden)"
+
+
+async def test_a_record_whose_stored_text_holds_markers_can_be_renamed_and_quoted(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "stored-1"},
+        json={"name": "Ravi Mills", "phone": "+919811179126"},
+    )
+    assert lead.status_code == 201, lead.text
+    # A name saved with marker text in it (by someone who could type it).
+    stored = "Ravi (phone hidden)"
+    deal = await client.post(
+        f"/v1/leads/{lead.json()['id']}/deal",
+        headers=owner.headers,
+        json={"name": stored, "amount": "50000", "stage": "new"},
+    )
+    assert deal.status_code == 200 and deal.json()["name"] == stored, deal.text
+    did = deal.json()["id"]
+
+    # Moved as the deal page sends it (the name as shown), then renamed: the history keeps the old
+    # stored name, which is not what she typed.
+    shown = (await client.get(f"/v1/deals/{did}", headers=admin)).json()
+    moved = await client.put(
+        f"/v1/deals/{did}",
+        headers=admin,
+        json={"name": shown["name"], "stage": "qualified", "version": shown["version"]},
+    )
+    assert moved.status_code == 200 and moved.json()["name"] == stored, moved.text
+    renamed = await client.put(
+        f"/v1/deals/{did}",
+        headers=admin,
+        json={"name": "Ravi order", "stage": "qualified", "version": moved.json()["version"]},
+    )
+    assert renamed.status_code == 200 and renamed.json()["name"] == "Ravi order", renamed.text
+    async with admin_engine.connect() as db:
+        history = (
+            await db.execute(
+                text("SELECT old_value, new_value FROM crm_deal_history WHERE field = 'name'")
+            )
+        ).all()
+    assert [tuple(h) for h in history] == [(stored, "Ravi order")]
+
+    # A quote made from a deal whose stored name holds the markers takes it as its title.
+    back = await client.put(
+        f"/v1/deals/{did}",
+        headers=owner.headers,
+        json={"name": stored, "stage": "qualified", "version": renamed.json()["version"]},
+    )
+    assert back.status_code == 200, back.text
+    item = await client.post(
+        f"/v1/deals/{did}/items",
+        headers=owner.headers,
+        json={"description": "Steel racks", "quantity": "2", "unitPrice": "1000", "gstRate": 18},
+    )
+    assert item.status_code == 201, item.text
+    quote = await client.post(f"/v1/deals/{did}/quote", headers=admin, json={"sameState": True})
+    assert quote.status_code == 201, quote.text
+    assert quote.json()["title"] == stored
+
+    # What she types still may not carry a marker.
+    typed = await client.put(
+        f"/v1/deals/{did}",
+        headers=admin,
+        json={
+            "name": "Order for (phone hidden)",
+            "stage": "qualified",
+            "version": (await client.get(f"/v1/deals/{did}", headers=admin)).json()["version"],
+        },
+    )
+    assert typed.status_code == 422, typed.text
+    assert typed.json()["error"]["code"] == "text_has_hidden_values"
 
 
 async def test_with_phone_hidden_a_list_of_sizes_reads_as_typed_is_found_and_can_be_edited(
