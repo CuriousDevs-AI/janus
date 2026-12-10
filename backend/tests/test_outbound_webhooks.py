@@ -447,7 +447,78 @@ async def test_a_webhook_whose_maker_left_or_is_unknown_carries_no_hidden_field(
     while await outbound.deliver_once(worker):
         pass
     got = {call.url.path: json.loads(call.content)["data"] for call in receiver.calls}
-    for path in ("/admin", "/unknown"):
-        assert "phone" not in got[path]["customer"]
-        assert "+919811144402" not in json.dumps(got[path])
+    # Nothing goes to the endpoint of someone no longer a member, and its delivery says why.
+    assert "/admin" not in got
+    async with admin_engine.connect() as connection:
+        status, why = (
+            await connection.execute(
+                text("SELECT status, last_error FROM webhook_deliveries WHERE endpoint_id = :id"),
+                {"id": int(made.json()["id"])},
+            )
+        ).one()
+    assert status == "failed" and "no longer an active member" in why
+    assert "phone" not in got["/unknown"]["customer"]
+    assert "+919811144402" not in json.dumps(got["/unknown"])
     assert got["/janus"]["customer"]["phone"] == "+919811144402"
+
+
+async def test_each_try_of_a_queued_delivery_follows_its_makers_access_then(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+    receiver: Receiver,
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    made = await client.post(
+        "/v1/developers/webhooks",
+        headers=admin,
+        json={"url": "https://hooks.example.com/admin", "events": ["lead.created"]},
+    )
+    assert made.status_code == 201, made.text
+    members = (await client.get("/v1/members", headers=owner.headers)).json()
+    rows = members["items"] if isinstance(members, dict) else members
+    member = next(m for m in rows if m["email"] == "admin@example.com")
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "admin")
+
+    # Queued while the maker could see phones; the first try is busy, then phones are hidden
+    # from their role: the retry carries no phone.
+    receiver.answers = [500]
+    await _lead(client, owner, "+919811144403")
+    while await outbound.deliver_once(worker):
+        pass
+    assert "+919811144403" in receiver.calls[0].content.decode()
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"phone": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+    await _due_now(admin_engine)
+    while await outbound.deliver_once(worker):
+        pass
+    retried = json.loads(receiver.calls[1].content)["data"]
+    assert "phone" not in retried["customer"]
+    assert "+919811144403" not in json.dumps(retried)
+
+    # Queued while the maker was active, sent after they were disabled: nothing goes.
+    await _lead(client, owner, "+919811144404")
+    off = await client.patch(
+        f"/v1/members/{member['id']}", headers=owner.headers, json={"status": "disabled"}
+    )
+    assert off.status_code == 200, off.text
+    while await outbound.deliver_once(worker):
+        pass
+    assert len(receiver.calls) == 2
+    async with admin_engine.connect() as connection:
+        rows = (
+            await connection.execute(
+                text("SELECT status, last_error FROM webhook_deliveries ORDER BY id")
+            )
+        ).all()
+    assert [r.status for r in rows] == ["delivered", "failed"]
+    assert "no longer an active member" in rows[1].last_error

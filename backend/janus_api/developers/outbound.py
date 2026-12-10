@@ -29,7 +29,7 @@ from janus_api.audit.service import record
 from janus_api.business import webhooks
 from janus_api.core.security import cipher, now
 from janus_api.core.tenancy import set_context
-from janus_api.crm.field_security import CLOSED, hidden_for, redact_all
+from janus_api.crm.field_security import CLOSED, FieldPolicy, active_policy, hidden_for, redact_all
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 from janus_api.crm.quote_models import CrmQuote
 from janus_api.developers.models import WebhookDelivery, WebhookEndpoint
@@ -324,8 +324,27 @@ async def _switch_off(db: AsyncSession, endpoint: WebhookEndpoint) -> None:
     )
 
 
-async def deliver(db: AsyncSession, delivery_id: int) -> None:
-    """Tries one due delivery (the worker's claim already pushed it back a few minutes)."""
+Makers = dict[tuple[int, int], FieldPolicy | None]
+
+
+async def _maker_access(
+    db: AsyncSession, endpoint: WebhookEndpoint, makers: Makers
+) -> FieldPolicy | None:
+    """What the endpoint's maker may see now (CLOSED with no maker recorded), or None when they
+    are no longer an active member. Read once per maker per batch."""
+    maker = endpoint.created_by
+    if maker is None:
+        return CLOSED
+    key = (endpoint.tenant_id, maker)
+    if key not in makers:
+        makers[key] = await active_policy(db, endpoint.tenant_id, maker)
+    return makers[key]
+
+
+async def deliver(db: AsyncSession, delivery_id: int, makers: Makers) -> None:
+    """Tries one due delivery (the worker's claim already pushed it back a few minutes), with
+    no more than the endpoint's maker may see at this try: their access may have changed since
+    it was queued, and nothing is sent for someone who is no longer a member."""
     row = (
         await db.execute(
             select(WebhookDelivery, WebhookEndpoint)
@@ -341,6 +360,16 @@ async def deliver(db: AsyncSession, delivery_id: int) -> None:
         delivery.status = "failed"
         delivery.last_error = "Not sent: the endpoint was switched off."
         return
+    access = await _maker_access(db, endpoint, makers)
+    if access is None:
+        delivery.status = "failed"
+        delivery.last_error = (
+            "Not sent: the person who added this endpoint is no longer an active member."
+        )
+        return
+    if access.hidden:
+        payload = dict(delivery.payload)
+        delivery.payload = {**payload, "data": redact_all(payload.get("data"), access.hidden)}
     delivered, retry = await send(endpoint, delivery)
     if delivered:
         endpoint.failure_streak = 0
@@ -364,11 +393,12 @@ async def deliver_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         ).all()
     if not claimed:
         return False
+    makers: Makers = {}
     for item in claimed:
         try:
             async with factory() as db, db.begin():
                 await set_context(db, tenant_id=int(item.tenant_id))
-                await deliver(db, int(item.id))
+                await deliver(db, int(item.id), makers)
         except Exception as error:  # noqa: BLE001 - one bad delivery must not stop the rest
             log.warning(
                 json.dumps(

@@ -210,6 +210,12 @@ async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozense
 async def member_policy(db: AsyncSession, tenant_id: int, user_id: int) -> FieldPolicy:
     """This person's field access from their role in this company, without a signed-in Actor.
     The Owner has everything; someone not an active member here may see no hideable field."""
+    return await active_policy(db, tenant_id, user_id) or CLOSED
+
+
+async def active_policy(db: AsyncSession, tenant_id: int, user_id: int) -> FieldPolicy | None:
+    """This person's field access here, or None when they are not an active member (disabled or
+    removed): for work done on their behalf that should then stop, not only lose fields."""
     row = (
         await db.execute(
             select(Membership.role_id, Role.name)
@@ -222,7 +228,7 @@ async def member_policy(db: AsyncSession, tenant_id: int, user_id: int) -> Field
         )
     ).first()
     if row is None:
-        return CLOSED
+        return None
     if row.name == "owner":
         return OPEN
     rules = await rules_of(db, tenant_id, int(row.role_id))
