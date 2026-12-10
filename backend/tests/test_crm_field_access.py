@@ -1186,6 +1186,81 @@ async def test_an_unchanged_save_of_a_lost_deal_or_of_sequence_steps_writes_noth
     assert refused.status_code == 422, refused.text
 
 
+async def test_a_whatsapp_template_sent_back_as_shown_keeps_its_stored_text(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    """A template's parts (JSON) are not text columns, so the column listener never sees them:
+    sent back as a manager with Phone and Deal value hidden was shown, they keep the stored text,
+    and changed text with a hidden marker is refused."""
+    owner = await signup(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "manager@example.com", "manager")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'manager')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    parts = {
+        "header": {"type": "text", "text": "Save ₹500 today"},
+        "body": "Hi {{1}}, call 9811177702 for ₹2,000 off.",
+        "footer": "Ring 98111 77702",
+        "buttons": [
+            {"type": "phone_number", "text": "Call us", "url": "", "phone_number": "+919811177702"},
+            {"type": "url", "text": "Shop", "url": "https://x.in/p/9811177702", "phone_number": ""},
+        ],
+    }
+    made = await client.post(
+        "/v1/templates",
+        headers=owner.headers,
+        json={
+            "name": "offer",
+            "channel": "whatsapp",
+            "components": parts,
+            "tags": ["VIP 9811177702"],
+        },
+    )
+    assert made.status_code == 201, made.text
+    url = f"/v1/templates/{made.json()['id']}"
+
+    async def stored() -> tuple[Any, ...]:
+        async with admin_engine.connect() as db:
+            row = await db.execute(
+                text("SELECT components, tags FROM message_templates WHERE id = :id"),
+                {"id": int(made.json()["id"])},
+            )
+            return tuple(row.one())
+
+    theirs = next(
+        t
+        for t in (await client.get("/v1/templates", headers=manager)).json()
+        if t["name"] == "offer"
+    )
+    shown = theirs["components"]
+    assert shown["body"] == "Hi {{1}}, call (phone hidden) for ₹ (hidden) off."
+    assert "phone_number" not in shown["buttons"][0]
+    assert shown["buttons"][1]["url"] == parts["buttons"][1]["url"]
+    # The manager renames a button and saves the rest as shown: the stored text stays.
+    shown["buttons"][0]["text"] = "Ring us"
+    saved = await client.patch(
+        url, headers=manager, json={"components": shown, "tags": theirs["tags"]}
+    )
+    assert saved.status_code == 200, saved.text
+    components, tags = await stored()
+    assert components == {
+        **parts,
+        "buttons": [{**parts["buttons"][0], "text": "Ring us"}, parts["buttons"][1]],
+    }
+    assert tags == ["VIP 9811177702"]
+    # Changed text that still carries a marker would save the marker: refused, nothing written.
+    edited = {**shown, "body": shown["body"] + " Hurry!"}
+    refused = await client.patch(url, headers=manager, json={"components": edited})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "text_has_hidden_values"
+    assert (await stored())[0] == components
+
+
 # Typed text and what it reads as with Deal value and Phone hidden (T-crm-sales-116 retest).
 READS = [
     ("RS-485 cable 200 m", "RS-485 cable 200 m"),

@@ -1,6 +1,7 @@
 """Unified template CRUD and lifecycle management."""
 
 import re
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
+from janus_api.crm import field_security
 from janus_api.crm.template_models import MessageTemplate, TemplateVersion
 from janus_api.crm.template_schemas import (
     TemplateCreateIn,
@@ -16,6 +18,7 @@ from janus_api.crm.template_schemas import (
     TemplateUpdateIn,
     TemplateValidationResult,
     TemplateVersionOut,
+    WhatsAppComponents,
 )
 
 
@@ -69,6 +72,56 @@ def _snapshot(t: MessageTemplate) -> dict:
         "components": t.components,
         "variables": t.variables,
     }
+
+
+def _texts(data: Any, key: str, found: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Every text in `data` (dicts and lists, any depth) under the key that holds it."""
+    if isinstance(data, dict):
+        for k, v in data.items():
+            _texts(v, k, found)
+    elif isinstance(data, list):
+        for v in data:
+            _texts(v, key, found)
+    elif isinstance(data, str):
+        found.setdefault(key, []).append(data)
+    return found
+
+
+def _kept(data: Any, key: str, stored: dict[str, list[str]], hidden: frozenset[str]) -> Any:
+    if isinstance(data, dict):
+        return {k: _kept(v, k, stored, hidden) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_kept(v, key, stored, hidden) for v in data]
+    if isinstance(data, str):
+        return field_security.kept_among(key, data, stored.get(key, []), hidden)
+    return data
+
+
+def _keep_stored_text(data: TemplateUpdateIn, t: MessageTemplate) -> None:
+    """A template's parts, tags and variables are JSON, which the column listener
+    (`field_security.keep_stored_text`) never sees: text sent back as its editor was shown it
+    keeps the stored text (`kept_among`, like sequence steps), and changed text with a hidden
+    marker is refused. A phone button's number, left out for an editor with Phone hidden, stays."""
+    hidden = field_security.current().hidden
+    if not hidden:
+        return
+    stored = _texts(
+        {"components": t.components or {}, "tags": t.tags or [], "variables": t.variables or []},
+        "",
+        {},
+    )
+    if data.components is not None:
+        # WhatsApp allows one phone button.
+        number = next((n for n in stored.get("phone_number", []) if n), "")
+        parts = data.components.model_dump()
+        for sent, button in zip(data.components.buttons, parts["buttons"], strict=True):
+            if sent.type == "phone_number" and "phone_number" not in sent.model_fields_set:
+                button["phone_number"] = number
+        data.components = WhatsAppComponents.model_validate(_kept(parts, "", stored, hidden))
+    if data.tags is not None:
+        data.tags = _kept(data.tags, "tags", stored, hidden)
+    if data.variables is not None:
+        data.variables = _kept(data.variables, "variables", stored, hidden)
 
 
 async def list_templates(
@@ -188,6 +241,7 @@ async def update_template(
     )
     if not t:
         raise ApiError("template_not_found", "Template not found", 404)
+    _keep_stored_text(data, t)
 
     # Save version before changing
     ver = TemplateVersion(
