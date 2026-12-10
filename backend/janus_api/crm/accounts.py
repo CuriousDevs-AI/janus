@@ -9,7 +9,7 @@ may see.
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import false, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import schemas
 from janus_api.crm.crm_access import CrmScope
+from janus_api.crm.field_security import searchable, text_like
 from janus_api.crm.models import Contact, CrmAccount, Deal, Lead
 
 
@@ -158,7 +159,10 @@ async def list_accounts(
     )
     if q:
         pattern = f"%{q.strip()}%"
-        query = query.where(CrmAccount.name.ilike(pattern) | CrmAccount.gstin.ilike(pattern))
+        query = query.where(
+            text_like(CrmAccount.name, pattern)
+            | (CrmAccount.gstin.ilike(pattern) if searchable("gstin") else false())
+        )
     if after_id:
         anchor = (
             await db.execute(

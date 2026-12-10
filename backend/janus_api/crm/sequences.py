@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -1309,8 +1309,10 @@ async def enrollments(
             or_(
                 field_security.text_like(Contact.name, term),
                 field_security.text_like(Contact.company, term),
-                Contact.email.ilike(term),
-                Contact.phone_e164.ilike(phone_like(q[:100])),
+                Contact.email.ilike(term) if field_security.searchable("email") else false(),
+                Contact.phone_e164.ilike(phone_like(q[:100]))
+                if field_security.searchable("phone")
+                else false(),
             )
         )
     total = await db.scalar(

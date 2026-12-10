@@ -338,3 +338,81 @@ async def test_workflow_record_picker_follows_field_access(
     assert "₹45,000" in (await picker(owner.headers, "deal"))[0]["detail"]
     assert len(await picker(owner.headers, "lead", "9000001101")) == 1
     assert len(await picker(owner.headers, "deal", "9,000")) == 1
+
+
+async def test_searches_do_not_match_a_hidden_email_phone_or_gstin(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "adm@example.com", "admin")
+    )
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "kavya"},
+        json={
+            "name": "Kavya Rao",
+            "phone": "9876540101",
+            "email": "kr.audit@example.com",
+            "company": "Acme Traders",
+        },
+    )
+    assert made.status_code == 201, made.text
+    account = (await client.get("/v1/accounts", headers=owner.headers)).json()[0]["id"]
+    # The product suite's placeholder GSTIN (tests/test_crm_phase2_customers.py).
+    saved = await client.patch(
+        f"/v1/accounts/{account}", headers=owner.headers, json={"gstin": "27ABCDE1234F1Z0"}
+    )
+    assert saved.status_code == 200, saved.text
+    seq = await client.post(
+        "/v1/sequences",
+        headers=owner.headers,
+        json={
+            "name": "Follow up",
+            "visibility": "company",
+            "settings": {
+                "windowStart": "00:00",
+                "windowEnd": "23:59",
+                "days": [0, 1, 2, 3, 4, 5, 6],
+            },
+        },
+    )
+    assert seq.status_code == 201, seq.text
+    sid = seq.json()["id"]
+    call = {"kind": "call", "config": {"subject": "Call {{contact.first_name}}"}}
+    for step in (
+        client.put(f"/v1/sequences/{sid}/steps", headers=owner.headers, json={"steps": [call]}),
+        client.post(f"/v1/sequences/{sid}/activate", headers=owner.headers),
+        client.post(
+            f"/v1/sequences/{sid}/enrollments",
+            headers=owner.headers,
+            json={"leadIds": [made.json()["id"]]},
+        ),
+    ):
+        done = await step
+        assert done.status_code == 200, done.text
+
+    async def enrolled(who: H, q: str) -> int:
+        got = await client.get(f"/v1/sequences/{sid}/enrollments?q={q}", headers=who)
+        assert got.status_code == 200, got.text
+        page = got.json()
+        assert page["total"] == len(page["items"])
+        return int(page["total"])
+
+    async def companies(who: H, q: str) -> list[str]:
+        got = await client.get(f"/v1/accounts?q={q}", headers=who)
+        assert got.status_code == 200, got.text
+        return [a["name"] for a in got.json()]
+
+    # Nothing hidden: email, phone and GSTIN find them, as before.
+    assert [await enrolled(admin, q) for q in ("kr.audit@exa", "9876540101")] == [1, 1]
+    assert await companies(admin, "27ABCDE") == ["Acme Traders"]
+
+    await _set(client, owner, "admin", {"email": "hidden", "phone": "hidden", "gstin": "hidden"})
+
+    assert [await enrolled(admin, q) for q in ("kr.audit@exa", "9876540101", "Kavya")] == [0, 0, 1]
+    assert await companies(admin, "27ABCDE") == []
+    assert await companies(admin, "Acme") == ["Acme Traders"]
+    # The Owner still finds them by each.
+    assert [await enrolled(owner.headers, q) for q in ("kr.audit@exa", "9876540101")] == [1, 1]
+    assert await companies(owner.headers, "27ABCDE") == ["Acme Traders"]
