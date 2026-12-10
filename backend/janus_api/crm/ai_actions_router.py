@@ -1,5 +1,6 @@
 """Janus Intelligence proposals: /v1/ai/actions. Each person sees, approves and cancels only their
-own (crm/ai_actions, migration 0280); approving makes the change as they could by hand."""
+own (crm/ai_actions, migration 0280); approving makes the change as they could by hand. Cards
+read with the person's field access, as the records they are about."""
 
 from typing import Annotated, Any
 
@@ -11,8 +12,11 @@ from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import ai_actions as acts
+from janus_api.crm.field_security import FieldSecureRoute
 
-router = APIRouter(prefix="/v1/ai/actions", tags=["Janus Intelligence actions"])
+router = APIRouter(
+    prefix="/v1/ai/actions", tags=["Janus Intelligence actions"], route_class=FieldSecureRoute
+)
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 
 

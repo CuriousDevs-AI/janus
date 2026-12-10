@@ -2,6 +2,7 @@
 server for lists, details, exports, AI tools, chat answers and changes; the Owner and other roles
 unaffected; one company's choice never reaches another."""
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -494,8 +495,6 @@ def test_every_crm_router_applies_field_access() -> None:
     from janus_api.main import app
 
     known_open = {
-        r"/v1/ai/actions(/.*)?": "each person's own proposals; field rules are checked when one "
-        "is made and when it is approved",
         r"/v1/field-access(/.*)?": "the field rules themselves, for whoever manages roles",
         r"/v1/crm/views(/.*)?": "saved filters: no record values",
         r"/v1/crm/report-builder/.*": "reports apply the asker's hidden fields in "
@@ -1568,6 +1567,80 @@ async def test_a_record_whose_stored_text_holds_markers_can_be_renamed_and_quote
     )
     assert typed.status_code == 422, typed.text
     assert typed.json()["error"]["code"] == "text_has_hidden_values"
+
+
+async def test_janus_proposal_cards_read_with_the_askers_field_access(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "card-1"},
+        json={"name": "Ravi 98111 79126", "phone": "+919811179126"},
+    )
+    assert made.status_code == 201, made.text
+    lid = made.json()["id"]
+    phone = "98111 79126"
+
+    def shows_phone(card: dict[str, Any]) -> bool:
+        return phone in json.dumps(card, ensure_ascii=False)
+
+    async def propose(title: str) -> str:
+        card = await client.post(
+            f"/v1/crm/ai/records/lead/{lid}/task",
+            headers=admin,
+            json={"kind": "call", "title": title, "dueAt": "2026-12-21T04:30:00Z"},
+        )
+        assert card.status_code == 200, card.text
+        assert not shows_phone(card.json())
+        return str(card.json()["id"])
+
+    first = await propose("Call Ravi (phone hidden)")
+    listed = await client.get("/v1/ai/actions", headers=admin)
+    assert listed.status_code == 200, listed.text
+    assert listed.json() and not any(shows_phone(c) for c in listed.json()), listed.text
+    picked = await client.get("/v1/ai/actions", headers=admin, params={"ids": first})
+    assert [c["id"] for c in picked.json()] == [first]
+    assert "Ravi (phone hidden)" in picked.json()[0]["summary"]
+    assert not shows_phone(picked.json()[0])
+
+    done = await client.post(f"/v1/ai/actions/{first}/approve", headers=admin)
+    assert done.json()["status"] == "done", done.text
+    assert not shows_phone(done.json())
+    # Approved with changes made on the card as shown: the task holds the real name.
+    second = await propose("Call Ravi (phone hidden)")
+    edited = await client.post(
+        f"/v1/ai/actions/{second}/approve",
+        headers=admin,
+        json={"payload": {"title": "Call Ravi (phone hidden) re cotton"}},
+    )
+    assert edited.json()["status"] == "done", edited.text
+    assert not shows_phone(edited.json())
+    for card, subject in (
+        (done.json(), "Call Ravi 98111 79126"),
+        (edited.json(), "Call Ravi 98111 79126 re cotton"),
+    ):
+        task = await client.get(
+            f"/v1/activities/{card['result']['recordId']}", headers=owner.headers
+        )
+        assert task.json()["subject"] == subject
+    # Nothing hidden from the Owner: their cards read as written.
+    mine = await client.post(
+        f"/v1/crm/ai/records/lead/{lid}/task",
+        headers=owner.headers,
+        json={"kind": "call", "title": "Call Ravi", "dueAt": "2026-12-21T04:30:00Z"},
+    )
+    assert shows_phone((await client.get("/v1/ai/actions", headers=owner.headers)).json()[0])
+    assert mine.status_code == 200, mine.text
 
 
 async def test_with_phone_hidden_a_list_of_sizes_reads_as_typed_is_found_and_can_be_edited(
