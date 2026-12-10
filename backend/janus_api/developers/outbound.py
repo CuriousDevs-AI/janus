@@ -29,7 +29,14 @@ from janus_api.audit.service import record
 from janus_api.business import webhooks
 from janus_api.core.security import cipher, now
 from janus_api.core.tenancy import set_context
-from janus_api.crm.field_security import CLOSED, FieldPolicy, active_policy, hidden_for, redact_all
+from janus_api.crm.field_security import (
+    CLOSED,
+    FieldPolicy,
+    active_policy,
+    member_policy,
+    redact_all,
+    with_people,
+)
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 from janus_api.crm.quote_models import CrmQuote
 from janus_api.developers.models import WebhookDelivery, WebhookEndpoint
@@ -219,18 +226,19 @@ async def emit(
             payload = envelope(event, data)
             # Each endpoint gets only what the person who added it may see; with no maker
             # recorded, no hideable field.
-            hidden: dict[int, frozenset[str]] = {}
+            policies: dict[int | None, FieldPolicy] = {}
             for endpoint_id, maker in endpoints:
-                if maker is not None and maker not in hidden:
-                    hidden[maker] = await hidden_for(db, tenant_id, maker)
-                hides = CLOSED.hidden if maker is None else hidden[maker]
+                if maker not in policies:
+                    policy = CLOSED if maker is None else await member_policy(db, tenant_id, maker)
+                    policies[maker] = await with_people(db, tenant_id, policy)
+                sees = policies[maker]
                 db.add(
                     WebhookDelivery(
                         tenant_id=tenant_id,
                         endpoint_id=endpoint_id,
                         event=event,
                         event_id=payload["id"],
-                        payload={**payload, "data": redact_all(data, hides)},
+                        payload={**payload, "data": redact_all(data, sees.hidden, sees.people)},
                     )
                 )
             await db.flush()
@@ -332,12 +340,11 @@ async def _maker_access(
 ) -> FieldPolicy | None:
     """What the endpoint's maker may see now (CLOSED with no maker recorded), or None when they
     are no longer an active member. Read once per maker per batch."""
-    maker = endpoint.created_by
-    if maker is None:
-        return CLOSED
-    key = (endpoint.tenant_id, maker)
+    maker, tenant_id = endpoint.created_by, endpoint.tenant_id
+    key = (tenant_id, maker or 0)
     if key not in makers:
-        makers[key] = await active_policy(db, endpoint.tenant_id, maker)
+        policy = CLOSED if maker is None else await active_policy(db, tenant_id, maker)
+        makers[key] = None if policy is None else await with_people(db, tenant_id, policy)
     return makers[key]
 
 
@@ -369,7 +376,8 @@ async def deliver(db: AsyncSession, delivery_id: int, makers: Makers) -> None:
         return
     if access.hidden:
         payload = dict(delivery.payload)
-        delivery.payload = {**payload, "data": redact_all(payload.get("data"), access.hidden)}
+        data = redact_all(payload.get("data"), access.hidden, access.people)
+        delivery.payload = {**payload, "data": data}
     delivered, retry = await send(endpoint, delivery)
     if delivered:
         endpoint.failure_streak = 0

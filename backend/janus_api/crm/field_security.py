@@ -22,10 +22,10 @@ One place decides and enforces it, so no screen can forget:
 import functools
 import inspect
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from types import NoneType, UnionType
@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 from starlette.concurrency import run_in_threadpool
 
+from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.core.db import Base
 from janus_api.core.errors import ApiError
@@ -127,6 +128,9 @@ class FieldPolicy:
     """What one person may do with each field. Fields not named are Edit."""
 
     rules: dict[str, str] = field(default_factory=dict)
+    # With Owner hidden, the company's people by id (`with_people`): what their name, email and
+    # phone read as in the text of a task that is theirs.
+    people: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def open(self) -> bool:
@@ -233,6 +237,24 @@ async def active_policy(db: AsyncSession, tenant_id: int, user_id: int) -> Field
         return OPEN
     rules = await rules_of(db, tenant_id, int(row.role_id))
     return FieldPolicy(rules) if rules else OPEN
+
+
+# A record's own people, by id: its text may name them ({{owner.name}} in a sequence step).
+OWNER_REFS = ("ownerId", "assignedTo")
+
+
+async def with_people(db: AsyncSession, tenant_id: int, policy: FieldPolicy) -> FieldPolicy:
+    """`policy` with the company's people when it hides Owner, so text naming the person a task
+    belongs to reads as hidden too (`scrub_text`)."""
+    if "owner" not in policy.hidden:
+        return policy
+    rows = await db.execute(
+        select(User.id, User.name, User.email, User.phone)
+        .join(Membership, Membership.user_id == User.id)
+        .where(Membership.tenant_id == tenant_id)
+    )
+    people = {str(r.id): tuple(v for v in (r.name, r.email, r.phone) if v) for r in rows}
+    return replace(policy, people=people)
 
 
 # ── Removing hidden fields from typed responses ──
@@ -373,7 +395,7 @@ def _registry() -> dict[type, dict[str, Rule]]:
             "discount": RUPEES,
         },
         qs.QuoteVersionOut: {"total": "amount"},
-        ss.QueueItem: {"phone": "phone"},
+        ss.QueueItem: {"phone": "phone", "assignedTo": "owner", "assignedName": "owner"},
         ss.EnrollmentOut: owner,
         qs.QuoteSummary: {"openValue": "amount", "acceptedThisMonthValue": "amount"},
     }
@@ -472,6 +494,9 @@ def strip(tp: Any, data: Any, hidden: frozenset[str]) -> Any:
         action = data.get("action") or data.get("kind")
         if isinstance(action, str) and EVENT_ACTIONS.get(action) in hidden:
             return _DROP
+        if issubclass(tp, text_models):
+            # Before the owner's id goes: it says whose name the text may carry.
+            data = _scrub_all(data, hidden)
         rules = _rules_for(tp, registry)
         for name, info in tp.model_fields.items():
             key = info.serialization_alias or info.alias or name
@@ -482,8 +507,6 @@ def strip(tp: Any, data: Any, hidden: frozenset[str]) -> Any:
                 continue
             value = strip(info.annotation, data[key], hidden)
             data[key] = None if value is _DROP else value
-        if issubclass(tp, text_models):
-            data = _scrub_all(data, hidden)
         return data
     return data
 
@@ -585,13 +608,15 @@ def redact_keys(data: Any, hidden: frozenset[str]) -> Any:
     return _redact(data, frozenset(names))
 
 
-def redact_all(data: Any, hidden: frozenset[str]) -> Any:
+def redact_all(
+    data: Any, hidden: frozenset[str], people: Mapping[str, tuple[str, ...]] | None = None
+) -> Any:
     """`data` sent out of Janus for someone (webhooks, a workflow's values): without the keys that
     carry a hidden field, and with hidden figures taken out of every text in it, as their own
-    screens show task subjects and other text (`scrub_text`)."""
+    screens show task subjects and other text (`scrub_text`; `people` from `with_people`)."""
     if not hidden:
         return data
-    return _scrub_all(redact_keys(data, hidden), hidden)
+    return redact_keys(_scrub_all(data, hidden, people or {}), hidden)
 
 
 def _redact(data: Any, names: frozenset[str]) -> Any:
@@ -619,8 +644,12 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _GSTIN = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 
 
-def scrub_text(text: str, hidden: frozenset[str]) -> str:
-    """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)"."""
+def scrub_text(text: str, hidden: frozenset[str], people: Iterable[str] = ()) -> str:
+    """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)". `people`: the name,
+    email and phone of the record's owner, taken out with Owner hidden."""
+    if "owner" in hidden:
+        for word in sorted(set(people), key=len, reverse=True):
+            text = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", HIDDEN_WORDS["owner"], text)
     if "amount" in hidden:
         text = _MONEY.sub("₹ (hidden)", text)
     if "phone" in hidden:
@@ -675,13 +704,23 @@ def hide_details(action: str, details: dict[str, Any], hidden: frozenset[str]) -
     return {k: "Hidden" if hides(k, v) else v for k, v in details.items()}
 
 
-def _scrub_all(data: Any, hidden: frozenset[str]) -> Any:
+def _scrub_all(
+    data: Any,
+    hidden: frozenset[str],
+    people: Mapping[str, tuple[str, ...]] | None = None,
+    words: tuple[str, ...] = (),
+) -> Any:
+    """Every text in `data` scrubbed; with Owner hidden, also of the people a dict in it refers
+    to (`OWNER_REFS`), from `people` or, in a request, the asker's policy."""
     if isinstance(data, str):
-        return scrub_text(data, hidden)
+        return scrub_text(data, hidden, words)
     if isinstance(data, dict):
-        return {k: _scrub_all(v, hidden) for k, v in data.items()}
+        if "owner" in hidden:
+            known = current().people if people is None else people
+            words = (*words, *(w for k in OWNER_REFS for w in known.get(str(data.get(k)), ())))
+        return {k: _scrub_all(v, hidden, people, words) for k, v in data.items()}
     if isinstance(data, list):
-        return [_scrub_all(v, hidden) for v in data]
+        return [_scrub_all(v, hidden, people, words) for v in data]
     return data
 
 
@@ -936,6 +975,7 @@ def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callabl
         if db is None:
             return await call(**kwargs)
         if actor is not None:
+            tenant_id = actor.session.tenant_id
             policy = await policy_for(db, actor)
         else:
             # Sales Analytics routes take the asker's analytics context, not the Actor.
@@ -944,10 +984,11 @@ def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callabl
             c = _find(kwargs, Ctx)
             if c is None:
                 return await call(**kwargs)
+            tenant_id = c.tenant_id
             policy = await member_policy(db, c.tenant_id, c.scope.user_id)
         if policy.open:
             return await call(**kwargs)
-        with use(policy):
+        with use(await with_people(db, tenant_id, policy)):
             path = {k: v for k, v in kwargs.items() if k.endswith("_id") and isinstance(v, int)}
             for value in kwargs.values():
                 if actor is not None and isinstance(value, BaseModel):

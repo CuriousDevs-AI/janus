@@ -14,6 +14,7 @@ import pytest
 from janus_api.crm import sequences_runner
 from janus_api.crm.sequences_runner import run_once
 from janus_api.whatsapp.worker import run_once as send_once
+from tests.conftest import Mailbox
 from tests.test_chat_email import FakeSmtp, _mailbox, smtp  # noqa: F401
 from tests.test_customer_chats import number  # noqa: F401
 from tests.test_sequences import CALL, Kit, kit  # noqa: F401
@@ -359,3 +360,36 @@ def test_only_the_unsubscribe_headers_reach_the_mail() -> None:
     assert bad["List-Unsubscribe"] is None and bad["List-Unsubscribe-Post"] is None
     assert bad["Bcc"] is None
     assert build(account, base, None)["List-Unsubscribe"] is None
+
+
+async def test_a_hidden_owner_is_hidden_in_call_step_text_and_the_queue(
+    kit: Kit, mailbox: Mailbox
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    client, owner = kit.client, kit.owner
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "admin")
+    put = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"owner": "hidden"}}
+    )
+    assert put.status_code == 200, put.text
+    lead = await kit.lead("Kiran Textiles", "9811166601")
+    call = {"subject": "Call for {{owner.name}}", "instructions": "Ask {{owner.email}}"}
+    seq = await kit.sequence([{"kind": "call", "config": call}])
+    await kit.enroll(seq["id"], lead["id"])
+    assert await _drain(kit) == 1
+
+    for who, shown in ((owner.headers, True), (admin, False)):
+        [item] = (
+            await client.get("/v1/sequences/queue", headers=who, params={"everyone": "true"})
+        ).json()
+        task = (await client.get(f"/v1/activities/{item['activityId']}", headers=who)).json()
+        assert (owner.email in item["instructions"]) is shown, item
+        assert ("assignedTo" in item and "assignedName" in item) is shown, item
+        if not shown:
+            assert task["subject"] == item["subject"] == "Call for (owner hidden)"
+            assert item["instructions"].startswith("Ask (owner hidden)")

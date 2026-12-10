@@ -369,7 +369,7 @@ async def test_a_webhook_text_reads_as_its_maker_sees_it_in_the_app(
     hidden = await client.put(
         f"/v1/field-access/{role}",
         headers=owner.headers,
-        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+        json={"fields": {"phone": "hidden", "amount": "hidden", "owner": "hidden"}},
     )
     assert hidden.status_code == 200, hidden.text
     made = await client.post(
@@ -380,7 +380,7 @@ async def test_a_webhook_text_reads_as_its_maker_sees_it_in_the_app(
     assert made.status_code == 201, made.text
     await _endpoint(client, owner, ["task.completed"])
     lead = await _lead(client, owner, "+919811144407")
-    subject = "Call +919811144407 re ₹4,56,789"
+    subject = f"Call +919811144407 re ₹4,56,789 for {owner.email}"
     task = await client.post(
         "/v1/activities",
         headers=owner.headers,
@@ -402,7 +402,7 @@ async def test_a_webhook_text_reads_as_its_maker_sees_it_in_the_app(
         pass
     got = {call.url.path: json.loads(call.content)["data"] for call in receiver.calls}
     seen = (await client.get(f"/v1/activities/{task.json()['id']}", headers=admin)).json()
-    shown = "Call (phone hidden) re ₹ (hidden)"
+    shown = "Call (phone hidden) re ₹ (hidden) for (owner hidden)"
     assert got["/admin"]["task"]["subject"] == seen["subject"] == shown
     assert got["/janus"]["task"]["subject"] == subject
 
