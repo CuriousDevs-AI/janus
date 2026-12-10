@@ -818,10 +818,11 @@ async def test_erasure_takes_the_customer_off_their_quote_link_copies_and_histor
     assert "asha@rao.in" not in staff.text and "Rao Traders" not in staff.text
 
 
-async def test_erasure_takes_the_customer_out_of_their_quotes_text_documents_and_pdfs(
+async def test_erasure_takes_the_customer_out_of_their_quotes_text_documents_pdfs_and_history(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
     import io
+    from datetime import date
 
     import pypdf
 
@@ -866,6 +867,48 @@ async def test_erasure_takes_the_customer_out_of_their_quotes_text_documents_and
         json={"status": "accepted", "note": f"{name} accepted by phone, {phone}"},
     )
     assert yes.status_code == 200, yes.text
+    # A quote an invoice keeps, on the person's second deal, accepted with a note naming them.
+    again = await client.post(
+        "/v1/leads",
+        headers={**h, "Idempotency-Key": "erase-t-2"},
+        json={"name": name, "email": "ravi.t@example.com", "skipDuplicateCheck": True},
+    )
+    assert again.status_code == 201, again.text
+    second = await client.post(
+        f"/v1/leads/{again.json()['id']}/deal",
+        headers=h,
+        json={"name": "Order two", "amount": "0", "stage": "new"},
+    )
+    assert second.status_code == 200, second.text
+    await _item(client, h, str(second.json()["id"]), hsn="998314")
+    invoiced = await _quote(client, h, str(second.json()["id"]), sameState=True)
+    ok = await client.patch(
+        f"/v1/quotes/{invoiced['id']}",
+        headers=h,
+        json={"status": "accepted", "note": f"{name} said yes, {phone}"},
+    )
+    assert ok.status_code == 200, ok.text
+    today = date.today().isoformat()
+    billed = await client.post(
+        f"/v1/finance/invoices/from-quote/{invoiced['id']}",
+        headers=h,
+        json={"invoice_date": today, "due_date": today},
+    )
+    assert billed.status_code == 201, billed.text
+    # A skipped reminder's reason is Janus's own code; the reminders read it back.
+    await _sql(
+        admin_engine,
+        "INSERT INTO crm_quote_events (tenant_id, quote_id, version, kind, actor_label, details)"
+        " SELECT tenant_id, id, 1, 'reminder_skipped', 'Janus', '{\"reason\": \"no_channel\"}'"
+        " FROM crm_quotes WHERE id = :q",
+        q=int(declined["id"]),
+    )
+    everyone = [declined["id"], cancelled["id"], accepted["id"], invoiced["id"]]
+    events = (
+        "SELECT string_agg(kind || at::text || coalesce(actor_user_id::text, ''), ',' ORDER BY id)"
+        " FROM crm_quote_events WHERE quote_id = :q"
+    )
+    history = [await _sql(admin_engine, events, q=int(q)) for q in everyone]
     quotes = [declined, cancelled, accepted]
     kept = (
         "SELECT q.number, q.status, q.total_paise, q.cgst_paise, q.sgst_paise,"
@@ -905,3 +948,22 @@ async def test_erasure_takes_the_customer_out_of_their_quotes_text_documents_and
             assert name not in text_ and phone not in text_
         # What the accounts need stays: number, status, amounts, tax and lines.
         assert await _sql(admin_engine, kept, q=int(q["id"])) == was
+    # The history keeps every event, its time and who did it, but no note or reason anyone wrote,
+    # on every quote of the person, the invoiced one too.
+    for q, had in zip(everyone, history, strict=True):
+        assert await _sql(admin_engine, events, q=int(q)) == had
+        shown = await client.get(f"/v1/quotes/{q}/events", headers=h)
+        assert shown.status_code == 200
+        assert name not in shown.text and phone not in shown.text
+    skipped = await _sql(
+        admin_engine,
+        "SELECT details->>'reason' FROM crm_quote_events WHERE kind = 'reminder_skipped'"
+        " AND quote_id = :q",
+        q=int(declined["id"]),
+    )
+    assert skipped[0] == "no_channel"
+    # An invoiced quote keeps what the invoice rests on.
+    (title,) = await _sql(
+        admin_engine, "SELECT title FROM crm_quotes WHERE id = :q", q=int(invoiced["id"])
+    )
+    assert title == "Order two"

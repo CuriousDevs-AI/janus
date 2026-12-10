@@ -6,7 +6,7 @@ when it was made; it becomes "Deal <id>", as the deal does), the notes and every
 someone wrote on it, the public link, the stored PDFs (made again from the anonymised quote when
 asked for), the customer's e-signatures and signing codes. Amounts, lines, tax and numbering stay.
 On every quote, the customer's views and signing steps keep no address, browser, name or email,
-and no event keeps where the quote was sent or who accepted it.
+and no event keeps where the quote was sent, who accepted it, or a note or reason someone wrote.
 """
 
 from typing import Any
@@ -51,7 +51,8 @@ async def erase_customer(
     await db.execute(text("SELECT set_config('janus.erase', 'on', true)"))
     on_quotes = (CrmQuoteEvent.tenant_id == tenant_id, CrmQuoteEvent.quote_id.in_(quote_ids))
     # Whoever recorded it, an event keeps no address the quote went to or name it was accepted by
-    # (a sent event's `to`; elsewhere `to` is e.g. a line's new HSN code).
+    # (a sent event's `to`; elsewhere `to` is e.g. a line's new HSN code), and no note or reason
+    # someone wrote. A skipped reminder's reason is Janus's own code, which the reminders read.
     await db.execute(
         update(CrmQuoteEvent)
         .where(*on_quotes)
@@ -59,8 +60,10 @@ async def erase_customer(
             ip=None,
             user_agent=None,
             details=text(
-                "details - CASE WHEN kind = 'sent' THEN ARRAY['email', 'name', 'contact', 'to']"
-                " ELSE ARRAY['email', 'name', 'contact'] END"
+                "details - ARRAY['email', 'name', 'contact', 'note']"
+                " - CASE WHEN kind = 'sent' THEN ARRAY['to'] ELSE ARRAY[]::text[] END"
+                " - CASE WHEN kind = 'reminder_skipped' THEN ARRAY[]::text[]"
+                " ELSE ARRAY['reason'] END"
             ),
         )
     )
