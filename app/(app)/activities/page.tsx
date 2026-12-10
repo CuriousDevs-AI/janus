@@ -678,8 +678,8 @@ function SnoozeMenu({ activityId, onDone }: { activityId: string; onDone: () => 
           </button>
         ))}
         <div className="mt-2 border-t border-border pt-2 px-2 space-y-1.5">
-          <Input type="date" value={customDate} onChange={(e) => setCustomDate(e.target.value)} className="h-7 text-xs" />
-          <Input type="time" value={customTime} onChange={(e) => setCustomTime(e.target.value)} className="h-7 text-xs" />
+          <Input type="date" aria-label="Snooze until date" value={customDate} onChange={(e) => setCustomDate(e.target.value)} className="h-7 text-xs" />
+          <Input type="time" aria-label="Snooze until time" value={customTime} onChange={(e) => setCustomTime(e.target.value)} className="h-7 text-xs" />
           <Button size="sm" variant="secondary" className="w-full text-xs h-7" onClick={snoozeCustom}>Set</Button>
         </div>
       </PopoverContent>

@@ -415,6 +415,7 @@ export function ActivityForm({
                   <div className="relative">
                     <Search className="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input
+                      aria-label="Search customers"
                       value={contactSearch}
                       onChange={(e) => setContactSearch(e.target.value)}
                       placeholder="Search customers…"
@@ -446,10 +447,11 @@ export function ActivityForm({
 
           {/* Subject — optional label for notes */}
           <div>
-            <Label className="text-xs">
+            <Label htmlFor="activity-subject" className="text-xs">
               {kind === "note" ? "Title (optional)" : "Subject"}
             </Label>
             <Input
+              id="activity-subject"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder={cfg.placeholder}
@@ -458,10 +460,11 @@ export function ActivityForm({
 
           {/* Description */}
           <div>
-            <Label className="text-xs">
+            <Label htmlFor="activity-description" className="text-xs">
               {kind === "note" ? "Note" : "Description"}
             </Label>
             <Textarea
+              id="activity-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={kind === "note" ? 4 : 2}
@@ -517,6 +520,7 @@ export function ActivityForm({
                 ))}
                 <Input
                   type="number"
+                  aria-label="Custom duration (min)"
                   value={DURATION_PRESETS.includes(Number(duration)) ? "" : duration}
                   onChange={(e) => setDuration(e.target.value)}
                   placeholder="Custom"
@@ -528,13 +532,13 @@ export function ActivityForm({
 
           {/* Due date & time — all types */}
           <div>
-            <Label className="text-xs inline-flex items-center gap-1">
+            <Label htmlFor="activity-due-date" className="text-xs inline-flex items-center gap-1">
               <CalendarClock className="size-3" /> {logging ? "When it happened (optional)" : "Due"}
             </Label>
             <div className="mt-1 flex items-center gap-2">
-              <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="flex-1" />
+              <Input id="activity-due-date" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="flex-1" />
               {!allDay && (
-                <Input type="time" value={dueTime} onChange={(e) => setDueTime(e.target.value)} className="w-28" />
+                <Input type="time" aria-label={logging ? "Time it happened" : "Due time"} value={dueTime} onChange={(e) => setDueTime(e.target.value)} className="w-28" />
               )}
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap cursor-pointer">
                 <input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} className="rounded" />
