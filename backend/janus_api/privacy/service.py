@@ -18,7 +18,20 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import ColumnElement, Select, delete, func, or_, select, union, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Text,
+    any_,
+    bindparam,
+    delete,
+    func,
+    or_,
+    select,
+    union,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -582,10 +595,13 @@ async def _files_still_held(db: AsyncSession, tenant_id: int, keys: list[str]) -
     if not keys:
         return set()
     tables = Base.metadata.tables
+    # One array parameter shared by every branch: an IN list per branch would need a bind
+    # parameter per key per column, past the driver's limit for a customer with years of files.
+    wanted = any_(bindparam("keys", keys, type_=ARRAY(Text)))
     held = union(
         *(
             select(tables[name].c[column]).where(
-                tables[name].c.tenant_id == tenant_id, tables[name].c[column].in_(keys)
+                tables[name].c.tenant_id == tenant_id, tables[name].c[column] == wanted
             )
             for name, columns in FILE_COLUMNS.items()
             for column in columns

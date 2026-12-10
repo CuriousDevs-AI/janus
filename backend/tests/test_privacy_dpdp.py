@@ -1143,3 +1143,73 @@ async def test_erasure_keeps_the_files_of_an_invoiced_signed_quote_its_chat_also
     assert all(key and (tmp_path / key).is_file() for key in held)
     panel = (await client.get(f"/v1/quotes/{quote['id']}/signature", headers=h)).json()["signed"]
     assert panel["originalCheck"]["ok"] and panel["signedCheck"]["ok"], panel
+
+
+async def test_erasure_of_a_customer_with_thousands_of_files_checks_them_in_one_query(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from janus_api.privacy.service import _files_still_held
+
+    monkeypatch.setattr(attachments, "UPLOAD_DIR", str(tmp_path))
+    owner = await signup(client, mailbox)
+    asha = await _lead(client, owner, "Asha Rao", "9800004501", "asha@example.in")
+    ravi = await _lead(client, owner, "Ravi Iyer", "9800004502", "ravi@example.in")
+    contact, other = [await _contact_id(admin_engine, lead["id"]) for lead in (asha, ravi)]
+    # Years of files on the person; another customer's record holds one of them too.
+    files = 10_500
+    columns = "tenant_id, entity_type, entity_id, filename, content_type, size_bytes, storage_key"
+    await _sql(
+        admin_engine,
+        f"INSERT INTO crm_attachments ({columns}, uploaded_by) SELECT :t, 'contact', :c,"
+        " 'f.txt', 'text/plain', 1, 'bulk/' || n || '.txt', :u FROM generate_series(1, :n) n",
+        t=owner.tenant_id,
+        c=contact,
+        u=owner.user_id,
+        n=files,
+    )
+    await _sql(
+        admin_engine,
+        f"INSERT INTO crm_attachments ({columns}, uploaded_by)"
+        " VALUES (:t, 'contact', :c, 'f.txt', 'text/plain', 1, 'bulk/7.txt', :u)",
+        t=owner.tenant_id,
+        c=other,
+        u=owner.user_id,
+    )
+    (tmp_path / "bulk").mkdir()
+    for n in (6, 7):
+        (tmp_path / "bulk" / f"{n}.txt").write_text("x")
+
+    # The check is one query however many keys it is given.
+    statements: list[str] = []
+    event.listen(
+        admin_engine.sync_engine, "before_cursor_execute", lambda *a: statements.append(a[2])
+    )
+    keys = [f"bulk/{n}.txt" for n in range(1, files + 1)]
+    async with AsyncSession(admin_engine) as db:
+        assert await _files_still_held(db, owner.tenant_id, keys[:10]) == set(keys[:10])
+        assert await _files_still_held(db, owner.tenant_id, keys) == set(keys)
+    assert len(statements) == 2
+
+    request = await _request(client, owner, "erasure", contact, verified=True)
+    done = await client.post(
+        f"/v1/privacy/requests/{request['id']}/erase",
+        headers=owner.headers,
+        json={"confirm": "ERASE"},
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["erasure"]["filesNotRemovedYet"] == 0
+    left = await _sql(
+        admin_engine,
+        "SELECT count(*) FROM crm_attachments WHERE tenant_id = :t AND entity_id = :c",
+        t=owner.tenant_id,
+        c=contact,
+    )
+    assert left[0] == 0
+    assert not (tmp_path / "bulk" / "6.txt").exists() and (tmp_path / "bulk" / "7.txt").exists()
