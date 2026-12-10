@@ -33,7 +33,7 @@ from janus_api.core import reports as rp
 from janus_api.core.errors import ApiError
 from janus_api.core.money import inr_exact
 from janus_api.core.reports import Report
-from janus_api.crm import account, reports
+from janus_api.crm import account, field_security, reports
 from janus_api.crm import analytics as engine
 from janus_api.crm.account import MONEY
 from janus_api.crm.field_security import safe_sort
@@ -1003,11 +1003,15 @@ def without_table(text: str) -> str:
 
 
 async def _earlier(db: AsyncSession, c: engine.Ctx) -> list[tuple[str, str]]:
-    """The asker's own recent questions and answers in this chat, oldest first."""
+    """The asker's own recent questions and answers in this chat, oldest first, as they may read
+    them now (a field hidden from them since an answer was given stays out of the model's view)."""
     from janus_api.ai import chats
     from janus_api.crm import ai_agent
 
-    turns = await chats.history(db, c.tenant_id, c.scope.user_id, "crm-sales")
+    turns = field_security.chat_as_read(
+        await chats.history(db, c.tenant_id, c.scope.user_id, "crm-sales"),
+        field_security.current().hidden,
+    )
     return [
         (str(t.get("question") or ""), str(t.get("answer") or ""))
         for t in turns[-ai_agent.EARLIER_TURNS :]

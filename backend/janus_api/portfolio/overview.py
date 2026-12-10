@@ -92,18 +92,20 @@ async def chat_as_read(
     """A Business or department chat's saved turns (ai/chats) as their answers read live for this
     reader now. Those are Portfolio answers: a deal's value is never given to someone whose CRM
     role hides it (deals are counted), but the books' figures are, so only deal-value rupees and
-    report columns go, with hidden phones and emails. The stored turns are not changed."""
+    report columns go, with hidden phones and emails. A model's answer reads as given while no
+    field is hidden from them that was not when it was given (it was not told deal values then
+    either), else as `crm.ASK_AGAIN` (`crm.saved_turn`). The stored turns are not changed."""
     # Here, not at the top: org reads this module, and the reports read org.
     from janus_api.crm import overview as crm
     from janus_api.portfolio import reports
 
     hidden = await crm.hidden_for(db, actor.session.tenant_id, actor.user.id)
-    if not hidden:
-        return turns
     out = []
-    for turn in turns:
-        meta = dict(turn.get("meta") or {})
+    for saved in turns:
+        turn, as_given = crm.saved_turn(saved, hidden)
+        meta = turn["meta"]
         if "amount" in hidden and isinstance(meta.get("report"), dict):
             meta["report"] = reports.kept_without_deal_value(meta["report"])
-        out.append(dict(crm.read_outside_crm({**turn, "meta": meta}, hidden)))
+        shut = hidden - {"amount"} if as_given else hidden
+        out.append(dict(crm.read_outside_crm(turn, shut)) if shut else turn)
     return out

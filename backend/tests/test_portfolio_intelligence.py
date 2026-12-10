@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from janus_api.core.config import get_settings
+from janus_api.crm.field_security import ASK_AGAIN
 from janus_api.portfolio import schemas
 from janus_api.portfolio.intelligence import SYSTEM, facts_for
 from tests.conftest import Mailbox
@@ -595,9 +596,13 @@ async def test_kept_answers_and_names_read_as_the_asker_may_see_them_now(
         sent.append(body)
         deals = re.search(r"\[(F\d+)\] [^\n]* open deals: ", body["messages"][0]["content"])
         assert deals, body["messages"][0]["content"]
+        if len(sent) > 1:
+            return _chat(
+                f"Sales were ₹3.7L from 2 won deals [{deals.group(1)}]. Call Ravi 98111 79142."
+            )
         return _chat(
-            f"Open deals are worth ₹18.2L [{deals.group(1)}]; customers owe ₹45,000."
-            " Call Ravi 98111 79142."
+            f"Open deals are worth ₹18.2L [{deals.group(1)}]: New 1,602,799.5;"
+            " customers owe ₹45,000. Call Ravi 98111 79142."
         )
 
     provider_transport(monkeypatch, respond)
@@ -610,7 +615,8 @@ async def test_kept_answers_and_names_read_as_the_asker_may_see_them_now(
     assert asked.status_code == 200, asked.text
     assert "worth ₹0" in asked.json()["sources"][0]["text"]
 
-    # Deal value and Phone hidden later: the kept answer reads as a live one would now.
+    # Deal value and Phone hidden later: the model was given them, and its words can't be read
+    # field by field (a bare figure), so the kept answer and what it cited are not shown.
     listed = await client.get("/v1/field-access", headers=owner.headers)
     role = next(r["id"] for r in listed.json()["roles"] if r["name"] == "admin")
     put = await client.put(
@@ -620,9 +626,7 @@ async def test_kept_answers_and_names_read_as_the_asker_may_see_them_now(
     )
     assert put.status_code == 200, put.text
     [kept] = (await client.get("/v1/portfolio/intelligence/history", headers=admin)).json()
-    assert kept["answer"].startswith("Open deals are worth ₹ (hidden) [F")
-    assert kept["answer"].endswith("; customers owe ₹45,000. Call Ravi (phone hidden).")
-    assert "₹0" not in kept["sources"][0]["text"] and "₹ (hidden)" in kept["sources"][0]["text"]
+    assert kept["answer"] == ASK_AGAIN and kept["sources"] == [] and kept["grounded"]
 
     # A follow-up gives the model the earlier answer as it reads now, not as it was stored.
     again = await client.post(
@@ -632,8 +636,12 @@ async def test_kept_answers_and_names_read_as_the_asker_may_see_them_now(
     )
     assert again.status_code == 200, again.text
     earlier = sent[1]["messages"][2]
-    assert earlier["role"] == "assistant" and "₹18.2L" not in earlier["content"]
-    assert "98111" not in earlier["content"] and "₹45,000" in earlier["content"]
+    assert earlier == {"role": "assistant", "content": ASK_AGAIN}
+    # Asked with the same access as now, an answer reads as given: the books' figure in a
+    # sentence about deals stays; a phone hidden from them reads as hidden.
+    newer = (await client.get("/v1/portfolio/intelligence/history", headers=admin)).json()[1]
+    assert newer["answer"].startswith("Sales were ₹3.7L from 2 won deals [F")
+    assert newer["answer"].endswith("Call Ravi (phone hidden).")
 
     # The Portfolio's quiet leads name a lead as the CRM shows it to them.
     crm = (await client.get("/v1/portfolio/summary", headers=admin)).json()["companies"][0]["crm"]

@@ -16,6 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.crm import analytics as engine
 from janus_api.crm import field_security
+from janus_api.crm.field_security import ASK_AGAIN as ASK_AGAIN
+from janus_api.crm.field_security import HIDDEN_WHEN_ANSWERED as HIDDEN_WHEN_ANSWERED
+from janus_api.crm.field_security import hidden_since as hidden_since
+from janus_api.crm.field_security import saved_turn as saved_turn
 from janus_api.crm.field_security import text_like
 from janus_api.crm.models import Contact, Deal, Lead
 
@@ -404,11 +408,9 @@ async def chat_as_read(
 ) -> list[dict[str, Any]]:
     """Saved Janus Intelligence turns as this reader may see them now, through their CRM field
     access. Read each time, so a field hidden later covers what was saved before; any workspace's
-    chat can quote CRM records. The Owner's chat reads as written."""
-    hidden = (await field_security.policy_for(db, actor)).hidden
-    if not hidden:
-        return turns
-    return [field_security.chat_turn(turn, hidden) for turn in turns]
+    chat can quote CRM records. The Owner's chat reads as written. A model's answer given before
+    a field was hidden from them reads as `ASK_AGAIN`."""
+    return field_security.chat_as_read(turns, (await field_security.policy_for(db, actor)).hidden)
 
 
 async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozenset[str]:
