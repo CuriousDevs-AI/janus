@@ -27,6 +27,7 @@ from janus_api.calendars.service import PUSHED_KINDS, access_token
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
+from janus_api.crm.field_security import hidden_for
 from janus_api.crm.models import Activity, Contact
 from janus_api.org.models import Tenant
 from janus_api.plugins.providers.mail_oauth import RetryLater, SignInExpired
@@ -47,9 +48,13 @@ def _backoff(failures: int) -> timedelta:
     return timedelta(minutes=min(MAX_BACKOFF_MINUTES, 5 * 2 ** max(0, failures - 1)))
 
 
-async def _event(db: AsyncSession, activity: Activity, conn_id: int) -> providers.EventData:
+async def _event(
+    db: AsyncSession, activity: Activity, conn_id: int, hidden: frozenset[str]
+) -> providers.EventData:
+    """The event as its person reads the activity in Janus (`ics.as_read`), so a change of what
+    their role hides changes the event's hash and its next push rewrites it."""
     assert activity.due_at is not None
-    customer = None
+    name = None
     phone = None
     if activity.contact_id is not None:
         row = (
@@ -60,13 +65,16 @@ async def _event(db: AsyncSession, activity: Activity, conn_id: int) -> provider
             )
         ).first()
         if row is not None:
-            customer, phone = row
+            name, phone = row
+    if "phone" in hidden:
+        phone = None
+    subject, description, location, customer = ics.as_read(activity, name, hidden)
     tenant = await db.get(Tenant, activity.tenant_id)
     tz = (tenant.timezone if tenant else None) or "Asia/Kolkata"
-    title = f"{KIND.get(activity.kind, 'Meeting')}: {activity.subject or 'Untitled'}"
+    title = f"{KIND.get(activity.kind, 'Meeting')}: {subject or 'Untitled'}"
     if customer:
         title += f" – {customer}"
-    lines = [activity.description.strip()] if activity.description.strip() else []
+    lines = [description.strip()] if description.strip() else []
     if customer:
         lines.append(f"Customer: {customer}{' · ' + phone if phone else ''}")
     lines.append(f"Open in Janus: {ics.link_for(activity)}")
@@ -76,7 +84,7 @@ async def _event(db: AsyncSession, activity: Activity, conn_id: int) -> provider
         key=providers.event_key(activity.tenant_id, activity.id, conn_id),
         summary=title[:250],
         description="\n".join(lines)[:8000],
-        location=activity.location or "",
+        location=location,
         start=activity.due_at,
         end=activity.due_at + timedelta(minutes=minutes),
         all_day=activity.all_day,
@@ -103,8 +111,11 @@ async def _reconnect(db: AsyncSession, conn: CalendarConnection, error: ApiError
     await db.flush()
 
 
-async def push_activity(db: AsyncSession, tenant_id: int, activity_id: int) -> None:
-    """Brings one activity's calendar event in line with Janus (runs under the company's RLS)."""
+async def push_activity(
+    db: AsyncSession, tenant_id: int, activity_id: int, hidden: dict[int, frozenset[str]]
+) -> None:
+    """Brings one activity's calendar event in line with Janus (runs under the company's RLS).
+    `hidden` keeps each person's hidden fields for the batch, read once per person."""
     activity = await db.scalar(
         select(Activity).where(Activity.tenant_id == tenant_id, Activity.id == activity_id)
     )
@@ -146,7 +157,9 @@ async def push_activity(db: AsyncSession, tenant_id: int, activity_id: int) -> N
     if target is None or activity is None:
         return
     link = next((x for x in links if x.connection_id == target.id), None)
-    event = await _event(db, activity, target.id)
+    if target.user_id not in hidden:
+        hidden[target.user_id] = await hidden_for(db, tenant_id, target.user_id)
+    event = await _event(db, activity, target.id, hidden[target.user_id])
     digest = _hash(event)
     if link is not None and link.synced_hash == digest:
         return
@@ -184,13 +197,14 @@ async def push_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     tenant_id = int(claimed[0].tenant_id)
     async with factory() as db, db.begin():
         await set_context(db, tenant_id=tenant_id)
+        hidden: dict[int, frozenset[str]] = {}
         for job in claimed:
             done = job.attempts > MAX_ATTEMPTS
             problem = ""
             if not done:
                 try:
                     async with db.begin_nested():
-                        await push_activity(db, tenant_id, int(job.activity_id))
+                        await push_activity(db, tenant_id, int(job.activity_id), hidden)
                     done = True
                 except RetryLater as error:
                     await db.execute(

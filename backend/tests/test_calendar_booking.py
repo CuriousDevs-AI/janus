@@ -23,7 +23,9 @@ from sqlalchemy.ext.asyncio import (
 
 from janus_api.calendars import booking, slots, sync
 from janus_api.core.config import get_settings
+from janus_api.crm.reminders import run_once as remind_once
 from janus_api.plugins.providers import mail_oauth
+from janus_api.push import service as push
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 
@@ -102,13 +104,16 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeCalendar:
     return calendar
 
 
-async def _connect(client: httpx.AsyncClient, who: Account, provider: str = "google") -> str:
-    started = await client.post(f"/v1/me/calendar/connect/{provider}", headers=who.headers)
+async def _connect(
+    client: httpx.AsyncClient, who: Account | dict[str, str], provider: str = "google"
+) -> str:
+    headers = who if isinstance(who, dict) else who.headers
+    started = await client.post(f"/v1/me/calendar/connect/{provider}", headers=headers)
     assert started.status_code == 200, started.text
     state = parse_qs(urlsplit(started.json()["url"]).query)["state"][0]
     done = await client.post(
         f"/v1/me/calendar/oauth/{provider}/finish",
-        headers=who.headers,
+        headers=headers,
         json={"code": "the-code", "state": state},
     )
     assert done.status_code == 200, done.text
@@ -499,6 +504,90 @@ async def test_ics_feed_lists_my_tasks_and_can_be_revoked(
     await client.delete("/v1/me/calendar/feed", headers=owner.headers)
     new_token = again["url"].rsplit("/", 1)[1]
     assert (await client.get(f"/v1/public/calendar-feed/{new_token}")).status_code == 404
+
+
+async def test_feed_calendar_and_reminders_read_as_their_person_reads_the_task(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    fake: FakeCalendar,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A feed, a synced event and a reminder are made outside the person's request; each reads
+    their task as their own screens do, and a change of their role's rules reaches the event."""
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    await _connect(client, rep)
+    lead = await client.post(
+        "/v1/leads",
+        headers={**rep, "Idempotency-Key": "lead-rep"},
+        json={"name": "Kavya Textiles", "phone": "9876500002"},
+    )
+    assert lead.status_code == 201, lead.text
+    due = _at(_day(1), 11)
+    made = await client.post(
+        "/v1/activities",
+        headers=rep,
+        json={
+            "kind": "meeting",
+            "subject": "Collect PO and advance (₹2,40,000)",
+            "description": "Ring 98765 00002 first",
+            "contactId": lead.json()["customerId"],
+            "dueAt": due.isoformat(),
+            "remindAt": (due - timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert made.status_code == 201, made.text
+    activity_id = int(made.json()["id"])
+    assert await sync.push_once(worker)
+    [(event_id, event)] = list(fake.events.items())
+    assert "₹2,40,000" in event["summary"] and "+919876500002" in event["description"]
+
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    agent = next(r["id"] for r in roles if r["name"] == "agent")
+    hidden = {"amount": "hidden", "phone": "hidden", "owner": "hidden"}
+    changed = await client.put(
+        f"/v1/field-access/{agent}", headers=owner.headers, json={"fields": hidden}
+    )
+    assert changed.status_code == 200, changed.text
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "UPDATE crm_activities SET owner_hidden_text = :t,"
+                " remind_at = now() - interval '1 minute' WHERE id = :i"
+            ),
+            {
+                "t": json.dumps({"subject": "Collect PO for (owner hidden) (₹2,40,000)"}),
+                "i": activity_id,
+            },
+        )
+    shown = (await client.get(f"/v1/activities/{activity_id}", headers=rep)).json()
+    assert shown["subject"] == "Collect PO for (owner hidden) (₹ (hidden))"
+
+    # The rule change alone rewrites the event already in their calendar.
+    assert await sync.push_once(worker)
+    event = fake.events[event_id]
+    assert event["summary"] == f"Meeting: {shown['subject']} – Kavya Textiles"
+    assert "98765" not in event["description"] and "+91" not in event["description"]
+    assert "Ring (phone hidden) first" in event["description"]
+    assert "\nCustomer: Kavya Textiles\nOpen in Janus" in event["description"]
+
+    made_feed = (await client.post("/v1/me/calendar/feed", headers=rep)).json()
+    feed = await client.get(f"/v1/public/calendar-feed/{made_feed['url'].rsplit('/', 1)[1]}")
+    body = feed.text.replace("\r\n ", "")
+    assert "SUMMARY:Meeting: Collect PO for (owner hidden) (₹ (hidden)) – Kavya Textiles" in body
+    assert "2\\,40\\,000" not in body and "98765" not in body
+
+    sent: list[dict[str, str]] = []
+
+    async def browsers(_db: AsyncSession, _user: int, _t: list[int], m: dict[str, str]) -> int:
+        sent.append(m)
+        return 1
+
+    monkeypatch.setattr(push, "send_to_user", browsers)
+    assert await remind_once(worker)
+    assert sent[0]["body"] == f"{shown['subject']} · Kavya Textiles"
 
 
 # ── Booking links ────────────────────────────────────────────────────────────────────────────

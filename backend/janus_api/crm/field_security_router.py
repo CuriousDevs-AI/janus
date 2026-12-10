@@ -14,6 +14,7 @@ from sqlalchemy import delete, select
 from janus_api.audit.service import record
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
+from janus_api.calendars.service import role_access_changed
 from janus_api.core.deps import CurrentActor, Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import field_security as fs
@@ -153,6 +154,7 @@ async def set_field_access(
             )
     await db.flush()
     if changed:
+        await role_access_changed(db, tenant_id, role.id)
         record(
             db,
             "role.field_access_changed",

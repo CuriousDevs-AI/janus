@@ -297,6 +297,23 @@ async def activity_changed(db: AsyncSession, tenant_id: int, ids: int | Iterable
     )
 
 
+async def role_access_changed(db: AsyncSession, tenant_id: int, role_id: int) -> None:
+    """Asks the worker to push again the calendar events of everyone with this role: what their
+    role hides changed, so the text of an event already in their calendar may have too."""
+    await db.execute(
+        text(
+            "INSERT INTO calendar_jobs (tenant_id, activity_id)"
+            " SELECT l.tenant_id, l.activity_id FROM calendar_event_links l"
+            " JOIN calendar_connections c ON c.tenant_id = l.tenant_id AND c.id = l.connection_id"
+            " JOIN memberships m ON m.tenant_id = c.tenant_id AND m.user_id = c.user_id"
+            " WHERE l.tenant_id = :t AND m.role_id = :r"
+            " ON CONFLICT (tenant_id, activity_id) DO UPDATE"
+            " SET requested_at = now(), available_at = now(), attempts = 0"
+        ),
+        {"t": tenant_id, "r": role_id},
+    )
+
+
 # ── The ICS feed ─────────────────────────────────────────────────────────────────────────────
 
 

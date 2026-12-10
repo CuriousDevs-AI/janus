@@ -17,6 +17,7 @@ from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
+from janus_api.crm.field_security import hidden_for, scrub_text, task_text
 from janus_api.crm.models import Activity, Contact
 from janus_api.org.models import Tenant
 
@@ -66,7 +67,27 @@ def link_for(activity: Activity) -> str:
     return f"{base}/activities?open={activity.id}"
 
 
-def render(activities: list[tuple[Activity, str | None]], tz: str, company: str) -> str:
+def as_read(
+    activity: Activity, customer: str | None, hidden: frozenset[str]
+) -> tuple[str, str, str, str | None]:
+    """An activity's subject, description, location and customer as the person it is for reads
+    them in Janus (`task_text`, then `scrub_text` as on every screen of theirs): a feed or a synced
+    event is one more of their screens, made outside their request."""
+    subject, description = task_text(activity, hidden)
+    return (
+        scrub_text(subject or "", hidden),
+        scrub_text(description or "", hidden),
+        scrub_text(activity.location or "", hidden),
+        scrub_text(customer, hidden) if customer else customer,
+    )
+
+
+def render(
+    activities: list[tuple[Activity, str | None]],
+    tz: str,
+    company: str,
+    hidden: frozenset[str],
+) -> str:
     stamp = _utc(now())
     lines = [
         "BEGIN:VCALENDAR",
@@ -80,12 +101,13 @@ def render(activities: list[tuple[Activity, str | None]], tz: str, company: str)
         "X-PUBLISHED-TTL:PT1H",
     ]
     zone = ZoneInfo(tz)
-    for activity, customer in activities:
+    for activity, name in activities:
         assert activity.due_at is not None
-        title = f"{KIND.get(activity.kind, 'To-do')}: {activity.subject or 'Untitled'}"
+        subject, description, location, customer = as_read(activity, name, hidden)
+        title = f"{KIND.get(activity.kind, 'To-do')}: {subject or 'Untitled'}"
         if customer:
             title += f" – {customer}"
-        details = [activity.description.strip()] if activity.description.strip() else []
+        details = [description.strip()] if description.strip() else []
         details.append(f"Open in Janus: {link_for(activity)}")
         lines += [
             "BEGIN:VEVENT",
@@ -112,8 +134,8 @@ def render(activities: list[tuple[Activity, str | None]], tz: str, company: str)
             f"URL:{link_for(activity)}",
             "STATUS:CONFIRMED",
         ]
-        if activity.location:
-            lines.append(f"LOCATION:{_escape(activity.location)}")
+        if location:
+            lines.append(f"LOCATION:{_escape(location)}")
         if activity.completed_at is not None:
             lines.append("X-JANUS-DONE:TRUE")
         lines.append("END:VEVENT")
@@ -160,4 +182,5 @@ async def feed(db: AsyncSession, token: str) -> str:
             .limit(2000)
         )
     ).all()
-    return render([(a, name) for a, name in rows], tz, company)
+    hidden = await hidden_for(db, tenant_id, user_id)
+    return render([(a, name) for a, name in rows], tz, company, hidden)

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from janus_api.audit.service import record
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
+from janus_api.crm.field_security import hidden_for, scrub_text, task_text
 from janus_api.crm.models import Activity, Contact
 from janus_api.push import service as push
 
@@ -16,7 +17,9 @@ IST = timezone(timedelta(hours=5, minutes=30))
 KIND = {"call": "Call", "meeting": "Meeting", "email": "Email", "task": "Task"}
 
 
-def message(activity: Activity, customer: str | None) -> dict[str, str]:
+def message(activity: Activity, customer: str | None, hidden: frozenset[str]) -> dict[str, str]:
+    """The notification as its person reads the activity in Janus: `hidden` is what their role
+    hides (`task_text`, then `scrub_text`, as on their screens)."""
     when = ""
     if activity.due_at is not None:
         local = activity.due_at.astimezone(IST)
@@ -25,9 +28,10 @@ def message(activity: Activity, customer: str | None) -> dict[str, str]:
             time = "" if activity.all_day else local.strftime(", %-I:%M %p")
             when = local.strftime("%-d %b") + time
     who = f" · {customer}" if customer else ""
+    subject = task_text(activity, hidden)[0]
     return {
         "title": f"{KIND.get(activity.kind, 'To-do')} {when}".strip(),
-        "body": f"{activity.subject}{who}"[:200],
+        "body": scrub_text(f"{subject}{who}", hidden)[:200],
         "url": f"/activities?open={activity.id}",
         "tag": f"activity-{activity.id}",
     }
@@ -53,8 +57,9 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
                 )
             )
         await db.flush()
+        hidden = await hidden_for(db, claim.tenant_id, claim.assigned_to)
         browsers = await push.send_to_user(
-            db, claim.assigned_to, [claim.tenant_id], message(activity, customer)
+            db, claim.assigned_to, [claim.tenant_id], message(activity, customer, hidden)
         )
         await set_context(db, tenant_id=claim.tenant_id)
         record(
