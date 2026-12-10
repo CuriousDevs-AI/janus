@@ -577,3 +577,51 @@ async def test_a_workflow_sends_only_what_its_maker_may_see(
     assert "345678" not in json.dumps(got["/M"])
     # The Owner's own workflow still sends everything.
     assert got["/O"]["deal"]["amount"] == "₹3,45,678.90" and got["/O"]["lead"]["phone"]
+
+
+async def test_a_deal_step_without_a_stage_keeps_why_a_lost_deal_was_lost(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "After a loss",
+        {"type": "deal_lost"},
+        [_step("next", "update_deal", {"nextStep": "Ask what would bring them back"})],
+    )
+    deal_id = await _deal(client, owner.headers, "lost-why")
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+    lost = await client.put(
+        f"/v1/deals/{deal_id}",
+        headers=owner.headers,
+        json={
+            "name": deal["name"],
+            "amount": deal["amount"],
+            "stage": "lost",
+            "lostCategory": "price",
+            "lostReason": "Our quote was 20% above theirs",
+            "version": deal["version"],
+        },
+    )
+    assert lost.status_code == 200, lost.text
+    await _drain(worker)
+    [run] = await _runs(client, owner.headers, workflow)
+    assert run["status"] == "completed", run
+    assert (
+        run["steps"][0]["detail"] == "Changed the deal: next step “Ask what would bring them back”"
+    )
+    kept = await _sql(
+        admin_engine,
+        "SELECT stage, lost_category, lost_reason, next_step FROM deals WHERE id = :id",
+        id=int(deal_id),
+    )
+    assert tuple(kept[0]) == (
+        "lost",
+        "price",
+        "Our quote was 20% above theirs",
+        "Ask what would bring them back",
+    )

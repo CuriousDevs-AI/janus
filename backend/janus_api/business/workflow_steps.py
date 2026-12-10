@@ -490,7 +490,8 @@ async def update_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     next_step = next_text.saved if next_text else ""
     lost_category = None
     lost_reason = ""
-    if stage == "lost":
+    # Only a step that sets the stage says why a deal is lost; one that leaves it keeps the reason.
+    if stage == "lost" and str(config.get("stage") or "").strip():
         category = str(config.get("lostCategory") or "other")
         lost_category = category if category in LOST_CATEGORIES else "other"
         reason = _optional_saved(config.get("lostReason"), call, "lostReason", 1000)
