@@ -642,3 +642,64 @@ async def test_kept_answers_and_names_read_as_the_asker_may_see_them_now(
     assert [lead["name"] for lead in mine["companies"][0]["crm"]["quietList"]] == [
         "Ravi 98111 79142"
     ]
+
+
+async def test_a_plan_fact_reads_without_deal_value_for_a_role_that_hides_it(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = await signup(client, mailbox)
+    company = str(owner.tenant_id)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    saved = await client.put(
+        f"/v1/portfolio/companies/{company}/ai/openai",
+        headers=owner.headers,
+        json={"model": "gpt-4o-mini", "apiKey": "sk-test-key-1234"},
+    )
+    assert saved.status_code == 200, saved.text
+    plan = (
+        "Plan · won-not-invoiced · 2027-01-07",
+        "Plan to 7 Jan 2027: Invoice every won deal within a day of winning it."
+        " On 8 Dec 2026 won but not invoiced was ₹2.4L; the target is ₹0.",
+    )
+    owes = ("Kavita Stores", "Kavita Stores owes ₹45,000 and pays on the 20th.")
+    for title, body in (plan, owes):
+        added = await client.post(
+            "/v1/portfolio/knowledge",
+            headers=owner.headers,
+            json={"companyId": company, "kind": "fact", "title": title, "body": body},
+        )
+        assert added.status_code == 201, added.text
+    listed = await client.get("/v1/field-access", headers=owner.headers)
+    role = next(r["id"] for r in listed.json()["roles"] if r["name"] == "admin")
+    put = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"amount": "hidden"}}
+    )
+    assert put.status_code == 200, put.text
+
+    async def facts(who: dict[str, str]) -> dict[str, str]:
+        shown = await client.get("/v1/portfolio/knowledge", headers=who)
+        assert shown.status_code == 200, shown.text
+        return {item["title"]: item["body"] for item in shown.json() if item["kind"] == "fact"}
+
+    # The plan keeps its title (the Advisor finds it by it); its deal value reads as hidden.
+    hidden_plan = plan[1].replace("₹2.4L", "₹ (hidden)")
+    assert await facts(admin) == {plan[0]: hidden_plan, owes[0]: owes[1]}
+    assert await facts(owner.headers) == dict((plan, owes))
+
+    # The model is given the fact as the asker may read it.
+    sent: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"][0]["content"])
+        return _chat("Invoice every won deal within a day.")
+
+    provider_transport(monkeypatch, respond)
+    asked = await client.post(
+        "/v1/portfolio/intelligence/ask",
+        headers=admin,
+        json={"question": "What is our plan?", "model": f"{company}:openai"},
+    )
+    assert asked.status_code == 200, asked.text
+    assert hidden_plan in sent[0] and "₹2.4L" not in sent[0] and owes[1] in sent[0]

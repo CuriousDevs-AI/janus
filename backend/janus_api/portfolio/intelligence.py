@@ -424,7 +424,10 @@ async def ask(
                 raise ApiError("not_found", "That company is not in your Portfolio.", 404)
             view = view.model_copy(update={"companies": only})
         hidden = await _hidden(
-            db, user_id, current_tenant, (t for q in history for t in q.company_ids)
+            db,
+            user_id,
+            current_tenant,
+            [*(int(c.id) for c in view.companies), *(t for q in history for t in q.company_ids)],
         )
         sources = facts_for(view)
         names: dict[str, int] = {}
@@ -435,7 +438,11 @@ async def ask(
             # A department's chat answers from that workspace's knowledge and the company-wide.
             area = TOPIC_AREA.get(data.topic) if data.topic else None
             facts, found = await knowledge.relevant(
-                db, tenant_id, data.question, areas=[area, COMPANY] if area else None
+                db,
+                tenant_id,
+                data.question,
+                areas=[area, COMPANY] if area else None,
+                hidden=hidden[tenant_id],
             )
             for fact in facts:
                 sources.append(
