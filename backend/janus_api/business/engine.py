@@ -2111,7 +2111,8 @@ async def _create_task(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     project_key = str(call.config.get("project") or "").strip()
     if not project_key:
         raise StepError("missing_config", "Set “project” to the project's key.")
-    title = _saved_text(call.config.get("title"), call.record, "title", 200)
+    # Saved as the run person sees it: project tasks are read without field access.
+    title = _fill(call.config.get("title"), call.record.values, "title")[:200]
     days = call.config.get("dueInDays", 1)
     if not isinstance(days, int) or isinstance(days, bool) or not 0 <= days <= 365:
         raise StepError("invalid_config", "“dueInDays” must be a whole number from 0 to 365.")
@@ -2126,7 +2127,7 @@ async def _create_task(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     due = date.today() + timedelta(days=days)
     if call.test:
         return {
-            "detail": f"Would add “{title.shown}” to {project_key}, due {_day(due)}",
+            "detail": f"Would add “{title}” to {project_key}, due {_day(due)}",
             "output": {},
         }
     task = await db.scalar(
@@ -2139,7 +2140,7 @@ async def _create_task(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             tenant_id=call.run.tenant_id,
             project_id=project.id,
             external_key=call.key,
-            title=title.saved,
+            title=title,
             assignee_user_id=assignee_id,
             due_on=due,
             status="todo",
@@ -2154,7 +2155,7 @@ async def _create_task(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             details={"project_key": project_key, "task": call.key, "execution_id": call.run.id},
         )
     return {
-        "detail": f"Added “{title.shown}” to {project_key}, due {task.due_on.isoformat()}",
+        "detail": f"Added “{title}” to {project_key}, due {task.due_on.isoformat()}",
         "output": {"project": project_key, "taskKey": call.key},
     }
 
@@ -2484,6 +2485,7 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     Idempotent: a lead that already has a deal keeps it."""
     from janus_api.crm import crm_workspace
     from janus_api.crm.deals import _apply_stage_change
+    from janus_api.crm.field_security import scrub_text
     from janus_api.crm.models import Deal, Lead
 
     if "leads:write" not in call.who.permissions:
@@ -2497,9 +2499,11 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         raise StepError("record_missing", "The lead no longer exists.")
     deal = await db.scalar(select(Deal).where(Deal.tenant_id == tenant_id, Deal.lead_id == lead_id))
     if deal is not None:
+        # Its name holds the record's own text; the run says it as the run person reads it.
+        name_seen = scrub_text(deal.name, call.record.hidden)
         return {
-            "detail": f"The lead already has a deal: {deal.name}",
-            "output": {"dealId": deal.id, "leadId": lead_id, "name": deal.name},
+            "detail": f"The lead already has a deal: {name_seen}",
+            "output": {"dealId": deal.id, "leadId": lead_id, "name": name_seen},
         }
     if lead.stage == "lost":
         raise StepError("lead_lost", "This lead is lost; reopen it before creating its deal.")
@@ -2628,11 +2632,6 @@ async def _describe_chat(
     return "Would save an AI summary of the chat as a note (the AI is not called in a test)"
 
 
-# Chat steps that save their text inside Janus (a note, a tag, a close): filled from the record's
-# own values, as `_saved_text` does. A message to the customer keeps to what the run person sees.
-CHAT_SAVES = frozenset({"add_chat_note", "tag_chat", "close_chat"})
-
-
 def _chat(action: str) -> Any:
     async def step(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         from janus_api.whatsapp import automation
@@ -2641,19 +2640,15 @@ def _chat(action: str) -> Any:
         if not isinstance(chat_id, int):
             raise StepError("missing_record", "This run is not about a chat.")
 
-        def fill(key: str, value: Any, values: Values) -> Any:
+        def fill(key: str, value: Any) -> Any:
             if isinstance(value, str) and value.strip():
-                return _fill(value, values, key)
+                return _fill(value, call.record.values, key)
             if isinstance(value, list):
-                return [fill(key, item, values) for item in value]
+                return [fill(key, item) for item in value]
             return value
 
-        # Filled as shown first, so a field hidden from the run person is still refused.
-        filled = {key: fill(key, value, call.record.values) for key, value in call.config.items()}
-        saved = filled
-        if action in CHAT_SAVES and call.record.kept:
-            inside = call.record.inside()
-            saved = {key: fill(key, value, inside) for key, value in call.config.items()}
+        # As the run person sees the record, a note or tag too: the inbox has no field access.
+        filled = {key: fill(key, value) for key, value in call.config.items()}
         if call.test:
             if "leads:write" not in call.who.permissions:
                 raise StepError("forbidden", "The person this run acts for cannot work on chats.")
@@ -2664,11 +2659,10 @@ def _chat(action: str) -> Any:
                 action,
                 call.run.tenant_id,
                 chat_id,
-                saved,
+                filled,
                 call.who.user_id,
                 call.who.permissions,
                 call.run,
-                shown=filled,
             )
         except automation.ChatStepError as error:
             raise StepError(error.code, error.message) from error

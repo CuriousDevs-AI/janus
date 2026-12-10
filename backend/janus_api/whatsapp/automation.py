@@ -138,10 +138,7 @@ async def run_step(
     user_id: int,
     permissions: set[str],
     run: Any,
-    shown: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Carry out a chat step with `config` as it is saved; the run's text says it as `shown` (the
-    same config, filled as the person the run acts as sees the record)."""
     if "leads:write" not in permissions:
         raise ChatStepError("forbidden", "The person this run acts for cannot work on chats.")
     thread, contact, account = await _load(db, tenant_id, chat_id)
@@ -182,8 +179,7 @@ async def run_step(
             .values(tenant_id=tenant_id, conversation_id=thread.id, tag_id=tag.id)
             .on_conflict_do_nothing(index_elements=["conversation_id", "tag_id"])
         )
-        said = str((shown or config).get("tagName") or "").strip()[:50]
-        return {"detail": f"Tagged “{said}”", "output": {"chatId": thread.id}}
+        return {"detail": f"Tagged “{name}”", "output": {"chatId": thread.id}}
     if action == "close_chat":
         reason = str(config.get("reason") or "")
         if reason not in CLOSE_REASONS:

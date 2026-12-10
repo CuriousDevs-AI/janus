@@ -219,11 +219,11 @@ async def test_chat_steps_need_a_chat_trigger(number: Number) -> None:
     assert on.status_code == 422 and "starts from a chat" in on.json()["error"]["message"]
 
 
-async def test_chat_steps_save_the_leads_own_text_and_say_it_as_the_runner_sees_it(
+async def test_chat_steps_save_the_leads_text_as_the_runner_sees_it(
     number: Number, mailbox: Mailbox
 ) -> None:
-    """A note and a tag a chat workflow saves hold the lead's real text (each reader then sees it
-    through their own field access); the run says it as the person it acts as sees it."""
+    """A note and a tag a chat workflow saves hold the lead's text as the person it acts as sees
+    it, as the run says it: a chat is read by everyone who has it, whatever their field access."""
     client, owner = number.client, number.owner
     manager = await accept_new(
         client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
@@ -264,7 +264,8 @@ async def test_chat_steps_save_the_leads_own_text_and_say_it_as_the_runner_sees_
     await number.customer_says("919800001009", "hello")
     # The chat's own lead, named and described with a number, in the manager's reach.
     row = await number.sql(
-        "SELECT lead_id FROM whatsapp_conversations WHERE tenant_id = :t", t=owner.tenant_id
+        "SELECT id AS conversation_id, lead_id FROM whatsapp_conversations WHERE tenant_id = :t",
+        t=owner.tenant_id,
     )
     await number.sql(
         "UPDATE leads SET owner_id = NULL, requirement = 'Ring 98111 77724' WHERE id = :id",
@@ -284,7 +285,20 @@ async def test_chat_steps_save_the_leads_own_text_and_say_it_as_the_runner_sees_
     assert run["status"] == "completed", run
     assert run["steps"][0]["detail"] == "Tagged “Ring (phone hidden)”"
     assert "98111" not in str(run["steps"])
-    chat = await number.chat(owner.headers, "919800001009")
-    assert [t["name"] for t in chat["tags"]] == ["Ring 98111 77724"]
-    rows = await number.timeline(owner.headers, chat["id"])
-    assert [r["body"] for r in rows if r["direction"] == "note"] == ["Lead Caller 98111 77723"]
+    saved = await number.sql(
+        "SELECT (SELECT name FROM conversation_tags),"
+        " (SELECT body FROM whatsapp_messages WHERE direction = 'note')"
+    )
+    assert tuple(saved) == ("Ring (phone hidden)", "Lead Caller (phone hidden)")
+    chat_id = str(row.conversation_id)
+    for reader in (owner.headers, manager):
+        chat = (await client.get(f"/v1/whatsapp/conversations/{chat_id}", headers=reader)).json()
+        assert [t["name"] for t in chat["tags"]] == ["Ring (phone hidden)"]
+        tags = (await client.get("/v1/whatsapp/tags", headers=reader)).json()
+        assert [t["name"] for t in tags] == ["Ring (phone hidden)"]
+        rows = await number.timeline(reader, chat_id)
+        assert [r["body"] for r in rows if r["direction"] == "note"] == [
+            "Lead Caller (phone hidden)"
+        ]
+        notes = await client.get(f"/v1/whatsapp/conversations/{chat_id}/notes", headers=reader)
+        assert [n["body"] for n in notes.json()] == ["Lead Caller (phone hidden)"]

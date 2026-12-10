@@ -1392,9 +1392,10 @@ async def test_steps_save_the_records_own_text_and_send_out_only_what_the_runner
     worker: async_sessionmaker[AsyncSession],
     admin_engine: AsyncEngine,
 ) -> None:
-    """A task, deal, tag or project task a workflow saves holds the lead's real text, and each
-    reader sees it through their own field access; a Team Chat post (text that leaves the record
-    for people) and the run's own steps keep to what the person it runs as may see."""
+    """A task, deal or tag a workflow saves holds the lead's real text, and each reader sees it
+    through their own field access; a project task (read without field access), a Team Chat post
+    (text that leaves the record for people) and the run's own steps keep to what the person it
+    runs as may see."""
     from tests.test_workflow_runner import PROJECT
 
     owner = await signup(client, mailbox)
@@ -1495,7 +1496,7 @@ async def test_steps_save_the_records_own_text_and_send_out_only_what_the_runner
         real_subject,
         "Caller 98111 77723",
         "Line 98111 77724",
-        "Ring Caller 98111 77723",
+        "Ring Caller (phone hidden)",
     )
     messages = (
         await client.get(f"/v1/team/spaces/{channel.json()['id']}/messages", headers=manager)
@@ -1503,12 +1504,13 @@ async def test_steps_save_the_records_own_text_and_send_out_only_what_the_runner
     assert [m["body"] for m in messages] == ["New: Caller (phone hidden)"]
 
     deal_id = run["steps"][-1]["output"]["dealId"]
-    for reader, name, task in (
-        (owner.headers, "Caller 98111 77723", real_subject),
+    for reader, name, task, tag in (
+        (owner.headers, "Caller 98111 77723", real_subject, "Line 98111 77724"),
         (
             manager,
             "Caller (phone hidden)",
             "Call Caller (phone hidden) re call back on (phone hidden)",
+            "Line (phone hidden)",
         ),
     ):
         deal = (await client.get(f"/v1/deals/{deal_id}", headers=reader)).json()
@@ -1521,6 +1523,24 @@ async def test_steps_save_the_records_own_text_and_send_out_only_what_the_runner
         )
         assert tasks.status_code == 200, tasks.text
         assert [t["subject"] for t in tasks.json()] == [task]
+        tags = (await client.get(f"/v1/leads/{lead_id}/tags", headers=reader)).json()
+        assert [t["name"] for t in tags] == [tag]
+        everyone = (await client.get("/v1/tags", headers=reader)).json()
+        assert [t["name"] for t in everyone] == [tag]
+        planned = await client.get("/v1/project-records/prj-200/tasks", headers=reader)
+        assert planned.status_code == 200, planned.text
+        assert [t["title"] for t in planned.json()] == ["Ring Caller (phone hidden)"]
+    # Tried again once the deal is there, the run names it as the person testing reads it.
+    again = await client.post(
+        f"/v1/business/automations/{live}/test",
+        headers=manager,
+        json={"recordType": "lead", "recordId": str(lead_id)},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["steps"][-1]["detail"] == (
+        "The lead already has a deal: Caller (phone hidden)"
+    )
+    assert "98111" not in str(again.json()["steps"])
 
     # A deal step saves its next step and lost reason the same way.
     closer = await _flow(
