@@ -1055,6 +1055,94 @@ async def test_text_sent_back_as_shown_is_the_stored_text_for_all_a_save_does(
     assert refused.status_code == 422, refused.text
 
 
+async def test_an_unchanged_save_of_a_lost_deal_or_of_sequence_steps_writes_nothing_new(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    """A lost reason and a sequence step's text sent back as shown are the stored text: no new
+    version, history, audit or activity on the lead, and no markers saved; changed, refused."""
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    reason = "Competitor quoted ₹2,000/m, call 9811177702"
+    lead = await _lead(client, owner.headers, "Iyer", "9000033332")
+    deal = await _deal(client, owner.headers, lead["id"], "99000")
+    url = f"/v1/deals/{deal['id']}"
+    lost = await client.put(
+        url,
+        headers=owner.headers,
+        json={
+            "name": deal["name"],
+            "stage": "lost",
+            "lostCategory": "competitor",
+            "lostReason": reason,
+            "version": deal["version"],
+        },
+    )
+    assert lost.status_code == 200, lost.text
+
+    async def written() -> tuple[Any, ...]:
+        async with admin_engine.connect() as db:
+            row = (
+                await db.execute(
+                    text(
+                        "SELECT d.version, d.updated_at, d.lost_reason, l.last_activity_at,"
+                        " (SELECT count(*) FROM audit_log), (SELECT count(*) FROM crm_deal_history)"
+                        " FROM deals d JOIN leads l ON l.id = d.lead_id WHERE d.id = :id"
+                    ),
+                    {"id": int(deal["id"])},
+                )
+            ).one()
+        return tuple(row)
+
+    before = await written()
+    theirs = (await client.get(url, headers=admin)).json()
+    assert theirs["lostReason"] == "Competitor quoted ₹ (hidden)/m, call (phone hidden)"
+    form = {
+        k: theirs[k] for k in ("name", "stage", "lostCategory", "lostReason", "expectedCloseAt")
+    }
+    saved = await client.put(url, headers=admin, json={**form, "version": theirs["version"]})
+    assert saved.status_code == 200, saved.text
+    assert await written() == before
+    changed = await client.put(
+        url,
+        headers=admin,
+        json={**form, "lostReason": form["lostReason"] + "!", "version": theirs["version"]},
+    )
+    assert changed.status_code == 422, changed.text
+    assert changed.json()["error"]["code"] == "text_has_hidden_values"
+    assert changed.json()["error"]["message"].startswith("Lost reason:")
+    assert await written() == before
+
+    # Sequence steps are saved as new rows: text sent back as shown keeps the stored text.
+    made = await client.post(
+        "/v1/sequences", headers=owner.headers, json={"name": "Chase", "visibility": "company"}
+    )
+    assert made.status_code == 201, made.text
+    steps = f"/v1/sequences/{made.json()['id']}/steps"
+    call = {"subject": "Call back", "instructions": "Ring 9811177702, offer ₹1,200/m"}
+    first = {"kind": "call", "delayMinutes": 0, "config": call}
+    assert (await client.put(steps, headers=owner.headers, json={"steps": [first]})).is_success
+    seen = (await client.get(f"/v1/sequences/{made.json()['id']}", headers=admin)).json()
+    config = seen["steps"][0]["config"]
+    assert config["instructions"] == "Ring (phone hidden), offer ₹ (hidden)/m"
+    again = {"kind": "call", "delayMinutes": 60, "config": config}
+    resaved = await client.put(steps, headers=admin, json={"steps": [again]})
+    assert resaved.status_code == 200, resaved.text
+    mine = (await client.get(f"/v1/sequences/{made.json()['id']}", headers=owner.headers)).json()
+    assert mine["steps"][0]["config"]["instructions"] == call["instructions"]
+    assert mine["steps"][0]["delayMinutes"] == 60
+    edited = {**again, "config": {**config, "instructions": "Ring (phone hidden) today"}}
+    refused = await client.put(steps, headers=admin, json={"steps": [edited]})
+    assert refused.status_code == 422, refused.text
+
+
 # Typed text and what it reads as with Deal value and Phone hidden (T-crm-sales-116 retest).
 READS = [
     ("RS-485 cable 200 m", "RS-485 cable 200 m"),

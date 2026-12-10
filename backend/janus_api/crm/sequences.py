@@ -448,6 +448,27 @@ def _step_config(step: s.StepIn) -> dict[str, Any]:
     }
 
 
+def _kept_config(
+    config: dict[str, Any], old: list[dict[str, Any]], hidden: frozenset[str]
+) -> dict[str, Any]:
+    """A step's text (and each WhatsApp parameter) sent back as shown is the old steps' text
+    (`field_security.kept_among`): steps are saved as new rows, which the column listener
+    (`keep_stored_text`) never sees."""
+
+    def kept(key: str, value: Any) -> Any:
+        if isinstance(value, list):
+            return [kept(key, v) for v in value]
+        if not isinstance(value, str):
+            return value
+        stored = [o.get(key) for o in old]
+        texts = [t for v in stored for t in (v if isinstance(v, list) else [v])]
+        return field_security.kept_among(
+            key, value, [t for t in texts if isinstance(t, str)], hidden
+        )
+
+    return {k: kept(k, v) for k, v in config.items()}
+
+
 async def put_steps(db: AsyncSession, who: Who, sequence_id: int, data: s.StepsIn) -> s.SequenceOut:
     seq = await load(db, who, sequence_id, lock=True)
     _require_edit(who, seq)
@@ -469,6 +490,8 @@ async def put_steps(db: AsyncSession, who: Who, sequence_id: int, data: s.StepsI
                 f"Step {index + 1}: choose a {st.kind.replace('whatsapp', 'WhatsApp')} template.",
                 422,
             )
+    hidden = field_security.current().hidden
+    old = [row.config or {} for row in await steps_of(db, seq)] if hidden else []
     # Somebody is on the current version: they keep it, and the new steps become a new version.
     in_use = await db.scalar(
         select(func.count())
@@ -496,7 +519,7 @@ async def put_steps(db: AsyncSession, who: Who, sequence_id: int, data: s.StepsI
                 kind=st.kind,
                 delay_minutes=st.delayMinutes,
                 template_id=int(st.templateId) if st.templateId else None,
-                config=_step_config(st),
+                config=_kept_config(_step_config(st), old, hidden),
             )
         )
     seq.updated_at = now()

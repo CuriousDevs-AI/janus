@@ -532,8 +532,10 @@ async def apply_update(
                 "This deal's value comes from its pricing. Change the pricing lines to change it.",
                 422,
             )
-    # A name sent back as shown is the stored name (`kept_text`), so it is no change.
-    data.name = kept_text("name", data.name, deal.name, current().hidden)
+    # Text sent back as shown is the stored text (`kept_text`), so it is no change.
+    hidden = current().hidden
+    data.name = kept_text("name", data.name, deal.name, hidden)
+    data.lostReason = kept_text("lost_reason", data.lostReason, deal.lost_reason, hidden)
     before = (
         deal.name,
         deal.amount,
