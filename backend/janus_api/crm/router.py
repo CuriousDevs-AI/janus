@@ -2176,7 +2176,13 @@ async def export_leads(
         return rows, rows[-1].id if len(rows) == n else None
 
     return await exports.respond(
-        db, actor, "leads", format, exports.LEAD_COLUMNS, page, vars(filters)
+        db,
+        actor,
+        "leads",
+        format,
+        exports.LEAD_COLUMNS,
+        page,
+        vars(service.applied_lead_filters(filters)),
     )
 
 

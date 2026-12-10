@@ -169,6 +169,10 @@ export default function LeadsPage() {
   // The column order is kept per person in this browser, like which columns show.
   const [columnOrder, setColumnOrder] = usePersistedState<OptionalColumn[]>("janus:leads:columnOrder", optionalColumns.map(({ key }) => key));
   const [draggingColumn, setDraggingColumn] = useState<OptionalColumn | null>(null);
+  // Fields this person's role hides are not shown or sent; read-only ones are locked.
+  const fieldAccess = useFieldAccess();
+  // A hidden lead score is no filter either: the server ignores a grade, so none is offered or sent.
+  const gradeFilter = fieldAccess.hidden("score") ? "all" : filters.grade;
   const apiFilters = apiQuery({
     q: filters.q.trim(),
     stage: stageFilter !== "all" ? stageFilter : null,
@@ -179,7 +183,7 @@ export default function LeadsPage() {
     quiet: filters.quiet === "1",
     tag_id: filters.tag || null,
     crm_id: multiCrm && crmId ? crmId : null,
-    grade: filters.grade !== "all" ? filters.grade : null,
+    grade: gradeFilter !== "all" ? gradeFilter : null,
   });
   const listKey = `${apiFilters}|${sortBy}|${perPage}`;
   const pages = useCursorPages(listKey);
@@ -259,8 +263,6 @@ export default function LeadsPage() {
   const loaded = result && result.key.startsWith(`${listKey}|${after}|`) ? result : null;
   const canEditRows = canWrite;
   const canAssign = session.permissions.includes("*") || can(session, "leads:assign");
-  // Fields this person's role hides are not shown or sent; read-only ones are locked.
-  const fieldAccess = useFieldAccess();
   const mayChange = (key: "phone" | "email" | "owner") => !fieldAccess.hidden(key) && !fieldAccess.readOnly(key);
   const columnField: Partial<Record<string, FieldKey>> = { email: "email", owner: "owner", score: "score" };
   const members = useApi<{ user_id: string | number; name: string; status: string }[]>(canAssign ? "/members/directory" : null);
@@ -549,17 +551,23 @@ export default function LeadsPage() {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.grade !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
-              <Flame className="size-3" />{filters.grade === "all" ? "Grade" : GRADE_LABELS[filters.grade as LeadGrade] ?? "Grade"}
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuItem onSelect={() => setFilters({ grade: "all" })} className={filters.grade === "all" ? "font-semibold" : ""}>Any grade</DropdownMenuItem>
-            {(["hot", "warm", "cold"] as const).map((g) => <DropdownMenuItem key={g} onSelect={() => setFilters({ grade: g })} className={filters.grade === g ? "font-semibold" : ""}>{GRADE_LABELS[g]}</DropdownMenuItem>)}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {fieldAccess.hidden("score") ? filters.grade !== "all" && (
+          <button type="button" onClick={() => setFilters({ grade: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
+            Grade not applied · score hidden for your role <X className="size-3" />
+          </button>
+        ) : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className={cn("inline-flex items-center gap-1 px-2 py-1 text-xs transition-colors", filters.grade !== "all" ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground")}>
+                <Flame className="size-3" />{filters.grade === "all" ? "Grade" : GRADE_LABELS[filters.grade as LeadGrade] ?? "Grade"}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={() => setFilters({ grade: "all" })} className={filters.grade === "all" ? "font-semibold" : ""}>Any grade</DropdownMenuItem>
+              {(["hot", "warm", "cold"] as const).map((g) => <DropdownMenuItem key={g} onSelect={() => setFilters({ grade: g })} className={filters.grade === g ? "font-semibold" : ""}>{GRADE_LABELS[g]}</DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         {filters.notContacted === "1" && (
           <button type="button" onClick={() => setFilters({ notContacted: null })} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-foreground">
             Nobody has contacted <X className="size-3" />

@@ -2,7 +2,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
@@ -697,7 +697,14 @@ class LeadFilters:
     quiet: bool = False
 
 
+def applied_lead_filters(f: LeadFilters) -> LeadFilters:
+    """The filters as the list applies them. A grade filter would tell a lead score hidden from
+    the asker (field access), so it is dropped; the export records what was really applied."""
+    return f if f.grade is None or searchable("score") else replace(f, grade=None)
+
+
 def _lead_where(f: LeadFilters, today: date) -> list[Any]:
+    f = applied_lead_filters(f)
     where: list[Any] = []
     if f.stage is not None:
         where.append(Lead.stage == f.stage)
@@ -725,8 +732,7 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
         from janus_api.crm.overview import quiet_lead_where
 
         where.extend(quiet_lead_where(today))
-    # A grade filter would tell a lead score hidden from the asker (field access): it is ignored.
-    if f.grade is not None and searchable("score"):
+    if f.grade is not None:
         from janus_api.crm.models import LeadScore
 
         where.append(

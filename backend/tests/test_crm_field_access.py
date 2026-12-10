@@ -573,6 +573,49 @@ async def test_a_hidden_lead_score_is_gone_under_every_name_and_the_preview_foll
     assert named <= set(again)
 
 
+async def test_a_hidden_lead_score_is_no_grade_filter_or_sort_in_the_list_total_or_export(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    lead = (await _lead(client, owner.headers, "Meera", "9123456789"))["id"]
+    graded = (await client.get(f"/v1/leads/{lead}/score", headers=owner.headers)).json()["grade"]
+    other = next(g for g in ("hot", "warm", "cold") if g != graded)
+    role = await _role_id(client, owner.headers, "admin")
+    saved = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"score": "hidden"}}
+    )
+    assert saved.status_code == 200, saved.text
+
+    def ids(r: httpx.Response) -> list[str]:
+        return [row["id"] for row in r.json()]
+
+    # The Owner's grade filter narrows the list; the admin's is ignored, list and total alike.
+    owners = await client.get(f"/v1/leads?grade={other}", headers=owner.headers)
+    assert lead not in ids(owners)
+    every = await client.get("/v1/leads", headers=admin)
+    for query in (f"grade={other}", f"grade={graded}", "sort=score"):
+        theirs = await client.get(f"/v1/leads?{query}", headers=admin)
+        assert ids(theirs) == ids(every) and lead in ids(theirs), query
+        assert theirs.headers["X-Total-Count"] == every.headers["X-Total-Count"], query
+
+    # The export, and the audit line of what it was filtered by, say the same.
+    exported = await client.get(f"/v1/crm/exports/leads?grade={other}", headers=admin)
+    assert exported.status_code == 200 and "Meera" in exported.text
+    async with admin_engine.connect() as conn:
+        details = (
+            await conn.execute(
+                text(
+                    "SELECT details FROM audit_log WHERE action = 'crm.exported'"
+                    " ORDER BY id DESC LIMIT 1"
+                )
+            )
+        ).scalar_one()
+    assert "grade" not in details["filters"]
+
+
 async def test_a_hidden_owner_stays_hidden_in_sequence_enrolments_and_previews(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
