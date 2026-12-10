@@ -19,6 +19,7 @@ from janus_api.crm import notifications
 from janus_api.push import service as push
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
+from tests.test_crm_field_access import _role_id
 from tests.test_crm_phase2_leads import _from_source
 from tests.test_crm_quotes import _deal, _item, _quote, _send_manual
 
@@ -227,3 +228,109 @@ async def test_a_customer_waiting_for_your_reply_shows_in_your_bell(
     async with admin_engine.begin() as db:
         await db.execute(text("UPDATE whatsapp_conversations SET awaiting_since = NULL"))
     assert (await client.get("/v1/notifications/unread", headers=rep)).json()["waitingReplies"] == 0
+
+
+async def test_notification_text_follows_the_recipients_field_access(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bell, the browser and the email read a notification's text as its recipient may see
+    it when it is read, not when it was written; links and ids stay as they are."""
+    owner, rep, rep_id = await _team(client, mailbox, admin_engine)
+    lead_id = await _from_source(owner.tenant_id, "9000001601", owner_id=rep_id)
+    owners_lead = await _from_source(owner.tenant_id, "9000001602", owner_id=owner.user_id)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=owner.headers)).json()
+    task = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "kind": "call",
+            "subject": "Collect PO (₹2,40,000) call 98111 77702",
+            "leadId": str(lead_id),
+            "contactId": lead["customerId"],
+            "dueAt": "2026-12-12T05:30:00Z",
+            "assignedTo": str(rep_id),
+        },
+    )
+    assert task.status_code == 201, task.text
+    for who in (rep, owner.headers):
+        put = await client.put(
+            "/v1/notifications/preferences",
+            headers=who,
+            json={
+                "items": [{"kind": k, "email": True} for k in ("task_assigned", "lead_assigned")]
+            },
+        )
+        assert put.status_code == 200, put.text
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "INSERT INTO whatsapp_conversations (tenant_id, connection_id, contact_id, lead_id,"
+                " last_message_body, last_inbound_at, awaiting_since)"
+                " SELECT l.tenant_id, r.connection_id, l.contact_id, l.id, 'Call me on 9876543210',"
+                " now(), now() FROM leads l JOIN ingest_receipts r ON r.id = l.receipt_id"
+                " WHERE l.id = :l"
+            ),
+            {"l": lead_id},
+        )
+    as_written = await _events(client, rep)
+    assert [e["title"] for e in as_written] == [
+        "Owner gave you a task: Collect PO (₹2,40,000) call 98111 77702",
+        "New lead for you: Caller 9000001601",
+    ]
+    # Hidden after the events were written: they read hidden all the same.
+    hide = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'agent')}",
+        headers=owner.headers,
+        json={"fields": {"amount": "hidden", "phone": "hidden", "email": "hidden"}},
+    )
+    assert hide.status_code == 200, hide.text
+
+    shown = await _events(client, rep)
+    assert [e["title"] for e in shown] == [
+        "Owner gave you a task: Collect PO (₹ (hidden)) call (phone hidden)",
+        "New lead for you: Caller (phone hidden)",
+    ]
+    keep = ("id", "kind", "link", "createdAt", "read")
+    assert [{k: e[k] for k in keep} for e in shown] == [{k: e[k] for k in keep} for e in as_written]
+    assert [e["title"] for e in await _events(client, owner.headers)] == [
+        "New lead for you: Caller 9000001602"
+    ]
+    # The customer's chat reads as the inbox shows it.
+    summary = (await client.get("/v1/notifications/unread", headers=rep)).json()
+    assert summary["replies"][0]["preview"] == "Call me on 9876543210"
+
+    sent: list[tuple[int, dict[str, str]]] = []
+
+    async def fake_send(
+        db: AsyncSession, user_id: int, tenant_ids: list[int], message: dict[str, str]
+    ) -> int:
+        sent.append((user_id, message))
+        return 1
+
+    monkeypatch.setattr(push, "_private_key", lambda: object())
+    monkeypatch.setattr(push, "send_to_user", fake_send)
+    while await notifications.push_once(worker):
+        pass
+    pushed = {(user, m["title"], m["url"]) for user, m in sent}
+    assert pushed == {
+        (rep_id, shown[0]["title"], shown[0]["link"]),
+        (rep_id, shown[1]["title"], shown[1]["link"]),
+        (
+            owner.user_id,
+            "New lead for you: Caller 9000001602",
+            f"/leads/{owners_lead}?workspace=crm-sales",
+        ),
+    }
+    emails = {(to, subject) for to, subject, body in mailbox.messages if "Open it in Janus" in body}
+    assert emails == {
+        ("rep@example.com", shown[0]["title"]),
+        ("rep@example.com", shown[1]["title"]),
+        (owner.email, "New lead for you: Caller 9000001602"),
+    }
+    texts = [body for to, _, body in mailbox.messages if to == "rep@example.com"]
+    assert not any("98111" in body or "2,40,000" in body for body in texts)
+    assert any(f"/activities?open={task.json()['id']}&workspace=crm-sales" in b for b in texts)

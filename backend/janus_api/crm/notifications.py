@@ -39,7 +39,7 @@ from janus_api.core.db import Base
 from janus_api.core.deps import Db, require
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import notification_prefs
+from janus_api.crm import field_security, notification_prefs
 from janus_api.crm.analytics_router import Context as NeedsContext
 from janus_api.crm.analytics_router import needs_you
 from janus_api.crm.models import Contact, Lead
@@ -273,6 +273,8 @@ async def push_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     try:
         async with factory() as db, db.begin():
             prefs = await notification_prefs.for_person(db, claim.tenant_id, claim.user_id)
+            # Typed text read as the recipient may see it now (crm/field_security), as in the bell.
+            hidden = await field_security.hidden_for(db, claim.tenant_id, claim.user_id)
             address = await db.scalar(
                 select(User.email).where(
                     User.id == claim.user_id, User.email_verified_at.is_not(None)
@@ -281,6 +283,8 @@ async def push_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     except Exception as error:  # Unreadable preferences: send nothing rather than the wrong way.
         log.warning('{"event": "notification_prefs_failed", "type": "%s"}', type(error).__name__)
         return True
+    title = field_security.scrub_text(claim.title, hidden)
+    body = field_security.scrub_text(claim.body, hidden)
     if notification_prefs.wants(prefs, claim.kind, "push") and push._private_key() is not None:
         try:
             async with factory() as db, db.begin():
@@ -289,8 +293,8 @@ async def push_once(factory: async_sessionmaker[AsyncSession]) -> bool:
                     claim.user_id,
                     [claim.tenant_id],
                     {
-                        "title": claim.title[:120],
-                        "body": claim.body[:200],
+                        "title": title[:120],
+                        "body": body[:200],
                         "url": claim.link,
                         "tag": f"notification-{claim.id}",
                     },
@@ -298,7 +302,7 @@ async def push_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         except Exception as error:  # Best effort: the event is in the bell either way.
             log.warning('{"event": "notification_push_failed", "type": "%s"}', type(error).__name__)
     if notification_prefs.wants(prefs, claim.kind, "email") and address:
-        subject, text = _email(claim.title, claim.body, claim.link)
+        subject, text = _email(title, body, claim.link)
         try:
             await email.get_sender().send(str(address), subject, text)
         except ApiError:  # Best effort, like the browser notification.
@@ -320,7 +324,14 @@ def _email(title: str, body: str, link: str) -> tuple[str, str]:
 
 # ── API ──
 
-router = APIRouter(prefix="/v1/notifications", tags=["Notifications"])
+# Titles and texts quote what people typed (task subjects, customer names, email subjects): the
+# route class reads them through the asker's field access, whenever the event was written.
+router = APIRouter(
+    prefix="/v1/notifications", tags=["Notifications"], route_class=field_security.FieldSecureRoute
+)
+# The bell's summary carries no event text: counts, what needs you, and the waiting customers'
+# chats, which read as the inbox shows them.
+summary_router = APIRouter(prefix="/v1/notifications", tags=["Notifications"])
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 
 
@@ -465,7 +476,7 @@ async def waiting_replies(
     ]
 
 
-@router.get("/unread", response_model=SummaryOut)
+@summary_router.get("/unread", response_model=SummaryOut)
 async def unread(actor: Reader, db: Db, c: NeedsContext) -> SummaryOut:
     """What the bell shows: unread events, customers waiting for a reply, and what needs you.
     Kinds this person switched off for the bell are left out."""
