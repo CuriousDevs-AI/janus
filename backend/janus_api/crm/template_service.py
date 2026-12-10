@@ -280,7 +280,11 @@ async def update_template(
     if data.bodyText is not None:
         t.body_text = data.bodyText
     if data.components is not None:
-        t.components = data.components.model_dump()
+        # What the server keeps with the parts (Meta edit counts, channels/template_ops) is never
+        # on the form: it stays.
+        stored = t.components or {}
+        server = {k: v for k, v in stored.items() if k not in WhatsAppComponents.model_fields}
+        t.components = {**server, **data.components.model_dump()}
     if data.variables is not None:
         t.variables = data.variables
     if data.status is not None:

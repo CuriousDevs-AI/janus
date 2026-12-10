@@ -624,14 +624,10 @@ async def test_backfill_keeps_existing_sources_and_numbers_working(
     assert lead["crmId"] == exports
 
 
-async def test_template_submission_uses_the_real_number(
-    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+async def _connect_number(
+    client: httpx.AsyncClient, owner: Account, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from janus_api.channels import registry as channel_registry
-    from janus_api.channels.provider import SubmitResult
     from janus_api.whatsapp import meta
-
-    owner = await signup(client, mailbox)
 
     async def phones(method: str, path: str, token: str, **kwargs: Any) -> dict[str, Any]:
         return {
@@ -651,6 +647,16 @@ async def test_template_submission_uses_the_real_number(
         },
     )
     assert number.status_code == 200, number.text
+
+
+async def test_template_submission_uses_the_real_number(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from janus_api.channels import registry as channel_registry
+    from janus_api.channels.provider import SubmitResult
+
+    owner = await signup(client, mailbox)
+    await _connect_number(client, owner, monkeypatch)
     seen: dict[str, Any] = {}
 
     async def submit(**kwargs: Any) -> SubmitResult:
@@ -680,6 +686,68 @@ async def test_template_submission_uses_the_real_number(
     connections = (await client.get("/v1/plugins/connections", headers=owner.headers)).json()
     assert [c["plugin"] for c in connections] == ["whatsapp"]
     assert connections[0]["singleRoute"]
+
+
+async def test_saving_a_template_keeps_the_count_of_its_edits_on_meta(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Meta allows one edit of an approved template a day: the count Janus keeps with the
+    template's parts outlives a save of the form, which never sends it."""
+    from janus_api.channels import registry as channel_registry
+    from janus_api.channels.provider import SubmitResult
+
+    owner = await signup(client, mailbox)
+    await _connect_number(client, owner, monkeypatch)
+
+    async def answer(**kwargs: Any) -> SubmitResult:
+        return SubmitResult(provider_template_id="tpl-1", status="PENDING")
+
+    provider = channel_registry.PROVIDERS["meta_cloud"]
+    monkeypatch.setattr(provider, "submit_template", answer)
+    monkeypatch.setattr(provider, "edit_template", answer)
+    made = await client.post(
+        "/v1/templates",
+        headers=owner.headers,
+        json={
+            "name": "order_ready",
+            "channel": "whatsapp",
+            "category": "utility",
+            "components": {"body": "Ready."},
+        },
+    )
+    assert made.status_code == 201, made.text
+    tid = int(made.json()["id"])
+    on_meta = f"/v1/channels/templates/{tid}"
+    assert (await client.post(f"{on_meta}/submit", headers=owner.headers)).status_code == 200
+    # Meta approves it, before and after the edit (its webhook sets the status).
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE message_templates SET status = 'approved' WHERE id = :id"), {"id": tid}
+        )
+    edited = await client.post(f"{on_meta}/edit-on-provider", headers=owner.headers)
+    assert edited.status_code == 200, edited.text
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE message_templates SET status = 'approved' WHERE id = :id"), {"id": tid}
+        )
+
+    form = made.json()["components"] | {"body": "Ready for pickup."}
+    saved = await client.patch(
+        f"/v1/templates/{tid}", headers=owner.headers, json={"components": form}
+    )
+    assert saved.status_code == 200, saved.text
+    async with admin_engine.connect() as db:
+        parts = await db.scalar(
+            text("SELECT components FROM message_templates WHERE id = :id"), {"id": tid}
+        )
+    assert parts["body"] == "Ready for pickup."
+    assert parts["_edits_today"] == 1 and parts["_edits_month"] == 1 and parts["_last_edit_at"]
+    again = await client.post(f"{on_meta}/edit-on-provider", headers=owner.headers)
+    assert again.status_code == 429, again.text
+    assert again.json()["error"]["code"] == "edit_limit_daily"
 
 
 def test_multifernet_reads_old_secrets_after_a_key_rotation(
