@@ -13,8 +13,9 @@ from janus_api.crm import email_tracking
 from janus_api.crm.sequences_runner import run_once
 from janus_api.whatsapp.worker import run_once as send_once
 from tests.conftest import Mailbox
-from tests.helpers import signup
+from tests.helpers import accept_new, invite, signup
 from tests.test_chat_email import FakeSmtp, _mailbox, smtp  # noqa: F401
+from tests.test_crm_field_access import _deal, _role_id
 from tests.test_customer_chats import number  # noqa: F401
 from tests.test_sequences import Kit, kit  # noqa: F401
 
@@ -241,3 +242,61 @@ async def test_opt_out_internal_people_and_the_company_switch_are_respected(
     assert len(smtp.sent) == 5 and _html(smtp.sent[-1]) is not None
     days = await _rows(kit, "SELECT extract(day FROM expires_at - sent_at) FROM crm_email_tracking")
     assert [int(d[0]) for d in days] == [30]
+
+
+async def test_tracked_emails_on_a_record_follow_the_viewers_field_access(
+    kit: Kit, smtp: type[FakeSmtp], mailbox: Mailbox
+) -> None:
+    """Subjects and link addresses are typed text: a role with Deal value, Phone and Email hidden
+    reads them hidden (a number inside a link stays), the Owner as sent; the customer's click
+    still goes to the stored address."""
+    url = "https://shop.example/q?ref=9811177702&to=asha@buyer.example"
+    box = await _mailbox(kit.client, kit.owner)
+    template = await kit.template(
+        "Quote",
+        channel="email",
+        subject="Quote for ₹5,00,000 call 9876543210",
+        body=f"Hi,\nYour quote: {url}\nThanks",
+    )
+    seq = await kit.sequence(
+        [{"kind": "email", "templateId": template}], settings={**WINDOW, "mailboxId": box["id"]}
+    )
+    rep = await accept_new(kit.client, await invite(kit.client, mailbox, kit.owner, "rep@x.in"))
+    lead = await kit.lead("Asha Rao", "9800003001", "asha@buyer.example", headers=rep)
+    deal = await _deal(kit.client, rep, lead["id"], "500000")
+    await kit.enroll(seq["id"], lead["id"])
+    await _send_all(kit)
+    hide = await kit.client.put(
+        f"/v1/field-access/{await _role_id(kit.client, kit.owner.headers, 'agent')}",
+        headers=kit.owner.headers,
+        json={"fields": {"amount": "hidden", "phone": "hidden", "email": "hidden"}},
+    )
+    assert hide.status_code == 200, hide.text
+
+    records = (("lead", lead["id"]), ("deal", deal["id"]), ("customer", lead["customerId"]))
+    for who, subject, address in (
+        (kit.owner.headers, "Quote for ₹5,00,000 call 9876543210", url),
+        (
+            rep,
+            "Quote for ₹ (hidden) call (phone hidden)",
+            "https://shop.example/q?ref=9811177702&to=(email hidden)",
+        ),
+    ):
+        for kind, record_id in records:
+            got = await kit.client.get(
+                f"/v1/email-tracking/records/{kind}/{record_id}", headers=who
+            )
+            assert got.status_code == 200, got.text
+            [row] = got.json()
+            assert row["subject"] == subject, kind
+            assert [(link["label"], link["url"]) for link in row["links"]] == [
+                ("Your quote", address)
+            ]
+            assert row["summary"] == "Not opened yet"
+
+    html = _html(smtp.sent[0])
+    assert html is not None
+    click = re.search(r'href="https?://[^"]+/e/c/([A-Za-z0-9_.-]+)"', html)
+    assert click
+    went = await kit.client.get(f"/v1/public/email/c/{click[1]}", headers={"user-agent": CHROME})
+    assert went.status_code == 302 and went.headers["location"] == url

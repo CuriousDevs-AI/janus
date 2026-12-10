@@ -3,7 +3,8 @@
 Signed in (/v1/email-tracking, CRM & Sales):
 - GET/PUT settings: the company's switch for sales and transactional emails and how long links
   are tracked. Everyone may read it; the Owner and admins (settings:manage) change it.
-- GET records/{lead|deal|customer}/{id}: the tracked emails on a record the person may see.
+- GET records/{lead|deal|customer}/{id}: the tracked emails on a record the person may see, their
+  subjects and links read through the person's field access.
 - GET/PUT customers/{id}: the customer's own opt-out.
 - GET templates/{id}: sent, opened and clicked for an email template.
 
@@ -26,9 +27,14 @@ from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
 from janus_api.crm import email_tracking as tracking
+from janus_api.crm.field_security import FieldSecureRoute
 from janus_api.crm.record_access import ensure_visible
 
-router = APIRouter(prefix="/v1/email-tracking", tags=["Email tracking"])
+# Subjects and link addresses are typed text: read through the asker's field access (the
+# customer's click still goes to the stored address).
+router = APIRouter(
+    prefix="/v1/email-tracking", tags=["Email tracking"], route_class=FieldSecureRoute
+)
 public = APIRouter(prefix="/v1/public/email", tags=["Email tracking (public)"])
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Writer = Annotated[Actor, Depends(require("leads:write"))]

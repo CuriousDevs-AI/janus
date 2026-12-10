@@ -507,8 +507,6 @@ def test_every_crm_router_applies_field_access() -> None:
         "by its token: no signed-in asker with a role",
         r"/v1/notifications/unread": "the bell's counts and the customers waiting for a reply, "
         "whose chats read as the inbox shows them; no notification text",
-        # Not yet field-secured (T-crm-sales-54, T-crm-sales-121): left for triage.
-        r"/v1/email-tracking/.*": "tracked email subjects and links on a record",
         r"/v1/crm/lead-scoring(/\{key\}(/versions|/retrain)?)?": "scoring settings "
         "(settings:manage), not lead values; the preview of leads is secured",
     }
