@@ -58,15 +58,11 @@ async def _items(
 
 
 def _fact_as_read(item: schemas.KnowledgeItem, hidden: frozenset[str]) -> schemas.KnowledgeItem:
-    """A fact as this person may read it: one can quote CRM figures (an Advisor plan keeps the
-    won-but-not-invoiced value it was made on), so a deal's rupees and a phone their CRM role
-    hides read as hidden. The stored fact is not changed; documents are their own sources."""
-    if item.kind != "fact" or not hidden:
-        return item
+    """An item as this person may read it, as on the Knowledge page (`service.fact_as_read`)."""
     return item.model_copy(
         update={
-            "title": crm.read_outside_crm(item.title, hidden),
-            "body": crm.read_outside_crm(item.body, hidden),
+            "title": service.fact_as_read(item.kind, item.title, hidden),
+            "body": service.fact_as_read(item.kind, item.body, hidden),
         }
     )
 
@@ -170,7 +166,10 @@ async def relevant(
     Hinglish included)."""
     return (
         [
-            Known(crm.read_outside_crm(fact.title, hidden), crm.read_outside_crm(fact.body, hidden))
+            Known(
+                service.fact_as_read("fact", fact.title, hidden),
+                service.fact_as_read("fact", fact.body, hidden),
+            )
             for fact in await k.facts(db, tenant_id, FACTS, areas)
         ],
         [Known(hit.title, hit.body) for hit in await k.passages(db, question, limit, areas)],

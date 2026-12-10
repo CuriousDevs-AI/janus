@@ -979,7 +979,7 @@ async def _knowledge(db: AsyncSession, question: str, permissions: list[str]) ->
             hide_internal=areas.hidden_internal(permissions),
         )
     ).hits
-    passages, _ = knowledge.numbered(hits)
+    passages, _ = knowledge.numbered(knowledge.hits_as_read(hits, field_security.current().hidden))
     return passages
 
 

@@ -522,3 +522,64 @@ async def test_chat_suggestions_quote_knowledge_and_prices_with_sources(
 
     unsure = (await client.post(path, headers=owner.headers)).json()
     assert unsure == {"text": "Let me check and get back to you.", "sources": []}
+
+
+async def test_a_typed_fact_reads_without_a_deal_value_for_a_role_that_hides_it(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    plan = "Invoice every won deal. On 8 Dec 2026 won but not invoiced was ₹2.4L; the target is ₹0."
+    owes = "Kavita Stores owes ₹45,000 and pays on the 20th."
+    made = {}
+    for answer in (plan, owes):
+        added = await client.post(
+            "/v1/knowledge/sources/fact", headers=owner.headers, json={"answer": answer}
+        )
+        assert added.status_code == 201, added.text
+        made[answer] = added.json()["id"]
+    doc = await client.post(
+        "/v1/knowledge/sources/text",
+        headers=owner.headers,
+        json={"name": "Deal notes", "body": "Every won deal over ₹2.4L is invoiced the same day."},
+    )
+    assert doc.status_code == 201, doc.text
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "admin")
+    put = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"amount": "hidden"}}
+    )
+    assert put.status_code == 200, put.text
+    shown = plan.replace("₹2.4L", "₹ (hidden)")
+
+    # The list, the source, search and the test box all read the fact as /portfolio/knowledge.
+    names = {
+        s["id"]: s["name"]
+        for s in (await client.get("/v1/knowledge/sources", headers=admin)).json()["sources"]
+    }
+    assert names[made[plan]] == shown and names[made[owes]] == owes
+    one = (await client.get(f"/v1/knowledge/sources/{made[plan]}", headers=admin)).json()
+    assert one["content"] == shown and [p["text"] for p in one["passageList"]] == [shown]
+    for path in ("/v1/knowledge/search", "/v1/knowledge/ask"):
+        found = await client.post(path, headers=admin, json={"q": "won deal invoiced"})
+        assert found.status_code == 200, found.text
+        hits = {h["sourceId"]: h["text"] for h in found.json()["hits"]}
+        assert hits[made[plan]] == shown, hits
+        # A document is the company's own reference text and reads as written.
+        assert "₹2.4L" in hits[doc.json()["id"]]
+    mine = (await client.get(f"/v1/knowledge/sources/{made[plan]}", headers=owner.headers)).json()
+    assert mine["content"] == plan
+
+    # Sent back as shown it keeps its figure; changed with the marker in it, it is refused.
+    renamed = await client.patch(
+        f"/v1/knowledge/sources/{made[plan]}", headers=admin, json={"name": shown}
+    )
+    assert renamed.status_code == 200, renamed.text
+    edited = await client.patch(
+        f"/v1/knowledge/sources/{made[plan]}", headers=admin, json={"body": shown + " Soon."}
+    )
+    assert edited.status_code == 422 and edited.json()["error"]["code"] == "text_has_hidden_values"
+    mine = (await client.get(f"/v1/knowledge/sources/{made[plan]}", headers=owner.headers)).json()
+    assert mine["name"] == plan and mine["content"] == plan
