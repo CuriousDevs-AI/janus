@@ -509,7 +509,10 @@ _KEYS: dict[str, frozenset[str]] = {
             "price",
             "totaldealvalue",
             "opendealvalue",
+            # A scheduled workflow's money figures, summed over deal values.
             "pipelinevalue",
+            "closingthisweekvalue",
+            "wonthismonthvalue",
             "wonamount",
             "amountwords",
             "totalinr",

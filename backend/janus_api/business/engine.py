@@ -1707,11 +1707,13 @@ async def load_record(db: AsyncSession, tenant_id: int, event: dict[str, Any]) -
 
 
 async def add_summary(db: AsyncSession, tenant_id: int, who: "Runner", found: Record) -> None:
-    """A scheduled run's figures, over what the person it runs as can see."""
+    """A scheduled run's figures, over what the person it runs as can see and without those
+    that carry a field hidden from them (as `_keep_hidden_fields_out` does for records)."""
     from janus_api.business.workflow_steps import summary_values
+    from janus_api.crm.field_security import redact_keys
 
     shown, raw = await summary_values(db, tenant_id, who)
-    found.values["summary"], found.raw["summary"] = shown, raw
+    found.values["summary"], found.raw["summary"] = redact_keys(shown, found.hidden), raw
     found.labels["summary"] = "Scheduled summary"
 
 
@@ -1729,6 +1731,8 @@ def _fill(template: object, values: Values, field_name: str) -> str:
 
     def replace(match: re.Match[str]) -> str:
         group, name = match.group(1), match.group(2)
+        if group in values and name not in values[group] and (group, name) in FIELD_TYPES:
+            _refuse_hidden_text(group, name)
         if group not in values or name not in values[group]:
             raise StepError(
                 "unknown_field", f"“{match.group(0)}” is not available to this run's record."
@@ -1805,8 +1809,20 @@ def hidden_reads(action: str, config: dict[str, Any], hidden: frozenset[str]) ->
     return names
 
 
+def _refuse_hidden_text(group: str, name: str) -> None:
+    """A catalogue field missing from a run's values was taken out by `_keep_hidden_fields_out`:
+    say so, as If/else does, rather than that it does not exist."""
+    from janus_api.crm.field_security import LABELS, fields_of
+
+    if group in CRM_RECORDS:
+        _refuse_fields([LABELS[f] for f in fields_of(name)])
+
+
 def _refuse_hidden(action: str, config: dict[str, Any], record_obj: Record) -> None:
-    unseen = hidden_reads(action, config, record_obj.hidden)
+    _refuse_fields(hidden_reads(action, config, record_obj.hidden))
+
+
+def _refuse_fields(unseen: list[str]) -> None:
     if unseen:
         raise StepError(
             "field_hidden",
@@ -3046,8 +3062,9 @@ async def plan_of(
     return dict(version.trigger or {}), list(version.actions or []), version
 
 
-# The CRM records whose fields a role can hide.
-CRM_RECORDS = ("lead", "deal", "quote", "contact")
+# The CRM records whose fields a role can hide, and a scheduled run's figures (its money ones are
+# sums of deal values, so they go with Deal value).
+CRM_RECORDS = ("lead", "deal", "quote", "contact", "summary")
 
 
 async def _keep_hidden_fields_out(

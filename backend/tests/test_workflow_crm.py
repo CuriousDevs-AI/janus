@@ -1268,3 +1268,78 @@ async def test_an_if_else_never_reads_a_field_hidden_from_the_person_it_runs_as(
     assert step["status"] == "failed" and "branch" not in step
     assert step["error"]["code"] == "field_hidden" and "Deal value" in step["error"]["message"]
     assert "4,56,789" not in str(run)
+
+
+async def test_a_scheduled_run_keeps_summary_money_hidden_with_deal_value(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.test_workflow_reach_out import _deal as _team_deal
+
+    owner = await signup(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    made = await client.post("/v1/team/channels", headers=manager, json={"name": "mgr-notes"})
+    assert made.status_code == 201, made.text
+    deal_id = await _team_deal(client, manager, "summary-value")
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+    valued = await client.put(
+        f"/v1/deals/{deal_id}",
+        headers=owner.headers,
+        json={"name": deal["name"], "amount": "456789", "stage": "new", "version": deal["version"]},
+    )
+    assert valued.status_code == 200, valued.text
+
+    daily = {"type": "schedule", "frequency": "daily", "at": "09:00"}
+
+    def post(message: str) -> dict[str, Any]:
+        return _step(
+            "post",
+            "send_notification",
+            {"channel": "mgr-notes", "message": message},
+            module="communication",
+        )
+
+    over = _step(
+        "check",
+        "condition",
+        {"match": "all", "rules": [{"field": "summary.pipeline_value", "op": "gt", "value": "1"}]},
+        yes=[post("over")],
+        no=[post("not over")],
+    )
+    # Published while the manager could see deal values; the Owner hides them afterwards.
+    live = await _flow(client, manager, "Over", daily, [over])
+    figures = await _flow(client, manager, "Figures", daily, [post("{{summary.pipeline_value}}")])
+    counts = await _flow(client, manager, "Counts", daily, [post("open {{summary.open_deals}}")])
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"amount": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+
+    draft = await _flow(client, manager, "Over again", daily, [over], publish=False)
+    refused = await client.post(
+        f"/v1/business/automations/{draft}/publish", headers=manager, json={}
+    )
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "field_hidden"
+
+    tried = await client.post(f"/v1/business/automations/{figures}/test", headers=manager, json={})
+    assert tried.status_code == 200, tried.text
+    assert tried.json()["steps"][0]["error"]["code"] == "field_hidden"
+    assert "4,56,789" not in tried.text
+    for workflow in (live, figures, counts):
+        ran = await client.post(f"/v1/business/automations/{workflow}/run", headers=manager)
+        assert ran.status_code == 202, ran.text
+    await _drain(worker)
+    for workflow in (live, figures):
+        [run] = await _runs(client, manager, workflow)
+        assert run["status"] == "failed", run
+        assert run["steps"][0]["error"]["code"] == "field_hidden", run
+        assert "4,56,789" not in str(run)
+    [run] = await _runs(client, manager, counts)
+    assert run["status"] == "completed", run
+    messages = (
+        await client.get(f"/v1/team/spaces/{made.json()['id']}/messages", headers=manager)
+    ).json()
+    assert [m["body"] for m in messages] == ["open 1"]
