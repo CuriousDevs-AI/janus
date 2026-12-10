@@ -29,6 +29,7 @@ One place decides and enforces it, so no screen can forget:
   each recipient's own access with `hidden_for` / `member_policy`.
 """
 
+import copy
 import functools
 import inspect
 import re
@@ -974,6 +975,16 @@ def redact_report(data: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any
         if compare.get("totals"):
             compare["totals"] = {k: v for k, v in compare["totals"].items() if k not in dropped}
     return data
+
+
+def chat_turn(turn: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
+    """A saved Janus Intelligence turn (ai/chats) as its answer reads live through
+    `FieldSecureRoute`: every text scrubbed, a report without hidden columns. Keys stay, so a
+    choice keeps the question it asks again (`value`, with the record's number), a card its id."""
+    meta = dict(turn.get("meta") or {})
+    if isinstance(meta.get("report"), dict):
+        meta["report"] = redact_report(copy.deepcopy(meta["report"]), hidden)
+    return dict(_scrub_all({**turn, "meta": meta}, hidden))
 
 
 def export_columns(columns: list[Any], hidden: frozenset[str]) -> list[Any]:

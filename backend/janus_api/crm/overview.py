@@ -15,10 +15,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.crm import analytics as engine
+from janus_api.crm import field_security
 from janus_api.crm.field_security import text_like
 from janus_api.crm.models import Contact, Deal, Lead
 
 if TYPE_CHECKING:
+    from janus_api.auth.service import Actor
     from janus_api.core.reports import AskedPeriod, Report
     from janus_api.crm.quotes import QuoteForInvoice
 
@@ -395,6 +397,18 @@ async def workspaces(db: AsyncSession, tenant_id: int) -> list[tuple[int, str]]:
         .order_by(CrmWorkspace.is_default.desc(), CrmWorkspace.name)
     )
     return [(int(i), str(n)) for i, n in rows.all()]
+
+
+async def chat_as_read(
+    db: AsyncSession, actor: "Actor", turns: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Saved Janus Intelligence turns as this reader may see them now, through their CRM field
+    access. Read each time, so a field hidden later covers what was saved before; any workspace's
+    chat can quote CRM records. The Owner's chat reads as written."""
+    hidden = (await field_security.policy_for(db, actor)).hidden
+    if not hidden:
+        return turns
+    return [field_security.chat_turn(turn, hidden) for turn in turns]
 
 
 async def deal_customer(db: AsyncSession, tenant_id: int, deal_id: int) -> int | None:

@@ -10,6 +10,7 @@ from janus_api.ai import usage as usage_summary
 from janus_api.auth.service import Actor
 from janus_api.core.deps import CurrentActor, Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.crm import overview as crm
 
 router = APIRouter(prefix="/v1/ai", tags=["AI settings"])
 AIManager = Annotated[Actor, Depends(require("ai:manage"))]
@@ -142,8 +143,11 @@ class ChatTurnOut(BaseModel):
 
 @router.get("/chats/{workspace}", response_model=list[ChatTurnOut])
 async def my_chat(workspace: ChatWorkspace, actor: CurrentActor, db: Db) -> list[ChatTurnOut]:
-    """Your own chat in this workspace. Nobody else can read it, owners and admins included."""
-    turns = await chats.history(db, actor.session.tenant_id, actor.user.id, workspace)
+    """Your own chat in this workspace. Nobody else can read it, owners and admins included.
+    Kept as answered; read through your CRM field access, as the answer was shown."""
+    turns = await crm.chat_as_read(
+        db, actor, await chats.history(db, actor.session.tenant_id, actor.user.id, workspace)
+    )
     return [ChatTurnOut.model_validate(turn) for turn in turns]
 
 

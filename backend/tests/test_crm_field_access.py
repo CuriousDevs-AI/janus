@@ -1643,6 +1643,92 @@ async def test_janus_proposal_cards_read_with_the_askers_field_access(
     assert mine.status_code == 200, mine.text
 
 
+async def test_saved_janus_chats_read_with_the_readers_field_access(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    role = await _role_id(client, owner.headers, "admin")
+    ids = []
+    for n in ("42", "43"):
+        made = await client.post(
+            "/v1/leads",
+            headers={**owner.headers, "Idempotency-Key": f"ravi-{n}"},
+            json={"name": f"Ravi 98111 791{n}", "phone": f"+91981117914{n[1]}"},
+        )
+        assert made.status_code == 201, made.text
+        ids.append(made.json()["id"])
+    phone = "98111 7914"
+
+    async def ask(who: H, question: str) -> dict[str, Any]:
+        asked = await client.post(
+            "/v1/crm/analytics/assistant", headers=who, json={"question": question}
+        )
+        assert asked.status_code == 200, asked.text
+        return dict(asked.json())
+
+    async def saved(who: H, workspace: str = "crm-sales") -> list[dict[str, Any]]:
+        chat = await client.get(f"/v1/ai/chats/{workspace}", headers=who)
+        assert chat.status_code == 200, chat.text
+        return list(chat.json())
+
+    # Asked while every field shows: the chat keeps the answer, choices and cards as written.
+    asked = await ask(admin, "Create a task to call Ravi tomorrow at 11")
+    assert asked["needs"] and phone in asked["answer"]
+    choice = next(c for c in asked["needs"]["choices"] if f"lead #{ids[0]}" in c["value"])
+    card = await ask(admin, choice["value"])
+    assert card["proposals"] and phone in json.dumps(card["proposals"])
+    kept = await client.post(
+        "/v1/ai/chats/business",
+        headers=admin,
+        json={"question": "Who is Ravi?", "answer": "Ravi 98111 79142 owes ₹45,000"},
+    )
+    assert kept.status_code == 204, kept.text
+
+    # Hidden later: what was saved before reads as the reader may see it now, in every chat.
+    put = await client.put(
+        f"/v1/field-access/{role}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    chat = await saved(admin)
+    assert len(chat) == 2 and phone not in json.dumps(chat, ensure_ascii=False), chat
+    which = chat[0]["meta"]["needs"]
+    assert "Ravi (phone hidden)" in chat[0]["answer"]
+    assert all("(phone hidden)" in c["label"] for c in which["choices"])
+    assert chat[1]["meta"]["proposals"][0]["id"] == card["proposals"][0]["id"]
+    business = await saved(admin, "business")
+    assert business[0]["answer"] == "Ravi (phone hidden) owes ₹ (hidden)"
+    # A choice from the saved chat still picks its record.
+    again = next(c for c in which["choices"] if f"lead #{ids[0]}" in c["value"])
+    picked = await ask(admin, again["value"])
+    assert [p["kind"] for p in picked["proposals"]] == ["create_task"], picked
+    assert f"lead #{ids[0]}" in json.dumps(picked["proposals"][0])
+
+    # Nothing is hidden from the Owner: their own chat reads as written.
+    await ask(owner.headers, "Create a task to call Ravi tomorrow at 11")
+    assert phone in json.dumps(await saved(owner.headers), ensure_ascii=False)
+
+
+def test_a_saved_chat_report_loses_its_hidden_columns_and_the_saved_copy_stays() -> None:
+    from janus_api.crm.field_security import chat_turn
+
+    report = {
+        "columns": [{"key": "name", "type": "text"}, {"key": "won", "type": "money"}],
+        "rows": [{"name": "Ravi 98111 79142", "won": 45000}],
+        "totals": {"won": 45000},
+        "chart": {"y": "won"},
+    }
+    turn = {"id": "1", "question": "Won by customer", "answer": "", "meta": {"report": report}}
+    shown = chat_turn(turn, frozenset({"amount", "phone"}))["meta"]["report"]
+    assert shown["columns"] == [{"key": "name", "type": "text"}]
+    assert shown["rows"] == [{"name": "Ravi (phone hidden)"}] and shown["chart"] is None
+    assert turn["meta"]["report"]["rows"][0]["won"] == 45000
+
+
 async def test_with_phone_hidden_a_list_of_sizes_reads_as_typed_is_found_and_can_be_edited(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
