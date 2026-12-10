@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
-from janus_api.core import blobstore, gst
+from janus_api.core import gst
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now, random_token
@@ -224,10 +224,14 @@ async def send_options(db: AsyncSession, actor: Actor, quote_id: int) -> qs.Send
 
 
 async def _pdf_media(
-    db: AsyncSession, thread: Conversation, version: CrmQuoteVersion, name: str, user_id: int | None
+    db: AsyncSession,
+    quote: CrmQuote,
+    thread: Conversation,
+    version: CrmQuoteVersion,
+    name: str,
+    user_id: int | None,
 ) -> ChatMedia:
-    assert version.pdf_key is not None
-    data = await blobstore.get(version.pdf_key)
+    data, key = await quotes_doc.stored_pdf(quote, version)
     media = ChatMedia(
         tenant_id=thread.tenant_id,
         conversation_id=thread.id,
@@ -236,7 +240,7 @@ async def _pdf_media(
         filename=name,
         size_bytes=len(data),
         sha256=hashlib.sha256(data).hexdigest(),
-        storage_key=version.pdf_key,
+        storage_key=key,
         status="stored",
         uploaded_by=user_id,
     )
@@ -294,7 +298,7 @@ async def queue(
             **marks,
         }
         if version is not None:
-            media = await _pdf_media(db, thread, version, filename, sender_id)
+            media = await _pdf_media(db, quote, thread, version, filename, sender_id)
         body = text
     else:
         if not contact.phone_e164:
@@ -365,7 +369,7 @@ async def queue(
                 )
             body = text
             if version is not None and "media" in providers.capabilities(number.provider):
-                media = await _pdf_media(db, thread, version, filename, sender_id)
+                media = await _pdf_media(db, quote, thread, version, filename, sender_id)
                 kind = "document"
                 payload = {
                     "messaging_product": "whatsapp",

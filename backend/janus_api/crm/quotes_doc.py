@@ -332,15 +332,42 @@ async def pdf_of(db: AsyncSession, quote: CrmQuote, version: int | None) -> tupl
         if wanted != (quote.version or 1):
             raise ApiError("not_found", "That version was never sent, so it has no PDF.", 404)
         return render_pdf(await build(db, quote), None), name
-    if row.pdf_key:
+    return await _stored(row.pdf_key) or _remade(row), name
+
+
+async def stored_pdf(quote: CrmQuote, row: CrmQuoteVersion) -> tuple[bytes, str]:
+    """A sent version's PDF with a key that holds it, for a copy kept beside it (an email or
+    WhatsApp attachment, the original an e-signature signs): a file that is gone is made again and
+    stored under a key of its own, so the copy never points at a missing file."""
+    data = await _stored(row.pdf_key)
+    if data is not None and row.pdf_key:
+        return data, row.pdf_key
+    data = _remade(row)
+    key = (
+        f"quotes/{quote.tenant_id}/{quote.id}/v{row.version}"
+        f"-{hashlib.sha256(data).hexdigest()[:12]}.pdf"
+    )
+    try:
+        await blobstore.put(key, data)
+    except OSError as error:
+        raise ApiError("pdf_failed", "The PDF could not be made. Try again.", 503) from error
+    return data, key
+
+
+async def _stored(key: str | None) -> bytes | None:
+    if key:
         try:
-            return await blobstore.get(row.pdf_key), name
+            return await blobstore.get(key)
         except OSError:
             pass
+    return None
+
+
+def _remade(row: CrmQuoteVersion) -> bytes:
     # Dropped by an erasure or lost from storage: the version's frozen document (anonymised by
     # an erasure) makes the PDF that was sent again, never one from today's details.
     assert row.document is not None and row.sha256 is not None
-    return render_pdf(row.document, row.sha256), name
+    return render_pdf(row.document, row.sha256)
 
 
 # ---------------------------------------------------------------------------------------------

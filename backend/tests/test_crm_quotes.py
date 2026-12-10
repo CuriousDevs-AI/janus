@@ -874,6 +874,84 @@ async def test_whatsapp_sends_the_pdf_in_the_window_or_needs_a_template(
     assert rows[0].client_key != rows[1].client_key
 
 
+async def test_resending_a_quote_whose_pdf_file_is_gone_attaches_the_pdf_that_was_sent(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    monkeypatch: pytest.MonkeyPatch,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    from janus_api.whatsapp.worker import run_once as send_once
+
+    FakeSmtp.sent = []
+    monkeypatch.setattr(email_provider, "_smtp", lambda account: FakeSmtp())
+    owner = await signup(client, mailbox)
+    h = owner.headers
+    inbox = await client.post(
+        "/v1/whatsapp/numbers/email",
+        headers=h,
+        json={
+            "label": "Sales mail",
+            "address": "sales@shop.example",
+            "smtpHost": "smtp.example.com",
+            "smtpPort": 587,
+            "smtpUsername": "sales@shop.example",
+            "smtpPassword": "app-password",
+        },
+    )
+    assert inbox.status_code == 201, inbox.text
+    deal_id = await _deal(client, h, "mail-lost", email="ravi@buyer.example")
+    await _item(client, h, deal_id, hsn="9403")
+    quote = await _quote(client, h, deal_id, sameState=True)
+    path = f"/v1/quotes/{quote['id']}/send"
+    mail = {"channel": "email", "numberId": inbox.json()["id"]}
+    assert (await client.post(path, headers=h, json=mail)).status_code == 200
+    assert await send_once(worker)
+    sent = next(FakeSmtp.sent[0].iter_attachments()).get_content()
+    async with admin_engine.connect() as db:
+        dead = await db.scalar(text("SELECT pdf_key FROM crm_quote_versions"))
+    await blobstore.delete(dead)
+
+    async def resend(how: dict[str, str], lost: str) -> None:
+        """Sends again with the file lost (key kept) or its key cleared (an erasure, a lost
+        store): the attachment is the PDF that was sent, under a key that holds it."""
+        if lost == "key":
+            async with admin_engine.begin() as db:
+                await db.execute(text("UPDATE crm_quote_versions SET pdf_key = NULL"))
+        again = await client.post(path, headers=h, json=how)
+        assert again.status_code == 200, (how, lost, again.text)
+        async with admin_engine.connect() as db:
+            row = (
+                await db.execute(
+                    text(
+                        "SELECT m.kind, c.storage_key FROM whatsapp_messages m JOIN chat_media c"
+                        " ON c.id = m.media_id ORDER BY m.id DESC LIMIT 1"
+                    )
+                )
+            ).one()
+        assert row.kind == how["channel"].replace("whatsapp", "document")
+        assert row.storage_key != dead and await blobstore.get(row.storage_key) == sent
+
+    for lost in ("file", "key"):
+        await resend(mail, lost)
+        assert await send_once(worker)
+        assert next(FakeSmtp.sent[-1].iter_attachments()).get_content() == sent, lost
+
+    # On WhatsApp inside the 24-hour window, the same PDF goes as a document.
+    number = await _whatsapp_number(admin_engine, owner)
+    async with admin_engine.begin() as db:
+        await db.execute(text("UPDATE crm_quote_versions SET pdf_key = :k"), {"k": dead})
+        await db.execute(
+            text(
+                "INSERT INTO whatsapp_conversations (tenant_id, connection_id, contact_id,"
+                " last_inbound_at) SELECT tenant_id, :c, id, now() FROM contacts"
+            ),
+            {"c": int(number)},
+        )
+    for lost in ("file", "key"):
+        await resend({"channel": "whatsapp", "numberId": number}, lost)
+
+
 # ---------------------------------------------------------------------------------------------
 # P0-6: discount approval
 # ---------------------------------------------------------------------------------------------

@@ -510,6 +510,30 @@ async def test_the_customer_signs_with_an_email_code_and_the_pdf_hash_matches(
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "pdf_tampered"
 
 
+async def test_a_quote_whose_stored_pdf_is_lost_is_signed_on_a_copy_that_is_kept(
+    client: httpx.AsyncClient, mailbox: Mailbox, files: Path
+) -> None:
+    owner = await signup(client, mailbox)
+    quote_id, token = await _sent_quote(client, mailbox, owner.headers, "sign-lost")
+    base = f"/v1/public/quotes/{token}"
+    pdf = (await client.get(f"{base}/pdf")).content
+    # The file leaves storage while the version still names it.
+    for stored in files.rglob("*.pdf"):
+        stored.unlink()
+    who = {"name": "Ravi Kumar", "email": "ravi@buyer.example", "version": 1}
+    assert (await client.post(f"{base}/sign/start", json=who)).status_code == 200
+    code = _code(mailbox, "ravi@buyer.example")
+    signed = await client.post(
+        f"{base}/sign", json={**who, "signature": _png(), "agree": True, "code": code}
+    )
+    assert signed.status_code == 200, signed.text
+    s = (await client.get(f"/v1/quotes/{quote_id}/signature", headers=owner.headers)).json()[
+        "signed"
+    ]
+    assert s["originalPdfSha256"] == hashlib.sha256(pdf).hexdigest()
+    assert s["originalCheck"]["ok"] and s["signedCheck"]["ok"]
+
+
 async def test_codes_expire_lock_after_five_tries_and_are_hashed(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:

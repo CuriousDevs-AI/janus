@@ -434,7 +434,7 @@ async def sign(
             "quote_unavailable", "This quotation cannot be signed online. Contact the seller.", 409
         )
     # The exact bytes the customer downloads from the link are what they sign.
-    original, _name = await quotes_doc.pdf_of(db, quote, row.version)
+    original, original_key = await quotes_doc.stored_pdf(quote, row)
     pdf_hash = sha256(original)
     name = " ".join(data.name.split())
     as_customer(db, name)
@@ -452,10 +452,6 @@ async def sign(
         doc_sha=row.sha256,
     )
     key, sig_hash = await _store_signature(quote, row.version, "customer", png)
-    original_key = row.pdf_key
-    if not original_key:
-        original_key = f"quotes/{quote.tenant_id}/{quote.id}/v{row.version}-{pdf_hash[:12]}.pdf"
-        await blobstore.put(original_key, original)
     esign = CrmQuoteEsign(
         tenant_id=quote.tenant_id,
         quote_id=quote.id,
