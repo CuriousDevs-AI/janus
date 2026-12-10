@@ -480,11 +480,13 @@ async def waiting_replies(
             .limit(limit)
         )
     ).all()
+    # As the inbox reads the chat for them (whatsapp/service.as_read).
+    hidden = (await field_security.policy_for(db, actor)).hidden
     return count, [
         ReplyOut(
             conversationId=str(c.id),
-            customer=name or "A customer",
-            preview=(c.last_message_body or "")[:140],
+            customer=field_security.scrub_text(name or "A customer", hidden),
+            preview=field_security.scrub_text(c.last_message_body or "", hidden)[:140],
             at=c.last_inbound_at,
             link=f"/inbox?c={c.id}&{WS}",
         )

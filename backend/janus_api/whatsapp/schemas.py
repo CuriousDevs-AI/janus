@@ -174,10 +174,11 @@ class ConversationOut(BaseModel):
     id: str
     contactId: str
     name: str
-    phone: str | None
+    # None as well where the asker's field access hides it (service.as_read).
+    phone: str | None = None
     company: str
-    ownerId: str | None
-    ownerName: str | None
+    ownerId: str | None = None
+    ownerName: str | None = None
     status: str
     assignedUserId: str | None
     assignedUserName: str | None

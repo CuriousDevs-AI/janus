@@ -304,3 +304,74 @@ async def test_chat_steps_save_the_leads_text_as_the_runner_sees_it(
         ]
         notes = await client.get(f"/v1/whatsapp/conversations/{chat_id}/notes", headers=reader)
         assert [n["body"] for n in notes.json()] == ["Lead Caller (phone hidden)"]
+
+
+async def test_a_chat_workflow_reads_the_customer_as_the_runner_sees_them(
+    number: Number, mailbox: Mailbox
+) -> None:
+    """With Phone hidden from the person a chat workflow runs as, {{chat.*}} and the run's subject
+    read as their inbox does, and {{chat.phone}} is refused as {{lead.phone}} is."""
+    client, owner = number.client, number.owner
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"phone": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+
+    async def flow(name: str, note: str) -> str:
+        made = await client.post(
+            "/v1/business/automations",
+            headers=manager,
+            json={
+                "name": name,
+                "trigger": {"type": "chat_message", "keyword": "price"},
+                "actions": [
+                    {
+                        "id": "note",
+                        "module": "crm_sales",
+                        "action": "add_chat_note",
+                        "config": {"note": note},
+                    }
+                ],
+                "requiresApproval": False,
+            },
+        )
+        assert made.status_code == 201, made.text
+        on = await client.post(f"/v1/business/automations/{made.json()['id']}/on", headers=manager)
+        assert on.status_code == 200, on.text
+        return str(made.json()["id"])
+
+    named = await flow("Name them", "{{chat.name}} asked: {{chat.message}}")
+    dialled = await flow("Dial them", "Ring {{chat.phone}}")
+    await number.customer_says("919800001010", "hello")
+    row = await number.sql(
+        "SELECT lead_id FROM whatsapp_conversations WHERE tenant_id = :t", t=owner.tenant_id
+    )
+    await number.sql("UPDATE leads SET owner_id = NULL WHERE id = :id", id=row.lead_id)
+    await number.sql(
+        "UPDATE contacts SET name = 'Caller 98111 77723'"
+        " WHERE id = (SELECT contact_id FROM leads WHERE id = :id)",
+        id=row.lead_id,
+    )
+    await number.customer_says("919800001010", "price for 98111 77723?")
+    while await run_workflow_once(number.worker):
+        pass
+
+    [run] = (await client.get(f"/v1/business/automations/{named}/runs", headers=manager)).json()
+    assert run["status"] == "completed", run
+    assert run["subject"] == "Chat with Caller (phone hidden)"
+    assert "98111" not in str(run)
+    note = await number.sql(
+        "SELECT body FROM whatsapp_messages WHERE direction = 'note' AND conversation_id IN"
+        " (SELECT id FROM whatsapp_conversations WHERE tenant_id = :t)",
+        t=owner.tenant_id,
+    )
+    assert note.body == "Caller (phone hidden) asked: price for (phone hidden)?"
+    [refused] = (
+        await client.get(f"/v1/business/automations/{dialled}/runs", headers=manager)
+    ).json()
+    assert refused["steps"][0]["error"]["code"] == "field_hidden", refused

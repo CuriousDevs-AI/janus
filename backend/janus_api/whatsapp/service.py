@@ -5,7 +5,8 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
+from pydantic import BaseModel
+from sqlalchemy import ColumnElement, and_, delete, false, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -20,6 +21,7 @@ from janus_api.core.money import inr_exact, rupees_to_paise
 from janus_api.core.phones import phone_like
 from janus_api.core.security import cipher, digest, now, random_token
 from janus_api.core.tenancy import current_tenant
+from janus_api.crm import field_security
 from janus_api.crm.crm_access import crm_scope
 from janus_api.crm.models import Contact, CrmWorkspace, Deal, Lead
 from janus_api.crm.service import get_contact
@@ -40,6 +42,20 @@ from janus_api.whatsapp.models import (
     QuickReply,
     WhatsAppConnection,
 )
+
+
+async def hidden_from(db: AsyncSession, actor: Actor) -> frozenset[str]:
+    """The fields this person's role hides (crm/field_security): the inbox reads a chat's customer
+    as their CRM screens read the lead."""
+    return (await field_security.policy_for(db, actor)).hidden
+
+
+def as_read[Out: BaseModel](out: Out, hidden: frozenset[str]) -> Out:
+    """`out` as someone with `hidden` fields reads it: the values that carry one gone (a chat's
+    phone or email, its lead's owner) and their figures out of every text in it."""
+    if not hidden:
+        return out
+    return type(out).model_validate(field_security.redact_all(out.model_dump(), hidden))
 
 
 def decrypt(value: str) -> str:
@@ -382,6 +398,7 @@ async def conversations(
     number_id: int | None = None,
 ) -> list[schemas.ConversationOut]:
     seen = await visibility(db, actor)
+    policy = await field_security.policy_for(db, actor)
     chat_lead = (
         select(Lead.id)
         .where(
@@ -429,13 +446,17 @@ async def conversations(
     if q.strip():
         typed = q.strip().replace("%", "").replace("_", "")
         term = f"%{typed}%"
-        query = query.where(
-            or_(
-                Contact.name.ilike(term),
-                Contact.phone_e164.ilike(phone_like(typed)),
-                Contact.company.ilike(term),
+        # Never found by a value hidden from the asker, as the CRM lists search.
+        with field_security.use(policy):
+            query = query.where(
+                or_(
+                    field_security.text_like(Contact.name, term),
+                    Contact.phone_e164.ilike(phone_like(typed))
+                    if field_security.searchable("phone")
+                    else false(),
+                    field_security.text_like(Contact.company, term),
+                )
             )
-        )
     # Latest message first; "Older" continues after the given chat in that same order.
     keys = [
         paging.SortKey(Conversation.last_message_at, descending=True),
@@ -473,7 +494,7 @@ async def conversations(
         )
     members_by_conv = await _members(db, conv_ids)
     accounts = {n.connection_id: n for n in await all_numbers(db)}
-    return [
+    chats = [
         schemas.ConversationOut(
             id=str(c.id),
             contactId=str(p.id),
@@ -537,6 +558,7 @@ async def conversations(
             crm_name,
         ) in rows
     ]
+    return [as_read(chat, policy.hidden) for chat in chats]
 
 
 async def _members(db: AsyncSession, conv_ids: list[int]) -> dict[int, list[schemas.MemberOut]]:
@@ -638,6 +660,7 @@ async def messages(
     if before_id:
         query = query.where(Message.id < before_id)
     rows = (await db.execute(query.order_by(Message.id.desc()).limit(limit))).all()
+    hidden = await hidden_from(db, actor)
     media_ids = [r.media_id for r, _ in rows if r.media_id]
     quote_ids = [r.reply_to_id for r, _ in rows if r.reply_to_id]
     media = (
@@ -651,11 +674,14 @@ async def messages(
         else {}
     )
     return [
-        message_out(
-            row,
-            name,
-            media.get(row.media_id) if row.media_id else None,
-            quotes.get(row.reply_to_id) if row.reply_to_id else None,
+        as_read(
+            message_out(
+                row,
+                name,
+                media.get(row.media_id) if row.media_id else None,
+                quotes.get(row.reply_to_id) if row.reply_to_id else None,
+            ),
+            hidden,
         )
         for row, name in reversed(rows)
     ]
@@ -1094,7 +1120,7 @@ async def react(
         reactions.pop("team", None)
     target.reactions = reactions
     await db.flush()
-    return message_out(target)
+    return as_read(message_out(target), await hidden_from(db, actor))
 
 
 async def retry(
@@ -1117,7 +1143,7 @@ async def retry(
         select(Message).where(Message.conversation_id == thread.id, Message.client_key == key)
     )
     if existing is not None:
-        return message_out(existing)
+        return as_read(message_out(existing), await hidden_from(db, actor))
     callback = random_token()
     payload = dict(old.payload)
     payload["biz_opaque_callback_data"] = callback
@@ -1148,7 +1174,7 @@ async def retry(
         tenant_id=actor.session.tenant_id,
         details={"message_id": copy.id, "retry_of": old.id},
     )
-    return message_out(copy, actor.user.name)
+    return as_read(message_out(copy, actor.user.name), await hidden_from(db, actor))
 
 
 async def signal_read(db: AsyncSession, actor: Actor, conversation_id: int, typing: bool) -> None:
@@ -1329,13 +1355,17 @@ async def list_notes(db: AsyncSession, actor: Actor, conversation_id: int) -> li
             .order_by(Message.id.desc())
         )
     ).all()
+    hidden = await hidden_from(db, actor)
     return [
-        schemas.NoteOut(
-            id=str(n.id),
-            userId=str(n.sender_id),
-            userName=user_name or "",
-            body=n.body,
-            createdAt=n.created_at,
+        as_read(
+            schemas.NoteOut(
+                id=str(n.id),
+                userId=str(n.sender_id),
+                userName=user_name or "",
+                body=n.body,
+                createdAt=n.created_at,
+            ),
+            hidden,
         )
         for n, user_name in rows
     ]
@@ -1794,7 +1824,7 @@ async def variables(db: AsyncSession, actor: Actor, conversation_id: int) -> dic
     )
     account = await thread_number(db, thread)
     me = actor.user.name or ""
-    return {
+    values = {
         "name": contact.name or "",
         "first_name": (contact.name or "").split(" ")[0],
         "company": contact.company or "",
@@ -1806,6 +1836,9 @@ async def variables(db: AsyncSession, actor: Actor, conversation_id: int) -> dic
         "deal": deal.name if deal else "",
         "deal_value": inr_exact(rupees_to_paise(deal.amount)) if deal else "",
     }
+    # Filled into a reply its writer reads first: no value their field access hides.
+    shown: dict[str, str] = field_security.redact_all(values, await hidden_from(db, actor))
+    return shown
 
 
 async def numbers_out(db: AsyncSession) -> list[schemas.ConnectionOut]:

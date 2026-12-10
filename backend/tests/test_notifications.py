@@ -299,9 +299,12 @@ async def test_notification_text_follows_the_recipients_field_access(
     assert [e["title"] for e in await _events(client, owner.headers)] == [
         "New lead for you: Caller 9000001602"
     ]
-    # The customer's chat reads as the inbox shows it.
+    # The customer's chat reads as the inbox shows it, through their field access.
     summary = (await client.get("/v1/notifications/unread", headers=rep)).json()
-    assert summary["replies"][0]["preview"] == "Call me on 9876543210"
+    assert summary["replies"][0]["preview"] == "Call me on (phone hidden)"
+    chat_id = summary["replies"][0]["conversationId"]
+    chat = (await client.get(f"/v1/whatsapp/conversations/{chat_id}", headers=rep)).json()
+    assert chat["lastMessageBody"] == summary["replies"][0]["preview"]
 
     sent: list[tuple[int, dict[str, str]]] = []
 

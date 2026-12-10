@@ -188,7 +188,8 @@ async def typing(conversation_id: Identifier, actor: Sender, db: Db) -> Response
 async def ai_summary(conversation_id: Identifier, actor: Reader, db: Db) -> schemas.AiText:
     """A short summary of the chat for a hand-over (save it as a note if useful)."""
     thread = await service.get_conversation(db, actor, conversation_id)
-    return schemas.AiText(text=await assist.summarize(db, thread))
+    text = await assist.summarize(db, thread)
+    return service.as_read(schemas.AiText(text=text), await service.hidden_from(db, actor))
 
 
 @router.get("/whatsapp/usage", response_model=schemas.UsageOut)
@@ -405,7 +406,10 @@ async def remove_member(
 
 @router.get("/whatsapp/tags", response_model=list[schemas.TagOut])
 async def list_tags(actor: Reader, db: Db) -> list[schemas.TagOut]:
-    return await service.list_tags(db, actor.session.tenant_id)
+    hidden = await service.hidden_from(db, actor)
+    return [
+        service.as_read(t, hidden) for t in await service.list_tags(db, actor.session.tenant_id)
+    ]
 
 
 @router.post(

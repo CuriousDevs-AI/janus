@@ -709,3 +709,96 @@ async def test_overdue_replies_alert_once_and_silence_reassigns(
     )
     done = await number.chat(number.owner.headers, "919800000090")
     assert done["awaitingSince"] is None and done["slaDueAt"] is None
+
+
+async def test_with_phone_hidden_the_inbox_reads_the_customer_as_their_lead_does(
+    number: Number, mailbox: Mailbox
+) -> None:
+    """Someone whose role hides Phone reads a chat as they read its lead: no number in the chat
+    list, the chat, its messages, notes, reply values, the bell or the test-run picker, and no
+    search by it; they can still reply. The Owner reads it all."""
+    client, owner = number.client, number.owner
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    manager_id = int((await client.get("/v1/me", headers=manager)).json()["user"]["id"])
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"phone": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+    await number.customer_says("919811177723", "Call me on 98111 77723")
+    chat = await number.chat(owner.headers, "919811177723")
+    chat_id = chat["id"]
+    given = await client.patch(
+        f"/v1/whatsapp/conversations/{chat_id}/assign",
+        headers=owner.headers,
+        json={"userId": str(manager_id)},
+    )
+    assert given.status_code == 200, given.text
+    note = await client.post(
+        f"/v1/whatsapp/conversations/{chat_id}/notes",
+        headers=owner.headers,
+        json={"body": "Their office line is 98111 77799"},
+    )
+    assert note.status_code == 201, note.text
+    lead = (await client.get(f"/v1/leads/{chat['leadId']}", headers=manager)).json()
+    assert lead.get("phone") is None, lead
+
+    async def reads(headers: dict[str, str]) -> list[Any]:
+        base = f"/v1/whatsapp/conversations/{chat_id}"
+        got = [
+            await client.get("/v1/whatsapp/conversations", headers=headers),
+            await client.get(base, headers=headers),
+            await client.get(f"{base}/messages", headers=headers),
+            await client.get(f"{base}/notes", headers=headers),
+            await client.get(f"{base}/variables", headers=headers),
+            await client.get("/v1/notifications/unread", headers=headers),
+            await client.get(
+                "/v1/business/automation-records", headers=headers, params={"type": "chat"}
+            ),
+        ]
+        for answer in got:
+            assert answer.status_code == 200, (answer.url, answer.text)
+        return [answer.json() for answer in got]
+
+    listed, one, timeline, notes, values, bell, picker = await reads(manager)
+    assert [c["id"] for c in listed] == [chat_id]
+    assert one["phone"] is None and "phone" not in values
+    assert one["lastMessageBody"] == "Call me on (phone hidden)"
+    assert [m["body"] for m in timeline if m["direction"] == "inbound"] == [
+        "Call me on (phone hidden)"
+    ]
+    assert [n["body"] for n in notes] == ["Their office line is (phone hidden)"]
+    assert [r["preview"] for r in bell["replies"]] == ["Call me on (phone hidden)"]
+    assert [p["id"] for p in picker] == [chat_id]
+    seen = str([listed, one, timeline, notes, values, bell, picker])
+    assert "98111" not in seen and "9811177723" not in seen, seen
+    # Not found by a number they cannot see, in the inbox or the picker.
+    for path, params in (
+        ("/v1/whatsapp/conversations", {"q": "98111"}),
+        ("/v1/business/automation-records", {"type": "chat", "q": "98111"}),
+    ):
+        found = await client.get(path, headers=manager, params=params)
+        assert found.status_code == 200 and found.json() == [], found.text
+    # The chat still works for them: a reply goes by the chat, not the number.
+    sent = await client.post(
+        f"/v1/whatsapp/conversations/{chat_id}/messages",
+        headers={**manager, "Idempotency-Key": "reply-137"},
+        json={"kind": "text", "body": "Calling you now"},
+    )
+    assert sent.status_code == 202, sent.text
+    assert await send_once(number.worker)
+    assert number.sent[-1]["to"] == "919811177723"
+
+    listed, one, timeline, notes, values, bell, picker = await reads(owner.headers)
+    assert one["phone"] == "+919811177723" and values["phone"] == "+919811177723"
+    assert [m["body"] for m in timeline if m["direction"] == "inbound"] == [
+        "Call me on 98111 77723"
+    ]
+    assert [n["body"] for n in notes] == ["Their office line is 98111 77799"]
+    found = await client.get(
+        "/v1/whatsapp/conversations", headers=owner.headers, params={"q": "98111"}
+    )
+    assert [c["id"] for c in found.json()] == [chat_id]

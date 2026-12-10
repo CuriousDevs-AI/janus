@@ -3117,8 +3117,8 @@ async def plan_of(
 
 
 # The CRM records whose fields a role can hide, and a scheduled run's figures (its money ones are
-# sums of deal values, so they go with Deal value).
-CRM_RECORDS = ("lead", "deal", "quote", "contact", "summary")
+# sums of deal values, so they go with Deal value), and a chat's customer, as the inbox reads them.
+CRM_RECORDS = ("lead", "deal", "quote", "contact", "summary", "chat")
 
 
 async def _keep_hidden_fields_out(

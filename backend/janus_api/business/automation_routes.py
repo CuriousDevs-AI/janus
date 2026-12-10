@@ -837,7 +837,13 @@ async def _record_options(
     actor: Actor, db: Db, type: schemas.RecordType, q: str
 ) -> list[schemas.RecordOption]:
     from janus_api.crm.crm_access import crm_scope
-    from janus_api.crm.field_security import current, scrub_text, searchable, text_like
+    from janus_api.crm.field_security import (
+        contact_label,
+        current,
+        scrub_text,
+        searchable,
+        text_like,
+    )
     from janus_api.crm.models import Contact, CrmQuote, Deal, Lead
 
     hidden = current().hidden
@@ -945,16 +951,24 @@ async def _record_options(
         if term:
             chat_query = chat_query.where(
                 or_(
-                    Contact.name.ilike(like),
-                    Contact.phone_e164.ilike(phone_like(term)),
-                    Contact.email.ilike(like),
+                    text_like(Contact.name, like),
+                    Contact.phone_e164.ilike(phone_like(term)) if searchable("phone") else false(),
+                    Contact.email.ilike(like) if searchable("email") else false(),
                 )
             )
         return [
             schemas.RecordOption(
                 id=str(r.id),
-                label=r.name or r.phone_e164 or r.email or "Customer",
-                detail=" · ".join(x for x in (r.phone_e164 or r.email, r.status) if x),
+                label=scrub_text(contact_label(r.name, r.phone_e164, r.email, "Customer"), hidden),
+                detail=" · ".join(
+                    x
+                    for x in (
+                        (r.phone_e164 if searchable("phone") else None)
+                        or (r.email if searchable("email") else None),
+                        r.status,
+                    )
+                    if x
+                ),
             )
             for r in (await db.execute(chat_query.order_by(Conversation.id.desc()).limit(20))).all()
         ]
