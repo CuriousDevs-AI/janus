@@ -417,6 +417,11 @@ async def hidden_for(db: AsyncSession, tenant_id: int, user_id: int) -> frozense
     return await field_security.hidden_for(db, tenant_id, user_id)
 
 
+def record_text(text: str, hidden: frozenset[str]) -> str:
+    """A CRM record's text (a lead's name, a task's subject) as the CRM shows it to this reader."""
+    return field_security.scrub_text(text, hidden)
+
+
 def read_outside_crm(data: Any, hidden: frozenset[str]) -> Any:
     """Text written outside the CRM (Business and Portfolio answers, company knowledge), any
     depth, as this reader may see it: hidden phones and emails go, and with Deal value hidden the

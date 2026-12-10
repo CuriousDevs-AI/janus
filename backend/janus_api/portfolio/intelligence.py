@@ -13,6 +13,7 @@ cited and the cost are kept for the person (their memory for follow-ups) and in 
 """
 
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -25,6 +26,7 @@ from janus_api.audit.service import record
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
+from janus_api.crm import overview as crm
 from janus_api.knowledge.overview import COMPANY, TOPIC_AREA
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
@@ -421,6 +423,9 @@ async def ask(
             if not only:
                 raise ApiError("not_found", "That company is not in your Portfolio.", 404)
             view = view.model_copy(update={"companies": only})
+        hidden = await _hidden(
+            db, user_id, current_tenant, (t for q in history for t in q.company_ids)
+        )
         sources = facts_for(view)
         names: dict[str, int] = {}
         for company in view.companies:
@@ -500,7 +505,9 @@ async def ask(
             else "",
             facts="\n".join(f"[{s.id}] {s.text}" for s in sources) or "(none)",
         )
-        turns = [t for q in history for t in (("user", q.question), ("assistant", q.answer))]
+        # Earlier answers as this person may read them now: a field hidden since stays out.
+        earlier = [_as_read(q, hidden) for q in history]
+        turns = [t for q in earlier for t in (("user", q.question), ("assistant", q.answer))]
         msgs = [*turns, ("user", data.question)]
         if key_row is not None:
             model_name, key_secret = key_row.model, ai_keys.secret(key_row)
@@ -597,22 +604,49 @@ async def _kept(db: AsyncSession, user_id: int, limit: int) -> list[PortfolioQue
     return list(rows)[::-1]
 
 
-async def history(db: AsyncSession, user_id: int) -> list[schemas.AskOut]:
+async def _hidden(
+    db: AsyncSession, user_id: int, current_tenant: int | None, company_ids: Iterable[int]
+) -> dict[int, frozenset[str]]:
+    """The CRM fields this person's role hides from them in each of these companies."""
+    out: dict[int, frozenset[str]] = {}
+    try:
+        for tenant_id in sorted(set(company_ids)):
+            await set_context(db, user_id=user_id, tenant_id=tenant_id)
+            out[tenant_id] = await crm.hidden_for(db, tenant_id, user_id)
+    finally:
+        await set_context(db, user_id=user_id, tenant_id=current_tenant)
+    return out
+
+
+def _as_read(row: PortfolioQuestion, hidden: dict[int, frozenset[str]]) -> schemas.AskOut:
+    """A kept question and answer as this person may read it now. It is stored as answered, so a
+    field their role hides in any company it drew on since (a deal's value, a phone) reads as
+    hidden, as a live answer would leave it out; the books' figures stay."""
+    shut = frozenset().union(*(hidden.get(tenant, frozenset()) for tenant in row.company_ids))
+    out = schemas.AskOut(
+        id=str(row.id),
+        question=row.question,
+        answer=row.answer,
+        model=row.model,
+        sources=[schemas.Source.model_validate(s) for s in row.sources],
+        grounded=bool(row.sources),
+        costUsd=str(row.cost_usd) if row.cost_usd is not None else None,
+        suggested=[],
+        createdAt=row.created_at.isoformat(),
+    )
+    if not shut:
+        return out
+    return schemas.AskOut.model_validate(crm.read_outside_crm(out.model_dump(), shut))
+
+
+async def history(
+    db: AsyncSession, user_id: int, current_tenant: int | None
+) -> list[schemas.AskOut]:
     rows = await _kept(db, user_id, 50)
-    return [
-        schemas.AskOut(
-            id=str(row.id),
-            question=row.question,
-            answer=row.answer,
-            model=row.model,
-            sources=[schemas.Source.model_validate(s) for s in row.sources],
-            grounded=bool(row.sources),
-            costUsd=str(row.cost_usd) if row.cost_usd is not None else None,
-            suggested=[],
-            createdAt=row.created_at.isoformat(),
-        )
-        for row in rows
-    ]
+    hidden = await _hidden(
+        db, user_id, current_tenant, (t for row in rows for t in row.company_ids)
+    )
+    return [_as_read(row, hidden) for row in rows]
 
 
 async def forget(db: AsyncSession, user_id: int, ip: str | None) -> None:
