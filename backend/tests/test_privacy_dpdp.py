@@ -1036,3 +1036,110 @@ async def test_after_erasure_every_sent_version_of_a_quote_still_gives_its_pdf_w
         assert f"Document {sha[:12]}" in printed and name not in printed
     never = await client.get(f"{url}?version=3", headers=h)
     assert never.status_code == 404
+
+
+@pytest.mark.parametrize("invoiced", [True, False])
+async def test_erasure_keeps_the_files_of_an_invoiced_signed_quote_its_chat_also_held(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    invoiced: bool,
+) -> None:
+    from datetime import date
+
+    from janus_api.core import blobstore
+    from janus_api.whatsapp.providers import email as email_provider
+    from tests.test_crm_price_books_esign import _code, _png
+    from tests.test_crm_quotes import FakeSmtp, _deal, _item, _quote, _seller
+
+    monkeypatch.setattr(blobstore, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(email_provider, "_smtp", lambda account: FakeSmtp())
+    owner = await signup(client, mailbox)
+    h = owner.headers
+    await _seller(admin_engine, owner)
+    inbox = await client.post(
+        "/v1/whatsapp/numbers/email",
+        headers=h,
+        json={
+            "label": "Sales mail",
+            "address": "sales@shop.example",
+            "fromName": "Shop Sales",
+            "smtpHost": "smtp.example.com",
+            "smtpPort": 587,
+            "smtpUsername": "sales@shop.example",
+            "smtpPassword": "app-password",
+        },
+    )
+    assert inbox.status_code == 201, inbox.text
+    email = "ravi.signed@example.com"
+    deal = await _deal(client, h, "erase-s", email=email)
+    await _item(client, h, deal, hsn="9403")
+    quote = await _quote(client, h, deal, sameState=True)
+    sent = await client.post(
+        f"/v1/quotes/{quote['id']}/send",
+        headers=h,
+        json={"channel": "email", "numberId": inbox.json()["id"]},
+    )
+    assert sent.status_code == 200, sent.text
+    link = f"/v1/public/quotes/{str(sent.json()['link']).rsplit('/', 1)[1]}"
+    who = {"name": "Ravi erase-s", "email": email, "version": 1}
+    await client.post(f"{link}/sign/start", json=who)
+    signed = await client.post(
+        f"{link}/sign",
+        json={**who, "signature": _png(), "agree": True, "code": _code(mailbox, email)},
+    )
+    assert signed.status_code == 200, signed.text
+    # The chat's copy of the PDF is the version's file and the signed record's original.
+    pdf_key, original, media = await _sql(
+        admin_engine,
+        "SELECT v.pdf_key, e.original_pdf_key, (SELECT string_agg(storage_key, ',')"
+        " FROM chat_media) FROM crm_quote_versions v JOIN crm_quote_esign e"
+        " ON e.quote_id = v.quote_id WHERE v.quote_id = :q",
+        q=int(quote["id"]),
+    )
+    assert pdf_key == original == media
+    if invoiced:
+        today = date.today().isoformat()
+        made = await client.post(
+            f"/v1/finance/invoices/from-quote/{quote['id']}",
+            headers=h,
+            json={"invoice_date": today, "due_date": today},
+        )
+        assert made.status_code == 201, made.text
+    (contact,) = await _sql(
+        admin_engine,
+        "SELECT contact_id FROM deals d JOIN leads l ON l.id = d.lead_id WHERE d.id = :d",
+        d=int(deal),
+    )
+    request = await _request(client, owner, "erasure", contact, requesterEmail=email, verified=True)
+    done = await client.post(
+        f"/v1/privacy/requests/{request['id']}/erase", headers=h, json={"confirm": "ERASE"}
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["erasure"]["filesNotRemovedYet"] == 0
+
+    # The chat no longer points at any file, whichever way it went.
+    chat = await _sql(
+        admin_engine,
+        "SELECT count(*) FILTER (WHERE storage_key IS NOT NULL OR filename <> '[erased]'),"
+        " count(*) FROM chat_media",
+    )
+    assert chat[0] == 0 and chat[1] == 1
+    left = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
+    if not invoiced:
+        assert left == []
+        return
+    # The invoice keeps the quote's version and its signed record, with every file they hold.
+    held = await _sql(
+        admin_engine,
+        "SELECT v.pdf_key, e.original_pdf_key, e.signed_pdf_key, s.signature_key"
+        " FROM crm_quote_versions v JOIN crm_quote_esign e ON e.quote_id = v.quote_id"
+        " JOIN crm_quote_signatures s ON s.quote_id = v.quote_id AND s.party = 'customer'"
+        " WHERE v.quote_id = :q",
+        q=int(quote["id"]),
+    )
+    assert all(key and (tmp_path / key).is_file() for key in held)
+    panel = (await client.get(f"/v1/quotes/{quote['id']}/signature", headers=h)).json()["signed"]
+    assert panel["originalCheck"]["ok"] and panel["signedCheck"]["ok"], panel

@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import ColumnElement, Select, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, delete, func, or_, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -570,6 +570,28 @@ def _files_of(contact_id: int, lead_ids: list[int], deal_ids: list[int]) -> Colu
         (CrmAttachment.entity_type == "lead") & CrmAttachment.entity_id.in_(lead_ids or [0]),
         (CrmAttachment.entity_type == "deal") & CrmAttachment.entity_id.in_(deal_ids or [0]),
     )
+
+
+async def _files_still_held(db: AsyncSession, tenant_id: int, keys: list[str]) -> set[str]:
+    """The stored files among `keys` that a row the erasure keeps still points at. One file can
+    sit in several rows: a sent quote's PDF is also the chat's copy of it and the original of its
+    e-signed record, which an invoiced quote keeps."""
+    from janus_api.backup.plan import FILE_COLUMNS
+    from janus_api.core.db import Base
+
+    if not keys:
+        return set()
+    tables = Base.metadata.tables
+    held = union(
+        *(
+            select(tables[name].c[column]).where(
+                tables[name].c.tenant_id == tenant_id, tables[name].c[column].in_(keys)
+            )
+            for name, columns in FILE_COLUMNS.items()
+            for column in columns
+        )
+    )
+    return set((await db.scalars(held)).all())
 
 
 def _rows(items: list[Any], fields: list[str]) -> list[dict[str, Any]]:
@@ -1387,10 +1409,12 @@ async def erase(
         FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.quote_id.is_not(None)
     )
     blobs += await quotes_privacy.erase_customer(db, tenant_id, deal_ids, invoiced_quotes)
-    # Files go last, once the rows that pointed at them are gone in this transaction. One that
-    # storage refuses is retried by the worker until it is gone, and the request says so.
-    refused = [key for key in files if not remove_stored(key)]
-    for key in blobs:
+    # Files go last, once the rows that pointed at them are gone in this transaction, unless a
+    # kept row still holds one. One that storage refuses is retried by the worker until it is
+    # gone, and the request says so.
+    held = await _files_still_held(db, tenant_id, files + blobs)
+    refused = [key for key in files if key not in held and not remove_stored(key)]
+    for key in (key for key in blobs if key not in held):
         try:
             await blobstore.delete(key)
         except OSError as error:
