@@ -18,10 +18,12 @@ from janus_api.business.engine import (
     LOST_CATEGORIES,
     RetryLater,
     Runner,
+    SavedText,
     StepCall,
     StepError,
     _day,
     _fill,
+    _saved_text,
     _user_name,
     rupees,
 )
@@ -46,6 +48,13 @@ async def company_zone(db: AsyncSession, tenant_id: int) -> ZoneInfo:
 
 def _optional(template: object, values: dict[str, dict[str, Any]], name: str) -> str:
     return _fill(template, values, name) if isinstance(template, str) and template.strip() else ""
+
+
+def _optional_saved(template: object, call: StepCall, name: str, limit: int) -> SavedText | None:
+    """A text a step saves inside Janus (`_saved_text`), when the step sets one."""
+    if isinstance(template, str) and template.strip():
+        return _saved_text(template, call.record, name, limit)
+    return None
 
 
 def _record_link(call: StepCall) -> tuple[str, int | None]:
@@ -476,16 +485,16 @@ async def update_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         if amount < 0:
             raise StepError("invalid_config", "The deal value cannot be negative.")
     close = await _close_date(db, call, deal.expected_close_at)
-    next_step = _optional(config.get("nextStep"), call.record.values, "nextStep")[:500]
+    # Saved on the deal as the record holds it; said in the run as the run person sees it.
+    next_text = _optional_saved(config.get("nextStep"), call, "nextStep", 500)
+    next_step = next_text.saved if next_text else ""
     lost_category = None
     lost_reason = ""
     if stage == "lost":
         category = str(config.get("lostCategory") or "other")
         lost_category = category if category in LOST_CATEGORIES else "other"
-        lost_reason = (
-            _optional(config.get("lostReason"), call.record.values, "lostReason")
-            or "Closed by a workflow"
-        )[:1000]
+        reason = _optional_saved(config.get("lostReason"), call, "lostReason", 1000)
+        lost_reason = reason.saved if reason and reason.saved else "Closed by a workflow"
     elif stage == deal.stage:
         lost_category, lost_reason = deal.lost_category, deal.lost_reason
     owner_raw = str(config.get("ownerId") or "").strip()
@@ -496,8 +505,8 @@ async def update_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         changes.append(f"close date {_day(close) or 'none'}")
     if format(amount, ".2f") != format(deal.amount, ".2f"):
         changes.append(f"value {rupees(amount)}")
-    if next_step and next_step != (deal.next_step or ""):
-        changes.append(f"next step “{next_step}”")
+    if next_text and next_step and next_step != (deal.next_step or ""):
+        changes.append(f"next step “{next_text.shown}”")
     new_owner: int | None = None
     if owner_raw:
         if "leads:assign" not in call.who.permissions:

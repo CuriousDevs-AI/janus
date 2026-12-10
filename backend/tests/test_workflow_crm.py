@@ -1511,3 +1511,44 @@ async def test_steps_save_the_records_own_text_and_send_out_only_what_the_runner
         )
         assert tasks.status_code == 200, tasks.text
         assert [t["subject"] for t in tasks.json()] == [task]
+
+    # A deal step saves its next step and lost reason the same way.
+    closer = await _flow(
+        client,
+        manager,
+        "Close quiet callers",
+        {"type": "deal_stage_changed", "stage": "proposal"},
+        [
+            _step("next", "update_deal", {"nextStep": "Call {{lead.name}}"}),
+            _step(
+                "lose",
+                "update_deal",
+                {
+                    "stage": "lost",
+                    "lostCategory": "no_budget",
+                    "lostReason": "No answer on {{lead.requirement}}",
+                },
+            ),
+        ],
+    )
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+    moved = await client.put(
+        f"/v1/deals/{deal_id}",
+        headers=owner.headers,
+        json={"name": deal["name"], "amount": "0", "stage": "proposal", "version": deal["version"]},
+    )
+    assert moved.status_code == 200, moved.text
+    await _drain(worker)
+    [first] = await _runs(client, manager, closer)
+    assert first["status"] == "completed", first
+    assert first["steps"][0]["detail"] == "Changed the deal: next step “Call Caller (phone hidden)”"
+    assert "98111" not in str(first["steps"])
+    # Losing the deal clears its next step, so the step's own save is read from its audit row.
+    kept = await _sql(
+        admin_engine,
+        "SELECT (SELECT details->>'next_step' FROM audit_log"
+        "        WHERE action = 'deal.details_changed' ORDER BY id LIMIT 1),"
+        " (SELECT lost_reason FROM deals WHERE id = :id)",
+        id=deal_id,
+    )
+    assert tuple(kept[0]) == ("Call Caller 98111 77723", "No answer on call back on 98111 77723")
