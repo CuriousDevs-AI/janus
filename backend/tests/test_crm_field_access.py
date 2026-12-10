@@ -579,6 +579,40 @@ async def test_a_hidden_owner_stays_hidden_in_sequence_enrolments_and_previews(
             assert "(owner hidden)" in seen.json()["subject"]
 
 
+async def test_a_hidden_owner_is_not_named_in_a_tasks_history(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, rep, "Meera", "9876547722")
+    made = await client.post(
+        "/v1/activities",
+        headers=rep,
+        json={"kind": "task", "subject": "Send swatches", "leadId": lead["id"], "done": False},
+    )
+    assert made.status_code == 201, made.text
+    task = made.json()["id"]
+    done = await client.post(
+        f"/v1/activities/{task}/complete", headers=rep, json={"outcome": "connected"}
+    )
+    assert done.status_code == 200, done.text
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'agent')}",
+        headers=owner.headers,
+        json={"fields": {"owner": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+
+    for who, shown in ((rep, False), (owner.headers, True)):
+        seen = await client.get(f"/v1/activities/{task}/history", headers=who)
+        assert seen.status_code == 200, seen.text
+        entries = seen.json()
+        # The action and when stay; who did it follows Owner, as createdBy/completedBy do.
+        assert [e["text"] for e in entries] == ["Marked done (connected)", "Created"]
+        assert all(("userName" in e) is shown for e in entries), seen.text
+        assert ("Member" in seen.text) is shown, seen.text
+
+
 @pytest.fixture
 async def products_cleared(admin_engine: AsyncEngine) -> AsyncIterator[None]:
     """Products are not cleared by the shared clean-up (no tenant cascade)."""

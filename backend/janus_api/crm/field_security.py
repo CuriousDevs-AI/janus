@@ -363,6 +363,7 @@ def _registry() -> dict[type, dict[str, Rule]]:
             "createdBy": "owner",
             "completedBy": "owner",
         },
+        s.ActivityHistoryEntry: {"userName": "owner"},
         qs.PartyOut: {
             "phone": "phone",
             "email": "email",
