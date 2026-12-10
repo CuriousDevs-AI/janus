@@ -1384,3 +1384,130 @@ async def test_a_scheduled_run_keeps_summary_money_hidden_with_deal_value(
         await client.get(f"/v1/team/spaces/{made.json()['id']}/messages", headers=manager)
     ).json()
     assert [m["body"] for m in messages] == ["open 1"]
+
+
+async def test_steps_save_the_records_own_text_and_send_out_only_what_the_runner_sees(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    """A task, deal, tag or project task a workflow saves holds the lead's real text, and each
+    reader sees it through their own field access; a Team Chat post (text that leaves the record
+    for people) and the run's own steps keep to what the person it runs as may see."""
+    from tests.test_workflow_runner import PROJECT
+
+    owner = await signup(client, mailbox)
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    project = await client.post("/v1/project-records", headers=owner.headers, json=PROJECT)
+    assert project.status_code == 201, project.text
+    channel = await client.post("/v1/team/channels", headers=manager, json={"name": "mgr-notes"})
+    assert channel.status_code == 201, channel.text
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    hidden = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"phone": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+    subject = "Call {{lead.name}} re {{lead.requirement}}"
+    live = await _flow(
+        client,
+        manager,
+        "New callers",
+        {"type": "lead_created"},
+        [
+            _step("call", "create_activity", {"activityType": "task", "subject": subject}),
+            _step("tag", "add_tag", {"tagName": "{{lead.company}}"}),
+            _step(
+                "plan",
+                "create_task",
+                {"project": "prj-200", "title": "Ring {{lead.name}}"},
+                module="projects_delivery",
+            ),
+            _step(
+                "post",
+                "send_notification",
+                {"channel": "mgr-notes", "message": "New: {{lead.name}}"},
+                module="communication",
+            ),
+            _step("deal", "create_deal", {}),
+        ],
+    )
+    phone = _step("phone", "create_activity", {"activityType": "task", "subject": "{{lead.phone}}"})
+    dialler = await _flow(client, manager, "Dial", {"type": "lead_created"}, [phone])
+    made = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "caller-129"},
+        json={
+            "name": "Caller 98111 77723",
+            "company": "Line 98111 77724",
+            "phone": "+919811177723",
+            "requirement": "call back on 98111 77723",
+        },
+    )
+    assert made.status_code in (200, 201), made.text
+    lead_id = int(made.json()["id"])
+    await _sql(admin_engine, "UPDATE leads SET owner_id = NULL WHERE id = :id", id=lead_id)
+
+    # A test run says what a real run does, in the words of the person it runs as.
+    tried = await client.post(
+        f"/v1/business/automations/{live}/test",
+        headers=manager,
+        json={"recordType": "lead", "recordId": str(lead_id)},
+    )
+    assert tried.status_code == 200, tried.text
+    assert [s["detail"] for s in tried.json()["steps"]][-1] == (
+        "Would create the deal “Caller (phone hidden)” at new, ₹0"
+    )
+    assert "98111" not in str(tried.json()["steps"])
+    await _drain(worker)
+
+    [run] = await _runs(client, manager, live)
+    assert run["status"] == "completed", run
+    assert run["steps"][-1]["detail"] == "Created the deal “Caller (phone hidden)”"
+    assert "98111" not in str(run["steps"])
+    # {{lead.phone}} stays refused for someone with Phone hidden.
+    [refused] = await _runs(client, manager, dialler)
+    assert refused["steps"][0]["error"]["code"] == "field_hidden", refused
+
+    real_subject = "Call Caller 98111 77723 re call back on 98111 77723"
+    saved = await _sql(
+        admin_engine,
+        "SELECT (SELECT subject FROM crm_activities WHERE lead_id = :id),"
+        " (SELECT name FROM deals WHERE lead_id = :id),"
+        " (SELECT name FROM crm_tags),"
+        " (SELECT title FROM project_tasks WHERE external_key LIKE 'workflow-run-%')",
+        id=lead_id,
+    )
+    assert tuple(saved[0]) == (
+        real_subject,
+        "Caller 98111 77723",
+        "Line 98111 77724",
+        "Ring Caller 98111 77723",
+    )
+    messages = (
+        await client.get(f"/v1/team/spaces/{channel.json()['id']}/messages", headers=manager)
+    ).json()
+    assert [m["body"] for m in messages] == ["New: Caller (phone hidden)"]
+
+    deal_id = run["steps"][-1]["output"]["dealId"]
+    for reader, name, task in (
+        (owner.headers, "Caller 98111 77723", real_subject),
+        (
+            manager,
+            "Caller (phone hidden)",
+            "Call Caller (phone hidden) re call back on (phone hidden)",
+        ),
+    ):
+        deal = (await client.get(f"/v1/deals/{deal_id}", headers=reader)).json()
+        assert deal["name"] == name, deal
+        tasks = await client.get(
+            "/v1/activities",
+            headers=reader,
+            # The run's own deal step withdrew its task (`lead_converted`).
+            params={"scope": "all", "lead_id": lead_id, "bucket": "withdrawn"},
+        )
+        assert tasks.status_code == 200, tasks.text
+        assert [t["subject"] for t in tasks.json()] == [task]

@@ -1456,6 +1456,14 @@ class Record:
     kinds: dict[str, str] = field(default_factory=dict)
     # Fields hidden from the person the run acts as (crm/field_security): no step reads them.
     hidden: frozenset[str] = frozenset()
+    # The CRM records' own values where `values` is scrubbed for that person: what a step saves
+    # inside Janus is filled from these (`_saved_text`), and each reader then sees it through
+    # their own field access. Text that leaves Janus keeps to `values`.
+    kept: Values = field(default_factory=dict)
+
+    def inside(self) -> Values:
+        """`values` with each scrubbed CRM record's own values, for text saved inside Janus."""
+        return {**self.values, **self.kept}
 
 
 # A same-day follow-up made this close to the end of the working day is due the next one.
@@ -1733,6 +1741,24 @@ def _owner_hidden(values: Values) -> Values:
         group: {**fields, "owner": HIDDEN_WORDS["owner"]} if fields.get("owner") else fields
         for group, fields in values.items()
     }
+
+
+@dataclass(frozen=True)
+class SavedText:
+    """A step's text: `saved` on the record it writes inside Janus, `shown` in the run's steps
+    and test runs, as the person the run acts as sees it."""
+
+    saved: str
+    shown: str
+
+
+def _saved_text(template: object, record_obj: Record, field_name: str, limit: int) -> SavedText:
+    """Fill a text a step saves inside Janus. `values` is filled first, so a field hidden from
+    the person the run acts as is still refused (`_refuse_hidden_text`)."""
+    shown = _fill(template, record_obj.values, field_name)[:limit]
+    if not record_obj.kept:
+        return SavedText(shown, shown)
+    return SavedText(_fill(template, record_obj.inside(), field_name)[:limit], shown)
 
 
 def _fill(template: object, values: Values, field_name: str) -> str:
@@ -2085,7 +2111,7 @@ async def _create_task(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     project_key = str(call.config.get("project") or "").strip()
     if not project_key:
         raise StepError("missing_config", "Set “project” to the project's key.")
-    title = _fill(call.config.get("title"), call.record.values, "title")[:200]
+    title = _saved_text(call.config.get("title"), call.record, "title", 200)
     days = call.config.get("dueInDays", 1)
     if not isinstance(days, int) or isinstance(days, bool) or not 0 <= days <= 365:
         raise StepError("invalid_config", "“dueInDays” must be a whole number from 0 to 365.")
@@ -2099,7 +2125,10 @@ async def _create_task(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         raise StepError(error.code, error.message) from error
     due = date.today() + timedelta(days=days)
     if call.test:
-        return {"detail": f"Would add “{title}” to {project_key}, due {_day(due)}", "output": {}}
+        return {
+            "detail": f"Would add “{title.shown}” to {project_key}, due {_day(due)}",
+            "output": {},
+        }
     task = await db.scalar(
         select(ProjectTask).where(
             ProjectTask.tenant_id == call.run.tenant_id, ProjectTask.external_key == call.key
@@ -2110,7 +2139,7 @@ async def _create_task(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             tenant_id=call.run.tenant_id,
             project_id=project.id,
             external_key=call.key,
-            title=title,
+            title=title.saved,
             assignee_user_id=assignee_id,
             due_on=due,
             status="todo",
@@ -2125,7 +2154,7 @@ async def _create_task(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             details={"project_key": project_key, "task": call.key, "execution_id": call.run.id},
         )
     return {
-        "detail": f"Added “{task.title}” to {project_key}, due {task.due_on.isoformat()}",
+        "detail": f"Added “{title.shown}” to {project_key}, due {task.due_on.isoformat()}",
         "output": {"project": project_key, "taskKey": call.key},
     }
 
@@ -2324,9 +2353,10 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         raise StepError(
             "invalid_config", "Set “activityType” to call, meeting, email, task or note."
         )
-    subject = _fill(call.config.get("subject"), call.record.values, "subject")[:500]
+    written = _saved_text(call.config.get("subject"), call.record, "subject", 500)
+    subject = written.saved
     # As someone with Owner hidden reads it: written with {{lead.owner}}/{{deal.owner}} hidden.
-    values = _owner_hidden(call.record.values)
+    values = _owner_hidden(call.record.inside())
     owner_hidden = _fill(call.config.get("subject"), values, "subject")[:500]
     lead = await db.scalar(
         select(Lead).where(Lead.tenant_id == call.run.tenant_id, Lead.id == lead_id)
@@ -2341,7 +2371,10 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     due = None if logged else await _working_due(db, call.run.tenant_id, now(), days)
     if call.test:
         when = f", due {_day(due)}" if due else ""
-        return {"detail": f"Would add a {kind} for {for_whom}: “{subject}”{when}", "output": {}}
+        return {
+            "detail": f"Would add a {kind} for {for_whom}: “{written.shown}”{when}",
+            "output": {},
+        }
     # One activity per run and step: a retried step finds the one it already made.
     existing = await db.scalar(
         select(Activity.id).where(
@@ -2397,8 +2430,8 @@ async def _create_activity(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             },
         )
     return {
-        "detail": f"Added a {kind} for {for_whom}: {subject}",
-        "output": {"leadId": lead_id, "kind": kind, "subject": subject},
+        "detail": f"Added a {kind} for {for_whom}: {written.shown}",
+        "output": {"leadId": lead_id, "kind": kind, "subject": written.shown},
     }
 
 
@@ -2409,13 +2442,14 @@ async def _add_tag(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     if "leads:write" not in call.who.permissions:
         raise StepError("forbidden", "The person this run acts for cannot update leads.")
     lead_id = _lead_id(call)
-    tag_name = _fill(call.config.get("tagName"), call.record.values, "tagName")[:50]
+    name = _saved_text(call.config.get("tagName"), call.record, "tagName", 50)
+    tag_name = name.saved
     tenant_id = call.run.tenant_id
     lead = await db.scalar(select(Lead).where(Lead.tenant_id == tenant_id, Lead.id == lead_id))
     if lead is None:
         raise StepError("record_missing", "The lead no longer exists.")
     if call.test:
-        return {"detail": f"Would tag the lead “{tag_name}”", "output": {}}
+        return {"detail": f"Would tag the lead “{name.shown}”", "output": {}}
     tag = await db.scalar(
         select(CrmTag).where(CrmTag.tenant_id == tenant_id, CrmTag.name == tag_name)
     )
@@ -2439,8 +2473,8 @@ async def _add_tag(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         details={"lead_id": lead_id, "tag": tag_name, "execution_id": call.run.id},
     )
     return {
-        "detail": f"Tagged with “{tag_name}”",
-        "output": {"leadId": lead_id, "tagName": tag_name},
+        "detail": f"Tagged with “{name.shown}”",
+        "output": {"leadId": lead_id, "tagName": name.shown},
     }
 
 
@@ -2478,11 +2512,12 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     if stage not in stages or stage in ("won", "lost"):
         raise StepError("invalid_stage", "That stage is not an open stage in this pipeline.")
     raw_name = call.config.get("name")
-    name = (
-        _fill(raw_name, call.record.values, "name")
-        if isinstance(raw_name, str) and raw_name.strip()
-        else str(call.record.values.get("lead", {}).get("name") or "New deal")
-    )[:200]
+    name = _saved_text(
+        raw_name if isinstance(raw_name, str) and raw_name.strip() else "{{lead.name}}",
+        call.record,
+        "name",
+        200,
+    )
     amount = Decimal(0)
     if call.config.get("amount") not in (None, ""):
         try:
@@ -2495,7 +2530,7 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
             raise StepError("invalid_config", "The deal value cannot be negative.")
     if call.test:
         return {
-            "detail": f"Would create the deal “{name}” at {stage.replace('_', ' ')}, "
+            "detail": f"Would create the deal “{name.shown}” at {stage.replace('_', ' ')}, "
             f"{rupees(amount)}",
             "output": {},
         }
@@ -2504,7 +2539,7 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
         tenant_id=tenant_id,
         crm_id=lead.crm_id,
         lead_id=lead_id,
-        name=name,
+        name=name.saved,
         amount=amount,
         stage=stage,
         owner_id=lead.owner_id,
@@ -2540,8 +2575,8 @@ async def _create_deal(db: AsyncSession, call: StepCall) -> dict[str, Any]:
     )
     call.record.refs["deal_id"] = deal.id
     return {
-        "detail": f"Created the deal “{deal.name}”",
-        "output": {"dealId": deal.id, "leadId": lead_id, "name": deal.name},
+        "detail": f"Created the deal “{name.shown}”",
+        "output": {"dealId": deal.id, "leadId": lead_id, "name": name.shown},
     }
 
 
@@ -3085,8 +3120,9 @@ async def _keep_hidden_fields_out(
     db: AsyncSession, tenant_id: int, who: Runner, found: Record
 ) -> None:
     """A run sends no more than the person it acts as may see: fields hidden from their role
-    leave the values steps write with (text, emails, webhooks), and If/else and waits refuse to
-    read them from `raw`."""
+    leave the values steps send out with (messages, emails, webhooks, AI) and show in the run,
+    and If/else and waits refuse to read them from `raw`. Text saved inside Janus is filled from
+    the record's own values (`Record.kept`)."""
     from janus_api.crm.field_security import hidden_for, redact_all
 
     hidden = await hidden_for(db, tenant_id, who.user_id)
@@ -3094,6 +3130,7 @@ async def _keep_hidden_fields_out(
     if hidden:
         for name in CRM_RECORDS:
             if name in found.values:
+                found.kept[name] = found.values[name]
                 found.values[name] = redact_all(found.values[name], hidden)
 
 
