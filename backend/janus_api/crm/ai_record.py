@@ -959,6 +959,7 @@ async def knowledge_for(
     db: AsyncSession, query: str, permissions: list[str], *, customer_facing: bool
 ) -> tuple[str, list[SourceOut]]:
     """Sales knowledge this person may read about the record, as [S1]… passages."""
+    from janus_api.crm import field_security
     from janus_api.knowledge import areas, retrieve
     from janus_api.knowledge import service as knowledge
 
@@ -979,7 +980,7 @@ async def knowledge_for(
             hide_internal=areas.hidden_internal(permissions),
         )
     ).hits
-    text, refs = knowledge.numbered(hits)
+    text, refs = knowledge.numbered(knowledge.hits_as_read(hits, field_security.current().hidden))
     out = [
         SourceOut(
             ref=r.ref,

@@ -844,15 +844,20 @@ for _mapper in Base.registry.mappers:
 
 
 def kept_text(
-    name: str, sent: Any, stored: Any, hidden: frozenset[str], label: str | None = None
+    name: str,
+    sent: Any,
+    stored: Any,
+    hidden: frozenset[str],
+    label: str | None = None,
+    read: Callable[[str, frozenset[str]], str] = scrub_text,
 ) -> Any:
     """What a text (or list of texts) sent in place of `stored` saves as (`keep_stored_text`): the
-    stored value when sent back exactly as its writer was shown it (`scrub_text`), as sent when it
+    stored value when sent back exactly as its writer was shown it (`read`), as sent when it
     carries no hidden marker; changed with a marker, it is refused (`hidden_text_refused`)."""
     items = sent if isinstance(sent, list) else [sent]
     if not any(isinstance(i, str) and as_shown(i, hidden) for i in items):
         return sent
-    shown = _scrub_all(stored, hidden)
+    shown = _scrub_all(stored, hidden, read)
     if isinstance(sent, str) and isinstance(shown, str):
         if sent.strip() == shown.strip():
             return stored

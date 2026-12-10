@@ -431,6 +431,15 @@ def read_outside_crm(data: Any, hidden: frozenset[str]) -> Any:
     return field_security.read_outside_crm(data, hidden)
 
 
+def kept_outside_crm(
+    name: str, sent: str | None, stored: str | None, hidden: frozenset[str]
+) -> Any:
+    """Text written outside the CRM sent back in place of `stored`: kept as stored when sent as
+    this person was shown it (`read_outside_crm`), refused when changed with a hidden value's
+    marker in it, else as sent (`field_security.kept_text`)."""
+    return field_security.kept_text(name, sent, stored, hidden, read=field_security.outside_crm)
+
+
 async def deal_customer(db: AsyncSession, tenant_id: int, deal_id: int) -> int | None:
     """The customer (contact id) a deal belongs to, for other modules such as Finance."""
     found = await db.scalar(

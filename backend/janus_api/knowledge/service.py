@@ -10,7 +10,7 @@ company context: row-level security keeps each company to its own sources.
 import hashlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -35,6 +35,7 @@ from janus_api.business.models import BusinessSettings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import current_tenant
+from janus_api.crm import overview as crm
 from janus_api.knowledge import areas, fetch, parse, retrieve, schemas
 from janus_api.knowledge.text import Passage, Piece, passages
 
@@ -149,17 +150,40 @@ async def _used(db: AsyncSession, ids: list[int]) -> dict[int, int]:
     return {int(s): int(n) for s, n in rows}
 
 
+def fact_as_read(kind: str, text: str, hidden: frozenset[str]) -> str:
+    """A source's text as this person may read it. A typed fact can quote CRM figures (an Advisor
+    plan keeps the won-but-not-invoiced value it was made on), so in a fact a deal's rupees and a
+    phone or email their CRM role hides read as hidden (`crm.read_outside_crm`). Documents (pasted
+    text, files, pages) are the company's own reference and read as written; nothing stored
+    changes."""
+    return crm.read_outside_crm(text, hidden) if kind == "fact" and hidden else text
+
+
+def hits_as_read(hits: list[retrieve.Hit], hidden: frozenset[str]) -> list[retrieve.Hit]:
+    """Search hits, a typed fact's as this person may read it (`fact_as_read`), for the page and
+    for a model answering them."""
+    return [
+        replace(
+            hit,
+            source_name=fact_as_read(hit.source_type, hit.source_name, hidden),
+            text=fact_as_read(hit.source_type, hit.text, hidden),
+        )
+        for hit in hits
+    ]
+
+
 def _out(
     row: KnowledgeSource,
     file: tuple[str, int] | None,
     used: dict[int, int],
     people: dict[int, schemas.Person],
     permissions: list[str],
+    hidden: frozenset[str],
 ) -> dict[str, Any]:
     return {
         "id": str(row.id),
         "type": row.type,
-        "name": row.name,
+        "name": fact_as_read(row.type, row.name, hidden),
         "area": row.area,
         "areaLabel": areas.label(row.area),
         "canManage": areas.may_manage(row.area, permissions),
@@ -193,9 +217,10 @@ async def _files(db: AsyncSession, ids: list[int]) -> dict[int, tuple[str, int]]
 
 
 async def list_sources(
-    db: AsyncSession, permissions: list[str], area: str | None = None
+    db: AsyncSession, permissions: list[str], hidden: frozenset[str], area: str | None = None
 ) -> schemas.SourcesOut:
-    """One workspace's knowledge with the company-wide, or all the person may read."""
+    """One workspace's knowledge with the company-wide, or all the person may read (`hidden`: the
+    CRM fields their role hides, `fact_as_read`)."""
     covered = areas.scope(area, permissions)
     rows = [
         row
@@ -210,7 +235,8 @@ async def list_sources(
     files, used = await _files(db, ids), await _used(db, ids)
     people = await _people(db, {r.created_by for r in rows} | {r.updated_by for r in rows})
     sources = [
-        schemas.SourceOut(**_out(r, files.get(r.id), used, people, permissions)) for r in rows
+        schemas.SourceOut(**_out(r, files.get(r.id), used, people, permissions, hidden))
+        for r in rows
     ]
     can_manage = any(areas.may_manage(a, permissions) for a in covered)
     return schemas.SourcesOut(
@@ -257,7 +283,9 @@ async def area_of(db: AsyncSession, source_id: int) -> str:
     return (await _get(db, source_id)).area
 
 
-async def detail(db: AsyncSession, source_id: int, permissions: list[str]) -> schemas.SourceDetail:
+async def detail(
+    db: AsyncSession, source_id: int, permissions: list[str], hidden: frozenset[str]
+) -> schemas.SourceDetail:
     row = await _get(db, source_id)
     if not areas.may_read_source(row.area, row.access_scope == "internal", permissions):
         # Not "forbidden": whether another workspace has a source by this number is not told.
@@ -273,11 +301,14 @@ async def detail(db: AsyncSession, source_id: int, permissions: list[str]) -> sc
         )
     )
     return schemas.SourceDetail(
-        **_out(row, files.get(row.id), used, people, permissions),
-        content=(row.content or "")[:20000] or None,
+        **_out(row, files.get(row.id), used, people, permissions, hidden),
+        content=fact_as_read(row.type, row.content or "", hidden)[:20000] or None,
         passageList=[
             schemas.PassageOut(
-                id=str(c.id), index=c.chunk_index or 0, where=c.location, text=c.content
+                id=str(c.id),
+                index=c.chunk_index or 0,
+                where=c.location,
+                text=fact_as_read(row.type, c.content, hidden),
             )
             for c in chunks
         ],
@@ -540,9 +571,22 @@ async def add_url(db: AsyncSession, who: Who, data: schemas.UrlIn, ip: str) -> K
 
 
 async def patch(
-    db: AsyncSession, who: Who, source_id: int, data: schemas.SourcePatch, ip: str
+    db: AsyncSession,
+    who: Who,
+    source_id: int,
+    data: schemas.SourcePatch,
+    ip: str,
+    hidden: frozenset[str],
 ) -> KnowledgeSource:
     row = await _get(db, source_id, lock=True)
+    if row.type == "fact" and hidden:
+        # A fact's words sent back as they were shown keep the figures they hide.
+        data = data.model_copy(
+            update={
+                "name": crm.kept_outside_crm("name", data.name, row.name, hidden),
+                "body": crm.kept_outside_crm("body", data.body, row.content, hidden),
+            }
+        )
     if data.name is not None and data.name != row.name:
         row.name = data.name
         await db.execute(
@@ -627,12 +671,19 @@ def hit_out(hit: retrieve.Hit) -> schemas.HitOut:
 
 
 async def search(
-    db: AsyncSession, q: str, covered: list[str], permissions: list[str] | None = None
+    db: AsyncSession,
+    q: str,
+    covered: list[str],
+    hidden: frozenset[str],
+    permissions: list[str] | None = None,
 ) -> schemas.SearchOut:
     hide = areas.hidden_internal(permissions) if permissions is not None else []
     found = await retrieve.search(db, q, limit=8, areas=covered, hide_internal=hide)
     return schemas.SearchOut(
-        q=q, words=found.words, hits=[hit_out(h) for h in found.hits], semantic=found.semantic
+        q=q,
+        words=found.words,
+        hits=[hit_out(h) for h in hits_as_read(found.hits, hidden)],
+        semantic=found.semantic,
     )
 
 
@@ -743,7 +794,11 @@ ASK_FAILED = (
 
 
 async def ask(
-    db: AsyncSession, q: str, covered: list[str], permissions: list[str] | None = None
+    db: AsyncSession,
+    q: str,
+    covered: list[str],
+    hidden: frozenset[str],
+    permissions: list[str] | None = None,
 ) -> schemas.AskOut:
     """Search results always; an AI answer from them only when something matched and the
     company has an AI key. Nothing matched means no model call and no cost. A provider that
@@ -751,15 +806,15 @@ async def ask(
     with a plain note (reason "ai_failed")."""
     hide = areas.hidden_internal(permissions) if permissions is not None else []
     found = await retrieve.search(db, q, limit=6, areas=covered, hide_internal=hide)
-    hits = [hit_out(h) for h in found.hits]
-    base = {"q": q, "words": found.words, "hits": hits}
-    if not found.hits:
+    read = hits_as_read(found.hits, hidden)
+    base = {"q": q, "words": found.words, "hits": [hit_out(h) for h in read]}
+    if not read:
         return schemas.AskOut(**base, answer=None, reason="not_found", sources=[])
     name = await provider(db)
     if name is None:
         return schemas.AskOut(**base, answer=None, reason="ai_not_configured", sources=[])
     await check_chat_budget(db)
-    knowledge, refs = numbered(found.hits)
+    knowledge, refs = numbered(read)
     try:
         result = await ai.converse(
             db,
@@ -780,7 +835,7 @@ async def ask(
         )
     answer = result.text.strip()
     used = cited(answer, refs)
-    by_ref = {f"S{n}": h for n, h in enumerate(found.hits, start=1)}
+    by_ref = {f"S{n}": h for n, h in enumerate(read, start=1)}
     retrieve.record_hits(db, [by_ref[r.ref] for r in used], "knowledge_test")
     return schemas.AskOut(**base, answer=answer, reason=None, sources=used)
 

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFil
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import CurrentActor, Db, request_ip, require
+from janus_api.crm import overview as crm
 from janus_api.knowledge import areas, schemas, service
 from janus_api.knowledge.service import Who
 from janus_api.whatsapp import assist
@@ -21,8 +22,13 @@ Manager = Annotated[Actor, Depends(require("knowledge:manage"))]
 Sender = Annotated[Actor, Depends(require("leads:write"))]
 
 
+async def _hidden(db: Db, actor: Actor) -> frozenset[str]:
+    """The CRM fields this person's role hides; typed facts follow them (`fact_as_read`)."""
+    return await crm.hidden_for(db, actor.session.tenant_id, actor.user.id)
+
+
 async def _one(db: Db, actor: Actor, source_id: int) -> schemas.SourceOut:
-    found = await service.detail(db, source_id, actor.permissions)
+    found = await service.detail(db, source_id, actor.permissions, await _hidden(db, actor))
     return schemas.SourceOut.model_validate(found.model_dump())
 
 
@@ -30,19 +36,19 @@ async def _managed(db: Db, actor: Actor, source_id: int) -> None:
     """The source exists, and the person manages its workspace."""
     area = await service.area_of(db, source_id)
     if not areas.may_read(area, actor.permissions):
-        await service.detail(db, source_id, actor.permissions)  # not found, as for reading
+        await service.detail(db, source_id, actor.permissions, frozenset())  # not found
     areas.require_manage(area, actor.permissions)
 
 
 @router.get("/sources", response_model=schemas.SourcesOut)
 async def sources(actor: Reader, db: Db, area: schemas.Area | None = None) -> schemas.SourcesOut:
     """One workspace's knowledge with the company-wide (?area=hr-people), or all one can read."""
-    return await service.list_sources(db, actor.permissions, area)
+    return await service.list_sources(db, actor.permissions, await _hidden(db, actor), area)
 
 
 @router.get("/sources/{source_id}", response_model=schemas.SourceDetail)
 async def source(source_id: Identifier, actor: Reader, db: Db) -> schemas.SourceDetail:
-    return await service.detail(db, source_id, actor.permissions)
+    return await service.detail(db, source_id, actor.permissions, await _hidden(db, actor))
 
 
 @router.post("/sources/text", response_model=schemas.SourceOut, status_code=201)
@@ -120,7 +126,9 @@ async def change(
     await _managed(db, actor, source_id)
     if data.area is not None:
         areas.require_manage(data.area, actor.permissions)
-    row = await service.patch(db, Who.of(actor), source_id, data, request_ip(request))
+    row = await service.patch(
+        db, Who.of(actor), source_id, data, request_ip(request), await _hidden(db, actor)
+    )
     return await _one(db, actor, row.id)
 
 
@@ -166,7 +174,11 @@ async def semantic(actor: Reader, db: Db) -> schemas.SemanticOut:
 async def search(data: schemas.SearchIn, actor: Reader, db: Db) -> schemas.SearchOut:
     """Free: matching passages only, no model."""
     return await service.search(
-        db, data.q, areas.scope(data.area, actor.permissions), list(actor.permissions)
+        db,
+        data.q,
+        areas.scope(data.area, actor.permissions),
+        await _hidden(db, actor),
+        list(actor.permissions),
     )
 
 
@@ -175,7 +187,11 @@ async def ask(data: schemas.SearchIn, actor: Reader, db: Db) -> schemas.AskOut:
     """The test box: matching passages always, and an AI answer citing them when the company
     has an AI key and something matched."""
     return await service.ask(
-        db, data.q, areas.scope(data.area, actor.permissions), list(actor.permissions)
+        db,
+        data.q,
+        areas.scope(data.area, actor.permissions),
+        await _hidden(db, actor),
+        list(actor.permissions),
     )
 
 
