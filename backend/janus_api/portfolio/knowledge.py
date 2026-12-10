@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
 from janus_api.core.tenancy import set_context
+from janus_api.crm import overview as crm
 from janus_api.knowledge import overview as k
 from janus_api.knowledge import service
 from janus_api.org import overview as org
@@ -47,8 +48,27 @@ def _item(entry: k.Entry, company: str) -> schemas.KnowledgeItem:
     )
 
 
-async def _items(db: AsyncSession, tenant_id: int, company: str) -> list[schemas.KnowledgeItem]:
-    return [_item(entry, company) for entry in await k.entries(db, tenant_id, PASSAGES_PER_COMPANY)]
+async def _items(
+    db: AsyncSession, tenant_id: int, company: str, hidden: frozenset[str] = frozenset()
+) -> list[schemas.KnowledgeItem]:
+    return [
+        _fact_as_read(_item(entry, company), hidden)
+        for entry in await k.entries(db, tenant_id, PASSAGES_PER_COMPANY)
+    ]
+
+
+def _fact_as_read(item: schemas.KnowledgeItem, hidden: frozenset[str]) -> schemas.KnowledgeItem:
+    """A fact as this person may read it: one can quote CRM figures (an Advisor plan keeps the
+    won-but-not-invoiced value it was made on), so a deal's rupees and a phone their CRM role
+    hides read as hidden. The stored fact is not changed; documents are their own sources."""
+    if item.kind != "fact" or not hidden:
+        return item
+    return item.model_copy(
+        update={
+            "title": crm.read_outside_crm(item.title, hidden),
+            "body": crm.read_outside_crm(item.body, hidden),
+        }
+    )
 
 
 async def list_knowledge(
@@ -60,7 +80,8 @@ async def list_knowledge(
         for tenant_id in await readable_companies(db, user_id):
             await set_context(db, user_id=user_id, tenant_id=tenant_id)
             company = await org.company(db, tenant_id)
-            out += await _items(db, tenant_id, company.name if company else "")
+            hidden = await crm.hidden_for(db, tenant_id, user_id)
+            out += await _items(db, tenant_id, company.name if company else "", hidden)
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)
     return out
@@ -140,11 +161,17 @@ async def relevant(
     question: str,
     limit: int = 4,
     areas: list[str] | None = None,
+    *,
+    hidden: frozenset[str],
 ) -> tuple[list[Known], list[Known]]:
-    """For a question, under the company's own context: its approved facts (the newest 30), and
-    the passages of its other knowledge that best match the question, from the same search the
-    chats use (Hindi and Hinglish included)."""
+    """For a question, under the company's own context: its approved facts (the newest 30), read
+    as the asker may (`hidden`: the CRM fields their role hides there), and the passages of its
+    other knowledge that best match the question, from the same search the chats use (Hindi and
+    Hinglish included)."""
     return (
-        [Known(fact.title, fact.body) for fact in await k.facts(db, tenant_id, FACTS, areas)],
+        [
+            Known(crm.read_outside_crm(fact.title, hidden), crm.read_outside_crm(fact.body, hidden))
+            for fact in await k.facts(db, tenant_id, FACTS, areas)
+        ],
         [Known(hit.title, hit.body) for hit in await k.passages(db, question, limit, areas)],
     )
