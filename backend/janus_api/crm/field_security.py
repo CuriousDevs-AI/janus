@@ -12,6 +12,13 @@ One place decides and enforces it, so no screen can forget:
   response model reads: exports drop hidden columns, the AI tools and record facts drop hidden
   keys (`redact_keys`) before a model sees them, chat answers lose hidden figures from their text
   and reports (`scrub_text`, `redact_report`), and list search does not match on a hidden field.
+- Text follows one rule, per text and not per screen: for someone with Deal value, Phone, Email
+  or GSTIN hidden, every stored string that can carry such a figure (task subjects and notes,
+  names, requirements, timelines, AI and report text) has it read as hidden (`scrub_text`), the
+  same on every response, list, 360 page, export, search (`text_like`), webhook and workflow value
+  (`redact_all`). Nothing hidden: text reads as typed. Owner hidden: only the text a sequence step
+  wrote from {{owner.*}} (`task_text`); names are never searched for. Text sent back as it was
+  shown (`as_shown`) never replaces the stored text (`keep_stored_text`).
 - Sales Analytics and the forecast lose their money figures with Deal value hidden (counts stay),
   and a sort by a hidden field falls back to the list's usual order (`safe_sort`). Claiming a lead
   needs an Owner field the asker may change (`refuse_claim`).
@@ -35,9 +42,20 @@ from fastapi import Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute, serialize_response
 from pydantic import BaseModel
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, String, UniqueConstraint, func, select
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ColumnElement,
+    DateTime,
+    String,
+    UniqueConstraint,
+    event,
+    func,
+    select,
+)
+from sqlalchemy import inspect as inspect_row
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column
 from starlette.concurrency import run_in_threadpool
 
 from janus_api.auth.service import Actor
@@ -408,37 +426,11 @@ EVENT_ACTIONS = {
 }
 
 
-def _text_models() -> tuple[type, ...]:
-    """Text written for people (AI, rules, timelines, task subjects): hidden figures are taken out
-    of their words."""
-    from janus_api.crm import ai_record
-    from janus_api.crm import schemas as s
-    from janus_api.crm import sequences_schemas as ss
-
-    found: list[type] = [
-        ai_record.BriefOut,
-        ai_record.AskOut,
-        ai_record.DraftOut,
-        s.JourneyEvent,
-        # Task subjects written by automations and AI can carry the deal's value ("… (₹7,50,000)").
-        s.ActivityOut,
-        # A sequence's call and task steps were written with the customer's details filled in.
-        ss.QueueItem,
-    ]
-    try:
-        from janus_api.crm.analytics_router import AssistantOut, DrillRowOut, HighlightOut
-
-        found += [AssistantOut, DrillRowOut, HighlightOut]
-    except ImportError:  # pragma: no cover - the router always defines it
-        pass
-    return tuple(found)
-
-
 @functools.cache
-def _tables() -> tuple[dict[type, dict[str, Rule]], dict[type, str], tuple[type, ...], type]:
+def _tables() -> tuple[dict[type, dict[str, Rule]], dict[type, str], type]:
     from janus_api.core.reports import Report
 
-    return _registry(), _whole(), _text_models(), Report
+    return _registry(), _whole(), Report
 
 
 def _rules_for(tp: type, registry: dict[type, dict[str, Rule]]) -> dict[str, frozenset[str]]:
@@ -450,10 +442,13 @@ def _rules_for(tp: type, registry: dict[type, dict[str, Rule]]) -> dict[str, fro
 
 
 def strip(tp: Any, data: Any, hidden: frozenset[str]) -> Any:
-    """`data` (JSON-ready, as `tp` serialises) without the hidden fields."""
+    """`data` (JSON-ready, as `tp` serialises) without the hidden fields, and every text in it
+    scrubbed (`scrub_text`)."""
     if not hidden or data is None:
         return data
-    registry, whole, text_models, report_type = _tables()
+    if isinstance(data, str):
+        return scrub_text(data, hidden)
+    registry, whole, report_type = _tables()
     origin = get_origin(tp)
     if origin is Annotated:
         return strip(get_args(tp)[0], data, hidden)
@@ -467,19 +462,19 @@ def strip(tp: Any, data: Any, hidden: frozenset[str]) -> Any:
                 return strip(option, data, hidden)
             if isinstance(data, dict) and base is dict:
                 return strip(option, data, hidden)
-        return data
+        return _scrub_all(data, hidden)
     if origin in (list, tuple, set, frozenset) and isinstance(data, list):
         args = [a for a in get_args(tp) if a is not Ellipsis]
         inner = args[0] if args else Any
         kept = [strip(inner, item, hidden) for item in data]
         return [item for item in kept if item is not _DROP]
     if (origin is dict or tp is dict) and isinstance(data, dict):
-        return redact_keys(data, hidden)
+        return redact_all(data, hidden)
     if isinstance(tp, type) and issubclass(tp, BaseModel) and isinstance(data, dict):
         if whole.get(tp) in hidden:
             return _DROP
         if issubclass(tp, report_type):
-            return redact_report(data, hidden)
+            return _scrub_all(redact_report(data, hidden), hidden)
         action = data.get("action") or data.get("kind")
         if isinstance(action, str) and EVENT_ACTIONS.get(action) in hidden:
             return _DROP
@@ -493,10 +488,8 @@ def strip(tp: Any, data: Any, hidden: frozenset[str]) -> Any:
                 continue
             value = strip(info.annotation, data[key], hidden)
             data[key] = None if value is _DROP else value
-        if issubclass(tp, text_models):
-            data = _scrub_all(data, hidden)
         return data
-    return data
+    return _scrub_all(data, hidden)
 
 
 # ── Untyped data: AI tool results, record facts, timeline details, documents ──
@@ -632,26 +625,44 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _GSTIN = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 
 
-def scrub_text(text: str, hidden: frozenset[str]) -> str:
-    """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)"."""
-    if "amount" in hidden:
-        text = _MONEY.sub("₹ (hidden)", text)
-    if "phone" in hidden:
-        text = _PHONE.sub("(phone hidden)", text)
-    if "email" in hidden:
-        text = _EMAIL.sub("(email hidden)", text)
-    if "gstin" in hidden:
-        text = _GSTIN.sub("(GSTIN hidden)", text)
-    return text
-
-
 # What a hidden value reads as where text stands in for it (sequence previews, audit details).
 HIDDEN_WORDS = {
     "amount": "₹ (hidden)",
     "phone": "(phone hidden)",
     "email": "(email hidden)",
+    "gstin": "(GSTIN hidden)",
     "owner": "(owner hidden)",
 }
+# The figures of a field found in any text.
+_IN_TEXT = {"amount": _MONEY, "phone": _PHONE, "email": _EMAIL, "gstin": _GSTIN}
+
+
+def scrub_text(text: str, hidden: frozenset[str]) -> str:
+    """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)"."""
+    for key, found in _IN_TEXT.items():
+        if key in hidden:
+            text = found.sub(HIDDEN_WORDS[key], text)
+    return text
+
+
+def text_like(column: Any, pattern: str) -> ColumnElement[bool]:
+    """`column ILIKE pattern` on the text as the asker reads it (`scrub_text`), so a search never
+    finds a figure hidden from them."""
+    hidden = current().hidden
+    for key, found in _IN_TEXT.items():
+        if key in hidden:
+            flags = "gi" if found.flags & re.IGNORECASE else "g"
+            # Postgres writes a word boundary as \y.
+            postgres = found.pattern.replace(r"\b", r"\y")
+            column = func.regexp_replace(column, postgres, HIDDEN_WORDS[key], flags)
+    matched: ColumnElement[bool] = column.ilike(pattern)
+    return matched
+
+
+def as_shown(text: str, hidden: frozenset[str]) -> bool:
+    """Whether `text` carries what a field hidden from this person reads as ("₹ (hidden)"): text
+    they were shown, sent back. It must not replace the real text (`keep_stored_text`)."""
+    return any(key in hidden and HIDDEN_WORDS[key] in text for key in HIDDEN_WORDS)
 
 
 def task_text(a: "Activity", hidden: frozenset[str] | None = None) -> tuple[str, str]:
@@ -662,6 +673,28 @@ def task_text(a: "Activity", hidden: frozenset[str] | None = None) -> tuple[str,
     hidden = current().hidden if hidden is None else hidden
     masked = (a.owner_hidden_text or {}) if "owner" in hidden else {}
     return masked.get("subject", a.subject), masked.get("description", a.description)
+
+
+# The asker's policy on their request's session, for `keep_stored_text` (set by `FieldSecureRoute`).
+SESSION_POLICY = "crm_field_policy"
+
+
+@event.listens_for(Session, "before_flush")
+def keep_stored_text(session: Session, _context: Any, _instances: Any) -> None:
+    """A text column changed to text as its writer was shown it (`as_shown`) keeps what it had,
+    whatever the form or route that sent it back."""
+    policy = session.info.get(SESSION_POLICY)
+    if policy is None or not policy.hidden:
+        return
+    for row in session.dirty:
+        state = inspect_row(row)
+        for attr in state.mapper.column_attrs:
+            history = state.attrs[attr.key].history
+            if not (history.added and history.deleted):
+                continue
+            sent = history.added[0]
+            if isinstance(sent, str) and as_shown(sent, policy.hidden):
+                setattr(row, attr.key, history.deleted[0])
 
 
 def contact_label(name: str | None, phone: str | None, email: str | None, fallback: str) -> str:
@@ -742,10 +775,15 @@ def redact_report(data: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any
 
 
 def export_columns(columns: list[Any], hidden: frozenset[str]) -> list[Any]:
-    """An export's columns without those that carry a hidden field."""
+    """An export's columns without those that carry a hidden field, with their text as the
+    person reads it in the app (`scrub_text`)."""
     if not hidden:
         return columns
-    return [c for c in columns if EXPORT_COLUMNS.get(c[0]) not in hidden]
+
+    def read(get: Callable[[Any], Any]) -> Callable[[Any], Any]:
+        return lambda row: _scrub_all(get(row), hidden)
+
+    return [(name, read(get)) for name, get in columns if EXPORT_COLUMNS.get(name) not in hidden]
 
 
 EXPORT_COLUMNS = {
@@ -970,6 +1008,7 @@ def _guard(endpoint: Callable[..., Any], holder: dict[str, APIRoute]) -> Callabl
             policy = await member_policy(db, c.tenant_id, c.scope.user_id)
         if policy.open:
             return await call(**kwargs)
+        db.info[SESSION_POLICY] = policy
         with use(policy):
             path = {k: v for k, v in kwargs.items() if k.endswith("_id") and isinstance(v, int)}
             for value in kwargs.values():

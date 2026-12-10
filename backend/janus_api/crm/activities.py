@@ -317,7 +317,7 @@ async def list_activities(
         q_base = q_base.where(Activity.due_at < to_date)
     if q:
         pattern = f"%{q}%"
-        q_base = q_base.where(Activity.subject.ilike(pattern))
+        q_base = q_base.where(field_security.text_like(Activity.subject, pattern))
 
     # Keyset pagination on (due_at NULLS LAST, id); "done" pages on (completed_at DESC, id DESC).
     # The cursor is "<iso timestamp or null>,<id>" taken from the last row of the previous page.
@@ -843,14 +843,16 @@ async def update_activity(
         raise ApiError("forbidden", "You cannot edit this activity.", 403)
 
     fields = data.model_fields_set
-    if "subject" in fields and data.subject is not None:
-        a.subject = data.subject.strip()
-    if "description" in fields and data.description is not None:
-        a.description = data.description.strip()
-    if a.owner_hidden_text:
-        # Text written now is the writer's own: only the parts still as made keep their copy.
-        kept = {k: v for k, v in a.owner_hidden_text.items() if k not in fields}
-        a.owner_hidden_text = kept or None
+    hidden = field_security.current().hidden
+    for key in ("subject", "description"):
+        sent = getattr(data, key) if key in fields else None
+        # Text as this person was shown it, sent back with the form, keeps the stored text.
+        if sent is None or field_security.as_shown(sent, hidden):
+            continue
+        setattr(a, key, sent.strip())
+        if a.owner_hidden_text and key in a.owner_hidden_text:
+            # Text written now is the writer's own: its copy with the owner hidden goes.
+            a.owner_hidden_text = {k: v for k, v in a.owner_hidden_text.items() if k != key} or None
     old_due = a.due_at
     if "dueAt" in fields:
         a.due_at = data.dueAt

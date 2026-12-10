@@ -38,7 +38,7 @@ from janus_api.core.money import inr_exact, rupees_to_paise
 from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, schemas
-from janus_api.crm.field_security import safe_sort, searchable
+from janus_api.crm.field_security import safe_sort, searchable, text_like
 from janus_api.crm.models import (
     Activity,
     Contact,
@@ -758,16 +758,16 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
                 Activity.lead_id == Lead.id,
                 Activity.kind == "note",
                 Activity.deleted_at.is_(None),
-                Activity.description.ilike(pattern),
+                text_like(Activity.description, pattern),
             )
             .exists()
         )
         where.append(
-            Contact.name.ilike(pattern)
+            text_like(Contact.name, pattern)
             | (Contact.phone_e164.ilike(phone_like(f.search)) if searchable("phone") else false())
             | (Contact.email.ilike(pattern) if searchable("email") else false())
-            | Contact.company.ilike(pattern)
-            | Lead.requirement.ilike(pattern)
+            | text_like(Contact.company, pattern)
+            | text_like(Lead.requirement, pattern)
             | note_match
         )
     return where
@@ -1930,10 +1930,10 @@ async def list_customers(
     if query:
         pattern = f"%{query}%"
         base = base.where(
-            Contact.name.ilike(pattern)
+            text_like(Contact.name, pattern)
             | (Contact.phone_e164.ilike(phone_like(query)) if searchable("phone") else false())
             | (Contact.email.ilike(pattern) if searchable("email") else false())
-            | Contact.company.ilike(pattern)
+            | text_like(Contact.company, pattern)
         )
 
     base = base.group_by(Contact.id)

@@ -44,6 +44,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm.custom_fields import EMAIL, _options
+from janus_api.crm.field_security import text_like
 from janus_api.crm.models import Contact, Deal, Lead
 
 # ---------------------------------------------------------------------------
@@ -1361,9 +1362,9 @@ async def search_targets(
             .where(
                 *scope.leads(),
                 or_(
-                    Contact.name.ilike(like),
+                    text_like(Contact.name, like),
                     Contact.phone_e164.ilike(phone_like(q)),
-                    Contact.company.ilike(like),
+                    text_like(Contact.company, like),
                 ),
             )
             .order_by(Lead.id.desc())
@@ -1375,7 +1376,7 @@ async def search_targets(
         ]
     if target == "deal":
         query = (await deals.query_for(db, actor)).where(
-            or_(Deal.name.ilike(like), Contact.name.ilike(like))
+            or_(text_like(Deal.name, like), text_like(Contact.name, like))
         )
         rows = (await db.execute(query.order_by(Deal.id.desc()).limit(10))).all()
         return [
@@ -1390,9 +1391,9 @@ async def search_targets(
                 Contact.archived_at.is_(None),
                 seen,
                 or_(
-                    Contact.name.ilike(like),
+                    text_like(Contact.name, like),
                     Contact.phone_e164.ilike(phone_like(q)),
-                    Contact.company.ilike(like),
+                    text_like(Contact.company, like),
                 ),
             )
             .order_by(Contact.id.desc())

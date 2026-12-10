@@ -35,6 +35,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import crm_access, deal_items, deals, price_books, schemas
 from janus_api.crm import quote_schemas as qs
+from janus_api.crm.field_security import text_like
 from janus_api.crm.models import Contact, CrmAccount, CrmProduct, Deal, Lead
 from janus_api.crm.quote_models import (
     CrmQuote,
@@ -875,10 +876,10 @@ async def list_quotes(db: AsyncSession, actor: Actor, f: ListFilters) -> qs.Quot
         query = query.where(
             or_(
                 CrmQuote.number.ilike(like),
-                CrmQuote.title.ilike(like),
-                CrmQuote.notes.ilike(like),
-                CrmQuote.bill_to["company"].astext.ilike(like),
-                CrmQuote.bill_to["name"].astext.ilike(like),
+                text_like(CrmQuote.title, like),
+                text_like(CrmQuote.notes, like),
+                text_like(CrmQuote.bill_to["company"].astext, like),
+                text_like(CrmQuote.bill_to["name"].astext, like),
                 CrmQuote.deal_id.in_(
                     select(Deal.id)
                     .join(Lead, and_(Lead.id == Deal.lead_id, Lead.tenant_id == Deal.tenant_id))
@@ -889,9 +890,9 @@ async def list_quotes(db: AsyncSession, actor: Actor, f: ListFilters) -> qs.Quot
                     .where(
                         Deal.tenant_id == actor.session.tenant_id,
                         or_(
-                            Deal.name.ilike(like),
-                            Contact.name.ilike(like),
-                            Contact.company.ilike(like),
+                            text_like(Deal.name, like),
+                            text_like(Contact.name, like),
+                            text_like(Contact.company, like),
                         ),
                     )
                 ),

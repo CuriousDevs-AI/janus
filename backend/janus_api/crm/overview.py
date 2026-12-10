@@ -15,6 +15,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.crm import analytics as engine
+from janus_api.crm.field_security import text_like
 from janus_api.crm.models import Contact, Deal, Lead
 
 if TYPE_CHECKING:
@@ -462,7 +463,11 @@ async def deals_to_invoice(
     if search:
         like = f"%{search}%"
         query = query.where(
-            or_(Deal.name.ilike(like), Contact.name.ilike(like), Contact.company.ilike(like))
+            or_(
+                text_like(Deal.name, like),
+                text_like(Contact.name, like),
+                text_like(Contact.company, like),
+            )
         )
     deals = (await db.execute(query)).all()
     lines: dict[int, list[BillableLine]] = {}

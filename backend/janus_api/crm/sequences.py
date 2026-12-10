@@ -1307,8 +1307,8 @@ async def enrollments(
         term = f"%{q.strip()[:100]}%"
         conds.append(
             or_(
-                Contact.name.ilike(term),
-                Contact.company.ilike(term),
+                field_security.text_like(Contact.name, term),
+                field_security.text_like(Contact.company, term),
                 Contact.email.ilike(term),
                 Contact.phone_e164.ilike(phone_like(q[:100])),
             )

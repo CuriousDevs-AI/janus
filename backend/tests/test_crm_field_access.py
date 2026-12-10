@@ -654,3 +654,96 @@ async def test_hidden_deal_value_hides_rupee_discounts_and_prices_on_quotes(
     assert line["unitPrice"] == "1250.00" and not {"discount", "discountValue"} & line.keys()
     assert "discountAmount" not in doc["lines"][0]
     assert priced["unitPrice"] == "1250.00"
+
+
+async def test_hidden_figures_in_text_read_the_same_everywhere_and_are_never_saved_back(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    need = "Call 98111 77702, budget ₹2,50,000"
+    lead = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "text-1"},
+        json={"name": "Gupta Steels", "phone": "+919811177701", "requirement": need},
+    )
+    assert lead.status_code == 201, lead.text
+    lid = lead.json()["id"]
+    deal = await client.post(
+        f"/v1/leads/{lid}/deal",
+        headers=owner.headers,
+        json={"name": "Order ₹99,000 Gupta", "amount": "250000", "stage": "new"},
+    )
+    assert deal.status_code == 200, deal.text
+    note = await client.post(
+        f"/v1/leads/{lid}/notes", headers=owner.headers, json={"body": "Agreed ₹1,20,000"}
+    )
+    assert note.status_code == 201, note.text
+    task = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "kind": "task",
+            "subject": "Collect PO (₹2,40,000)",
+            "description": need,
+            "leadId": lid,
+            "dueAt": "2026-12-20T04:30:00Z",
+        },
+    )
+    assert task.status_code == 201, task.text
+
+    # One rule per text: each string reads the same on every screen and export of the Admin.
+    shown = "Call (phone hidden), budget ₹ (hidden)"
+    detail = (await client.get(f"/v1/leads/{lid}/detail", headers=admin)).json()
+    assert (await client.get(f"/v1/leads/{lid}", headers=admin)).json()["requirement"] == shown
+    assert detail["lead"]["requirement"] == shown
+    assert detail["deal"]["name"] == "Order ₹ (hidden) Gupta"
+    assert [n["body"] for n in detail["notes"]] == ["Agreed ₹ (hidden)"]
+    seen = (await client.get(f"/v1/activities/{task.json()['id']}", headers=admin)).json()
+    assert (seen["subject"], seen["description"]) == ("Collect PO (₹ (hidden))", shown)
+    for kind in ("leads", "deals", "activities"):
+        export = await client.get(f"/v1/crm/exports/{kind}?format=csv", headers=admin)
+        assert export.status_code == 200, export.text
+        assert "98111" not in export.text and "₹2,50,000" not in export.text, kind
+        assert "₹99,000" not in export.text and "₹2,40,000" not in export.text, kind
+    # A search finds no figure the Admin cannot see; the Owner's does.
+    for who, found in ((admin, 0), (owner.headers, 1)):
+        leads = await client.get("/v1/leads", headers=who, params={"q": "2,50,000"})
+        tasks = await client.get("/v1/activities", headers=who, params={"q": "2,40,000"})
+        assert (len(leads.json()), len(tasks.json())) == (found, found)
+
+    # Sent back as shown (the edit form saves every field), the stored text stays.
+    edit = await client.patch(
+        f"/v1/activities/{task.json()['id']}",
+        headers=admin,
+        json={**{k: seen[k] for k in ("subject", "description")}, "dueAt": "2026-12-21T04:30:00Z"},
+    )
+    assert edit.status_code == 200, edit.text
+    renamed = await client.put(
+        f"/v1/deals/{deal.json()['id']}",
+        headers=admin,
+        json={"name": detail["deal"]["name"], "version": deal.json()["version"]},
+    )
+    assert renamed.status_code == 200, renamed.text
+    mine = (await client.get(f"/v1/activities/{task.json()['id']}", headers=owner.headers)).json()
+    assert (mine["subject"], mine["description"]) == ("Collect PO (₹2,40,000)", need)
+    assert mine["dueAt"].startswith("2026-12-21")
+    theirs = (await client.get(f"/v1/deals/{deal.json()['id']}", headers=owner.headers)).json()
+    assert theirs["name"] == "Order ₹99,000 Gupta"
+
+    # Only what is hidden goes: with Email alone hidden, figures and phones read as typed.
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "edit", "amount": "edit", "email": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    assert (await client.get(f"/v1/leads/{lid}", headers=admin)).json()["requirement"] == need
