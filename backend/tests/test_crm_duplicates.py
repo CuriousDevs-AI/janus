@@ -417,9 +417,114 @@ async def test_a_merge_keeps_an_opt_out_from_the_other_records_consent_log(
     now = (await client.get(f"/v1/privacy/people/{kept}/consent", headers=owner.headers)).json()
     for purpose in ("calls", "sms"):
         assert now["state"][purpose]["action"] == "withdrawn"
-        assert now["state"][purpose]["note"] == f"Merged with customer #{other}, who had opted out"
+        assert now["state"][purpose]["note"] == (
+            f"Merged with customer #{other}; an opt-out on either record stands"
+        )
     call = await client.post(f"/v1/contacts/{kept}/calls/browser", headers=owner.headers)
     assert call.status_code == 422, call.text
+
+
+CHANNELS = ("calls", "sms", "marketing_email", "whatsapp")
+
+
+async def _say(
+    client: httpx.AsyncClient, owner: Account, contact: str, purpose: str, action: str
+) -> None:
+    said = await client.post(
+        f"/v1/privacy/people/{contact}/consent",
+        headers=owner.headers,
+        json={"purpose": purpose, "action": action, "note": "Told us"},
+    )
+    assert said.status_code == 201, said.text
+
+
+@pytest.mark.parametrize("keep_the_withdrawn", [True, False])
+async def test_a_merge_keeps_a_withdrawal_whichever_record_is_kept(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+    keep_the_withdrawn: bool,
+) -> None:
+    owner = await signup(client, mailbox)
+    withdrew, granted = await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "either",
+        {"name": "Meera Kumar", "phone": "9000002301", "email": "meera@kumar.in"},
+        {"name": "Meera Kumar", "phone": "9000002302"},
+    )
+    # One record withdrew every channel; the other granted them all afterwards.
+    for purpose in CHANNELS:
+        await _say(client, owner, withdrew, purpose, "withdrawn")
+    for purpose in CHANNELS:
+        await _say(client, owner, granted, purpose, "granted")
+    kept, other = (withdrew, granted) if keep_the_withdrawn else (granted, withdrew)
+    [group] = await _scan(client, owner, worker)
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    now = (await client.get(f"/v1/privacy/people/{kept}/consent", headers=owner.headers)).json()
+    for purpose in CHANNELS:
+        last = now["state"][purpose]
+        assert last["action"] == "withdrawn", (purpose, last)
+        assert last["note"] == f"Merged with customer #{other}; an opt-out on either record stands"
+    assert "call_recording" not in now["state"]
+    async with admin_engine.begin() as db:
+        flags = (
+            await db.execute(
+                text("SELECT email_opt_in, whatsapp_opt_in FROM contacts WHERE id = :k"),
+                {"k": int(kept)},
+            )
+        ).one()
+    assert tuple(flags) == (False, False)
+    call = await client.post(f"/v1/contacts/{kept}/calls/browser", headers=owner.headers)
+    assert call.status_code == 422 and call.json()["error"]["code"] == "consent_withdrawn"
+
+
+async def test_a_merge_of_three_keeps_grants_both_gave_and_every_withdrawal(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    ids = []
+    for n, phone in enumerate(("9000002401", "9000002402", "9000002403")):
+        lead = await _lead(
+            client, owner.headers, f"three{n}", name="Ravi Menon", phone=phone, company="Menon Co"
+        )
+        async with admin_engine.begin() as db:
+            ids.append(
+                str(
+                    await db.scalar(
+                        text("SELECT contact_id FROM leads WHERE id = :id"), {"id": int(lead["id"])}
+                    )
+                )
+            )
+    kept, first, second = ids
+    # Calls: granted by all. SMS: the kept one withdrew, the others granted later.
+    # WhatsApp: the first other withdrew, the second granted later. Email: never asked.
+    for contact in ids:
+        await _say(client, owner, contact, "calls", "granted")
+    await _say(client, owner, kept, "sms", "withdrawn")
+    await _say(client, owner, first, "whatsapp", "withdrawn")
+    for contact, purpose in ((first, "sms"), (second, "sms"), (second, "whatsapp")):
+        await _say(client, owner, contact, purpose, "granted")
+    [group] = await _scan(client, owner, worker)
+    assert sorted(group["entityIds"]) == sorted(ids), group
+    merged = await client.post(
+        f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
+    )
+    assert merged.status_code == 200, merged.text
+    now = (await client.get(f"/v1/privacy/people/{kept}/consent", headers=owner.headers)).json()
+    assert {p: last["action"] for p, last in now["state"].items()} == {
+        "calls": "granted",
+        "sms": "withdrawn",
+        "whatsapp": "withdrawn",
+    }
 
 
 async def test_a_merge_keeps_no_archived_customer_and_runs_once(

@@ -362,14 +362,27 @@ def _same(mine: str | None, theirs: str | None) -> bool:
     return bool(theirs) and (not mine or mine.casefold() == (theirs or "").casefold())
 
 
+async def _withdrawn_by_either(
+    db: AsyncSession, tenant_id: int, winner_id: int, loser_id: int
+) -> list[str]:
+    """The purposes either record's consent log last withdrew. Read before the other's log moves:
+    once the two logs are one, whichever record spoke last would decide, and a grant on one
+    record must not undo a withdrawal on the other."""
+    said = [
+        *(await consent_log.state(db, tenant_id, winner_id)).items(),
+        *(await consent_log.state(db, tenant_id, loser_id)).items(),
+    ]
+    return list(dict.fromkeys(p for p, last in said if last["action"] == "withdrawn"))
+
+
 async def _keep_the_stricter_consent(
-    db: AsyncSession, winner: Contact, loser: Contact, loser_said: list[str], user_id: int
+    db: AsyncSession, winner: Contact, loser: Contact, withdrawn: list[str], user_id: int
 ) -> None:
     """Both records are one person: the kept one is as hard to reach as the stricter of the two.
-    Do not contact and email tracking opt-out carry over, and so does every purpose the other
-    record's consent log last withdrew (`loser_said`); an opt-out flag of email or WhatsApp
+    Do not contact and email tracking opt-out carry over, and every purpose either record's
+    consent log last withdrew (`withdrawn`) stays withdrawn; an opt-out flag of email or WhatsApp
     carries over with the address the kept customer takes on. The withdrawal is logged."""
-    withdraw: list[str] = list(loser_said)
+    withdraw: list[str] = list(withdrawn)
     if loser.do_not_contact and not winner.do_not_contact:
         winner.do_not_contact = True
         withdraw = list(consent_log.PURPOSES)
@@ -391,7 +404,7 @@ async def _keep_the_stricter_consent(
         "withdrawn",
         "manual",
         user_id=user_id,
-        note=f"Merged with customer #{loser.id}, who had opted out",
+        note=f"Merged with customer #{loser.id}; an opt-out on either record stands",
     )
     # The log may already end in the other record's withdrawal; the flags follow it either way.
     if "marketing_email" in withdraw:
@@ -455,12 +468,7 @@ async def merge_contacts(
         )
         if loser is None or loser.archived_at is not None:
             continue
-        # Read before its log moves: on the kept customer a newer grant would decide.
-        loser_said = [
-            purpose
-            for purpose, last in (await consent_log.state(db, tenant_id, loser_id)).items()
-            if last["action"] == "withdrawn"
-        ]
+        withdrawn = await _withdrawn_by_either(db, tenant_id, winner_id, loser_id)
         merged += int(
             await db.scalar(
                 select(func.count(Lead.id)).where(
@@ -474,7 +482,7 @@ async def merge_contacts(
         # The kept customer takes what it lacks: a phone, an email, a company. Each is one per
         # customer, so the other record lets go first.
         phone, email = loser.phone_e164, loser.email
-        await _keep_the_stricter_consent(db, winner, loser, loser_said, user_id)
+        await _keep_the_stricter_consent(db, winner, loser, withdrawn, user_id)
         winner.company = winner.company or loser.company
         winner.gstin = winner.gstin or loser.gstin
         winner.place_of_supply = winner.place_of_supply or loser.place_of_supply
