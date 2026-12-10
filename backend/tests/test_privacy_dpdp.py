@@ -967,3 +967,72 @@ async def test_erasure_takes_the_customer_out_of_their_quotes_text_documents_pdf
         admin_engine, "SELECT title FROM crm_quotes WHERE id = :q", q=int(invoiced["id"])
     )
     assert title == "Order two"
+
+
+async def test_after_erasure_every_sent_version_of_a_quote_still_gives_its_pdf_without_them(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import io
+
+    import pypdf
+
+    from janus_api.core import blobstore
+    from janus_api.crm.quotes_doc import render_pdf
+    from tests.test_crm_quotes import _deal, _edit, _item, _quote, _seller, _send_manual
+
+    monkeypatch.setattr(blobstore, "UPLOAD_DIR", str(tmp_path))
+    owner = await signup(client, mailbox)
+    h = owner.headers
+    await _seller(admin_engine, owner)
+    deal = await _deal(client, h, "erase-v", email="ravi.v@example.com")
+    name = "Ravi erase-v"
+    await _item(client, h, deal, hsn="998314")
+    quote = await _quote(client, h, deal, sameState=True)
+    url = f"/v1/quotes/{quote['id']}/pdf"
+    for version in (1, 2):
+        if version == 2:
+            revised = await client.post(f"/v1/quotes/{quote['id']}/revise", headers=h, json={})
+            assert revised.status_code == 201, revised.text
+            quote = revised.json()
+        edited = await client.put(
+            f"/v1/quotes/{quote['id']}",
+            headers=h,
+            json=_edit(quote, title=f"{name} - v{version}", notes=f"For {name}"),
+        )
+        assert edited.status_code == 200, edited.text
+        await _send_manual(client, h, quote["id"])
+        before = await client.get(f"{url}?version={version}", headers=h)
+        assert before.status_code == 200 and before.content.startswith(b"%PDF")
+    (contact,) = await _sql(
+        admin_engine,
+        "SELECT contact_id FROM deals d JOIN leads l ON l.id = d.lead_id WHERE d.id = :d",
+        d=int(deal),
+    )
+    request = await _request(
+        client, owner, "erasure", contact, requesterEmail="ravi.v@example.com", verified=True
+    )
+    done = await client.post(
+        f"/v1/privacy/requests/{request['id']}/erase", headers=h, json={"confirm": "ERASE"}
+    )
+    assert done.status_code == 200, done.text
+
+    # Both sent versions: the PDF is the version's own stored (anonymised) document with its
+    # document hash, not today's quote and not "never sent".
+    for version in (1, 2):
+        document, sha = await _sql(
+            admin_engine,
+            "SELECT document, sha256 FROM crm_quote_versions WHERE quote_id = :q AND version = :v",
+            q=int(quote["id"]),
+            v=version,
+        )
+        pdf = await client.get(f"{url}?version={version}", headers=h)
+        assert pdf.status_code == 200, pdf.text
+        assert pdf.content == render_pdf(document, sha)
+        printed = "".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf.content)).pages)
+        assert f"Document {sha[:12]}" in printed and name not in printed
+    never = await client.get(f"{url}?version=3", headers=h)
+    assert never.status_code == 404

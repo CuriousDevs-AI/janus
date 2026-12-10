@@ -326,17 +326,21 @@ async def document_out(
 
 async def pdf_of(db: AsyncSession, quote: CrmQuote, version: int | None) -> tuple[bytes, str]:
     wanted = version or quote.version or 1
+    name = quotes.filename(quote, wanted)
     row = await frozen(db, quote, wanted)
-    if row is not None and row.pdf_key:
+    if row is None:
+        if wanted != (quote.version or 1):
+            raise ApiError("not_found", "That version was never sent, so it has no PDF.", 404)
+        return render_pdf(await build(db, quote), None), name
+    if row.pdf_key:
         try:
-            return await blobstore.get(row.pdf_key), quotes.filename(quote, wanted)
+            return await blobstore.get(row.pdf_key), name
         except OSError:
-            # Lost from storage: the frozen document makes the same PDF again.
-            assert row.document is not None and row.sha256 is not None
-            return render_pdf(row.document, row.sha256), quotes.filename(quote, wanted)
-    if wanted != (quote.version or 1):
-        raise ApiError("not_found", "That version was never sent, so it has no PDF.", 404)
-    return render_pdf(await build(db, quote), None), quotes.filename(quote, wanted)
+            pass
+    # Dropped by an erasure or lost from storage: the version's frozen document (anonymised by
+    # an erasure) makes the PDF that was sent again, never one from today's details.
+    assert row.document is not None and row.sha256 is not None
+    return render_pdf(row.document, row.sha256), name
 
 
 # ---------------------------------------------------------------------------------------------

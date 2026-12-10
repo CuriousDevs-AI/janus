@@ -648,6 +648,51 @@ async def test_a_sent_version_is_frozen_with_its_pdf_and_date(
     assert versions[0]["sent"] is True and versions[0]["total"] == "2360.00"
 
 
+async def test_every_sent_version_gives_its_own_pdf_when_the_stored_file_is_gone(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    h = owner.headers
+    await _seller(admin_engine, owner)
+    deal_id = await _deal(client, h, "doc-lost")
+    await _item(client, h, deal_id, hsn="9403")
+    quote = await _quote(client, h, deal_id, sameState=True)
+    url = f"/v1/quotes/{quote['id']}/pdf"
+    await _send_manual(client, h, quote["id"])
+    revised = await client.post(f"/v1/quotes/{quote['id']}/revise", headers=h, json={})
+    assert revised.status_code == 201, revised.text
+    await _send_manual(client, h, quote["id"])
+    sent = {v: (await client.get(f"{url}?version={v}", headers=h)).content for v in (1, 2)}
+    assert sent[1].startswith(b"%PDF") and sent[1] != sent[2]
+
+    # The company's details change after sending; then the files leave storage (lost, dropped).
+    async with admin_engine.begin() as db:
+        await db.execute(text("UPDATE compliance_profiles SET gstin = :g"), {"g": KARNATAKA})
+        keys = (
+            await db.execute(
+                text("SELECT pdf_key FROM crm_quote_versions WHERE quote_id = :q"),
+                {"q": int(quote["id"])},
+            )
+        ).scalars()
+        for key in keys:
+            await blobstore.delete(key)
+    for v in (1, 2):
+        lost = await client.get(f"{url}?version={v}", headers=h)
+        assert lost.status_code == 200 and lost.content == sent[v], v
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE crm_quote_versions SET pdf_key = NULL WHERE quote_id = :q"),
+            {"q": int(quote["id"])},
+        )
+    for v in (1, 2):
+        dropped = await client.get(f"{url}?version={v}", headers=h)
+        assert dropped.status_code == 200 and dropped.content == sent[v], v
+    # A version that was never sent has no PDF and says so.
+    never = await client.get(f"{url}?version=3", headers=h)
+    assert never.status_code == 404
+    assert never.json()["error"]["message"] == "That version was never sent, so it has no PDF."
+
+
 # ---------------------------------------------------------------------------------------------
 # P0-5: sending
 # ---------------------------------------------------------------------------------------------
