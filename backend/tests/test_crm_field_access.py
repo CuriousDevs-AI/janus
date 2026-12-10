@@ -430,6 +430,61 @@ async def test_hidden_fields_stay_hidden_in_the_audit_log_sequences_and_janus_pr
     assert after.json()["email"] == "meena@shop.in"
 
 
+async def test_a_change_of_a_hidden_field_reads_hidden_in_the_audit_log_and_lead_history(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "email": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    lead = await _lead(client, owner.headers, "Gupta", "9811155501")
+    changed = await client.patch(
+        f"/v1/leads/{lead['id']}",
+        headers=owner.headers,
+        json={"name": "Gupta Steels", "phone": "+919811155502", "email": "new.buyer@example.com"},
+    )
+    assert changed.status_code == 200, changed.text
+    values = ("9811155501", "9811155502", "gupta@shop.in", "new.buyer@example.com")
+
+    for who, shown in ((owner.headers, True), (admin, False)):
+        page = await client.get("/v1/audit/events", headers=who, params={"area": "sales"})
+        exported = await client.get("/v1/audit/export", headers=who, params={"area": "sales"})
+        history = await client.get(f"/v1/leads/{lead['id']}/events", headers=who)
+        for answer in (page, exported, history):
+            assert answer.status_code == 200, answer.text
+            assert all((v in answer.text) is shown for v in values), answer.text
+        updated = next(e for e in page.json()["events"] if e["action"] == "lead.updated")
+        assert {"label": "To name", "value": "Gupta Steels"} in updated["details"]
+        if not shown:
+            assert {"label": "From phone", "value": "Hidden"} in updated["details"]
+            assert {"label": "To email", "value": "Hidden"} in updated["details"]
+
+
+def test_every_change_key_of_a_hidden_field_reads_hidden() -> None:
+    from janus_api.crm.field_security import hide_details
+
+    assigned = {"lead_id": 7, "owner_id": 3, "to_name": "Priya", "from_owner_id": 2}
+    assert hide_details("lead.assigned", assigned, frozenset({"owner"})) == {
+        "lead_id": 7,
+        "owner_id": "Hidden",
+        "to_name": "Hidden",
+        "from_owner_id": "Hidden",
+    }
+    deal = {"deal_id": 4, "from_amount": "100", "to_amount": "200", "to_stage": "won"}
+    assert hide_details("deal.updated", deal, frozenset({"amount"})) == {
+        **deal,
+        "from_amount": "Hidden",
+        "to_amount": "Hidden",
+    }
+    assert hide_details("deal.updated", deal, frozenset()) == deal
+
+
 def test_every_crm_router_applies_field_access() -> None:
     """A router serving CRM records applies the asker's field access (FieldSecureRoute), or says
     here why it does not need to."""

@@ -516,8 +516,6 @@ _KEYS: dict[str, frozenset[str]] = {
             "wonamount",
             "amountwords",
             "totalinr",
-            "fromamount",
-            "toamount",
             "amountfromquote",
             # Rupee discounts and list prices: with a discount % they give the price.
             "discount",
@@ -551,15 +549,24 @@ _KEYS: dict[str, frozenset[str]] = {
 _COUNT_NAMES = frozenset({"total", "value"})
 
 
+# A change is written as from_<key> and to_<key> (audit details, timelines): each carries the
+# field its key does, whatever the record ("from_phone", "to_owner_id", "old_score").
+_CHANGE = re.compile(r"^(?:from|to|old|new|previous|prev)(?=.)")
+
+
 def _norm(key: str) -> str:
     return key.casefold().replace("_", "").replace("-", "")
+
+
+def _carries(norm: str, names: frozenset[str] | set[str]) -> bool:
+    return norm in names or _CHANGE.sub("", norm) in names
 
 
 def fields_of(name: str) -> list[str]:
     """The catalogue fields a record key carries (`amount` for a deal's `amount`; a rupee
     `discount` carries both the discount and the deal value)."""
     norm = _norm(name)
-    return [key for key, names in _KEYS.items() if norm in names]
+    return [key for key, names in _KEYS.items() if _carries(norm, names)]
 
 
 def redact_keys(data: Any, hidden: frozenset[str]) -> Any:
@@ -586,7 +593,7 @@ def _redact(data: Any, names: frozenset[str]) -> Any:
         out: dict[Any, Any] = {}
         for k, v in data.items():
             n = _norm(str(k))
-            if n in names and not (
+            if _carries(n, names) and not (
                 n in _COUNT_NAMES and isinstance(v, int) and not isinstance(v, bool)
             ):
                 continue
@@ -642,7 +649,8 @@ def contact_label(name: str | None, phone: str | None, email: str | None, fallba
 
 def hide_details(action: str, details: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
     """An audit event's details with the values of hidden fields read as "Hidden". A change of
-    a hidden field (a deal's amount changed) hides its from and to as well."""
+    a hidden field (a deal's amount changed, a lead given to someone) hides its from and to
+    values as well (the owner's names)."""
     if not hidden or not details:
         return details
     names: set[str] = set()
@@ -652,9 +660,9 @@ def hide_details(action: str, details: dict[str, Any], hidden: frozenset[str]) -
 
     def hides(key: str, value: Any) -> bool:
         n = _norm(key)
-        if about_hidden and n in ("from", "to"):
+        if about_hidden and (n in ("from", "to") or _CHANGE.match(n)):
             return True
-        return n in names and not (
+        return _carries(n, names) and not (
             n in _COUNT_NAMES and isinstance(value, int) and not isinstance(value, bool)
         )
 
