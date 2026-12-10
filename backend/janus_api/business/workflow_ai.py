@@ -1103,9 +1103,9 @@ async def update_lead(db: AsyncSession, call: StepCall) -> dict[str, Any]:
 
 async def _read(db: AsyncSession, call: StepCall, args: dict[str, Any]) -> Any:
     """Read tools, always inside the publisher's reach and without the fields hidden from them."""
-    from janus_api.crm.field_security import redact_keys
+    from janus_api.crm.field_security import redact_all
 
-    return redact_keys(await _read_all(db, call, args), call.record.hidden)
+    return redact_all(await _read_all(db, call, args), call.record.hidden)
 
 
 async def _read_all(db: AsyncSession, call: StepCall, args: dict[str, Any]) -> Any:

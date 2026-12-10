@@ -29,7 +29,7 @@ from janus_api.audit.service import record
 from janus_api.business import webhooks
 from janus_api.core.security import cipher, now
 from janus_api.core.tenancy import set_context
-from janus_api.crm.field_security import CLOSED, hidden_for, redact_keys
+from janus_api.crm.field_security import CLOSED, hidden_for, redact_all
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 from janus_api.crm.quote_models import CrmQuote
 from janus_api.developers.models import WebhookDelivery, WebhookEndpoint
@@ -230,7 +230,7 @@ async def emit(
                         endpoint_id=endpoint_id,
                         event=event,
                         event_id=payload["id"],
-                        payload={**payload, "data": redact_keys(data, hides)},
+                        payload={**payload, "data": redact_all(data, hides)},
                     )
                 )
             await db.flush()

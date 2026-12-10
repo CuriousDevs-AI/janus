@@ -572,6 +572,15 @@ def redact_keys(data: Any, hidden: frozenset[str]) -> Any:
     return _redact(data, frozenset(names))
 
 
+def redact_all(data: Any, hidden: frozenset[str]) -> Any:
+    """`data` sent out of Janus for someone (webhooks, a workflow's values): without the keys that
+    carry a hidden field, and with hidden figures taken out of every text in it, as their own
+    screens show task subjects and other text (`scrub_text`)."""
+    if not hidden:
+        return data
+    return _scrub_all(redact_keys(data, hidden), hidden)
+
+
 def _redact(data: Any, names: frozenset[str]) -> Any:
     if isinstance(data, dict):
         out: dict[Any, Any] = {}

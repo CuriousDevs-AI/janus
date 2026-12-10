@@ -352,6 +352,61 @@ async def test_a_webhook_carries_only_what_the_person_who_added_it_may_see(
     assert got["/janus"]["customer"]["phone"] == "+919811144409"
 
 
+async def test_a_webhook_text_reads_as_its_maker_sees_it_in_the_app(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+    receiver: Receiver,
+) -> None:
+    from tests.helpers import accept_new, invite
+
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "admin")
+    hidden = await client.put(
+        f"/v1/field-access/{role}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert hidden.status_code == 200, hidden.text
+    made = await client.post(
+        "/v1/developers/webhooks",
+        headers=admin,
+        json={"url": "https://hooks.example.com/admin", "events": ["task.completed"]},
+    )
+    assert made.status_code == 201, made.text
+    await _endpoint(client, owner, ["task.completed"])
+    lead = await _lead(client, owner, "+919811144407")
+    subject = "Call +919811144407 re ₹4,56,789"
+    task = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "leadId": lead["id"],
+            "contactId": lead["customerId"],
+            "kind": "call",
+            "subject": subject,
+        },
+    )
+    assert task.status_code in (200, 201), task.text
+    done = await client.post(
+        f"/v1/activities/{task.json()['id']}/complete",
+        headers=owner.headers,
+        json={"outcome": "connected"},
+    )
+    assert done.status_code == 200, done.text
+    while await outbound.deliver_once(worker):
+        pass
+    got = {call.url.path: json.loads(call.content)["data"] for call in receiver.calls}
+    seen = (await client.get(f"/v1/activities/{task.json()['id']}", headers=admin)).json()
+    shown = "Call (phone hidden) re ₹ (hidden)"
+    assert got["/admin"]["task"]["subject"] == seen["subject"] == shown
+    assert got["/janus"]["task"]["subject"] == subject
+
+
 async def test_a_webhook_whose_maker_left_or_is_unknown_carries_no_hidden_field(
     client: httpx.AsyncClient,
     mailbox: Mailbox,

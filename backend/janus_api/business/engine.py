@@ -1710,10 +1710,10 @@ async def add_summary(db: AsyncSession, tenant_id: int, who: "Runner", found: Re
     """A scheduled run's figures, over what the person it runs as can see and without those
     that carry a field hidden from them (as `_keep_hidden_fields_out` does for records)."""
     from janus_api.business.workflow_steps import summary_values
-    from janus_api.crm.field_security import redact_keys
+    from janus_api.crm.field_security import redact_all
 
     shown, raw = await summary_values(db, tenant_id, who)
-    found.values["summary"], found.raw["summary"] = redact_keys(shown, found.hidden), raw
+    found.values["summary"], found.raw["summary"] = redact_all(shown, found.hidden), raw
     found.labels["summary"] = "Scheduled summary"
 
 
@@ -3073,14 +3073,14 @@ async def _keep_hidden_fields_out(
     """A run sends no more than the person it acts as may see: fields hidden from their role
     leave the values steps write with (text, emails, webhooks), and If/else and waits refuse to
     read them from `raw`."""
-    from janus_api.crm.field_security import hidden_for, redact_keys
+    from janus_api.crm.field_security import hidden_for, redact_all
 
     hidden = await hidden_for(db, tenant_id, who.user_id)
     found.hidden = hidden
     if hidden:
         for name in CRM_RECORDS:
             if name in found.values:
-                found.values[name] = redact_keys(found.values[name], hidden)
+                found.values[name] = redact_all(found.values[name], hidden)
 
 
 async def carry_out(db: AsyncSession, run: AutomationExecution) -> None:
