@@ -286,8 +286,10 @@ async def test_chat_steps_save_the_leads_text_as_the_runner_sees_it(
     assert run["steps"][0]["detail"] == "Tagged “Ring (phone hidden)”"
     assert "98111" not in str(run["steps"])
     saved = await number.sql(
-        "SELECT (SELECT name FROM conversation_tags),"
-        " (SELECT body FROM whatsapp_messages WHERE direction = 'note')"
+        "SELECT (SELECT name FROM conversation_tags WHERE tenant_id = :t),"
+        " (SELECT body FROM whatsapp_messages WHERE conversation_id = :c AND direction = 'note')",
+        t=owner.tenant_id,
+        c=row.conversation_id,
     )
     assert tuple(saved) == ("Ring (phone hidden)", "Lead Caller (phone hidden)")
     chat_id = str(row.conversation_id)
