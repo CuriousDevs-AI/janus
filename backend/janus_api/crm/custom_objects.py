@@ -9,6 +9,12 @@ deleted from under the records that point at it.
 Field types build on the custom fields leads, customers and deals already have
 (crm/custom_fields.py: text, number, date, select, multiselect, email, phone, url, with the
 same checks) and add long text, currency (INR), checkbox and lookup.
+
+Records follow the asker's field access (crm/field_security.py) like every CRM record: their
+text reads with hidden figures scrubbed on every screen, search and export, and a field keyed like
+a hidden one ("phone", "email", "amount") is left out of what they get (`unseen`), cannot be
+searched, filtered or sorted by, and keeps its value when they save. Other number and currency
+fields are the company's own figures, not a deal's value, and stay.
 """
 
 import re
@@ -25,14 +31,16 @@ from sqlalchemy import (
     ForeignKey,
     Numeric,
     String,
+    Text,
     and_,
     cast,
     delete,
+    false,
     func,
     or_,
     select,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -44,7 +52,15 @@ from janus_api.core.errors import ApiError
 from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm.custom_fields import EMAIL, _options
-from janus_api.crm.field_security import text_like
+from janus_api.crm.field_security import (
+    as_shown,
+    contact_label,
+    current,
+    fields_of,
+    refuse,
+    searchable,
+    text_like,
+)
 from janus_api.crm.models import Contact, Deal, Lead
 
 # ---------------------------------------------------------------------------
@@ -883,6 +899,25 @@ def title_of(obj: CustomObject, values: dict[str, Any]) -> str:
     return str(value)[:300] if value is not None else ""
 
 
+def unseen(obj: CustomObject) -> set[str]:
+    """The object's fields hidden from the asker: those keyed like a field their role hides, as
+    every response leaves such keys out (field_security.redact_keys)."""
+    hidden = current().hidden
+    return {f["key"] for f in obj.fields if hidden & set(fields_of(f["key"]))} if hidden else set()
+
+
+def shown_title(obj: CustomObject, record_id: int, title: str) -> str:
+    """A record's name in links and pickers: its primary field, or "Site visit 12" when it has
+    none or the asker may not see that field."""
+    return title if title and obj.primary_field not in unseen(obj) else f"{obj.name} {record_id}"
+
+
+def _as_shown(value: Any, hidden: frozenset[str]) -> bool:
+    """Whether a value sent back reads as the hidden text its sender was shown."""
+    items = value if isinstance(value, list) else [value]
+    return any(isinstance(i, str) and as_shown(i, hidden) for i in items)
+
+
 # ---------------------------------------------------------------------------
 # Lookups: who a person may link to, and the names of what is linked
 # ---------------------------------------------------------------------------
@@ -919,7 +954,8 @@ async def _labels(
             .where(*scope.leads(), Lead.id.in_(ids))
         )
         return {
-            int(i): (f"{n or p or 'Lead'}{f' · {c}' if c else ''}", None) for i, n, p, c in rows
+            int(i): (f"{contact_label(n, p, None, f'Lead #{i}')}{f' · {c}' if c else ''}", None)
+            for i, n, p, c in rows
         }
     if target.type == "deal":
         query = (await deals.query_for(db, actor)).where(Deal.id.in_(ids))
@@ -931,7 +967,7 @@ async def _labels(
                 Contact.tenant_id == tenant_id, Contact.id.in_(ids), seen
             )
         )
-        return {int(i): (n or p or "Customer", None) for i, n, p in rows}
+        return {int(i): (contact_label(n, p, None, f"Customer #{i}"), None) for i, n, p in rows}
     rows = await db.execute(
         select(CustomRecord.id, CustomRecord.title, CustomObject)
         .join(
@@ -946,7 +982,7 @@ async def _labels(
         )
     )
     return {
-        int(i): (t or f"{o.name} {i}", o.key)
+        int(i): (shown_title(o, i, t), o.key)
         for i, t, o in rows
         if "view" in access_of(o, actor)
         and (target.object_key is None or o.key == target.object_key)
@@ -1005,6 +1041,7 @@ async def _outputs(
         ids = {int(r.values[field["key"]]) for r in rows if r.values.get(field["key"])}
         key = (target.type, target.object_key)
         names.setdefault(key, {}).update(await _labels(db, actor, target, ids))
+    titled = obj.primary_field not in unseen(obj)
     people_ids = {i for r in rows for i in (r.created_by, r.updated_by) if i}
     people = (
         dict((await db.execute(select(User.id, User.name).where(User.id.in_(people_ids)))).all())
@@ -1031,7 +1068,7 @@ async def _outputs(
             RecordOut(
                 id=str(r.id),
                 objectKey=obj.key,
-                title=r.title,
+                title=r.title if titled else "",
                 values=r.values,
                 links=links,
                 attention=r.attention,
@@ -1053,16 +1090,23 @@ SORTS = {"title", "created", "updated"}
 
 def _filters(obj: CustomObject, q: str | None, given: dict[str, str]) -> list[Any]:
     f: list[Any] = [CustomRecord.tenant_id == obj.tenant_id, CustomRecord.object_id == obj.id]
+    hide = unseen(obj)
     if q:
         like = f"%{q.strip()}%"
-        f.append(or_(CustomRecord.title.ilike(like), cast(CustomRecord.values, String).ilike(like)))
+        values: Any = CustomRecord.values
+        if hide:
+            values = values.op("-", return_type=JSONB)(cast(array(sorted(hide)), ARRAY(Text)))
+        found = [text_like(cast(values, String), like)]
+        if obj.primary_field not in hide:
+            found.append(text_like(CustomRecord.title, like))
+        f.append(or_(*found))
     fields = {x["key"]: x for x in obj.fields}
     for key, raw in given.items():
         field = fields.get(key)
         if field is None:
             raise ApiError("unknown_field", f"{obj.name} has no field {key}.", 422)
         value = raw.strip()
-        if not value:
+        if not value or key in hide:
             continue
         kind = field["type"]
         if kind == "checkbox":
@@ -1074,12 +1118,14 @@ def _filters(obj: CustomObject, q: str | None, given: dict[str, str]) -> list[An
         elif kind in ("number", "currency"):
             f.append(CustomRecord.values.contains({key: _number(field, value)}))
         else:
-            f.append(CustomRecord.values[key].astext.ilike(f"%{value}%"))
+            f.append(text_like(CustomRecord.values[key].astext, f"%{value}%"))
     return f
 
 
 def _order(obj: CustomObject, sort: str, desc: bool) -> list[Any]:
     fields = {x["key"]: x for x in obj.fields}
+    if sort in unseen(obj) or (sort == "title" and obj.primary_field in unseen(obj)):
+        sort = "updated"  # its order would tell what the asker may not see
     if sort == "title":
         col: Any = func.lower(CustomRecord.title)
     elif sort == "created":
@@ -1206,10 +1252,21 @@ async def create_record(db: AsyncSession, actor: Actor, key: str, data: RecordIn
 async def update_record(
     db: AsyncSession, actor: Actor, key: str, record_id: int, data: RecordIn
 ) -> RecordOut:
-    """Changes the fields sent; fields not sent keep their values."""
+    """Changes the fields sent; fields not sent keep their values, and so do fields hidden from
+    the person (sent empty, as they never saw them) and text sent back as they were shown it."""
     obj = await get_object(db, actor, key, "edit")
     rec = await _record(db, obj, record_id)
-    merged = {**rec.values, **data.values}
+    hidden = current().hidden
+    hide = unseen(obj)
+    for k in hide:
+        if data.values.get(k) not in (None, "", [], rec.values.get(k)):
+            raise refuse(next(f for f in fields_of(k) if f in hidden))
+    sent = {
+        k: v
+        for k, v in data.values.items()
+        if k not in hide and not (k in rec.values and _as_shown(v, hidden))
+    }
+    merged = {**rec.values, **sent}
     # Values of fields the object no longer has are dropped as the record is saved.
     known = {f["key"] for f in obj.fields}
     merged = {k: v for k, v in merged.items() if k in known or k in data.values}
@@ -1329,7 +1386,7 @@ async def related(db: AsyncSession, actor: Actor, kind: str, target_id: int) -> 
                     fieldLabel=field["label"],
                     total=total,
                     records=[
-                        {"id": str(i), "title": t or f"{obj.name} {i}", "updatedAt": u.isoformat()}
+                        {"id": str(i), "title": shown_title(obj, i, t), "updatedAt": u.isoformat()}
                         for i, t, u in rows
                     ],
                     canCreate="create" in access_of(obj, actor),
@@ -1354,6 +1411,19 @@ async def search_targets(
 
     tenant_id = actor.session.tenant_id
     like = f"%{q.strip()}%"
+    # A phone hidden from the asker is neither matched nor shown.
+    by_phone = searchable("phone")
+
+    def person(
+        i: int, name: str | None, phone: str | None, company: str | None, noun: str
+    ) -> dict[str, str]:
+        shown = phone if by_phone else None
+        return {
+            "id": str(i),
+            "label": contact_label(name, phone, None, f"{noun} #{i}"),
+            "detail": " · ".join(x for x in (shown, company) if x),
+        }
+
     if target == "lead":
         scope = await crm_access.crm_scope(db, tenant_id, actor.user.id, actor.permissions)
         rows = await db.execute(
@@ -1363,17 +1433,14 @@ async def search_targets(
                 *scope.leads(),
                 or_(
                     text_like(Contact.name, like),
-                    Contact.phone_e164.ilike(phone_like(q)),
+                    Contact.phone_e164.ilike(phone_like(q)) if by_phone else false(),
                     text_like(Contact.company, like),
                 ),
             )
             .order_by(Lead.id.desc())
             .limit(10)
         )
-        return [
-            {"id": str(i), "label": n or p or "Lead", "detail": " · ".join(x for x in (p, c) if x)}
-            for i, n, p, c in rows
-        ]
+        return [person(i, n, p, c, "Lead") for i, n, p, c in rows]
     if target == "deal":
         query = (await deals.query_for(db, actor)).where(
             or_(text_like(Deal.name, like), text_like(Contact.name, like))
@@ -1392,21 +1459,14 @@ async def search_targets(
                 seen,
                 or_(
                     text_like(Contact.name, like),
-                    Contact.phone_e164.ilike(phone_like(q)),
+                    Contact.phone_e164.ilike(phone_like(q)) if by_phone else false(),
                     text_like(Contact.company, like),
                 ),
             )
             .order_by(Contact.id.desc())
             .limit(10)
         )
-        return [
-            {
-                "id": str(i),
-                "label": n or p or "Customer",
-                "detail": " · ".join(x for x in (p, c) if x),
-            }
-            for i, n, p, c in rows
-        ]
+        return [person(i, n, p, c, "Customer") for i, n, p, c in rows]
     if target == "object" and object_key:
         obj = await get_object(db, actor, object_key)
         rows = await db.execute(
@@ -1415,7 +1475,7 @@ async def search_targets(
             .order_by(CustomRecord.updated_at.desc())
             .limit(10)
         )
-        return [{"id": str(i), "label": t or f"{obj.name} {i}", "detail": ""} for i, t in rows]
+        return [{"id": str(i), "label": shown_title(obj, i, t), "detail": ""} for i, t in rows]
     raise ApiError("invalid_target", "Pick what to search.", 422)
 
 

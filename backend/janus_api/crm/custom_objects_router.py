@@ -1,7 +1,9 @@
 """Custom objects, their records and page layouts (crm/custom_objects.py, crm/page_layouts.py).
 
 Defining an object or arranging a layout needs settings:manage, like Custom Fields. Records need
-CRM access (leads:read_own) and then what the object allows the person's role.
+CRM access (leads:read_own) and then what the object allows the person's role, and follow the
+asker's field access like every CRM record (`records`, FieldSecureRoute). Definitions and layouts
+are the company's settings, read and saved as typed.
 """
 
 import re
@@ -19,10 +21,12 @@ from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import custom_objects as co
-from janus_api.crm import exports, page_layouts
+from janus_api.crm import exports, field_security, page_layouts
 from janus_api.crm.record_access import ensure_visible
 
 router = APIRouter(prefix="/v1", tags=["CRM custom objects"])
+# Included into `router` below the routes it serves.
+records = APIRouter(route_class=field_security.FieldSecureRoute)
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 Admin = Annotated[Actor, Depends(require("settings:manage"))]
 Key = Annotated[str, Query(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
@@ -94,7 +98,7 @@ async def delete_object(key: str, actor: Admin, db: Db) -> None:
     await co.delete_object(db, actor, _key(key))
 
 
-@router.get("/custom-objects/{key}/records", response_model=co.RecordPage)
+@records.get("/custom-objects/{key}/records", response_model=co.RecordPage)
 async def list_records(
     key: str,
     request: Request,
@@ -136,7 +140,7 @@ def _cell(field: dict[str, Any], rec: co.RecordOut) -> Any:
     return value
 
 
-@router.get("/custom-objects/{key}/records/export")
+@records.get("/custom-objects/{key}/records/export")
 async def export_records(
     key: str,
     request: Request,
@@ -148,6 +152,7 @@ async def export_records(
     format: Annotated[str, Query(pattern="^(csv|xlsx)$")] = "csv",
 ) -> StreamingResponse:
     """The list as filtered, every row (up to 20,000), as CSV or Excel."""
+    hidden = field_security.current().hidden
     obj, rows = await co.all_records(
         db,
         actor,
@@ -161,12 +166,16 @@ async def export_records(
     # One row past the limit says the file was cut, so the page can warn.
     truncated = len(rows) > EXPORT_LIMIT
     rows = rows[:EXPORT_LIMIT]
+    # The file reads as the list does for this person: their hidden fields left out, every text
+    # with hidden figures scrubbed (crm/field_security).
+    unseen = co.unseen(obj)
     columns: list[exports.Column] = [
         (
             f["label"] + (" (₹)" if f["type"] == "currency" else ""),
             lambda r, f=f: _cell(f, r),
         )
         for f in obj.fields
+        if f["key"] not in unseen
     ]
     columns += [
         ("Created", lambda r: r.createdAt),
@@ -174,6 +183,7 @@ async def export_records(
         ("Updated", lambda r: r.updatedAt),
         ("Record ID", lambda r: r.id),
     ]
+    columns = field_security.export_columns(columns, hidden)
     record(
         db,
         "crm.exported",
@@ -204,29 +214,29 @@ async def export_records(
     return StreamingResponse(body(), media_type=media, headers=headers)
 
 
-@router.post("/custom-objects/{key}/records", response_model=co.RecordOut, status_code=201)
+@records.post("/custom-objects/{key}/records", response_model=co.RecordOut, status_code=201)
 async def create_record(key: str, data: co.RecordIn, actor: Reader, db: Db) -> co.RecordOut:
     return await co.create_record(db, actor, _key(key), data)
 
 
-@router.get("/custom-objects/{key}/records/{record_id}", response_model=co.RecordOut)
+@records.get("/custom-objects/{key}/records/{record_id}", response_model=co.RecordOut)
 async def get_record(key: str, record_id: Identifier, actor: Reader, db: Db) -> co.RecordOut:
     return await co.get_record(db, actor, _key(key), record_id)
 
 
-@router.patch("/custom-objects/{key}/records/{record_id}", response_model=co.RecordOut)
+@records.patch("/custom-objects/{key}/records/{record_id}", response_model=co.RecordOut)
 async def update_record(
     key: str, record_id: Identifier, data: co.RecordIn, actor: Reader, db: Db
 ) -> co.RecordOut:
     return await co.update_record(db, actor, _key(key), record_id, data)
 
 
-@router.delete("/custom-objects/{key}/records/{record_id}", status_code=204)
+@records.delete("/custom-objects/{key}/records/{record_id}", status_code=204)
 async def delete_record(key: str, record_id: Identifier, actor: Reader, db: Db) -> None:
     await co.delete_record(db, actor, _key(key), record_id)
 
 
-@router.get("/custom-records/related/{kind}/{target_id}", response_model=list[co.RelatedGroup])
+@records.get("/custom-records/related/{kind}/{target_id}", response_model=list[co.RelatedGroup])
 async def related_records(
     kind: str, target_id: Identifier, actor: Reader, db: Db
 ) -> list[co.RelatedGroup]:
@@ -240,7 +250,7 @@ async def related_records(
     return await co.related(db, actor, kind, target_id)
 
 
-@router.get("/custom-records/search", response_model=list[dict[str, str]])
+@records.get("/custom-records/search", response_model=list[dict[str, str]])
 async def search_targets(
     actor: Reader,
     db: Db,
@@ -249,6 +259,9 @@ async def search_targets(
     q: Annotated[str, Query(max_length=100)] = "",
 ) -> list[dict[str, str]]:
     return await co.search_targets(db, actor, target, object, q)
+
+
+router.include_router(records)
 
 
 @router.get("/page-layouts/{record_type}", response_model=page_layouts.LayoutOut)
