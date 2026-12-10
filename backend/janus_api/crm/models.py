@@ -302,6 +302,9 @@ class Activity(Base):
     kind: Mapped[str] = mapped_column(String(20))
     subject: Mapped[str] = mapped_column(String(500), default="", server_default="")
     description: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # Its subject and description as they read with Owner hidden, when they were written with
+    # the owner's name, email or phone ({{owner.*}} in a sequence step; migration 0570).
+    owner_hidden_text: Mapped[dict[str, str] | None] = mapped_column(JSONB)
     lead_id: Mapped[int | None] = mapped_column(BigInteger)
     deal_id: Mapped[int | None] = mapped_column(BigInteger)
     contact_id: Mapped[int | None] = mapped_column(BigInteger)

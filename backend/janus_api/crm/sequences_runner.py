@@ -219,9 +219,19 @@ async def _carry_out(
     config = step.config or {}
     key = f"seq:{e.id}:{step.position}" + (f":{attempt}" if attempt > 1 else "")
     if step.kind in ("call", "task"):
-        missing: list[str] = []
-        subject = send.fill(str(config.get("subject") or ""), values, missing).strip()
-        instructions = send.fill(str(config.get("instructions") or ""), values, missing).strip()
+        origin = f"From the sequence “{seq.name}”, step {step.position + 1}."
+
+        def written(filled: dict[str, str]) -> dict[str, str]:
+            subject = send.fill(str(config.get("subject") or ""), filled, []).strip()
+            instructions = send.fill(str(config.get("instructions") or ""), filled, []).strip()
+            return {
+                "subject": (subject or f"{step.kind.title()} {contact.name}")[:500],
+                "description": f"{instructions}\n\n{origin}".strip(),
+            }
+
+        shown = written(values)
+        # As someone with Owner hidden reads it: written with {{owner.*}} hidden.
+        owner_hidden = written(send.hide(values, frozenset({"owner"})))
         deal_id = await db.scalar(
             select(Deal.id).where(Deal.tenant_id == e.tenant_id, Deal.lead_id == e.lead_id)
         )
@@ -229,14 +239,13 @@ async def _carry_out(
         due = timing.next_window(
             now() + timedelta(hours=int(config.get("dueInHours") or 4)), settings
         )
-        origin = f"From the sequence “{seq.name}”, step {step.position + 1}."
         made = await db.scalar(
             insert(Activity)
             .values(
                 tenant_id=e.tenant_id,
                 kind=step.kind,
-                subject=(subject or f"{step.kind.title()} {contact.name}")[:500],
-                description=f"{instructions}\n\n{origin}".strip(),
+                **shown,
+                owner_hidden_text=owner_hidden if owner_hidden != shown else None,
                 lead_id=e.lead_id,
                 deal_id=deal_id,
                 contact_id=e.contact_id,

@@ -380,7 +380,7 @@ async def test_a_webhook_text_reads_as_its_maker_sees_it_in_the_app(
     assert made.status_code == 201, made.text
     await _endpoint(client, owner, ["task.completed"])
     lead = await _lead(client, owner, "+919811144407")
-    subject = f"Call +919811144407 re ₹4,56,789 for {owner.email}"
+    subject = "Call +919811144407 re ₹4,56,789"
     task = await client.post(
         "/v1/activities",
         headers=owner.headers,
@@ -402,9 +402,12 @@ async def test_a_webhook_text_reads_as_its_maker_sees_it_in_the_app(
         pass
     got = {call.url.path: json.loads(call.content)["data"] for call in receiver.calls}
     seen = (await client.get(f"/v1/activities/{task.json()['id']}", headers=admin)).json()
-    shown = "Call (phone hidden) re ₹ (hidden) for (owner hidden)"
+    shown = "Call (phone hidden) re ₹ (hidden)"
     assert got["/admin"]["task"]["subject"] == seen["subject"] == shown
     assert got["/janus"]["task"]["subject"] == subject
+    # Whose task it is goes with Owner, as on the Admin's screens.
+    assert "assignedTo" not in got["/admin"]["task"] and "assignedTo" not in seen
+    assert got["/janus"]["task"]["assignedTo"]
 
 
 async def test_a_webhook_whose_maker_left_or_is_unknown_carries_no_hidden_field(

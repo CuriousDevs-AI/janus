@@ -19,7 +19,7 @@ from janus_api.auth.models import User
 from janus_api.calendars.service import activity_changed as calendar_changed
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
-from janus_api.crm import background, crm_access, schemas
+from janus_api.crm import background, crm_access, field_security, schemas
 from janus_api.crm.analytics import CONNECTED_OUTCOMES
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 from janus_api.crm.service import visible_owners
@@ -137,11 +137,12 @@ def _out(
     deal_name: str | None = None,
     assignee_name: str | None = None,
 ) -> schemas.ActivityOut:
+    subject, description = field_security.task_text(a)
     return schemas.ActivityOut(
         id=str(a.id),
         kind=a.kind,
-        subject=a.subject,
-        description=a.description,
+        subject=subject,
+        description=description,
         leadId=str(a.lead_id) if a.lead_id else None,
         leadName=lead_name,
         dealId=str(a.deal_id) if a.deal_id else None,
@@ -846,6 +847,10 @@ async def update_activity(
         a.subject = data.subject.strip()
     if "description" in fields and data.description is not None:
         a.description = data.description.strip()
+    if a.owner_hidden_text:
+        # Text written now is the writer's own: only the parts still as made keep their copy.
+        kept = {k: v for k, v in a.owner_hidden_text.items() if k not in fields}
+        a.owner_hidden_text = kept or None
     old_due = a.due_at
     if "dueAt" in fields:
         a.due_at = data.dueAt

@@ -106,11 +106,17 @@ async def context(
             values["owner.phone"] = owner.phone or ""
     # A preview shows no field hidden from the person asking; a message sent by the worker
     # (no one asking) carries the real values.
-    hidden = field_security.current().hidden
-    for key, field_key in HIDDEN_VALUES.items():
-        if field_key in hidden and values.get(key):
-            values[key] = field_security.HIDDEN_WORDS[field_key]
-    return values
+    return hide(values, field_security.current().hidden)
+
+
+def hide(values: dict[str, str], hidden: frozenset[str]) -> dict[str, str]:
+    """`values` with those of a hidden field read as hidden ("(owner hidden)")."""
+    return {
+        key: field_security.HIDDEN_WORDS[field_key]
+        if value and (field_key := HIDDEN_VALUES.get(key)) in hidden
+        else value
+        for key, value in values.items()
+    }
 
 
 def fill(text: str, values: dict[str, str], missing: list[str]) -> str:

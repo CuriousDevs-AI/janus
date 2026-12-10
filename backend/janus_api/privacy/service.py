@@ -1230,7 +1230,7 @@ async def erase(
                 Activity.deal_id.in_(deal_ids or [0]),
             ),
         )
-        .values(subject=ERASED, description="", outcome_note="")
+        .values(subject=ERASED, description="", outcome_note="", owner_hidden_text=None)
     )
     if deal_ids:
         await db.execute(

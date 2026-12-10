@@ -377,19 +377,48 @@ async def test_a_hidden_owner_is_hidden_in_call_step_text_and_the_queue(
         f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"owner": "hidden"}}
     )
     assert put.status_code == 200, put.text
+    hook = await client.post(
+        "/v1/developers/webhooks",
+        headers=admin,
+        json={"url": "https://hooks.example.com/admin", "events": ["task.completed"]},
+    )
+    assert hook.status_code == 201, hook.text
+    # The owner shares a word with the customer's name: only what {{owner.*}} wrote is hidden.
+    await kit.sql("UPDATE users SET name = 'Kiran' WHERE email = :e", e=owner.email)
     lead = await kit.lead("Kiran Textiles", "9811166601")
-    call = {"subject": "Call for {{owner.name}}", "instructions": "Ask {{owner.email}}"}
+    call = {
+        "subject": "Call {{contact.full_name}} for {{owner.name}}",
+        "instructions": "Ask {{owner.email}}; Kiran Textiles wants a discount",
+    }
     seq = await kit.sequence([{"kind": "call", "config": call}])
     await kit.enroll(seq["id"], lead["id"])
     assert await _drain(kit) == 1
 
+    people = ("ownerId", "ownerName", "assignedTo", "assigneeName", "createdBy")
     for who, shown in ((owner.headers, True), (admin, False)):
         [item] = (
             await client.get("/v1/sequences/queue", headers=who, params={"everyone": "true"})
         ).json()
         task = (await client.get(f"/v1/activities/{item['activityId']}", headers=who)).json()
+        assert task["contactName"] == "Kiran Textiles"
         assert (owner.email in item["instructions"]) is shown, item
         assert ("assignedTo" in item and "assignedName" in item) is shown, item
-        if not shown:
-            assert task["subject"] == item["subject"] == "Call for (owner hidden)"
-            assert item["instructions"].startswith("Ask (owner hidden)")
+        assert all((k in task) is shown for k in people), task
+        if shown:
+            assert task["subject"] == item["subject"] == "Call Kiran Textiles for Kiran"
+        else:
+            assert task["subject"] == item["subject"] == "Call Kiran Textiles for (owner hidden)"
+            assert item["instructions"].startswith(
+                "Ask (owner hidden); Kiran Textiles wants a discount"
+            )
+
+    done = await client.post(
+        f"/v1/activities/{item['activityId']}/complete",
+        headers=owner.headers,
+        json={"outcome": "connected"},
+    )
+    assert done.status_code == 200, done.text
+    sent = await kit.sql("SELECT payload FROM webhook_deliveries WHERE event = 'task.completed'")
+    assert sent is not None
+    assert sent.payload["data"]["task"]["subject"] == "Call Kiran Textiles for (owner hidden)"
+    assert "assignedTo" not in sent.payload["data"]["task"]
