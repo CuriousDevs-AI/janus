@@ -19,7 +19,7 @@ One place decides and enforces it, so no screen can forget:
   (`redact_all`). Nothing hidden: text reads as typed. Owner hidden: only the text a sequence step
   or a workflow wrote from {{owner.*}} (`task_text`, searched as `task_text_column`); names
   are never searched for. Text sent back as it was shown (`as_shown`) never replaces the stored
-  text (`keep_stored_text`).
+  text, and a changed text still carrying a hidden marker is refused (`keep_stored_text`).
 - Sales Analytics and the forecast lose their money figures with Deal value hidden (counts stay),
   and a sort by a hidden field falls back to the list's usual order (`safe_sort`). Claiming a lead
   needs an Owner field the asker may change (`refuse_claim`).
@@ -50,6 +50,7 @@ from sqlalchemy import (
     DateTime,
     String,
     UniqueConstraint,
+    and_,
     event,
     func,
     select,
@@ -617,13 +618,18 @@ def _redact(data: Any, names: frozenset[str]) -> Any:
     return data
 
 
+# Figures that stand for a field in typed text (`scrub_text`).
 _MONEY = re.compile(
-    r"(?:₹|\bRs\.?|\bINR)\s?-?\d[\d,]*(?:\.\d+)?(?:\s?(?:lakhs?|crores?|cr|L|K|k)\b)?",
-    re.IGNORECASE,
+    r"(?:₹\s?|\b[Ii][Nn][Rr]\s?|\bR[Ss]\.\s?|\bRs\s)-?\d[\d,]*(?:\.\d+)?"
+    r"(?:\s?(?:[Ll]akhs?|[Cc]rores?|[Cc]r|L|K|k)\b)?"
 )
-_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")
+_PHONE = re.compile(
+    r"(?<!\d)(?:\+?91[\s-]?|0)?(?=[6-9](?:[\s-]?\d){9}(?![\s-]?\d))[6-9]\d+(?:[\s-]\d{2,})*"
+)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _GSTIN = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
+_LINK = r"(?:https?://|www\.)\S*"
+_LINKS = re.compile(f"({_LINK})")
 
 
 # What a hidden value reads as where text stands in for it (sequence previews, audit details).
@@ -636,27 +642,52 @@ HIDDEN_WORDS = {
 }
 # The figures of a field found in any text.
 _IN_TEXT = {"amount": _MONEY, "phone": _PHONE, "email": _EMAIL, "gstin": _GSTIN}
+# Numbers: not looked for inside a link.
+_NUMBERS = frozenset({"amount", "phone"})
 
 
 def scrub_text(text: str, hidden: frozenset[str]) -> str:
-    """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)"."""
+    """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)".
+
+    An amount needs a currency mark before its number (₹, INR, "Rs." or "Rs " then digits), so
+    product codes like "RS-485" or "rs 232 adaptor" stay. A phone is an Indian mobile number in its
+    usual forms ("9811177702", "+91 98111 77702", "098111 77702", "98-111-77702", "9811 177 702").
+    Any bare 10-digit number starting 6-9 reads as a phone, an order or PNR number too: text cannot
+    tell them apart. Numbers inside a link (http(s)://…, www.…) are left alone, so a meeting link
+    keeps working."""
+    if not hidden & _IN_TEXT.keys():
+        return text
+    # Odd parts are links: their numbers stay.
+    parts = _LINKS.split(text)
     for key, found in _IN_TEXT.items():
         if key in hidden:
-            text = found.sub(HIDDEN_WORDS[key], text)
-    return text
+            parts = [
+                part if i % 2 and key in _NUMBERS else found.sub(HIDDEN_WORDS[key], part)
+                for i, part in enumerate(parts)
+            ]
+    return "".join(parts)
+
+
+def scrubbed_column(column: Any, hidden: frozenset[str]) -> Any:
+    """`column` as `scrub_text` reads it, in Postgres (the same patterns; a word boundary is \\y,
+    and a number in a link is skipped by a look-behind instead of splitting)."""
+    for key, found in _IN_TEXT.items():
+        if key in hidden:
+            postgres = found.pattern.replace(r"\b", r"\y")
+            if key in _NUMBERS:
+                postgres = f"(?<!{_LINK})(?:{postgres})"
+            column = func.regexp_replace(column, postgres, HIDDEN_WORDS[key], "g")
+    return column
 
 
 def text_like(column: Any, pattern: str) -> ColumnElement[bool]:
     """`column ILIKE pattern` on the text as the asker reads it (`scrub_text`), so a search never
-    finds a figure hidden from them."""
-    hidden = current().hidden
-    for key, found in _IN_TEXT.items():
-        if key in hidden:
-            flags = "gi" if found.flags & re.IGNORECASE else "g"
-            # Postgres writes a word boundary as \y.
-            postgres = found.pattern.replace(r"\b", r"\y")
-            column = func.regexp_replace(column, postgres, HIDDEN_WORDS[key], flags)
+    finds a figure hidden from them. The plain match comes first, so a trigram index still picks
+    the rows and only those are scrubbed."""
+    hidden = current().hidden & _IN_TEXT.keys()
     matched: ColumnElement[bool] = column.ilike(pattern)
+    if hidden:
+        matched = and_(matched, scrubbed_column(column, frozenset(hidden)).ilike(pattern))
     return matched
 
 
@@ -691,8 +722,10 @@ SESSION_POLICY = "crm_field_policy"
 
 @event.listens_for(Session, "before_flush")
 def keep_stored_text(session: Session, _context: Any, _instances: Any) -> None:
-    """A text column changed to text as its writer was shown it (`as_shown`) keeps what it had,
-    whatever the form or route that sent it back."""
+    """A text column changed to text carrying what a hidden field reads as (`as_shown`), on any
+    form or route: sent back exactly as its writer was shown it (`scrub_text`), it keeps what it
+    had; changed, it is refused (422), since saving it would put the markers in place of the
+    figures. Text with no marker is the writer's own and is saved."""
     policy = session.info.get(SESSION_POLICY)
     if policy is None or not policy.hidden:
         return
@@ -702,9 +735,27 @@ def keep_stored_text(session: Session, _context: Any, _instances: Any) -> None:
             history = state.attrs[attr.key].history
             if not (history.added and history.deleted):
                 continue
-            sent = history.added[0]
-            if isinstance(sent, str) and as_shown(sent, policy.hidden):
-                setattr(row, attr.key, history.deleted[0])
+            sent, stored = history.added[0], history.deleted[0]
+            if not (isinstance(sent, str) and as_shown(sent, policy.hidden)):
+                continue
+            if (
+                isinstance(stored, str)
+                and sent.strip() == scrub_text(stored, policy.hidden).strip()
+            ):
+                setattr(row, attr.key, stored)
+                continue
+            raise hidden_text_refused(attr.key)
+
+
+def hidden_text_refused(name: str) -> ApiError:
+    """A changed text that still carries a hidden field's marker (`keep_stored_text`)."""
+    return ApiError(
+        "text_has_hidden_values",
+        f"{name.replace('_', ' ').capitalize()}: this text contains hidden values, so it can't "
+        "be edited here. Ask someone who can see them.",
+        422,
+        detail={"field": name},
+    )
 
 
 def contact_label(name: str | None, phone: str | None, email: str | None, fallback: str) -> str:

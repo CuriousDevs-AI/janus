@@ -739,6 +739,68 @@ async def test_hidden_figures_in_text_read_the_same_everywhere_and_are_never_sav
     theirs = (await client.get(f"/v1/deals/{deal.json()['id']}", headers=owner.headers)).json()
     assert theirs["name"] == "Order ₹99,000 Gupta"
 
+    # Changed but still carrying a hidden marker: refused, naming the field, and nothing of that
+    # save is kept (not the due date either); the Owner's text stays.
+    tid, did = task.json()["id"], deal.json()["id"]
+    contact = (await client.get(f"/v1/leads/{lid}", headers=admin)).json()["customerId"]
+    await client.patch(
+        f"/v1/contacts/{contact}", headers=owner.headers, json={"company": "Iyer 9811177709 Pvt"}
+    )
+    # An open lead (the first one is now a deal).
+    other = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "text-2"},
+        json={"name": "Shah Mills", "phone": "+919811177705", "requirement": need},
+    )
+    assert other.status_code == 201, other.text
+    partial = [
+        (
+            "PATCH",
+            f"/v1/activities/{tid}",
+            {"subject": seen["subject"] + " - urgent", "dueAt": "2026-12-22T04:30:00Z"},
+            "subject",
+        ),
+        ("PATCH", f"/v1/activities/{tid}", {"description": shown + " after 5pm"}, "description"),
+        (
+            "PATCH",
+            f"/v1/leads/{other.json()['id']}",
+            {"requirement": shown + "; needs 20 rolls"},
+            "requirement",
+        ),
+        (
+            "PUT",
+            f"/v1/deals/{did}",
+            {
+                "name": detail["deal"]["name"] + " (revised)",
+                "stage": "qualified",
+                "version": theirs["version"],
+            },
+            "name",
+        ),
+        ("PATCH", f"/v1/contacts/{contact}", {"company": "Iyer (phone hidden) Pvt Ltd"}, "company"),
+    ]
+    for method, url, body, field in partial:
+        refused = await client.request(method, url, headers=admin, json=body)
+        assert refused.status_code == 422, (url, refused.text)
+        error = refused.json()["error"]
+        assert error["code"] == "text_has_hidden_values" and error["detail"] == {"field": field}
+        assert "contains hidden values" in error["message"]
+    mine = (await client.get(f"/v1/activities/{tid}", headers=owner.headers)).json()
+    assert (mine["subject"], mine["description"]) == ("Collect PO (₹2,40,000)", need)
+    assert mine["dueAt"].startswith("2026-12-21")
+    assert (await client.get(f"/v1/leads/{other.json()['id']}", headers=owner.headers)).json()[
+        "requirement"
+    ] == need
+    theirs = (await client.get(f"/v1/deals/{did}", headers=owner.headers)).json()
+    assert (theirs["name"], theirs["stage"]) == ("Order ₹99,000 Gupta", "new")
+    company = (await client.get(f"/v1/contacts/{contact}", headers=owner.headers)).json()["company"]
+    assert company == "Iyer 9811177709 Pvt"
+    # Written over in full (no marker), the Admin's own text is saved.
+    fresh = await client.patch(
+        f"/v1/activities/{tid}", headers=admin, json={"subject": "Fresh subject"}
+    )
+    assert fresh.status_code == 200 and fresh.json()["subject"] == "Fresh subject", fresh.text
+
     # Only what is hidden goes: with Email alone hidden, figures and phones read as typed.
     put = await client.put(
         f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
@@ -747,3 +809,43 @@ async def test_hidden_figures_in_text_read_the_same_everywhere_and_are_never_sav
     )
     assert put.status_code == 200, put.text
     assert (await client.get(f"/v1/leads/{lid}", headers=admin)).json()["requirement"] == need
+
+
+# Typed text and what it reads as with Deal value and Phone hidden (T-crm-sales-116 retest).
+READS = [
+    ("RS-485 cable 200 m", "RS-485 cable 200 m"),
+    ("rs 232 adaptor", "rs 232 adaptor"),
+    ("HSN 52081190 cotton", "HSN 52081190 cotton"),
+    ("Pin 560001, sizes 6 8 10 12 14 16", "Pin 560001, sizes 6 8 10 12 14 16"),
+    ("Budget ₹2,50,000 or Rs. 3 lakh", "Budget ₹ (hidden) or ₹ (hidden)"),
+    ("INR 45000 and Rs 1,200/m", "₹ (hidden) and ₹ (hidden)/m"),
+    ("Mrs 5 visits", "Mrs 5 visits"),
+    ("https://zoom.us/j/9123456780?pwd=abc", "https://zoom.us/j/9123456780?pwd=abc"),
+    ("www.shop.in/p/₹999 and ₹999", "www.shop.in/p/₹999 and ₹ (hidden)"),
+    ("Call 9811177702", "Call (phone hidden)"),
+    ("+91 98111 77702, 91-9811177702", "(phone hidden), (phone hidden)"),
+    (
+        "Phone 098111 77702 / 98-111-77702 / 9811 177 702",
+        "Phone (phone hidden) / (phone hidden) / (phone hidden)",
+    ),
+    ("Ref 98765-43210", "Ref (phone hidden)"),
+    # A bare 10-digit number starting 6-9 reads as a phone: text cannot tell it from one.
+    ("PO 8012345678 Kanpur", "PO (phone hidden) Kanpur"),
+    ("9811177702123", "9811177702123"),
+]
+
+
+async def test_hidden_figures_in_text_are_found_alike_in_python_and_postgres(
+    admin_engine: AsyncEngine,
+) -> None:
+    from sqlalchemy import literal, select
+
+    from janus_api.crm.field_security import scrub_text, scrubbed_column
+
+    hidden = frozenset({"amount", "phone"})
+    for typed, reads in READS:
+        assert scrub_text(typed, hidden) == reads, typed
+    async with admin_engine.connect() as db:
+        for typed, reads in READS:
+            in_sql = await db.scalar(select(scrubbed_column(literal(typed), hidden)))
+            assert in_sql == reads, typed

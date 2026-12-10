@@ -845,11 +845,16 @@ async def update_activity(
 
     fields = data.model_fields_set
     hidden = field_security.current().hidden
+    shown = dict(zip(("subject", "description"), field_security.task_text(a, hidden), strict=True))
     for key in ("subject", "description"):
         sent = getattr(data, key) if key in fields else None
-        # Text as this person was shown it, sent back with the form, keeps the stored text, and
-        # so does the stored text sent back unchanged (the form sends both with every edit).
-        if sent is None or field_security.as_shown(sent, hidden) or sent.strip() == getattr(a, key):
+        # The stored text, or the text as this person is shown it, sent back unchanged keeps the
+        # stored text (the form sends both with every edit). A changed text still carrying a
+        # hidden marker is refused at flush (`field_security.keep_stored_text`).
+        if sent is None or sent.strip() in (
+            getattr(a, key),
+            field_security.scrub_text(shown[key], hidden),
+        ):
             continue
         setattr(a, key, sent.strip())
         if a.owner_hidden_text and key in a.owner_hidden_text:
