@@ -278,14 +278,37 @@ async def test_history_says_what_happened_in_words(
     ).json()
     path = f"/v1/activities/{made['id']}"
     await client.patch(path, headers=owner.headers, json={"priority": "high"})
+    # The edit form sends every field: saved unchanged, nothing is recorded; with only the date
+    # moved, only that.
+    task = (await client.get(path, headers=owner.headers)).json()
+    sent = ("subject", "description", "outcome", "durationSeconds", "dueAt", "allDay")
+    form = {k: task[k] for k in (*sent, "priority", "location", "remindAt")}
+    for body in (form, {**form, "dueAt": _at(5)}):
+        saved = await client.patch(path, headers=owner.headers, json=body)
+        assert saved.status_code == 200, saved.text
     await client.post(
         f"{path}/reschedule", headers=owner.headers, json={"dueAt": _at(26), "allDay": False}
     )
     await client.post(f"{path}/complete", headers=owner.headers, json={"outcome": "connected"})
     texts = [h["text"] for h in (await client.get(f"{path}/history", headers=owner.headers)).json()]
-    assert texts[0] == "Marked done (connected)"
-    assert texts[1].startswith("Moved from ") and texts[2] == "Changed priority"
-    assert texts[-1] == "Created"
+    assert texts == [
+        "Marked done (connected)",
+        texts[1],
+        "Changed due time",
+        "Changed priority",
+        "Created",
+    ]
+    assert texts[1].startswith("Moved from ")
+    # The audit log says what changed in words.
+    trail = (await client.get("/v1/audit/events?area=sales", headers=owner.headers)).json()
+    changed = [
+        d["value"]
+        for e in trail["events"]
+        if e["action"] == "activity.updated"
+        for d in e["details"]
+        if d["label"] == "What changed"
+    ]
+    assert changed == ["due at", "priority"]
     assert (await client.get(f"{path}/history", headers=rep)).status_code == 404
 
 

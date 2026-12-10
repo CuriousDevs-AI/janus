@@ -242,7 +242,8 @@ def _label(key: str) -> str:
 def _value(key: str, value: Any) -> str:
     if isinstance(value, bool):
         return "Yes" if value else "No"
-    text_value = str(value)
+    # A list (activity.updated "fields") reads as words, not as its Python form.
+    text_value = ",".join(map(str, value)) if isinstance(value, list) else str(value)
     if key == "type" and text_value in WORKSPACE_NAMES:
         return WORKSPACE_NAMES[text_value]
     if key == "store" and text_value in STORES:

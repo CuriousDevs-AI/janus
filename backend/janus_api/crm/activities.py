@@ -831,6 +831,22 @@ async def create_activity(
     return out
 
 
+# What an edit may change: its name in the API (and in `activity.updated`) and its column.
+_COLUMNS = {
+    "subject": "subject",
+    "description": "description",
+    "dueAt": "due_at",
+    "allDay": "all_day",
+    "priority": "priority",
+    "outcome": "outcome",
+    "durationSeconds": "duration_seconds",
+    "remindAt": "remind_at",
+    "location": "location",
+    "contactId": "contact_id",
+    "assignedTo": "assigned_to",
+}
+
+
 async def update_activity(
     db: AsyncSession,
     tenant_id: int,
@@ -846,6 +862,7 @@ async def update_activity(
     fields = data.model_fields_set
     hidden = field_security.current().hidden
     shown = dict(zip(("subject", "description"), field_security.task_text(a, hidden), strict=True))
+    before = {name: getattr(a, column) for name, column in _COLUMNS.items()}
     for key in ("subject", "description"):
         sent = getattr(data, key) if key in fields else None
         # The stored text, or the text as this person is shown it, sent back unchanged keeps the
@@ -872,7 +889,8 @@ async def update_activity(
     if "durationSeconds" in fields:
         a.duration_seconds = data.durationSeconds
     if "remindAt" in fields:
-        a.remind_at, a.reminded_at = data.remindAt, None
+        if data.remindAt != a.remind_at:
+            a.remind_at, a.reminded_at = data.remindAt, None
     elif "dueAt" in fields:
         _follow_due(a, old_due)
     if a.completed_at is None:
@@ -893,17 +911,19 @@ async def update_activity(
         a.assigned_to = new_assignee
 
     await db.flush()
-    record(
-        db,
-        "activity.updated",
-        user_id=user_id,
-        tenant_id=tenant_id,
-        details={"activity_id": a.id, "fields": list(fields)},
-    )
-    await calendar_changed(db, tenant_id, a.id)
-
-    if a.lead_id and a.source == "follow_up":
-        await _sync_lead_follow_up(db, tenant_id, a.lead_id)
+    # Only what the save changed (text sent back as shown is kept at flush); nothing, no record.
+    changed = [name for name, column in _COLUMNS.items() if getattr(a, column) != before[name]]
+    if changed:
+        record(
+            db,
+            "activity.updated",
+            user_id=user_id,
+            tenant_id=tenant_id,
+            details={"activity_id": a.id, "fields": changed},
+        )
+        await calendar_changed(db, tenant_id, a.id)
+        if a.lead_id and a.source == "follow_up":
+            await _sync_lead_follow_up(db, tenant_id, a.lead_id)
 
     out = await _enrich(db, a)
     if handed_over:
