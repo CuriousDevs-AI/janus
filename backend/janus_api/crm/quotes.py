@@ -35,7 +35,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import crm_access, deal_items, deals, price_books, schemas
 from janus_api.crm import quote_schemas as qs
-from janus_api.crm.field_security import text_like
+from janus_api.crm.field_security import current, kept_among, kept_text, text_like
 from janus_api.crm.models import Contact, CrmAccount, CrmProduct, Deal, Lead
 from janus_api.crm.quote_models import (
     CrmQuote,
@@ -1144,6 +1144,24 @@ async def _line_rows(
     return rows
 
 
+def _keep_stored_text(
+    data: qs.QuoteUpdateIn, quote: CrmQuote, old: list[CrmQuoteItem], hidden: frozenset[str]
+) -> None:
+    """The parties (JSON) and lines (saved as new rows) are not text columns of a saved row, so
+    `field_security.keep_stored_text` does not see them: text of theirs sent back as shown keeps
+    the stored text here, and changed text with a hidden marker is refused."""
+    for sent, stored in ((data.billTo, quote.bill_to), (data.shipTo, quote.ship_to)):
+        if sent is not None:
+            for key, value in sent:
+                if isinstance(value, str):
+                    setattr(sent, key, kept_text(key, value, (stored or {}).get(key), hidden))
+    for line in data.lines:
+        line.description = kept_among(
+            "description", line.description, [r.description for r in old], hidden
+        )
+        line.details = kept_among("details", line.details, [r.details or "" for r in old], hidden)
+
+
 async def _replace_rows(db: AsyncSession, quote: CrmQuote, rows: list[CrmQuoteItem]) -> None:
     for old in await lines_of(db, quote):
         await db.delete(old)
@@ -1168,6 +1186,8 @@ async def update_quote(
     _check_validity(data.validUntil)
     settings = await settings_of(db, quote.tenant_id)
     seller = await seller_info(db, quote.tenant_id)
+    if hidden := current().hidden:
+        _keep_stored_text(data, quote, await lines_of(db, quote), hidden)
     quote.title = data.title.strip()
     quote.valid_until = data.validUntil
     quote.notes, quote.terms = data.notes, data.terms

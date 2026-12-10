@@ -19,7 +19,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
-from janus_api.crm.field_security import safe_sort, searchable, text_like
+from janus_api.crm.field_security import current, kept_text, safe_sort, searchable, text_like
 from janus_api.crm.models import Activity, Contact, Deal, DealHistory, DealItem, DealSplit, Lead
 from janus_api.crm.service import set_lost
 
@@ -532,6 +532,8 @@ async def apply_update(
                 "This deal's value comes from its pricing. Change the pricing lines to change it.",
                 422,
             )
+    # A name sent back as shown is the stored name (`kept_text`), so it is no change.
+    data.name = kept_text("name", data.name, deal.name, current().hidden)
     before = (
         deal.name,
         deal.amount,

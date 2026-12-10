@@ -899,6 +899,162 @@ async def test_hidden_figures_in_text_read_the_same_everywhere_and_are_never_sav
     assert (await client.get(f"/v1/leads/{lid}", headers=admin)).json()["requirement"] == need
 
 
+async def test_text_sent_back_as_shown_is_the_stored_text_for_all_a_save_does(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    """Decided as the value is taken in, not at flush: no company link, history line, audit
+    detail or quote line made in the same save ever reads the markers."""
+    owner = await signup(client, mailbox)
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    put = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "hidden"}},
+    )
+    assert put.status_code == 200, put.text
+    company, need = "Iyer 9123456789 Pvt", "Call 98111 77702, budget ₹2,50,000"
+    lead = await _lead(client, owner.headers, "Iyer", "9000033331")
+    cid = lead["customerId"]
+    made = await client.patch(
+        f"/v1/contacts/{cid}", headers=owner.headers, json={"company": company}
+    )
+    assert made.status_code == 200, made.text
+    account = made.json()["accountId"]
+    deal = await _deal(client, owner.headers, lead["id"], "99000")
+    named = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=owner.headers,
+        json={"name": "Order ₹99,000 Iyer", "version": deal["version"]},
+    )
+    assert named.status_code == 200, named.text
+    other = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "as-shown-2"},
+        json={
+            "name": "Shah 9811177705",
+            "phone": "+919811177705",
+            "company": "Shah 9811177706 Mills",
+            "requirement": need,
+        },
+    )
+    assert other.status_code == 201, other.text
+
+    # The customer: only the name changes; the company sent back as shown keeps its account.
+    seen = (await client.get(f"/v1/contacts/{cid}", headers=admin)).json()
+    assert seen["company"] == "Iyer (phone hidden) Pvt"
+    saved = await client.patch(
+        f"/v1/contacts/{cid}", headers=admin, json={"name": "Iyer R", "company": seen["company"]}
+    )
+    assert saved.status_code == 200, saved.text
+    mine = (await client.get(f"/v1/contacts/{cid}", headers=owner.headers)).json()
+    assert (mine["name"], mine["company"], mine["accountId"]) == ("Iyer R", company, account)
+    # The company keeps its name, as typed; no other company is made.
+    renamed = await client.patch(
+        f"/v1/accounts/{account}", headers=admin, json={"name": seen["company"]}
+    )
+    assert renamed.status_code == 200, renamed.text
+    companies = (await client.get("/v1/accounts", headers=owner.headers)).json()
+    assert sorted(c["name"] for c in companies) == [company, "Shah 9811177706 Mills"]
+
+    # The deal: a stage-only save records no rename.
+    theirs = (await client.get(f"/v1/deals/{deal['id']}", headers=admin)).json()
+    staged = await client.put(
+        f"/v1/deals/{deal['id']}",
+        headers=admin,
+        json={"name": theirs["name"], "stage": "qualified", "version": theirs["version"]},
+    )
+    assert staged.status_code == 200, staged.text
+    # The lead: name, company and requirement sent back as shown with a new stage.
+    shown = (await client.get(f"/v1/leads/{other.json()['id']}", headers=admin)).json()
+    moved = await client.patch(
+        f"/v1/leads/{other.json()['id']}",
+        headers=admin,
+        json={
+            "name": shown["contactName"],
+            **{k: shown[k] for k in ("company", "requirement")},
+            "stage": "contacted",
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    async with admin_engine.connect() as db:
+        details = (
+            await db.scalars(
+                text(
+                    "SELECT details::text FROM audit_log WHERE action IN"
+                    " ('deal.updated', 'lead.updated', 'contact.updated', 'account.updated')"
+                    " AND user_id = (SELECT id FROM users WHERE email = 'admin@example.com')"
+                )
+            )
+        ).all()
+        history = (
+            await db.scalars(text("SELECT field FROM crm_deal_history WHERE field = 'name'"))
+        ).all()
+        hidden = await db.scalar(
+            text("SELECT count(*) FROM crm_accounts WHERE name LIKE '%hidden%'")
+        )
+    assert details and not [d for d in details if "hidden" in d], details
+    assert not [d for d in details if "from_name" in d or "from_requirement" in d], details
+    assert len(history) == 1 and hidden == 0  # the Owner's own rename only
+    mine = (await client.get(f"/v1/leads/{other.json()['id']}", headers=owner.headers)).json()
+    assert (mine["contactName"], mine["requirement"], mine["stage"]) == (
+        "Shah 9811177705",
+        need,
+        "contacted",
+    )
+
+    # A quote saved whole: its bill-to and its lines (new rows) keep the stored text too.
+    allow = await client.put(
+        f"/v1/field-access/{await _role_id(client, owner.headers, 'admin')}",
+        headers=owner.headers,
+        json={"fields": {"phone": "hidden", "amount": "edit"}},
+    )
+    assert allow.status_code == 200, allow.text
+    item = await client.post(
+        f"/v1/deals/{deal['id']}/items",
+        headers=owner.headers,
+        json={
+            "description": "Racks, call 9811177702",
+            "unitPrice": "1250",
+            "quantity": "1",
+            "gstRate": 18,
+            "hsn": "9403",
+        },
+    )
+    assert item.status_code == 201, item.text
+    quote = await client.post(
+        f"/v1/deals/{deal['id']}/quote", headers=owner.headers, json={"sameState": True}
+    )
+    assert quote.status_code == 201, quote.text
+    url = f"/v1/quotes/{quote.json()['id']}"
+    q = (await client.get(url, headers=admin)).json()
+    [line] = q["items"]
+    assert line["description"] == "Racks, call (phone hidden)"
+    body = {
+        "lockVersion": q["lockVersion"],
+        "title": "Racks",
+        "billTo": {k: v for k, v in q["billTo"].items() if k != "stateCode" and v is not None},
+        "lines": [
+            {
+                "description": line["description"],
+                "quantity": line["quantity"],
+                "unitPrice": line["unitPrice"],
+                "gstRate": int(float(line["gstRate"])),
+                "hsn": line["hsn"],
+            }
+        ],
+    }
+    assert (await client.put(url, headers=admin, json=body)).status_code == 200
+    q = (await client.get(url, headers=owner.headers)).json()
+    assert q["items"][0]["description"] == "Racks, call 9811177702"
+    assert q["billTo"]["company"] == company
+    body["lockVersion"] = q["lockVersion"]
+    body["lines"][0]["description"] += " - urgent"
+    refused = await client.put(url, headers=admin, json=body)
+    assert refused.status_code == 422, refused.text
+
+
 # Typed text and what it reads as with Deal value and Phone hidden (T-crm-sales-116 retest).
 READS = [
     ("RS-485 cable 200 m", "RS-485 cable 200 m"),
@@ -920,6 +1076,9 @@ READS = [
     # A bare 10-digit number starting 6-9 reads as a phone: text cannot tell it from one.
     ("PO 8012345678 Kanpur", "PO (phone hidden) Kanpur"),
     ("9811177702123", "9811177702123"),
+    ("Call 9811177702 9811177703", "Call (phone hidden) (phone hidden)"),
+    ("Call 98111 77702 12 rolls", "Call (phone hidden) 12 rolls"),
+    ("98111 777021", "98111 777021"),
 ]
 
 

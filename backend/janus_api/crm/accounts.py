@@ -19,7 +19,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import schemas
 from janus_api.crm.crm_access import CrmScope
-from janus_api.crm.field_security import searchable, text_like
+from janus_api.crm.field_security import current, kept_text, searchable, text_like
 from janus_api.crm.models import Contact, CrmAccount, Deal, Lead
 
 
@@ -231,7 +231,9 @@ async def update_account(
     check_billing(data)
     sent = data.model_fields_set
     if "name" in sent and data.name:
-        key = name_key(data.name)
+        # A name sent back as shown keeps the stored one, and so its key.
+        name = kept_text("name", " ".join(data.name.split()), account.name, current().hidden)
+        key = name_key(name)
         clash = await db.scalar(
             select(CrmAccount.id).where(
                 CrmAccount.tenant_id == scope.tenant_id,
@@ -241,7 +243,7 @@ async def update_account(
         )
         if clash is not None:
             raise ApiError("account_exists", "Another company already has this name.", 409)
-        account.name, account.name_key = " ".join(data.name.split()), key
+        account.name, account.name_key = name, key
         # People's company text follows the account's name.
         for contact in await db.scalars(
             select(Contact).where(

@@ -57,7 +57,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import inspect as inspect_row
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Mapper, mapped_column
 from starlette.concurrency import run_in_threadpool
 
 from janus_api.auth.service import Actor
@@ -636,9 +636,9 @@ _MONEY = re.compile(
     r"(?:₹\s?|\b[Ii][Nn][Rr]\s?|\bR[Ss]\.\s?|\bRs\s)-?\d[\d,]*(?:\.\d+)?"
     r"(?:\s?(?:[Ll]akhs?|[Cc]rores?|[Cc]r|L|K|k)\b)?"
 )
-_PHONE = re.compile(
-    r"(?<!\d)(?:\+?91[\s-]?|0)?(?=[6-9](?:[\s-]?\d){9}(?![\s-]?\d))[6-9]\d+(?:[\s-]\d{2,})*"
-)
+# Ten digits from 6-9, in groups of two or more split by one space or hyphen; what follows may be
+# another number ("9811177702 9811177703", "98111 77702 12 rolls"), not another digit.
+_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9](?:(?:(?<=\d\d)[\s-](?=\d\d))?\d){9}(?!\d)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _GSTIN = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 _LINK = r"(?:https?://|www\.)\S*"
@@ -733,27 +733,37 @@ def task_text_column(activity: Any, part: Literal["subject", "description"]) -> 
 SESSION_POLICY = "crm_field_policy"
 
 
-@event.listens_for(Session, "before_flush")
-def keep_stored_text(session: Session, _context: Any, _instances: Any) -> None:
-    """A text column changed to text carrying what a hidden field reads as (`as_shown`), on any
-    form or route: sent back exactly as its writer was shown it (`scrub_text`), it keeps what it
-    had; changed, it is refused (422), since saving it would put the markers in place of the
-    figures. Text with no marker is the writer's own and is saved."""
-    policy = session.info.get(SESSION_POLICY)
-    if policy is None or not policy.hidden:
-        return
-    for row in session.dirty:
-        state = inspect_row(row)
-        for attr in state.mapper.column_attrs:
-            history = state.attrs[attr.key].history
-            if not (history.added and history.deleted):
-                continue
-            sent, stored = history.added[0], history.deleted[0]
-            if not isinstance(sent, str):
-                continue
-            kept = kept_text(attr.key, sent, stored, policy.hidden)
-            if kept is not sent:
-                setattr(row, attr.key, kept)
+def keep_stored_text(target: Any, value: Any, oldvalue: Any, initiator: Any) -> Any:
+    """A text column of a saved row set to text carrying what a hidden field reads as (`as_shown`),
+    on any form or route: sent back exactly as its writer was shown it, it keeps what it had;
+    changed, it is refused (422), since saving it would put the markers in place of the figures
+    (`kept_text`). Decided as the value is set, so nothing later in the request (company links,
+    history, audit, duplicate checks, webhooks) ever reads the markers. Text with no marker is the
+    writer's own and is saved; so is any text of a new row."""
+    if not isinstance(value, str):
+        return value
+    state = inspect_row(target)
+    policy = state.session.info.get(SESSION_POLICY) if state.session is not None else None
+    if policy is None or not policy.hidden or state.key is None:
+        return value
+    # Not loaded (`NO_VALUE`): nothing to compare with, so a marker is refused.
+    return kept_text(
+        initiator.key, value, oldvalue if isinstance(oldvalue, str) else None, policy.hidden
+    )
+
+
+def _watch_text(mapper: Mapper[Any], cls: type) -> None:
+    for attr in mapper.column_attrs:
+        if isinstance(attr.columns[0].type, String):
+            column = getattr(cls, attr.key)
+            if not event.contains(column, "set", keep_stored_text):
+                event.listen(column, "set", keep_stored_text, retval=True)
+
+
+# Every text column, of the models mapped so far and of those mapped later.
+event.listen(Mapper, "after_mapper_constructed", _watch_text)
+for _mapper in Base.registry.mappers:
+    _watch_text(_mapper, _mapper.class_)
 
 
 def kept_text(
@@ -772,6 +782,16 @@ def kept_text(
     elif sent == shown:
         return stored
     raise hidden_text_refused(name, label)
+
+
+def kept_among(name: str, sent: str, stored: list[str], hidden: frozenset[str]) -> str:
+    """`kept_text` for text saved as a new row in place of old ones (quote lines): compared with
+    the old text it reads the same as, if any."""
+    if not as_shown(sent, hidden):
+        return sent
+    shown = sent.strip()
+    match = next((t for t in stored if scrub_text(t, hidden).strip() == shown), None)
+    return str(kept_text(name, sent, match, hidden))
 
 
 def hidden_text_refused(name: str, label: str | None = None) -> ApiError:

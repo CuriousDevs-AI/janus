@@ -401,8 +401,12 @@ async def patch(
     seq = await load(db, who, sequence_id, lock=True)
     _require_edit(who, seq)
     changed: list[str] = []
-    if data.name is not None and data.name != seq.name:
-        seq.name, changed = data.name, [*changed, "name"]
+    if data.name is not None:
+        name = field_security.kept_text(
+            "name", data.name, seq.name, field_security.current().hidden
+        )
+        if name != seq.name:
+            seq.name, changed = name, [*changed, "name"]
     if data.description is not None:
         seq.description, changed = data.description.strip() or None, [*changed, "description"]
     if data.visibility is not None and data.visibility != seq.visibility:

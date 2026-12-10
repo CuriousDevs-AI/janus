@@ -293,9 +293,11 @@ async def capture(
             # A person typing the lead in means it: their name and company win.
             for field, typed in (("name", data.name), ("company", data.company)):
                 before = getattr(contact, field) or ""
-                if typed and typed != before:
-                    renamed |= {f"from_{field}": before, f"to_{field}": typed}
+                if typed:
+                    # Set first: text sent back as shown keeps the stored text (`keep_stored_text`).
                     setattr(contact, field, typed)
+                    if getattr(contact, field) != before:
+                        renamed |= {f"from_{field}": before, f"to_{field}": getattr(contact, field)}
         else:
             # A form, file or chat only fills gaps; a repeat enquiry ("Asha") never overwrites a
             # name or company the team already has for this customer.
