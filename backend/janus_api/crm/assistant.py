@@ -1110,12 +1110,9 @@ async def ask(
     report = answer.report if answer is not None else None
     if report is None and not found.drafts:
         report = await reports.from_agent(db, c, found.looked)
+    text = without_table(found.text) if report is not None else found.text
     if proposals:
-        text = acts.ready_to_approve(proposals)
-    elif report is not None:
-        text = without_table(found.text)
-    else:
-        text = found.text
+        text = acts.with_proposals(text, proposals)
     return Answer(
         text,
         intent,
