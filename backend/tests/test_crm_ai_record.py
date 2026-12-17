@@ -447,6 +447,33 @@ async def test_when_a_record_was_created_is_said_on_the_company_clock(
     rules = (await client.post(url, headers=rep, json=question)).json()
     assert rules["mode"] == "rules"
     assert rules["answer"] == "This lead was created on 9 Dec 2026, 12:30 am."
+    # Only a question about this record's creation gets its date; advice or another thing it
+    # names gets the rules reply.
+    for asked, about_it in (
+        ("When did this lead come in?", True),
+        ("Yeh lead kab aaya?", True),
+        ("When should I create a deal for this?", False),
+        ("When was the customer created?", False),
+        ("When was the invoice created?", False),
+        ("When was the task for this lead created?", False),
+    ):
+        said = (await client.post(url, headers=rep, json={"question": asked})).json()
+        assert said["mode"] == "rules", (asked, said)
+        assert said["answer"].startswith("This lead was created on") is about_it, (asked, said)
+        assert about_it or "Without an AI key" in said["answer"], (asked, said)
+    made = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=rep,
+        json={"name": "Cotton bales", "amount": "50000", "stage": "qualified"},
+    )
+    assert made.status_code == 200, made.text
+    on_deal = f"{BASE}/deal/{made.json()['id']}/ask"
+    for asked, about_it in (
+        ("When was this deal created?", True),
+        ("When was the lead created?", False),
+    ):
+        said = (await client.post(on_deal, headers=rep, json={"question": asked})).json()
+        assert said["answer"].startswith("This deal was created on") is about_it, (asked, said)
 
     sent: list[dict[str, Any]] = []
 
