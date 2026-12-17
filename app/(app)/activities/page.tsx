@@ -375,6 +375,7 @@ export default function ActivitiesPage() {
             counts={counts}
             focus={focusBucket}
             selected={canWrite ? selected : null}
+            canReopen={canWrite}
             onSelect={(id) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; })}
             showDone={showDone || focusBucket === "done"}
             onShowDone={() => setShowDone(true)}
@@ -918,6 +919,7 @@ function MyDayView({
   counts,
   focus,
   selected,
+  canReopen,
   onSelect,
   showDone,
   onShowDone,
@@ -933,6 +935,8 @@ function MyDayView({
   focus: string;
   /** Ticked activities for a change to many at once; null when this person cannot change them. */
   selected: Set<string> | null;
+  /** Reopen is the server's leads:write rule: the list holds only tasks this person may see. */
+  canReopen: boolean;
   onSelect: (id: string) => void;
   showDone: boolean;
   onShowDone: () => void;
@@ -1027,7 +1031,7 @@ function MyDayView({
           ) : (
             <div className="space-y-1.5">
               {bucketData.withdrawn.data.map((a) => (
-                <WithdrawnRow key={a.id} activity={a} canReopen={selected !== null} onReopened={onComplete} />
+                <WithdrawnRow key={a.id} activity={a} canReopen={canReopen} onReopened={onComplete} />
               ))}
               <LoadMore state={bucketData.withdrawn} shown={bucketData.withdrawn.data.length} />
             </div>
