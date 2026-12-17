@@ -5,9 +5,11 @@ security applies."""
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
+from janus_api.business import service
 from janus_api.business.models import AutomationExecution, AutomationWorkflow
 
 # A run that did not do its work: it failed, or a step was refused. Test runs have their own
@@ -36,8 +38,21 @@ async def pending_workflow_runs(db: AsyncSession, tenant_id: int) -> int:
     return int(count or 0)
 
 
-async def failed_runs(db: AsyncSession, tenant_id: int, since: datetime) -> list[FailedRuns]:
-    """Runs that failed since then, by workflow, the most first, counted in the database."""
+async def seen_by(db: AsyncSession, tenant_id: int, user_id: int) -> ColumnElement[bool]:
+    """The workflows a person sees on the Workflows page: those made in no workspace in
+    particular, and those of the switched-on workspaces their permissions open."""
+    workspace_ids = await service.accessible_workspace_ids(db, tenant_id, user_id)
+    return or_(
+        AutomationWorkflow.workspace_id.is_(None),
+        AutomationWorkflow.workspace_id.in_(workspace_ids),
+    )
+
+
+async def failed_runs(
+    db: AsyncSession, tenant_id: int, user_id: int, since: datetime
+) -> list[FailedRuns]:
+    """Runs that failed since then, by workflow, the most first, counted in the database. Only
+    the workflows this person sees: a run's name and error can name records and people."""
     rows = (
         await db.execute(
             select(
@@ -51,6 +66,7 @@ async def failed_runs(db: AsyncSession, tenant_id: int, since: datetime) -> list
                 AutomationExecution.tenant_id == tenant_id,
                 AutomationExecution.status.in_(FAILED),
                 AutomationExecution.created_at >= since,
+                await seen_by(db, tenant_id, user_id),
             )
             .group_by(AutomationExecution.workflow_id, AutomationWorkflow.name)
             .order_by(func.count(AutomationExecution.id).desc(), AutomationWorkflow.name)
