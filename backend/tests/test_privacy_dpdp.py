@@ -269,6 +269,92 @@ async def test_erasure_anonymises_the_person_but_keeps_invoices(
     assert again.status_code == 409
 
 
+async def test_erasure_takes_the_person_off_their_support_tickets(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner, "Meera Shahqa", "9800004601", "meera@example.in")
+    contact = await _contact_id(admin_engine, lead["id"])
+    await _lead(client, owner, "Ravi Kumarqa", "9800004602", "ravi@example.in")
+
+    async def ticket(key: str, customer: str, subject: str, description: str) -> dict[str, Any]:
+        made = await client.post(
+            "/v1/support/tickets",
+            headers=owner.headers,
+            json={
+                "external_key": key,
+                "customer": customer,
+                "subject": subject,
+                "description": description,
+                "priority": "high",
+            },
+        )
+        assert made.status_code == 201, made.text
+        return dict(made.json())
+
+    linked = await ticket("s-1", "Meera Shahqa", "Meera cannot log in", "Call 98000 04601")
+    assert linked["contact_id"] == str(contact)
+    resolved = await client.post(
+        "/v1/support/tickets/s-1/resolve",
+        headers=owner.headers,
+        json={"reason": "Reset sent to meera@example.in"},
+    )
+    assert resolved.status_code == 200, resolved.text
+    # One on file from before tickets were linked: only its text names her.
+    await ticket("s-2", "MEERA SHAHQA", "Refund for the chair order", "My address is Pune")
+    await _sql(
+        admin_engine, "UPDATE support_tickets SET contact_id = NULL WHERE external_key = 's-2'"
+    )
+    await ticket("s-3", "Ravi Kumarqa", "Ravi wants a GST bill", "Same as last time")
+    # Another company's Meera Shahqa is not this one.
+    other = await signup(client, mailbox, "other@example.com")
+    theirs = await client.post(
+        "/v1/support/tickets",
+        headers=other.headers,
+        json={
+            "external_key": "o-1",
+            "customer": "Meera Shahqa",
+            "subject": "Hello there",
+            "priority": "low",
+        },
+    )
+    assert theirs.status_code == 201, theirs.text
+
+    rid = (
+        await _request(
+            client, owner, "erasure", contact, verified=True, requesterEmail="meera@example.in"
+        )
+    )["id"]
+    preview = await client.get(f"/v1/privacy/requests/{rid}/erasure-preview", headers=owner.headers)
+    items = {i["key"]: i for i in preview.json()["items"]}
+    assert items["support_tickets"]["count"] == 2
+    done = await client.post(
+        f"/v1/privacy/requests/{rid}/erase", headers=owner.headers, json={"confirm": "ERASE"}
+    )
+    assert done.status_code == 200 and done.json()["status"] == "completed", done.text
+
+    listed = await client.get("/v1/support/tickets", headers=owner.headers)
+    rows = {t["external_key"]: t for t in listed.json()}
+    assert rows["s-1"]["customer"] is None and rows["s-2"]["customer"] is None
+    assert rows["s-1"]["subject"] == "[erased] cannot log in"
+    assert rows["s-1"]["description"] is None and rows["s-2"]["description"] is None
+    assert rows["s-1"]["resolution"] == "Reset sent to [erased]"
+    assert rows["s-2"]["subject"] == "Refund for the chair order"
+    assert rows["s-1"]["number"] == "#1001" and rows["s-1"]["status"] == "resolved"
+    # Nothing finds her any more; the other customer and the other company keep theirs.
+    for q in ("shahqa", "meera"):
+        found = await client.get(f"/v1/support/tickets?q={q}", headers=owner.headers)
+        assert found.json() == [] and found.headers["X-Total-Count"] == "0"
+    assert rows["s-3"]["customer"] == "Ravi Kumarqa"
+    assert rows["s-3"]["description"] == "Same as last time"
+    assert [
+        t["external_key"]
+        for t in (await client.get("/v1/support/tickets?q=ravi", headers=owner.headers)).json()
+    ] == ["s-3"]
+    kept = await client.get("/v1/support/tickets?q=shahqa", headers=other.headers)
+    assert [t["customer"] for t in kept.json()] == ["Meera Shahqa"]
+
+
 async def test_erasure_reaches_a_task_filed_on_a_lead_that_was_since_deleted(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
@@ -377,6 +463,17 @@ async def test_access_export_holds_what_janus_has_about_the_person(
         headers=owner.headers,
         json={"purpose": "calls", "action": "granted"},
     )
+    ticket = await client.post(
+        "/v1/support/tickets",
+        headers=owner.headers,
+        json={
+            "external_key": "v-1",
+            "customer": "Vikram Iyer",
+            "subject": "Bill is wrong",
+            "priority": "low",
+        },
+    )
+    assert ticket.status_code == 201, ticket.text
     rid = (
         await _request(
             client,
@@ -402,6 +499,9 @@ async def test_access_export_holds_what_janus_has_about_the_person(
     assert [a["description"] for a in data["activities"]] == ["Prefers mornings"]
     assert len(data["leads"]) == 1
     assert data["consentHistory"][0]["purpose"] == "calls"
+    assert [(t["number"], t["subject"], t["customer"]) for t in data["supportTickets"]] == [
+        ("#1001", "Bill is wrong", "Vikram Iyer")
+    ]
     for key in ("messages", "calls", "activities", "invoices", "bookings", "deals"):
         assert isinstance(data[key], list)
     detail = (await client.get(f"/v1/privacy/requests/{rid}", headers=owner.headers)).json()
