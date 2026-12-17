@@ -172,8 +172,10 @@ async def create_lead(
     response: Response,
     idempotency_key: IdempotencyKey = None,
 ) -> Any:
-    """Adds a lead (a phone number or an email is needed). A phone or email of an existing
-    customer is refused with 409 `duplicate_contact_leads` unless `skipDuplicateCheck` is true."""
+    """Adds a lead (a phone number or an email is needed). A customer with open leads is
+    refused with 409 `duplicate_contact_leads` unless `skipDuplicateCheck` is true. A returning
+    customer (no open leads) gets a new lead; their stored name and company are kept, and the
+    name or company sent only fills what is empty."""
     _a, tid, uid, perms = _args(key)
     lead, created = await service.create_manual_lead(
         db,
@@ -184,6 +186,7 @@ async def create_lead(
         f"api:{key.key_id}:{idempotency_key or uuid4().hex}",
         source="api",
         source_label=key.label[:120],
+        machine=True,
     )
     if created:
         _audit(db, key, request, "api.lead_created", lead.id)

@@ -227,6 +227,7 @@ async def capture(
     repeat_mode: str = "new_lead",
     source_label: str | None = None,
     contact_id: int | None = None,
+    keep_names: bool = False,
 ) -> tuple[int, int, str]:
     """A contact and lead from an enquiry (a source, an import, a chat, a person typing it).
 
@@ -234,7 +235,8 @@ async def capture(
     own round-robin (default: the CRM's). repeat_mode "open_lead": a known customer's enquiry
     joins their open lead in this CRM as a note instead of a new lead ("added_to_lead").
     contact_id: a customer already known by other means (a Messenger or Instagram chat, where
-    there is no phone or email to find them by).
+    there is no phone or email to find them by). keep_names: a person's integration sent it, so
+    it only fills gaps in a known customer's name and company, like a form.
     """
     try:
         data = CapturedContact.model_validate(fields)
@@ -289,7 +291,7 @@ async def capture(
             email and contact.email and email != contact.email
         ):
             raise ProcessingError("contact_identity_conflict")
-        if actor_id is not None:
+        if actor_id is not None and not keep_names:
             # A person typing the lead in means it: their name and company win.
             for field, typed in (("name", data.name), ("company", data.company)):
                 before = getattr(contact, field) or ""
@@ -1498,11 +1500,18 @@ async def manual_connection(db: AsyncSession, tenant_id: int) -> SourceConnectio
 
 
 async def _duplicate_warning(
-    db: AsyncSession, tenant_id: int, phone: str | None, email: str | None, typed: str
+    db: AsyncSession,
+    tenant_id: int,
+    phone: str | None,
+    email: str | None,
+    typed: str,
+    *,
+    machine: bool = False,
 ) -> str | None:
     """What to tell someone adding a lead whose phone or email is an existing customer's: their
     open leads, or that they are already a customer (converted or lost), and that the name typed
-    will become the customer's name. None for a new person."""
+    will become the customer's name. None for a new person. A machine (the public API) keeps the
+    customer's name and has nobody to press "Add anyway", so it is refused only over open leads."""
     contact: Contact | None = None
     if phone:
         contact = await db.scalar(
@@ -1530,11 +1539,13 @@ async def _duplicate_warning(
     if rows:
         stages = ", ".join(f"{name} (stage: {row[0]})" for row in rows)
         said = f"This contact already has active leads: {stages}."
+    elif machine:
+        return None
     else:
         company = f" ({contact.company})" if contact.company else ""
         said = f"This is already a customer: {name}{company}."
     typed = typed.strip()
-    if typed and typed.casefold() != name.casefold():
+    if not machine and typed and typed.casefold() != name.casefold():
         said += f' Adding it renames the customer from "{name}" to "{typed}" everywhere.'
     return said + " Add anyway if this is a separate enquiry."
 
@@ -1616,8 +1627,12 @@ async def create_manual_lead(
     crm_id: int | None = None,
     source: str = "manual",
     source_label: str | None = None,
+    *,
+    machine: bool = False,
 ) -> tuple[LeadOut, bool]:
-    """Creates a lead for the person who typed it in, once per key. Returns (lead, created)."""
+    """Creates a lead for the person who typed it in, once per key. Returns (lead, created).
+    machine: sent by an integration (the public API), not typed: a returning customer's enquiry
+    becomes a lead and keeps the customer's stored name and company (see `_duplicate_warning`)."""
     # A CRM this person may not use is "not found", the same as on every CRM list.
     await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
     connection = await manual_connection(db, tenant_id)
@@ -1642,7 +1657,7 @@ async def create_manual_lead(
         except ProcessingError:
             phone = None
         email = str(data.email).casefold() if data.email else None
-        warning = await _duplicate_warning(db, tenant_id, phone, email, data.name)
+        warning = await _duplicate_warning(db, tenant_id, phone, email, data.name, machine=machine)
         if warning:
             raise ApiError("duplicate_contact_leads", warning, 409)
     try:
@@ -1656,6 +1671,7 @@ async def create_manual_lead(
             actor_id=user_id,
             crm_id=crm_id,
             source_label=source_label,
+            keep_names=machine,
         )
     except ProcessingError as error:
         raise ApiError(

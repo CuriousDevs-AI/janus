@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from janus_api.crm import sequences_time as timing
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
+from tests.test_public_api import _auth, _key
 
 
 async def _lead(client: httpx.AsyncClient, headers: dict[str, str], key: str, phone: str) -> dict:
@@ -524,3 +525,44 @@ async def test_a_note_withdraws_the_planned_call_with_its_own_reason(
     ).json()
     closed = [(e["title"], e["detail"]) for e in journey if e["action"] == "activity.withdrawn"]
     assert closed == [("Follow-ups closed", "Call Mr Rao (Followed up by note)")]
+
+
+async def test_a_returning_customers_enquiry_from_the_api_becomes_a_lead(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    key = _auth(await _key(client, owner, ["leads:write", "leads:read"], "Website"))
+    body = {"name": "Ravi Kumar", "phone": "9811100001", "company": "Kumar Silks"}
+    first = await client.post("/public/v1/leads", headers=key, json=body)
+    assert first.status_code == 201, first.text
+    # An open lead still stops a second one, as the API docs say.
+    again = await client.post("/public/v1/leads", headers=key, json=body)
+    assert again.status_code == 409, again.text
+    assert again.json()["error"]["code"] == "duplicate_contact_leads"
+    lost = await client.patch(
+        f"/v1/leads/{first.json()['id']}",
+        headers=owner.headers,
+        json={"stage": "lost", "lostReason": "Budget"},
+    )
+    assert lost.status_code == 200, lost.text
+    # A person typing it in Janus is still warned first that this is a customer (T-crm-sales-86).
+    typed = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "typed-1"},
+        json={"name": "Ravi Kumar", "phone": "9811100001"},
+    )
+    assert typed.status_code == 409, typed.text
+    assert "already a customer" in typed.json()["error"]["message"]
+    # An integration has nobody to press "Add anyway": the repeat enquiry is a new lead on the
+    # same customer, and a name it spells differently does not rename them.
+    back = await client.post(
+        "/public/v1/leads",
+        headers=key,
+        json={"name": "R Kumar", "phone": "9811100001", "company": "RK", "requirement": "Silk"},
+    )
+    assert back.status_code == 201, back.text
+    assert back.json()["customerId"] == first.json()["customerId"]
+    customer = (
+        await client.get(f"/v1/contacts/{first.json()['customerId']}", headers=owner.headers)
+    ).json()
+    assert (customer["name"], customer["company"]) == ("Ravi Kumar", "Kumar Silks")
