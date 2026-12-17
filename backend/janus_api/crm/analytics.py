@@ -42,13 +42,13 @@ from sqlalchemy import (
     extract,
     false,
     func,
-    literal,
     literal_column,
     or_,
     select,
     text,
     true,
     union,
+    union_all,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -1267,70 +1267,115 @@ async def _people(db: AsyncSession, c: Ctx) -> list[int | None]:
     return people
 
 
-def _rep_figures(c: Ctx, person: int | None) -> list[Any]:
-    """One person's figures (in RepLine's order), as scalar subqueries; the pool has no calls
-    or tasks of its own."""
-    p = person_ctx(c, person)
-    speed = (
-        select(func.percentile_cont(0.5).within_group(_minutes(FIRST_TOUCH, Lead.created_at)))
-        .where(
-            Lead.id.in_(leads_in_ids(p).where(FIRST_TOUCH.is_not(None))),
-            Lead.tenant_id == c.tenant_id,
+def _credits(c: Ctx, ids: Any) -> Any:
+    """The deals in `ids`, a row for each person credited with their part of the value (as
+    `credited` gives it one person at a time): each split's share, else the whole deal to its
+    owner, else to its lead's owner; nobody (the pool) when none of them."""
+    shares = (
+        select(
+            DealSplit.user_id.label("person"),
+            Deal.id.label("deal_id"),
+            (Deal.amount * func.sum(DealSplit.share_pct) / 100).label("value"),
         )
-        .scalar_subquery()
+        .join(Deal, and_(Deal.id == DealSplit.deal_id, Deal.tenant_id == DealSplit.tenant_id))
+        .where(DealSplit.tenant_id == c.tenant_id, DealSplit.deal_id.in_(ids))
+        .group_by(DealSplit.user_id, Deal.id, Deal.amount)
     )
-    won = deals_won_ids(p)
-    if person is None:
-        work: list[Any] = [literal(0)] * 4
-    else:
-        work = [_n(calls_ids(p)), _n(connected_ids(p)), _n(tasks_due_ids(p)), _n(on_time_ids(p))]
-    return [
-        _n(leads_in_ids(p)),
-        _n(open_leads_ids(p)),
-        _n(not_contacted_ids(p)),
-        speed,
-        *work,
-        _n(won),
-        _value(p, won),
-        _n(deals_lost_ids(p)),
-        _value(p, open_deal_ids(p)),
-    ]
+    whole = (
+        select(
+            _credited_person(Deal, Lead).label("person"),
+            Deal.id.label("deal_id"),
+            Deal.amount.label("value"),
+        )
+        .select_from(_deals_from())
+        .where(Deal.id.in_(ids), ~_has_split(Deal))
+    )
+    return union_all(shares, whole).subquery()
+
+
+async def _by_person(db: AsyncSession, query: Select[Any]) -> dict[int | None, Sequence[Any]]:
+    """A query grouped by person (first column), as each person's remaining columns."""
+    return {row[0]: row[1:] for row in (await db.execute(query)).all()}
 
 
 async def rep_lines(
     db: AsyncSession, c: Ctx, people: Sequence[tuple[int | None, str]], month: str | None
 ) -> list[RepLine]:
-    """Each person's line (id and label), everyone's figures in one round trip and their
-    monthly targets in one more, so the leaderboard costs the same for 3 people or 300."""
+    """Each person's line (id and label): leads, activities and deals each counted once, grouped
+    by person, and the monthly targets in one more query, so the leaderboard costs the same for
+    3 people or 3,000. (Every person's figures side by side in one select broke Postgres's
+    1,664-column limit at 138 people.)"""
     if not people:
         return []
-    width = len(_rep_figures(c, None))
-    row = await _figures(db, *(f for person, _ in people for f in _rep_figures(c, person)))
+    g = replace(c, owners=None, pool=True)  # everyone's records, split by person below
+    leads_in, open_leads = leads_in_ids(g), open_leads_ids(g)
+    leads = await _by_person(
+        db,
+        select(
+            Lead.owner_id,
+            func.count().filter(Lead.id.in_(leads_in)),
+            func.count().filter(Lead.id.in_(open_leads)),
+            func.count().filter(Lead.id.in_(not_contacted_ids(g))),
+            func.percentile_cont(0.5)
+            .within_group(_minutes(FIRST_TOUCH, Lead.created_at))
+            .filter(Lead.id.in_(leads_in), FIRST_TOUCH.is_not(None)),
+        )
+        .where(Lead.tenant_id == c.tenant_id, or_(Lead.id.in_(leads_in), Lead.id.in_(open_leads)))
+        .group_by(Lead.owner_id),
+    )
+    calls, due = calls_ids(g), tasks_due_ids(g)
+    work = await _by_person(
+        db,
+        select(
+            Activity.assigned_to,
+            func.count().filter(Activity.id.in_(calls)),
+            func.count().filter(Activity.id.in_(connected_ids(g))),
+            func.count().filter(Activity.id.in_(due)),
+            func.count().filter(Activity.id.in_(on_time_ids(g))),
+        )
+        .where(Activity.tenant_id == c.tenant_id, or_(Activity.id.in_(calls), Activity.id.in_(due)))
+        .group_by(Activity.assigned_to),
+    )
+    won, lost, open_deals = deals_won_ids(g), deals_lost_ids(g), open_deal_ids(g)
+    credit = _credits(c, union(won, lost, open_deals))
+    deals = await _by_person(
+        db,
+        select(
+            credit.c.person,
+            func.count().filter(credit.c.deal_id.in_(won)),
+            func.sum(credit.c.value).filter(credit.c.deal_id.in_(won)),
+            func.count().filter(credit.c.deal_id.in_(lost)),
+            func.sum(credit.c.value).filter(credit.c.deal_id.in_(open_deals)),
+        ).group_by(credit.c.person),
+    )
     targets: dict[int, Decimal] = {}
     if month is not None:
         from janus_api.goals.service import person_goals
 
         named = [person for person, _ in people if person is not None]
         targets = await person_goals(db, c.tenant_id, "bookings", named, month)
+    nothing = (None,) * 4
     out = []
-    for i, (person, label) in enumerate(people):
-        f = row[i * width : (i + 1) * width]
+    for person, label in people:
+        lead, deal = leads.get(person, nothing), deals.get(person, nothing)
+        # The pool has no calls or tasks of its own.
+        done = work.get(person, nothing) if person is not None else nothing
         out.append(
             RepLine(
                 owner_id=person,
                 name=label,
-                leads=_int(f[0]),
-                open_leads=_int(f[1]),
-                not_contacted=_int(f[2]),
-                speed_median=_round(f[3]),
-                calls=_int(f[4]),
-                connected=_int(f[5]),
-                tasks_due=_int(f[6]),
-                on_time=_int(f[7]),
-                won=_int(f[8]),
-                won_value=_rupees(f[9]),
-                lost=_int(f[10]),
-                open_value=_rupees(f[11]),
+                leads=_int(lead[0]),
+                open_leads=_int(lead[1]),
+                not_contacted=_int(lead[2]),
+                speed_median=_round(lead[3]),
+                calls=_int(done[0]),
+                connected=_int(done[1]),
+                tasks_due=_int(done[2]),
+                on_time=_int(done[3]),
+                won=_int(deal[0]),
+                won_value=_rupees(deal[1]),
+                lost=_int(deal[2]),
+                open_value=_rupees(deal[3]),
                 target=targets.get(person) if person is not None else None,
             )
         )
