@@ -9,12 +9,17 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
-from janus_api.business import service
+from janus_api.business import access, service
 from janus_api.business.models import AutomationExecution, AutomationWorkflow
 
 # A run that did not do its work: it failed, or a step was refused. Test runs have their own
 # statuses, so they are never among these.
 FAILED = ("failed", "refused")
+# Where workflow runs waiting for approval are decided, and the permission their approve route asks.
+BUSINESS = "business"
+RUN_APPROVERS = "approvals:manage"
+# HR's own managers may change any HR record, so they decide its requests too (hr.service FULL).
+HR_MANAGERS = "hr:manage"
 
 
 @dataclass(frozen=True)
@@ -27,12 +32,29 @@ class FailedRuns:
     reason: str
 
 
-async def pending_workflow_runs(db: AsyncSession, tenant_id: int) -> int:
-    """Workflow runs waiting for someone to approve them."""
+async def decided_by(db: AsyncSession, tenant_id: int, user_id: int) -> frozenset[str]:
+    """The workspaces (by type) whose requests this person decides: their permissions pass that
+    workspace's approve routes, which ask for the permission of its leads (access.LEADS). With
+    "business" when they approve workflow runs."""
+    held = await service._permissions(db, tenant_id, user_id)
+    decides = {kind for kind in access.LEADS if access.leads(kind, held)}
+    if HR_MANAGERS in held:
+        decides.add("hr_people")
+    if RUN_APPROVERS in held:
+        decides.add(BUSINESS)
+    return frozenset(decides)
+
+
+async def pending_workflow_runs(db: AsyncSession, tenant_id: int, user_id: int) -> int:
+    """Workflow runs waiting for approval, of the workflows this person sees (an approver opens
+    only those, as on the Workflows page)."""
     count = await db.scalar(
-        select(func.count(AutomationExecution.id)).where(
+        select(func.count(AutomationExecution.id))
+        .join(AutomationWorkflow, AutomationWorkflow.id == AutomationExecution.workflow_id)
+        .where(
             AutomationExecution.tenant_id == tenant_id,
             AutomationExecution.status == "pending_approval",
+            await seen_by(db, tenant_id, user_id),
         )
     )
     return int(count or 0)
