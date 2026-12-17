@@ -517,3 +517,50 @@ async def test_a_returning_customers_enquiry_from_the_api_becomes_a_lead(
         await client.get(f"/v1/contacts/{first.json()['customerId']}", headers=owner.headers)
     ).json()
     assert (customer["name"], customer["company"]) == ("Ravi Kumar", "Kumar Silks")
+
+
+async def test_a_note_withdraws_the_planned_call_with_its_own_reason(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "note-1", "9000000702")
+    task = await client.post(
+        "/v1/activities",
+        headers={**owner.headers, "Idempotency-Key": "t-note-1"},
+        json={
+            "kind": "call",
+            "subject": "Call Mr Rao",
+            "leadId": lead["id"],
+            "contactId": lead["customerId"],
+            "dueAt": "2026-12-30T05:00:00Z",
+        },
+    )
+    assert task.status_code == 201, task.text
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE crm_activities SET source = 'automation' WHERE id = :id"),
+            {"id": int(task.json()["id"])},
+        )
+    wrote = await client.post(
+        f"/v1/leads/{lead['id']}/notes",
+        headers=owner.headers,
+        json={"body": "Spoke to Mr Rao, budget is 4L"},
+    )
+    assert wrote.status_code in (200, 201), wrote.text
+    # The note's words stay on the note: the history and the task carry a fixed reason.
+    async with admin_engine.begin() as db:
+        why = (
+            await db.execute(
+                text(
+                    "SELECT details->>'why' FROM audit_log WHERE action = 'activity.withdrawn'"
+                    " UNION ALL SELECT outcome_note FROM crm_activities WHERE id = :id"
+                ),
+                {"id": int(task.json()["id"])},
+            )
+        ).all()
+    assert [row[0] for row in why] == ["Followed up by note.", "Followed up by note."]
+    journey = (
+        await client.get(f"/v1/contacts/{lead['customerId']}/journey", headers=owner.headers)
+    ).json()
+    closed = [(e["title"], e["detail"]) for e in journey if e["action"] == "activity.withdrawn"]
+    assert closed == [("Follow-ups closed", "Call Mr Rao (Followed up by note)")]

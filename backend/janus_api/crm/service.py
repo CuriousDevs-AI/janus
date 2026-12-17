@@ -2505,7 +2505,8 @@ async def add_note(
         tenant_id,
         lead_id=lead.id,
         deal_id=None,
-        why=note.description[:500],
+        # A fixed reason: the note's own words stay on the note, not in the history.
+        why="Followed up by note.",
         by=user_id,
         sources=("automation", "ai"),
         kinds=("call", "email"),

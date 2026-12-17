@@ -1256,7 +1256,9 @@ async def close_follow_ups(
     kinds: tuple[str, ...] | None = None,
 ) -> int:
     """A deal won or lost, or a lead lost: its open follow-up reminders are withdrawn, so they
-    leave the Task Center and nobody calls a customer about a decided deal. Returns how many.
+    leave the Task Center and nobody calls a customer about a decided deal (a follow-up note
+    withdraws the calls it replaces the same way). `why` is a fixed reason, never typed text: it
+    is kept on the tasks and the audit row. Returns how many.
     Withdrawn tasks are not completed, so they never count as calls made. The record's history
     names them, and whoever wrote a follow-up of their own is told it was closed and why."""
     links = [Activity.lead_id == lead_id] if lead_id else []
