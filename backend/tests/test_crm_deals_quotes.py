@@ -369,6 +369,116 @@ async def test_finance_bills_a_won_deal_without_crm_access(
     assert (await client.get(f"/v1/finance/deals?deal={open_id}", headers=finance)).json() == []
 
 
+async def test_a_deal_is_invoiced_while_an_invoice_still_bills_it(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """One meaning of "invoiced" on the quote, the uninvoiced deals, Finance's deal picker and the
+    Advisor: an invoice bills its deal until approved credit notes cover all of it."""
+    owner = await signup(client, mailbox)
+    second = await accept_new(
+        client, await invite(client, mailbox, owner, "second@example.com", role="owner")
+    )
+    deal_id = await _deal(client, owner, "credited-1")
+    await _items(client, owner.headers, deal_id)
+    quote = (
+        await client.post(
+            f"/v1/deals/{deal_id}/quote", headers=owner.headers, json={"sameState": True}
+        )
+    ).json()
+    await client.patch(f"/v1/quotes/{quote['id']}", headers=owner.headers, json=YES)
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+    won = await client.put(
+        f"/v1/deals/{deal_id}",
+        headers=owner.headers,
+        json={**{k: deal[k] for k in ("name", "amount", "version")}, "stage": "won"},
+    )
+    assert won.status_code == 200, won.text
+
+    async def to_bill() -> dict[str, object]:
+        shown = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
+        picker = (await client.get("/v1/finance/deals", headers=owner.headers)).json()
+        listed = (await client.get("/v1/deals?uninvoiced=true", headers=owner.headers)).json()
+        advice = (await client.get("/v1/business/advisor", headers=owner.headers)).json()
+        return {
+            "quote": (shown["invoiceNumber"], "invoice" in shown["allowedActions"]),
+            "picker": [d["id"] for d in picker],
+            "uninvoiced": [d["id"] for d in listed],
+            "advisor": any(f["id"] == "won-not-invoiced" for f in advice["findings"]),
+        }
+
+    def unbilled(invoice: str | None) -> dict[str, object]:
+        return {
+            "quote": (invoice, invoice is None),
+            "picker": [deal_id],
+            "uninvoiced": [deal_id],
+            "advisor": True,
+        }
+
+    billed = {"picker": [], "uninvoiced": [], "advisor": False}
+    assert await to_bill() == unbilled(None)
+
+    today = date.today().isoformat()
+    invoice = await client.post(
+        "/v1/finance/invoices",
+        headers={**owner.headers, "Idempotency-Key": "credited-invoice-1"},
+        json={
+            "customer": "Buyer credited-1",
+            "customer_company": "",
+            "deal_ref": deal_id,
+            "invoice_date": today,
+            "due_date": today,
+            "same_state": True,
+            "lines": [
+                {
+                    "item": "Steel racks",
+                    "hsn": "9403",
+                    "qty": 2,
+                    "rate_paise": 90000,
+                    "gst_rate": 18,
+                }
+            ],
+        },
+    )
+    assert invoice.status_code == 201, invoice.text
+    number, total = invoice.json()["number"], invoice.json()["total_paise"]
+    assert await to_bill() == {**billed, "quote": (number, False)}
+
+    async def credit(invoice_id: str, paise: int, key: str) -> None:
+        raised = await client.post(
+            f"/v1/finance/invoices/{invoice_id}/credit-notes",
+            headers={**owner.headers, "Idempotency-Key": key},
+            json={
+                "amount_paise": paise,
+                "kind": "credit",
+                "reason": "Order cut",
+                "noted_on": today,
+            },
+        )
+        assert raised.status_code == 201, raised.text
+        [note] = [n["id"] for n in raised.json()["credit_notes"] if n["status"] == "pending"]
+        approved = await client.post(f"/v1/finance/credit-notes/{note}/approve", headers=second)
+        assert approved.status_code == 200, approved.text
+
+    # Partly credited: the invoice still bills the deal.
+    await credit(invoice.json()["id"], 1000, "credited-cn-1")
+    assert await to_bill() == {**billed, "quote": (number, False)}
+    # Credited in full: the deal is to bill again, everywhere.
+    await credit(invoice.json()["id"], total - 1000, "credited-cn-2")
+    assert await to_bill() == unbilled(None)
+
+    # Billed again from the quote; once that one is credited in full too, the quote keeps it (it
+    # can't be raised from the quote twice) while the deal is still to bill, from the deal.
+    made = await client.post(
+        f"/v1/finance/invoices/from-quote/{quote['id']}",
+        headers=owner.headers,
+        json={"invoice_date": today, "due_date": today},
+    )
+    assert made.status_code == 201, made.text
+    assert await to_bill() == {**billed, "quote": (made.json()["number"], False)}
+    await credit(made.json()["id"], made.json()["total_paise"], "credited-cn-3")
+    assert await to_bill() == unbilled(made.json()["number"])
+
+
 async def test_an_invoice_needs_hsn_codes(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
     """The company is not GST-registered here, so the quote may be accepted without codes; the
     invoice still needs them, and they are added on the accepted quote (test_crm_quotes.py)."""

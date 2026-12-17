@@ -891,23 +891,41 @@ async def customer_months(
     return out, used
 
 
+def invoice_bills() -> ColumnElement[bool]:
+    """True where an invoice still bills its deal: approved credit notes do not cover all of it.
+    The one meaning of "invoiced" for a deal, on its quote, in CRM's uninvoiced list, Finance's
+    deal picker and the owner's "won, not invoiced"."""
+    credited = (
+        select(func.coalesce(func.sum(FinanceCreditNote.amount_paise), 0))
+        .where(
+            FinanceCreditNote.invoice_id == FinanceInvoice.id,
+            FinanceCreditNote.status == "approved",
+        )
+        .scalar_subquery()
+    )
+    return credited < FinanceInvoice.total_paise
+
+
 async def invoiced_deals(db: AsyncSession, tenant_id: int) -> set[str]:
-    """The CRM deals that have at least one invoice raised against them, by id."""
+    """The CRM deals an invoice still bills (`invoice_bills`), by id."""
     rows = await db.scalars(
         select(FinanceInvoice.deal_ref).where(
-            FinanceInvoice.tenant_id == tenant_id, FinanceInvoice.deal_ref.is_not(None)
+            FinanceInvoice.tenant_id == tenant_id,
+            FinanceInvoice.deal_ref.is_not(None),
+            invoice_bills(),
         )
     )
     return {str(ref) for ref in rows if ref}
 
 
 def deal_invoiced(tenant_id: int, deal_id: SQLColumnExpression[int]) -> ColumnElement[bool]:
-    """True where a CRM deal (by id) has an invoice raised against it."""
+    """True where an invoice still bills a CRM deal (by id), see `invoice_bills`."""
     return (
         select(FinanceInvoice.id)
         .where(
             FinanceInvoice.tenant_id == tenant_id,
             FinanceInvoice.deal_ref == cast(deal_id, String),
+            invoice_bills(),
         )
         .exists()
     )
@@ -917,19 +935,12 @@ async def invoices_for_quotes(
     db: AsyncSession, tenant_id: int, quote_deals: dict[int, int]
 ) -> dict[int, tuple[int, str]]:
     """The invoice that bills each of these CRM quotes (quote id -> its deal id), as (invoice id,
-    number): the one raised from the quote, else one raised against its deal. A deal is billed
-    once, whichever way it was invoiced; a deal invoice credited in full no longer bills it."""
+    number): the one raised from the quote, else one that still bills its deal (`invoice_bills`).
+    A quote's own invoice stays its invoice when credited in full (it can't be raised again from
+    the quote), unless a later invoice bills the deal."""
     if not quote_deals:
         return {}
-    credited = (
-        select(func.coalesce(func.sum(FinanceCreditNote.amount_paise), 0))
-        .where(
-            FinanceCreditNote.invoice_id == FinanceInvoice.id,
-            FinanceCreditNote.status == "approved",
-        )
-        .scalar_subquery()
-    )
-    live = credited < FinanceInvoice.total_paise
+    live = invoice_bills()
     rows = await db.execute(
         select(
             FinanceInvoice.quote_id,
@@ -951,15 +962,19 @@ async def invoices_for_quotes(
         .order_by(FinanceInvoice.id)
     )
     by_quote: dict[int, tuple[int, str]] = {}
+    credited_quote: dict[int, tuple[int, str]] = {}
     by_deal: dict[str, tuple[int, str]] = {}
     for quote_id, deal_ref, invoice_id, number, is_live in rows.all():
         if quote_id in quote_deals:
-            by_quote[int(quote_id)] = (int(invoice_id), str(number))
+            own = by_quote if is_live else credited_quote
+            own[int(quote_id)] = (int(invoice_id), str(number))
         if deal_ref and is_live:
             by_deal.setdefault(str(deal_ref), (int(invoice_id), str(number)))
     out: dict[int, tuple[int, str]] = {}
     for quote_id, deal_id in quote_deals.items():
-        invoice = by_quote.get(quote_id) or by_deal.get(str(deal_id))
+        invoice = (
+            by_quote.get(quote_id) or by_deal.get(str(deal_id)) or credited_quote.get(quote_id)
+        )
         if invoice:
             out[quote_id] = invoice
     return out
