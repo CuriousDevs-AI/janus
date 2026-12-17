@@ -490,6 +490,56 @@ async def test_approvers_are_told_in_the_bell_and_it_opens_the_approval(
     assert [n for n in await _bell(client, manager) if n["kind"] == "workflow_approval"] == []
 
 
+async def test_an_approver_outside_business_management_is_sent_where_they_can_approve(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    agent = await accept_new(
+        client, await invite(client, mailbox, owner, "kavya@example.com", "agent")
+    )
+    kavya = await _member(client, owner, "kavya@example.com")
+    given = await client.put(
+        f"/v1/members/{kavya['id']}/workspace-access",
+        headers=owner.headers,
+        json={"permissions": ["approvals:manage"]},
+    )
+    assert given.status_code == 200, given.text
+    workflow = await _flow(
+        client,
+        owner.headers,
+        "Big lead check",
+        {"type": "lead_created"},
+        [
+            _step("ok", "approval", {}, module="business"),
+            _step("tag", "add_tag", {"tagName": "ok"}),
+        ],
+    )
+    await _lead(client, owner, "appr-out-1")
+    assert await _drain(worker) == 1
+    [run] = await _runs(client, owner.headers, workflow)
+
+    def link(bell: list[dict[str, Any]]) -> str:
+        [asked] = [n for n in bell if n["kind"] == "workflow_approval"]
+        return str(asked["link"])
+
+    # Business Management is not hers, so her link opens the run in CRM & Sales, which she opens
+    # and the workflow works in; the Owner's still opens it in Business Management.
+    assert link(await _bell(client, agent)) == (
+        f"/automations?workspace=crm-sales&approve={run['id']}#approvals"
+    )
+    assert link(await _bell(client, owner.headers)) == (
+        f"/automations?workspace=business&approve={run['id']}#approvals"
+    )
+    # There she sees the run waiting and can approve it.
+    waiting = await client.get(
+        "/v1/business/automations/executions?status=pending_approval", headers=agent
+    )
+    assert waiting.status_code == 200, waiting.text
+    assert [r["id"] for r in waiting.json()] == [run["id"]]
+
+
 async def test_a_decided_approval_stops_waiting_for_every_approver(
     client: httpx.AsyncClient,
     mailbox: Mailbox,
