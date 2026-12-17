@@ -19,6 +19,7 @@ export interface ServerTicket {
   subject: string;
   description: string | null;
   customer: string | null;
+  contact_id: string | null;
   priority: TicketPriority;
   status: TicketStatus;
   assignee: string | null;
@@ -72,6 +73,8 @@ function bookTicket(ticket: Ticket, customer?: string): Promise<ServerTicket> {
       subject: ticket.subject,
       description: ticket.description || null,
       customer: customer || null,
+      // The CRM customer's id links the ticket, so their erasure finds it; sample ids are not sent.
+      contact_id: /^\d{1,18}$/.test(ticket.customerId) ? ticket.customerId : null,
       priority: ticket.priority,
       status: ticket.status,
     }),
