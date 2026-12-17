@@ -106,7 +106,8 @@ WORDS: dict[str, str] = {
     "activity.completed": "Completed an activity",
     "activity.rescheduled": "Rescheduled an activity",
     "activity.reopened": "Reopened an activity",
-    "activity.withdrawn": "Withdrew follow-ups on a decided record",
+    # Why (a deal won or lost, a lead lost, a follow-up note) is in the row's details.
+    "activity.withdrawn": "Withdrew follow-ups",
     "activity.deleted": "Deleted an activity",
     "activity.bulk_complete": "Bulk-completed activities",
     "activity.bulk_reassign": "Bulk-reassigned activities",
