@@ -241,13 +241,18 @@ def _base_query():
     )
 
 
+# The outcome only close_follow_ups gives (not an ActivityOutcome a person may send), so a task
+# someone marked cancelled and then deleted is deleted, not withdrawn.
+WITHDRAWN = "withdrawn"
+
+
 def withdrawn() -> ColumnElement[bool]:
     """Tasks Janus withdrew (close_follow_ups) when their deal or lead was decided: kept, not
-    done, outcome cancelled, so their owner can find and reopen them."""
+    done, outcome WITHDRAWN, so their owner can find and reopen them."""
     return and_(
         Activity.deleted_at.is_not(None),
         Activity.completed_at.is_(None),
-        Activity.outcome == "cancelled",
+        Activity.outcome == WITHDRAWN,
     )
 
 
@@ -1279,7 +1284,7 @@ async def close_follow_ups(
         )
     ).all()
     for activity in found:
-        activity.deleted_at, activity.outcome, activity.outcome_note = ts, "cancelled", why
+        activity.deleted_at, activity.outcome, activity.outcome_note = ts, WITHDRAWN, why
     if not found:
         return 0
     record(

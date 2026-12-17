@@ -144,8 +144,13 @@ async def test_a_withdrawn_follow_up_is_on_the_deal_history_and_can_be_reopened(
     assert (back.json()["outcome"], back.json()["completedAt"]) == (None, None)
     assert await _open_follow_ups(admin_engine, lead["id"]) == 1
     assert (await client.get("/v1/activities?bucket=withdrawn", headers=rep)).json() == []
-    # A task its owner deleted is not "withdrawn" and stays deleted.
+    # A task its owner deleted is not "withdrawn" and stays deleted, even one marked cancelled.
+    cancelled = await client.patch(
+        f"/v1/activities/{task}", headers=rep, json={"outcome": "cancelled"}
+    )
+    assert cancelled.status_code == 200, cancelled.text
     assert (await client.delete(f"/v1/activities/{task}", headers=rep)).status_code == 204
+    assert (await client.get("/v1/activities?bucket=withdrawn", headers=rep)).json() == []
     assert (await client.post(f"/v1/activities/{task}/reopen", headers=rep)).status_code == 404
 
 

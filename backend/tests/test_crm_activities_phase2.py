@@ -477,4 +477,4 @@ async def test_converting_a_lead_moves_its_tasks_to_the_deal_and_withdraws_its_r
                 )
             )
         ).one()
-    assert tuple(reminder) == (True, "cancelled")
+    assert tuple(reminder) == (True, "withdrawn")
