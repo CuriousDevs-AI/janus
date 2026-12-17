@@ -185,13 +185,19 @@ async def read_advisor(actor: Reports, db: Db) -> AdvisorOut:
     if seen is None:
         raise ApiError("forbidden", "Your role does not include this company's figures.", 403)
     out = advise(*seen)
-    # The week's incidents: failed workflow runs, by workflow, counted in the database.
+    # The week's incidents: failed workflow runs, by workflow, counted in the database. Only
+    # what the Workflows page shows this person: a run's details need automations:manage (an
+    # approver sees only runs waiting for them there), and only workflows they see.
+    if "automations:manage" not in actor.permissions:
+        return out
     week = datetime.combine(today_ist() - timedelta(days=7), time(), IST)
     out.failedRuns = [
         FailedWorkflow(
             workflowId=str(item.workflow_id), name=item.name, count=item.count, reason=item.reason
         )
-        for item in await business_overview.failed_runs(db, actor.session.tenant_id, week)
+        for item in await business_overview.failed_runs(
+            db, actor.session.tenant_id, actor.user.id, week
+        )
     ]
     return out
 
