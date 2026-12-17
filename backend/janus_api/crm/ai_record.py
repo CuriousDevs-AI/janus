@@ -1462,13 +1462,32 @@ async def propose_log(
 
 # ── Questions about this record ──
 # "When was this lead created?", "what time did it come in?", "kab aaya?": answered from the
-# record itself, not about a task, note or message on it.
+# record itself. Not advice ("when should I create a deal?") and not about anything else it names
+# ("when was the invoice created?", a task, note or message on it).
 ASKED_CREATED = re.compile(
     r"\b(?:when|what (?:date|day|time)|kab)\b"
-    r"(?!.*\b(?:task|note|call|meeting|e?mail|quote|message|activity|follow.?up)s?\b)"
+    r"(?!.*\b(?:should|shall|can|could|would|will|must|need|chahiye)\b)"
     r".*\b(?:creat\w*|came in|come in|entered|aaya|aayi|bana|bani)\b",
     re.IGNORECASE,
 )
+NAMED = re.compile(
+    r"\b(lead|deal|customer|contact|account|company|invoice|bill|quote|quotation|order|payment"
+    r"|proposal|ticket|product|task|note|call|meeting|e?mail|message|activity|follow.?up)s?\b",
+    re.IGNORECASE,
+)
+ITSELF: dict[str, set[str]] = {
+    "lead": {"lead"},
+    "deal": {"deal"},
+    "customer": {"customer", "contact", "account"},
+}
+
+
+def asked_created(question: str, kind: RecordKind) -> bool:
+    """Asked when this record came in, naming nothing but the record itself."""
+    named = {n.casefold() for n in NAMED.findall(question)}
+    return bool(ASKED_CREATED.search(question)) and named <= ITSELF[kind]
+
+
 NO_KEY_ANSWER = (
     "Without an AI key, Janus answers questions about a record only from its brief, shown above."
     " It can still prepare changes for you to approve: "
@@ -1542,7 +1561,7 @@ async def ask(
     )
     plan = await action_rules.plan(db, asker, asked)
     note = f"\n\n({FALLBACK_NOTES[why].replace('wrote this', 'answered this')})" if why else ""
-    if plan is None and ASKED_CREATED.search(question):
+    if plan is None and asked_created(question, kind):
         answer = f"This {f.kind} was created on {f.created()}."
         return AskOut(question=question, answer=answer + note, mode="rules", fallback=why)
     if plan is None:
