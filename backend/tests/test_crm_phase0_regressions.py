@@ -138,8 +138,8 @@ async def test_a_follow_up_withdraws_the_automatic_contact_tasks(
     # The withdrawn ones carry a fixed reason; the note's words stay on the note (T-crm-sales-159).
     withdrew = "Followed up by note."
     assert [tuple(r) for r in rows] == [
-        ("automation", False, True, "cancelled", withdrew),
-        ("ai", False, True, "cancelled", withdrew),
+        ("automation", False, True, "withdrawn", withdrew),
+        ("ai", False, True, "withdrawn", withdrew),
         ("manual", False, False, None, ""),
         ("follow_up", True, False, "completed", note),
         ("follow_up", False, False, None, ""),
