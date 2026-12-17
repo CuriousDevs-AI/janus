@@ -272,6 +272,7 @@ _MOVE = (
     "privacy_requests",
     "suppression_list",
     "raw_events",
+    "support_tickets",
 )
 # Rows that name the customer by kind and id, one per customer and `unique` column (a price book
 # link, one per customer): the kept customer's own row wins.

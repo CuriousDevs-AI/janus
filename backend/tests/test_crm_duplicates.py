@@ -326,6 +326,19 @@ async def test_after_a_merge_the_kept_customer_holds_everything_for_export_and_e
         json={"emailOptIn": True, "whatsappOptIn": False, "consentSource": "Website form"},
     )
     assert saved.status_code == 200, saved.text
+    # A ticket opened for the other record, under a text only its link ties to the person.
+    ticket = await client.post(
+        "/v1/support/tickets",
+        headers=owner.headers,
+        json={
+            "external_key": "merge-1",
+            "subject": "Chairs arrived broken",
+            "customer": "S. Verma (shop)",
+            "contact_id": other,
+            "priority": "high",
+        },
+    )
+    assert ticket.status_code == 201, ticket.text
     [group] = await _scan(client, owner, worker)
     merged = await client.post(
         f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
@@ -357,12 +370,16 @@ async def test_after_a_merge_the_kept_customer_holds_everything_for_export_and_e
     assert [f["filename"] for f in data["files"]] == ["order.txt"]
     # The other record's consent (given on the website form) is in the kept one's history.
     assert any("Website form" in json.dumps(e) for e in data["consentHistory"])
+    assert [t["customer"] for t in data["supportTickets"]] == ["S. Verma (shop)"]
     erased = await client.post(
         f"/v1/privacy/requests/{await request('erasure')}/erase",
         headers=owner.headers,
         json={"confirm": "ERASE"},
     )
     assert erased.status_code == 200, erased.text
+    [moved] = (await client.get("/v1/support/tickets", headers=owner.headers)).json()
+    assert moved["contact_id"] == kept and moved["customer"] is None
+    assert (await client.get("/v1/support/tickets?q=verma", headers=owner.headers)).json() == []
     async with admin_engine.begin() as db:
         left = (
             await db.execute(
