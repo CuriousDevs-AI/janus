@@ -102,6 +102,21 @@ APPROVALS: dict[str, tuple[str, str, str]] = {
 }
 
 
+# The workspace whose approvers decide each kind (business overview decided_by).
+DECIDED_IN: dict[str, str] = {
+    "leave": "hr_people",
+    "claims": "hr_people",
+    "funds": "finance_accounting",
+    "credit_notes": "finance_accounting",
+    "vendor_banks": "finance_accounting",
+    "stock_adjustments": "operations_inventory",
+    "requisitions": "operations_inventory",
+    "project_changes": "projects_delivery",
+    "it_changes": "it_infrastructure",
+    "workflow_runs": business.BUSINESS,
+}
+
+
 async def period_figures(
     db: AsyncSession, tenant_id: int, start: date, end: date, *, money: bool
 ) -> schemas.PeriodFigures:
@@ -141,37 +156,42 @@ async def money_summary(db: AsyncSession, tenant_id: int, today: date) -> schema
 async def approvals(
     db: AsyncSession, tenant_id: int, staff: hr.People, reader: int
 ) -> list[schemas.Approval]:
-    """Everything in the company waiting on a decision, by kind, with where to decide it. Credit
-    notes the reader may not decide (they raised them, or their role does not include Finance)
-    are a line of their own that says who decides them."""
+    """What in the company waits on the reader's decision, by kind, with where to decide it: only
+    the kinds their permissions decide. Credit notes they raised, which they may not decide, are a
+    line of their own that says who decides them."""
+    decides = await business.decided_by(db, tenant_id, reader)
+    mine = {kind for kind, where in DECIDED_IN.items() if where in decides}
     money = await finance.pending_approvals(db, tenant_id, reader)
-    deciders = await org.holders(db, tenant_id, "billing:manage")
-    theirs = money["credit_notes"] - money["credit_notes_raised"] if reader in deciders else 0
+    raised = money["credit_notes_raised"] if "credit_notes" in mine else 0
     counts = {
         "leave": staff.pending_leave,
         "claims": staff.pending_claims,
         "funds": money["funds"],
-        "credit_notes": theirs,
+        "credit_notes": money["credit_notes"] - raised,
         "vendor_banks": await vault.pending_bank_details(db, tenant_id),
         **await operations.pending_approvals(db, tenant_id),
         "project_changes": await projects.pending_changes(db, tenant_id),
         "it_changes": await it.pending_changes(db, tenant_id),
-        "workflow_runs": await business.pending_workflow_runs(db, tenant_id),
+        "workflow_runs": await business.pending_workflow_runs(db, tenant_id, reader)
+        if "workflow_runs" in mine
+        else 0,
     }
     found = [
         schemas.Approval(kind=kind, label=label, one=one, count=counts[kind], to=to)
         for kind, (label, one, to) in APPROVALS.items()
-        if counts[kind]
+        if kind in mine and counts[kind]
     ]
-    if money["credit_notes"] > theirs:
-        label, one, to = APPROVALS["credit_notes"]
+    if raised:
+        # The reader raised them, so every other Finance approver may decide them.
+        deciders = await org.holders(db, tenant_id, "billing:manage")
         others = [name for user_id, name in deciders.items() if user_id != reader]
+        label, one, to = APPROVALS["credit_notes"]
         found.append(
             schemas.Approval(
                 kind="credit_notes_elsewhere",
                 label=label,
                 one=one,
-                count=money["credit_notes"] - theirs,
+                count=raised,
                 to=to,
                 waitingFor=", ".join(others) or "someone else in Finance",
             )
