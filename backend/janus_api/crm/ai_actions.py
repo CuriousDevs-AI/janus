@@ -13,6 +13,7 @@ Nothing here sends a message to a customer.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
@@ -764,6 +765,48 @@ def ready_to_approve(proposals: list[ActionOut]) -> str:
     if len(proposals) == 1:
         return f"Ready for you to approve: {proposals[0].summary}"
     return "Ready for you to approve:\n" + "\n".join(f"- {p.summary}" for p in proposals)
+
+
+# A sentence that tells of the drafted change as made ("has been set", "1 lead updated", "is now",
+# "I've updated", "ready for your approval"): a change word about the person's records, the
+# model itself or a value on the card. "Her budget changed in March" is not about the change.
+_CHANGE_WORD = re.compile(
+    r"\b(?:(?:updat|chang|creat|add|logg|schedul|assign|mov|mark|sav|delet|remov|convert|book|edit"
+    r"|draft|propos)ed|set (?:to|as|for)|(?:is|are|now) set|(?:is|are) now|ha(?:s|ve) been"
+    r"|ready for|(?:your|for) approval|to approve|gone ahead)\b",
+    re.IGNORECASE,
+)
+_ABOUT_RECORDS = re.compile(
+    r"\b(?:i|i'?ve|i'?ll|we|we'?ve|lead|deal|contact|customer|task|activity|note|record|stage"
+    r"|owner|e-?mail|phone|mobile|follow-?up|card|change|update)s?\b",
+    re.IGNORECASE,
+)
+_ONLY_DONE = re.compile(r"^\W*(?:done|all set|ok(?:ay)?|sure|got it)\W*$", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def with_proposals(text: str, proposals: list[ActionOut]) -> str:
+    """The model's answer to the rest of the question, then what is ready to approve. A sentence
+    about the drafted change is left out: the card says it, and the model may call it made."""
+    values = [f.value.casefold() for p in proposals for f in p.fields if len(f.value) >= 3]
+
+    def about_change(sentence: str) -> bool:
+        said = sentence.replace("\u2019", "'").casefold()
+        return bool(_ONLY_DONE.match(said)) or bool(
+            _CHANGE_WORD.search(said)
+            and (_ABOUT_RECORDS.search(said) or any(v in said for v in values))
+        )
+
+    lines = []
+    for line in text.splitlines():
+        kept = [s for s in _SENTENCE_END.split(line) if not about_change(s)]
+        lines.append(" ".join(kept).rstrip())
+    kept_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    # A heading whose lines were all about the change ("**Summary:**") goes with them.
+    while kept_text.rstrip("*_ ").endswith(":"):
+        kept_text = kept_text.rpartition("\n")[0].strip()
+    ready = ready_to_approve(proposals)
+    return f"{kept_text}\n\n{ready}" if kept_text else ready
 
 
 def _lapsed(row: AIAction) -> bool:

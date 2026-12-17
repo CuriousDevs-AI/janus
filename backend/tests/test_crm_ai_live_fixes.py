@@ -522,3 +522,61 @@ async def test_a_proposal_answer_never_says_the_change_was_made(
         i=int(lead["id"]),
     )
     assert stored == [(None,)]
+
+
+async def test_a_proposal_keeps_the_answer_to_the_rest_of_the_question(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    listed = (await client.get("/v1/field-access", headers=owner.headers)).json()
+    agent = next(r["id"] for r in listed["roles"] if r["name"] == "agent")
+    hidden = await client.put(
+        f"/v1/field-access/{agent}", headers=owner.headers, json={"fields": {"phone": "hidden"}}
+    )
+    assert hidden.status_code == 200, hidden.text
+    lead = await _lead(client, rep, "Meena Rao", "9876500221")
+    replies: list[httpx.Response] = []
+    provider_transport(monkeypatch, lambda request: replies.pop(0))
+    await _key(client, owner)
+    said = (
+        "On the last call Meena said the PO is waiting on her director's signature, expected"
+        " next week. Her budget changed in March.\n\n"
+        "She asked to be called back on 98765 00221."
+    )
+    kept = (
+        "On the last call Meena said the PO is waiting on her director's signature, expected"
+        " next week. Her budget changed in March.\n\n"
+        "She asked to be called back on (phone hidden)."
+    )
+    ready = "Ready for you to approve: Update Meena Rao: email"
+    for claim in (
+        " I have drafted the email change for you to approve.",
+        " Done! The email is now meena@rao.in.\n\n**Summary:**\n- 1 lead updated.",
+        " Email changed to meena@rao.in. I’ve updated the lead.",
+    ):
+        replies += [
+            _tool_call(
+                "propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1
+            ),
+            _said(said + claim),
+        ]
+        asked = await client.post(
+            f"/v1/crm/ai/records/lead/{lead['id']}/ask",
+            headers=rep,
+            json={"question": "What did she say on the last call? Set her email to meena@rao.in"},
+        )
+        assert asked.status_code == 200, asked.text
+        assert asked.json()["answer"] == f"{kept}\n\n{ready}", claim
+        assert [p["kind"] for p in asked.json()["proposals"]] == ["update_lead"]
+        replies += [
+            _tool_call(
+                "propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1
+            ),
+            _said(said + claim),
+        ]
+        main = await _ask(
+            client, rep, "What did Meena Rao say on the last call? Set her email to meena@rao.in"
+        )
+        assert main["answer"] == f"{kept}\n\n{ready}", claim
+        assert "00221" not in json.dumps(main)
