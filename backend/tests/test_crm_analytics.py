@@ -836,3 +836,173 @@ async def test_period_filters_use_the_date_indexes(
             # The period is an index condition (a range scan), not a filter applied row by row.
             assert "Index Cond: ((tenant_id = " in plan and f"({column} >= " in plan, plan
         await tx.rollback()
+
+
+async def test_rep_figures_hold_for_any_team_size(
+    client: httpx.AsyncClient, company: dict[str, Any], admin_engine: AsyncEngine
+) -> None:
+    """Each leaderboard line is that person's own figures, in the same few queries for 5 people
+    or 500 (each person's figures side by side in one select outgrew Postgres's 1,664 columns at
+    138 people), and the screens built on it keep working."""
+    from sqlalchemy import event
+
+    from janus_api.crm import analytics as engine
+    from janus_api.crm.models import Lead
+    from janus_api.org.overview import DEFAULT_CALENDAR
+
+    owner = company["owner"]
+    tenant = owner.tenant_id
+    c = engine.context(
+        engine.company_scope(tenant),
+        DEFAULT_CALENDAR,
+        engine.Filters(start=date(2025, 11, 1), end=date(2025, 11, 30)),
+        may_assign=True,
+    )
+    statements: list[str] = []
+
+    def counted(*args: Any) -> None:
+        statements.append(args[2])
+
+    async def check(db: Any, lines: list[Any]) -> None:
+        """Every line equals its person's own figures, as the drill-downs count them."""
+        minutes = engine._minutes(engine.FIRST_TOUCH, Lead.created_at)
+        for line in lines:
+            p = engine.person_ctx(c, line.owner_id)
+            work = (
+                engine.calls_ids,
+                engine.connected_ids,
+                engine.tasks_due_ids,
+                engine.on_time_ids,
+            )
+            speed = await engine._percentiles(
+                db,
+                minutes,
+                Lead.id,
+                engine.leads_in_ids(p).where(engine.FIRST_TOUCH.is_not(None)),
+                Lead.tenant_id == tenant,
+            )
+            assert (
+                line.leads,
+                line.open_leads,
+                line.not_contacted,
+                line.speed_median,
+                [line.calls, line.connected, line.tasks_due, line.on_time],
+                line.won,
+                line.won_value,
+                line.lost,
+                line.open_value,
+            ) == (
+                await engine._count(db, engine.leads_in_ids(p)),
+                await engine._count(db, engine.open_leads_ids(p)),
+                await engine._count(db, engine.not_contacted_ids(p)),
+                speed[0],
+                [0] * 4
+                if line.owner_id is None
+                else [await engine._count(db, ids(p)) for ids in work],
+                await engine._count(db, engine.deals_won_ids(p)),
+                await engine._won_value(db, p, engine.deals_won_ids(p)),
+                await engine._count(db, engine.deals_lost_ids(p)),
+                await engine._won_value(db, p, engine.open_deal_ids(p)),
+            ), line.name
+
+    async def leaderboard() -> tuple[list[Any], int]:
+        async with admin_engine.connect() as db:
+            await db.execute(
+                text("SELECT set_config('app.tenant_id', :t, false)"), {"t": str(tenant)}
+            )
+            statements.clear()
+            event.listen(admin_engine.sync_engine, "before_cursor_execute", counted)
+            try:
+                lines = await engine.reps(db, c)  # type: ignore[arg-type]
+            finally:
+                event.remove(admin_engine.sync_engine, "before_cursor_execute", counted)
+            return lines, len(statements)
+
+    async def check_some(lines: list[Any]) -> None:
+        async with admin_engine.connect() as db:
+            await db.execute(
+                text("SELECT set_config('app.tenant_id', :t, false)"), {"t": str(tenant)}
+            )
+            await check(db, lines)
+
+    small, few = await leaderboard()
+    await check_some(small)
+    # The seeded team: a split deal, the pool, calls and tasks, so every figure is in play.
+    assert len(small) == 5 and any(line.owner_id is None for line in small)
+    assert {line.owner_id: line.won_value for line in small}[company["people"]["rb"]] == 40000
+
+    # 500 more people, each with a lead this November; every other one won a deal, every fourth
+    # deal split 70/30 with the person before, every third person logged a call.
+    async with admin_engine.begin() as db:
+        await db.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant)})
+        await db.execute(
+            text(
+                "INSERT INTO users (name, email, password_hash, timezone, language,"
+                " failed_login_count) SELECT 'Rep ' || g, 'rep' || g || '@example.com', 'x',"
+                " 'Asia/Kolkata', 'en', 0 FROM generate_series(1, 500) g"
+            )
+        )
+        await db.execute(
+            text(
+                "WITH r AS (INSERT INTO ingest_receipts (tenant_id, connection_id, idempotency_key,"
+                " payload_hash, received_day) SELECT :t, (SELECT min(id) FROM source_connections"
+                " WHERE tenant_id = :t), 'team-' || u.id, 'x', CURRENT_DATE FROM users u WHERE"
+                " u.email LIKE 'rep%@example.com' RETURNING id, idempotency_key)"
+                " INSERT INTO leads (tenant_id, crm_id, contact_id, receipt_id, source, stage,"
+                " owner_id, requirement, created_at) SELECT :t, (SELECT id FROM crm_workspaces"
+                " WHERE tenant_id = :t AND is_default), (SELECT min(id) FROM contacts WHERE"
+                " tenant_id = :t), r.id, 'website', 'new', substr(r.idempotency_key, 6)::bigint,"
+                " '', timestamptz '2025-11-08 10:00+05:30' FROM r"
+            ),
+            {"t": tenant},
+        )
+        await db.execute(
+            text(
+                "INSERT INTO deals (tenant_id, crm_id, lead_id, name, amount, stage, won_at,"
+                " owner_id, version, lost_reason) SELECT tenant_id, crm_id, id, 'Team', 1000 +"
+                " owner_id, 'won', timestamptz '2025-11-20 10:00+05:30', owner_id, 1, '' FROM"
+                " leads WHERE tenant_id = :t AND owner_id % 2 = 0 AND receipt_id IN"
+                " (SELECT id FROM ingest_receipts WHERE idempotency_key LIKE 'team-%')"
+            ),
+            {"t": tenant},
+        )
+        await db.execute(
+            text(
+                "INSERT INTO crm_deal_splits (tenant_id, deal_id, user_id, share_pct)"
+                " SELECT tenant_id, id, owner_id, 70 FROM deals WHERE tenant_id = :t AND name ="
+                " 'Team' AND owner_id % 4 = 0 UNION ALL SELECT tenant_id, id, owner_id - 1, 30"
+                " FROM deals WHERE tenant_id = :t AND name = 'Team' AND owner_id % 4 = 0"
+            ),
+            {"t": tenant},
+        )
+        await db.execute(
+            text(
+                "INSERT INTO crm_activities (tenant_id, kind, subject, lead_id, owner_id,"
+                " assigned_to, created_by, completed_by, due_at, completed_at, outcome, source,"
+                " crm_id) SELECT tenant_id, 'call', 'call', id, owner_id, owner_id, owner_id,"
+                " owner_id, timestamptz '2025-11-09 10:00+05:30', timestamptz '2025-11-09"
+                " 10:00+05:30', 'connected', 'manual', crm_id FROM leads WHERE tenant_id = :t"
+                " AND owner_id % 3 = 0 AND receipt_id IN (SELECT id FROM ingest_receipts WHERE"
+                " idempotency_key LIKE 'team-%')"
+            ),
+            {"t": tenant},
+        )
+
+    large, many = await leaderboard()
+    assert len(large) == 505
+    assert many == few
+    # The seeded team and some newcomers of each kind: a split deal's owner (100, 200, ...) and
+    # the person before them (99, 199, ...), a whole deal (50, 150, ...), a call and no deal (51).
+    seeded = {*company["people"].values(), None}
+    await check_some(
+        [line for line in large if line.owner_id in seeded or line.owner_id % 50 in (0, 49, 1)]
+    )
+    for path in (
+        f"/v1/crm/analytics/reps?{NOV}",
+        "/v1/portfolio/summary",
+        "/v1/business/advisor",
+    ):
+        response = await client.get(path, headers=owner.headers)
+        assert response.status_code == 200, (path, response.text[:300])
+    rows = (await _get(client, owner, f"reps?{NOV}"))["rows"]
+    assert len(rows) == 505
