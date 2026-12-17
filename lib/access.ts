@@ -24,7 +24,8 @@ export function managesBusiness(permissions: string[]) {
 
 /** Business Management opens for those who manage the business and for roles given the company's
  * figures (reports:read: Business Overview and Business Reports, as a Finance manager has); each of
- * its pages still needs the permission its menu item names. */
+ * its pages still needs the permission its menu item names. The server's approval links follow the
+ * same rule (business/engine.py SEES_BUSINESS): an approver it does not open is sent elsewhere. */
 export function seesBusiness(permissions: string[]) {
   return managesBusiness(permissions) || has(permissions, "reports:read");
 }

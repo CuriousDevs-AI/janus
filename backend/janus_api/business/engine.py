@@ -3286,6 +3286,54 @@ async def approvers(db: AsyncSession, tenant_id: int, workspace_id: int | None) 
     return found
 
 
+# What opens Business Management (lib/access.ts seesBusiness).
+SEES_BUSINESS = frozenset({"workspaces:manage", "settings:manage", "reports:read"})
+
+
+async def _approval_areas(
+    db: AsyncSession, tenant_id: int, user_ids: list[int], workflow: AutomationWorkflow
+) -> dict[int, str]:
+    """Where a company-wide workflow's approval link opens for approvers Business Management does
+    not open (approvals:manage given to an Agent, say): the first switched-on workspace the
+    workflow touches that they open, where its Workflows page lists the run, else Team Chat. The
+    Workflows page shows an approver the runs waiting for them in any workspace."""
+    from janus_api.business.automation_routes import modules_of
+    from janus_api.org.models import Membership, Role
+    from janus_api.org.service import permissions_of
+
+    rows = (
+        await db.execute(
+            select(Membership, Role)
+            .join(Role, Role.id == Membership.role_id)
+            .where(Membership.tenant_id == tenant_id, Membership.user_id.in_(user_ids))
+        )
+    ).all()
+    held = {int(m.user_id): set(permissions_of(m, r)) for m, r in rows}
+    outside = {user_id for user_id, perms in held.items() if not perms & SEES_BUSINESS}
+    if not outside:
+        return {}
+    switched_on = set(
+        (
+            await db.scalars(
+                select(BusinessWorkspace.workspace_type).where(
+                    BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.status == "active"
+                )
+            )
+        ).all()
+    )
+    touched = [
+        m
+        for m in modules_of(workflow.trigger or {}, list(workflow.actions or []))
+        if m in switched_on
+    ]
+    return {
+        user_id: next(
+            (m.replace("_", "-") for m in touched if may_open(m, held[user_id])), "team-chat"
+        )
+        for user_id in outside
+    }
+
+
 async def ask_approvers(
     db: AsyncSession, run: AutomationExecution, workflow: AutomationWorkflow, subject: str = ""
 ) -> list[int]:
@@ -3305,6 +3353,7 @@ async def ask_approvers(
         )
     )
     area = str(kind).replace("_", "-") if kind else "business"
+    areas = await _approval_areas(db, run.tenant_id, told, workflow) if area == "business" else {}
     for user_id in told:
         db.add(
             AutomationNotice(
@@ -3322,7 +3371,7 @@ async def ask_approvers(
             user_id,
             "workflow_approval",
             f"Waiting for your approval: {workflow.name}",
-            f"/automations?workspace={area}&approve={run.id}#approvals",
+            f"/automations?workspace={areas.get(user_id, area)}&approve={run.id}#approvals",
             body=subject or "Open it to approve or turn it down.",
             record_id=run.id,
         )
