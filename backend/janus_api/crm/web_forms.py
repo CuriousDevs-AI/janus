@@ -4,7 +4,7 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -51,11 +51,28 @@ async def list_forms(
     q = select(WebForm).where(WebForm.tenant_id == tenant_id, WebForm.active.is_(True))
     if crm_id is not None:
         q = q.where(WebForm.crm_id == crm_id)
-    if scope is not None and scope.crm_ids is not None:
-        mine = WebForm.crm_id.in_(scope.crm_ids)
-        q = q.where(or_(mine, WebForm.crm_id.is_(None)) if scope.include_no_crm else mine)
+    if scope is not None:
+        q = q.where(*scope.workspace(WebForm.crm_id))
     rows = (await db.execute(q.order_by(WebForm.name))).scalars().all()
     return [_out(f) for f in rows]
+
+
+async def form_in_scope(
+    db: AsyncSession, scope: CrmScope, form_id: int, *, active_only: bool = False
+) -> WebForm:
+    """The form with this id if it is in a workspace this person may use (the list's rule);
+    any other form is "not found", as if it did not exist."""
+    q = select(WebForm).where(
+        WebForm.tenant_id == scope.tenant_id,
+        WebForm.id == form_id,
+        *scope.workspace(WebForm.crm_id),
+    )
+    if active_only:
+        q = q.where(WebForm.active.is_(True))
+    f = await db.scalar(q)
+    if f is None:
+        raise ApiError("form_not_found", "Web form not found", 404)
+    return f
 
 
 async def create_form(
@@ -96,20 +113,8 @@ async def create_form(
 
 
 async def update_form(
-    db: AsyncSession,
-    tenant_id: int,
-    user_id: int,
-    form_id: int,
-    data: schemas.WebFormUpdate,
+    db: AsyncSession, f: WebForm, data: schemas.WebFormUpdate
 ) -> schemas.WebFormOut:
-    f = await db.scalar(
-        select(WebForm).where(
-            WebForm.tenant_id == tenant_id,
-            WebForm.id == form_id,
-        )
-    )
-    if not f:
-        raise ApiError("form_not_found", "Web form not found", 404)
     if data.name is not None:
         f.name = data.name
     if data.fieldsConfig is not None:
@@ -245,7 +250,7 @@ CANONICAL_FIELDS = {"name", "email", "phone", "company", "requirement", "campaig
 INPUT_TYPES = {"text", "email", "tel", "number", "url", "date"}
 
 
-async def embed(db: AsyncSession, tenant_id: int, form_id: int) -> dict[str, str]:
+def embed(f: WebForm) -> dict[str, str]:
     """HTML to paste on the company's website. It is a plain HTML form: it works with
     JavaScript switched off (the browser posts it, Janus answers with the thank-you page or a
     short thank-you note). With JavaScript the small script sends it in the background and shows
@@ -255,11 +260,6 @@ async def embed(db: AsyncSession, tenant_id: int, form_id: int) -> dict[str, str
 
     from janus_api.core.config import get_settings
 
-    f = await db.scalar(
-        select(WebForm).where(WebForm.tenant_id == tenant_id, WebForm.id == form_id)
-    )
-    if f is None:
-        raise ApiError("form_not_found", "Web form not found", 404)
     base = str(get_settings().public_api_url).rstrip("/")
     action = html.escape(f"{base}/v1/web-forms/{f.slug}/submit", quote=True)
     lines = [f'<form action="{action}" method="POST" accept-charset="UTF-8" data-janus-form>']

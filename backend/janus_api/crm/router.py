@@ -40,7 +40,7 @@ from janus_api.crm import (
     template_schemas as tpl_schemas,
 )
 from janus_api.crm.field_security import FieldSecureRoute, current, refuse_claim
-from janus_api.crm.models import ContactEntry, Lead
+from janus_api.crm.models import ContactEntry, Lead, WebForm
 from janus_api.crm.record_access import ensure_visible
 from janus_api.org.overview import CompanyCalendar, company_calendar
 
@@ -1712,6 +1712,14 @@ async def create_web_form(
     )
 
 
+async def _web_form(db: Db, actor: Actor, form_id: int, *, active_only: bool = False) -> WebForm:
+    """A form by id, found only in the workspaces the person may use (as the list is)."""
+    scope = await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions
+    )
+    return await web_forms.form_in_scope(db, scope, form_id, active_only=active_only)
+
+
 @router.patch("/web-forms/{form_id}", response_model=schemas.WebFormOut)
 async def update_web_form(
     form_id: Identifier,
@@ -1719,29 +1727,18 @@ async def update_web_form(
     actor: SourcesManager,
     db: Db,
 ) -> schemas.WebFormOut:
-    return await web_forms.update_form(db, actor.session.tenant_id, actor.user.id, form_id, data)
+    return await web_forms.update_form(db, await _web_form(db, actor, form_id), data)
 
 
 @router.delete("/web-forms/{form_id}", status_code=204)
 async def delete_web_form(form_id: Identifier, actor: SourcesManager, db: Db) -> None:
-    f = await web_forms.list_forms(db, actor.session.tenant_id)
-    target = next((form for form in f if str(form.id) == str(form_id)), None)
-    if not target:
-        from janus_api.core.errors import ApiError
-
-        raise ApiError("form_not_found", "Web form not found", 404)
-    await web_forms.update_form(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        form_id,
-        schemas.WebFormUpdate(active=False),
-    )
+    form = await _web_form(db, actor, form_id, active_only=True)
+    await web_forms.update_form(db, form, schemas.WebFormUpdate(active=False))
 
 
 @router.get("/web-forms/{form_id}/embed")
 async def web_form_embed(form_id: Identifier, actor: SourcesManager, db: Db) -> dict[str, str]:
-    return await web_forms.embed(db, actor.session.tenant_id, form_id)
+    return web_forms.embed(await _web_form(db, actor, form_id))
 
 
 @router.post(
