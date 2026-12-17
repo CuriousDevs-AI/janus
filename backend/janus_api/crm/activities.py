@@ -1302,7 +1302,7 @@ async def close_follow_ups(
     )
     link = f"/deals/{deal_id}" if deal_id else f"/leads/{lead_id}"
     mine = [a for a in found if a.source == "follow_up"]
-    await _tell_withdrawn(db, tenant_id, mine, why, link)
+    await _tell_withdrawn(db, tenant_id, mine, why, link, by)
     if lead_id:
         await db.flush()
         await _sync_lead_follow_up(db, tenant_id, lead_id)
@@ -1310,9 +1310,14 @@ async def close_follow_ups(
 
 
 async def _tell_withdrawn(
-    db: AsyncSession, tenant_id: int, withdrawn: Sequence[Activity], why: str, link: str
+    db: AsyncSession,
+    tenant_id: int,
+    withdrawn: Sequence[Activity],
+    why: str,
+    link: str,
+    by: int | None,
 ) -> None:
-    """One notice to each person whose own follow-ups were closed, naming them."""
+    """One notice to each person whose own follow-ups someone else closed, naming them."""
     from janus_api.crm.notifications import WS, tell
 
     by_owner: dict[int, list[Activity]] = {}
@@ -1328,6 +1333,7 @@ async def _tell_withdrawn(
             f"{len(theirs)} follow-up{'s' if len(theirs) > 1 else ''} closed: {why}",
             f"{link}?{WS}",
             body="; ".join(a.subject for a in theirs),
+            actor_id=by,
             record_id=theirs[0].id,
         )
 
