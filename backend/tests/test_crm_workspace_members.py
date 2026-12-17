@@ -117,6 +117,70 @@ async def test_web_forms_are_listed_only_to_people_who_may_use_their_workspace(
     assert asked.status_code == 404
 
 
+async def test_a_web_form_is_read_and_changed_by_id_only_by_people_who_may_use_its_workspace(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    desk = ["sources:manage", "leads:read_own", "leads:write"]
+    role = await client.post(
+        "/v1/roles", headers=owner.headers, json={"name": "Lead desk", "permissions": desk}
+    )
+    assert role.status_code == 201, role.text
+    # Same role; only Rohan is a member of the Exports workspace.
+    rohan = await accept_new(
+        client, await invite(client, mailbox, owner, "rohan@example.com", "Lead desk")
+    )
+    desk = await accept_new(
+        client, await invite(client, mailbox, owner, "desk@example.com", "Lead desk")
+    )
+    assert "leads:read_all" not in (await client.get("/v1/me", headers=desk)).json()["permissions"]
+    made = await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    crm = made.json()["id"]
+    rohan_id = (await client.get("/v1/me", headers=rohan)).json()["user"]["id"]
+    added = await client.post(
+        f"/v1/crm-workspaces/{crm}/members", headers=owner.headers, json={"userId": rohan_id}
+    )
+    assert added.status_code == 201, added.text
+    ids = {}
+    for query, name, slug in (
+        (f"?crm_id={crm}", "Export desk", "export-desk-form"),
+        ("", "Contact us", "contact-us-form"),
+    ):
+        form = await client.post(
+            f"/v1/web-forms{query}", headers=owner.headers, json={"name": name, "slug": slug}
+        )
+        assert form.status_code == 201, form.text
+        ids[name] = form.json()["id"]
+    exports, contact = ids["Export desk"], ids["Contact us"]
+
+    # Outside its workspace a form is not found by id either, and nothing about it changes.
+    assert (await client.get(f"/v1/web-forms/{exports}/embed", headers=desk)).status_code == 404
+    renamed = await client.patch(
+        f"/v1/web-forms/{exports}", headers=desk, json={"name": "Renamed", "active": False}
+    )
+    assert renamed.status_code == 404
+    assert (await client.delete(f"/v1/web-forms/{exports}", headers=desk)).status_code == 404
+    listed = (await client.get(f"/v1/web-forms?crm_id={crm}", headers=owner.headers)).json()
+    assert [(f["name"], f["active"]) for f in listed] == [("Export desk", True)]
+
+    # A form with no workspace belongs to the default one, which the desk may use.
+    embed = await client.get(f"/v1/web-forms/{contact}/embed", headers=desk)
+    assert embed.status_code == 200 and "contact-us-form" in embed.json()["html"]
+    edited = await client.patch(f"/v1/web-forms/{contact}", headers=desk, json={"name": "Contact"})
+    assert edited.status_code == 200 and edited.json()["name"] == "Contact"
+
+    # A member of the workspace and the Owner still embed, edit and delete it.
+    embed = await client.get(f"/v1/web-forms/{exports}/embed", headers=rohan)
+    assert embed.status_code == 200 and "export-desk-form" in embed.json()["html"]
+    edited = await client.patch(f"/v1/web-forms/{exports}", headers=rohan, json={"name": "Exports"})
+    assert edited.status_code == 200 and edited.json()["name"] == "Exports"
+    deleted = await client.delete(f"/v1/web-forms/{exports}", headers=owner.headers)
+    assert deleted.status_code == 204
+    again = await client.delete(f"/v1/web-forms/{exports}", headers=owner.headers)
+    assert again.status_code == 404
+    assert (await client.get(f"/v1/web-forms?crm_id={crm}", headers=owner.headers)).json() == []
+
+
 async def test_records_are_filed_only_in_a_workspace_of_ones_own_company_one_may_use(
     client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
 ) -> None:
