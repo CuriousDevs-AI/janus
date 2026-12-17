@@ -92,18 +92,15 @@ async def test_winning_a_deal_withdraws_its_reminders_and_next_step(
     assert await _open_follow_ups(admin_engine, lead["id"]) == 0
     got = (await client.get(f"/v1/leads/{lead['id']}", headers=owner.headers)).json()
     assert got.get("nextFollowUpOn") is None
-    # The follow-up the rep wrote is not closed silently: they are told, and the history names it.
+    # Nobody is told about their own win; the history names the follow-up it closed.
     bell = (await client.get("/v1/notifications", headers=owner.headers)).json()["items"]
-    told = [e for e in bell if e["kind"] == "tasks_withdrawn"]
-    assert [(e["title"], e["link"]) for e in told] == [
-        ("1 follow-up closed: Deal won.", f"/deals/{deal['id']}?workspace=crm-sales")
-    ]
+    assert [e for e in bell if e["kind"] == "tasks_withdrawn"] == []
     journey = (
         await client.get(f"/v1/contacts/{lead['customerId']}/journey", headers=owner.headers)
     ).json()
     closed = [e for e in journey if e["action"] == "activity.withdrawn"]
     assert [(e["title"], e["detail"]) for e in closed] == [
-        ("Follow-ups closed", f"{told[0]['body']} (Deal won)")
+        ("Follow-ups closed", "Follow up with Lead won-2 (Deal won)")
     ]
 
 
@@ -125,6 +122,11 @@ async def test_a_withdrawn_follow_up_is_on_the_deal_history_and_can_be_reopened(
         json={"name": "Order", "amount": "9000", "stage": "won", "version": deal["version"]},
     )
     assert won.status_code == 200, won.text
+    # The rep wrote the follow-up and the Owner won the deal: the rep is told it was closed.
+    bell = (await client.get("/v1/notifications", headers=rep)).json()["items"]
+    assert [(e["kind"], e["title"]) for e in bell if e["kind"] == "tasks_withdrawn"] == [
+        ("tasks_withdrawn", "1 follow-up closed: Deal won.")
+    ]
     history = (await client.get(f"/v1/deals/{deal['id']}/events", headers=rep)).json()
     closed = [e for e in history if e["action"] == "activity.withdrawn"]
     assert len(closed) == 1 and closed[0]["details"]["why"] == "Deal won."
