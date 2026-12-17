@@ -51,6 +51,7 @@ from janus_api.crm.models import (
 )
 from janus_api.privacy import consent as consent_log
 from janus_api.privacy.models import PrivacyRequest, PrivacySettings
+from janus_api.support import privacy as support_privacy
 
 KINDS = {
     "access": "Access my data",
@@ -805,6 +806,7 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             ),
             ["entity_type", "kind", "filename", "content_type", "size_bytes", "url", "created_at"],
         ),
+        "supportTickets": await support_privacy.export_rows(db, tenant_id, c),
     }
     return data
 
@@ -1099,6 +1101,12 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             "delete",
         ),
         (
+            "support_tickets",
+            "Support tickets: their name, what they wrote, and their details in the subject",
+            await support_privacy.count_of(db, tenant_id, c),
+            "anonymise",
+        ),
+        (
             "lead_forms",
             "Original form submissions and imported rows",
             await _count(
@@ -1205,6 +1213,8 @@ async def erase(
     assert c is not None
     old_email = (c.email or "").lower()
     old_phone = c.phone_e164 or ""
+    # Tickets name the person in free text, so they are found and cleared by who it was.
+    await support_privacy.erase_customer(db, tenant_id, c.id, c.name, old_email, old_phone)
     # The withdrawal is logged while the record still says who it was about (only ids stay).
     await consent_log.record_many(
         db,

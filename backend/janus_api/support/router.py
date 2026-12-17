@@ -18,6 +18,8 @@ from janus_api.auth.service import Actor
 from janus_api.business.service import enqueue_event
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.crm import overview as crm
+from janus_api.support import privacy
 from janus_api.support.models import SupportTicket
 
 router = APIRouter(prefix="/v1/support", tags=["Support"])
@@ -38,6 +40,9 @@ class TicketCreate(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
     description: str | None = Field(default=None, max_length=5000)
     customer: str | None = Field(default=None, max_length=200)
+    # The CRM customer it is for. Without it, the customer text links the ticket when it is
+    # exactly one customer's name, email or phone.
+    contact_id: str | None = Field(default=None, pattern=r"^\d{1,18}$")
     priority: Priority
     status: AnyStatus = "open"
 
@@ -61,6 +66,7 @@ class TicketOut(BaseModel):
     subject: str
     description: str | None
     customer: str | None
+    contact_id: str | None
     priority: str
     status: str
     assignee: str | None
@@ -84,6 +90,7 @@ def _out(row: SupportTicket) -> TicketOut:
         subject=row.subject,
         description=row.description,
         customer=row.customer,
+        contact_id=str(row.contact_id) if row.contact_id else None,
         priority=row.priority,
         status=row.status,
         assignee=row.assignee,
@@ -187,13 +194,20 @@ async def create_ticket(
         # A retry of a ticket already booked returns it as it is.
         response.status_code = 200
         return _out(existing)
+    customer = (data.customer or "").strip() or None
+    contact_id = int(data.contact_id) if data.contact_id else None
+    if contact_id is not None and not await crm.customer_exists(db, tenant_id, contact_id):
+        raise ApiError("customer_not_found", "That customer is not in this company.", 422)
+    if contact_id is None and customer:
+        contact_id = await privacy.customer_named(db, tenant_id, customer)
     row = SupportTicket(
         tenant_id=tenant_id,
         external_key=data.external_key,
         number=await next_number(db, tenant_id),
         subject=data.subject.strip(),
         description=(data.description or "").strip() or None,
-        customer=(data.customer or "").strip() or None,
+        customer=customer,
+        contact_id=contact_id,
         priority=data.priority,
         status=data.status,
         opened_by=actor.user.id,

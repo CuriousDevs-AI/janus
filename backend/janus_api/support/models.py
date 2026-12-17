@@ -5,10 +5,12 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,6 +30,18 @@ class SupportTicket(Base):
         UniqueConstraint("tenant_id", "number", name="uq_support_tickets_number"),
         # The Tickets list filters by status and pages newest first.
         Index("ix_support_tickets_tenant_status", "tenant_id", "status", "id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "contact_id"],
+            ["contacts.tenant_id", "contacts.id"],
+            name="fk_support_tickets_contact",
+        ),
+        # An erasure finds the customer's tickets by their id (support/privacy.py).
+        Index(
+            "ix_support_tickets_tenant_contact",
+            "tenant_id",
+            "contact_id",
+            postgresql_where=text("contact_id IS NOT NULL"),
+        ),
         CheckConstraint(
             "priority IN ('low', 'medium', 'high', 'urgent')", name="ck_support_tickets_priority"
         ),
@@ -45,6 +59,8 @@ class SupportTicket(Base):
     # The customer's name as the screen showed it when the ticket was opened, so the Tickets list
     # shows and searches it on the server, for tickets opened in any browser.
     customer: Mapped[str | None] = mapped_column(String(200))
+    # The CRM customer it was opened for (migration 0573), so their erasure finds it.
+    contact_id: Mapped[int | None] = mapped_column(BigInteger)
     priority: Mapped[str] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(20))
     assignee: Mapped[str | None] = mapped_column(String(64))

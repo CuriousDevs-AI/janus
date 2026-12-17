@@ -254,3 +254,51 @@ async def test_the_list_is_searched_filtered_and_counted_on_the_server(
     assert await keys("urgent=true") == (["t-2"], "1")
     counts = await client.get("/v1/support/tickets/summary", headers=owner.headers)
     assert counts.json() == {"open": 2, "escalated": 1, "resolved": 1}
+
+
+async def test_a_ticket_keeps_the_customer_it_was_opened_for(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    ids = {}
+    for i, name in enumerate(("Meera Shah", "Ravi Twin", "Ravi Twin")):
+        lead = await client.post(
+            "/v1/leads",
+            headers={**owner.headers, "Idempotency-Key": f"link-{i}"},
+            json={"name": name, "phone": f"98000050{i:02d}", "skipDuplicateCheck": True},
+        )
+        assert lead.status_code == 201, lead.text
+        ids.setdefault(name, []).append(lead.json()["customerId"])
+    meera, twins = ids["Meera Shah"][0], ids["Ravi Twin"]
+
+    async def opened(key: str, **extra: str) -> httpx.Response:
+        return await client.post(
+            "/v1/support/tickets",
+            headers=owner.headers,
+            json={"external_key": key, "subject": "Cannot log in", "priority": "low", **extra},
+        )
+
+    # Sent with the customer's id, or named exactly as one customer is, in any case.
+    assert (await opened("l-1", contact_id=twins[1], customer="Ravi Twin")).json()[
+        "contact_id"
+    ] == twins[1]
+    assert (await opened("l-2", customer=" meera SHAH ")).json()["contact_id"] == meera
+    assert (await opened("l-3", customer="+919800005000")).json()["contact_id"] == meera
+    # A name two customers share, or nobody has, links no one.
+    assert (await opened("l-4", customer="Ravi Twin")).json()["contact_id"] is None
+    assert (await opened("l-5", customer="Somebody Else")).json()["contact_id"] is None
+
+    # Another company's customer can't be named by id.
+    other = await signup(client, mailbox, "other@example.com")
+    foreign = await client.post(
+        "/v1/support/tickets",
+        headers=other.headers,
+        json={
+            "external_key": "x-1",
+            "subject": "Hello there",
+            "priority": "low",
+            "contact_id": meera,
+            "customer": "Meera Shah",
+        },
+    )
+    assert foreign.status_code == 422 and foreign.json()["error"]["code"] == "customer_not_found"
