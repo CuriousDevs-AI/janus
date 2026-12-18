@@ -3,7 +3,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.models import User
@@ -78,7 +78,10 @@ async def _contact(db: AsyncSession, actor: Actor, contact_id: int) -> Contact:
     return contact
 
 
-async def list_calls(db: AsyncSession, actor: Actor, contact_id: int) -> list[schemas.CallOut]:
+async def list_calls(
+    db: AsyncSession, actor: Actor, contact_id: int
+) -> tuple[list[schemas.CallOut], int]:
+    """The contact's latest calls (at most LIST_LIMIT) and how many there are in all."""
     await _contact(db, actor, contact_id)
     rows = await db.execute(
         select(CustomerCall, User.name)
@@ -87,7 +90,10 @@ async def list_calls(db: AsyncSession, actor: Actor, contact_id: int) -> list[sc
         .order_by(CustomerCall.created_at.desc(), CustomerCall.id.desc())
         .limit(LIST_LIMIT)
     )
-    return [_out(call, name) for call, name in rows.all()]
+    total = await db.scalar(
+        select(func.count()).select_from(CustomerCall).where(CustomerCall.contact_id == contact_id)
+    )
+    return [_out(call, name) for call, name in rows.all()], int(total or 0)
 
 
 async def log_call(

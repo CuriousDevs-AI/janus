@@ -760,6 +760,7 @@ async def contact_detail_view(
 async def list_activities(
     actor: Reader,
     db: Db,
+    response: Response,
     scope: str = "mine",
     bucket: str | None = None,
     contact_id: Identifier | None = None,
@@ -773,12 +774,12 @@ async def list_activities(
     q: str | None = None,
     due_from: date | None = None,
     due_to: date | None = None,
+    browser_calls: bool = True,
 ) -> list[schemas.ActivityOut]:
-    return await activities.list_activities(
-        db,
-        actor.session.tenant_id,
-        actor.user.id,
-        actor.permissions,
+    """A page of activities; X-Total-Count is how many match in all. `browser_calls=false`
+    leaves out the tasks of recorded browser calls, which the Calls card lists as calls."""
+    tid, uid, perms = actor.session.tenant_id, actor.user.id, actor.permissions
+    filters = activities.ActivityFilters(
         scope=scope,
         bucket=bucket,
         from_date=activities.ist_day_start(due_from) if due_from else None,
@@ -790,9 +791,13 @@ async def list_activities(
         kind=kind,
         crm_id=crm_id,
         q=q,
-        limit=limit,
-        cursor=cursor,
+        browser_calls=browser_calls,
     )
+    rows = await activities.activity_page(db, tid, uid, perms, filters, limit=limit, cursor=cursor)
+    response.headers["X-Total-Count"] = str(
+        await activities.count_activities(db, tid, uid, perms, filters)
+    )
+    return rows
 
 
 @router.get("/activities/summary", response_model=schemas.ActivitySummaryOut)

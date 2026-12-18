@@ -23,8 +23,13 @@ Writer = Annotated[Actor, Depends(require("leads:write"))]
 
 
 @router.get("/contacts/{contact_id}/calls", response_model=list[schemas.CallOut])
-async def calls(contact_id: Identifier, actor: Reader, db: Db) -> list[schemas.CallOut]:
-    return await service.list_calls(db, actor, contact_id)
+async def calls(
+    contact_id: Identifier, actor: Reader, db: Db, response: Response
+) -> list[schemas.CallOut]:
+    """The latest calls with the contact; X-Total-Count is how many there are in all."""
+    rows, total = await service.list_calls(db, actor, contact_id)
+    response.headers["X-Total-Count"] = str(total)
+    return rows
 
 
 @router.post("/contacts/{contact_id}/calls", response_model=schemas.CallOut, status_code=201)

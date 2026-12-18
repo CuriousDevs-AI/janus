@@ -1,5 +1,7 @@
 import httpx
+import pytest
 
+from janus_api.calls import service
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
 
@@ -15,7 +17,7 @@ async def _lead(client: httpx.AsyncClient, headers: dict[str, str], key: str, ph
 
 
 async def test_an_agent_logs_a_phone_call_and_sees_it_on_the_contact(
-    client: httpx.AsyncClient, mailbox: Mailbox
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = await signup(client, mailbox)
     lead = await _lead(client, owner.headers, "call-lead", "9876543210")
@@ -40,6 +42,10 @@ async def test_an_agent_logs_a_phone_call_and_sees_it_on_the_contact(
 
     listed = (await client.get(f"/v1/contacts/{contact}/calls", headers=owner.headers)).json()
     assert [item["outcome"] for item in listed] == ["no_answer", "connected"]
+    # The list stops at its limit; the total still counts every call.
+    monkeypatch.setattr(service, "LIST_LIMIT", 1)
+    latest = await client.get(f"/v1/contacts/{contact}/calls", headers=owner.headers)
+    assert len(latest.json()) == 1 and latest.headers["x-total-count"] == "2"
 
     edited = await client.patch(
         f"/v1/calls/{call['id']}", headers=owner.headers, json={"notes": "Call back Friday"}

@@ -848,8 +848,11 @@ async def test_hidden_figures_in_text_read_the_same_everywhere_and_are_never_sav
     # A search finds no figure the Admin cannot see; the Owner's does.
     for who, found in ((admin, 0), (owner.headers, 1)):
         leads = await client.get("/v1/leads", headers=who, params={"q": "2,50,000"})
-        tasks = await client.get("/v1/activities", headers=who, params={"q": "2,40,000"})
+        tasks = await client.get(
+            "/v1/activities", headers=who, params={"q": "2,40,000", "scope": "all"}
+        )
         assert (len(leads.json()), len(tasks.json())) == (found, found)
+        assert tasks.headers["x-total-count"] == str(found)
 
     # Sent back as shown (the edit form saves every field), the stored text stays.
     edit = await client.patch(
