@@ -385,7 +385,8 @@ async def test_after_a_merge_the_kept_customer_holds_everything_for_export_and_e
             await db.execute(
                 text(
                     "SELECT name, company, consent_source, (SELECT count(*) FROM crm_attachments a"
-                    " WHERE a.entity_id = c.id AND a.entity_type = 'contact'),"
+                    " WHERE a.tenant_id = c.tenant_id AND a.entity_id = c.id"
+                    " AND a.entity_type = 'contact'),"
                     " (SELECT count(*) FROM crm_consent_events e WHERE e.contact_id = c.id)"
                     " FROM contacts c WHERE id = :o"
                 ),

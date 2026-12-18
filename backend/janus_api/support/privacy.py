@@ -9,15 +9,23 @@ phone taken out. Number, status, priority and dates stay.
 """
 
 import re
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.crm.models import Contact
 from janus_api.support.models import SupportTicket
 
 ERASED = "[erased]"
+
+
+class Customer(Protocol):
+    """The customer as privacy/service holds them (CRM's contact row)."""
+
+    id: int
+    name: str
+    email: str | None
+    phone_e164: str | None
 
 
 def _said(*values: str | None) -> list[str]:
@@ -36,32 +44,7 @@ def _theirs(tenant_id: int, contact_id: int, said: list[str]) -> ColumnElement[b
     )
 
 
-async def customer_named(db: AsyncSession, tenant_id: int, customer: str) -> int | None:
-    """The one current customer whose name, email or phone is exactly `customer`, if only one is
-    (the rule migration 0573 linked tickets on file by)."""
-    said = customer.strip().lower()
-    if not said:
-        return None
-    ids = (
-        await db.scalars(
-            select(Contact.id)
-            .where(
-                Contact.tenant_id == tenant_id,
-                Contact.erased_at.is_(None),
-                Contact.archived_at.is_(None),
-                or_(
-                    func.lower(func.btrim(Contact.name)) == said,
-                    func.lower(Contact.email) == said,
-                    Contact.phone_e164 == customer.strip(),
-                ),
-            )
-            .limit(2)
-        )
-    ).all()
-    return ids[0] if len(ids) == 1 else None
-
-
-async def count_of(db: AsyncSession, tenant_id: int, contact: Contact) -> int:
+async def count_of(db: AsyncSession, tenant_id: int, contact: Customer) -> int:
     said = _said(contact.name, contact.email, contact.phone_e164)
     found = await db.scalar(
         select(func.count(SupportTicket.id)).where(_theirs(tenant_id, contact.id, said))
@@ -69,7 +52,7 @@ async def count_of(db: AsyncSession, tenant_id: int, contact: Contact) -> int:
     return int(found or 0)
 
 
-async def export_rows(db: AsyncSession, tenant_id: int, contact: Contact) -> list[dict[str, Any]]:
+async def export_rows(db: AsyncSession, tenant_id: int, contact: Customer) -> list[dict[str, Any]]:
     said = _said(contact.name, contact.email, contact.phone_e164)
     rows = await db.scalars(
         select(SupportTicket).where(_theirs(tenant_id, contact.id, said)).order_by(SupportTicket.id)

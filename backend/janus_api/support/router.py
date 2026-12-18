@@ -19,7 +19,6 @@ from janus_api.business.service import enqueue_event
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import overview as crm
-from janus_api.support import privacy
 from janus_api.support.models import SupportTicket
 
 router = APIRouter(prefix="/v1/support", tags=["Support"])
@@ -199,7 +198,7 @@ async def create_ticket(
     if contact_id is not None and not await crm.customer_exists(db, tenant_id, contact_id):
         raise ApiError("customer_not_found", "That customer is not in this company.", 422)
     if contact_id is None and customer:
-        contact_id = await privacy.customer_named(db, tenant_id, customer)
+        contact_id = await crm.customer_named(db, tenant_id, customer)
     row = SupportTicket(
         tenant_id=tenant_id,
         external_key=data.external_key,

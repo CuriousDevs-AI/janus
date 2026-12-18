@@ -546,6 +546,31 @@ async def customer_exists(db: AsyncSession, tenant_id: int, contact_id: int) -> 
     return found is not None
 
 
+async def customer_named(db: AsyncSession, tenant_id: int, customer: str) -> int | None:
+    """The one current customer whose name, email or phone is exactly `customer`, if only one is
+    (the rule migration 0573 linked support tickets on file by)."""
+    said = customer.strip().lower()
+    if not said:
+        return None
+    ids = (
+        await db.scalars(
+            select(Contact.id)
+            .where(
+                Contact.tenant_id == tenant_id,
+                Contact.erased_at.is_(None),
+                Contact.archived_at.is_(None),
+                or_(
+                    func.lower(func.btrim(Contact.name)) == said,
+                    func.lower(Contact.email) == said,
+                    Contact.phone_e164 == customer.strip(),
+                ),
+            )
+            .limit(2)
+        )
+    ).all()
+    return ids[0] if len(ids) == 1 else None
+
+
 async def quote_for_invoice(
     db: AsyncSession, tenant_id: int, quote_id: int
 ) -> "QuoteForInvoice | None":
