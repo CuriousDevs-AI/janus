@@ -4,7 +4,7 @@ import * as React from "react";
 import { Copy, Globe, Mic, MicOff, NotebookPen, Phone, PhoneOff, Send } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/components/auth/session-provider";
-import { api, message as errorText } from "@/lib/api/client";
+import { api, apiPage, message as errorText } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { Activity, Contact, WhatsAppConversation } from "@/lib/api/types";
 import { can } from "@/lib/permissions";
@@ -707,9 +707,43 @@ function loggedSummary(call: Activity) {
   return ["Call logged", call.subject, outcome, durationText(call.durationSeconds)].filter(Boolean).join(" · ");
 }
 
+/** The calls card shows the latest few; its header counts them all. */
+const PREVIEW = 5;
+
+/**
+ * A list's first page and how many rows match in all (X-Total-Count), counted by the server.
+ * The last answer stays on screen while it reloads.
+ */
+function useCounted<T>(path: string | null) {
+  const [result, setResult] = React.useState<{ path?: string; rows?: T[]; total?: number; error?: string }>({});
+  const [version, setVersion] = React.useState(0);
+  const reload = React.useCallback(() => setVersion((v) => v + 1), []);
+  React.useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    apiPage<T>(path, { signal: controller.signal })
+      .then(({ rows, total }) => {
+        if (!controller.signal.aborted) setResult({ path, rows, total: total ?? rows.length });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setResult({ path, error: errorText(error) });
+      });
+    return () => controller.abort();
+  }, [path, version]);
+  const current = path !== null && result.path === path;
+  return {
+    rows: current ? result.rows : undefined,
+    total: current ? result.total : undefined,
+    error: current ? result.error : undefined,
+    loading: path !== null && !current,
+    reload,
+  };
+}
+
 /**
  * The calls with a contact, newest first, with a way to call them: calls made from Janus and
- * calls logged with the activity form (a recorded browser call's own task is one of the first).
+ * calls logged with the activity form. A recorded browser call writes a task too; the server
+ * leaves it out (browser_calls=false) so the call is listed and counted once.
  * Used on lead and deal pages.
  */
 export function CustomerCalls({ contactId }: { contactId: string }) {
@@ -719,16 +753,16 @@ export function CustomerCalls({ contactId }: { contactId: string }) {
   const conversation = useApi<WhatsAppConversation | null>(
     allowed ? `/whatsapp/contacts/${encodeURIComponent(contactId)}/conversation` : null,
   );
-  const calls = useApi<CustomerCall[]>(allowed ? `/contacts/${encodeURIComponent(contactId)}/calls` : null);
-  const logged = useApi<Activity[]>(
-    allowed ? `/activities?contact_id=${encodeURIComponent(contactId)}&kind=call&bucket=done&scope=all&limit=5` : null,
+  const calls = useCounted<CustomerCall>(allowed ? `/contacts/${encodeURIComponent(contactId)}/calls` : null);
+  const logged = useCounted<Activity>(
+    allowed ? `/activities?contact_id=${encodeURIComponent(contactId)}&kind=call&bucket=done&scope=all&browser_calls=false&limit=${PREVIEW}` : null,
   );
   if (!allowed) return null;
-  const made = calls.data ?? [];
   const rows = [
-    ...made.map((call) => ({ key: `call-${call.id}`, at: call.createdAt, call, logged: null as Activity | null })),
-    ...(logged.data ?? []).filter((a) => !a.recording).map((a) => ({ key: `activity-${a.id}`, at: a.completedAt ?? a.createdAt, call: null as CustomerCall | null, logged: a })),
-  ].sort((a, b) => b.at.localeCompare(a.at));
+    ...(calls.rows ?? []).map((call) => ({ key: `call-${call.id}`, at: call.createdAt, call, logged: null as Activity | null })),
+    ...(logged.rows ?? []).map((a) => ({ key: `activity-${a.id}`, at: a.completedAt ?? a.createdAt, call: null as CustomerCall | null, logged: a })),
+  ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, PREVIEW);
+  const total = (calls.total ?? 0) + (logged.total ?? 0);
   const person = contact.data;
 
   return (
@@ -739,7 +773,8 @@ export function CustomerCalls({ contactId }: { contactId: string }) {
           <div>
             <h2 className="text-sm font-semibold">Calls</h2>
             <p className="text-xs text-muted-foreground">
-              {(calls.loading && !calls.data) || (logged.loading && !logged.data) ? "Loading…" : rows.length ? `${rows.length} logged` : "No calls yet."}
+              {calls.loading || logged.loading ? "Loading…" :
+                total ? `${total} logged${total > rows.length ? ` · latest ${rows.length}` : ""}` : "No calls yet."}
             </p>
           </div>
         </div>
@@ -757,7 +792,7 @@ export function CustomerCalls({ contactId }: { contactId: string }) {
       {calls.error || logged.error ? <p className="mt-3 text-xs text-destructive">{calls.error || logged.error}</p> : null}
       {rows.length ? (
         <ul className="mt-3 divide-y divide-border">
-          {rows.slice(0, 5).map(({ key, at, call, logged: task }) => (
+          {rows.map(({ key, at, call, logged: task }) => (
             <li key={key} className="py-2">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="text-sm">{call ? callSummary(call) : task ? loggedSummary(task) : ""}</span>

@@ -7,10 +7,22 @@ leads.next_follow_up_on is derived from the earliest open activity, by the datab
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, case, func, literal_column, or_, select, text, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    case,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -294,6 +306,91 @@ def _apply_bucket(query, bucket: str | None):
     return query
 
 
+@dataclass(frozen=True)
+class ActivityFilters:
+    """What a list of activities is narrowed to; the page and its total share it."""
+
+    scope: str = "mine"
+    bucket: str | None = None
+    from_date: datetime | None = None
+    to_date: datetime | None = None
+    assignee_id: int | None = None
+    contact_id: int | None = None
+    lead_id: int | None = None
+    deal_id: int | None = None
+    kind: str | None = None
+    crm_id: int | None = None
+    q: str | None = None
+    # False leaves out the task Janus writes for a recorded browser call (calls/recording.py):
+    # the customer's Calls card lists that call itself, so it would be counted twice.
+    browser_calls: bool = True
+
+
+async def _matching(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    f: ActivityFilters,
+    query: Select[Any],
+) -> Select[Any]:
+    """`query` narrowed to the activities this person may see that match `f`."""
+    if f.scope == "mine":
+        owners: list[int] | None = [user_id]
+    else:
+        # team and all: every owner this person may see (None: the whole company).
+        owners = await visible_owners(db, tenant_id, user_id, permissions)
+
+    query = _apply_scope(query, tenant_id, owners, gone=f.bucket == "withdrawn")
+    # Only workspaces this person may see; a workspace they may not see is a 404.
+    workspaces = await crm_access.crm_scope(db, tenant_id, user_id, permissions, f.crm_id)
+    query = query.where(*workspaces.workspace(Activity.crm_id))
+    query = _apply_bucket(query, f.bucket)
+
+    if f.assignee_id is not None:
+        query = query.where(Activity.assigned_to == f.assignee_id)
+    if f.contact_id is not None:
+        query = query.where(Activity.contact_id == f.contact_id)
+    if f.lead_id is not None:
+        query = query.where(Activity.lead_id == f.lead_id)
+    if f.deal_id is not None:
+        query = query.where(Activity.deal_id == f.deal_id)
+    if f.kind is not None:
+        query = query.where(Activity.kind == f.kind)
+    if f.crm_id is not None:
+        query = query.where(Activity.crm_id == f.crm_id)
+    # Calendar range: activities due on these India days, both included.
+    if f.from_date is not None:
+        query = query.where(Activity.due_at >= f.from_date)
+    if f.to_date is not None:
+        query = query.where(Activity.due_at < f.to_date)
+    if f.q:
+        subject = field_security.task_text_column(Activity, "subject")
+        query = query.where(field_security.text_like(subject, f"%{f.q}%"))
+    if not f.browser_calls:
+        from janus_api.callintel.models import CallRecording
+
+        query = query.where(
+            ~select(CallRecording.id)
+            .where(
+                CallRecording.tenant_id == Activity.tenant_id,
+                CallRecording.activity_id == Activity.id,
+                CallRecording.source == "browser",
+            )
+            .exists()
+        )
+    return query
+
+
+async def count_activities(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], f: ActivityFilters
+) -> int:
+    """How many activities match `f` in all, for the list's X-Total-Count."""
+    query = select(func.count()).select_from(Activity)
+    total = await db.scalar(await _matching(db, tenant_id, user_id, permissions, f, query))
+    return int(total or 0)
+
+
 async def list_activities(
     db: AsyncSession,
     tenant_id: int,
@@ -314,49 +411,39 @@ async def list_activities(
     limit: int = 50,
     cursor: str | None = None,
 ) -> list[schemas.ActivityOut]:
-    if scope == "mine":
-        owners = [user_id]
-    elif scope == "team":
-        owners = await visible_owners(db, tenant_id, user_id, permissions)
-        if owners is None:
-            owners = None  # read_all → see all
-        # team must be at least own + team
-    else:
-        owners = await visible_owners(db, tenant_id, user_id, permissions)
+    f = ActivityFilters(
+        scope=scope,
+        bucket=bucket,
+        from_date=from_date,
+        to_date=to_date,
+        assignee_id=assignee_id,
+        contact_id=contact_id,
+        lead_id=lead_id,
+        deal_id=deal_id,
+        kind=kind,
+        crm_id=crm_id,
+        q=q,
+    )
+    return await activity_page(db, tenant_id, user_id, permissions, f, limit=limit, cursor=cursor)
 
+
+async def activity_page(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    f: ActivityFilters,
+    *,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> list[schemas.ActivityOut]:
     q_base, *_ = _base_query()
-    q_base = _apply_scope(q_base, tenant_id, owners, gone=bucket == "withdrawn")
-    # Only workspaces this person may see; a workspace they may not see is a 404.
-    workspaces = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
-    q_base = q_base.where(*workspaces.workspace(Activity.crm_id))
-    q_base = _apply_bucket(q_base, bucket)
-
-    if assignee_id is not None:
-        q_base = q_base.where(Activity.assigned_to == assignee_id)
-    if contact_id is not None:
-        q_base = q_base.where(Activity.contact_id == contact_id)
-    if lead_id is not None:
-        q_base = q_base.where(Activity.lead_id == lead_id)
-    if deal_id is not None:
-        q_base = q_base.where(Activity.deal_id == deal_id)
-    if kind is not None:
-        q_base = q_base.where(Activity.kind == kind)
-    if crm_id is not None:
-        q_base = q_base.where(Activity.crm_id == crm_id)
-    # Calendar range: activities due on these India days, both included.
-    if from_date is not None:
-        q_base = q_base.where(Activity.due_at >= from_date)
-    if to_date is not None:
-        q_base = q_base.where(Activity.due_at < to_date)
-    if q:
-        pattern = f"%{q}%"
-        subject = field_security.task_text_column(Activity, "subject")
-        q_base = q_base.where(field_security.text_like(subject, pattern))
+    q_base = await _matching(db, tenant_id, user_id, permissions, f, q_base)
 
     # Keyset pagination on (due_at NULLS LAST, id); "done" pages on (completed_at DESC, id DESC).
     # The cursor is "<iso timestamp or null>,<id>" taken from the last row of the previous page.
     c_ts, c_id = _parse_cursor(cursor) if cursor else (None, None)
-    if bucket == "done":
+    if f.bucket == "done":
         q_base = q_base.order_by(Activity.completed_at.desc(), Activity.id.desc())
         if c_id is not None and c_ts is not None:
             q_base = q_base.where(

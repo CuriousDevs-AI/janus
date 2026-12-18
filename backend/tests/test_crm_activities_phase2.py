@@ -111,6 +111,95 @@ async def test_activities_link_only_to_what_the_person_may_see(
     assert sneaky.status_code == 404
 
 
+async def test_a_list_says_how_many_match_in_all_whatever_page_scope_or_workspace(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
+    lead = await _lead(client, owner, "count-1")
+    theirs = await client.post(
+        "/v1/leads",
+        headers={**rep, "Idempotency-Key": "count-2"},
+        json={"name": "Buyer count-2", "phone": "9001100902"},
+    )
+    assert theirs.status_code == 201, theirs.text
+
+    async def log_calls(who: dict[str, str], on: dict, n: int) -> list[str]:
+        ids = []
+        for i in range(n):
+            made = await client.post(
+                "/v1/activities",
+                headers=who,
+                json={
+                    "kind": "call",
+                    "subject": f"Call {i}",
+                    "leadId": on["id"],
+                    "contactId": on["customerId"],
+                    "done": True,
+                },
+            )
+            assert made.status_code == 201, made.text
+            ids.append(made.json()["id"])
+        return ids
+
+    mine = await log_calls(owner.headers, lead, 7)
+    rep_calls = await log_calls(rep, theirs.json(), 3)
+
+    async def walk(who: dict[str, str], **query: str) -> tuple[int, list[str]]:
+        """Every page of the done list, three at a time; each page says the same total."""
+        totals, ids, cursor = set(), [], None
+        while True:
+            params = {**query, "bucket": "done", "limit": "3"}
+            if cursor:
+                params["cursor"] = cursor
+            got = await client.get("/v1/activities", headers=who, params=params)
+            assert got.status_code == 200, got.text
+            totals.add(int(got.headers["x-total-count"]))
+            ids += [row["id"] for row in got.json()]
+            if len(got.json()) < 3:
+                break
+            cursor = f"{got.json()[-1]['completedAt']},{got.json()[-1]['id']}"
+        assert len(totals) == 1, totals
+        return totals.pop(), ids
+
+    contact = lead["customerId"]
+    calls = {"contact_id": contact, "kind": "call", "scope": "all"}
+    assert await walk(owner.headers, **calls) == (7, mine[::-1])
+    assert (await walk(owner.headers, scope="all"))[0] == 10
+    assert await walk(rep, scope="all") == (3, rep_calls[::-1])
+    assert await walk(rep, contact_id=contact, scope="all") == (0, [])
+    assert (await walk(owner.headers, q="Call 1", scope="all"))[0] == 2
+
+    # A task in a workspace the rep is not a member of leaves the rep's list and its total.
+    exports = (
+        await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    ).json()["id"]
+    member = await accept_new(client, await invite(client, mailbox, owner, "rep2@example.com"))
+    member_id = (await client.get("/v1/me", headers=member)).json()["user"]["id"]
+    await client.post(
+        f"/v1/crm-workspaces/{exports}/members", headers=owner.headers, json={"userId": member_id}
+    )
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE crm_activities SET crm_id = :c WHERE id = :a"),
+            {"c": int(exports), "a": int(rep_calls[0])},
+        )
+    assert await walk(rep, scope="mine") == (2, rep_calls[:0:-1])
+    assert (await walk(owner.headers, scope="all"))[0] == 10
+
+    # The task of a recorded browser call is the call itself on the customer's Calls card.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "INSERT INTO call_recordings (tenant_id, activity_id, source)"
+                " SELECT tenant_id, id, 'browser' FROM crm_activities WHERE id = :a"
+            ),
+            {"a": int(mine[0])},
+        )
+    assert await walk(owner.headers, **calls, browser_calls="false") == (6, mine[:0:-1])
+    assert (await walk(owner.headers, contact_id=contact, scope="all"))[0] == 7
+
+
 async def test_reminders_are_checked_move_with_the_due_time_and_go_once(
     client: httpx.AsyncClient,
     mailbox: Mailbox,
