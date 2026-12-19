@@ -102,10 +102,9 @@ APPROVALS: dict[str, tuple[str, str, str]] = {
 }
 
 
-# The workspace whose approvers decide each kind (business overview decided_by).
+# The workspace whose approvers decide each kind (business overview decided_by). Leave and claims
+# are not here: HR decides them request by request (hr overview pending_approvals).
 DECIDED_IN: dict[str, str] = {
-    "leave": "hr_people",
-    "claims": "hr_people",
     "funds": "finance_accounting",
     "credit_notes": "finance_accounting",
     "vendor_banks": "finance_accounting",
@@ -153,25 +152,23 @@ async def money_summary(db: AsyncSession, tenant_id: int, today: date) -> schema
     )
 
 
-async def approvals(
-    db: AsyncSession, tenant_id: int, staff: hr.People, reader: int
-) -> list[schemas.Approval]:
+async def approvals(db: AsyncSession, tenant_id: int, reader: int) -> list[schemas.Approval]:
     """What in the company waits on the reader's decision, by kind, with where to decide it: only
-    the kinds their permissions decide. Credit notes they raised, which they may not decide, are a
-    line of their own that says who decides them."""
+    the kinds their permissions decide, less what they asked for themselves. Credit notes they
+    raised, which they may not decide, are a line of their own that says who decides them."""
     decides = await business.decided_by(db, tenant_id, reader)
     mine = {kind for kind, where in DECIDED_IN.items() if where in decides}
+    people = await hr.pending_approvals(db, tenant_id, reader)
     money = await finance.pending_approvals(db, tenant_id, reader)
     raised = money["credit_notes_raised"] if "credit_notes" in mine else 0
     counts = {
-        "leave": staff.pending_leave,
-        "claims": staff.pending_claims,
+        **people,
         "funds": money["funds"],
         "credit_notes": money["credit_notes"] - raised,
-        "vendor_banks": await vault.pending_bank_details(db, tenant_id),
-        **await operations.pending_approvals(db, tenant_id),
-        "project_changes": await projects.pending_changes(db, tenant_id),
-        "it_changes": await it.pending_changes(db, tenant_id),
+        "vendor_banks": await vault.pending_bank_details(db, tenant_id, reader),
+        **await operations.pending_approvals(db, tenant_id, reader),
+        "project_changes": await projects.pending_changes(db, tenant_id, reader),
+        "it_changes": await it.pending_changes(db, tenant_id, reader),
         "workflow_runs": await business.pending_workflow_runs(db, tenant_id, reader)
         if "workflow_runs" in mine
         else 0,
@@ -179,7 +176,7 @@ async def approvals(
     found = [
         schemas.Approval(kind=kind, label=label, one=one, count=counts[kind], to=to)
         for kind, (label, one, to) in APPROVALS.items()
-        if kind in mine and counts[kind]
+        if (kind in mine or kind in people) and counts[kind]
     ]
     if raised:
         # The reader raised them, so every other Finance approver may decide them.
@@ -342,7 +339,7 @@ async def company_summary(
     )
 
     # ── Detail analytics ──
-    appr_list = await approvals(db, tenant_id, staff, user_id)
+    appr_list = await approvals(db, tenant_id, user_id)
     comp_plan_obj, comp_data = await compliance_view(db, tenant_id, today)
     reg = await compliance_plan.registration(db, tenant_id)
     tgts = await targets_view(db, tenant_id, money=money)

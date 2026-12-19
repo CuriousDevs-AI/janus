@@ -18,8 +18,6 @@ FAILED = ("failed", "refused")
 # Where workflow runs waiting for approval are decided, and the permission their approve route asks.
 BUSINESS = "business"
 RUN_APPROVERS = "approvals:manage"
-# HR's own managers may change any HR record, so they decide its requests too (hr.service FULL).
-HR_MANAGERS = "hr:manage"
 
 
 @dataclass(frozen=True)
@@ -35,11 +33,10 @@ class FailedRuns:
 async def decided_by(db: AsyncSession, tenant_id: int, user_id: int) -> frozenset[str]:
     """The workspaces (by type) whose requests this person decides: their permissions pass that
     workspace's approve routes, which ask for the permission of its leads (access.LEADS). With
-    "business" when they approve workflow runs."""
+    "business" when they approve workflow runs. Never HR: there it is decided request by request
+    (hr.overview.pending_approvals)."""
     held = await service._permissions(db, tenant_id, user_id)
-    decides = {kind for kind in access.LEADS if access.leads(kind, held)}
-    if HR_MANAGERS in held:
-        decides.add("hr_people")
+    decides = {kind for kind in access.LEADS if kind != "hr_people" and access.leads(kind, held)}
     if RUN_APPROVERS in held:
         decides.add(BUSINESS)
     return frozenset(decides)

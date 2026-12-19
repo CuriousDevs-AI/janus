@@ -89,16 +89,21 @@ async def stock(db: AsyncSession, tenant_id: int, today: date) -> Stock:
     )
 
 
-async def pending_approvals(db: AsyncSession, tenant_id: int) -> dict[str, int]:
-    """Stock adjustments and purchase requisitions waiting for a decision."""
+async def pending_approvals(db: AsyncSession, tenant_id: int, reader: int) -> dict[str, int]:
+    """Stock adjustments and purchase requisitions the reader may decide: not the ones they asked
+    for."""
     adjustments = await db.scalar(
         select(func.count(OpsAdjustment.id)).where(
-            OpsAdjustment.tenant_id == tenant_id, OpsAdjustment.status == "pending"
+            OpsAdjustment.tenant_id == tenant_id,
+            OpsAdjustment.status == "pending",
+            OpsAdjustment.requested_by != reader,
         )
     )
     requisitions = await db.scalar(
         select(func.count(OpsRequisition.id)).where(
-            OpsRequisition.tenant_id == tenant_id, OpsRequisition.status == "pending"
+            OpsRequisition.tenant_id == tenant_id,
+            OpsRequisition.status == "pending",
+            OpsRequisition.requested_by != reader,
         )
     )
     return {"stock_adjustments": int(adjustments or 0), "requisitions": int(requisitions or 0)}

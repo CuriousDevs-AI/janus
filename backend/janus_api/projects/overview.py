@@ -72,11 +72,14 @@ async def delivery(db: AsyncSession, tenant_id: int, today: date) -> Delivery:
     )
 
 
-async def pending_changes(db: AsyncSession, tenant_id: int) -> int:
-    """Project changes waiting for a decision."""
+async def pending_changes(db: AsyncSession, tenant_id: int, reader: int) -> int:
+    """Project changes waiting for a decision, less those the reader asked for, which
+    they may not decide."""
     count = await db.scalar(
         select(func.count(ProjectChange.id)).where(
-            ProjectChange.tenant_id == tenant_id, ProjectChange.status == "pending"
+            ProjectChange.tenant_id == tenant_id,
+            ProjectChange.status == "pending",
+            ProjectChange.requested_by != reader,
         )
     )
     return int(count or 0)

@@ -9,14 +9,17 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import Numeric, and_, cast, func, or_, select
+from sqlalchemy import ColumnElement, Numeric, and_, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from janus_api.auth.models import User
 from janus_api.hr.models import HrRecord
 
 PENDING_LEAVE = ("pending", "needs_clarification")
 PENDING_CLAIMS = ("submitted", "manager_review", "hr_review")
+# The claims still with the manager; after that they wait for HR.
+MANAGER_CLAIMS = ("submitted", "manager_review")
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,20 @@ class People:
     pending_claims: int
     monthly_payroll: Decimal
     claims_value: Decimal
+
+
+def _of_listed(tenant_id: int) -> ColumnElement[bool]:
+    """Leave and claims count only for people on the employee list (not archived), as HR's own
+    pages show them: one left behind for someone with no employee record is counted nowhere."""
+    staff = aliased(HrRecord)
+    status = staff.data["status"].astext
+    listed = select(staff.key).where(
+        staff.tenant_id == tenant_id,
+        staff.kind == "employee",
+        or_(status.is_(None), status != "archived"),
+    )
+    of_listed: ColumnElement[bool] = HrRecord.data["employeeId"].astext.in_(listed)
+    return of_listed
 
 
 async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
@@ -40,16 +57,7 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         or_(field.is_(None), field != "archived"),
         or_(joining.is_(None), joining <= today_text),
     )
-    # Leave and claims count only for people on the employee list (not archived), as HR's own
-    # pages show them: one left behind for someone with no employee record is counted nowhere.
-    staff = aliased(HrRecord)
-    status = staff.data["status"].astext
-    listed = select(staff.key).where(
-        staff.tenant_id == tenant_id,
-        staff.kind == "employee",
-        or_(status.is_(None), status != "archived"),
-    )
-    of_listed = HrRecord.data["employeeId"].astext.in_(listed)
+    of_listed = _of_listed(tenant_id)
     headcount, payroll = (
         await db.execute(
             select(
@@ -93,6 +101,50 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         monthly_payroll=Decimal(payroll or 0),
         claims_value=Decimal(claim_value),
     )
+
+
+async def pending_approvals(db: AsyncSession, tenant_id: int, reader: int) -> dict[str, int]:
+    """Leave requests and expense claims the reader may decide, by the rule a save follows
+    (hr.service): HR (hr:manage) decides every one; anyone else the leave that names them as an
+    approver, and the leave and claims of the people who report to them, never their own."""
+    from janus_api.hr.service import FULL, TEAM
+    from janus_api.org import service as org
+
+    held = org.permissions_of(*await org.membership(db, reader, tenant_id))
+    status = HrRecord.data["status"].astext
+    leave = and_(HrRecord.kind == "leave", status.in_(PENDING_LEAVE))
+    claims = and_(
+        HrRecord.kind == "expense",
+        status.in_(PENDING_CLAIMS if FULL in held else MANAGER_CLAIMS),
+    )
+    if FULL not in held:
+        me = await db.scalar(
+            select(HrRecord.key)
+            .join(User, func.lower(User.email) == func.lower(HrRecord.data["email"].astext))
+            .where(HrRecord.tenant_id == tenant_id, HrRecord.kind == "employee", User.id == reader)
+            .order_by(HrRecord.id)
+            .limit(1)
+        )
+        if me is None:
+            return {"leave": 0, "claims": 0}
+        staff = aliased(HrRecord)
+        reports = select(staff.key).where(
+            staff.tenant_id == tenant_id,
+            staff.kind == "employee",
+            staff.data["managerId"].astext == me,
+        )
+        of_reports = HrRecord.subject.in_(reports) if set(TEAM) & set(held) else literal(False)
+        others = HrRecord.subject != me
+        leave = and_(leave, others, or_(of_reports, HrRecord.approvers.any(literal(me))))
+        claims = and_(claims, others, of_reports)
+    found = (
+        await db.execute(
+            select(func.count().filter(leave), func.count().filter(claims))
+            .select_from(HrRecord)
+            .where(HrRecord.tenant_id == tenant_id, or_(leave, claims), _of_listed(tenant_id))
+        )
+    ).one()
+    return {"leave": int(found[0]), "claims": int(found[1])}
 
 
 @dataclass(frozen=True)

@@ -8,11 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.vault.models import VendorBankAccount
 
 
-async def pending_bank_details(db: AsyncSession, tenant_id: int) -> int:
-    """Supplier bank details waiting to be approved."""
+async def pending_bank_details(db: AsyncSession, tenant_id: int, reader: int) -> int:
+    """Supplier bank details waiting to be approved, less those the reader asked for, which
+    they may not decide."""
     count = await db.scalar(
         select(func.count(VendorBankAccount.id)).where(
-            VendorBankAccount.tenant_id == tenant_id, VendorBankAccount.status == "pending"
+            VendorBankAccount.tenant_id == tenant_id,
+            VendorBankAccount.status == "pending",
+            VendorBankAccount.requested_by != reader,
         )
     )
     return int(count or 0)

@@ -49,6 +49,8 @@ export function workFor(list: PortfolioCompany[]): WorkItem[] {
   for (const company of list) {
     const add = (item: Omit<WorkItem, "company" | "key">) => items.push({ ...item, company, key: `${company.id}:${item.kind}:${item.title}` });
     for (const entry of company.approvals) {
+      // One that waits for someone else (a credit note the reader raised) is not theirs to do.
+      if (entry.waitingFor) continue;
       add({ kind: "approve", priority: entry.count > 5 ? "high" : "medium", title: `${entry.count} ${(entry.count === 1 ? entry.one : entry.label).toLowerCase()} waiting`, detail: "Decide it in the company, where its rules apply.", due: null, to: entry.to });
     }
     const money = company.money;

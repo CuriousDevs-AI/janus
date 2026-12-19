@@ -208,12 +208,20 @@ async def flow(db: AsyncSession, tenant_id: int, start: date, end: date) -> Flow
 
 
 async def pending_approvals(db: AsyncSession, tenant_id: int, reader: int) -> dict[str, int]:
-    """Fund requests and credit notes waiting for a decision; of the credit notes, how many the
-    reader raised (the person who raised one may not decide it)."""
+    """Fund requests the reader may decide (not their own, nor one they already approved as the
+    owner), and credit notes waiting for a decision; of the credit notes, how many the reader
+    raised (the person who raised one may not decide it)."""
     funds = await db.scalar(
         select(func.count(FinanceFundRequest.id)).where(
             FinanceFundRequest.tenant_id == tenant_id,
-            FinanceFundRequest.status.in_(("pending", "awaiting_finance")),
+            FinanceFundRequest.requested_by != reader,
+            or_(
+                FinanceFundRequest.status == "pending",
+                and_(
+                    FinanceFundRequest.status == "awaiting_finance",
+                    FinanceFundRequest.owner_approved_by.is_distinct_from(reader),
+                ),
+            ),
         )
     )
     credit_notes, raised = (
