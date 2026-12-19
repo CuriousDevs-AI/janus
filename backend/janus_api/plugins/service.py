@@ -9,7 +9,7 @@ from datetime import timedelta
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import Date, and_, cast, func, select
+from sqlalchemy import Date, and_, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from janus_api.auth.service import Actor
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, now, random_token
+from janus_api.crm.crm_access import CrmScope, crm_scope
 from janus_api.crm.models import CrmWorkspace, Lead
 from janus_api.org.models import Membership
 from janus_api.org.service import active_member, lock_workspace
@@ -253,6 +254,80 @@ async def catalog(db: AsyncSession, tenant_id: int) -> list[schemas.CategoryOut]
     ]
 
 
+# ── Who may see and change them ───────────────────────────────────────────────────────────────
+
+
+async def scope_of(db: AsyncSession, actor: Actor, crm_id: int | None = None) -> CrmScope:
+    """The CRM workspaces whose switches this person may use: the same rule as its web forms."""
+    return await crm_scope(db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id)
+
+
+def _visible(scope: CrmScope) -> list[Any]:
+    """Accounts that feed a workspace in scope. One that feeds none (an importer, an account
+    whose last switch was removed) belongs to the whole company."""
+    inside = scope.workspace(PluginRoute.crm_id)
+    if not inside:
+        return []
+    routes = select(PluginRoute.id).where(PluginRoute.connection_id == PluginConnection.id)
+    return [or_(routes.where(*inside).exists(), ~routes.exists())]
+
+
+def _events_in(scope: CrmScope) -> list[Any]:
+    """Events filed in a workspace in scope (where their lead is now), and those filed in none.
+    The query joins Lead."""
+    inside = scope.workspace(func.coalesce(Lead.crm_id, RawEvent.crm_id))
+    return [or_(RawEvent.result == "not_routed", *inside)] if inside else []
+
+
+async def _routes_in(db: AsyncSession, scope: CrmScope, connection_ids: list[int]) -> set[int]:
+    """These accounts' switches for the workspaces in scope."""
+    return set(
+        (
+            await db.scalars(
+                select(PluginRoute.id).where(
+                    PluginRoute.connection_id.in_(connection_ids),
+                    *scope.workspace(PluginRoute.crm_id),
+                )
+            )
+        ).all()
+    )
+
+
+async def check_changeable(db: AsyncSession, scope: CrmScope, connection_id: int) -> None:
+    """A change to an account reaches every workspace it feeds, so it takes all of them."""
+    outside = await db.scalar(
+        select(PluginRoute.id)
+        .where(
+            PluginRoute.connection_id == connection_id,
+            PluginRoute.id.not_in(await _routes_in(db, scope, [connection_id])),
+        )
+        .limit(1)
+    )
+    if outside is not None:
+        raise ApiError(
+            "shared_connection",
+            "This account feeds a CRM workspace you are not in. Ask an owner or admin to "
+            "change it.",
+            403,
+        )
+
+
+async def check_number(db: AsyncSession, actor: Actor, key: str) -> None:
+    """Connecting a number or inbox again changes the account it already has; a new one files
+    its chats in the default CRM."""
+    scope = await scope_of(db, actor)
+    number = await db.scalar(
+        select(WhatsAppConnection).where(
+            WhatsAppConnection.tenant_id == scope.tenant_id,
+            WhatsAppConnection.phone_number_id == key,
+        )
+    )
+    if number is not None and number.plugin_connection_id is not None:
+        await check_changeable(db, scope, number.plugin_connection_id)
+    else:
+        await validate_crm(db, scope, number.crm_id if number is not None else None)
+
+
 # ── Connections ───────────────────────────────────────────────────────────────────────────────
 
 
@@ -275,11 +350,12 @@ def _crm_label(crm_id: int | None, names: dict[int, str], default: str) -> str:
 
 
 async def _stats(
-    db: AsyncSession, tenant_id: int, source_ids: list[int]
+    db: AsyncSession, scope: CrmScope, source_ids: list[int]
 ) -> dict[int, dict[str, Any]]:
     """Per endpoint: events in the last 7 days, failures, not routed, leads made."""
     if not source_ids:
         return {}
+    tenant_id = scope.tenant_id
     since = now() - timedelta(days=7)
     joined = and_(
         RawEvent.receipt_id == IngestReceipt.id,
@@ -294,10 +370,12 @@ async def _stats(
                 func.count().filter(RawEvent.received_at >= since, RawEvent.result == "not_routed"),
             )
             .join(RawEvent, joined)
+            .outerjoin(Lead, and_(Lead.id == RawEvent.lead_id, Lead.tenant_id == tenant_id))
             .where(
                 IngestReceipt.tenant_id == tenant_id,
                 IngestReceipt.connection_id.in_(source_ids),
                 RawEvent.received_day >= cast(since, Date),
+                *_events_in(scope),
             )
             .group_by(IngestReceipt.connection_id)
         )
@@ -315,6 +393,7 @@ async def _stats(
                 IngestReceipt.tenant_id == tenant_id,
                 Lead.tenant_id == tenant_id,
                 IngestReceipt.connection_id.in_(source_ids),
+                *scope.workspace(Lead.crm_id),
             )
             .group_by(IngestReceipt.connection_id)
         )
@@ -439,9 +518,12 @@ def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
 
 
 async def _connection_rows(
-    db: AsyncSession, tenant_id: int, connection_id: int | None = None
+    db: AsyncSession, scope: CrmScope, connection_id: int | None = None
 ) -> list[schemas.ConnectionOut]:
-    query = select(PluginConnection).where(PluginConnection.tenant_id == tenant_id)
+    tenant_id = scope.tenant_id
+    query = select(PluginConnection).where(
+        PluginConnection.tenant_id == tenant_id, *_visible(scope)
+    )
     if connection_id is not None:
         query = query.where(PluginConnection.id == connection_id)
     plugins = list((await db.scalars(query.order_by(PluginConnection.id))).all())
@@ -478,8 +560,9 @@ async def _connection_rows(
             )
         ).all()
     )
+    shown = await _routes_in(db, scope, ids)
     names, default = await _crm_names(db, tenant_id)
-    stats = await _stats(db, tenant_id, [s.id for s in sources])
+    stats = await _stats(db, scope, [s.id for s in sources])
     from janus_api.plugins.marketplaces.service import health_notes
 
     notes = await health_notes(db, tenant_id, plugins)
@@ -525,6 +608,7 @@ async def _connection_rows(
                         enabled=r.enabled,
                     )
                     for r in own_routes
+                    if r.id in shown
                 ],
                 received7d=stat["received"],
                 failed7d=stat["failed"],
@@ -535,27 +619,35 @@ async def _connection_rows(
 
 
 async def list_connections(
-    db: AsyncSession, tenant_id: int, plugin: str | None = None
+    db: AsyncSession, actor: Actor, plugin: str | None = None
 ) -> list[schemas.ConnectionOut]:
-    rows = await _connection_rows(db, tenant_id)
+    rows = await _connection_rows(db, await scope_of(db, actor))
     return [r for r in rows if plugin is None or r.plugin == plugin]
 
 
-async def get_plugin(db: AsyncSession, tenant_id: int, connection_id: int) -> PluginConnection:
+async def get_plugin(
+    db: AsyncSession, actor: Actor, connection_id: int, *, change: bool = False
+) -> PluginConnection:
+    """An account by id, found as the list finds it. Pass `change` before changing it."""
+    scope = await scope_of(db, actor)
     plugin = await db.scalar(
         select(PluginConnection).where(
-            PluginConnection.tenant_id == tenant_id, PluginConnection.id == connection_id
+            PluginConnection.tenant_id == scope.tenant_id,
+            PluginConnection.id == connection_id,
+            *_visible(scope),
         )
     )
     if plugin is None:
         raise ApiError("not_found", "Connection not found.", 404)
+    if change:
+        await check_changeable(db, scope, plugin.id)
     return plugin
 
 
 async def connection_out(
-    db: AsyncSession, tenant_id: int, connection_id: int
+    db: AsyncSession, actor: Actor, connection_id: int
 ) -> schemas.ConnectionOut:
-    rows = await _connection_rows(db, tenant_id, connection_id)
+    rows = await _connection_rows(db, await scope_of(db, actor), connection_id)
     if not rows:
         raise ApiError("not_found", "Connection not found.", 404)
     return rows[0]
@@ -573,11 +665,22 @@ async def _sources(db: AsyncSession, plugin: PluginConnection) -> list[SourceCon
     )
 
 
-async def validate_crm(db: AsyncSession, tenant_id: int, crm_id: int | None) -> int | None:
+async def validate_crm(db: AsyncSession, scope: CrmScope, crm_id: int | None) -> int | None:
     if crm_id is None:
+        if not scope.include_no_crm:
+            raise ApiError(
+                "invalid_crm",
+                "This would go to the default CRM, which you are not in. Choose another CRM, or "
+                "ask an owner or admin.",
+                422,
+            )
         return None
     crm = await db.scalar(
-        select(CrmWorkspace).where(CrmWorkspace.id == crm_id, CrmWorkspace.tenant_id == tenant_id)
+        select(CrmWorkspace).where(
+            CrmWorkspace.id == crm_id,
+            CrmWorkspace.tenant_id == scope.tenant_id,
+            *scope.workspace(CrmWorkspace.id),
+        )
     )
     if crm is None or not crm.active:
         raise ApiError("invalid_crm", "That CRM is not active in this company.", 422)
@@ -628,7 +731,7 @@ async def connect(
             f"Connect {spec.name} with its own steps on this page (numbers and inboxes).",
             422,
         )
-    crm_id = await validate_crm(db, tenant_id, data.crmId)
+    crm_id = await validate_crm(db, await scope_of(db, actor), data.crmId)
     origins: list[str] = []
     if spec.endpoint == "embed":
         from janus_api.sources.schemas import ConnectionCreate
@@ -692,7 +795,7 @@ async def connect(
         ip=ip,
         details={"connection_id": plugin.id, "plugin": spec.key, "crm_id": crm_id or 0},
     )
-    out = await connection_out(db, tenant_id, plugin.id)
+    out = await connection_out(db, actor, plugin.id)
     return schemas.ConnectionSecretOut(
         **out.model_dump(),
         secret=secret,
@@ -706,7 +809,7 @@ async def rename(
 ) -> schemas.ConnectionOut:
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id, change=True)
     plugin.label = data.label
     plugin.updated_at = now()
     for source in await _sources(db, plugin):
@@ -720,14 +823,14 @@ async def rename(
     if number is not None:
         number.label = data.label[:80]
     await db.flush()
-    return await connection_out(db, tenant_id, plugin.id)
+    return await connection_out(db, actor, plugin.id)
 
 
 async def disconnect(db: AsyncSession, actor: Actor, connection_id: int, ip: str) -> None:
     """Stops receiving. History, leads and chats stay; routes stay so a reconnect is one click."""
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id, change=True)
     number = await db.scalar(
         select(WhatsAppConnection).where(
             WhatsAppConnection.tenant_id == plugin.tenant_id,
@@ -769,7 +872,7 @@ async def reconnect(
 ) -> schemas.ConnectionOut:
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id, change=True)
     refusal = forms_family.reconnect_refusal(plugin)
     if refusal:
         raise ApiError("sign_in_again", refusal, 422)
@@ -800,7 +903,7 @@ async def reconnect(
         details={"connection_id": plugin.id},
     )
     await db.flush()
-    return await connection_out(db, tenant_id, plugin.id)
+    return await connection_out(db, actor, plugin.id)
 
 
 async def rotate_secret(
@@ -809,7 +912,7 @@ async def rotate_secret(
     """A new webhook token or signing secret; the old one stops working at once."""
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id, change=True)
     source = next(
         (
             s
@@ -833,7 +936,7 @@ async def rotate_secret(
         details={"connection_id": source.id, "plugin_connection_id": plugin.id},
     )
     await db.flush()
-    out = await connection_out(db, tenant_id, plugin.id)
+    out = await connection_out(db, actor, plugin.id)
     return schemas.ConnectionSecretOut(
         **out.model_dump(),
         secret=secret,
@@ -847,7 +950,7 @@ async def test(
 ) -> schemas.TestOut:
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id, change=data.sendTestLead)
     sources = await _sources(db, plugin)
     routes = list(
         (
@@ -916,7 +1019,8 @@ async def test(
                     )
                 )
     enabled = [r for r in routes if r.enabled]
-    for route in routes:
+    mine = await _routes_in(db, await scope_of(db, actor), [plugin.id])
+    for route in (r for r in routes if r.id in mine):
         crm_ok = route.crm_id is None or route.crm_id in names
         checks.append(
             schemas.TestCheck(
@@ -976,10 +1080,12 @@ async def test(
 
 
 async def events(
-    db: AsyncSession, tenant_id: int, connection_id: int, before_id: int | None, limit: int
+    db: AsyncSession, actor: Actor, connection_id: int, before_id: int | None, limit: int
 ) -> list[schemas.SyncEventOut]:
     """The sync log, newest first."""
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    tenant_id = actor.session.tenant_id
+    scope = await scope_of(db, actor)
+    plugin = await get_plugin(db, actor, connection_id)
     source_ids = [s.id for s in await _sources(db, plugin)]
     if not source_ids:
         return []
@@ -994,7 +1100,11 @@ async def events(
             ),
         )
         .outerjoin(Lead, and_(Lead.id == RawEvent.lead_id, Lead.tenant_id == tenant_id))
-        .where(IngestReceipt.tenant_id == tenant_id, IngestReceipt.connection_id.in_(source_ids))
+        .where(
+            IngestReceipt.tenant_id == tenant_id,
+            IngestReceipt.connection_id.in_(source_ids),
+            *_events_in(scope),
+        )
         .order_by(IngestReceipt.id.desc())
         .limit(limit)
     )
@@ -1035,14 +1145,19 @@ async def retry(
 
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    scope = await scope_of(db, actor)
+    plugin = await get_plugin(db, actor, connection_id)
     sources = {s.id: s for s in await _sources(db, plugin)}
     receipt = await db.get(IngestReceipt, event_id)
     if receipt is None or receipt.connection_id not in sources:
         raise ApiError("not_found", "Event not found.", 404)
     event = await db.scalar(
-        select(RawEvent).where(
-            RawEvent.receipt_id == receipt.id, RawEvent.received_day == receipt.received_day
+        select(RawEvent)
+        .outerjoin(Lead, and_(Lead.id == RawEvent.lead_id, Lead.tenant_id == tenant_id))
+        .where(
+            RawEvent.receipt_id == receipt.id,
+            RawEvent.received_day == receipt.received_day,
+            *_events_in(scope),
         )
     )
     if event is None:
@@ -1050,6 +1165,8 @@ async def retry(
     if event.result == "not_routed":
         source = sources[receipt.connection_id]
         _, routes = await arrival_routes(db, source, event.payload)
+        mine = await _routes_in(db, scope, [plugin.id])
+        routes = [r for r in routes if r.id in mine]
         if not routes:
             raise ApiError(
                 "not_switched_on",
@@ -1070,7 +1187,7 @@ async def retry(
         await db.flush()
     else:
         await retry_failed_event(db, tenant_id, actor.user.id, receipt.connection_id, receipt.id)
-    rows = await events(db, tenant_id, connection_id, receipt.id + 1, 1)
+    rows = await events(db, actor, connection_id, receipt.id + 1, 1)
     return rows[0]
 
 
@@ -1119,11 +1236,15 @@ def _route_out(
 
 
 async def list_routes(
-    db: AsyncSession, tenant_id: int, workspace: str = "crm_sales", crm_id: int | None = None
+    db: AsyncSession, actor: Actor, workspace: str = "crm_sales", crm_id: int | None = None
 ) -> list[schemas.RouteOut]:
-    connections = {int(c.id): c for c in await _connection_rows(db, tenant_id)}
+    tenant_id = actor.session.tenant_id
+    scope = await scope_of(db, actor, crm_id)
+    connections = {int(c.id): c for c in await _connection_rows(db, scope)}
     query = select(PluginRoute).where(
-        PluginRoute.tenant_id == tenant_id, PluginRoute.workspace == workspace
+        PluginRoute.tenant_id == tenant_id,
+        PluginRoute.workspace == workspace,
+        *scope.workspace(PluginRoute.crm_id),
     )
     if crm_id is not None:
         query = query.where(PluginRoute.crm_id == crm_id)
@@ -1183,18 +1304,19 @@ async def list_routes(
     return out
 
 
-async def route_summaries(db: AsyncSession, tenant_id: int) -> list[schemas.RouteSummaryOut]:
-    """The routes switched on in CRM & Sales, readable by anyone who works leads."""
+async def route_summaries(db: AsyncSession, actor: Actor) -> list[schemas.RouteSummaryOut]:
+    """The routes switched on in the CRMs this person may use, for anyone who works leads."""
+    tenant_id = actor.session.tenant_id
 
     def shown(route: schemas.RouteOut) -> bool:
         # Importers and sources outside CRM & Sales are not switched on per CRM: not listed.
         spec = registry.PLUGINS.get(route.plugin)
         return spec is not None and spec.routable and "crm_sales" in spec.workspaces
 
-    routes = [r for r in await list_routes(db, tenant_id) if r.enabled and shown(r)]
+    routes = [r for r in await list_routes(db, actor) if r.enabled and shown(r)]
     if not routes:
         return []
-    connections = {c.id: c for c in await _connection_rows(db, tenant_id)}
+    connections = {c.id: c for c in await _connection_rows(db, await scope_of(db, actor))}
     wanted: set[int] = set()
     for r in routes:
         rules = r.ownerRules
@@ -1256,9 +1378,14 @@ async def route_summaries(db: AsyncSession, tenant_id: int) -> list[schemas.Rout
     return out
 
 
-async def _route(db: AsyncSession, tenant_id: int, route_id: int) -> PluginRoute:
+async def _route(db: AsyncSession, actor: Actor, route_id: int) -> PluginRoute:
+    scope = await scope_of(db, actor)
     route = await db.scalar(
-        select(PluginRoute).where(PluginRoute.tenant_id == tenant_id, PluginRoute.id == route_id)
+        select(PluginRoute).where(
+            PluginRoute.tenant_id == scope.tenant_id,
+            PluginRoute.id == route_id,
+            *scope.workspace(PluginRoute.crm_id),
+        )
     )
     if route is None:
         raise ApiError("not_found", "That lead source setting was not found.", 404)
@@ -1308,8 +1435,8 @@ def _owner_rules_json(rules: schemas.OwnerRules) -> dict[str, object]:
     return data
 
 
-async def _out_one(db: AsyncSession, tenant_id: int, route_id: int) -> schemas.RouteOut:
-    for row in await list_routes(db, tenant_id):
+async def _out_one(db: AsyncSession, actor: Actor, route_id: int) -> schemas.RouteOut:
+    for row in await list_routes(db, actor):
         if row.id == str(route_id):
             return row
     raise ApiError("not_found", "That lead source setting was not found.", 404)
@@ -1320,7 +1447,7 @@ async def create_route(
 ) -> schemas.RouteOut:
     tenant_id = actor.session.tenant_id
     await _route_permission(db, actor)
-    plugin = await get_plugin(db, tenant_id, data.connectionId)
+    plugin = await get_plugin(db, actor, data.connectionId)
     spec = registry.PLUGINS.get(plugin.plugin)
     if spec is None or data.workspace not in spec.workspaces:
         raise ApiError("not_for_workspace", "This plugin cannot be switched on here.", 422)
@@ -1338,7 +1465,7 @@ async def create_route(
             "Management → Plugins.",
             409,
         )
-    crm_id = await validate_crm(db, tenant_id, data.crmId)
+    crm_id = await validate_crm(db, await scope_of(db, actor), data.crmId)
     await _check_people(db, tenant_id, data.ownerRules)
     route = PluginRoute(
         tenant_id=tenant_id,
@@ -1370,7 +1497,7 @@ async def create_route(
         tenant_id=tenant_id,
         details={"route_id": route.id, "connection_id": plugin.id, "crm_id": crm_id or 0},
     )
-    return await _out_one(db, tenant_id, route.id)
+    return await _out_one(db, actor, route.id)
 
 
 async def update_route(
@@ -1378,14 +1505,14 @@ async def update_route(
 ) -> schemas.RouteOut:
     tenant_id = actor.session.tenant_id
     await _route_permission(db, actor)
-    route = await _route(db, tenant_id, route_id)
-    plugin = await get_plugin(db, tenant_id, route.connection_id)
+    route = await _route(db, actor, route_id)
+    plugin = await get_plugin(db, actor, route.connection_id)
     spec = registry.PLUGINS.get(plugin.plugin)
     single = bool(spec and spec.single_route)
     changes: dict[str, object] = {}
     fields = data.model_fields_set
     if "crmId" in fields:
-        crm_id = await validate_crm(db, tenant_id, data.crmId)
+        crm_id = await validate_crm(db, await scope_of(db, actor), data.crmId)
         if crm_id != route.crm_id:
             changes["crm"] = [route.crm_id or 0, crm_id or 0]
         route.crm_id = crm_id
@@ -1459,14 +1586,14 @@ async def update_route(
         details={"route_id": route.id, "connection_id": plugin.id, **changes},
     )
     await db.flush()
-    return await _out_one(db, tenant_id, route.id)
+    return await _out_one(db, actor, route.id)
 
 
 async def delete_route(db: AsyncSession, actor: Actor, route_id: int) -> None:
     tenant_id = actor.session.tenant_id
     await _route_permission(db, actor)
-    route = await _route(db, tenant_id, route_id)
-    plugin = await get_plugin(db, tenant_id, route.connection_id)
+    route = await _route(db, actor, route_id)
+    plugin = await get_plugin(db, actor, route.connection_id)
     spec = registry.PLUGINS.get(plugin.plugin)
     if spec and spec.single_route:
         raise ApiError("single_route", "A chat number always files its chats in one CRM.", 422)

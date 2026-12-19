@@ -26,7 +26,7 @@ async def catalog(actor: Reader, db: Db) -> list[schemas.CategoryOut]:
 async def connections(
     actor: Manager, db: Db, plugin: Annotated[str | None, Query(max_length=40)] = None
 ) -> list[schemas.ConnectionOut]:
-    return await service.list_connections(db, actor.session.tenant_id, plugin)
+    return await service.list_connections(db, actor, plugin)
 
 
 @router.post("/connections", status_code=201, response_model=schemas.ConnectionSecretOut)
@@ -38,7 +38,7 @@ async def connect(
 
 @router.get("/connections/{connection_id}", response_model=schemas.ConnectionOut)
 async def connection(connection_id: Identifier, actor: Manager, db: Db) -> schemas.ConnectionOut:
-    return await service.connection_out(db, actor.session.tenant_id, connection_id)
+    return await service.connection_out(db, actor, connection_id)
 
 
 @router.patch("/connections/{connection_id}", response_model=schemas.ConnectionOut)
@@ -88,7 +88,7 @@ async def events(
     before_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
     limit: Limit = 50,
 ) -> list[schemas.SyncEventOut]:
-    return await service.events(db, actor.session.tenant_id, connection_id, before_id, limit)
+    return await service.events(db, actor, connection_id, before_id, limit)
 
 
 @router.post(
@@ -107,13 +107,14 @@ async def routes(
     workspace: Annotated[str, Query(pattern="^crm_sales$")] = "crm_sales",
     crm_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> list[schemas.RouteOut]:
-    return await service.list_routes(db, actor.session.tenant_id, workspace, crm_id)
+    return await service.list_routes(db, actor, workspace, crm_id)
 
 
 @router.get("/routes/summary", response_model=list[schemas.RouteSummaryOut])
 async def route_summaries(actor: Reader, db: Db) -> list[schemas.RouteSummaryOut]:
-    """What is switched on in each CRM, for everyone in CRM & Sales (read only)."""
-    return await service.route_summaries(db, actor.session.tenant_id)
+    """What is switched on in each CRM the person may use, for everyone in CRM & Sales (read
+    only)."""
+    return await service.route_summaries(db, actor)
 
 
 @router.post("/routes", status_code=201, response_model=schemas.RouteOut)

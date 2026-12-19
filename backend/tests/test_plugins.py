@@ -849,3 +849,135 @@ def test_multifernet_reads_old_secrets_after_a_key_rotation(
     # Only the single key set: works as before.
     monkeypatch.setattr(settings, "encryption_keys", SecretStr(""))
     assert cipher().decrypt(old.encode()) == b"stored before rotation"
+
+
+async def test_accounts_and_switches_follow_the_crm_workspaces_a_person_may_use(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    """The rule web forms follow: outside its workspace a switch, and an account that feeds only
+    such workspaces, is not found; an account several workspaces share is changed only by
+    someone who may use all of them."""
+    owner = await signup(client, mailbox)
+    sales, exports = await crms(client, owner)
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={
+            "name": "Lead desk",
+            "permissions": ["sources:manage", "leads:read_own", "leads:write"],
+        },
+    )
+    assert role.status_code == 201, role.text
+    # Same role; only Rohan is a member of Exports. Sales has no members: open to both.
+    rohan = await accept_new(
+        client, await invite(client, mailbox, owner, "rohan@example.com", "Lead desk")
+    )
+    desk = await accept_new(
+        client, await invite(client, mailbox, owner, "desk@example.com", "Lead desk")
+    )
+    rohan_id = (await client.get("/v1/me", headers=rohan)).json()["user"]["id"]
+    added = await client.post(
+        f"/v1/crm-workspaces/{exports}/members", headers=owner.headers, json={"userId": rohan_id}
+    )
+    assert added.status_code == 201, added.text
+
+    private = await connect(client, owner, "zapier", crmId=int(exports))
+    shared = await connect(client, owner, "make", crmId=int(sales))
+    second = await client.post(
+        "/v1/plugins/routes",
+        headers=owner.headers,
+        json={"connectionId": int(shared["id"]), "crmId": int(exports)},
+    )
+    assert second.status_code == 201, second.text
+    private_route = (await route_of(client, owner, private["id"]))["id"]
+    exports_route = second.json()["id"]
+    for n, connection in enumerate((private, shared)):
+        sent = await send(client, connection, {"event_id": f"w{n}", "phone": f"987654321{n}"})
+        assert sent.status_code == 200, sent.text
+    await drain(worker)
+
+    async def call(
+        who: dict[str, str], method: str, path: str, body: dict[str, Any] | None = None
+    ) -> httpx.Response:
+        return await client.request(method, f"/v1/plugins/{path}", headers=who, json=body)
+
+    # The lists show the person's own workspaces only, and so do a shared account's figures.
+    routes = (await call(desk, "GET", "routes")).json()
+    assert [(r["connectionId"], r["crmId"]) for r in routes] == [(shared["id"], sales)]
+    assert (await call(desk, "GET", f"routes?crm_id={exports}")).status_code == 404
+    summary = (await call(desk, "GET", "routes/summary")).json()
+    assert [(r["connectionId"], r["crmId"]) for r in summary] == [(shared["id"], sales)]
+    (seen,) = (await call(desk, "GET", "connections")).json()
+    assert seen["id"] == shared["id"] and [r["crmId"] for r in seen["routes"]] == [sales]
+    assert (seen["received7d"], seen["leads"]) == (1, 1)
+    log = (await call(desk, "GET", f"connections/{shared['id']}/events")).json()
+    assert [e["crmId"] for e in log] == [sales]
+    checks = (await call(desk, "POST", f"connections/{shared['id']}/test", {})).json()["checks"]
+    assert [c["name"] for c in checks if c["name"].startswith("CRM: ")] == ["CRM: Sales"]
+
+    # By id, what is outside their workspaces is not found.
+    account = f"connections/{private['id']}"
+    event = (await call(owner.headers, "GET", f"{account}/events")).json()[0]["id"]
+    for method, path, body in [
+        ("GET", account, None),
+        ("PATCH", account, {"label": "Renamed"}),
+        ("POST", f"{account}/disconnect", None),
+        ("POST", f"{account}/reconnect", None),
+        ("POST", f"{account}/rotate-secret", None),
+        ("POST", f"{account}/test", {}),
+        ("GET", f"{account}/events", None),
+        ("POST", f"{account}/events/{event}/retry", None),
+        ("GET", f"{account}/mail", None),
+        ("GET", f"{account}/calls", None),
+        ("PATCH", f"{account}/calls", {"leadMode": "all"}),
+        ("GET", f"google/{account}", None),
+        ("GET", f"typeform/{account}", None),
+        ("GET", f"meta/{account}/pages", None),
+        ("GET", f"marketplaces/{private['id']}", None),
+        ("POST", f"marketplaces/{private['id']}/fetch", {}),
+        ("POST", "routes", {"connectionId": int(private["id"]), "crmId": int(sales)}),
+        ("PATCH", f"routes/{private_route}", {"enabled": False}),
+        ("DELETE", f"routes/{private_route}", None),
+        ("PATCH", f"routes/{exports_route}", {"enabled": False}),
+        ("DELETE", f"routes/{exports_route}", None),
+    ]:
+        refused = await call(desk, method, path, body)
+        assert refused.status_code == 404, (method, path, refused.text)
+
+    # A shared account: what would change it for Exports too is refused.
+    account = f"connections/{shared['id']}"
+    for method, path, body in [
+        ("PATCH", account, {"label": "Renamed"}),
+        ("POST", f"{account}/disconnect", None),
+        ("POST", f"{account}/reconnect", None),
+        ("POST", f"{account}/rotate-secret", None),
+        ("POST", f"{account}/test", {"sendTestLead": True}),
+    ]:
+        refused = await call(desk, method, path, body)
+        assert refused.status_code == 403, (method, path, refused.text)
+        assert refused.json()["error"]["code"] == "shared_connection"
+    sales_route = f"routes/{routes[0]['id']}"
+    switched = await call(desk, "PATCH", sales_route, {"enabled": False})
+    assert switched.status_code == 200 and switched.json()["enabled"] is False
+
+    # Nothing new is filed in a workspace they may not use, and no switch moves there.
+    made = await call(
+        desk, "POST", "connections", {"plugin": "zapier", "label": "Mine", "crmId": int(exports)}
+    )
+    assert made.status_code == 422 and made.json()["error"]["code"] == "invalid_crm"
+    moved = await call(desk, "PATCH", sales_route, {"crmId": int(exports)})
+    assert moved.status_code == 422
+
+    # Nothing above changed the Exports side, and it still takes leads.
+    kept = {r["id"]: r for r in (await call(owner.headers, "GET", "routes")).json()}
+    assert kept[private_route]["enabled"] and kept[exports_route]["enabled"]
+    assert kept[private_route]["connectionHealth"] == "connected"
+
+    # Rohan may use every workspace these feed: he manages both.
+    assert len((await call(rohan, "GET", "connections")).json()) == 2
+    renamed = await call(rohan, "PATCH", account, {"label": "Our scenario"})
+    assert renamed.status_code == 200, renamed.text
+    off = await call(rohan, "PATCH", f"routes/{private_route}", {"enabled": False})
+    assert off.status_code == 200, off.text
+    gone = await call(rohan, "POST", f"connections/{private['id']}/disconnect")
+    assert gone.status_code == 204, gone.text

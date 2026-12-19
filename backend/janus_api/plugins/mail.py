@@ -116,11 +116,13 @@ def ways() -> list[EmailWay]:
 async def connect_imap(
     db: AsyncSession, actor: Actor, data: ImapMailboxInput, ip: str
 ) -> ConnectionOut:
+    from janus_api.plugins.service import check_number
     from janus_api.whatsapp.service import connection_out, save_mailbox
 
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
     address = str(data.address).lower()
+    await check_number(db, actor, f"email:{address}")
     password = data.password.get_secret_value()
     imap_user = data.imapUsername.strip() or address
     host = data.imapHost.strip().lower()
@@ -194,6 +196,7 @@ def oauth_start(actor: Actor, provider: str) -> OAuthStartOut:
 async def oauth_finish(
     db: AsyncSession, actor: Actor, provider: str, data: OAuthFinishInput, ip: str
 ) -> ConnectionOut:
+    from janus_api.plugins.service import check_number
     from janus_api.whatsapp.service import connection_out, save_mailbox
 
     module = _module(provider)
@@ -213,6 +216,7 @@ async def oauth_finish(
         name = ""
     if "@" not in address:
         raise ApiError("oauth_failed", "The sign-in did not say which mailbox it is.", 422)
+    await check_number(db, actor, f"email:{address}")
     config = {"from_address": address, "from_name": name[:120], "email_provider": provider}
     row, _ = await save_mailbox(
         db,
@@ -255,14 +259,14 @@ async def forget_sign_in(db: AsyncSession, plugin: PluginConnection) -> None:
         plugin.token_expires_at = None
 
 
-async def status(db: AsyncSession, tenant_id: int, connection_id: int) -> MailStatusOut:
+async def status(db: AsyncSession, actor: Actor, connection_id: int) -> MailStatusOut:
     from janus_api.plugins.service import get_plugin
 
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id)
     row = await _number(db, plugin)
     if row is None:
         raise ApiError("not_found", "This account is not an inbox.", 404)
-    state = await pulls.state_for(db, tenant_id, plugin.id)
+    state = await pulls.state_for(db, plugin.tenant_id, plugin.id)
     kind = row.provider_config.get("email_provider") or "forwarding"
     reads, label = {
         "forwarding": ("Forwarded mail, as soon as it arrives", "Forwarding + your SMTP"),

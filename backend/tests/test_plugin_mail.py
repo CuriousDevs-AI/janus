@@ -22,7 +22,7 @@ from janus_api.plugins.pulls import pull_once
 from janus_api.whatsapp.providers import email as email_provider
 from janus_api.whatsapp.worker import run_once as send_once
 from tests.conftest import Mailbox
-from tests.helpers import Account, signup
+from tests.helpers import Account, accept_new, invite, signup
 from tests.test_chat_email import FakeSmtp
 from tests.test_plugins import drain
 from tests.test_plugins import worker as worker  # noqa: F401  (fixture)
@@ -207,6 +207,58 @@ async def test_imap_inbox_files_mail_in_chats_and_replies_by_smtp(
 
 
 # ── Microsoft 365 ─────────────────────────────────────────────────────────────────────────────
+
+
+async def test_an_inbox_is_connected_again_only_by_people_who_may_use_its_workspace(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    smtp: type[FakeSmtp],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked: list[str] = []
+    monkeypatch.setattr(mail_imap, "check", lambda host, *args: checked.append(host))
+    owner = await signup(client, mailbox)
+    inbox = {
+        "label": "Exports",
+        "address": "exports@shop.example",
+        "imapHost": "imap.zoho.in",
+        "smtpHost": "smtp.zoho.in",
+        "password": "app-password",
+    }
+    made = await client.post("/v1/plugins/email/imap", headers=owner.headers, json=inbox)
+    assert made.status_code == 201, made.text
+    # It files its chats in Exports, where only Rohan is a member.
+    crm = (
+        await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    ).json()["id"]
+    rohan = await accept_new(client, await invite(client, mailbox, owner, "rohan@example.com"))
+    rohan_id = (await client.get("/v1/me", headers=rohan)).json()["user"]["id"]
+    added = await client.post(
+        f"/v1/crm-workspaces/{crm}/members", headers=owner.headers, json={"userId": rohan_id}
+    )
+    assert added.status_code == 201, added.text
+    (route,) = (await client.get("/v1/plugins/routes", headers=owner.headers)).json()
+    moved = await client.patch(
+        f"/v1/plugins/routes/{route['id']}", headers=owner.headers, json={"crmId": int(crm)}
+    )
+    assert moved.status_code == 200, moved.text
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "Lead desk", "permissions": ["sources:manage", "leads:read_own"]},
+    )
+    assert role.status_code == 201, role.text
+    desk = await accept_new(
+        client, await invite(client, mailbox, owner, "desk@example.com", "Lead desk")
+    )
+    refused = await client.post(
+        "/v1/plugins/email/imap", headers=desk, json={**inbox, "imapHost": "imap.other.example"}
+    )
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["error"]["code"] == "shared_connection"
+    assert checked == ["imap.zoho.in"]  # refused before the mail server is asked
+    again = await client.post("/v1/plugins/email/imap", headers=owner.headers, json=inbox)
+    assert again.status_code == 201, again.text
 
 
 class Graph:

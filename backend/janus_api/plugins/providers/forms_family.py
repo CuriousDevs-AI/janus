@@ -67,15 +67,17 @@ def _when(value: object) -> datetime | None:
 
 
 async def _plugin(
-    db: AsyncSession, actor: Actor, connection_id: int, kinds: frozenset[str] | set[str]
+    db: AsyncSession,
+    actor: Actor,
+    connection_id: int,
+    kinds: frozenset[str] | set[str],
+    *,
+    change: bool = False,
 ) -> PluginConnection:
-    plugin = await db.scalar(
-        select(PluginConnection).where(
-            PluginConnection.tenant_id == actor.session.tenant_id,
-            PluginConnection.id == connection_id,
-        )
-    )
-    if plugin is None or plugin.plugin not in kinds:
+    from janus_api.plugins.service import get_plugin
+
+    plugin = await get_plugin(db, actor, connection_id, change=change)
+    if plugin.plugin not in kinds:
         raise ApiError("not_found", "Connection not found.", 404)
     return plugin
 
@@ -102,10 +104,10 @@ async def _new_connection(
     preset: str,
     secret: str | None = None,
 ) -> PluginConnection:
-    from janus_api.plugins.service import adopt_source, validate_crm
+    from janus_api.plugins.service import adopt_source, scope_of, validate_crm
 
     tenant_id, user_id = actor.session.tenant_id, actor.user.id
-    crm_id = await validate_crm(db, tenant_id, crm_id)
+    crm_id = await validate_crm(db, await scope_of(db, actor), crm_id)
     source = SourceConnection(
         tenant_id=tenant_id,
         crm_id=None,
@@ -180,7 +182,7 @@ async def google_start(db: AsyncSession, actor: Actor, data: Any) -> dict[str, s
     extra: dict[str, Any] = {"label": data.label, "crmId": data.crmId}
     hint = None
     if data.connectionId is not None:
-        plugin = await _plugin(db, actor, data.connectionId, GOOGLE)
+        plugin = await _plugin(db, actor, data.connectionId, GOOGLE, change=True)
         extra["connectionId"] = plugin.id
         hint = (plugin.config or {}).get("account_email")
     verifier, challenge = forms_oauth.pkce_pair()
@@ -200,7 +202,7 @@ async def google_finish(db: AsyncSession, actor: Actor, data: Any, ip: str) -> d
     account = gs.account_of(tokens)
     existing = state.extra.get("connectionId")
     if existing:
-        plugin = await _plugin(db, actor, int(existing), GOOGLE)
+        plugin = await _plugin(db, actor, int(existing), GOOGLE, change=True)
         old = (plugin.config or {}).get("account_sub")
         if old and account.get("sub") and old != account["sub"]:
             raise ApiError(
@@ -356,7 +358,7 @@ async def google_picker(db: AsyncSession, actor: Actor, connection_id: int) -> d
     """What the browser needs to open the Google Picker for this account: a short-lived token
     that can only see files picked for Janus (drive.file), the Picker key and the app id."""
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
-    plugin = await _plugin(db, actor, connection_id, GOOGLE)
+    plugin = await _plugin(db, actor, connection_id, GOOGLE, change=True)
     if google_missing():
         raise ApiError("plugin_unavailable", google_missing() or "", 422)
     token = await _google_call(plugin, lambda t: _same(t))
@@ -375,7 +377,7 @@ async def _same(value: str) -> str:
 
 async def google_pick(db: AsyncSession, actor: Actor, connection_id: int, data: Any) -> dict:
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
-    plugin = await _plugin(db, actor, connection_id, GOOGLE)
+    plugin = await _plugin(db, actor, connection_id, GOOGLE, change=True)
     meta = await _google_call(plugin, lambda t: gs.spreadsheet(t, data.spreadsheetId))
     if not meta["tabs"]:
         raise ApiError("google_no_tabs", "That spreadsheet has no tabs Janus can read.", 422)
@@ -467,7 +469,7 @@ async def google_setup(
     """Saves the sheet, tab, header row and column mapping. "new" starts after the last row
     there now; "existing" brings in the rows already there too (a few hundred at a time)."""
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
-    plugin = await _plugin(db, actor, connection_id, GOOGLE)
+    plugin = await _plugin(db, actor, connection_id, GOOGLE, change=True)
     picked = _picked(plugin, data.spreadsheetId)
     columns = [
         {"header": c.header.strip()[:200], "target": c.target}
@@ -553,7 +555,7 @@ async def google_setup(
 
 async def google_poll_now(db: AsyncSession, actor: Actor, connection_id: int) -> dict[str, Any]:
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
-    plugin = await _plugin(db, actor, connection_id, GOOGLE)
+    plugin = await _plugin(db, actor, connection_id, GOOGLE, change=True)
     config = dict(plugin.config or {})
     if config.get("setup") != "ready" or plugin.status == "disconnected":
         raise ApiError("not_ready", "Finish setting up the sheet first.", 409)
@@ -576,7 +578,7 @@ async def typeform_start(db: AsyncSession, actor: Actor, data: Any) -> dict[str,
         raise ApiError("plugin_unavailable", typeform_missing() or "", 422)
     extra: dict[str, Any] = {"label": data.label, "crmId": data.crmId, "region": data.region}
     if data.connectionId is not None:
-        plugin = await _plugin(db, actor, data.connectionId, {"typeform"})
+        plugin = await _plugin(db, actor, data.connectionId, {"typeform"}, change=True)
         extra["connectionId"] = plugin.id
     state = forms_oauth.seal(
         forms_oauth.State(actor.session.tenant_id, actor.user.id, "typeform", "", extra)
@@ -605,7 +607,7 @@ async def typeform_finish(db: AsyncSession, actor: Actor, data: Any, ip: str) ->
     tokens = await tf.exchange(data.code)
     existing = state.extra.get("connectionId")
     if existing:
-        plugin = await _plugin(db, actor, int(existing), {"typeform"})
+        plugin = await _plugin(db, actor, int(existing), {"typeform"}, change=True)
         for source in await _sources(db, plugin):
             source.status = "connected"
         plugin.status = "connected"
@@ -749,7 +751,7 @@ async def typeform_save(
     the last 30 days if asked."""
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await _plugin(db, actor, connection_id, {"typeform"})
+    plugin = await _plugin(db, actor, connection_id, {"typeform"}, change=True)
     if plugin.status == "disconnected":
         raise ApiError("not_connected", "Sign in with Typeform again first.", 409)
     before = {f["id"]: f for f in (plugin.config or {}).get("forms") or []}

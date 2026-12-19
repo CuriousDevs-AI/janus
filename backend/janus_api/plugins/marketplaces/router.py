@@ -25,7 +25,7 @@ async def connect(
 
 @router.get("/plugins/marketplaces/{connection_id}", response_model=schemas.MarketplaceOut)
 async def details(connection_id: Identifier, actor: Manager, db: Db) -> schemas.MarketplaceOut:
-    return await service.details(db, actor.session.tenant_id, connection_id)
+    return await service.details(db, actor, connection_id)
 
 
 @router.put(

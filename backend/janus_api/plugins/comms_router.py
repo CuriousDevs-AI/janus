@@ -42,14 +42,14 @@ async def oauth_finish(
 
 @router.get("/connections/{connection_id}/mail", response_model=mail.MailStatusOut)
 async def mail_status(connection_id: Identifier, actor: Manager, db: Db) -> mail.MailStatusOut:
-    return await mail.status(db, actor.session.tenant_id, connection_id)
+    return await mail.status(db, actor, connection_id)
 
 
 @router.get("/connections/{connection_id}/calls", response_model=call_pulls.CallSettingsOut)
 async def call_settings(
     connection_id: Identifier, actor: Manager, db: Db
 ) -> call_pulls.CallSettingsOut:
-    return await call_pulls.settings_out(db, actor.session.tenant_id, connection_id)
+    return await call_pulls.settings_out(db, actor, connection_id)
 
 
 @router.patch("/connections/{connection_id}/calls", response_model=call_pulls.CallSettingsOut)

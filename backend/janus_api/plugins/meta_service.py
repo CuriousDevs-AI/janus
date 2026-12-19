@@ -177,7 +177,12 @@ async def _lead_connection(
 ) -> PluginConnection:
     """One Meta Lead Ads account per Facebook sign-in (person or business system user); signing
     in again as the same one renews it instead of adding another."""
-    from janus_api.plugins.service import adopt_source
+    from janus_api.plugins.service import (
+        adopt_source,
+        check_changeable,
+        scope_of,
+        validate_crm,
+    )
     from janus_api.sources.presets import PRESETS
 
     tenant_id = actor.session.tenant_id
@@ -197,6 +202,11 @@ async def _lead_connection(
                 PluginConnection.config["meta_user_id"].astext == meta_user,
             )
         )
+    scope = await scope_of(db, actor)
+    if existing is not None:
+        await check_changeable(db, scope, existing.id)
+    else:
+        await validate_crm(db, scope, None)
     try:
         me = await meta_graph.call("GET", "me", token, params={"fields": "id,name"})
         who = str(me.get("name") or "")[:80]
@@ -359,15 +369,13 @@ def page_out(row: MetaPage) -> ms.PageOut:
     )
 
 
-async def _connection(db: AsyncSession, tenant_id: int, connection_id: int) -> PluginConnection:
-    plugin = await db.scalar(
-        select(PluginConnection).where(
-            PluginConnection.tenant_id == tenant_id,
-            PluginConnection.id == connection_id,
-            PluginConnection.plugin == "meta_lead_ads",
-        )
-    )
-    if plugin is None:
+async def _connection(
+    db: AsyncSession, actor: Actor, connection_id: int, *, change: bool = False
+) -> PluginConnection:
+    from janus_api.plugins.service import get_plugin
+
+    plugin = await get_plugin(db, actor, connection_id, change=change)
+    if plugin.plugin != "meta_lead_ads":
         raise ApiError("not_found", "Meta connection not found.", 404)
     return plugin
 
@@ -387,7 +395,7 @@ async def list_pages(
     db: AsyncSession, actor: Actor, connection_id: int, refresh: bool
 ) -> list[ms.PageOut]:
     tenant_id = actor.session.tenant_id
-    plugin = await _connection(db, tenant_id, connection_id)
+    plugin = await _connection(db, actor, connection_id, change=refresh)
     if refresh:
         await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
         if not plugin.credentials_encrypted:
@@ -439,7 +447,7 @@ async def save_pages(
     another account still needs the Page)."""
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await _connection(db, tenant_id, connection_id)
+    plugin = await _connection(db, actor, connection_id, change=True)
     if plugin.status == "disconnected":
         raise ApiError("use_meta_login", "Connect with Facebook again first.", 422)
     rows = {
@@ -627,7 +635,7 @@ async def backfill(db: AsyncSession, plugin: PluginConnection) -> ms.BackfillOut
 async def run_backfill(db: AsyncSession, actor: Actor, connection_id: int) -> ms.BackfillOut:
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await _connection(db, tenant_id, connection_id)
+    plugin = await _connection(db, actor, connection_id, change=True)
     return await backfill(db, plugin)
 
 
@@ -637,6 +645,7 @@ async def run_backfill(db: AsyncSession, actor: Actor, connection_id: int) -> ms
 async def _chat_channels(
     db: AsyncSession, actor: Actor, purpose: str, page: dict[str, Any]
 ) -> list[ms.ChannelOut]:
+    from janus_api.plugins.service import check_number
     from janus_api.whatsapp.service import link_plugin
 
     page_id = str(page.get("id") or "")
@@ -677,6 +686,14 @@ async def _chat_channels(
                 name=name,
                 ok=False,
                 detail="Already connected to another company in Janus; disconnect it there first.",
+            )
+        ]
+    try:
+        await check_number(db, actor, key)
+    except ApiError as error:
+        return [
+            ms.ChannelOut(
+                connectionId=None, channel=channel, name=name, ok=False, detail=error.message
             )
         ]
     row = await db.scalar(

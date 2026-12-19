@@ -245,13 +245,13 @@ async def pull_smartflo(db: AsyncSession, state: PullState, plugin: PluginConnec
 # ── Settings (the panel) ──────────────────────────────────────────────────────────────────────
 
 
-async def settings_out(db: AsyncSession, tenant_id: int, connection_id: int) -> CallSettingsOut:
+async def settings_out(db: AsyncSession, actor: Actor, connection_id: int) -> CallSettingsOut:
     from janus_api.plugins.service import get_plugin
 
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id)
     if plugin.plugin not in CALL_PLUGINS:
         raise ApiError("not_telephony", "This account is not a telephony account.", 422)
-    state = await pulls.state_for(db, tenant_id, plugin.id)
+    state = await pulls.state_for(db, plugin.tenant_id, plugin.id)
     config = plugin.config or {}
     detail = None
     if plugin.plugin == "exotel" and config.get("exotel_sid"):
@@ -275,7 +275,7 @@ async def update_settings(
 
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id, change=True)
     if plugin.plugin not in CALL_PLUGINS:
         raise ApiError("not_telephony", "This account is not a telephony account.", 422)
     config = dict(plugin.config or {})
@@ -334,4 +334,4 @@ async def update_settings(
         details={"connection_id": plugin.id, **changes},
     )
     await db.flush()
-    return await settings_out(db, tenant_id, plugin.id)
+    return await settings_out(db, actor, plugin.id)

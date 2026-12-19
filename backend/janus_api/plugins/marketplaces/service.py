@@ -194,7 +194,12 @@ def guided_email(
 async def connect(
     db: AsyncSession, actor: Actor, data: schemas.ConnectInput, ip: str
 ) -> schemas.ConnectedOut:
-    from janus_api.plugins.service import adopt_source, connection_out, validate_crm
+    from janus_api.plugins.service import (
+        adopt_source,
+        connection_out,
+        scope_of,
+        validate_crm,
+    )
 
     tenant_id, user_id = actor.session.tenant_id, actor.user.id
     tenant = await lock_workspace(db, tenant_id, user_id, "sources:manage")
@@ -204,7 +209,7 @@ async def connect(
     availability, note = registry.availability(spec, get_settings())
     if availability != "available":
         raise ApiError("plugin_unavailable", note or f"{spec.name} cannot be connected yet.", 422)
-    crm_id = await validate_crm(db, tenant_id, data.crmId)
+    crm_id = await validate_crm(db, await scope_of(db, actor), data.crmId)
     values = _clean_credentials(spec.key, data.credentials or schemas.Credentials())
     days = min(data.backfillDays, MAX_BACKFILL.get(spec.key, 7))
     secret = random_token()
@@ -249,7 +254,7 @@ async def connect(
         details={"connection_id": plugin.id, "plugin": spec.key, "crm_id": crm_id or 0},
     )
     await db.flush()
-    out = await connection_out(db, tenant_id, plugin.id)
+    out = await connection_out(db, actor, plugin.id)
     url = intake_url(source, secret) if spec.key in PUSH | EMAIL else None
     business = tenant.display_name or tenant.name
     return schemas.ConnectedOut(
@@ -258,7 +263,7 @@ async def connect(
         secretKind=None,
         callbackUrl=url,
         marketplace=await details(
-            db, tenant_id, plugin.id, url=url, business=business, person=actor.user.name or ""
+            db, actor, plugin.id, url=url, business=business, person=actor.user.name or ""
         ),
     )
 
@@ -357,7 +362,7 @@ async def health_notes(
 
 async def details(
     db: AsyncSession,
-    tenant_id: int,
+    actor: Actor,
     connection_id: int,
     *,
     url: str | None = None,
@@ -366,7 +371,7 @@ async def details(
 ) -> schemas.MarketplaceOut:
     from janus_api.plugins.service import _sources, get_plugin
 
-    plugin = await get_plugin(db, tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id)
     if plugin.plugin not in MARKETPLACE_PRESETS:
         raise ApiError("not_a_marketplace", "This is not a marketplace account.", 422)
     state = await state_for(db, plugin)
@@ -375,7 +380,7 @@ async def details(
     if not business:
         from janus_api.org.models import Tenant
 
-        tenant = await db.get(Tenant, tenant_id)
+        tenant = await db.get(Tenant, plugin.tenant_id)
         business = (tenant.display_name or tenant.name) if tenant else ""
     reached, percent = _progress(state)
     creds = credentials(plugin)
@@ -428,7 +433,7 @@ async def _pull_account(
     from janus_api.plugins.service import get_plugin
 
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
-    plugin = await get_plugin(db, actor.session.tenant_id, connection_id)
+    plugin = await get_plugin(db, actor, connection_id, change=True)
     if plugin.plugin not in PULL:
         raise ApiError("no_pull", "This account has no key to fetch with.", 422)
     return plugin, await state_for(db, plugin)
@@ -469,7 +474,7 @@ async def set_credentials(
         details={"connection_id": plugin.id, "plugin": plugin.plugin, "removed": not values},
     )
     await db.flush()
-    return await details(db, actor.session.tenant_id, plugin.id)
+    return await details(db, actor, plugin.id)
 
 
 async def fetch_now(
@@ -484,7 +489,7 @@ async def fetch_now(
         _start_cursor(state, min(data.backfillDays, MAX_BACKFILL[plugin.plugin]))
     state.due_at = _due_now(state)
     await db.flush()
-    return await details(db, actor.session.tenant_id, plugin.id)
+    return await details(db, actor, plugin.id)
 
 
 # ── Receiving ────────────────────────────────────────────────────────────────────────────────
