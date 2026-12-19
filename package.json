@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "check:api": "node scripts/check-api-routes.mjs"
+    "check:api": "node scripts/check-api-routes.mjs",
+    "test": "node --test \"lib/**/*.test.mjs\""
   },
   "dependencies": {
     "@hookform/resolvers": "^5.9.1",

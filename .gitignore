@@ -50,3 +50,33 @@ e2e/.state/
 
 # Autonomous run artifacts
 /runs/
+
+# Local QA, evaluation and test output (evidence screenshots, run reports); never committed
+/.test/
+/qa-evidence/
+/coverage/
+/playwright-report/
+/test-results/
+
+# Claude Code and agent tooling: local only (the QA kit, agent worktrees, personal settings)
+/.claude_uses/
+/qa-kit/
+/.claude/worktrees/
+/.claude/settings.local.json
+/.claude/launch.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+
+# Logs, temporary files, editors
+*.log
+*.tmp
+.idea/
+.vscode/
+*.swp

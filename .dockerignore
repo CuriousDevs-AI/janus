@@ -11,3 +11,11 @@ backend
 deploy
 scripts
 .DS_Store
+.claude
+.claude_uses
+.test
+qa-kit
+qa-evidence
+runs
+e2e
+docs
