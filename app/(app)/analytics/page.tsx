@@ -7,7 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, BarChart3, Bookmark, CalendarClock, Download, Filter, Pin, Search, Share2 } from "lucide-react";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { PageHeader } from "@/components/shared/page-header";
-import { SalesAnalytics } from "@/components/analytics/sales/sales-analytics";
+import { SalesAnalytics } from "@/components/crm/analytics/sales-analytics";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { useApi } from "@/lib/api/use-api";
 import { Badge } from "@/components/ui/badge";

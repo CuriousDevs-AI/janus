@@ -12,7 +12,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { PlanLocked, UpgradeAction } from "@/components/shared/plan-lock";
 import { CompanySetup } from "@/features/portfolio/components/company-setup";
 import { useApi } from "@/lib/api/use-api";
-import { isSetupDone, setupProgress } from "@/lib/setup-steps";
+import { isSetupDone, setupProgress } from "@/lib/company/setup-steps";
 import { usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
 import { Access } from "@/features/portfolio/components/access";
 import { Activity } from "@/features/portfolio/components/activity";

@@ -9,10 +9,10 @@ import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrCareerStore } from "@/lib/stores/hr-career-store";
-import { actorDisplayName } from "@/lib/hr-people-access";
-import { changeLines, kindLabels, subordinatesOf } from "@/lib/hr-career";
-import { nextEmployeeIds, normalisePhone, parseDate, todayIst } from "@/lib/hr-import";
-import { standardChecklist } from "@/lib/hr-onboarding";
+import { actorDisplayName } from "@/lib/hr/people-access";
+import { changeLines, kindLabels, subordinatesOf } from "@/lib/hr/career";
+import { nextEmployeeIds, normalisePhone, parseDate, todayIst } from "@/lib/hr/import";
+import { standardChecklist } from "@/lib/hr/onboarding";
 import { HrField, HrModal, hrDate, hrInputClass } from "@/components/hr-people/operations-ui";
 import type { HrEmployee } from "@/lib/types";
 

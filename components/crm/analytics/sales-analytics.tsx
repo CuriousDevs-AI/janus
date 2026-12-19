@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 import { BarList, Heatmap, StackedBars, TrendChart, VizStyles, type TrendKind } from "./charts";
 import { PRESETS, daysBetween, filterQuery, presetOf, presetRange, rangeLabel, readFilters, type AnalyticsFilters, type Preset } from "./filters";
 import { DASH, HIDDEN_FOR_ROLE, count, days, inr, inrAverage, minutes, pct, pipelineBasis } from "./format";
-import { useFieldAccess } from "@/lib/field-access";
+import { useFieldAccess } from "@/lib/crm/field-access";
 import { AnalyticsProvider, Card, CsvButton, Definition, DrillLink, Kpi, useAnalytics, type DrillTarget } from "./kit";
 import { companyDay, plural } from "@/lib/format";
 

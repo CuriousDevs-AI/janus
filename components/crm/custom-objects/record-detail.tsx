@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { CoIcon } from "@/components/crm/custom-objects/co-icon";
 import { RecordFormDialog, useLayoutSections } from "@/components/crm/custom-objects/record-form";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
-import { inSentence, linkHref, shownValue, type CoRecord, type CustomObject } from "@/lib/custom-objects";
+import { inSentence, linkHref, shownValue, type CoRecord, type CustomObject } from "@/lib/crm/custom-objects";
 import { formatDateTime } from "@/lib/format";
 
 /** One custom record: its fields in the page layout's sections, who added and changed it, and

@@ -1,8 +1,8 @@
 import { useMemo } from "react";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
-import { activeTypes, leaveBalance, limitedTypes, typeLabel, typeName } from "@/lib/hr-leave";
-import { todayIst } from "@/lib/hr-import";
+import { activeTypes, leaveBalance, limitedTypes, typeLabel, typeName } from "@/lib/hr/leave";
+import { todayIst } from "@/lib/hr/import";
 
 /** Leave types, names and balances for the current settings, requests and HR adjustments. */
 export function useLeaveTypes() {

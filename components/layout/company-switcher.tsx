@@ -7,11 +7,11 @@ import { Building2, Check, ChevronsUpDown, LayoutGrid, Plus } from "lucide-react
 import { cn } from "@/lib/utils";
 import { CompanyLogo } from "@/components/shared/company-logo";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { activeCompanyId, businessHome, portfolioHome, readCompanies, seedCompanies, subscribeCompanies, switchCompany, type CompanyRecord } from "@/lib/company";
+import { activeCompanyId, businessHome, portfolioHome, readCompanies, seedCompanies, subscribeCompanies, switchCompany, type CompanyRecord } from "@/lib/company/company";
 import { toast } from "sonner";
 import { useSession } from "@/components/auth/session-provider";
 import { message } from "@/lib/api/client";
-import { switchTenant } from "@/lib/live-company";
+import { switchTenant } from "@/lib/company/live-company";
 import { portfolioCompany, roleLabel, seesPortfolio } from "@/lib/access";
 import { usePortfolioLogos } from "@/features/portfolio";
 

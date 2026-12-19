@@ -9,8 +9,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { DocumentReader, type ReaderSource } from "@/components/hr-people/document-reader";
-import { certificateText, deviceLabel, makeReference, sha256Hex, type SignatureRecord } from "@/lib/hr-document-content";
-import { downloadHrFile } from "@/lib/hr-payroll";
+import { certificateText, deviceLabel, makeReference, sha256Hex, type SignatureRecord } from "@/lib/hr/document-content";
+import { downloadHrFile } from "@/lib/hr/payroll";
 import type { HrDocument } from "@/lib/types";
 
 const normalise = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();

@@ -35,7 +35,7 @@ import { CustomFieldsCard } from "@/components/crm/custom-fields-card";
 import { BILLING_KEYS, LayoutFormSections, customerBuiltins, usePageArrangement } from "@/components/crm/layout-details";
 import { CustomerPriceBook } from "@/components/crm/customer-price-book";
 import { FieldLock } from "@/components/crm/field-lock";
-import { useFieldAccess } from "@/lib/field-access";
+import { useFieldAccess } from "@/lib/crm/field-access";
 import { RelatedRecords } from "@/components/crm/custom-objects/related-records";
 import { BillingFields, billingChanges, billingErrors, billingForm, type BillingForm } from "@/components/crm/billing-fields";
 import { useSession } from "@/components/auth/session-provider";
@@ -43,7 +43,7 @@ import { can } from "@/lib/permissions";
 import { AIRecordPanel } from "@/components/crm/ai-record-panel";
 import { CallRecordings } from "@/components/calls/call-recordings";
 import { formatDate } from "@/lib/format";
-import { sourceLabel } from "@/lib/lead-sources";
+import { sourceLabel } from "@/lib/crm/lead-sources";
 import { formatPhone } from "@/lib/phone";
 
 const ACTIVITY_ICON: Record<string, typeof Phone> = {

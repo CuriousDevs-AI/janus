@@ -5,9 +5,9 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
-import { classify, nowIst, shiftLabel } from "@/lib/hr-attendance";
-import { isWorkingDay } from "@/lib/hr-leave";
-import { useHolidays } from "@/lib/hr-holidays";
+import { classify, nowIst, shiftLabel } from "@/lib/hr/attendance";
+import { isWorkingDay } from "@/lib/hr/leave";
+import { useHolidays } from "@/lib/hr/holidays";
 import { HrPanel, hrDate, hrToday } from "@/components/hr-people/operations-ui";
 import { formatDate } from "@/lib/format";
 

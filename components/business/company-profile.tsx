@@ -13,9 +13,9 @@ import { sessionChanged, useSession } from "@/components/auth/session-provider";
 import { DATE_FORMATS, NUMBER_LOCALES, currencySymbol, type DateOrder, type NumberLocale } from "@/lib/format";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import { COMPANY_SIZES, listedSize } from "@/lib/company-size";
-import { GST_STATES, STATE_CODES, gstinProblem, statesByName } from "@/lib/gstin";
-import { kindNames, locationAddress, useLocationRecords, type LocationRecord } from "@/lib/company-locations";
+import { COMPANY_SIZES, listedSize } from "@/lib/company/company-size";
+import { GST_STATES, STATE_CODES, gstinProblem, statesByName } from "@/lib/finance/gstin";
+import { kindNames, locationAddress, useLocationRecords, type LocationRecord } from "@/lib/company/company-locations";
 import { BusinessModelSelect, entityNames, roleNames, type EntityType, type LeaderRole, type PortfolioPersonRecord } from "@/features/portfolio";
 
 /** The company's registration, as GET /organization/profile returns it. */

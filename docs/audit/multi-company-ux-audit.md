@@ -73,7 +73,7 @@ Leads, Customers and Deals have no "Add lead / Add customer" action (only "Creat
 
 ### P2 — confusing or inconsistent
 
-**P2-1. Two different "today"s.** The CRM uses a fixed `DEMO_TODAY = 2026-10-24` (`lib/demo-universe.ts:11`). HR uses the live clock (`todayIst()` in `lib/hr-import.ts:97`; it showed "Sunday, 25 October", "My day 25 Oct · weekly off") while its attendance and leave seeds are dated 23 Oct. In a live demo the days drift apart, and on a weekend HR shows "weekly off" with 0 on leave.
+**P2-1. Two different "today"s.** The CRM uses a fixed `DEMO_TODAY = 2026-10-24` (`lib/demo-universe.ts:11`). HR uses the live clock (`todayIst()` in `lib/hr/import.ts:97`; it showed "Sunday, 25 October", "My day 25 Oct · weekly off") while its attendance and leave seeds are dated 23 Oct. In a live demo the days drift apart, and on a weekend HR shows "weekly off" with 0 on leave.
 
 **P2-2. Counts that should match don't.** Acme HR Overview "Pending approvals 2" vs Pending Approvals page "Waiting for you 3" vs Leave Management "Waiting for you 1" vs Portfolio "2 leave requests waiting". Each may be correct for its scope, but none says what its scope is. Usage & Cost shows "Total this month ₹1.9K" next to "₹9.9K total, last 7 days".
 

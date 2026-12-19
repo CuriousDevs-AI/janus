@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Zap } from "lucide-react";
 import { api, message } from "@/lib/api/client";
 import type { Activity } from "@/lib/api/types";
-import { parseQuickAdd, quickDueIso } from "@/lib/quick-add";
+import { parseQuickAdd, quickDueIso } from "@/lib/crm/quick-add";
 import { Button } from "@/components/ui/button";
 import { formatDate } from "@/lib/format";
 

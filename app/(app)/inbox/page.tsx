@@ -48,11 +48,11 @@ import {
   type WhatsAppMessage,
   type WhatsAppTemplate,
 } from "@/lib/api/types";
-import { useChatEvents, type ChatEvent } from "@/lib/chat-stream";
-import { VARIABLE_LABELS, fillVariables, windowLeft } from "@/lib/chat-words";
+import { useChatEvents, type ChatEvent } from "@/lib/chat/chat-stream";
+import { VARIABLE_LABELS, fillVariables, windowLeft } from "@/lib/chat/chat-words";
 import { QuickRepliesManager } from "@/components/chat/quick-replies-manager";
 import { istDay, istToIso, istWeekday } from "@/lib/today";
-import { useCollapsed } from "@/lib/use-collapsed";
+import { useCollapsed } from "@/lib/hooks/use-collapsed";
 import { ChatLine, isInternal } from "@/components/chat/chat-line";
 import {
   DropdownMenu,

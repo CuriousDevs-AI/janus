@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { addDays } from "@/lib/stores/projects-store";
 import { todayIso } from "@/lib/today";
 

@@ -20,7 +20,7 @@ import { developersRoutes } from "@/lib/api/routes/developers";
 import { customObjectRoutes, customObjectDownloads } from "@/lib/api/routes/custom-objects";
 import { privacyRoutes, publicPrivacyRoute } from "@/lib/api/routes/privacy";
 import { callAudioRoute, callIntelRoutes } from "@/lib/api/routes/calls";
-import { sessionCookieNames } from "@/lib/session-cookies";
+import { sessionCookieNames } from "@/lib/auth/session-cookies";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 // Paths added per area (lib/api/routes/*.ts), each owned by one area.

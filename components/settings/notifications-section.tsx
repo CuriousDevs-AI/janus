@@ -11,7 +11,7 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { seesPortfolio } from "@/lib/access";
-import { enablePush } from "@/lib/push";
+import { enablePush } from "@/lib/pwa/push";
 import { can } from "@/lib/permissions";
 import { NotificationPrefsCard } from "@/components/settings/notification-prefs-card";
 import { formatDateTime } from "@/lib/format";

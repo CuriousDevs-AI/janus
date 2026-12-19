@@ -5,7 +5,7 @@ import { ImagePlus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { CompanyLogo } from "@/components/shared/company-logo";
-import { readLogo } from "@/lib/company-logo";
+import { readLogo } from "@/lib/company/company-logo";
 
 /** Choose, preview and remove a company logo. */
 export function LogoPicker({ id, name, value, onChange }: { id: string; name: string; value?: string; onChange: (logo: string | undefined) => void }) {

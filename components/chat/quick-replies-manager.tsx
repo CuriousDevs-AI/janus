@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { QuickReply } from "@/lib/api/types";
-import { VARIABLE_LABELS } from "@/lib/chat-words";
+import { VARIABLE_LABELS } from "@/lib/chat/chat-words";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";

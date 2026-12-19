@@ -20,7 +20,7 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { ChatAgent, ConversationTag, LeadDetail, WhatsAppConversation } from "@/lib/api/types";
-import { stageLabel } from "@/lib/lead-stages";
+import { stageLabel } from "@/lib/crm/lead-stages";
 import { ActivityForm } from "@/components/crm/activity-form";
 
 /** Stages a chat can move a lead to; converting and losing happen on the lead itself. */

@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { downloadExport, ListPager } from "@/components/crm/list-paging";
 import { CoIcon } from "@/components/crm/custom-objects/co-icon";
 import { RecordFormDialog } from "@/components/crm/custom-objects/record-form";
-import { inSentence, linkHref, shownValue, type CoField, type CoRecordPage, type CustomObject } from "@/lib/custom-objects";
+import { inSentence, linkHref, shownValue, type CoField, type CoRecordPage, type CustomObject } from "@/lib/crm/custom-objects";
 import { formatDate } from "@/lib/format";
 
 const PER_PAGE = 25;

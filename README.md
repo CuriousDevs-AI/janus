@@ -173,7 +173,7 @@ JANUS_TEST_PASSWORD='<test-account-password>' \
 node scripts/check-web-api.mjs
 ```
 
-The API and worker must be running. Existing prototype fixture checks remain in `scripts/check-lead-sources.mjs`; they do not validate the live connection state.
+The API and worker must be running.
 
 ## Structure
 

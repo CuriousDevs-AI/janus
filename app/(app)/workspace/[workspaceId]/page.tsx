@@ -22,7 +22,7 @@ import { ITWorkspace } from "@/components/it/it-workspace";
 import { homeForPermissions, mayOpenWorkspace } from "@/lib/access";
 import { EmptyState } from "@/components/shared/empty-state";
 import { Button } from "@/components/ui/button";
-import { businessHome } from "@/lib/company";
+import { businessHome } from "@/lib/company/company";
 
 // Workspaces with their own addresses, not /workspace/<id>.
 const ELSEWHERE: Record<string, { name: string; href: string }> = {

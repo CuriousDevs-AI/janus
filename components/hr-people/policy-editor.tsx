@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrDocumentStore, type CompanyPolicy } from "@/lib/stores/hr-document-store";
 import { useHrEngageStore } from "@/lib/stores/hr-engage-store";
-import { blocksFromText } from "@/lib/hr-document-content";
+import { blocksFromText } from "@/lib/hr/document-content";
 import { DocumentReader } from "@/components/hr-people/document-reader";
 import { HrField, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 

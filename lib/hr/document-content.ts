@@ -1,4 +1,4 @@
-import { activeCompany } from "@/lib/company";
+import { activeCompany } from "@/lib/company/company";
 import type { HrDocument, HrEmployee } from "@/lib/types";
 import { formatDate } from "@/lib/format";
 

@@ -14,8 +14,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { sessionChanged, useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import { switchTenant } from "@/lib/live-company";
-import { businessHome } from "@/lib/company";
+import { switchTenant } from "@/lib/company/live-company";
+import { businessHome } from "@/lib/company/company";
 
 type Backup = {
   id: string; kind: "manual" | "scheduled"; status: "queued" | "running" | "ready" | "failed" | "deleted";

@@ -5,7 +5,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { LEAD_SOURCES, sourceLabel } from "@/lib/lead-sources";
+import { LEAD_SOURCES, sourceLabel } from "@/lib/crm/lead-sources";
 import { cn } from "@/lib/utils";
 import type { CustomOp, Overview, ScoringRules, WordsRule } from "./types";
 

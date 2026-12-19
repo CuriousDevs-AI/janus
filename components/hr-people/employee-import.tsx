@@ -10,9 +10,9 @@ import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrLifecycleStore } from "@/lib/stores/hr-lifecycle-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrImportStore, type HrImportBatch } from "@/lib/stores/hr-import-store";
-import { MAX_BYTES, MAX_ROWS, autoMap, buildImport, importFields, parseDelimited, reportCsv, sampleCsv, validateRows, type ImportFieldKey, type Mapping, type RowState } from "@/lib/hr-import";
+import { MAX_BYTES, MAX_ROWS, autoMap, buildImport, importFields, parseDelimited, reportCsv, sampleCsv, validateRows, type ImportFieldKey, type Mapping, type RowState } from "@/lib/hr/import";
 import { HrEmpty, HrStatus, downloadHrCsv, hrInputClass } from "@/components/hr-people/operations-ui";
-import { downloadHrFile } from "@/lib/hr-payroll";
+import { downloadHrFile } from "@/lib/hr/payroll";
 import { formatDateTime } from "@/lib/format";
 
 type Step = "upload" | "map" | "review" | "done";

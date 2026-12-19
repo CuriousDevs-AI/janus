@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { activeCompanyId, portfolioHome, scoped } from "@/lib/company";
+import { activeCompanyId, portfolioHome, scoped } from "@/lib/company/company";
 import { CompanyLogo } from "@/components/shared/company-logo";
 import { usePortfolioLogos } from "@/features/portfolio";
 import { LiveCompanySwitcher } from "@/components/layout/company-switcher";
@@ -25,12 +25,12 @@ import {
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { cn } from "@/lib/utils";
-import { useCollapsed } from "@/lib/use-collapsed";
+import { useCollapsed } from "@/lib/hooks/use-collapsed";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
-import { isSetupDone } from "@/lib/setup-steps";
-import { coIcon, type CustomObject } from "@/lib/custom-objects";
+import { isSetupDone } from "@/lib/company/setup-steps";
+import { coIcon, type CustomObject } from "@/lib/crm/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { managesBusiness, openableWorkspaces, portfolioCompany, seesPortfolio } from "@/lib/access";
 import { TeamChatSidebarList } from "@/components/team/chat-list";

@@ -1,7 +1,7 @@
 """The monthly payroll run: each person's pay for the days worked and the deductions India's rules
 make from it, kept as payslips so later months know what was paid and deducted.
 
-Rules for FY 2025-26 (as lib/hr-statutory.ts): pay is split 50% basic, 20% house rent allowance
+Rules for FY 2025-26 (as lib/hr/statutory.ts): pay is split 50% basic, 20% house rent allowance
 and the rest special allowance; provident fund is 12% of basic up to ₹15,000; ESI 0.75% while
 gross is ₹21,000 or less; professional tax by the branch's state (Karnataka, Maharashtra); income
 tax under the new regime with the ₹75,000 standard deduction, the section 87A rebate up to ₹12

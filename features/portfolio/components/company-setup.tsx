@@ -1,15 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { useRouter } from "next/navigation";
 import { CompanyWizard } from "@/components/setup/company-wizard";
 import { InviteTeam } from "@/components/setup/invite-team";
 import { ArrowRight, Building2, Check, CheckCircle2, CircleHelp, MessageSquare, SkipForward, Sparkles, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
-import { SETUP_STEPS, isSetupDone, setupProgress, type SetupStepId } from "@/lib/setup-steps";
-import { COMPANY_SIZES, listedSize } from "@/lib/company-size";
+import { SETUP_STEPS, isSetupDone, setupProgress, type SetupStepId } from "@/lib/company/setup-steps";
+import { COMPANY_SIZES, listedSize } from "@/lib/company/company-size";
 import { workspaceDefinitions } from "@/lib/workspace-config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

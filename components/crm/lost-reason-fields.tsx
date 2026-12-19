@@ -2,7 +2,7 @@
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { type LostCategory, lostReasons } from "@/lib/lost-reasons";
+import { type LostCategory, lostReasons } from "@/lib/crm/lost-reasons";
 
 /** The reason a lead or deal was lost, from the short list, and a note; "Other" needs the note. */
 export function LostReasonFields({

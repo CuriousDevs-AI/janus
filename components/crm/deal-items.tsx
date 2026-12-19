@@ -7,7 +7,7 @@ import { api, message } from "@/lib/api/client";
 import type { CrmProduct, DealItem } from "@/lib/api/types";
 import { CHECK_RATES, GST_RATES, UNITS, rupees, toPaise, type DealLinePrice } from "@/lib/api/quotes-types";
 import { useApi } from "@/lib/api/use-api";
-import { useFieldAccess } from "@/lib/field-access";
+import { useFieldAccess } from "@/lib/crm/field-access";
 import { CatalogueLink } from "@/components/crm/catalogue-link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

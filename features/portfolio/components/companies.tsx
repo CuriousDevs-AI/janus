@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SectionCard } from "@/components/settings/section-ui";
 import { api, message } from "@/lib/api/client";
-import { switchTenant } from "@/lib/live-company";
+import { switchTenant } from "@/lib/company/live-company";
 import { usePortfolioLogos } from "@/features/portfolio/lib/logos";
 import { CompanyLogo } from "@/components/shared/company-logo";
 import { Kpi } from "@/features/portfolio/components/figures";

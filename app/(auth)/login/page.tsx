@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { api, APIError, message } from "@/lib/api/client";
-import { afterSignIn as afterSignInTo, SSO_BROWSER_KEY, SSO_NEXT_KEY } from "@/lib/after-sign-in";
+import { afterSignIn as afterSignInTo, SSO_BROWSER_KEY, SSO_NEXT_KEY } from "@/lib/auth/after-sign-in";
 
 const schema = z.object({
   // An email, or the username chosen at signup. The preview's accounts sign in by email only.

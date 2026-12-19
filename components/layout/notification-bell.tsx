@@ -11,7 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { api } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { can } from "@/lib/permissions";
-import { enablePush } from "@/lib/push";
+import { enablePush } from "@/lib/pwa/push";
 import { cn } from "@/lib/utils";
 import { formatDate } from "@/lib/format";
 

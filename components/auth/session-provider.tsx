@@ -8,13 +8,13 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { setStorePermissions } from "@/lib/stores/workspace-storage";
-import { rememberTenant, watchTenant } from "@/lib/live-company";
+import { rememberTenant, watchTenant } from "@/lib/company/live-company";
 import { scopeApiCache } from "@/lib/api/use-api";
 import { TwoStepCard } from "@/components/settings/two-step-card";
 import { formatSettings, setFormatSettings } from "@/lib/format";
 import { wipeOffline } from "@/lib/offline/store";
 import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
-import { signInFor } from "@/lib/sign-in-path";
+import { signInFor } from "@/lib/auth/sign-in-path";
 
 const SessionContext = createContext<Me | null>(null);
 /** Fired to re-read the session, e.g. after a plan change archives or restores a company. */

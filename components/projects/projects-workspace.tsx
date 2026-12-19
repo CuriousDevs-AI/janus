@@ -1,6 +1,6 @@
 "use client";
 
-import { syncBudgetLines } from "@/lib/finance-records";
+import { syncBudgetLines } from "@/lib/finance/finance-records";
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -17,12 +17,12 @@ import { useSession } from "@/components/auth/session-provider";
 import { TrailPanel } from "@/components/shared/audit-trail-panel";
 import { useFinanceStore, dueAmount } from "@/lib/stores/finance-store";
 import { DEFAULT_HOURLY_COST, PROJECT_TYPES, TODAY, addDays, projectHealth, projectProfitability, useProjectsStore, type Project } from "@/lib/stores/projects-store";
-import { useCrmLinkOptions } from "@/lib/record-links";
+import { useCrmLinkOptions } from "@/lib/crm/record-links";
 import { TimelineView } from "@/components/projects/project-timeline";
-import { archiveProjectTimeline, describeUnmatched, syncProjectTimeline } from "@/lib/timeline-sync";
-import { projectPersonRefs } from "@/lib/timeline-team";
-import { repairMissingProjects } from "@/lib/project-records";
-import { mirrorMilestone, mirrorMilestoneStatus, mirrorNewProject, mirrorTask, mirrorTaskStatus, refreshMilestones, refreshProjectRecords, refreshTasks, setProjectRecordStatus } from "@/lib/project-records";
+import { archiveProjectTimeline, describeUnmatched, syncProjectTimeline } from "@/lib/projects/timeline-sync";
+import { projectPersonRefs } from "@/lib/projects/timeline-team";
+import { repairMissingProjects } from "@/lib/projects/project-records";
+import { mirrorMilestone, mirrorMilestoneStatus, mirrorNewProject, mirrorTask, mirrorTaskStatus, refreshMilestones, refreshProjectRecords, refreshTasks, setProjectRecordStatus } from "@/lib/projects/project-records";
 import { message } from "@/lib/api/client";
 import { formatMoney } from "@/lib/format";
 import { ownValue } from "@/lib/utils";

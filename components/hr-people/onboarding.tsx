@@ -9,11 +9,11 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { lifecycleEvent, useHrLifecycleStore } from "@/lib/stores/hr-lifecycle-store";
-import { actorDisplayName, canManageHr } from "@/lib/hr-people-access";
+import { actorDisplayName, canManageHr } from "@/lib/hr/people-access";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee, HrOnboardingTask } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
-import { standardChecklist } from "@/lib/hr-onboarding";
+import { standardChecklist } from "@/lib/hr/onboarding";
 
 type Owner = HrOnboardingTask["ownerRole"];
 const ownerLabels: Record<Owner, string> = { employee: "Employee", manager: "Manager", hr: "HR", finance: "Finance", it: "IT" };

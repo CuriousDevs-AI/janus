@@ -3,12 +3,12 @@
 import type { ReactNode } from "react";
 import { useApi } from "@/lib/api/use-api";
 import type { Contact, Deal, Lead } from "@/lib/api/types";
-import type { PageLayout } from "@/lib/custom-objects";
-import type { FieldKey } from "@/lib/field-access";
+import type { PageLayout } from "@/lib/crm/custom-objects";
+import type { FieldKey } from "@/lib/crm/field-access";
 import type { BillingForm } from "@/components/crm/billing-fields";
 import { followUpWords } from "@/components/crm/follow-up";
 import { SourceBadge } from "@/components/shared/source-badge";
-import { stageLabel } from "@/lib/lead-stages";
+import { stageLabel } from "@/lib/crm/lead-stages";
 import { dealStageMeta } from "@/lib/status-meta";
 import { formatDate } from "@/lib/format";
 import { formatCurrencyINR } from "@/lib/utils";

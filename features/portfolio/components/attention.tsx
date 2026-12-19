@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { api, message } from "@/lib/api/client";
 import { invalidatePortfolioCache, usePortfolioApi } from "@/features/portfolio/lib/use-portfolio-api";
-import { enablePush } from "@/lib/push";
+import { enablePush } from "@/lib/pwa/push";
 import { SectionCard } from "@/components/settings/section-ui";
 import { UpgradeAction, usePlanLock } from "@/components/shared/plan-lock";
 import { attentionOf, openIn, useRoles } from "@/features/portfolio/lib/companies";

@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { blankCandidateDetail, lifecycleEvent, useHrLifecycleStore, type HrCandidateDetail } from "@/lib/stores/hr-lifecycle-store";
-import { actorDisplayName, canManageHr, salaryVisible } from "@/lib/hr-people-access";
+import { actorDisplayName, canManageHr, salaryVisible } from "@/lib/hr/people-access";
 import { HrField, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrCandidate, HrDemoRole } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";

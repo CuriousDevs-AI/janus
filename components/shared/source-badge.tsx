@@ -1,6 +1,6 @@
 "use client";
 
-import { sourceMeta } from "@/lib/lead-sources";
+import { sourceMeta } from "@/lib/crm/lead-sources";
 import { cn } from "@/lib/utils";
 
 /** Where a lead came from. `plain` drops the tinted background (coloured icon and text only). */

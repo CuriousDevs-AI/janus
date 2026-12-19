@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { HrDemoRole } from "@/lib/types";
 

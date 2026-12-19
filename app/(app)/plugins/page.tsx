@@ -6,7 +6,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { PageHeader } from "@/components/shared/page-header";
 import { FilterChips, StatTile } from "@/components/shared/stat-tile";
 import { PluginPanel } from "@/components/plugins/plugin-panel";
-import { ImportPanel } from "@/components/imports/import-panel";
+import { ImportPanel } from "@/components/crm/imports/import-panel";
 import { AVAILABILITY_LABEL, HealthDot, IndiaBadge } from "@/components/plugins/plugin-meta";
 import { PluginLogo } from "@/components/plugins/plugin-logo";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";

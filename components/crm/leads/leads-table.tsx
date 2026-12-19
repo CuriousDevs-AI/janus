@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn, formatDateTime } from "@/lib/utils";
-import { LEAD_STAGES as stages, stageLabel as label, stageBadgeVariant } from "@/lib/lead-stages";
+import { LEAD_STAGES as stages, stageLabel as label, stageBadgeVariant } from "@/lib/crm/lead-stages";
 import { SourceBadge } from "@/components/shared/source-badge";
 import { followUpWords, isDue } from "@/components/crm/follow-up";
 import { phoneParts } from "@/lib/phone";

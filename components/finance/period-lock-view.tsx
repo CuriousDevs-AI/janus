@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { usePeriodLockStore } from "@/lib/stores/period-lock-store";
-import { setPeriodLock } from "@/lib/company-rules-records";
+import { setPeriodLock } from "@/lib/company/company-rules-records";
 
 /** Close the books up to a date. Entries on or before it are refused until the owner reopens them. */
 export function PeriodLockView() {

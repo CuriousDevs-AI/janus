@@ -9,7 +9,7 @@ import type { APIKey, CrmWorkspace, WhatsAppConnection } from "@/lib/api/types";
 import type { Plugin, PluginConnection, PluginConnectionSecret, TestResult } from "@/lib/api/plugins-types";
 import { ConnectNumber } from "@/components/chat/connect-number";
 import { NumbersManager } from "@/components/chat/numbers-manager";
-import { GuidedImport } from "@/components/imports/guided-import";
+import { GuidedImport } from "@/components/crm/imports/guided-import";
 import { SecretValue } from "@/components/lead-sources/secret-value";
 import { WebFormsSection } from "@/components/crm/web-forms-section";
 import { Button } from "@/components/ui/button";

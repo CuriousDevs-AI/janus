@@ -9,9 +9,9 @@ import { Badge } from "@/components/ui/badge";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrOrgStore, type ApprovalStepKind, type HrDepartment, type HrRoleDef, type OrgPermission } from "@/lib/stores/hr-org-store";
-import { companySteps, departmentByName, hasPermission, permissionCatalog, permissionLabel, resolveRoute, roleOf, stepLabels, stepsText, wouldLoop } from "@/lib/hr-org";
+import { companySteps, departmentByName, hasPermission, permissionCatalog, permissionLabel, resolveRoute, roleOf, stepLabels, stepsText, wouldLoop } from "@/lib/hr/org";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrTable, hrCell, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
-import { canOpenHrView } from "@/lib/hr-people-access";
+import { canOpenHrView } from "@/lib/hr/people-access";
 import type { HrDemoRole, HrEmployee } from "@/lib/types";
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "item";

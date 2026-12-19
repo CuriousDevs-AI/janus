@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useEffect, useCallback } from "react";
 import { Building2, FileSpreadsheet, Keyboard, LayoutGrid, NotebookPen, Plus } from "lucide-react";
-import { businessHome, portfolioHome } from "@/lib/company";
+import { businessHome, portfolioHome } from "@/lib/company/company";
 import { useRouter } from "next/navigation";
 import { useUIStore } from "@/lib/stores/ui-store";
 import { appendWorkspace, getNavSectionsForWorkspace, listsItem, type NavSection } from "@/lib/nav-config";
@@ -14,7 +14,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { message } from "@/lib/api/client";
-import { switchTenant } from "@/lib/live-company";
+import { switchTenant } from "@/lib/company/live-company";
 import { openableWorkspaces, seesPortfolio } from "@/lib/access";
 import { can } from "@/lib/permissions";
 import {

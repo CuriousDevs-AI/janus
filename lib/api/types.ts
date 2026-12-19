@@ -118,7 +118,7 @@ export interface Lead {
   lastActivityAt: string;
   /** When someone agreed to follow up next, if a date was set. */
   nextFollowUpOn?: string | null;
-  lostCategory?: import("@/lib/lost-reasons").LostCategory | null;
+  lostCategory?: import("@/lib/crm/lost-reasons").LostCategory | null;
   lostReason?: string;
   lostAt?: string | null;
   /** The stored lead score and grade; null until the worker has scored it. */
@@ -350,7 +350,7 @@ export interface Deal {
   amount: string;
   stage: import("@/lib/types").DealStage;
   expectedCloseAt: string | null;
-  lostCategory?: import("@/lib/lost-reasons").LostCategory | null;
+  lostCategory?: import("@/lib/crm/lost-reasons").LostCategory | null;
   lostReason: string;
   lostAt?: string | null;
   requirement: string;

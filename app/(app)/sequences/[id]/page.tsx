@@ -14,11 +14,11 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { StepsBuilder } from "@/components/sequences/builder";
-import { PeopleTab } from "@/components/sequences/people-tab";
-import { ReportTab } from "@/components/sequences/report-tab";
-import { SettingsPanel } from "@/components/sequences/settings-panel";
-import { SEQUENCE_STATUS } from "@/components/sequences/format";
+import { StepsBuilder } from "@/components/crm/sequences/builder";
+import { PeopleTab } from "@/components/crm/sequences/people-tab";
+import { ReportTab } from "@/components/crm/sequences/report-tab";
+import { SettingsPanel } from "@/components/crm/sequences/settings-panel";
+import { SEQUENCE_STATUS } from "@/components/crm/sequences/format";
 
 const TABS = ["steps", "people", "report", "settings"] as const;
 type Tab = (typeof TABS)[number];

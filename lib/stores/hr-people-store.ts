@@ -1,9 +1,9 @@
 "use client";
 
 import { create } from "zustand";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { standardChecklist } from "@/lib/hr-onboarding";
+import { standardChecklist } from "@/lib/hr/onboarding";
 import type {
   ApprovalStatus,
   HrAttendanceRecord,

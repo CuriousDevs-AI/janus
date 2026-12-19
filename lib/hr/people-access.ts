@@ -1,6 +1,6 @@
 import type { HrDemoRole, HrEmployee } from "@/lib/types";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
-import { hasPermission } from "@/lib/hr-org";
+import { hasPermission } from "@/lib/hr/org";
 import { ownValue } from "@/lib/utils";
 
 export const hrRoleLabels: Record<HrDemoRole, string> = {

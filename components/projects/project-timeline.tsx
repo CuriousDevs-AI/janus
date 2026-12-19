@@ -9,8 +9,8 @@ import { useSession } from "@/components/auth/session-provider";
 import { api, APIError, message } from "@/lib/api/client";
 import { can } from "@/lib/permissions";
 import { useProjectsStore } from "@/lib/stores/projects-store";
-import { syncProjectTimeline, describeUnmatched } from "@/lib/timeline-sync";
-import { type DirectoryPerson, projectPersonRefs } from "@/lib/timeline-team";
+import { syncProjectTimeline, describeUnmatched } from "@/lib/projects/timeline-sync";
+import { type DirectoryPerson, projectPersonRefs } from "@/lib/projects/timeline-team";
 import { formatDateTime } from "@/lib/format";
 
 /**

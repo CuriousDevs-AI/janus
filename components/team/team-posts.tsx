@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { BarChart3, Bell, CalendarDays, Check, Clock, MapPin, Megaphone, PartyPopper, Plus, Video } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/components/auth/session-provider";
-import { enablePush } from "@/lib/push";
+import { enablePush } from "@/lib/pwa/push";
 import { api, message as errorText } from "@/lib/api/client";
 import { cn, initials } from "@/lib/utils";
 import { Button } from "@/components/ui/button";

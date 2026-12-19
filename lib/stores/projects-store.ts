@@ -3,10 +3,10 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { useFinanceStore } from "@/lib/stores/finance-store";
-import { moveBudget } from "@/lib/finance-records";
-import { createInvoice } from "@/lib/invoice-records";
+import { moveBudget } from "@/lib/finance/finance-records";
+import { createInvoice } from "@/lib/finance/invoice-records";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { mergeServerOwned } from "@/lib/stores/server-owned";

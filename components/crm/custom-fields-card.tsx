@@ -8,11 +8,11 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
-import { useFieldAccess } from "@/lib/field-access";
+import { useFieldAccess } from "@/lib/crm/field-access";
 import { FieldLock } from "@/components/crm/field-lock";
 import { Input } from "@/components/ui/input";
 import type { CustomFieldDef, CustomFieldValue } from "@/lib/api/types";
-import type { PageLayout } from "@/lib/custom-objects";
+import type { PageLayout } from "@/lib/crm/custom-objects";
 import type { BuiltinValue, BuiltinValues } from "@/components/crm/layout-details";
 
 type Entity = "lead" | "contact" | "deal";

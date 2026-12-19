@@ -4,7 +4,7 @@ import { FileText, MapPin, Reply, RotateCcw, Smartphone, SmilePlus } from "lucid
 import { toast } from "sonner";
 import { api, message as errorMessage } from "@/lib/api/client";
 import type { WhatsAppMessage } from "@/lib/api/types";
-import { sendErrorWords } from "@/lib/chat-words";
+import { sendErrorWords } from "@/lib/chat/chat-words";
 import { MessageStatus } from "@/components/chat/message-status";
 import { cn } from "@/lib/utils";
 import { formatTime } from "@/lib/format";

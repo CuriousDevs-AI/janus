@@ -8,7 +8,7 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { roleLabel } from "@/lib/access";
 import { cn } from "@/lib/utils";
-import { FIELD_ACCESS_LABELS, type FieldAccessLevel } from "@/lib/field-access";
+import { FIELD_ACCESS_LABELS, type FieldAccessLevel } from "@/lib/crm/field-access";
 
 type FieldInfo = { key: string; label: string; description: string; records: string[] };
 type RoleAccess = { id: string; name: string; builtIn: boolean; fixed: boolean; fields: Record<string, FieldAccessLevel> };

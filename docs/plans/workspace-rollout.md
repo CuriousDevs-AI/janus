@@ -8,8 +8,8 @@ Status: proposal for review. No code is changed by this document.
 - **Five workspaces are placeholders.** Finance & Accounting, Projects & Delivery, Customer Support & Success, Operations & Inventory and IT & Infrastructure are defined in `lib/workspace-config.ts` with status `planned`.
 - **Navigation is already written for all five** in `lib/nav-config.ts` (`moduleNavSections`). Every item links to a route under `/workspace/<id>?view=...`.
 - **The workspace route shows a generic card for every view.** `app/(app)/workspace/[workspaceId]/page.tsx` renders the same "Records / Actions / Reports" placeholder for any view of a non-HR workspace. A user who clicks any Finance, Projects, Operations, Support or IT menu item lands on an empty screen. This is the most visible gap.
-- **Activation is a Business setting.** `components/settings/workspace-section.tsx` lists available workspaces under "Available to activate", and planned ones show "Coming soon". In the preview, switched-on workspaces come from the company record (`lib/company.ts`, field `workspaces`).
-- **Per-company data pattern:** stores use `scoped()` (`lib/company.ts`) so each company keeps its own records, and the company spec (`lib/companies/spec.ts`) supplies sample rows for demo companies. A blank company starts empty.
+- **Activation is a Business setting.** `components/settings/workspace-section.tsx` lists available workspaces under "Available to activate", and planned ones show "Coming soon". In the preview, switched-on workspaces come from the company record (`lib/company/company.ts`, field `workspaces`).
+- **Per-company data pattern:** stores use `scoped()` (`lib/company/company.ts`) so each company keeps its own records, and the company spec (`lib/companies/spec.ts`) supplies sample rows for demo companies. A blank company starts empty.
 - **Reusable pieces that already exist:**
   - Company locations (head office, warehouses) with addresses and GSTIN fields in Company Profile.
   - Company GSTIN, state and billing details in Billing and Company Profile.

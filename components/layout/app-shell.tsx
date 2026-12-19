@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
-import { isSetupDone } from "@/lib/setup-steps";
+import { isSetupDone } from "@/lib/company/setup-steps";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { Sidebar } from "@/components/layout/sidebar";

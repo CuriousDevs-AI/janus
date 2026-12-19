@@ -8,7 +8,7 @@ import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
 /**
  * Moving a real account between its companies. The server issues a new session for the other company
  * (/me/switch-tenant), and the browser forgets what it kept for the old one before the page reloads.
- * The preview's companies live in lib/company.ts instead.
+ * The preview's companies live in lib/company/company.ts instead.
  */
 const TENANT_KEY = "janus.live-tenant";
 

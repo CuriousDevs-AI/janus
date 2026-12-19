@@ -4,8 +4,8 @@ import { useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { GST_STATES, gstStateName, gstinProblem, gstinState } from "@/lib/gst";
-import type { FieldAccessLevel } from "@/lib/field-access";
+import { GST_STATES, gstStateName, gstinProblem, gstinState } from "@/lib/finance/gst";
+import type { FieldAccessLevel } from "@/lib/crm/field-access";
 import { FieldLock } from "@/components/crm/field-lock";
 
 /** A customer's billing profile as a form holds it: one per company, or an individual's own. */

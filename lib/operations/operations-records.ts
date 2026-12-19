@@ -1,7 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
-import { toPaise } from "@/lib/finance-records";
+import { toPaise } from "@/lib/finance/finance-records";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import {

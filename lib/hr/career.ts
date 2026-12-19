@@ -6,9 +6,9 @@ import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrEngageStore } from "@/lib/stores/hr-engage-store";
 import { useHrCareerStore, type CareerChange, type ChangeFields, type ChangeKind, type ChangeSnapshot, type ChangeStatus } from "@/lib/stores/hr-career-store";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
-import { hasPermission } from "@/lib/hr-org";
-import { sampleMarkup } from "@/lib/hr-document-content";
-import { todayIst } from "@/lib/hr-import";
+import { hasPermission } from "@/lib/hr/org";
+import { sampleMarkup } from "@/lib/hr/document-content";
+import { todayIst } from "@/lib/hr/import";
 import { formatMoney } from "@/lib/format";
 
 export const kindLabels: Record<ChangeKind, string> = { promotion: "Promotion", transfer: "Transfer", salary_revision: "Salary revision", manager_change: "Change of reporting manager" };

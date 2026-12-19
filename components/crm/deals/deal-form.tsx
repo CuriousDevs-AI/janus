@@ -14,9 +14,9 @@ import { MoneyInput } from "@/components/shared/money-input";
 import { Label } from "@/components/ui/label";
 import { LostReasonFields } from "@/components/crm/lost-reason-fields";
 import { FieldLock } from "@/components/crm/field-lock";
-import { useFieldAccess } from "@/lib/field-access";
+import { useFieldAccess } from "@/lib/crm/field-access";
 import { LayoutFormSections, usePageArrangement } from "@/components/crm/layout-details";
-import type { LostCategory } from "@/lib/lost-reasons";
+import type { LostCategory } from "@/lib/crm/lost-reasons";
 import {
   Dialog,
   DialogContent,

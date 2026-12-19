@@ -1,6 +1,6 @@
 import type { HrEmployee } from "@/lib/types";
-import { activeCompany } from "@/lib/company";
-import { employeeStateInsurance, monthlyIncomeTax, professionalTax, providentFund } from "@/lib/hr-statutory";
+import { activeCompany } from "@/lib/company/company";
+import { employeeStateInsurance, monthlyIncomeTax, professionalTax, providentFund } from "@/lib/hr/statutory";
 
 export const payrollMonths = ["2026-10", "2026-09", "2026-08", "2026-07"];
 export interface HrPayslip {
@@ -30,7 +30,7 @@ export function salaryFor(employee: HrEmployee, month: string) {
   return applicable.length ? applicable[applicable.length - 1].salaryMonthly : history[0].salaryMonthly;
 }
 
-/** A month's payslip. Earnings follow a fixed split of pay; deductions follow India's rules in lib/hr-statutory.ts. */
+/** A month's payslip. Earnings follow a fixed split of pay; deductions follow India's rules in lib/hr/statutory.ts. */
 export function buildPayslip(employee: HrEmployee, month: string): HrPayslip | null {
   const date = /^\d{4}-\d{2}$/.test(month) ? new Date(`${month}-01T12:00:00`) : new Date(`1 ${month}`);
   if (Number.isNaN(date.getTime())) return null;

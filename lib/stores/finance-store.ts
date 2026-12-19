@@ -4,11 +4,11 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { useOperationsStore } from "@/lib/stores/operations-store";
-import { threeWayMatch } from "@/lib/three-way-match";
+import { threeWayMatch } from "@/lib/finance/three-way-match";
 import { workflowRules } from "@/lib/stores/workflow-rules-store";
 
 import { api } from "@/lib/api/client";
@@ -474,7 +474,7 @@ export const useFinanceStore = create<FinanceState>()(
         }));
       },
       drawBudget: (lineId, amount, note, by, date) => {
-        // Real mode moves budget money on the server only (see lib/finance-records.ts).
+        // Real mode moves budget money on the server only (see lib/finance/finance-records.ts).
         const locked = periodLockProblem(date);
         if (locked) return locked;
         const line = get().budgetLines.find((item) => item.id === lineId);

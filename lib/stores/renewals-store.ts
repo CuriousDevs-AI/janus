@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 
 /**
  * Renewals and contract dates (plan §AH, Support & Success V2). A renewal is a customer's contract with an end

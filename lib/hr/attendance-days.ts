@@ -1,7 +1,7 @@
 import type { HrAttendanceRecord, HrLeaveRequest } from "@/lib/types";
 import type { HrHoliday } from "@/lib/stores/hr-operations-store";
-import { isWorkingDay } from "@/lib/hr-leave";
-import { toMinutes } from "@/lib/hr-attendance";
+import { isWorkingDay } from "@/lib/hr/leave";
+import { toMinutes } from "@/lib/hr/attendance";
 
 export type DayKind = "na" | "upcoming" | "holiday" | "off" | "leave" | "present" | "late" | "incomplete" | "absent" | "gap";
 export interface DayInfo { date: string; kind: DayKind; record?: HrAttendanceRecord; holiday?: HrHoliday; leave?: HrLeaveRequest; hours: number | null; needsFix: boolean; label: string }

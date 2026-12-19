@@ -23,13 +23,13 @@ import {
   X,
 } from "lucide-react";
 import { AddCustomerDialog } from "@/components/crm/add-customer-dialog";
-import { GuidedImport } from "@/components/imports/guided-import";
+import { GuidedImport } from "@/components/crm/imports/guided-import";
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
-import { useFieldAccess } from "@/lib/field-access";
+import { useFieldAccess } from "@/lib/crm/field-access";
 import { PageHeader } from "@/components/shared/page-header";
 import { CustomerViewSwitch } from "@/components/crm/customer-view-switch";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";

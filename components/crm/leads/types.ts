@@ -1,5 +1,5 @@
 import type { Lead } from "@/lib/api/types";
-import type { LostCategory } from "@/lib/lost-reasons";
+import type { LostCategory } from "@/lib/crm/lost-reasons";
 
 export type Row = { lead: Lead };
 

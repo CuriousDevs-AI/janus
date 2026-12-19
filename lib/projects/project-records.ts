@@ -232,8 +232,8 @@ export function repairMissingProjects(): Promise<number> {
     const records = await api<{ external_key: string }[]>("/project-records");
     const known = new Set(records.map((record) => record.external_key));
     const { useProjectsStore } = await import("@/lib/stores/projects-store");
-    const { syncProjectTimeline } = await import("@/lib/timeline-sync");
-    const { projectPersonRefs } = await import("@/lib/timeline-team");
+    const { syncProjectTimeline } = await import("@/lib/projects/timeline-sync");
+    const { projectPersonRefs } = await import("@/lib/projects/timeline-team");
     let copied = 0;
     for (const project of useProjectsStore.getState().projects.filter((item) => !known.has(item.id))) {
       const links = await mirrorNewProject(project, project.owner);

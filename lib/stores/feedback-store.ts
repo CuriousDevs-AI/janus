@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 
 /**
  * Customer feedback after a ticket is resolved (plan §AG/§8.7, Support V2). Staff record the rating the customer

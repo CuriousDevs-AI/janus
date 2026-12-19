@@ -1,6 +1,6 @@
 import { cookies, headers } from "next/headers";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
-import { sessionCookieNames } from "@/lib/session-cookies";
+import { sessionCookieNames } from "@/lib/auth/session-cookies";
 
 /**
  * The customer's link talks to the API from the web server, outside the signed-in bridge. The

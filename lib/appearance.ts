@@ -1,4 +1,4 @@
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 
 export type AppearancePrefs = {
   accentColor?: string;

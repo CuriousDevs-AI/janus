@@ -2,7 +2,7 @@ import type { HrEmployee, HrLeaveRequest } from "@/lib/types";
 import type { HrLeaveAdjustment, HrPolicySettings } from "@/lib/stores/hr-operations-store";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
-import { approvesForDepartment, chainForDepartment, departmentByName, hasPermission, isBackupFor } from "@/lib/hr-org";
+import { approvesForDepartment, chainForDepartment, departmentByName, hasPermission, isBackupFor } from "@/lib/hr/org";
 import { companyDay } from "@/lib/format";
 
 export type LeaveType = string;

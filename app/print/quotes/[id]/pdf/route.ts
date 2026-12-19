@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
-import { sessionCookieNames } from "@/lib/session-cookies";
-import { signInFor } from "@/lib/sign-in-path";
+import { sessionCookieNames } from "@/lib/auth/session-cookies";
+import { signInFor } from "@/lib/auth/sign-in-path";
 import { CLIENT_IP_HEADER, clientIp } from "@/lib/api/client-ip";
 
 /**

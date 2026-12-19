@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
-import { canManageHr } from "@/lib/hr-people-access";
+import { canManageHr } from "@/lib/hr/people-access";
 import { HrEmpty, HrField, HrPanel, HrStats, HrTable, hrCell, hrInputClass, hrMoney } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 

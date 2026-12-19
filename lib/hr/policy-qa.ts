@@ -1,5 +1,5 @@
 import type { HrPolicySettings } from "@/lib/stores/hr-operations-store";
-import { parseBlocks, stripInline } from "@/lib/hr-document-content";
+import { parseBlocks, stripInline } from "@/lib/hr/document-content";
 import { formatDate } from "@/lib/format";
 
 export interface PolicyParagraph { id: string; text: string; heading?: string }

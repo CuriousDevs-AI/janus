@@ -9,8 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/shared/company-logo";
 import { LogoPicker } from "@/components/shared/logo-picker";
 import { SectionCard } from "@/components/settings/section-ui";
-import { addCompany, newCompanyId, readCompanies, switchCompany, updateCompany, type CompanyRecord } from "@/lib/company";
-import { COMPANY_SIZES, listedSize } from "@/lib/company-size";
+import { addCompany, newCompanyId, readCompanies, switchCompany, updateCompany, type CompanyRecord } from "@/lib/company/company";
+import { COMPANY_SIZES, listedSize } from "@/lib/company/company-size";
 
 type Team = NonNullable<CompanyRecord["team"]>;
 const steps = [

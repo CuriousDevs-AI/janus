@@ -26,7 +26,7 @@ import { workspaceDefinitions, type WorkspaceId } from "@/lib/workspace-config";
 import { getNavSectionsForWorkspace, type NavSection } from "@/lib/nav-config";
 import { api, message } from "@/lib/api/client";
 import { useApi as apiUse } from "@/lib/api/use-api";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { applyAppearance, clearAppearance, loadAndApplyAppearance } from "@/lib/appearance";
 import { CompanyProfile } from "@/components/business/company-profile";
 import { can } from "@/lib/permissions";

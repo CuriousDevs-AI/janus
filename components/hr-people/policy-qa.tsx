@@ -12,8 +12,8 @@ import type { KnowledgeAnswer, KnowledgeSource, KnowledgeSources } from "@/lib/a
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { loadHrFile, useHrDocumentStore } from "@/lib/stores/hr-document-store";
 import { useHrOperationsStore, type HrPolicyQuestion } from "@/lib/stores/hr-operations-store";
-import { actorDisplayName, canManageHr } from "@/lib/hr-people-access";
-import { answerQuestion, refusePersonal, settingsSource, type Answer } from "@/lib/hr-policy-qa";
+import { actorDisplayName, canManageHr } from "@/lib/hr/people-access";
+import { answerQuestion, refusePersonal, settingsSource, type Answer } from "@/lib/hr/policy-qa";
 import { sourceHref } from "@/components/knowledge/knowledge-ui";
 import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";

@@ -4,7 +4,7 @@ import * as React from "react";
 import { useSession } from "@/components/auth/session-provider";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { InstallBanner } from "@/components/pwa/install-janus";
-import { businessHome } from "@/lib/company";
+import { businessHome } from "@/lib/company/company";
 import { keepsOfflineLists, scopeKey } from "@/lib/offline/core";
 import { HOME_POINTER, readPointer, wipeOffline, writePointer } from "@/lib/offline/store";
 import { refreshOfflineLists, setOfflineScope, syncChanges } from "@/lib/offline/sync";
@@ -76,7 +76,7 @@ export function PwaRuntime() {
   return <InstallBanner />;
 }
 
-/** The same worker push uses (lib/push.ts registers it the same way); then the offline pages are stored. */
+/** The same worker push uses (lib/pwa/push.ts registers it the same way); then the offline pages are stored. */
 async function registerWorker() {
   if (!("serviceWorker" in navigator)) return;
   try {

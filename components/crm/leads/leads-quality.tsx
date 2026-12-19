@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { TrendingUp, BarChart3 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { LEAD_STAGES as stages, stageLabel as label } from "@/lib/lead-stages";
-import { sourceMeta } from "@/lib/lead-sources";
+import { LEAD_STAGES as stages, stageLabel as label } from "@/lib/crm/lead-stages";
+import { sourceMeta } from "@/lib/crm/lead-sources";
 import { SourceBadge } from "@/components/shared/source-badge";
 import { formatNumber } from "@/lib/format";
 

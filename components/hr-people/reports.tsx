@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrLifecycleStore } from "@/lib/stores/hr-lifecycle-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
-import { buildPayslip, monthlyPayroll, onPayroll } from "@/lib/hr-payroll";
+import { buildPayslip, monthlyPayroll, onPayroll } from "@/lib/hr/payroll";
 import { HrEmpty, HrPanel, HrStats, HrTable, downloadHrCsv, hrCell, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDate } from "@/lib/format";

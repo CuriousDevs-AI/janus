@@ -19,8 +19,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { SEQUENCE_STATUS, percent } from "@/components/sequences/format";
-import { StepIcons } from "@/components/sequences/step-icons";
+import { SEQUENCE_STATUS, percent } from "@/components/crm/sequences/format";
+import { StepIcons } from "@/components/crm/sequences/step-icons";
 import { formatRelativeTime } from "@/lib/utils";
 
 type Filter = "all" | SequenceStatus;

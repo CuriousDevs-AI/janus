@@ -5,9 +5,9 @@ import { useApi } from "@/lib/api/use-api";
 import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import { mayOpenWorkspace } from "@/lib/access";
-import { customersFromLeads } from "@/lib/customers-from-leads";
+import { customersFromLeads } from "@/lib/crm/customers-from-leads";
 import { useAppStore } from "@/lib/stores/app-store";
-import { syncSupportTickets } from "@/lib/ticket-records";
+import { syncSupportTickets } from "@/lib/support/ticket-records";
 import type { Lead } from "@/lib/api/types";
 
 /**

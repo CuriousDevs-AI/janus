@@ -1,6 +1,6 @@
 import type { DealEvent } from "@/lib/api/types";
-import { DEAL_TYPES, FORECAST } from "@/components/deals/deal-form";
-import { lostWords } from "@/lib/lost-reasons";
+import { DEAL_TYPES, FORECAST } from "@/components/crm/deals/deal-form";
+import { lostWords } from "@/lib/crm/lost-reasons";
 import { dealStageMeta } from "@/lib/status-meta";
 import { formatCurrencyINR } from "@/lib/utils";
 import { formatDate } from "@/lib/format";

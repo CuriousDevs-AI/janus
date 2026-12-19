@@ -14,7 +14,7 @@ import { FilterChips } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { KIND, formatWhen } from "@/components/sequences/format";
+import { KIND, formatWhen } from "@/components/crm/sequences/format";
 import { formatPhone } from "@/lib/phone";
 
 const OUTCOMES = [

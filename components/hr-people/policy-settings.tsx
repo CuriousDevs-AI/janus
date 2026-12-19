@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore, type HrLeaveTypeConfig, type HrPolicySettings } from "@/lib/stores/hr-operations-store";
-import { useCan } from "@/lib/hr-org-hooks";
-import { toMinutes } from "@/lib/hr-attendance";
+import { useCan } from "@/lib/hr/org-hooks";
+import { toMinutes } from "@/lib/hr/attendance";
 import { HrEmpty, HrField, HrPanel, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 
 /** useState that survives a reload, kept apart for each company. Falls back to the starting value if storage is blocked or the saved copy is unreadable. */
 export function usePersistedState<T>(key: string, initial: T | (() => T)) {

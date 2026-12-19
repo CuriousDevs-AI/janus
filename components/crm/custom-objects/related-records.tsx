@@ -9,7 +9,7 @@ import { useApi } from "@/lib/api/use-api";
 import { Button } from "@/components/ui/button";
 import { CoIcon } from "@/components/crm/custom-objects/co-icon";
 import { RecordFormDialog } from "@/components/crm/custom-objects/record-form";
-import { inSentence, type CustomObject, type RelatedGroup } from "@/lib/custom-objects";
+import { inSentence, type CustomObject, type RelatedGroup } from "@/lib/crm/custom-objects";
 import { formatDate } from "@/lib/format";
 
 /**

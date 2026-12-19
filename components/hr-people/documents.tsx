@@ -1,7 +1,7 @@
 "use client";
 
-import { actorDisplayName } from "@/lib/hr-people-access";
-import { useCan } from "@/lib/hr-org-hooks";
+import { actorDisplayName } from "@/lib/hr/people-access";
+import { useCan } from "@/lib/hr/org-hooks";
 import * as React from "react";
 import { ArrowLeft, CheckCheck, Download, FileSignature, FileText, Folder, History, LockKeyhole, Search, ShieldCheck, Upload } from "lucide-react";
 import { useSearchParams } from "next/navigation";
@@ -17,8 +17,8 @@ import { demoHrSignatureProvider, saveHrFile, useHrDocumentStore, type CompanyPo
 import { PolicyEditor } from "@/components/hr-people/policy-editor";
 import { DocumentReader, FullReadDialog, ReadFullButton, useDocumentSource } from "@/components/hr-people/document-reader";
 import { DeclineDialog, SignDialog, SignatureSummary } from "@/components/hr-people/sign-dialog";
-import { certificateText, deviceLabel, firstSentence, plainText, readingMinutes, sampleMarkup, type SignatureRecord } from "@/lib/hr-document-content";
-import { downloadHrFile } from "@/lib/hr-payroll";
+import { certificateText, deviceLabel, firstSentence, plainText, readingMinutes, sampleMarkup, type SignatureRecord } from "@/lib/hr/document-content";
+import { downloadHrFile } from "@/lib/hr/payroll";
 import type { DocumentVisibility, HrDemoRole, HrDocument, HrEmployee, HrSignatureAudit, SignatureStatus } from "@/lib/types";
 import { formatDate, formatDateTime } from "@/lib/format";
 

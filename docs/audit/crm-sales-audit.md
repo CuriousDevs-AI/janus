@@ -81,7 +81,7 @@ The remaining findings below are still the work queue; the implementation update
 | `lib/services/customer-ai.ts` | Keyword-matched customer answers from passed context | Grounded to the passed mock context but has no live API integration or audit. |
 | `components/shared/activity-timeline.tsx` | Shared mock activity rendering and links | Uses `getCustomerById` from mock data, so it cannot render a live customer safely. |
 | `components/inbox/*` | WhatsApp thread, composer, customer context and channel action | Composer has meaningful WhatsApp guardrails; the inbox contract is still WhatsApp-specific. |
-| `components/deals/deal-form.tsx` | Live deal create/update form | Needs validation and permission/approval rules aligned with the API. |
+| `components/crm/deals/deal-form.tsx` | Live deal create/update form | Needs validation and permission/approval rules aligned with the API. |
 | `components/lead-sources/*` | Source metadata, setup and ingestion UI | Good foundation for a transactional inbox, but not yet a visible source-to-record audit trail. |
 | `components/automations/*` | Workflow cards, node canvas, node metadata and create dialog | Editor supports business modules and approval nodes; CRM events are not yet proven end to end. |
 

@@ -4,7 +4,7 @@ import * as React from "react";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
-import { canManageHr } from "@/lib/hr-people-access";
+import { canManageHr } from "@/lib/hr/people-access";
 import { HrEmpty, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrMoney, hrDate, hrToday, downloadHrCsv } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDate } from "@/lib/format";

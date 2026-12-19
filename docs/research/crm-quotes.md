@@ -138,7 +138,7 @@ The GST slab list is also out of date since the 22 Sep 2025 rate change. These a
 - No "Raise invoice", no "New quote" (it relies on the empty state's text), no pagination (server cap 500 at `quotes.py:174`, silently cut), and no owner filter.
 - Phone layout: a 9-column table, a 5-card stat grid that stacks to 5 tall cards, and a `w-60` search plus 6 status chips. There is no card layout below `sm`.
 
-**Deal tab (`components/deals/deal-quotes.tsx`)**
+**Deal tab (`components/crm/deals/deal-quotes.tsx`)**
 - Good states: loading, error, empty, no-items hint, unknown-GST explanation.
 - Missing: version history (only on `/quotes`), a link to the invoice (shows the number only, `:239-243`), a send dialog, an approval state, and viewed/accepted-by details.
 

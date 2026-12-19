@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/components/layout/workspace-context";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { applyAppearance, clearAppearance } from "@/lib/appearance";
 
 const tabDefs = [

@@ -1,7 +1,7 @@
 "use client";
 
 import { api, APIError } from "@/lib/api/client";
-import { type DirectoryPerson, matchPeople, type PersonRef, type TeamMatch } from "@/lib/timeline-team";
+import { type DirectoryPerson, matchPeople, type PersonRef, type TeamMatch } from "@/lib/projects/timeline-team";
 
 /**
  * Creates a project's timeline if it is missing, then adds the matched team members to it. Only additions

@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { activeSpec } from "@/lib/companies";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export type OrgPermission =

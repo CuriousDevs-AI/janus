@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, APIError, message } from "@/lib/api/client";
-import { afterSignIn, SSO_BROWSER_KEY, SSO_NEXT_KEY } from "@/lib/after-sign-in";
+import { afterSignIn, SSO_BROWSER_KEY, SSO_NEXT_KEY } from "@/lib/auth/after-sign-in";
 
 /**
  * Where the company's identity provider sends the browser back: Google and Microsoft with a code,

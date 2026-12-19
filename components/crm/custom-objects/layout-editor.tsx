@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { CustomObject, LayoutField, PageLayout } from "@/lib/custom-objects";
+import type { CustomObject, LayoutField, PageLayout } from "@/lib/crm/custom-objects";
 
 type Section = { uid: string; title: string; fields: LayoutField[] };
 /** What is being edited: the sections, built-in fields left in their usual place, and hidden ones. */

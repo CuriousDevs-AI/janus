@@ -1,5 +1,5 @@
-import { activeCompany } from "@/lib/company";
-import type { CompanyRecord } from "@/lib/company";
+import { activeCompany } from "@/lib/company/company";
+import type { CompanyRecord } from "@/lib/company/company";
 import type { CompanySpec } from "@/lib/companies/spec";
 import type { AccountSeed } from "@/lib/companies/spec";
 import type { HrEmployee } from "@/lib/types";

@@ -1,10 +1,10 @@
 "use client";
 
 import { create } from "zustand";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { HrDemoRole, HrDocument } from "@/lib/types";
-import type { SignatureRecord } from "@/lib/hr-document-content";
+import type { SignatureRecord } from "@/lib/hr/document-content";
 
 export interface DocumentEvent { id: string; at: string; actor: string; event: string; version: number; detail?: string }
 export interface DocumentVersion { version: number; fileName?: string; mime?: string; size?: number; fileKey?: string; body?: string; savedAt: string; savedBy: string; signatureStatus: HrDocument["signatureStatus"] }

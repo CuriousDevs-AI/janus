@@ -1,9 +1,9 @@
 import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
-import { isSetupDone } from "@/lib/setup-steps";
+import { isSetupDone } from "@/lib/company/setup-steps";
 import type { Me } from "@/lib/api/types";
 import { PORTFOLIO_ROLES, homeForPermissions, managesBusiness } from "@/lib/access";
-import { samePath } from "@/lib/sign-in-path";
+import { samePath } from "@/lib/auth/sign-in-path";
 
 /** The page asked for before signing in, kept in this tab while it is away at single sign-on. */
 export const SSO_NEXT_KEY = "janus.sso.next";

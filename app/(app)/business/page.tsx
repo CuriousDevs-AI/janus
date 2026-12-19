@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "@/components/auth/session-provider";
-import { businessHome } from "@/lib/company";
+import { businessHome } from "@/lib/company/company";
 import { seesBusiness } from "@/lib/access";
 
 /** /business: the Business Overview. Anyone whose role does not open Business Management is told

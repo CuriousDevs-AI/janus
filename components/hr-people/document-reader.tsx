@@ -7,7 +7,7 @@ import { Download, Maximize2, Minus, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { loadHrFile, type DocumentExtras } from "@/lib/stores/hr-document-store";
-import { blocksFromText, sampleMarkup, type Block } from "@/lib/hr-document-content";
+import { blocksFromText, sampleMarkup, type Block } from "@/lib/hr/document-content";
 import type { HrDocument, HrEmployee } from "@/lib/types";
 
 export type ReaderSource =

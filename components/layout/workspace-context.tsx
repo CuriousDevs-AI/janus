@@ -10,7 +10,7 @@ import {
 import { useSession } from "@/components/auth/session-provider";
 import { homeForPermissions, homeWorkspace, mayOpenWorkspace, seesPortfolio } from "@/lib/access";
 import { mayOpenBusinessPage } from "@/lib/nav-config";
-import { scoped } from "@/lib/company";
+import { scoped } from "@/lib/company/company";
 
 interface WorkspaceContextValue {
   workspaceId: WorkspaceId;

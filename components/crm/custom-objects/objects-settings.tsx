@@ -18,7 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import {
   CO_FIELD_TYPES, CO_ICONS, LOOKUP_TARGETS, fieldKey,
   type CoAction, type CoField, type CoFieldType, type CoLookupTarget, type CustomObject, type RemovedObject,
-} from "@/lib/custom-objects";
+} from "@/lib/crm/custom-objects";
 import { formatDate } from "@/lib/format";
 
 const selectClass = "h-8 w-full border border-input bg-surface px-2 text-sm text-foreground";

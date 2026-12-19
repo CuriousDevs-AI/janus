@@ -1,7 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
-import { syncBudgetLines, toPaise } from "@/lib/finance-records";
+import { syncBudgetLines, toPaise } from "@/lib/finance/finance-records";
 import { trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type FundRequest, useFinanceStore } from "@/lib/stores/finance-store";
 import { formatMoney } from "@/lib/format";

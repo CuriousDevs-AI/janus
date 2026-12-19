@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useCrmAccess } from "@/lib/use-crm-access";
+import { useCrmAccess } from "@/lib/crm/use-crm-access";
 import { use } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -21,7 +21,7 @@ import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { useAppStore, useCompany } from "@/lib/stores/app-store";
 import { useApi } from "@/lib/api/use-api";
 import type { Lead } from "@/lib/api/types";
-import { customersFromLeads } from "@/lib/customers-from-leads";
+import { customersFromLeads } from "@/lib/crm/customers-from-leads";
 import { message } from "@/lib/api/client";
 import {
   assignSupportTicket,
@@ -29,7 +29,7 @@ import {
   setSupportTicketStatus,
   syncSupportTickets,
   takeOverSupportTicket,
-} from "@/lib/ticket-records";
+} from "@/lib/support/ticket-records";
 import { useSession } from "@/components/auth/session-provider";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
 import { TicketStatusBadge, TicketPriorityBadge } from "@/components/shared/status-badge";
