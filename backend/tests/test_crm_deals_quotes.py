@@ -398,6 +398,11 @@ async def test_a_deal_is_invoiced_while_an_invoice_still_bills_it(
         shown = (await client.get(f"/v1/quotes/{quote['id']}", headers=owner.headers)).json()
         picker = (await client.get("/v1/finance/deals", headers=owner.headers)).json()
         listed = (await client.get("/v1/deals?uninvoiced=true", headers=owner.headers)).json()
+        # What the New invoice dialog calls "invoiced" and asks to confirm before billing again.
+        billing = (
+            await client.get(f"/v1/finance/invoices?deals={deal_id}", headers=owner.headers)
+        ).json()
+        assert bool(billing) is (not picker)
         advice = (await client.get("/v1/business/advisor", headers=owner.headers)).json()
         return {
             "quote": (shown["invoiceNumber"], "invoice" in shown["allowedActions"]),

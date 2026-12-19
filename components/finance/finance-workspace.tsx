@@ -3384,7 +3384,8 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   const crmDeals = useApi<DealToInvoice[]>(canCreate ? `/finance/deals?limit=50${dealSearch ? `&q=${encodeURIComponent(dealSearch)}` : ""}${initialDeal ? `&deal=${encodeURIComponent(initialDeal)}` : ""}` : null);
   const [picked, setPicked] = React.useState<DealToInvoice | null>(null);
   const offeredDeals = [...(picked && !crmDeals.data?.some((d) => d.id === picked.id) ? [picked] : []), ...(crmDeals.data ?? [])];
-  // The invoices already raised against these deals, so a deal is not billed twice by accident.
+  // The invoices that still bill these deals (the server leaves out one credited in full), so a deal is
+  // not billed twice by accident.
   const dealIds = offeredDeals.map((d) => d.id).join(",");
   const billed = useApi<DealInvoice[]>(canCreate && dealIds ? `/finance/invoices?deals=${dealIds}&limit=500` : null);
   const billedFor = (id: string) => (billed.data ?? []).filter((invoice) => invoice.deal_ref === id);

@@ -29,7 +29,7 @@ from janus_api.finance.models import (
     FinanceInvoiceLine,
     FinancePayment,
 )
-from janus_api.finance.overview import invoices_for_quotes
+from janus_api.finance.overview import invoice_bills, invoices_for_quotes
 from janus_api.rules.service import ensure_open
 
 router = APIRouter(prefix="/v1/finance", tags=["Finance"])
@@ -401,7 +401,7 @@ async def list_invoices(
     after_id: int = 0,
     deals: Annotated[str, Query(max_length=2000, pattern=r"^[0-9,]*$")] = "",
 ) -> list[InvoiceOut]:
-    """`deals` (comma-separated CRM deal ids) keeps only the invoices raised against them, so the
+    """`deals` (comma-separated CRM deal ids) keeps only the invoices that still bill them, so the
     New invoice dialog can say which deals are already billed."""
     deal_refs = [ref for ref in deals.split(",") if ref]
     return await invoice_page(db, actor.session.tenant_id, limit, after_id, deal_refs)
@@ -426,7 +426,7 @@ async def invoice_page(
     if after_id:
         query = query.where(FinanceInvoice.id < after_id)
     if deal_refs:
-        query = query.where(FinanceInvoice.deal_ref.in_(deal_refs))
+        query = query.where(FinanceInvoice.deal_ref.in_(deal_refs), invoice_bills())
     rows = list((await db.scalars(query)).all())
     if not rows:
         return []
