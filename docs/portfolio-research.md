@@ -139,7 +139,7 @@ Summary: the demo shows the *shape* well (use case 2 mostly works on demo data),
 | G4. Access sharing is fake | High | Invite sends nothing; roles not enforced. A security expectation, not just a feature. |
 | G5. No period selector or comparison | Medium | Every review is month-on-month. |
 | G6. No health status per company | Medium | Cheap once the numbers are there. |
-| G7. No compliance calendar per entity | Medium | Strong India-specific differentiator; needs GSTIN/PAN/CIN on the tenant (today only in the demo profile, [lib/company-profile.ts](../lib/company-profile.ts)). |
+| G7. No compliance calendar per entity | Medium | Strong India-specific differentiator; needs GSTIN/PAN/CIN on the tenant (the demo profile that held them is gone). |
 | G8. No digest / alerts outside the app | Medium | WhatsApp and email both already exist in Janus. |
 | G9. Fake history and stale copy | Low | Invented May–Sep leads; "Finance not connected"; hard-coded owner name; Acme memory notes. |
 | G10. Intelligence is a regex matcher | Low | Fine for a demo; for live, use the server's ask endpoint per company. |

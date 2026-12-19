@@ -43,7 +43,7 @@ The GST slab list is also out of date since the 22 Sep 2025 rate change. These a
 | Revise | `quotes.py:364-445` | Snapshot to `crm_quote_versions` (`:382-412`), re-copies current deal items, bumps version, resets to draft. Same number with "revision N" on the print. |
 | Version history UI | `quotes/page.tsx:387-424` | Shows status, total and item count per snapshot. No line diff. |
 | Invoice from accepted quote | `finance/records.py:515-576`, `crm/overview.py:545-590` | Needs `billing:manage`. Idempotent per quote (`:527-533`, key `quote:{id}`, unique `uq_finance_invoices_quote`). Lines carry HSN and rate after discount. Totals equal the quote by construction. |
-| Printed document | `app/print/quotes/[id]/page.tsx` | Seller and buyer blocks, HSN/SAC, GST split, amount in words (Indian lakh/crore, paise; `lib/amount-words.ts`). Shows "not recorded" rather than inventing missing details, which matches the memory rule. |
+| Printed document | `app/print/quotes/[id]/page.tsx` | Seller and buyer blocks, HSN/SAC, GST split, amount in words (Indian lakh/crore, paise). Shows "not recorded" rather than inventing missing details, which matches the memory rule. |
 | Tenancy | `0121_rls_for_newer_tenant_tables.py:50-51,73-118` | `crm_quotes` and `crm_quote_versions` are tenant-RLS. `crm_quote_items` has no `tenant_id`, so its policy is `EXISTS (crm_quotes)`. |
 | CRM scope | `quotes.py:140-175` | Every read and write is filtered by `crm_scope(...).deals()`. A rep gets 404 on another rep's quote document (test `test_crm_deals_quotes.py:410`). |
 | Audit + deal timeline | `quotes.py:282,349,433`; `crm/deals.py:416` | quote.created / status_changed / revised appear on the deal timeline. |
