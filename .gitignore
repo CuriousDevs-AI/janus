@@ -45,14 +45,15 @@ next-env.d.ts
 /deploy/backups/
 *.dump
 
-# End-to-end suite run state and failure screenshots
-e2e/.state/
-
 # Autonomous run artifacts
 /runs/
 
-# Local QA, evaluation and test output (evidence screenshots, run reports); never committed
-/.test/
+# Tests live in .test/ (tracked); only what runs generate there stays local: QA evidence
+# screenshots, the e2e suite's run state and failure screenshots, reports and results
+/.test/qa-evidence/
+/.test/**/.state/
+/.test/**/reports/
+/.test/**/results/
 /qa-evidence/
 /coverage/
 /playwright-report/

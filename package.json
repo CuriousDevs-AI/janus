@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "e2e": "playwright test -c e2e/playwright.config.ts",
+    "e2e": "playwright test -c .test/e2e/playwright.config.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

@@ -82,7 +82,7 @@ Today Portfolio Intelligence is rules over the figures on the page. Janus alread
 
 ## Outside the Portfolio, still open
 
-- The ten failing end-to-end tests are all product problems: Finance discards saved expenses and petty cash on load; budget lines need `billing:manage`; a manager's Assign menu is empty; Customer Support has no customers on real accounts; four department-role gaps. See `e2e/README.md`.
+- The ten failing end-to-end tests are all product problems: Finance discards saved expenses and petty cash on load; budget lines need `billing:manage`; a manager's Assign menu is empty; Customer Support has no customers on real accounts; four department-role gaps. See `.test/e2e/README.md`.
 - Other modules still to move into the module structure (`docs/modules.md`): Org/Accounts next, then CRM, Finance, Operations, HR and the rest.
 - Deploying to the remora server waits for SSH access.
 - GitHub reports the repository has moved to `CuriousDevs-AI/janus` and lists 109 dependency vulnerabilities (14 critical) on the default branch.

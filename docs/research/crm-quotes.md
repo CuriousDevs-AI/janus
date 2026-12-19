@@ -170,7 +170,7 @@ None in the quote path. All figures come from the database, and missing seller d
 - Rounding table tests: 0.5-paisa line, 33.33 % discount, qty 0.01, mixed slabs, an odd-paisa CGST/SGST case, and a 1 crore line.
 - Reopen deal with an accepted quote (bug 2).
 - Accept past validity, accept with missing HSN (bug 1), revise recomputes `same_state`.
-- e2e: none. `e2e/journeys` has no quote journey.
+- e2e: none. `.test/e2e/journeys` has no quote journey.
 
 ---
 
@@ -549,7 +549,7 @@ Delivered and read come from existing WhatsApp status webhooks and email sends, 
 - The scope matrix: rep vs another rep for every quote endpoint, including public.
 - Concurrent numbering.
 - GST table.
-- An e2e journey `e2e/journeys/quote-to-cash.spec.ts`: deal, then items, then quote, then approval, then send email, then public accept (separate context), then deal won, then invoice, then the totals match.
+- An e2e journey `.test/e2e/journeys/quote-to-cash.spec.ts`: deal, then items, then quote, then approval, then send email, then public accept (separate context), then deal won, then invoice, then the totals match.
 
 ---
 

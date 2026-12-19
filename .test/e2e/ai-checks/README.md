@@ -3,14 +3,14 @@
 Drives a running Janus in a browser and prints PASS / FAIL / BLOCKED for each check: Portfolio
 Intelligence, knowledge, the seven department chats, Business AI, agents, workflows, the AI
 dashboard, usage, settings, error handling, history and role preview. Failure screenshots and
-`results.json` go to `e2e/.state/ai-shots/` (not committed).
+`results.json` go to `.test/e2e/.state/ai-shots/` (not committed).
 
 Run it against the app you already have running (API, worker and web app, as `scripts/dev-up.sh`
 starts them), signed in as an Owner of at least three companies. Give the sign-in through the
 environment; never write it into a file here.
 
 ```bash
-JANUS_URL=http://localhost:3000 JANUS_LOGIN=<username> JANUS_PASSWORD=<password> node e2e/ai-checks/phases.js
+JANUS_URL=http://localhost:3000 JANUS_LOGIN=<username> JANUS_PASSWORD=<password> node .test/e2e/ai-checks/phases.js
 ```
 
 - `GEMINI=1` also runs the model checks. Do Phase 0 by hand first: add a Gemini key under

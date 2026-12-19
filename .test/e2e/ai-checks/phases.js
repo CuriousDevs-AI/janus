@@ -19,10 +19,10 @@ const shellOk = async (page, eyebrow, title) => {
 (async () => {
   const { open } = (await import('./lib.js')).default;
   const fs = await import('node:fs');
-  fs.mkdirSync(process.env.SHOTS || 'e2e/.state/ai-shots', { recursive: true });
+  fs.mkdirSync(process.env.SHOTS || '.test/e2e/.state/ai-shots', { recursive: true });
   const { browser, ctx, page, errors } = await open();
   const want = (p) => !process.env.ONLY || process.env.ONLY.split(',').some((x) => p.startsWith(x));
-  const step = async (phase, name, fn) => { if (!want(phase)) return; try { await fn(); } catch (e) { check(phase, name, false, 'threw: ' + e.message); await page.screenshot({ path: `${process.env.SHOTS || 'e2e/.state/ai-shots'}/fail_${phase}_${name.replace(/\W+/g, '_').slice(0, 40)}.png` }).catch(() => {}); } };
+  const step = async (phase, name, fn) => { if (!want(phase)) return; try { await fn(); } catch (e) { check(phase, name, false, 'threw: ' + e.message); await page.screenshot({ path: `${process.env.SHOTS || '.test/e2e/.state/ai-shots'}/fail_${phase}_${name.replace(/\W+/g, '_').slice(0, 40)}.png` }).catch(() => {}); } };
 
   // Discover company names from the "Ask about" sidebar on the intelligence page.
   // With 1 company the filter group is hidden; fall back to the page heading.
@@ -60,7 +60,7 @@ const shellOk = async (page, eyebrow, title) => {
     await page.waitForTimeout(800);
     const dlg = await page.locator('[role=dialog]').innerText();
     check('P0', 'Add a key dialog opens with provider/model/key', /Gemini|Google/i.test(dlg) && /key/i.test(dlg), dlg.slice(0, 160));
-    await page.screenshot({ path: (process.env.SHOTS || 'e2e/.state/ai-shots') + '/p0_add_key.png' });
+    await page.screenshot({ path: (process.env.SHOTS || '.test/e2e/.state/ai-shots') + '/p0_add_key.png' });
     await page.keyboard.press('Escape');
   });
   check('P0', 'Save and test a real Gemini key → green success', null, 'No Gemini key in this environment');
@@ -100,7 +100,7 @@ const shellOk = async (page, eyebrow, title) => {
     } else {
       check('P1', 'Company focus scopes answer', null, 'Only 1 company; focus filter not testable');
     }
-    await page.screenshot({ path: (process.env.SHOTS || 'e2e/.state/ai-shots') + '/p1_rules.png', fullPage: false });
+    await page.screenshot({ path: (process.env.SHOTS || '.test/e2e/.state/ai-shots') + '/p1_rules.png', fullPage: false });
     // New chat
     await page.getByRole('button', { name: 'New chat' }).click();
     await page.waitForTimeout(500);
@@ -153,7 +153,7 @@ const shellOk = async (page, eyebrow, title) => {
     const s = await shellOk(page, label, 'AI Assistant');
     check('P3', `${ws}: shared AI frame`, s.ok, s.detail);
     for (const q of qs) { const a = await ask(page, q); check('P3', `${ws}: ${q}`, /Janus rules · free/.test(a) && a.split('\n').length > 2, a); }
-    await page.screenshot({ path: `${process.env.SHOTS || 'e2e/.state/ai-shots'}/p3_${ws}.png` });
+    await page.screenshot({ path: `${process.env.SHOTS || '.test/e2e/.state/ai-shots'}/p3_${ws}.png` });
   });
   await step('P3', 'period switch', async () => {
     await go(page, '/ai?workspace=finance-accounting');
@@ -186,7 +186,7 @@ const shellOk = async (page, eyebrow, title) => {
     const add = page.getByRole('button', { name: 'Add to my plan' });
     if (await add.count()) { await add.first().click(); await page.waitForTimeout(1500); const after = await page.locator('main').first().innerText(); check('P4', 'Add to my plan works', /plan/i.test(after), 'clicked'); }
     else check('P4', 'Add to my plan works', null, 'No findings offered for this company');
-    await page.screenshot({ path: (process.env.SHOTS || 'e2e/.state/ai-shots') + '/p4_advisor.png' });
+    await page.screenshot({ path: (process.env.SHOTS || '.test/e2e/.state/ai-shots') + '/p4_advisor.png' });
     await go(page, '/ai?workspace=business&view=todo'); await page.waitForTimeout(2000);
     check('P4', 'What needs you tab', (await page.locator('main').first().innerText()).length > 200, (await page.locator('main').first().innerText()).slice(300, 500));
     await go(page, '/ai?workspace=business&view=knowledge'); await page.waitForTimeout(1500);
@@ -205,7 +205,7 @@ const shellOk = async (page, eyebrow, title) => {
         if (path === 'evaluations') extra = ['Trust score', 'Accuracy', 'Hallucination rate', 'Avg latency'].every((w) => t.toUpperCase().includes(w.toUpperCase()));
         if (path === 'automations') extra = /template|Start with one/i.test(t);
         check('P6-8', `/${path}?workspace=${ws} scoped + shared frame`, s.ok && extra, s.detail);
-        if (ws === 'crm-sales') await page.screenshot({ path: `${process.env.SHOTS || 'e2e/.state/ai-shots'}/p68_${path}_${ws}.png` });
+        if (ws === 'crm-sales') await page.screenshot({ path: `${process.env.SHOTS || '.test/e2e/.state/ai-shots'}/p68_${path}_${ws}.png` });
       });
     }
   }
@@ -220,7 +220,7 @@ const shellOk = async (page, eyebrow, title) => {
     await go(page, `/settings?tab=${tab}`);
     const t = await page.locator('main').first().innerText();
     check('P9', `/settings?tab=${tab} loads relevant content`, t.length > 150 && !/error|could not/i.test(t.slice(0, 400)), t.slice(0, 220));
-    await page.screenshot({ path: `${process.env.SHOTS || 'e2e/.state/ai-shots'}/p9_${tab}.png` });
+    await page.screenshot({ path: `${process.env.SHOTS || '.test/e2e/.state/ai-shots'}/p9_${tab}.png` });
   });
 
   // PHASE 10
@@ -228,7 +228,7 @@ const shellOk = async (page, eyebrow, title) => {
     await go(page, '/portfolio?view=ai-keys');
     await page.getByRole('button', { name: 'Add a key' }).first().click();
     await page.waitForTimeout(800);
-    await page.screenshot({ path: (process.env.SHOTS || 'e2e/.state/ai-shots') + '/p10_dialog.png' });
+    await page.screenshot({ path: (process.env.SHOTS || '.test/e2e/.state/ai-shots') + '/p10_dialog.png' });
     await page.locator('[role=dialog]').getByRole('button', { name: /Google Gemini/ }).click();
     await page.waitForTimeout(1500);
     const key = page.getByLabel('API key');
@@ -238,7 +238,7 @@ const shellOk = async (page, eyebrow, title) => {
       await page.waitForTimeout(8000);
       const t = await page.locator('body').innerText();
       check('P10', 'Invalid key → API key rejected', /rejected|not valid|invalid/i.test(t), (t.match(/.{0,80}(rejected|not valid|invalid).{0,80}/i) || [''])[0]);
-      await page.screenshot({ path: (process.env.SHOTS || 'e2e/.state/ai-shots') + '/p10_invalid_key.png' });
+      await page.screenshot({ path: (process.env.SHOTS || '.test/e2e/.state/ai-shots') + '/p10_invalid_key.png' });
       await page.keyboard.press('Escape');
     } else check('P10', 'Invalid key → API key rejected', false, 'no API key field');
   });
@@ -284,7 +284,7 @@ const shellOk = async (page, eyebrow, title) => {
       await page.waitForTimeout(12000);
       const t = await page.locator('main').first().innerText();
       check('P10', 'Backend stopped → graceful, page stays usable', errors.filter((e) => e.startsWith('pageerror')).length === 0 && t.length > 100, t.slice(0, 200));
-      await page.screenshot({ path: (process.env.SHOTS || 'e2e/.state/ai-shots') + '/p10_backend_down.png' });
+      await page.screenshot({ path: (process.env.SHOTS || '.test/e2e/.state/ai-shots') + '/p10_backend_down.png' });
     } finally { process.kill(Number(pid), 'SIGCONT'); }
   });
 
@@ -310,7 +310,7 @@ const shellOk = async (page, eyebrow, title) => {
     await go(page, '/portfolio?view=ai-keys');
     const t = await page.locator('main').first().innerText();
     check('P12', 'Preview: AI keys "Add a key" hidden, Only an Owner message', !(await page.getByRole('button', { name: 'Add a key' }).count()) && /Only an Owner/.test(t), t.match(/Only an Owner[^.]*\./)?.[0] ?? '');
-    await page.screenshot({ path: (process.env.SHOTS || 'e2e/.state/ai-shots') + '/p12_keys_preview.png' });
+    await page.screenshot({ path: (process.env.SHOTS || '.test/e2e/.state/ai-shots') + '/p12_keys_preview.png' });
     await page.getByRole('button', { name: 'Exit preview' }).click();
   });
 
@@ -341,7 +341,7 @@ const shellOk = async (page, eyebrow, title) => {
   });
 
   console.log('\nconsole/page errors:', [...new Set(errors)].slice(0, 15).join('\n'));
-  fs.writeFileSync((process.env.SHOTS || 'e2e/.state/ai-shots') + '/results.json', JSON.stringify(results, null, 1));
+  fs.writeFileSync((process.env.SHOTS || '.test/e2e/.state/ai-shots') + '/results.json', JSON.stringify(results, null, 1));
   const c = (v) => results.filter((r) => r.ok === v).length;
   console.log(`\nSUMMARY pass=${c(true)} fail=${c(false)} blocked=${c(null)}`);
   await browser.close();
