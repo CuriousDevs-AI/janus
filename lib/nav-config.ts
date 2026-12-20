@@ -78,6 +78,8 @@ export function mayOpenItem(required: NavItem["requiredPermission"], permissions
  * says why it refuses someone; the menu just doesn't offer what would only refuse them. */
 export function listsItem(item: NavItem, session: { permissions: string[]; role: string }) {
   if (item.demoOnly || !mayOpenItem(item.requiredPermission, session.permissions)) return false;
+  // A page opened in Business Management (Plugins) is refused to those Business Management is closed to.
+  if (/[?&]workspace=business\b/.test(item.href) && !seesBusiness(session.permissions)) return false;
   return !item.ownerOnly || session.role === "owner" || session.permissions.includes("*");
 }
 

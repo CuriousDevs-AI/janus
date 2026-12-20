@@ -18,6 +18,7 @@ import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { CrmWorkspace, SourceMetrics } from "@/lib/api/types";
 import type { Plugin, PluginCategory, PluginConnection, PluginRoute, RouteSummary } from "@/lib/api/plugins-types";
+import { mayOpenPlugins } from "@/lib/access";
 import { can } from "@/lib/permissions";
 import { formatNumber, formatRelative } from "@/lib/format";
 import { cn, formatDateTime } from "@/lib/utils";
@@ -73,6 +74,7 @@ export default function LeadSourcesPage() {
   const session = useSession();
   const manager = can(session, "sources:manage");
   const allowed = manager && Boolean(session.user.email_verified_at);
+  const connects = allowed && mayOpenPlugins(session.permissions);
   const [tab, setTab] = useState<Tab>("sources");
   const catalog = useApi<PluginCategory[]>("/plugins/catalog");
   const summaries = useApi<RouteSummary[]>("/plugins/routes/summary");
@@ -153,7 +155,7 @@ export default function LeadSourcesPage() {
           <p className="border border-border bg-surface-2 p-3 text-sm">
             Web forms are made and changed in Business Management → Plugins → Website forms. Each form is a source: turn it on for a CRM, and choose its stage and owner, on the Sources tab.
           </p>
-          <WebFormsSection canWrite={false} manageHref={allowed ? `${PLUGINS_URL}&plugin=website_form` : undefined} />
+          <WebFormsSection canWrite={false} manageHref={connects ? `${PLUGINS_URL}&plugin=website_form` : undefined} />
         </div>
       )}
 
@@ -183,10 +185,10 @@ export default function LeadSourcesPage() {
             <EmptyState
               icon={Plug}
               title="No lead sources are connected yet"
-              description={allowed
+              description={connects
                 ? "Connect IndiaMART, your website form, WhatsApp or your ads once in Business Management → Plugins. Then turn them on here for each CRM."
                 : "Lead sources are connected once for the whole company in Business Management → Plugins. Ask your admin to connect them."}
-              action={allowed ? <Button size="sm" asChild><Link href={PLUGINS_URL}><Plug className="size-3.5" /> Connect a source</Link></Button> : undefined}
+              action={connects ? <Button size="sm" asChild><Link href={PLUGINS_URL}><Plug className="size-3.5" /> Connect a source</Link></Button> : undefined}
               className="py-10"
             />
           ) : (
@@ -238,7 +240,7 @@ export default function LeadSourcesPage() {
                           <div className="min-w-0 flex-1 basis-48">
                             <p className="truncate text-sm font-medium">{connection.label} <span className="text-xs font-normal text-muted-foreground">· {connection.pluginName}</span></p>
                             <p className="text-xs text-muted-foreground">
-                              {disconnected ? <span className="text-warning">Disconnected. Reconnect it in Plugins first.</span>
+                              {disconnected ? <span className="text-warning">{connects ? "Disconnected. Reconnect it in Plugins first." : "Disconnected. Ask your admin to reconnect it."}</span>
                                 : connection.singleRoute ? `Chats are filed in ${connection.routes[0]?.crmName ?? "the default CRM"}`
                                 : elsewhere.length > 0 ? `On in ${elsewhere.join(", ")}` : "Not on in any CRM yet"}
                               {connection.lastEventAt && ` · last received ${formatRelative(connection.lastEventAt)}`}
@@ -246,7 +248,7 @@ export default function LeadSourcesPage() {
                           </div>
                           <div className="flex items-center gap-2">
                             {disconnected ? (
-                              <Button size="sm" variant="secondary" asChild><Link href={`${PLUGINS_URL}&plugin=${connection.plugin}`}>Reconnect</Link></Button>
+                              connects && <Button size="sm" variant="secondary" asChild><Link href={`${PLUGINS_URL}&plugin=${connection.plugin}`}>Reconnect</Link></Button>
                             ) : connection.singleRoute ? (
                               <Button size="sm" variant="secondary" disabled={!connection.routes[0]} onClick={() => setEditing(allRoutes.find((r) => r.connectionId === connection.id) ?? null)}><Settings2 className="size-3.5" /> Settings</Button>
                             ) : (
@@ -272,14 +274,14 @@ export default function LeadSourcesPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-surface-2 p-3">
                   <p className="text-sm">
                     Sources are connected once for the whole company in Business Management → Plugins.
-                    {!allowed && <span className="text-muted-foreground"> Ask your admin to connect them.</span>}
+                    {!connects && <span className="text-muted-foreground"> Ask your admin to connect them.</span>}
                   </p>
-                  {allowed && <Button size="sm" variant="secondary" asChild><Link href={PLUGINS_URL}><Plug className="size-3.5" /> Open Plugins</Link></Button>}
+                  {connects && <Button size="sm" variant="secondary" asChild><Link href={PLUGINS_URL}><Plug className="size-3.5" /> Open Plugins</Link></Button>}
                 </div>
               )}
               {available.length > 0 && (
                 <ul className="grid gap-px border border-border bg-border sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {tiles.map((plugin) => <Tile key={plugin.key} plugin={plugin} href={allowed ? `${PLUGINS_URL}&plugin=${plugin.key}` : null} />)}
+                  {tiles.map((plugin) => <Tile key={plugin.key} plugin={plugin} href={connects ? `${PLUGINS_URL}&plugin=${plugin.key}` : null} />)}
                 </ul>
               )}
               {available.length > FIRST_TILES && (

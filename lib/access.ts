@@ -30,6 +30,12 @@ export function seesBusiness(permissions: string[]) {
   return managesBusiness(permissions) || has(permissions, "reports:read");
 }
 
+/** Plugins is a Business Management page: connecting sources (sources:manage) opens it only for those
+ * Business Management opens for. A link to it is offered by this rule. */
+export function mayOpenPlugins(permissions: string[]) {
+  return seesBusiness(permissions) && has(permissions, "sources:manage");
+}
+
 export function mayOpenWorkspace(id: string, permissions: string[]) {
   if (id === "team-chat") return true;
   if (id === "business") return seesBusiness(permissions);

@@ -1,5 +1,6 @@
 "use client";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { mayOpenPlugins } from "@/lib/access";
 import { can } from "@/lib/permissions";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -939,7 +940,7 @@ function OtherChannel({ thread }: { thread: WhatsAppConversation }) {
           </p>
         ) : mailboxes.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            {can(session, "sources:manage")
+            {mayOpenPlugins(session.permissions)
               ? <>Connect an email inbox in Business Management → Plugins (<Link href="/plugins?workspace=business&plugin=email_inbox" className="text-accent">Open Plugins in Business Management</Link>) to
                 email customers from Chats, with replies coming back here.</>
               : "Ask an owner or admin to connect the company's email inbox to email customers from Chats."}

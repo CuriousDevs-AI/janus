@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useSession } from "@/components/auth/session-provider";
-import { can } from "@/lib/permissions";
+import { mayOpenPlugins } from "@/lib/access";
 
 interface Started {
   chat: WhatsAppConversation;
@@ -109,7 +109,7 @@ function NewChatDialog({ onClose, onStarted }: { onClose: () => void; onStarted:
           ) : usable.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               No number or email inbox is ready to send yet.{" "}
-              {can(session, "sources:manage")
+              {mayOpenPlugins(session.permissions)
                 ? <>An owner or admin connects numbers in Business Management → Plugins (<Link href="/plugins?workspace=business&plugin=whatsapp" className="text-accent hover:underline">Open Plugins in Business Management</Link>), then start chats from here.</>
                 : "Ask an owner or admin to connect the company's WhatsApp number or inbox, then start chats from here."}
             </p>
