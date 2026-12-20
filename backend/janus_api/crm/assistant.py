@@ -1031,9 +1031,9 @@ async def ask(
     if actor is None:
         if action and intent_of(question) is None:
             return await on_last_report(db, c, action), "rules"
-        found = (await _from_rules(db, c, question))[0]
-        found.report_action = action if found.report else None
-        return found, "rules"
+        read = (await _from_rules(db, c, question))[0]
+        read.report_action = action if read.report else None
+        return read, "rules"
     asker = await acts.asker_for(db, actor, c.scope)
     # A report or something to do with one ("won value by month", "export this") is a question,
     # never a change to plan, whatever "won" or "export" would suggest to the planner.
@@ -1108,13 +1108,11 @@ async def ask(
     # The model picks the report (by the question the rules read, or the figures it looked up);
     # every number in it is Janus's own.
     report = answer.report if answer is not None else None
-    if report is None and not found.drafts:
+    if report is None:
         report = await reports.from_agent(db, c, found.looked)
     text = without_table(found.text) if report is not None else found.text
-    if proposals:
-        text = acts.with_proposals(text, proposals)
     return Answer(
-        text,
+        acts.with_proposals(text, proposals, found.note),
         intent,
         items[:MAX_ITEMS],
         proposals=proposals,

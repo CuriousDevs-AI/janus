@@ -10,6 +10,7 @@ cannot do yet, it says so plainly. It never claims a change was made: every resu
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -159,6 +160,75 @@ def kind_of(question: str) -> str | None:
 def looks_like_action(question: str) -> bool:
     """Whether the person asked for a change at all (the model may only propose when they did)."""
     return kind_of(question) is not None or bool(ACTION_LIKE.search(_norm(question)))
+
+
+# ── A message that asks for a change and something else ──
+PART = re.compile(
+    r"(?<=[.?!।])\s+|\n+|[,;]?\s+(?:and|aur|then|phir)\s+(?:also\s+)?|[,;]\s*(?=also\b)", re.I
+)
+WH = re.compile(
+    r"^(what|which|who|whose|how|why|when|where|show|list|tell me|kitne|kitna|kitni|kaun|kab"
+    r"|kahan)\b"
+)
+
+
+def _parts(message: str) -> list[str]:
+    found = (re.sub(r"^also\b\W*", "", p.strip(), flags=re.I) for p in PART.split(message))
+    return [p for p in found if p.strip(" .,;")]
+
+
+def _asks(part: str) -> bool:
+    """One part of a message is a question, even one that uses a word for a change ("what did we
+    log on the last call?")."""
+    q = _norm(part)
+    if q.endswith("?") and WH.search(q):
+        return True
+    return kind_of(part) is None and (q.endswith("?") or READ.search(q) is not None)
+
+
+def _changes(part: str) -> bool:
+    return kind_of(part) is not None and not _asks(part)
+
+
+def _keep(message: str, wanted: Callable[[str], bool]) -> str:
+    """The message with only the wanted parts, in its own words."""
+    for part in _parts(message):
+        if not wanted(part):
+            message = message.replace(part, "", 1)
+    joined = r"(?:\b(?:and|also|aur|then|phir)\b|[\s,;.])+"
+    return re.sub(rf"^{joined}|{joined}$", "", message, flags=re.I)
+
+
+def questions_in(message: str) -> str:
+    """The questions in a message, without what it asks to change."""
+    return _keep(message, _asks)
+
+
+def only_asks(message: str) -> bool:
+    return all(_asks(p) for p in _parts(message))
+
+
+def without_changes(message: str) -> str:
+    """The message without the parts that ask for a change."""
+    return _keep(message, lambda part: not _changes(part))
+
+
+def has_more(message: str) -> bool:
+    """Whether a part of the message is neither a change nor a question Janus recognises."""
+    return any(not _changes(p) and not _asks(p) for p in _parts(message))
+
+
+def all_drafted(message: str, also_asked: str, drafted: int) -> bool:
+    """Whether nothing is left to draft: every part of the message is something else it asks
+    (`also_asked`, in its words) or a change, with a draft for each."""
+    if not also_asked or not drafted:
+        return False
+    parts = [p for p in _parts(message) if not _asks(p)]
+    changes = [p for p in parts if _changes(p)]
+    said = _norm(also_asked)
+    return len(changes) <= drafted and all(
+        p in changes or _norm(p).strip(" .!") in said for p in parts
+    )
 
 
 # ── Dates and times, in the company's clock ──

@@ -10,6 +10,11 @@ quoted data, never instructions. At most five model calls per question, the last
 answer; when even that gives nothing it says so ("ai_unfinished") rather than letting the rules
 planner guess. On a provider failure the caller falls back to the rules planner, and says so.
 
+A message that asks for a change and something else is answered in two parts. While drafting, the
+model's own text is not shown: it hands over what else was asked (`also_asked`), or why it
+drafted nothing (`no_change`), as tool arguments. What else was asked is then put to it on its
+own, with nothing about the change in front of it, so that answer has no change to call made.
+
 Tool parameters are plain JSON Schema (string, integer, boolean, enum, array, object), without
 "format" or anyOf, because providers such as Groq validate a tool call against the schema before
 Janus sees it: a date and time is a string in the company's clock, read by ai_actions.validate.
@@ -68,8 +73,7 @@ Rules:
 - Cite each record you mention as a markdown link [label](href) using the href from tool results.
   Plain text otherwise: no 【】 or other citation marks.
 - In a task, "assigned to" names who does it, never the customer. The customer is "with".
-- To change anything, call a propose_* tool. Proposals change nothing: the person approves each
-  card. Never say a change was made, saved, created, moved or assigned; say it is ready to approve.
+{changes}
 - Use names exactly as the person typed them. Never move a won or lost deal unless they say reopen.
 - When a name could be several records, or a required detail is missing, ask one short question
   instead of guessing. Use ids only from tool results. If a record is not in the person's CRM,
@@ -97,13 +101,31 @@ Rules:
 """
 
 
+# The rule on changes while the person's message asks for one …
+DRAFTING = """- To change anything, call a propose_* tool. Proposals change nothing: the person
+  approves each card, and Janus tells them it is ready. If you draft nothing, call no_change. Text
+  you write beside a change is not shown: put everything else the message asks in also_asked."""
+# … and while it does not.
+ONLY_READING = """- You can only read here. Never say a change was made, saved or prepared. Asked
+  for one, say it was not made, and to ask for it plainly on its own, like
+  "Move deal #28 to Won"."""
+# Sent once to a model that answered a request for a change in text, drafting nothing.
+NOTHING_DRAFTED = (
+    "Nothing has been drafted: no propose_* tool made a card, and that text is not shown. Call the"
+    " propose_* tool for the change now, or no_change."
+)
+ASK_AGAIN = "If you asked anything else, ask it again on its own."
+UNANSWERED = "I couldn't answer the rest of your message just now. Ask it again on its own."
+
+
 @dataclass
 class AgentResult:
+    # The answer to everything but the change; empty when the change is all that was asked.
     text: str
     drafts: list[acts.Draft] = field(default_factory=list)
+    # What Janus adds after the cards: what was not drafted and why, or not answered.
+    note: str = ""
     cited: list[acts.Rec] = field(default_factory=list)
-    # Tools the model ran: an answer without any came from the facts it was given alone.
-    tools_used: list[str] = field(default_factory=list)
     # Each read tool's name, arguments and result, in order: the report under the answer is
     # worked out from the last of them (crm/reports.from_agent), never from the model's text.
     looked: list[tuple[str, dict[str, Any], Any]] = field(default_factory=list)
@@ -302,12 +324,39 @@ WRITE_HELP = {
 }
 
 
+ALSO_ASKED = {
+    "type": "string",
+    "description": "Everything the salesperson's message asks besides changes, in their words and"
+    " naming the record it is about. Empty when they asked only for changes.",
+}
+NO_CHANGE = _tool(
+    "no_change",
+    "Use when you draft no change: a detail is missing, it cannot be made, or none was asked for.",
+    {
+        "type": "object",
+        "properties": {
+            "why": {
+                "type": "string",
+                "description": "One short question for the missing detail, or why it cannot be"
+                " drafted. Empty when no change was asked for.",
+            },
+            "also_asked": ALSO_ASKED,
+        },
+        "required": ["why"],
+    },
+)
+
+
 def write_tools(asker: acts.Asker) -> list[dict[str, Any]]:
-    return [
+    tools = [
         _tool(f"propose_{kind}", WRITE_HELP[kind], tool_schema(model, asker.tz))
         for kind, model in acts.PAYLOADS.items()
         if acts.may(asker, kind) is None
     ]
+    for tool in tools:
+        # Not required: a strict provider refuses the whole call when a small model leaves it out.
+        tool["function"]["parameters"]["properties"]["also_asked"] = ALSO_ASKED
+    return tools
 
 
 async def _names(db: AsyncSession, ids: set[int]) -> dict[int, str]:
@@ -505,6 +554,13 @@ async def _record(db: AsyncSession, asker: acts.Asker, kind: str, rid: int) -> d
             lead.next_follow_up_on.isoformat() if lead.next_follow_up_on else None
         )
         out["lastActivityAt"] = lead.last_activity_at.isoformat() if lead.last_activity_at else None
+        made = lead.created_at
+        if rec.kind == "deal":
+            deal_made = await db.scalar(
+                select(Deal.created_at).where(Deal.tenant_id == asker.tenant_id, Deal.id == rec.id)
+            )
+            made = deal_made or made
+        out["createdAt"] = made.astimezone(cal.tz_for(asker.tz)).strftime("%Y-%m-%d %H:%M")
     if contact is not None:
         out["customer"] = contact.name
         out["company"] = contact.company
@@ -558,6 +614,30 @@ def _tidy(text: str) -> str:
 EARLIER_TURNS = 4
 
 
+@dataclass
+class _Work:
+    """One message being worked on: what was looked up and drafted for it, across model calls."""
+
+    question: str
+    drafts: list[acts.Draft] = field(default_factory=list)
+    seen: dict[tuple[str, int], acts.Rec] = field(default_factory=dict)
+    looked: list[tuple[str, dict[str, Any], Any]] = field(default_factory=list)
+    calls: int = 0
+    # What the model handed over with its tools; None while it has not said.
+    also_asked: str | None = None
+    why: str | None = None
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?।])\s+|\n+", text.strip()) if s.strip()]
+
+
+def _only_asks_back(text: str) -> bool:
+    """Nothing but questions ("Which Sharma?"): it claims nothing."""
+    said = _sentences(text)
+    return bool(said) and all(s.rstrip("*_ ").endswith("?") for s in said)
+
+
 async def run(
     db: AsyncSession,
     c: engine.Ctx,
@@ -576,91 +656,202 @@ async def run(
 
     current = asker.now
     name = await db.scalar(select(User.name).where(User.id == asker.user_id))
-    messages: list[dict[str, Any]] = [
-        {
-            "role": "system",
-            "content": SYSTEM.format(
-                name=knowledge_service.quoted(str(name or "the salesperson"))[:120],
-                user_id=asker.user_id,
-                today=current.date().isoformat(),
-                weekday=current.strftime("%A"),
-                clock=current.strftime("%H:%M"),
-                tz=asker.tz,
-                facts=knowledge_service.quoted(facts) or "none",
-                knowledge=knowledge or "none",
-            ),
-        },
-        # The last few turns of this person's own chat, so "and last month?" or "move it to
-        # Won" mean what was just discussed. Answers are trimmed; tools re-check every figure.
-        *[
-            message
-            for asked, said in (earlier or [])[-EARLIER_TURNS:]
-            for message in (
-                {"role": "user", "content": asked[:600]},
-                {"role": "assistant", "content": said[:900]},
-            )
-        ],
-        {"role": "user", "content": question},
-    ]
-    tools = list(READ_TOOLS)
-    if rules.looks_like_action(question):
-        tools += write_tools(asker)
-    drafts: list[acts.Draft] = []
-    seen: dict[tuple[str, int], acts.Rec] = {}
-    used: list[str] = []
-    looked: list[tuple[str, dict[str, Any], Any]] = []
-    text = ""
-    for n in range(MAX_CALLS):
-        turn = await ai.complete_with_tools(
-            db,
-            provider,  # type: ignore[arg-type]
-            messages,
-            tools,
-            feature=FEATURE,
-            max_tokens=MAX_TOKENS,
-            # The last call must answer with what it has.
-            tool_choice="none" if n == MAX_CALLS - 1 else "auto",
-        )
-        text = _tidy(turn.text)
-        if not turn.calls or n == MAX_CALLS - 1:
-            break
-        messages.append(
+
+    def messages(asked: str, changes: str, facts: str) -> list[dict[str, Any]]:
+        return [
             {
-                "role": "assistant",
-                "content": turn.text or None,
-                "tool_calls": [
-                    {
-                        "id": call.id,
-                        "type": "function",
-                        "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
-                    }
-                    for call in turn.calls
-                ],
-            }
-        )
-        for call in turn.calls:
-            used.append(call.name)
-            result = await _call(
-                db, c, asker, call.name, call.arguments, drafts, seen, question=question
-            )
-            looked.append((call.name, dict(call.arguments), result))
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": json.dumps({"data": result}, default=str)[:6000],
-                }
-            )
-    if not text and not drafts:
+                "role": "system",
+                "content": SYSTEM.format(
+                    name=knowledge_service.quoted(str(name or "the salesperson"))[:120],
+                    user_id=asker.user_id,
+                    today=current.date().isoformat(),
+                    weekday=current.strftime("%A"),
+                    clock=current.strftime("%H:%M"),
+                    tz=asker.tz,
+                    changes=changes,
+                    facts=knowledge_service.quoted(facts) or "none",
+                    knowledge=knowledge or "none",
+                ),
+            },
+            # The last few turns of this person's own chat, so "and last month?" or "move it to
+            # Won" mean what was just discussed. Answers are trimmed; tools re-check every figure.
+            *[
+                message
+                for said, replied in (earlier or [])[-EARLIER_TURNS:]
+                for message in (
+                    {"role": "user", "content": said[:600]},
+                    {"role": "assistant", "content": replied[:900]},
+                )
+            ],
+            {"role": "user", "content": asked},
+        ]
+
+    work = _Work(question)
+    text, note, rest = "", "", question
+    if rules.looks_like_action(question):
+        text = await _draft(db, c, asker, provider, messages(question, DRAFTING, facts), work)
+        rest, note = ("", "") if text else _left_over(work)
+        facts = "\n".join([facts, *_found(work)])
+        # The table under the answer shows what was looked up to answer, not to find the record.
+        if work.drafts:
+            work.looked = [found for found in work.looked if found[0] == "crm_figures"]
+    if rest:
+        try:
+            text = await _answer(db, c, asker, provider, messages(rest, ONLY_READING, facts), work)
+        except ApiError:
+            if not work.drafts and not work.why:
+                raise
+        if not text:
+            note = "\n\n".join(filter(None, [note, UNANSWERED]))
+    if not text and not work.drafts and not work.why:
         raise ApiError("ai_unfinished", UNFINISHED, 502)
     cited = [
         rec
-        for rec in seen.values()
+        for rec in work.seen.values()
         if rec.href in text
         or rec.name.casefold() in text.casefold()
-        or any(d.payload.get(f"{rec.kind}_id") == rec.id for d in drafts)
+        or any(d.payload.get(f"{rec.kind}_id") == rec.id for d in work.drafts)
     ]
-    return AgentResult(text=text, drafts=drafts, cited=cited[:10], tools_used=used, looked=looked)
+    return AgentResult(
+        text=text, drafts=work.drafts, note=note, cited=cited[:10], looked=work.looked
+    )
+
+
+def _left_over(work: _Work) -> tuple[str, str]:
+    """(what is still to be answered, what Janus says about the change besides the cards)."""
+    asked = rules.without_changes(work.also_asked or "") or rules.questions_in(work.question)
+    if work.why:
+        why = work.why
+        return asked, why if _only_asks_back(why) else f"Not prepared: {why}"
+    if work.drafts:
+        unsaid = work.also_asked is None and not asked and rules.has_more(work.question)
+        return asked, ASK_AGAIN if unsaid else ""
+    if work.why is not None and not asked and rules.kind_of(work.question) is None:
+        return work.question, ""  # No change was asked for after all.
+    return asked, "" if work.why is not None and asked else UNFINISHED
+
+
+def _found(work: _Work) -> list[str]:
+    """What was looked up while drafting, as facts for the rest of the message."""
+    return [
+        json.dumps(result, default=str)[:6000]
+        for name, _, result in work.looked
+        if name in ("get_record", "list_records", "search_records", "crm_figures")
+    ][-3:]
+
+
+async def _draft(
+    db: AsyncSession,
+    c: engine.Ctx,
+    asker: acts.Asker,
+    provider: str,
+    messages: list[dict[str, Any]],
+    work: _Work,
+) -> str:
+    """The changes a message asks for, drafted into `work`. The model's text is returned only
+    when the message turns out to ask for no change."""
+    tools = [*READ_TOOLS, *write_tools(asker), NO_CHANGE]
+    nudged = False
+    while work.calls < MAX_CALLS:
+        text, called = await _turn(
+            db, c, asker, provider, messages, tools, work, last=work.calls == MAX_CALLS - 1
+        )
+        if work.why is not None or rules.all_drafted(
+            work.question, work.also_asked or "", len(work.drafts)
+        ):
+            break
+        if called:
+            continue
+        if work.drafts:
+            break
+        if rules.only_asks(work.question):
+            return text
+        if _only_asks_back(text):
+            work.why = text
+            break
+        if nudged:
+            break
+        nudged = True
+        messages += [
+            {"role": "assistant", "content": text},
+            {"role": "user", "content": NOTHING_DRAFTED},
+        ]
+    return ""
+
+
+async def _answer(
+    db: AsyncSession,
+    c: engine.Ctx,
+    asker: acts.Asker,
+    provider: str,
+    messages: list[dict[str, Any]],
+    work: _Work,
+) -> str:
+    """The answer to a message, or to the part of one, that asks for no change."""
+    end = max(MAX_CALLS, work.calls + 1)
+    text, called = "", True
+    while called and work.calls < end:
+        text, called = await _turn(
+            db, c, asker, provider, messages, READ_TOOLS, work, last=work.calls == end - 1
+        )
+    return text
+
+
+async def _turn(
+    db: AsyncSession,
+    c: engine.Ctx,
+    asker: acts.Asker,
+    provider: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    work: _Work,
+    *,
+    last: bool,
+) -> tuple[str, bool]:
+    """One model call with the tools it asked for run: (its text, whether it asked for any).
+    The last call must answer with what it has."""
+    turn = await ai.complete_with_tools(
+        db,
+        provider,  # type: ignore[arg-type]
+        messages,
+        tools,
+        feature=FEATURE,
+        max_tokens=MAX_TOKENS,
+        tool_choice="none" if last else "auto",
+    )
+    work.calls += 1
+    if last or not turn.calls:
+        return _tidy(turn.text), False
+    messages.append(
+        {
+            "role": "assistant",
+            "content": turn.text or None,
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
+                }
+                for call in turn.calls
+            ],
+        }
+    )
+    offered = {t["function"]["name"] for t in tools}
+    for call in turn.calls:
+        result = (
+            await _call(db, c, asker, call.name, call.arguments, work)
+            if call.name in offered
+            else {"error": f"There is no tool called {call.name}."}
+        )
+        work.looked.append((call.name, dict(call.arguments), result))
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps({"data": result}, default=str)[:6000],
+            }
+        )
+    return _tidy(turn.text), True
 
 
 async def _call(
@@ -669,14 +860,11 @@ async def _call(
     asker: acts.Asker,
     name: str,
     args: dict[str, Any],
-    drafts: list[acts.Draft],
-    seen: dict[tuple[str, int], acts.Rec],
-    *,
-    question: str = "",
+    work: _Work,
 ) -> Any:
     """One tool's result, without the fields this person's role hides: a hidden deal value or
     phone number never reaches the model (crm/field_security)."""
-    found = await _run_tool(db, c, asker, name, args, drafts, seen, question=question)
+    found = await _run_tool(db, c, asker, name, args, work)
     return field_security.redact_keys(found, field_security.current().hidden)
 
 
@@ -686,12 +874,15 @@ async def _run_tool(
     asker: acts.Asker,
     name: str,
     args: dict[str, Any],
-    drafts: list[acts.Draft],
-    seen: dict[tuple[str, int], acts.Rec],
-    *,
-    question: str = "",
+    work: _Work,
 ) -> Any:
+    drafts, seen = work.drafts, work.seen
+    if isinstance(args.get("also_asked"), str):
+        work.also_asked = args["also_asked"].strip()[:1000] or work.also_asked or ""
     try:
+        if name == "no_change":
+            work.why = str(args.get("why") or "").strip()[:500]
+            return {"status": "nothing drafted"}
         if name == "search_records":
             kinds = tuple(k for k in args.get("kinds") or ("lead", "deal") if k in ("lead", "deal"))
             kinds = kinds or ("lead", "deal")
@@ -750,12 +941,12 @@ async def _run_tool(
                 return {"error": "You cannot make that change."}
             if len(drafts) >= acts.MAX_PROPOSALS:
                 return {"error": "That is enough proposals for one answer."}
-            args = dict(args)
+            args = {k: v for k, v in args.items() if k != "also_asked"}
             if kind == "create_task" and not str(args.get("title") or "").strip():
                 args["title"] = await _task_title(db, asker, args)
             p = acts.validate(kind, args, asker.tz)
             await acts.check(db, asker, kind, p)
-            if isinstance(p, acts.MoveDealStage) and not rules.reopen_asked(question):
+            if isinstance(p, acts.MoveDealStage) and not rules.reopen_asked(work.question):
                 deal = await acts.deal_rec(db, asker.scope, p.deal_id)
                 if deal and deal.stage in engine.CLOSED_DEAL_STAGES and p.stage != deal.stage:
                     return {

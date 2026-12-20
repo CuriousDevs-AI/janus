@@ -524,9 +524,26 @@ async def test_a_proposal_answer_never_says_the_change_was_made(
     assert stored == [(None,)]
 
 
+CLAIMS = (
+    "I set her email to meena@rao.in.",
+    "It's been updated.",
+    "Successfully updated.",
+    "The update is complete.",
+    "The reminder has been set.",
+    "Maine email update kar diya hai.",
+    "I've prepared an email-update for the lead; it's ready for your approval.",
+)
+
+
+def _asked_of(request: dict[str, Any]) -> str:
+    return str(next(m for m in reversed(request["messages"]) if m["role"] == "user")["content"])
+
+
 async def test_a_proposal_keeps_the_answer_to_the_rest_of_the_question(
     client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The rest of the message is put to the model on its own, without the change: what it says
+    then is shown whole, and what it says beside a drafted change is not shown at all."""
     owner = await signup(client, mailbox)
     rep = await accept_new(client, await invite(client, mailbox, owner, "rep@example.com"))
     listed = (await client.get("/v1/field-access", headers=owner.headers)).json()
@@ -536,47 +553,152 @@ async def test_a_proposal_keeps_the_answer_to_the_rest_of_the_question(
     )
     assert hidden.status_code == 200, hidden.text
     lead = await _lead(client, rep, "Meena Rao", "9876500221")
+    lead_id = int(lead["id"])
+    sent: list[dict[str, Any]] = []
     replies: list[httpx.Response] = []
-    provider_transport(monkeypatch, lambda request: replies.pop(0))
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return replies.pop(0)
+
+    provider_transport(monkeypatch, respond)
     await _key(client, owner)
+    made = "The lead was created on **2026-12-19 23:02** and it is currently in the **new** stage."
     said = (
-        "On the last call Meena said the PO is waiting on her director's signature, expected"
-        " next week. Her budget changed in March.\n\n"
-        "She asked to be called back on 98765 00221."
+        "On the last call Meena said the PO is waiting on her director's signature. Her order has"
+        " been delayed, and the deal is now worth more. She asked to be called back on 98765 00221."
     )
-    kept = (
-        "On the last call Meena said the PO is waiting on her director's signature, expected"
-        " next week. Her budget changed in March.\n\n"
-        "She asked to be called back on (phone hidden)."
-    )
+    when = "When was this lead created and what stage is it in?"
+    last = "What did she say on the last call?"
+    move = ("propose_move_lead_stage", {"lead_id": lead_id, "stage": "contacted"})
+    email = ("propose_update_lead", {"lead_id": lead_id, "email": "meena@rao.in"})
+    moved = "Ready for you to approve: Move Meena Rao to Contacted"
+    mailed = "Ready for you to approve: Update Meena Rao: email"
+    shown = said.replace("98765 00221", "(phone hidden)")
+    on_record, in_chat = f"/v1/crm/ai/records/lead/{lead_id}/ask", "/v1/crm/analytics/assistant"
+    for url in (on_record, in_chat):
+        for question, rest, (tool, args), reply, answer in (
+            (f"{when} Also move it to contacted.", when, move, made, f"{made}\n\n{moved}"),
+            (f"{last} Set her email to meena@rao.in", last, email, said, f"{shown}\n\n{mailed}"),
+        ):
+            # The model hands the rest over: two calls in all, as many as before.
+            sent.clear()
+            replies[:] = [_tool_call(tool, {**args, "also_asked": rest}, 1), _said(reply)]
+            got = (await client.post(url, headers=rep, json={"question": question})).json()
+            assert got["answer"] == answer, (url, got)
+            assert len(got["proposals"]) == 1 and len(sent) == 2
+            assert _asked_of(sent[1]) == rest
+            # Earlier turns of the chat aside, nothing it reads mentions the change.
+            alone = json.dumps([sent[1]["messages"][0], sent[1]["messages"][-1]])
+            assert "to contacted" not in alone and "meena@rao.in" not in alone
+            assert not any(t["function"]["name"].startswith("propose_") for t in sent[1]["tools"])
+            # Nor is the change put back when the model hands over the whole message.
+            replies[:] = [_tool_call(tool, {**args, "also_asked": question}, 1), _said(reply)]
+            got = (await client.post(url, headers=rep, json={"question": question})).json()
+            assert got["answer"] == answer and _asked_of(sent[-1]) == rest
+            # A model that ignores the format: its text beside the card is not shown, and Janus
+            # reads the questions in the message itself.
+            for claim in CLAIMS[:2]:
+                replies[:] = [_tool_call(tool, args, 1), _said(claim), _said(reply)]
+                got = (await client.post(url, headers=rep, json={"question": question})).json()
+                assert got["answer"] == answer, (claim, got)
+        # Nothing Janus can read as a question: it says so instead of dropping it silently.
+        replies[:] = [_tool_call(*email, 1), _said(f"She wants cotton. {CLAIMS[0]}")]
+        ask = {"question": "Summarise the last call and set her email to meena@rao.in"}
+        got = (await client.post(url, headers=rep, json=ask)).json()
+        assert got["answer"] == (
+            f"{mailed}\n\nIf you asked anything else, ask it again on its own."
+        ), got
+        # The second call is refused: the card stays, and the person is told.
+        replies[:] = [
+            _tool_call(move[0], {**move[1], "also_asked": when}, 1),
+            httpx.Response(429, json={"error": {"message": "Rate limit reached"}}),
+        ]
+        ask = {"question": f"{when} Also move it to contacted."}
+        got = (await client.post(url, headers=rep, json=ask)).json()
+        assert got["mode"] == "ai" and len(got["proposals"]) == 1, got
+        assert got["answer"].startswith(f"{moved}\n\nI couldn't answer the rest"), got
+
+
+async def test_a_change_is_never_called_ready_when_nothing_was_drafted(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "Meena Rao", "9876500221")
+    sent: list[dict[str, Any]] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return replies.pop(0)
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+    last = "What did she say on the last call?"
+    question = f"{last} Also set her email to meena@rao.in"
+    none = "There is no call on this lead yet."
+    args = {"lead_id": int(lead["id"]), "email": "meena@rao.in", "also_asked": last}
     ready = "Ready for you to approve: Update Meena Rao: email"
-    for claim in (
-        " I have drafted the email change for you to approve.",
-        " Done! The email is now meena@rao.in.\n\n**Summary:**\n- 1 lead updated.",
-        " Email changed to meena@rao.in. I’ve updated the lead.",
+
+    async def ask(url: str, asked: str = question) -> dict[str, Any]:
+        sent.clear()
+        got = await client.post(url, headers=owner.headers, json={"question": asked})
+        assert got.status_code == 200, got.text
+        assert not replies, replies
+        return dict(got.json())
+
+    for url in (f"/v1/crm/ai/records/lead/{lead['id']}/ask", "/v1/crm/analytics/assistant"):
+        for claim in CLAIMS:
+            # Told that nothing was drafted, the model drafts it: the card is there.
+            replies += [_said(f"{none} {claim}"), _tool_call("propose_update_lead", args, 1)]
+            replies += [_said(none)]
+            got = await ask(url)
+            assert got["answer"] == f"{none}\n\n{ready}" and len(got["proposals"]) == 1, got
+            assert "Nothing has been drafted" in _asked_of(sent[1])
+            # It claims again: no claim, no card, and the question is still answered.
+            replies += [_said(f"{none} {claim}"), _said(claim), _said(none)]
+            got = await ask(url)
+            assert got["answer"].startswith(f"{none}\n\nI couldn't finish that."), got
+            assert got["proposals"] == [] and claim not in got["answer"]
+            replies += [_said(claim), _said(claim)]
+            got = await ask(url, "Set her email to meena@rao.in")
+            assert got["answer"].startswith("I couldn't finish that."), got
+            assert got["proposals"] == []
+        # Why nothing was drafted, and a question back, are said.
+        replies += [
+            _tool_call("no_change", {"why": "She has no deal to move.", "also_asked": last}, 1),
+            _said(none),
+        ]
+        got = await ask(url, f"{last} Move her deal to won.")
+        assert got["answer"] == f"{none}\n\nNot prepared: She has no deal to move.", got
+        replies += [_said("Which email, work or personal?")]
+        got = await ask(url, "Change her email")
+        assert got["answer"] == "Which email, work or personal?" and got["proposals"] == []
+        # A question that only uses a word for a change is answered as one.
+        replies += [_said("She asked for the rate card.")]
+        got = await ask(url, "What did we log on the last call?")
+        assert got["answer"] == "She asked for the rate card.", got
+
+
+def test_a_message_is_told_apart_into_questions_and_changes() -> None:
+    from janus_api.crm import action_rules as rules
+
+    when = "When was this lead created and what stage is it in?"
+    for message, questions, rest in (
+        (f"{when} Also move it to contacted.", when, when),
+        ("What is her budget, and move this lead to contacted?", *["What is her budget"] * 2),
+        ("Please move this lead to qualified and tell me her email", *["tell me her email"] * 2),
+        ("Summarise the last call and create a task to call her", "", "Summarise the last call"),
+        ("Can you move it to won?", "", ""),
+        ("Update the email of this lead to meena@rao.in", "", ""),
     ):
-        replies += [
-            _tool_call(
-                "propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1
-            ),
-            _said(said + claim),
-        ]
-        asked = await client.post(
-            f"/v1/crm/ai/records/lead/{lead['id']}/ask",
-            headers=rep,
-            json={"question": "What did she say on the last call? Set her email to meena@rao.in"},
-        )
-        assert asked.status_code == 200, asked.text
-        assert asked.json()["answer"] == f"{kept}\n\n{ready}", claim
-        assert [p["kind"] for p in asked.json()["proposals"]] == ["update_lead"]
-        replies += [
-            _tool_call(
-                "propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1
-            ),
-            _said(said + claim),
-        ]
-        main = await _ask(
-            client, rep, "What did Meena Rao say on the last call? Set her email to meena@rao.in"
-        )
-        assert main["answer"] == f"{kept}\n\n{ready}", claim
-        assert "00221" not in json.dumps(main)
+        assert rules.questions_in(message) == questions, message
+        assert rules.without_changes(message) == rest, message
+    # Every change asked for has its draft, or the model is asked for the next one.
+    both = "What does she want? Move it to contacted and create a task to call her tomorrow"
+    assert not rules.all_drafted(both, "What does she want?", 1)
+    assert rules.all_drafted(both, "What does she want?", 2)
+    assert not rules.all_drafted(both, both, 1)
+    assert not rules.all_drafted(
+        "What did she say? Create a task for Monday and one for Friday", "What did she say?", 1
+    )

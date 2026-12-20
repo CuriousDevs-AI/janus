@@ -185,21 +185,19 @@ async def test_hidden_and_read_only_fields_are_enforced_on_the_server(
         with fs.use(policy):
             tool = await ai_agent._call(
                 db,
-                None,
+                None,  # type: ignore[arg-type]
                 asker,
                 "list_records",
                 {"kind": "deal"},
-                [],
-                {},  # type: ignore[arg-type]
+                ai_agent._Work(""),
             )
             one = await ai_agent._call(
                 db,
-                None,
+                None,  # type: ignore[arg-type]
                 asker,
                 "get_record",
                 {"kind": "deal", "id": int(deal["id"])},
-                [],
-                {},  # type: ignore[arg-type]
+                ai_agent._Work(""),
             )
         assert tool["records"] and all("amount" not in r for r in tool["records"])
         assert "amount" not in one and one["label"]
@@ -207,12 +205,11 @@ async def test_hidden_and_read_only_fields_are_enforced_on_the_server(
         with fs.use(fs.OPEN):
             full = await ai_agent._call(
                 db,
-                None,
+                None,  # type: ignore[arg-type]
                 asker,
                 "list_records",
                 {"kind": "deal"},
-                [],
-                {},  # type: ignore[arg-type]
+                ai_agent._Work(""),
             )
         assert full["records"][0]["amount"] == "45000.00"
 

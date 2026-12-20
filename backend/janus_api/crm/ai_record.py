@@ -1547,7 +1547,7 @@ async def ask(
             ]
             return AskOut(
                 question=question,
-                answer=acts.with_proposals(found.text, proposals) if proposals else found.text,
+                answer=acts.with_proposals(found.text, proposals, found.note),
                 mode="ai",
                 items=items,
                 proposals=proposals,
