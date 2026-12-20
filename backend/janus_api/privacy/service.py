@@ -1231,6 +1231,7 @@ async def erase(
     from janus_api.crm.ai_record import RecordBrief
     from janus_api.crm.attachments import not_removed, remove_stored, retry_removals
     from janus_api.crm.custom_objects import unlink_targets
+    from janus_api.crm.duplicates import erase_matches
     from janus_api.crm.email_tracking import EmailTracking
     from janus_api.crm.models import CrmAttachment
     from janus_api.crm.sequences import stop_for_contact
@@ -1263,6 +1264,7 @@ async def erase(
     tickets = await support_privacy.erase_customer(db, tenant_id, who)
     projects = await state_privacy.erase_customer(db, tenant_id, who, tickets, user.id)
     await projects_privacy.erase_client(db, tenant_id, who, projects)
+    await erase_matches(db, tenant_id, who.ids)
     # The withdrawal is logged while the record still says who it was about (only ids stay).
     await consent_log.record_many(
         db,

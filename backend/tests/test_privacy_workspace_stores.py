@@ -146,10 +146,94 @@ async def _erase(
     return {item["key"]: item["count"] for item in preview.json()["items"]}
 
 
-def _split(data: dict[str, Any]) -> tuple[list[Any], list[Any]]:
-    """Her records and the other customer's, as `_stores` lays them out."""
-    lists = [v for v in data["state"].values() if isinstance(v, list)]
-    return [rows[0] for rows in lists], [rows[1] for rows in lists if len(rows) > 1]
+def _split(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Her records and the other customer's by list, as `_stores` lays them out. By name, because
+    PostgreSQL returns a jsonb object's keys in its own order."""
+    lists = {name: v for name, v in data["state"].items() if isinstance(v, list)}
+    return (
+        {name: rows[0] for name, rows in lists.items()},
+        {name: rows[1] for name, rows in lists.items() if len(rows) > 1},
+    )
+
+
+async def _project(client: httpx.AsyncClient, owner: Account, key: str, name: str) -> None:
+    """A project whose every typed text names her, closed by the owner."""
+    base = f"/v1/project-records/{key}"
+    for url, body in (
+        (
+            "/v1/project-records",
+            {
+                "external_key": key,
+                "name": name,
+                "client": "Kavya Shahqa",
+                "status": "active",
+                "budget": "1000.00",
+                "start_on": "2026-12-01",
+                "end_on": "2027-01-31",
+            },
+        ),
+        ("/v1/project-timelines", {"project_key": key, "name": name}),
+        (f"/v1/project-timelines/{key}/entries", {"body": "Kavya asked for blue"}),
+        (
+            f"{base}/milestones",
+            {"external_key": f"{key}-m", "name": "Fit Kavya's tiles", "due_on": "2026-12-31"},
+        ),
+        (f"{base}/milestones/{key}-m/status", {"status": "done"}),
+        (
+            f"{base}/tasks",
+            {
+                "external_key": f"{key}-t",
+                "title": "Ring Kavya Shahqa on 90000 01101",
+                "due_on": "2026-12-31",
+            },
+        ),
+        (
+            f"{base}/changes",
+            {"description": "Kavya wants a lamp", "budget_change": "10", "day_change": 1},
+        ),
+        (
+            f"{base}/hours",
+            {
+                "user_id": str(owner.user_id),
+                "work_on": "2026-12-02",
+                "hours": "2",
+                "note": "At Kavya's",
+            },
+        ),
+        (f"/v1/project-timelines/{key}/archive", {}),
+    ):
+        sent = await client.post(url, headers=owner.headers, json=body)
+        assert sent.status_code in (200, 201), (url, sent.text)
+
+
+async def _project_texts(
+    client: httpx.AsyncClient, owner: Account, engine: AsyncEngine, key: str
+) -> dict[str, Any]:
+    async def get(path: str) -> Any:
+        read = await client.get(f"/v1/{path}", headers=owner.headers)
+        assert read.status_code == 200, (path, read.text)
+        return read.json()
+
+    async def kept(table: str, field: str) -> Any:
+        row = await _sql(
+            engine,
+            f"SELECT x.{field} FROM {table} x JOIN projects p ON p.id = x.project_id"
+            " WHERE p.tenant_id = :t AND p.external_key = :k",
+            t=owner.tenant_id,
+            k=key,
+        )
+        return row[0]
+
+    [project] = [p for p in await get("project-records") if p["external_key"] == key]
+    return {
+        "project": [project["name"], project["client"]],
+        "timeline": (await get(f"project-timelines/{key}"))["name"],
+        "milestones": [m["name"] for m in await get(f"project-records/{key}/milestones")],
+        "tasks": [t["title"] for t in await get(f"project-records/{key}/tasks")],
+        "changes": await kept("project_change_requests", "description"),
+        "hours": await kept("project_timesheets", "note"),
+        "entries": [e["body"] for e in await get(f"project-timelines/{key}/entries")],
+    }
 
 
 async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_cannot_undo_it(
@@ -173,20 +257,11 @@ async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_ca
             json={**ticket, "external_key": key, "contact_id": str(contact)},
         )
         assert booked.status_code == 201, booked.text
-    project = await client.post(
-        "/v1/project-records",
-        headers=owner.headers,
-        json={
-            "external_key": "p-1",
-            "name": "Shahqa kitchen",
-            "client": "Kavya Shahqa",
-            "status": "active",
-            "budget": "1000.00",
-            "start_on": "2026-12-01",
-            "end_on": "2027-01-31",
-        },
-    )
-    assert project.status_code == 201, project.text
+    # A colleague who shares her first name closes the projects, and stays named for it.
+    await _sql(admin_engine, "UPDATE users SET name = 'Kavya Menon' WHERE id = :u", u=owner.user_id)
+    for key, name in (("p-1", "Shahqa kitchen"), ("p-2", "Second kitchen")):
+        await _project(client, owner, key, name)
+    before = await _project_texts(client, owner, admin_engine, "p-2")
     old = _stores(str(hers), str(twins))
     for key, data in old.items():
         await _save(client, owner, key, data, 0)
@@ -211,16 +286,28 @@ async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_ca
     assert tickets[0]["subject"] == f"{ERASED}'s lamp is broken"
     assert tickets[0]["status"] == "open" and tickets[0]["number"] == "#1001"
     assert cleared["janus.finance.v1"]["data"]["state"]["openingCash"] == 5000
-    records = (await client.get("/v1/project-records", headers=owner.headers)).json()
-    assert [(r["name"], r["client"]) for r in records] == [(f"{ERASED} kitchen", ERASED)]
+    assert await _project_texts(client, owner, admin_engine, "p-1") == {
+        "project": [f"{ERASED} kitchen", ERASED],
+        "timeline": f"{ERASED} kitchen",
+        "milestones": [f"Fit {ERASED}'s tiles"],
+        "tasks": [f"Ring {ERASED} on {ERASED}"],
+        "changes": f"{ERASED} wants a lamp",
+        "hours": f"At {ERASED}'s",
+        "entries": [
+            f"{ERASED} asked for blue",
+            f"milestone: Fit {ERASED}'s tiles is done",
+            "closed: Project closed by Kavya Menon",
+        ],
+    }
+    assert await _project_texts(client, owner, admin_engine, "p-2") == before
 
     # A browser open since before sends its old copy again, with a change of its own.
     for key, data in old.items():
         stale = deepcopy(data)
         her_rows, other_rows = _split(stale)
-        other_rows[0]["note"] = "changed since"
+        next(iter(other_rows.values()))["note"] = "changed since"
         if key == CRM:
-            her_rows[0]["status"] = "resolved"
+            her_rows["tickets"]["status"] = "resolved"
             stale["state"]["activities"].append(
                 {"id": "a-9", "customerId": str(hers), "title": "Called Kavya Shahqa"}
             )

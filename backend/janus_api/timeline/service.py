@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.errors import ApiError
+from janus_api.core.person import Person
 from janus_api.timeline.models import ProjectTimeline, ProjectTimelineEntry, ProjectTimelineMember
 
 EVENT_KINDS = {"milestone", "change", "money", "budget", "closed", "system"}
@@ -65,3 +66,27 @@ async def record_event(
     db.add(entry)
     await db.flush()
     return entry
+
+
+async def erase_person(db: AsyncSession, tenant_id: int, person: Person, keys: set[str]) -> None:
+    """Takes a person out of the timelines of their projects (`keys`): the name, what people wrote
+    and what the modules recorded. The closing entry is left: it names only the colleague who
+    closed the project."""
+    timelines = (
+        await db.scalars(
+            select(ProjectTimeline).where(
+                ProjectTimeline.tenant_id == tenant_id, ProjectTimeline.project_key.in_(keys)
+            )
+        )
+    ).all()
+    for timeline in timelines:
+        timeline.name = person.scrub(timeline.name)[:160]
+    entries = await db.scalars(
+        select(ProjectTimelineEntry).where(
+            ProjectTimelineEntry.tenant_id == tenant_id,
+            ProjectTimelineEntry.timeline_id.in_([timeline.id for timeline in timelines]),
+        )
+    )
+    for entry in entries.all():
+        if entry.payload.get("event") != "closed":
+            entry.body = person.scrub(entry.body)

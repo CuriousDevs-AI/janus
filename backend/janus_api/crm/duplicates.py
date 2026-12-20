@@ -1,10 +1,11 @@
 """Duplicate customers: finding them and merging them into one."""
 
-from sqlalchemy import BigInteger, ColumnElement, cast, func, select, text
+from sqlalchemy import BigInteger, ColumnElement, cast, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
+from janus_api.core.person import ERASED
 from janus_api.core.security import now
 from janus_api.crm import schemas
 from janus_api.crm.custom_objects import repoint_targets
@@ -216,6 +217,25 @@ async def scan(db: AsyncSession, tenant_id: int) -> int:
     )
     await db.flush()
     return added
+
+
+async def erase_matches(db: AsyncSession, tenant_id: int, contact_ids: frozenset[int]) -> None:
+    """Takes out what these customers matched others on (a name, an email, a phone), in every
+    group they are or were in; which customers those are and what was decided stay."""
+    member = func.json_array_elements_text(DuplicateGroup.entity_ids).column_valued("member")
+    await db.execute(
+        update(DuplicateGroup)
+        .where(
+            DuplicateGroup.tenant_id == tenant_id,
+            DuplicateGroup.entity_type == "contact",
+            select(member)
+            .where(cast(member, BigInteger).in_(contact_ids))
+            .correlate(DuplicateGroup)
+            .exists(),
+        )
+        .values(match_value=ERASED)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _waiting(tenant_id: int) -> tuple[ColumnElement[bool], ...]:

@@ -482,7 +482,19 @@ async def test_erasing_the_kept_customer_takes_out_what_the_merged_record_was_ca
         json={"data": renewals, "expected_version": 0},
     )
     assert saved.status_code == 200, saved.text
-    [group] = await _scan(client, owner, worker)
+    await _merge_pair(
+        client,
+        owner,
+        admin_engine,
+        "others",
+        {"name": "Rajesh Iyerqa", "phone": "9000001118"},
+        {"name": "Rajesh Iyerrqa", "phone": "9000001119"},
+    )
+    groups = await _scan(client, owner, worker)
+    assert len(groups) == 2
+    [group] = [g for g in groups if kept in g["entityIds"]]
+    [unrelated] = [g for g in groups if kept not in g["entityIds"]]
+    assert "kumaarqa" in group["matchValue"]
     merged = await client.post(
         f"/v1/duplicates/{group['id']}/merge", headers=owner.headers, json={"winnerId": kept}
     )
@@ -514,10 +526,18 @@ async def test_erasing_the_kept_customer_takes_out_what_the_merged_record_was_ca
     assert stored.json()["data"]["state"]["renewals"][0]["customerName"] == "[erased]"
     async with admin_engine.begin() as db:
         left = await db.execute(
-            text("SELECT merged_from, erased_at IS NOT NULL FROM contacts WHERE tenant_id = :t"),
-            {"t": owner.tenant_id},
+            text("SELECT merged_from, erased_at IS NOT NULL FROM contacts WHERE id IN (:k, :o)"),
+            {"k": int(kept), "o": int(other)},
         )
         assert [tuple(r) for r in left] == [(None, True), (None, True)]
+        matched = await db.execute(
+            text("SELECT id, match_value FROM crm_duplicate_groups WHERE tenant_id = :t"),
+            {"t": owner.tenant_id},
+        )
+        assert {str(i): value for i, value in matched} == {
+            group["id"]: "[erased]",
+            unrelated["id"]: unrelated["matchValue"],
+        }
 
 
 async def test_a_merge_keeps_an_opt_out_from_the_other_records_consent_log(
