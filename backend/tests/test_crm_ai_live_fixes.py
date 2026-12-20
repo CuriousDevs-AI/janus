@@ -702,3 +702,67 @@ def test_a_message_is_told_apart_into_questions_and_changes() -> None:
     assert not rules.all_drafted(
         "What did she say? Create a task for Monday and one for Friday", "What did she say?", 1
     )
+
+
+async def test_a_drafted_task_falls_on_the_weekday_the_person_named(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "Meena Rao", "9876500221")
+    sent: list[dict[str, Any]] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return replies.pop(0)
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+    today = datetime.now(IST).date()
+    monday = today + timedelta(days=(0 - today.weekday()) % 7 or 7)
+    wednesday = monday + timedelta(days=2)
+
+    def task(day: Any, n: int) -> httpx.Response:
+        args = {"lead_id": int(lead["id"]), "due_at": f"{day}T11:00", "also_asked": ""}
+        return _tool_call("propose_create_task", args, n)
+
+    async def due(*days: Any) -> str:
+        sent.clear()
+        replies[:] = [*(task(day, n) for n, day in enumerate(days)), _said("Ready.")]
+        got = await client.post(
+            f"/v1/crm/ai/records/lead/{lead['id']}/ask",
+            headers=owner.headers,
+            json={"question": "Create a task to call her on Monday at 11 am"},
+        )
+        assert got.status_code == 200 and not replies, got.text
+        (card,) = got.json()["proposals"]
+        return str(next(e["value"] for e in card["editable"] if e["name"] == "due_at"))[:10]
+
+    # The wrong weekday goes back to the model with the right date; the right one does not.
+    assert await due(wednesday, monday) == str(monday)
+    told = next(m for m in sent[1]["messages"] if m["role"] == "tool")["content"]
+    assert f"said Monday (the next is {monday})" in told
+    assert await due(monday) == str(monday)
+    assert f"Monday {monday}" in sent[0]["messages"][0]["content"]
+    # Meant after all ("two days after Monday"): asked once, then taken.
+    assert await due(wednesday, wednesday) == str(wednesday)
+
+
+def test_the_weekday_check_reads_what_the_person_said() -> None:
+    from datetime import date
+
+    from janus_api.crm.action_rules import other_weekday
+
+    saturday, wed = date(2026, 12, 19), date(2026, 12, 23)
+    said = other_weekday("Create a task to call her on Monday at 11 am", wed, saturday)
+    assert (
+        said and "2026-12-23 is a Wednesday" in said and "Monday (the next is 2026-12-21)" in said
+    )
+    for question, day in (
+        ("call her on Monday", date(2026, 12, 21)),
+        ("call her on Monday after next", date(2026, 12, 28)),
+        ("What did she say on Monday? Create a task to call her tomorrow", date(2026, 12, 20)),
+        ("somvar ya budhvar ko call karna hai", wed),
+        ("Create a task to call her on 23 Dec", wed),
+    ):
+        assert other_weekday(question, day, saturday) is None, question

@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -104,7 +104,8 @@ Rules:
 # The rule on changes while the person's message asks for one …
 DRAFTING = """- To change anything, call a propose_* tool. Proposals change nothing: the person
   approves each card, and Janus tells them it is ready. If you draft nothing, call no_change. Text
-  you write beside a change is not shown: put everything else the message asks in also_asked."""
+  you write beside a change is not shown: put everything else the message asks in also_asked.
+- The coming days: {days}."""
 # … and while it does not.
 ONLY_READING = """- You can only read here. Never say a change was made, saved or prepared. Asked
   for one, say it was not made, and to ask for it plainly on its own, like
@@ -626,6 +627,7 @@ class _Work:
     # What the model handed over with its tools; None while it has not said.
     also_asked: str | None = None
     why: str | None = None
+    weekday_queried: bool = False
 
 
 def _sentences(text: str) -> list[str]:
@@ -689,7 +691,9 @@ async def run(
     work = _Work(question)
     text, note, rest = "", "", question
     if rules.looks_like_action(question):
-        text = await _draft(db, c, asker, provider, messages(question, DRAFTING, facts), work)
+        coming = (current.date() + timedelta(days=n) for n in range(1, 8))
+        drafting = DRAFTING.format(days=", ".join(f"{d:%A} {d:%Y-%m-%d}" for d in coming))
+        text = await _draft(db, c, asker, provider, messages(question, drafting, facts), work)
         rest, note = ("", "") if text else _left_over(work)
         facts = "\n".join([facts, *_found(work)])
         # The table under the answer shows what was looked up to answer, not to find the record.
@@ -945,6 +949,19 @@ async def _run_tool(
             if kind == "create_task" and not str(args.get("title") or "").strip():
                 args["title"] = await _task_title(db, asker, args)
             p = acts.validate(kind, args, asker.tz)
+            due = (
+                p.due_at.astimezone(cal.tz_for(asker.tz)).date()
+                if isinstance(p, acts.CreateTask)
+                else p.next_follow_up_on
+                if isinstance(p, acts.UpdateLead)
+                else None
+            )
+            # Small models miscount weekdays ("Monday" as a Wednesday): asked to look again once.
+            if due and not work.weekday_queried:
+                other = rules.other_weekday(work.question, due, asker.now.date())
+                if other:
+                    work.weekday_queried = True
+                    return {"error": other}
             await acts.check(db, asker, kind, p)
             if isinstance(p, acts.MoveDealStage) and not rules.reopen_asked(work.question):
                 deal = await acts.deal_rec(db, asker.scope, p.deal_id)

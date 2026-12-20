@@ -318,6 +318,21 @@ def day_of(q: str, today: date, *, past: bool = False) -> date | None:
     return None
 
 
+def other_weekday(question: str, day: date, today: date) -> str | None:
+    """What to tell a model that drafted `day` when the person named another weekday, with the
+    dates they can have meant; None when the day fits what they said."""
+    q = _norm(question)
+    named = {WEEKDAYS[w] for w in re.findall(rf"\b({_WD})\b", q)}
+    if not named or day.weekday() in named or day == day_of(q, today):
+        return None
+    coming = sorted(today + timedelta(days=(n - today.weekday()) % 7 or 7) for n in named)
+    return (
+        f"{day:%Y-%m-%d} is a {day:%A}, but the salesperson said "
+        + " and ".join(f"{d:%A} (the next is {d:%Y-%m-%d})" for d in coming)
+        + ". Send it again with the day they meant; unchanged if it is this one."
+    )
+
+
 def time_of(q: str) -> time | None:
     """The time of day named in the request, or None."""
     part = None
