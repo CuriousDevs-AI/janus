@@ -34,6 +34,7 @@ CAN_DO = [
 ]
 CANT = "I can't do that yet. I can: " + "; ".join(CAN_DO) + "."
 PREPARED = "I've prepared this — approve to save it."
+QUESTION_LEFT = "I haven't answered your question: ask it again on its own."
 
 
 @dataclass
@@ -422,6 +423,7 @@ interested not answer busy switched off wrong number voicemail connected back la
 price requirement company email tag tagged as from via source needs need wants want looking him
 them she he they whatsapp mail sms message lost won win jeet jeeta haar reason because due coming
 pichhle agle hafte next about regarding re named called name mobile number about
+what which who when where why how does did has have had
 """.split()
     )
     | set(WEEKDAYS)
@@ -884,10 +886,20 @@ def _rec_ids(rec: acts.Rec) -> dict[str, int]:
 
 # ── The planner ──
 async def plan(db: AsyncSession, asker: acts.Asker, question: str) -> Plan | None:
-    """Proposals for a request for sales work, or None when the request is a question."""
+    """Proposals for a request for sales work, or None when the request is a question. A question
+    asked along with it ("when was that lead created? Also move it to Won") never decides the
+    kind of change, and is said to be unanswered."""
     kind = kind_of(question)
     if kind is None:
         return None
+    kind = kind_of(_keep(question, lambda part: not _asks(part))) or kind
+    made = await _plan(db, asker, question, kind)
+    if made.drafts and questions_in(question):
+        made.text += " " + QUESTION_LEFT
+    return made
+
+
+async def _plan(db: AsyncSession, asker: acts.Asker, question: str, kind: str) -> Plan:
     if kind == "cant":
         return Plan(CANT, None)
     q = _norm(question)

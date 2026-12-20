@@ -629,3 +629,34 @@ async def test_a_model_failure_falls_back_to_the_rules(
         admin_engine, "SELECT status, error_code FROM ai_usage WHERE feature = 'crm_assistant'"
     )
     assert failed == [("failed", "ai_busy")]
+
+
+async def test_a_question_beside_a_change_does_not_decide_the_change(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    """Without the model: "when was that lead created?" was read as "create a lead"."""
+    _owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Meena Rao", "9811122334", "l1")
+    move = "Also move that lead to contacted."
+    left = "I haven't answered your question: ask it again on its own."
+    for asked in (
+        f"What does Meena Rao want and when was that lead created? {move}",
+        f"When was the Meena Rao lead created and what stage is it in? {move}",
+    ):
+        found = await _ask(client, rep, asked)
+        assert [p["kind"] for p in found["proposals"]] == ["move_lead_stage"], found
+        assert {"label": "To", "value": "Contacted"} in found["proposals"][0]["fields"]
+        assert found["answer"] == f"I've prepared this — approve to save it. {left}"
+    # Nobody named: which lead is asked, not the words of the question looked up as a name.
+    nobody = await _ask(client, rep, f"When was that lead created? {move}")
+    assert nobody["proposals"] == [] and nobody["answer"].startswith("Tell me which lead"), nobody
+    on_record = await client.post(
+        f"/v1/crm/ai/records/lead/{lead}/ask",
+        headers=rep,
+        json={"question": f"When was this lead created and what stage is it in? {move}"},
+    )
+    assert [p["kind"] for p in on_record.json()["proposals"]] == ["move_lead_stage"]
+    # A change on its own reads as before, "lead add karo" included.
+    added = await _ask(client, rep, "Ek lead add karo: Suresh Kumar 9811122335")
+    assert [p["kind"] for p in added["proposals"]] == ["create_lead"], added
+    assert left not in added["answer"]
