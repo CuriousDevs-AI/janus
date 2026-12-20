@@ -1495,7 +1495,11 @@ NO_KEY_ANSWER = (
 
 
 def pinned(f: Facts) -> str:
-    """The record as the agent's facts, so "this lead", "him" or "it" mean it."""
+    """The record as the agent's facts, so "this lead", "him" or "it" mean it. With the
+    customer's email and phone where the asker's role may see them (the brief and the drafts
+    have no use for them, so `facts_data` leaves them out)."""
+    from janus_api.crm import field_security
+
     ids = {f"{k}": v for k, v in _target(f).items()}
     if f.lead is not None:
         ids.setdefault("lead_id", f.lead.id)
@@ -1507,7 +1511,14 @@ def pinned(f: Facts) -> str:
         f" customer', 'it', 'he', 'she' and 'them' mean this record. Its ids:"
         f" {json.dumps(ids)}. Use these ids for any proposal about it."
     )
-    return head + "\n" + json.dumps(facts_data(f), ensure_ascii=False)
+    data = facts_data(f)
+    reach = {"email": f.contact.email or None, "phone": f.contact.phone_e164 or None}
+    hidden = field_security.current().hidden
+    data["customer"] |= field_security.redact_keys(reach, hidden)
+    if kept_back := sorted(hidden & reach.keys()):
+        # Said to be hidden, so the model does not say the customer has none.
+        data["customer"]["hidden_from_this_role"] = kept_back
+    return head + "\n" + json.dumps(data, ensure_ascii=False)
 
 
 async def ask(

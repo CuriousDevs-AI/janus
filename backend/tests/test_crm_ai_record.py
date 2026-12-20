@@ -487,3 +487,54 @@ async def test_when_a_record_was_created_is_said_on_the_company_clock(
     assert asked["mode"] == "ai", asked
     facts = sent[0]["messages"][0]["content"]
     assert '"created": "9 Dec 2026, 12:30 am"' in facts
+
+
+async def test_a_question_reads_the_email_and_phone_the_asker_may_see(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    made = await client.post(
+        "/v1/leads",
+        headers={**rep, "Idempotency-Key": "meena"},
+        json={"name": "Meena Rao", "phone": "9876500221", "email": "meena@example.com"},
+    )
+    assert made.status_code == 201, made.text
+    sent: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"][0]["content"])
+        return _said("Her email is meena@example.com and her phone is +919876500221.")
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+    record = f"{BASE}/lead/{made.json()['id']}"
+
+    async def ask() -> str:
+        sent.clear()
+        got = await client.post(
+            f"{record}/ask", headers=rep, json={"question": "What is her email address?"}
+        )
+        assert got.status_code == 200, got.text
+        return str(got.json()["answer"])
+
+    assert "meena@example.com" in await ask()
+    assert '"email": "meena@example.com"' in sent[0] and '"phone": "+919876500221"' in sent[0]
+    assert "hidden_from_this_role" not in sent[0]
+    # The brief has no use for them, so they are not sent for it.
+    sent.clear()
+    assert (await client.post(f"{record}/brief", headers=rep)).status_code == 200
+    assert sent and "meena@example.com" not in sent[0] and "9876500221" not in sent[0]
+
+    # Hidden from the rep's role: neither the model nor the answer has it, whatever it says.
+    listed = (await client.get("/v1/field-access", headers=owner.headers)).json()
+    agent = next(r["id"] for r in listed["roles"] if r["name"] == "agent")
+    rules = {"fields": {"email": "hidden", "phone": "hidden"}}
+    hidden = await client.put(f"/v1/field-access/{agent}", headers=owner.headers, json=rules)
+    assert hidden.status_code == 200, hidden.text
+    answer = await ask()
+    assert "meena@example.com" not in answer and "9876500221" not in answer, answer
+    assert "meena@example.com" not in sent[0] and "9876500221" not in sent[0]
+    assert '"hidden_from_this_role": ["email", "phone"]' in sent[0]
