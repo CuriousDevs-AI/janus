@@ -14,6 +14,7 @@ The company (November 2025, India time):
 import os
 import re
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -624,6 +625,48 @@ async def test_split_credit_and_the_leaderboard(
         ("person", str(people["ra"])),
         ("median", None),
     ]
+
+
+async def test_the_shares_of_a_split_deal_add_up_to_it(
+    client: httpx.AsyncClient, company: dict[str, Any], admin_engine: AsyncEngine
+) -> None:
+    owner, people, rc_whole = company["owner"], company["people"], Decimal("75000.00")
+    async with admin_engine.begin() as db:
+        deal = await db.scalar(
+            text("UPDATE deals SET amount = 1000.01 WHERE name = 'Deal L1' RETURNING id")
+        )
+        await db.execute(text("DELETE FROM crm_deal_splits WHERE deal_id = :d"), {"d": deal})
+        for who, share in (("ra", "33.33"), ("rb", "33.33"), ("rc", "33.34")):
+            await db.execute(
+                text(
+                    "INSERT INTO crm_deal_splits (tenant_id, deal_id, user_id, share_pct)"
+                    f" VALUES (:t, :d, :u, {share})"
+                ),
+                {"t": owner.tenant_id, "d": deal, "u": people[who]},
+            )
+    # Rounded one by one they are 333.30 + 333.30 + 333.40 = 1,000.00.
+    parts = {"ra": Decimal("333.30"), "rb": Decimal("333.31"), "rc": Decimal("333.40")}
+    shown = await client.get(f"/v1/deals/{deal}/splits", headers=owner.headers)
+    assert {s["userId"]: Decimal(s["amount"]) for s in shown.json()} == {
+        str(people[who]): part for who, part in parts.items()
+    }
+    # The same part on the leaderboard, for one person, on their own screen and in the list.
+    whole = (await _get(client, owner, f"summary?{NOV}"))["current"]["wonValue"]
+    assert whole == "76000.01"
+    board = (await _get(client, owner, f"reps?{NOV}"))["rows"]
+    assert sum(Decimal(r["wonValue"]) for r in board) == Decimal(whole)
+    won = {r["ownerId"]: Decimal(r["wonValue"]) for r in board}
+    for who, part in parts.items():
+        mine = part + (rc_whole if who == "rc" else 0)
+        one = await _get(client, owner, f"summary?{NOV}&owner={people[who]}")
+        own = await _get(client, company[who], f"summary?{NOV}")
+        _, rows = await _drill(client, company[who], f"{NOV}&metric=won_value")
+        assert won[str(people[who])] == mine == Decimal(one["current"]["wonValue"]), who
+        assert Decimal(own["current"]["wonValue"]) == mine, who
+        assert sum(Decimal(r["amount"]) for r in rows) == mine, who
+    # A team's figure is the sum of its people's.
+    team = (await _get(client, company["mgr"], f"summary?{NOV}"))["current"]["wonValue"]
+    assert Decimal(team) == parts["ra"] + parts["rb"]
 
 
 async def test_losses_include_deals_lost_after_conversion(

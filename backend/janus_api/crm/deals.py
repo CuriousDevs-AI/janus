@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Select, and_, exists, false, func, or_, select
+from sqlalchemy import Select, and_, exists, false, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.models import AuditLog
@@ -19,6 +19,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.phones import phone_like
 from janus_api.core.security import now
 from janus_api.crm import background, crm_access, crm_workspace, schemas
+from janus_api.crm.analytics import split_value
 from janus_api.crm.field_security import (
     current,
     kept_in_new,
@@ -898,7 +899,7 @@ async def splits(db: AsyncSession, actor: Actor, deal_id: int) -> list[schemas.S
     deal, lead, _c, owner = await get(db, actor, deal_id)
     rows = (
         await db.execute(
-            select(DealSplit, User.name)
+            select(DealSplit, User.name, split_value(literal(deal.amount)))
             .join(User, User.id == DealSplit.user_id)
             .where(DealSplit.tenant_id == deal.tenant_id, DealSplit.deal_id == deal.id)
             .order_by(DealSplit.share_pct.desc(), DealSplit.id)
@@ -922,9 +923,9 @@ async def splits(db: AsyncSession, actor: Actor, deal_id: int) -> list[schemas.S
             userId=str(split.user_id),
             name=name,
             sharePct=format(split.share_pct, ".2f"),
-            amount=format((deal.amount * split.share_pct / 100).quantize(Decimal("0.01")), "f"),
+            amount=format(amount, ".2f"),
         )
-        for split, name in rows
+        for split, name, amount in rows
     ]
 
 

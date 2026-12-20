@@ -447,21 +447,34 @@ def deal_where(c: Ctx, deal: Any = Deal, lead: Any = Lead) -> list[Any]:
     return f + _sources_ok(lead.source, c)
 
 
+def split_value(amount: Any) -> Any:
+    """One split's part of a deal's amount, in whole paise. The running total of the shares is
+    what is rounded, so the parts of a deal always add up to it: 1,000.01 split 33.33/33.33/33.34
+    is 333.30 + 333.31 + 333.40. Select it over every split of the deal, then filter."""
+    upto = func.sum(DealSplit.share_pct).over(
+        partition_by=(DealSplit.tenant_id, DealSplit.deal_id), order_by=DealSplit.id
+    )
+    return func.round(amount * upto / 100, 2) - func.round(
+        amount * (upto - DealSplit.share_pct) / 100, 2
+    )
+
+
 def credited(c: Ctx, deal: Any = Deal) -> Any:
     """A deal's value as credited to the people counted (its whole value for everyone)."""
     if c.owners is None:
         return deal.amount
+    parts = (
+        select(DealSplit.user_id, split_value(deal.amount).label("value"))
+        .where(DealSplit.tenant_id == deal.tenant_id, DealSplit.deal_id == deal.id)
+        .correlate(deal)
+        .subquery()
+    )
     share = (
-        select(func.sum(DealSplit.share_pct))
-        .where(
-            DealSplit.tenant_id == deal.tenant_id,
-            DealSplit.deal_id == deal.id,
-            DealSplit.user_id.in_(c.owners) if c.owners else false(),
-        )
+        select(func.sum(parts.c.value))
+        .where(parts.c.user_id.in_(c.owners) if c.owners else false())
         .scalar_subquery()
     )
-    whole = case((_has_split(deal), Decimal(0)), else_=Decimal(100))
-    return deal.amount * func.coalesce(share, whole) / 100
+    return case((_has_split(deal), func.coalesce(share, Decimal(0))), else_=deal.amount)
 
 
 def _deals_from() -> Any:
@@ -1275,11 +1288,10 @@ def _credits(c: Ctx, ids: Any) -> Any:
         select(
             DealSplit.user_id.label("person"),
             Deal.id.label("deal_id"),
-            (Deal.amount * func.sum(DealSplit.share_pct) / 100).label("value"),
+            split_value(Deal.amount).label("value"),
         )
         .join(Deal, and_(Deal.id == DealSplit.deal_id, Deal.tenant_id == DealSplit.tenant_id))
         .where(DealSplit.tenant_id == c.tenant_id, DealSplit.deal_id.in_(ids))
-        .group_by(DealSplit.user_id, Deal.id, Deal.amount)
     )
     whole = (
         select(
