@@ -175,6 +175,55 @@ async def test_phone_written_another_way_and_similar_names_are_found(
     assert [frozenset(int(i) for i in g["entityIds"]) for g in left] == [frozenset({d1, d2})]
 
 
+async def test_the_list_is_paged_and_counts_every_waiting_group(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    t = owner.tenant_id
+    groups: list[int | None] = []
+    people: list[list[int]] = []
+    async with admin_engine.begin() as db:
+        for n in range(5):
+            pair = [await _contact(db, t, name=f"Person {n}") for _ in range(2)]
+            people.append(pair)
+            groups.append(
+                await db.scalar(
+                    text(
+                        "INSERT INTO crm_duplicate_groups (tenant_id, entity_type, match_field,"
+                        " match_value, entity_ids) VALUES (:t, 'contact', 'name_company', :v,"
+                        " CAST(:ids AS json)) RETURNING id"
+                    ),
+                    {"t": t, "v": f"person {n}", "ids": json.dumps(pair)},
+                )
+            )
+        # The second group has one customer left: no longer a duplicate, on no page or total.
+        await db.execute(
+            text("UPDATE contacts SET archived_at = now() WHERE id = :id"), {"id": people[1][0]}
+        )
+    expected = [str(g) for n, g in enumerate(groups) if n != 1]
+
+    async def page(after: str) -> tuple[list[str], str]:
+        got = await client.get(
+            f"/v1/duplicates/contact?limit=2&after_id={after}", headers=owner.headers
+        )
+        assert got.status_code == 200, got.text
+        assert all(len(g["entities"]) == 2 for g in got.json())
+        return [g["id"] for g in got.json()], got.headers["X-Total-Count"]
+
+    assert await page("0") == (expected[:2], "4")
+    assert await page(expected[1]) == (expected[2:], "4")
+    assert await page(expected[3]) == ([], "4")
+
+    # Merging one takes it off the list and the total.
+    merged = await client.post(
+        f"/v1/duplicates/{expected[0]}/merge",
+        headers=owner.headers,
+        json={"winnerId": str(people[0][0])},
+    )
+    assert merged.status_code == 200, merged.text
+    assert await page("0") == (expected[1:3], "3")
+
+
 async def test_new_customers_are_checked_without_anyone_asking(
     client: httpx.AsyncClient,
     mailbox: Mailbox,

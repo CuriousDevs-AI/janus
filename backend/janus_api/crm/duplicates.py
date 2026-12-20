@@ -1,6 +1,6 @@
 """Duplicate customers: finding them and merging them into one."""
 
-from sqlalchemy import func, select, text
+from sqlalchemy import BigInteger, ColumnElement, cast, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -218,40 +218,46 @@ async def scan(db: AsyncSession, tenant_id: int) -> int:
     return added
 
 
+def _waiting(tenant_id: int) -> tuple[ColumnElement[bool], ...]:
+    """Groups still to merge or dismiss. One whose customers were merged or archived since, so
+    that fewer than two are left, is no longer a duplicate."""
+    member = func.json_array_elements_text(DuplicateGroup.entity_ids).column_valued("member")
+    alive = (
+        select(func.count(Contact.id))
+        .where(
+            Contact.tenant_id == tenant_id,
+            Contact.archived_at.is_(None),
+            Contact.id.in_(select(cast(member, BigInteger)).correlate(DuplicateGroup)),
+        )
+        .correlate(DuplicateGroup)
+        .scalar_subquery()
+    )
+    return (
+        DuplicateGroup.tenant_id == tenant_id,
+        DuplicateGroup.entity_type == "contact",
+        DuplicateGroup.status == "pending",
+        alive > 1,
+    )
+
+
 async def find_duplicates(
-    db: AsyncSession,
-    tenant_id: int,
-    entity_type: str,
-) -> list[schemas.DuplicateGroupOut]:
-    """The groups of customers waiting for someone to merge or dismiss them. Only reads: the
-    worker finds them (scan above)."""
+    db: AsyncSession, tenant_id: int, entity_type: str, after_id: int, limit: int
+) -> tuple[list[schemas.DuplicateGroupOut], int]:
+    """A page of the groups of customers waiting for someone to merge or dismiss them, and how
+    many wait in all. Only reads: the worker finds them (scan above)."""
     if entity_type != "contact":
-        return []
-    pending = (
+        return [], 0
+    waiting = _waiting(tenant_id)
+    groups = (
         await db.scalars(
             select(DuplicateGroup)
-            .where(
-                DuplicateGroup.tenant_id == tenant_id,
-                DuplicateGroup.entity_type == "contact",
-                DuplicateGroup.status == "pending",
-            )
+            .where(*waiting, DuplicateGroup.id > after_id)
             .order_by(DuplicateGroup.id)
+            .limit(limit)
         )
     ).all()
-    # A group whose customers were merged or archived since is no longer a duplicate.
-    alive = set(
-        (
-            await db.scalars(
-                select(Contact.id).where(
-                    Contact.tenant_id == tenant_id,
-                    Contact.archived_at.is_(None),
-                    Contact.id.in_({int(i) for g in pending for i in (g.entity_ids or [])}),
-                )
-            )
-        ).all()
-    )
-    still = [g for g in pending if sum(int(i) in alive for i in (g.entity_ids or [])) > 1]
-    return await _enrich_groups(db, tenant_id, still)
+    total = await db.scalar(select(func.count(DuplicateGroup.id)).where(*waiting))
+    return await _enrich_groups(db, tenant_id, list(groups)), int(total or 0)
 
 
 # Everything that belongs to a customer moves to the one kept, so the person's data export and

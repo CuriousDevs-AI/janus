@@ -1830,8 +1830,16 @@ async def find_entity_duplicates(
     entity_type: str,
     actor: CompanyWide,
     db: Db,
+    response: Response,
+    after_id: AfterId = 0,
+    limit: Limit = 50,
 ) -> list[schemas.DuplicateGroupOut]:
-    return await duplicates.find_duplicates(db, actor.session.tenant_id, entity_type)
+    """A page of the groups to merge or dismiss; X-Total-Count says how many in all."""
+    groups, total = await duplicates.find_duplicates(
+        db, actor.session.tenant_id, entity_type, after_id, limit
+    )
+    response.headers["X-Total-Count"] = str(total)
+    return groups
 
 
 @router.post(
