@@ -1,6 +1,6 @@
 "use client";
 
-import { api, message } from "@/lib/api/client";
+import { api, APIError, message } from "@/lib/api/client";
 import { companyTimeToIso } from "@/lib/format";
 import { useAppStore } from "@/lib/stores/app-store";
 import type { Ticket, TicketPriority, TicketStatus } from "@/lib/types";
@@ -45,11 +45,11 @@ function fromServer(row: ServerTicket): Ticket {
 }
 
 /** A server ticket as the screen shows it: the screen's own copy (its conversation and SLA timer) with the
- * server's number, status, assignee, description and resolution, or the server's alone. */
+ * server's number, subject, status, assignee, description and resolution, or the server's alone. */
 export function withServerState(row: ServerTicket, ticket: Ticket | undefined): Ticket {
   // One that came from the server (it has no conversation here) is taken from it whole.
   if (!ticket || !ticket.conversationId) return fromServer(row);
-  return { ...ticket, number: row.number, status: row.status, assigneeId: row.assignee ?? undefined, description: row.description ?? ticket.description, closedReason: row.resolution ?? undefined };
+  return { ...ticket, number: row.number, subject: row.subject, status: row.status, assigneeId: row.assignee ?? undefined, description: row.description ?? ticket.description, closedReason: row.resolution ?? undefined };
 }
 
 /** Copies the server's state onto the screen's tickets, and adds those the screen does not have. */
@@ -79,6 +79,19 @@ function bookTicket(ticket: Ticket, customer?: string): Promise<ServerTicket> {
       status: ticket.status,
     }),
   });
+}
+
+/** The customer's details were erased on their request: the ticket cannot be booked, and what this screen
+ * still holds of it goes too. */
+const customerErased = (error: unknown) => error instanceof APIError && error.code === "customer_erased";
+
+function dropTicket({ id, conversationId }: Ticket) {
+  useAppStore.setState((state) => ({
+    tickets: state.tickets.filter((ticket) => ticket.id !== id),
+    conversations: state.conversations.filter((conversation) => conversation.id !== conversationId),
+    messages: state.messages.filter((item) => item.conversationId !== conversationId),
+    activities: state.activities.filter((activity) => activity.relatedId !== id),
+  }));
 }
 
 /**
@@ -112,7 +125,14 @@ async function loadSupportTickets(): Promise<void> {
   const known = new Set(all.map((row) => row.external_key));
   const missing = useAppStore.getState().tickets.filter((ticket) => !known.has(ticket.id));
   const booked: ServerTicket[] = [];
-  for (const ticket of missing) booked.push(await bookTicket(ticket));
+  for (const ticket of missing) {
+    try {
+      booked.push(await bookTicket(ticket));
+    } catch (error: unknown) {
+      if (!customerErased(error)) throw error;
+      dropTicket(ticket);
+    }
+  }
   applyServerState([...all, ...booked]);
 }
 
@@ -128,6 +148,10 @@ export async function createSupportTicket(input: NewTicket): Promise<{ id: strin
     applyServerState([await bookTicket(ticket, input.customerName)]);
     return { id, error: null };
   } catch (error: unknown) {
+    if (customerErased(error)) {
+      dropTicket(ticket);
+      return { id, error: message(error) };
+    }
     return { id, error: `${message(error)} It is kept here and sent with the next sync.` };
   }
 }

@@ -17,6 +17,7 @@ from janus_api.audit.service import record_coalesced
 from janus_api.business.service import ensure_on
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
+from janus_api.state import privacy
 from janus_api.state.models import WorkspaceState
 
 router = APIRouter(prefix="/v1", tags=["Workspace state"])
@@ -131,7 +132,8 @@ async def read_state(store_key: str, actor: CurrentActor, db: Db) -> StateOut:
     )
     if row is None:
         return StateOut(store_key=key, version=0, data=None)
-    return StateOut(store_key=key, version=row.version, data=row.data)
+    data = await privacy.cleared(db, actor.session.tenant_id, key, row.data)
+    return StateOut(store_key=key, version=row.version, data=data)
 
 
 @router.put("/workspace-state/{store_key}", response_model=StateOut)
@@ -156,17 +158,20 @@ async def write_state(
             "Someone else changed this workspace. Reload to see the latest before saving again.",
             409,
         )
+    # A browser open since before a customer's erasure sends their details again with its save.
+    sent = privacy.keep_erased(key, row.data, data.data) if row else data.data
+    sent = await privacy.cleared(db, actor.session.tenant_id, key, sent)
     if row is None:
         row = WorkspaceState(
             tenant_id=actor.session.tenant_id,
             store_key=key,
-            data=data.data,
+            data=sent,
             version=1,
             updated_by=actor.user.id,
         )
         db.add(row)
     else:
-        row.data = data.data
+        row.data = sent
         row.version = current + 1
         row.updated_by = actor.user.id
     await db.flush()

@@ -197,6 +197,14 @@ async def create_ticket(
     contact_id = int(data.contact_id) if data.contact_id else None
     if contact_id is not None and not await crm.customer_exists(db, tenant_id, contact_id):
         raise ApiError("customer_not_found", "That customer is not in this company.", 422)
+    if contact_id is not None and await crm.erased_customers(db, tenant_id, {contact_id}):
+        # A screen still holding the customer from before the erasure must not write them back.
+        raise ApiError(
+            "customer_erased",
+            "This customer's details were erased on their request, so no ticket can be opened"
+            " for them.",
+            422,
+        )
     if contact_id is None and customer:
         contact_id = await crm.customer_named(db, tenant_id, customer)
     row = SupportTicket(

@@ -137,13 +137,21 @@ function isDirty(name: string) {
 async function send(name: string, value: string): Promise<boolean> {
   const expected_version = knownVersion.get(name) ?? 0;
   try {
-    const saved = await api<{ version: number }>(`/workspace-state/${name}`, {
+    const saved = await api<{ version: number; data: unknown }>(`/workspace-state/${name}`, {
       method: "PUT",
       body: JSON.stringify({ data: JSON.parse(value), expected_version }),
     });
     knownVersion.set(name, saved.version);
-    serverCopy.set(name, canonical(JSON.parse(value)));
+    serverCopy.set(name, canonical(saved.data));
     setDirty(name, false);
+    // The server keeps a customer's erased details out of a save, so this browser's copy loses them too.
+    if (!queued.has(name) && serverCopy.get(name) !== canonical(JSON.parse(value))) {
+      try {
+        local()?.setItem(name, JSON.stringify(saved.data));
+      } catch {
+        /* private mode: nothing was kept */
+      }
+    }
     return true;
   } catch (error) {
     if (error instanceof APIError && error.code === "version_conflict") {
@@ -225,11 +233,11 @@ async function load(name: string): Promise<string | null> {
   if (isDirty(name) && cached) {
     // Unsaved edits from before: send them now. A refusal keeps them and warns the user.
     await send(name, cached);
-    return cached;
+    return local()?.getItem(name) ?? cached;
   }
   if (doc.data === null) {
     if (cached) await send(name, cached);
-    return cached;
+    return local()?.getItem(name) ?? cached;
   }
   const fresh = JSON.stringify(doc.data);
   serverCopy.set(name, canonical(doc.data));

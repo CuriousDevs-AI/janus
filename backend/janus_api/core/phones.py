@@ -25,6 +25,18 @@ def phone_like(query: str) -> str:
     return f"%{digits}%"
 
 
+def typed_forms(phone: str) -> list[str]:
+    """The digits of a phone stored as E.164, each way people type it: an Indian number also
+    without its country code or with a trunk 0; any number with 00 for the plus."""
+    digits = re.sub(r"\D", "", phone)
+    if not digits:
+        return []
+    forms = [digits, f"00{digits}"]
+    if len(digits) == 12 and digits.startswith("91"):
+        forms += [digits[2:], f"0{digits[2:]}"]
+    return forms
+
+
 def phone_shown(phone: str | None) -> str:
     """A stored number as Janus shows it everywhere ("+91 98765 41234"), the same way as
     formatPhone in lib/phone.ts; a number in another shape is shown as stored."""

@@ -33,6 +33,20 @@ async def open_count(db: AsyncSession, tenant_id: int) -> int:
     return int(count or 0)
 
 
+async def customers_of(db: AsyncSession, tenant_id: int, keys: set[str]) -> dict[str, int]:
+    """The customer each of these tickets (by the screens' ids) was opened for, where it has one."""
+    if not keys:
+        return {}
+    rows = await db.execute(
+        select(SupportTicket.external_key, SupportTicket.contact_id).where(
+            SupportTicket.tenant_id == tenant_id,
+            SupportTicket.external_key.in_(keys),
+            SupportTicket.contact_id.is_not(None),
+        )
+    )
+    return {key: int(contact_id) for key, contact_id in rows}
+
+
 async def tickets(db: AsyncSession, tenant_id: int, today: date) -> Tickets:
     """Open tickets, and how many of them are urgent, escalated or more than a week old."""
     open_ = and_(SupportTicket.tenant_id == tenant_id, SupportTicket.status.not_in(CLOSED))

@@ -337,7 +337,7 @@ async def test_erasure_takes_the_person_off_their_support_tickets(
     rows = {t["external_key"]: t for t in listed.json()}
     assert rows["s-1"]["customer"] is None and rows["s-2"]["customer"] is None
     assert rows["s-1"]["subject"] == "[erased] cannot log in"
-    assert rows["s-1"]["description"] is None and rows["s-2"]["description"] is None
+    assert rows["s-1"]["description"] == rows["s-2"]["description"] == "[erased]"
     assert rows["s-1"]["resolution"] == "Reset sent to [erased]"
     assert rows["s-2"]["subject"] == "Refund for the chair order"
     assert rows["s-1"]["number"] == "#1001" and rows["s-1"]["status"] == "resolved"

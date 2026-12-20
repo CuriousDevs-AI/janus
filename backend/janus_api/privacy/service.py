@@ -38,6 +38,7 @@ from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError, ProcessingError
+from janus_api.core.person import ERASED, Person
 from janus_api.core.security import now
 from janus_api.crm.models import (
     Activity,
@@ -51,6 +52,8 @@ from janus_api.crm.models import (
 )
 from janus_api.privacy import consent as consent_log
 from janus_api.privacy.models import PrivacyRequest, PrivacySettings
+from janus_api.projects import privacy as projects_privacy
+from janus_api.state import privacy as state_privacy
 from janus_api.support import privacy as support_privacy
 
 KINDS = {
@@ -69,7 +72,6 @@ STATUSES = {
 }
 OPEN = ("open", "in_progress")
 CLOSED = ("completed", "rejected")
-ERASED = "[erased]"
 # CGST Act s.36 and rule 56: tax invoices are kept for 72 months.
 INVOICE_REASON = "GST tax invoice: the CGST Act (s.36) requires it to be kept for 72 months."
 
@@ -689,6 +691,7 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
         (CustomFieldVal.entity_type == "contact") & (CustomFieldVal.entity_id == c.id),
         (CustomFieldVal.entity_type == "lead") & CustomFieldVal.entity_id.in_(lead_ids or [0]),
     )
+    who = await _who(db, tenant_id, c)
     data = {
         "person": {
             "id": str(c.id),
@@ -703,6 +706,7 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             "doNotContact": c.do_not_contact,
             "createdAt": _iso(c.created_at),
             "erasedAt": _iso(c.erased_at),
+            "mergedFrom": c.merged_from or [],
         },
         "leads": _rows(
             list(leads),
@@ -806,7 +810,10 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             ),
             ["entity_type", "kind", "filename", "content_type", "size_bytes", "url", "created_at"],
         ),
-        "supportTickets": await support_privacy.export_rows(db, tenant_id, c),
+        "supportTickets": await support_privacy.export_rows(db, tenant_id, who),
+        "workspaceRecords": await state_privacy.export_rows(
+            db, tenant_id, who, await support_privacy.keys_of(db, tenant_id, who)
+        ),
     }
     return data
 
@@ -905,6 +912,31 @@ async def export_request(
 # ── Erasure ──────────────────────────────────────────────────────────────────────────────────
 
 
+async def _who(db: AsyncSession, tenant_id: int, c: Contact) -> Person:
+    """The customer as copies of their details name them: with the records merged into them."""
+    merged = c.merged_from or []
+    ids = frozenset({c.id, *(int(m["id"]) for m in merged if m.get("id"))})
+    names = tuple(n for n in (c.name, *(m.get("name") for m in merged)) if n)
+    name = func.lower(func.btrim(Contact.name))
+    shared = await db.scalars(
+        select(name).where(
+            Contact.tenant_id == tenant_id,
+            name.in_({n.strip().lower() for n in names}),
+            Contact.id.not_in(ids),
+            Contact.erased_at.is_(None),
+            Contact.archived_at.is_(None),
+        )
+    )
+    return Person(
+        id=c.id,
+        ids=ids,
+        names=names,
+        emails=tuple(e for e in (c.email, *(m.get("email") for m in merged)) if e),
+        phones=tuple(p for p in (c.phone_e164, *(m.get("phone") for m in merged)) if p),
+        shared=frozenset(shared.all()),
+    )
+
+
 async def _count(db: AsyncSession, query: Select[Any]) -> int:
     return int(await db.scalar(select(func.count()).select_from(query.subquery())) or 0)
 
@@ -955,6 +987,7 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
     quotes = select(CrmQuote.id).where(
         CrmQuote.tenant_id == tenant_id, CrmQuote.deal_id.in_(deal_ids or [0])
     )
+    who = await _who(db, tenant_id, c)
     items = [
         ("person", "Name, email, phone and company on the customer record", 1, "anonymise"),
         ("leads", "Leads: what they asked for, call recordings", len(lead_ids), "anonymise"),
@@ -1103,7 +1136,18 @@ async def erasure_plan(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
         (
             "support_tickets",
             "Support tickets: their name, what they wrote, and their details in the subject",
-            await support_privacy.count_of(db, tenant_id, c),
+            await support_privacy.count_of(db, tenant_id, who),
+            "anonymise",
+        ),
+        (
+            "workspace_records",
+            "Support conversations, feedback, renewals, projects and Finance customer entries"
+            " that name them",
+            len(
+                await state_privacy.export_rows(
+                    db, tenant_id, who, await support_privacy.keys_of(db, tenant_id, who)
+                )
+            ),
             "anonymise",
         ),
         (
@@ -1213,8 +1257,12 @@ async def erase(
     assert c is not None
     old_email = (c.email or "").lower()
     old_phone = c.phone_e164 or ""
-    # Tickets name the person in free text, so they are found and cleared by who it was.
-    await support_privacy.erase_customer(db, tenant_id, c.id, c.name, old_email, old_phone)
+    # Tickets and the screens' saved records name the person in free text, so they are found and
+    # cleared by who it was.
+    who = await _who(db, tenant_id, c)
+    tickets = await support_privacy.erase_customer(db, tenant_id, who)
+    projects = await state_privacy.erase_customer(db, tenant_id, who, tickets, user.id)
+    await projects_privacy.erase_client(db, tenant_id, who, projects)
     # The withdrawal is logged while the record still says who it was about (only ids stay).
     await consent_log.record_many(
         db,
@@ -1247,6 +1295,13 @@ async def erase(
     c.consent_source = "Erased on request"
     c.consent_updated_at = now()
     c.erased_at = now()
+    c.merged_from = None
+    # The records merged into them are the same person: a screen still naming one is not kept.
+    await db.execute(
+        update(Contact)
+        .where(Contact.tenant_id == tenant_id, Contact.id.in_(who.ids - {c.id}))
+        .values(erased_at=c.erased_at)
+    )
     if not has_invoices:
         # With an invoice the GSTIN stays: the invoice carries its own copy, and the record is
         # the buyer's business identity for GST, not personal data about them.

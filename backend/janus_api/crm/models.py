@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -120,6 +121,9 @@ class Contact(Base):
     archived_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     # When the person's details were erased on their request (DPDP, migration 0410).
     erased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What the records merged into this one were called ({id, name, email, phone} each), so an
+    # erasure finds the person under those details too (migration 0576).
+    merged_from: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

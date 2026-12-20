@@ -493,6 +493,12 @@ async def merge_contacts(
         winner.company = winner.company or loser.company
         winner.gstin = winner.gstin or loser.gstin
         winner.place_of_supply = winner.place_of_supply or loser.place_of_supply
+        winner.merged_from = [
+            *(winner.merged_from or []),
+            *(loser.merged_from or []),
+            {"id": loser.id, "name": loser.name, "email": email, "phone": phone},
+        ]
+        loser.merged_from = None
         # The archived record keeps nothing that names the person: it all lives on the kept one,
         # and where its consent came from is in the consent log that moved there.
         loser.phone_e164, loser.email = None, None

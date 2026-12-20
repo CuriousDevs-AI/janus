@@ -6,14 +6,17 @@ own context (the caller sets it), so row-level security applies.
 
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.core.errors import ProcessingError
+from janus_api.core.person import PHONE_TEXT
 from janus_api.crm import analytics as engine
 from janus_api.crm import field_security
 from janus_api.crm.field_security import ASK_AGAIN as ASK_AGAIN
@@ -546,12 +549,33 @@ async def customer_exists(db: AsyncSession, tenant_id: int, contact_id: int) -> 
     return found is not None
 
 
+async def erased_customers(db: AsyncSession, tenant_id: int, contact_ids: set[int]) -> set[int]:
+    """Which of these customers had their details erased on request."""
+    if not contact_ids:
+        return set()
+    rows = await db.scalars(
+        select(Contact.id).where(
+            Contact.tenant_id == tenant_id,
+            Contact.id.in_(contact_ids),
+            Contact.erased_at.is_not(None),
+        )
+    )
+    return set(rows.all())
+
+
 async def customer_named(db: AsyncSession, tenant_id: int, customer: str) -> int | None:
     """The one current customer whose name, email or phone is exactly `customer`, if only one is
-    (the rule migration 0573 linked support tickets on file by)."""
+    (the rule migration 0573 linked support tickets on file by); the phone typed any way."""
+    from janus_api.crm.service import normalize_phone
+
     said = customer.strip().lower()
     if not said:
         return None
+    phone = None
+    if re.fullmatch(PHONE_TEXT, said):
+        phone = said
+        with suppress(ProcessingError):
+            phone = normalize_phone(said)
     ids = (
         await db.scalars(
             select(Contact.id)
@@ -562,7 +586,7 @@ async def customer_named(db: AsyncSession, tenant_id: int, customer: str) -> int
                 or_(
                     func.lower(func.btrim(Contact.name)) == said,
                     func.lower(Contact.email) == said,
-                    Contact.phone_e164 == customer.strip(),
+                    Contact.phone_e164 == phone if phone else false(),
                 ),
             )
             .limit(2)

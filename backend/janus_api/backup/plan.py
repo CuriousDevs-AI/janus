@@ -249,6 +249,7 @@ _WORKFLOW_ACTIONS = (
 # Ids inside JSON columns, translated once every table is in. Users are the same in every company,
 # and stages, tags and custom object fields are named by key, so those need nothing.
 JSON_REFS: dict[tuple[str, str], tuple[JsonRef, ...]] = {
+    ("contacts", "merged_from"): (JsonRef(("id",), "contacts"),),
     ("automation_workflows", "trigger"): _WORKFLOW_TRIGGER,
     ("automation_workflows", "actions"): _WORKFLOW_ACTIONS,
     ("automation_workflow_versions", "trigger"): _WORKFLOW_TRIGGER,
