@@ -712,9 +712,9 @@ const PREVIEW = 5;
 
 /**
  * A list's first page and how many rows match in all (X-Total-Count), counted by the server.
- * The last answer stays on screen while it reloads.
+ * The last answer stays on screen while it reloads, also when `refreshKey` changes.
  */
-function useCounted<T>(path: string | null) {
+function useCounted<T>(path: string | null, refreshKey: number) {
   const [result, setResult] = React.useState<{ path?: string; rows?: T[]; total?: number; error?: string }>({});
   const [version, setVersion] = React.useState(0);
   const reload = React.useCallback(() => setVersion((v) => v + 1), []);
@@ -729,7 +729,7 @@ function useCounted<T>(path: string | null) {
         if (!controller.signal.aborted) setResult({ path, error: errorText(error) });
       });
     return () => controller.abort();
-  }, [path, version]);
+  }, [path, version, refreshKey]);
   const current = path !== null && result.path === path;
   return {
     rows: current ? result.rows : undefined,
@@ -744,18 +744,19 @@ function useCounted<T>(path: string | null) {
  * The calls with a contact, newest first, with a way to call them: calls made from Janus and
  * calls logged with the activity form. A recorded browser call writes a task too; the server
  * leaves it out (browser_calls=false) so the call is listed and counted once.
- * Used on lead and deal pages.
+ * Used on lead and deal pages, which change `refreshKey` when a call is logged elsewhere on them.
  */
-export function CustomerCalls({ contactId }: { contactId: string }) {
+export function CustomerCalls({ contactId, refreshKey }: { contactId: string; refreshKey: number }) {
   const session = useSession();
   const allowed = can(session, "leads:read_own");
   const contact = useApi<Contact>(allowed ? `/contacts/${encodeURIComponent(contactId)}` : null);
   const conversation = useApi<WhatsAppConversation | null>(
     allowed ? `/whatsapp/contacts/${encodeURIComponent(contactId)}/conversation` : null,
   );
-  const calls = useCounted<CustomerCall>(allowed ? `/contacts/${encodeURIComponent(contactId)}/calls` : null);
+  const calls = useCounted<CustomerCall>(allowed ? `/contacts/${encodeURIComponent(contactId)}/calls` : null, refreshKey);
   const logged = useCounted<Activity>(
     allowed ? `/activities?contact_id=${encodeURIComponent(contactId)}&kind=call&bucket=done&scope=all&browser_calls=false&limit=${PREVIEW}` : null,
+    refreshKey,
   );
   if (!allowed) return null;
   const rows = [

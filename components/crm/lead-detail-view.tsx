@@ -239,6 +239,8 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   const team: TeamMember[] = (directory.data ?? []).map((m) => ({ id: m.user_id, user_id: String(m.user_id), name: m.name, role: "", status: "active" }));
   const [editOpen, setEditOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
+  // Goes up with each activity logged here, so the Calls card shows a new call at once.
+  const [activitiesSaved, setActivitiesSaved] = useState(0);
   const [busy, setBusy] = useState(false);
   const drawer = variant === "drawer";
 
@@ -697,7 +699,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
       leadId={leadData.id}
       dealId={leadData.dealId}
       contactId={leadData.customerId}
-      onSaved={() => { leadActivities.reload(); changed(); }}
+      onSaved={() => { leadActivities.reload(); setActivitiesSaved((n) => n + 1); changed(); }}
     />
   );
 
@@ -713,7 +715,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
         <CallRecordings leadId={String(leadData.id)} />
         {timelineSection}
         <ContactConversation contactId={leadData.customerId} />
-        <CustomerCalls contactId={leadData.customerId} />
+        <CustomerCalls contactId={leadData.customerId} refreshKey={activitiesSaved} />
         {dealCard}
         {requirement}
         {tagsCard}
@@ -741,7 +743,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           <CallRecordings leadId={String(leadData.id)} />
           {timelineSection}
           <ContactConversation contactId={leadData.customerId} />
-          <CustomerCalls contactId={leadData.customerId} />
+          <CustomerCalls contactId={leadData.customerId} refreshKey={activitiesSaved} />
           {requirement}
           {documents}
           <CustomFieldsCard entity="lead" id={String(leadData.id)} builtins={leadBuiltinValues} />

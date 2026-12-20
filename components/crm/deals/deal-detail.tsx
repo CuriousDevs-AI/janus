@@ -135,6 +135,8 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   const deal = result.data;
   const [refreshing, setRefreshing] = useState(false);
   const [actOpen, setActOpen] = useState(false);
+  // Goes up with each activity logged here, so the Calls card shows a new call at once.
+  const [activitiesSaved, setActivitiesSaved] = useState(0);
   const [tab, setTab] = useState<Tab>("overview");
   const [followBody, setFollowBody] = useState("");
   const [followDate, setFollowDate] = useState<string | null>(() => inDays(3));
@@ -627,7 +629,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
 
       <CallRecordings dealId={deal.id} />
       <ContactConversation contactId={deal.customerId} />
-      <CustomerCalls contactId={deal.customerId} />
+      <CustomerCalls contactId={deal.customerId} refreshKey={activitiesSaved} />
 
       <ActivityForm
         open={actOpen}
@@ -635,7 +637,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
         dealId={deal.id}
         leadId={deal.leadId}
         contactId={deal.customerId}
-        onSaved={() => { activities.reload(); notes.reload(); }}
+        onSaved={() => { activities.reload(); notes.reload(); setActivitiesSaved((n) => n + 1); }}
       />
     </div>
   );
