@@ -952,7 +952,7 @@ function MyDayView({
   onSelect: (id: string) => void;
   showDone: boolean;
   onShowDone: () => void;
-  /** Follow-ups Janus closed when their deal or lead was decided, each with Reopen. */
+  /** Follow-ups Janus closed (their deal or lead was decided, or a note covered them), each with Reopen. */
   showWithdrawn: boolean;
   onShowWithdrawn: () => void;
   onComplete: () => void;
@@ -1026,7 +1026,7 @@ function MyDayView({
       {focus && focus !== "withdrawn" ? null : !showWithdrawn ? (
         <button className="flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors" onClick={onShowWithdrawn}>
           <RotateCcw className="size-3.5" />
-          Show withdrawn (closed when their deal or lead was decided)
+          Show withdrawn (follow-ups Janus closed)
         </button>
       ) : (
         <section>
