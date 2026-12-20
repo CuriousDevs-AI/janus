@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Eye, Loader2, Plus, Save, Trash2, X } from "lucide-react";
 import { api, message } from "@/lib/api/client";
@@ -337,7 +338,7 @@ function StepEditor({
             </Select>
             {choices.length === 0 && (
               <p className="text-xs text-muted-foreground">
-                No {step.kind === "whatsapp" ? "WhatsApp" : "email"} templates yet. Create one in <a href="/templates" className="text-accent hover:underline">Templates</a>
+                No {step.kind === "whatsapp" ? "WhatsApp" : "email"} templates yet. Create one in <Link href="/templates" className="text-accent hover:underline">Templates</Link>
                 {step.kind === "whatsapp" ? " and send it to Meta for approval." : "."}
               </p>
             )}
