@@ -61,6 +61,14 @@ const agentReports = new Set(agents.map((item) => item.report));
  * below read the business on a schedule and email what they find.
  */
 export function LiveAgents() {
+  // The server's agent routes need agents:manage, as the menu item does; opened by address, the page says so.
+  if (!can(useSession(), "agents:manage")) {
+    return <AiPageShell page="agents" title="AI Agents"><p className="text-sm text-danger">You do not have permission for this action.</p></AiPageShell>;
+  }
+  return <ManageAgents />;
+}
+
+function ManageAgents() {
   const schedules = useApi<ReportSchedule[]>("/business/reports/schedules");
   const mine = (schedules.data ?? []).filter((item) => agentReports.has(item.report));
   const [setting, setSetting] = React.useState<(typeof agents)[number] | null>(null);
