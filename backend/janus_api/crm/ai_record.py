@@ -1470,10 +1470,16 @@ ASKED_CREATED = re.compile(
     r".*\b(?:creat\w*|came in|come in|entered|aaya|aayi|bana|bani)\b",
     re.IGNORECASE,
 )
-NAMED = re.compile(
-    r"\b(lead|deal|customer|contact|account|company|invoice|bill|quote|quotation|order|payment"
-    r"|proposal|ticket|product|task|note|call|meeting|e?mail|message|activity|follow.?up)s?\b",
-    re.IGNORECASE,
+# The words such a question is made of, besides the record's own name. Any other word may be a
+# thing with a date of its own ("when was the website created?").
+CREATED_WORDS = set(
+    """
+when what which date day time kab was is were did does do has have had been be this that these the
+a an it its he she they them his her their and or on at in into of for to us me i we you tell know
+please pls exactly exact first originally come came entered created create creation added crm janus
+yeh ye yah woh wo isko iska iski ko ka ki ke se hai hain tha thi hua hui gaya gayi aaya aayi
+bana bani kis din
+""".split()
 )
 ITSELF: dict[str, set[str]] = {
     "lead": {"lead"},
@@ -1482,10 +1488,11 @@ ITSELF: dict[str, set[str]] = {
 }
 
 
-def asked_created(question: str, kind: RecordKind) -> bool:
+def asked_created(question: str, kind: RecordKind, title: str) -> bool:
     """Asked when this record came in, naming nothing but the record itself."""
-    named = {n.casefold() for n in NAMED.findall(question)}
-    return bool(ASKED_CREATED.search(question)) and named <= ITSELF[kind]
+    words = re.findall(r"[^\W\d_]+", re.sub(r"['’]s\b", "", question.casefold()))
+    own = CREATED_WORDS | ITSELF[kind] | set(re.findall(r"[^\W\d_]+", title.casefold()))
+    return bool(ASKED_CREATED.search(question)) and own.issuperset(words)
 
 
 NO_KEY_ANSWER = (
@@ -1572,7 +1579,7 @@ async def ask(
     )
     plan = await action_rules.plan(db, asker, asked)
     note = f"\n\n({FALLBACK_NOTES[why].replace('wrote this', 'answered this')})" if why else ""
-    if plan is None and asked_created(question, kind):
+    if plan is None and asked_created(question, kind, f.title):
         answer = f"This {f.kind} was created on {f.created()}."
         return AskOut(question=question, answer=answer + note, mode="rules", fallback=why)
     if plan is None:

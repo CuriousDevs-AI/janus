@@ -456,6 +456,11 @@ async def test_when_a_record_was_created_is_said_on_the_company_clock(
         ("When was the customer created?", False),
         ("When was the invoice created?", False),
         ("When was the task for this lead created?", False),
+        ("When was Ramesh Sharma's lead created?", True),
+        ("Please tell me when this lead was created", True),
+        ("When was the website created?", False),
+        ("When was the sample created?", False),
+        ("When was the website for this lead created?", False),
     ):
         said = (await client.post(url, headers=rep, json={"question": asked})).json()
         assert said["mode"] == "rules", (asked, said)
