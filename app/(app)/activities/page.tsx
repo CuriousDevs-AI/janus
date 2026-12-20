@@ -436,6 +436,12 @@ export default function ActivitiesPage() {
   );
 }
 
+/** Changing a task (complete, snooze, move, edit, reopen, delete) and opening its customer's chat
+ * need leads:write on the server: someone who may only read is not offered them. */
+function useCanWrite() {
+  return can(useSession(), "leads:write");
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
    TaskRow — a single activity in list or board view
    ═══════════════════════════════════════════════════════════════════════════ */
@@ -511,6 +517,7 @@ function CompleteButton({ activity: a, onComplete }: { activity: Activity; onCom
   const [durationMin, setDurationMin] = useState("");
   const [nextStep, setNextStep] = useState(true);
   const [busy, setBusy] = useState(false);
+  const canWrite = useCanWrite();
 
   const outcomes = a.kind === "call" ? CALL_OUTCOMES : a.kind === "meeting" ? MEETING_OUTCOMES : [];
   const needsOutcome = outcomes.length > 0;
@@ -554,6 +561,7 @@ function CompleteButton({ activity: a, onComplete }: { activity: Activity; onCom
   if (a.completedAt) {
     return <Badge variant="success" className="text-[9px] shrink-0">Done</Badge>;
   }
+  if (!canWrite) return null;
 
   if (!needsOutcome) {
     return (
@@ -639,6 +647,8 @@ function SnoozeMenu({ activityId, onDone }: { activityId: string; onDone: () => 
   const [open, setOpen] = useState(false);
   const [customDate, setCustomDate] = useState("");
   const [customTime, setCustomTime] = useState("10:00");
+  const canWrite = useCanWrite();
+  if (!canWrite) return null;
 
   async function snooze(dueAt: string) {
     try {
@@ -781,7 +791,8 @@ const CALL_SOON = "Calling turns on when a calling integration is connected in I
 function ContactActions({ activity: a, labelled }: { activity: Activity; labelled?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  if (!a.contactId) return null;
+  const canWrite = useCanWrite();
+  if (!a.contactId || !canWrite) return null;
 
   async function openChat(e: React.MouseEvent) {
     e.stopPropagation();
@@ -857,7 +868,8 @@ function SwipeRow({ activity: a, onChanged, children }: { activity: Activity; on
   const [dx, setDx] = useState(0);
   const [start, setStart] = useState<{ x: number; y: number } | null>(null);
   const [busy, setBusy] = useState(false);
-  const open = !a.completedAt;
+  const canWrite = useCanWrite();
+  const open = canWrite && !a.completedAt;
 
   async function act(direction: "done" | "tomorrow") {
     setBusy(true);
@@ -1200,11 +1212,12 @@ function BoardCard({
   const Icon = meta.icon;
   const isOverdue = !a.completedAt && !!a.dueAt && new Date(a.dueAt) < new Date();
   const context = [a.leadName, a.dealName].filter(Boolean).join(" · ");
+  const movable = useCanWrite() && !a.completedAt;
   return (
     <article
-      draggable={!a.completedAt}
+      draggable={movable}
       onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, dragData(a)); e.dataTransfer.effectAllowed = "move"; }}
-      className={cn("group border border-border bg-surface p-2.5 transition-colors hover:border-accent/40", !a.completedAt && "md:cursor-grab", a.completedAt && "opacity-60")}
+      className={cn("group border border-border bg-surface p-2.5 transition-colors hover:border-accent/40", movable && "md:cursor-grab", a.completedAt && "opacity-60")}
     >
       <div className="flex items-start gap-2">
         <div className="pt-0.5">
@@ -1535,12 +1548,13 @@ function CalendarItem({ activity: a, onOpen, compact }: { activity: Activity; on
   const overdue = !a.completedAt && !!a.dueAt && new Date(a.dueAt) < new Date();
   const edge = a.completedAt ? "border-l-success text-muted-foreground" : overdue ? "border-l-danger" : "border-l-accent";
   const time = !a.allDay && a.dueAt ? istTime(a.dueAt) : "All day";
+  const movable = useCanWrite() && !a.completedAt;
   if (compact) {
     // Month cells are narrow: one line, title first.
     return (
       <button
         type="button"
-        draggable={!a.completedAt}
+        draggable={movable}
         onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, dragData(a)); e.dataTransfer.effectAllowed = "move"; }}
         onClick={() => onOpen(a)}
         title={`${time} · ${meta.label}: ${a.subject}${a.contactName ? ` — ${a.contactName}` : ""}`}
@@ -1554,7 +1568,7 @@ function CalendarItem({ activity: a, onOpen, compact }: { activity: Activity; on
   return (
     <button
       type="button"
-      draggable={!a.completedAt}
+      draggable={movable}
       onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, dragData(a)); e.dataTransfer.effectAllowed = "move"; }}
       onClick={() => onOpen(a)}
       className={cn("flex w-full min-w-0 flex-col gap-0.5 border-l-2 bg-surface-2/70 px-2 py-1.5 text-left hover:bg-surface-3", edge)}
@@ -1773,6 +1787,7 @@ function ActivityDrawer({
   const history = useApi<{ id: string; text: string; userName: string | null; createdAt: string }[]>(
     activity ? `/activities/${activity.id}/history` : null,
   );
+  const canWrite = useCanWrite();
 
   if (!activity) return null;
   const a = activity;
@@ -1878,19 +1893,21 @@ function ActivityDrawer({
               </ol>
             </section>
           )}
-          <div className="flex items-center gap-2 border-t border-border pt-4">
-            {a.completedAt && (
-              <Button size="sm" variant="secondary" onClick={reopen} disabled={busy === "reopen"}>
-                <RefreshCw className="size-3.5 mr-1" /> Reopen
+          {canWrite && (
+            <div className="flex items-center gap-2 border-t border-border pt-4">
+              {a.completedAt && (
+                <Button size="sm" variant="secondary" onClick={reopen} disabled={busy === "reopen"}>
+                  <RefreshCw className="size-3.5 mr-1" /> Reopen
+                </Button>
+              )}
+              <ContactActions activity={a} labelled />
+              <Button size="sm" variant="secondary" onClick={() => onEdit(a)}>Edit</Button>
+              <div className="flex-1" />
+              <Button size="sm" variant="destructive" onClick={del} disabled={busy === "delete"}>
+                Delete
               </Button>
-            )}
-            <ContactActions activity={a} labelled />
-            <Button size="sm" variant="secondary" onClick={() => onEdit(a)}>Edit</Button>
-            <div className="flex-1" />
-            <Button size="sm" variant="destructive" onClick={del} disabled={busy === "delete"}>
-              Delete
-            </Button>
-          </div>
+            </div>
+          )}
         </div>
       </SheetContent>
     </Sheet>
