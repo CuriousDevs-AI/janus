@@ -4,7 +4,7 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
@@ -40,38 +40,56 @@ def _out(f: WebForm) -> schemas.WebFormOut:
     )
 
 
-async def list_forms(
-    db: AsyncSession,
-    tenant_id: int,
-    crm_id: int | None = None,
-    scope: CrmScope | None = None,
-) -> list[schemas.WebFormOut]:
-    """Active forms; with `scope`, only those of the CRM workspaces that person may use (a form
-    with no workspace belongs to the default one, as leads do)."""
-    q = select(WebForm).where(WebForm.tenant_id == tenant_id, WebForm.active.is_(True))
-    if crm_id is not None:
-        q = q.where(WebForm.crm_id == crm_id)
-    if scope is not None:
-        q = q.where(*scope.workspace(WebForm.crm_id))
+def _in_scope(scope: CrmScope) -> list[Any]:
+    """Forms whose switch feeds a workspace in scope, by their plugin account's rule
+    (plugins.service.sources_in): a switch moved to another workspace takes its form with it.
+    A form without an endpoint follows its own CRM."""
+    from janus_api.plugins.service import sources_in
+
+    inside = sources_in(scope)
+    if not inside:
+        return []
+    return [
+        or_(
+            WebForm.connection_id.in_(select(SourceConnection.id).where(*inside)),
+            and_(WebForm.connection_id.is_(None), *scope.workspace(WebForm.crm_id)),
+        )
+    ]
+
+
+async def list_forms(db: AsyncSession, scope: CrmScope) -> list[schemas.WebFormOut]:
+    """Active forms of the CRM workspaces in `scope` (narrowed to one workspace for its list)."""
+    q = select(WebForm).where(
+        WebForm.tenant_id == scope.tenant_id, WebForm.active.is_(True), *_in_scope(scope)
+    )
     rows = (await db.execute(q.order_by(WebForm.name))).scalars().all()
     return [_out(f) for f in rows]
 
 
 async def form_in_scope(
-    db: AsyncSession, scope: CrmScope, form_id: int, *, active_only: bool = False
+    db: AsyncSession,
+    scope: CrmScope,
+    form_id: int,
+    *,
+    active_only: bool = False,
+    change: bool = False,
 ) -> WebForm:
-    """The form with this id if it is in a workspace this person may use (the list's rule);
-    any other form is "not found", as if it did not exist."""
+    """The form with this id if it feeds a workspace this person may use (the list's rule);
+    any other form is "not found", as if it did not exist. With `change`, one that also feeds a
+    workspace they are not in is refused, as its plugin account is."""
     q = select(WebForm).where(
-        WebForm.tenant_id == scope.tenant_id,
-        WebForm.id == form_id,
-        *scope.workspace(WebForm.crm_id),
+        WebForm.tenant_id == scope.tenant_id, WebForm.id == form_id, *_in_scope(scope)
     )
     if active_only:
         q = q.where(WebForm.active.is_(True))
     f = await db.scalar(q)
     if f is None:
         raise ApiError("form_not_found", "Web form not found", 404)
+    source = await db.get(SourceConnection, f.connection_id) if change and f.connection_id else None
+    if source is not None and source.plugin_connection_id is not None:
+        from janus_api.plugins.service import check_changeable
+
+        await check_changeable(db, scope, source.plugin_connection_id)
     return f
 
 

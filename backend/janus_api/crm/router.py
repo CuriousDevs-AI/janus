@@ -1694,7 +1694,7 @@ async def list_web_forms(
 ) -> list[schemas.WebFormOut]:
     tenant_id = actor.session.tenant_id
     scope = await crm_access.crm_scope(db, tenant_id, actor.user.id, actor.permissions, crm_id)
-    return await web_forms.list_forms(db, tenant_id, crm_id=crm_id, scope=scope)
+    return await web_forms.list_forms(db, scope)
 
 
 @router.post("/web-forms", response_model=schemas.WebFormOut, status_code=201)
@@ -1717,12 +1717,15 @@ async def create_web_form(
     )
 
 
-async def _web_form(db: Db, actor: Actor, form_id: int, *, active_only: bool = False) -> WebForm:
-    """A form by id, found only in the workspaces the person may use (as the list is)."""
+async def _web_form(
+    db: Db, actor: Actor, form_id: int, *, active_only: bool = False, change: bool = False
+) -> WebForm:
+    """A form by id, found only where its switch feeds a workspace the person may use (as the
+    list is); `change` before changing it."""
     scope = await crm_access.crm_scope(
         db, actor.session.tenant_id, actor.user.id, actor.permissions
     )
-    return await web_forms.form_in_scope(db, scope, form_id, active_only=active_only)
+    return await web_forms.form_in_scope(db, scope, form_id, active_only=active_only, change=change)
 
 
 @router.patch("/web-forms/{form_id}", response_model=schemas.WebFormOut)
@@ -1732,12 +1735,12 @@ async def update_web_form(
     actor: SourcesManager,
     db: Db,
 ) -> schemas.WebFormOut:
-    return await web_forms.update_form(db, await _web_form(db, actor, form_id), data)
+    return await web_forms.update_form(db, await _web_form(db, actor, form_id, change=True), data)
 
 
 @router.delete("/web-forms/{form_id}", status_code=204)
 async def delete_web_form(form_id: Identifier, actor: SourcesManager, db: Db) -> None:
-    form = await _web_form(db, actor, form_id, active_only=True)
+    form = await _web_form(db, actor, form_id, active_only=True, change=True)
     await web_forms.update_form(db, form, schemas.WebFormUpdate(active=False))
 
 

@@ -321,3 +321,94 @@ async def test_only_people_in_a_leads_workspace_turn_it_into_a_deal(
         f"/v1/leads/{inside}/deal", headers=member, json={"name": "Ok", "amount": "20"}
     )
     assert second.status_code == 200 and second.json()["id"] == first.json()["id"]
+
+
+async def test_a_web_form_follows_where_its_switch_now_feeds(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """Form access follows the form's switch in Lead Sources, not where it was first made, with
+    the plugins API's answers: outside it not found, shared with such a workspace not changed."""
+    owner = await signup(client, mailbox)
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "Lead desk", "permissions": ["sources:manage", "leads:read_own"]},
+    )
+    assert role.status_code == 201, role.text
+    desk = await accept_new(
+        client, await invite(client, mailbox, owner, "desk@example.com", "Lead desk")
+    )
+    rohan = await accept_new(
+        client, await invite(client, mailbox, owner, "rohan@example.com", "Lead desk")
+    )
+    spaces = (await client.get("/v1/crm-workspaces", headers=owner.headers)).json()
+    sales = next(c["id"] for c in spaces if c["isDefault"])
+    crm = (
+        await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    ).json()["id"]
+    rohan_id = (await client.get("/v1/me", headers=rohan)).json()["user"]["id"]
+    added = await client.post(
+        f"/v1/crm-workspaces/{crm}/members", headers=owner.headers, json={"userId": rohan_id}
+    )
+    assert added.status_code == 201, added.text
+    ids = {}
+    for query, name in (("", "Moved out"), (f"?crm_id={crm}", "Moved in")):
+        form = await client.post(
+            f"/v1/web-forms{query}",
+            headers=owner.headers,
+            json={"name": name, "slug": name.lower().replace(" ", "-")},
+        )
+        assert form.status_code == 201, form.text
+        ids[name] = form.json()["id"]
+    routes = {
+        r["connectionLabel"]: r
+        for r in (await client.get("/v1/plugins/routes", headers=owner.headers)).json()
+    }
+
+    async def move(name: str, to: str) -> None:
+        moved = await client.patch(
+            f"/v1/plugins/routes/{routes[f'Web form: {name}']['id']}",
+            headers=owner.headers,
+            json={"crmId": int(to)},
+        )
+        assert moved.status_code == 200, moved.text
+
+    await move("Moved out", crm)
+    await move("Moved in", sales)
+    out, into = ids["Moved out"], ids["Moved in"]
+
+    # Moved to Exports: the desk no longer finds it, lists it or changes it.
+    for method, path, body in [
+        ("GET", f"/v1/web-forms/{out}/embed", None),
+        ("PATCH", f"/v1/web-forms/{out}", {"active": False}),
+        ("DELETE", f"/v1/web-forms/{out}", None),
+    ]:
+        refused = await client.request(method, path, headers=desk, json=body)
+        assert refused.status_code == 404, (method, path, refused.text)
+    listed = (await client.get("/v1/web-forms", headers=desk)).json()
+    assert [f["name"] for f in listed] == ["Moved in"]
+    sales_forms = (await client.get(f"/v1/web-forms?crm_id={sales}", headers=owner.headers)).json()
+    assert [f["name"] for f in sales_forms] == ["Moved in"]
+
+    # Moved to Sales: the Sales people it now feeds use it.
+    embed = await client.get(f"/v1/web-forms/{into}/embed", headers=desk)
+    assert embed.status_code == 200, embed.text
+    renamed = await client.patch(f"/v1/web-forms/{into}", headers=desk, json={"name": "Ours"})
+    assert renamed.status_code == 200, renamed.text
+
+    # Switched on in Exports as well: read, but changed only by someone in both.
+    also = await client.post(
+        "/v1/plugins/routes",
+        headers=owner.headers,
+        json={"connectionId": int(routes["Web form: Moved in"]["connectionId"]), "crmId": int(crm)},
+    )
+    assert also.status_code == 201, also.text
+    assert (await client.get(f"/v1/web-forms/{into}/embed", headers=desk)).status_code == 200
+    for method, body in (("PATCH", {"name": "Mine"}), ("DELETE", None)):
+        refused = await client.request(method, f"/v1/web-forms/{into}", headers=desk, json=body)
+        assert refused.status_code == 403, (method, refused.text)
+        assert refused.json()["error"]["code"] == "shared_connection"
+    edited = await client.patch(f"/v1/web-forms/{out}", headers=rohan, json={"name": "Exports"})
+    assert edited.status_code == 200, edited.text
+    gone = await client.delete(f"/v1/web-forms/{into}", headers=rohan)
+    assert gone.status_code == 204, gone.text
