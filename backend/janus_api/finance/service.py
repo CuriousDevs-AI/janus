@@ -4,7 +4,7 @@ import hashlib
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit import service as audit
@@ -19,6 +19,7 @@ from janus_api.finance.models import (
     FinanceBill,
     FinanceBillPayment,
     FinanceBudgetLine,
+    FinanceBudgetMovement,
     FinanceCreditNote,
     FinanceHistoryCustomer,
     FinanceHistoryMonth,
@@ -612,3 +613,19 @@ async def budget_left(db: AsyncSession, tenant_id: int, budget_line_key: str) ->
         )
     )
     return None if line is None else line.allocated_paise - line.drawn_paise
+
+
+async def erase_project_notes(db: AsyncSession, tenant_id: int, renamed: dict[str, str]) -> None:
+    """A customer's projects were renamed by an erasure (`renamed`: as they were, as they are):
+    the budget draws and releases of those projects ("Project: <name>") take the new name. The
+    amounts, dates and lines stay: the note only says what the money was for."""
+    for before, after in renamed.items():
+        if before != after:
+            await db.execute(
+                update(FinanceBudgetMovement)
+                .where(
+                    FinanceBudgetMovement.tenant_id == tenant_id,
+                    FinanceBudgetMovement.note == f"Project: {before}",
+                )
+                .values(note=f"Project: {after}"[:300])
+            )

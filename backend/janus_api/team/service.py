@@ -22,6 +22,7 @@ from janus_api.auth.service import Actor
 from janus_api.core.config import get_settings
 from janus_api.core.deps import Db
 from janus_api.core.errors import ApiError
+from janus_api.core.person import ERASED, Person
 from janus_api.hr import overview as hr
 from janus_api.org import service as org_service
 from janus_api.team import schemas
@@ -2794,3 +2795,39 @@ async def sync_project_channel(
         await db.commit()
     except Exception:
         log.debug("project channel sync failed for %s", project_key, exc_info=True)
+
+
+async def erase_project_channels(
+    db: Db, tenant_id: int, person: Person, project_keys: set[str]
+) -> None:
+    """Takes a customer whose details were erased out of the channels of their projects: the
+    channel's name and topic, made from the project's name, and what people wrote there."""
+    spaces = (
+        await db.scalars(
+            select(TeamSpace).where(
+                TeamSpace.tenant_id == tenant_id,
+                TeamSpace.source_kind == "project",
+                TeamSpace.source_id.in_(project_keys),
+            )
+        )
+    ).all()
+    for space in spaces:
+        space.topic = person.scrub(space.topic)[:200]
+        if space.name and person.scrub(space.name.replace("-", " ")) != space.name.replace(
+            "-", " "
+        ):
+            name = person.scrub(space.name.replace("-", " ")).replace(ERASED, "erased")
+            name = "".join(c for c in name.lower().replace(" ", "-") if c.isalnum() or c == "-")
+            taken = await db.scalar(
+                select(TeamSpace.id).where(
+                    TeamSpace.tenant_id == tenant_id, TeamSpace.name == name[:40]
+                )
+            )
+            space.name = (name if taken is None else f"{name}-{space.source_id}")[:40]
+        messages = await db.scalars(
+            select(TeamMessage).where(
+                TeamMessage.tenant_id == tenant_id, TeamMessage.space_id == space.id
+            )
+        )
+        for message in messages.all():
+            message.body = person.scrub(message.body)[:4000]

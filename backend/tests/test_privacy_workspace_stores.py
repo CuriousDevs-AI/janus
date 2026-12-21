@@ -11,6 +11,7 @@ from janus_api.core.person import ERASED, Person
 from janus_api.state.privacy import keep_erased
 from tests.conftest import Mailbox
 from tests.helpers import Account, signup
+from tests.test_finance_funds import LINE
 from tests.test_privacy_dpdp import _contact_id, _lead, _request, _sql
 
 CRM = "janus.crm-records.v1"
@@ -94,7 +95,28 @@ def _stores(hers: str, twins: str) -> dict[str, dict[str, Any]]:
                     owner="Owner",
                 ),
                 "tasks": both(id=("k1", "k2"), projectId=("p-1", "p-2"), title="Ring Kavya"),
-                "trail": [{"id": "l-1", "by": "Owner", "text": "Created project Shahqa kitchen"}],
+                "changes": both(
+                    id=("c-1", "c-2"),
+                    projectId=("p-1", "p-2"),
+                    description="Kavya Shahqa wants a lamp",
+                    status="approved",
+                    requestedBy="Owner",
+                ),
+                "versions": both(
+                    id=("v-1", "v-2"),
+                    projectId=("p-1", "p-2"),
+                    note="Kavya Shahqa wants a lamp",
+                    by="Owner",
+                ),
+                # The other customer has a change of the same words: her line keeps them.
+                "trail": both(
+                    id=("l-1", "l-2"),
+                    by="Owner",
+                    text=(
+                        "Approved change for Shahqa kitchen: Kavya Shahqa wants a lamp",
+                        "Approved change for Second kitchen: Kavya Shahqa wants a lamp",
+                    ),
+                ),
             },
         },
         "janus.finance.v1": {
@@ -108,6 +130,21 @@ def _stores(hers: str, twins: str) -> dict[str, dict[str, Any]]:
                     contactEmail=("kavya@example.in", "second@example.in"),
                     contactPhone=("90000 01101", "90000 01102"),
                     address="12 Lake Road",
+                ),
+                "draws": both(
+                    id=("d-1", "d-2"),
+                    lineId="line-ops",
+                    amount=1000,
+                    note=("Project: Shahqa kitchen", "Project: Second kitchen"),
+                    by="Owner",
+                ),
+                "trail": both(
+                    id=("f-1", "f-2"),
+                    by="Owner",
+                    text=(
+                        "Drew ₹1,000 from Ops for Project: Shahqa kitchen",
+                        "Drew ₹1,000 from Ops for Project: Second kitchen",
+                    ),
                 ),
                 "openingCash": 5000,
             },
@@ -204,6 +241,17 @@ async def _project(client: httpx.AsyncClient, owner: Account, key: str, name: st
     ):
         sent = await client.post(url, headers=owner.headers, json=body)
         assert sent.status_code in (200, 201), (url, sent.text)
+    [channel] = [
+        c
+        for c in (await client.get("/v1/team/channels", headers=owner.headers)).json()
+        if c["topic"] == f"Auto-created for project: {name}"
+    ]
+    said = await client.post(
+        f"/v1/team/spaces/{channel['id']}/messages",
+        headers={**owner.headers, "Idempotency-Key": f"say-{key}"},
+        json={"body": "Kavya rang"},
+    )
+    assert said.status_code == 201, said.text
 
 
 async def _project_texts(
@@ -233,6 +281,23 @@ async def _project_texts(
         "changes": await kept("project_change_requests", "description"),
         "hours": await kept("project_timesheets", "note"),
         "entries": [e["body"] for e in await get(f"project-timelines/{key}/entries")],
+        "channel": [
+            (c["name"], c["topic"], c["lastMessagePreview"])
+            for c in await get("team/channels")
+            if c["topic"].startswith("Auto-created for project") and project["name"] in c["topic"]
+        ],
+        "budget": [
+            row[0]
+            for row in (
+                await _sql(
+                    engine,
+                    "SELECT string_agg(note, '|' ORDER BY id) FROM finance_budget_movements"
+                    " WHERE tenant_id = :t AND note LIKE :n",
+                    t=owner.tenant_id,
+                    n=f"%{project['name']}",
+                ),
+            )
+        ],
     }
 
 
@@ -259,8 +324,16 @@ async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_ca
         assert booked.status_code == 201, booked.text
     # A colleague who shares her first name closes the projects, and stays named for it.
     await _sql(admin_engine, "UPDATE users SET name = 'Kavya Menon' WHERE id = :u", u=owner.user_id)
+    line = await client.post("/v1/finance/budget-lines", headers=owner.headers, json=LINE)
+    assert line.status_code == 201, line.text
     for key, name in (("p-1", "Shahqa kitchen"), ("p-2", "Second kitchen")):
         await _project(client, owner, key, name)
+        drawn = await client.post(
+            "/v1/finance/budget-lines/line-ops/draws",
+            headers={**owner.headers, "Idempotency-Key": f"draw-{key}"},
+            json={"amount_paise": 100000, "note": f"Project: {name}", "booked_on": "2026-12-01"},
+        )
+        assert drawn.status_code == 201, drawn.text
     before = await _project_texts(client, owner, admin_engine, "p-2")
     old = _stores(str(hers), str(twins))
     for key, data in old.items():
@@ -271,10 +344,10 @@ async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_ca
     )
     export = await client.get(f"/v1/privacy/requests/{access['id']}/export", headers=owner.headers)
     held = export.json()["data"]["workspaceRecords"]
-    assert {"kept_in": "renewals", "customerName": "Kavya Shahqa"} in held and len(held) == 9
+    assert {"kept_in": "renewals", "customerName": "Kavya Shahqa"} in held and len(held) == 11
 
     counted = await _erase(client, owner, hers, "kavya@example.in")
-    assert counted["workspace_records"] == 9 and counted["support_tickets"] == 1
+    assert counted["workspace_records"] == 11 and counted["support_tickets"] == 1
     cleared = {key: await _read(client, owner, key) for key in old}
     for key, now in cleared.items():
         her_rows, other_rows = _split(now["data"])
@@ -293,6 +366,10 @@ async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_ca
         "tasks": [f"Ring {ERASED} on {ERASED}"],
         "changes": f"{ERASED} wants a lamp",
         "hours": f"At {ERASED}'s",
+        "channel": [
+            ("erased-kitchen", f"Auto-created for project: {ERASED} kitchen", f"{ERASED} rang")
+        ],
+        "budget": [f"Project: {ERASED} kitchen"],
         "entries": [
             f"{ERASED} asked for blue",
             f"milestone: Fit {ERASED}'s tiles is done",
@@ -306,6 +383,19 @@ async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_ca
         stale = deepcopy(data)
         her_rows, other_rows = _split(stale)
         next(iter(other_rows.values()))["note"] = "changed since"
+        if key == "janus.projects.v1":
+            # It approves her change again: a new plan version and trail line, made from its copy.
+            made = {"projectId": "p-1", "by": "Kavya Menon"}
+            stale["state"]["versions"].append(
+                {"id": "v-9", "note": "Kavya Shahqa wants a lamp", **made}
+            )
+            stale["state"]["trail"].append(
+                {
+                    "id": "l-9",
+                    "by": "Kavya Menon",
+                    "text": "Approved change for Shahqa kitchen: Kavya Shahqa wants a lamp",
+                }
+            )
         if key == CRM:
             her_rows["tickets"]["status"] = "resolved"
             stale["state"]["activities"].append(
@@ -322,6 +412,24 @@ async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_ca
         assert read["data"] == answered["data"], key
         assert not _hers(json.dumps(_split(read["data"])[0])), key
         assert _split(read["data"])[1] == other_rows, key
+        if key == "janus.projects.v1":
+            new = sorted(
+                (r for rows in read["data"]["state"].values() for r in rows if r["id"][-1] == "9"),
+                key=lambda r: r["id"],
+            )
+            assert new == [
+                {
+                    "id": "l-9",
+                    "by": "Kavya Menon",
+                    "text": f"Approved change for {ERASED} kitchen: {ERASED} wants a lamp",
+                },
+                {
+                    "id": "v-9",
+                    "note": f"{ERASED} wants a lamp",
+                    "projectId": "p-1",
+                    "by": "Kavya Menon",
+                },
+            ]
     lists = (await _read(client, owner, CRM))["data"]["state"]
     assert lists["tickets"][0]["status"] == "resolved"
     assert lists["messages"][0]["attachments"] == []
@@ -440,3 +548,28 @@ def test_what_was_erased_stays_erased_whatever_a_save_sends() -> None:
     rows = keep_erased(CRM, stored, deepcopy(sent))["state"]["tickets"]
     assert rows[1] == stored["state"]["tickets"][0]
     assert [rows[0], rows[2]] == [sent["state"]["tickets"][0], sent["state"]["tickets"][2]]
+
+
+def test_what_a_stale_save_still_says_about_her_is_not_written_anew() -> None:
+    stored = {
+        "state": {
+            "customers": [{"id": "cm-1", "contactName": ERASED, "contactPhone": ERASED}],
+            "trail": [{"id": "t-1", "by": "Owner", "text": "Added Ravi Kumarqa"}],
+        }
+    }
+    sent = deepcopy(stored)
+    sent["state"]["customers"][0] |= {"contactName": "Kavya Shahqa", "contactPhone": "90000 01101"}
+    sent["state"]["trail"] += [
+        {"id": "t-2", "by": "Kavya Menon", "text": "Rang Kavya Shahqa on +91 90000-01101"},
+        {"id": "t-3", "by": "Owner", "text": "Rang Ravi Kumarqa"},
+    ]
+    kept = keep_erased("janus.finance.v1", stored, sent)["state"]
+    assert kept["customers"] == stored["state"]["customers"]
+    assert kept["trail"] == [
+        stored["state"]["trail"][0],
+        # A colleague's name is who did it, and stays.
+        {"id": "t-2", "by": "Kavya Menon", "text": f"Rang {ERASED} on {ERASED}"},
+        {"id": "t-3", "by": "Owner", "text": "Rang Ravi Kumarqa"},
+    ]
+    # A save that sends nothing erased changes nothing.
+    assert keep_erased("janus.finance.v1", sent, deepcopy(sent)) == sent
