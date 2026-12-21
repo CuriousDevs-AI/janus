@@ -112,6 +112,74 @@ export async function refreshProjectRecords(): Promise<void> {
   }));
 }
 
+/** A project change request as the server keeps it. */
+export interface ServerChange {
+  id: string;
+  project_key: string;
+  description: string;
+  budget_change: string;
+  day_change: number;
+  status: "pending" | "approved" | "rejected";
+  requested_by_name: string;
+  decided_by_name: string | null;
+}
+
+function notOnServer(error: unknown): never {
+  if (error instanceof APIError && error.status === 404 && error.code === "not_found") throw new Error("This project is not on the server yet. Open Projects again while connected so it is copied there, then send the change.");
+  throw error;
+}
+
+/** Asks for a change to a project's budget or end date. The server keeps it, and someone else decides it there. */
+export async function sendProjectChange(projectId: string, change: { description: string; budgetChange: number; dayChange: number }): Promise<ServerChange> {
+  try {
+    return await api<ServerChange>(`/project-records/${encodeURIComponent(projectId)}/changes`, {
+      method: "POST",
+      body: JSON.stringify({ description: change.description, budget_change: change.budgetChange.toFixed(2), day_change: Math.trunc(change.dayChange) }),
+    });
+  } catch (error) {
+    notOnServer(error);
+  }
+}
+
+/** Approves or rejects a change on the server, which moves the project's budget and end date when it is approved. */
+export async function decideProjectChange(projectId: string, serverId: string, approve: boolean): Promise<ServerChange> {
+  return api<ServerChange>(`/project-records/${encodeURIComponent(projectId)}/changes/${encodeURIComponent(serverId)}/decision`, {
+    method: "POST",
+    body: JSON.stringify({ approve }),
+  });
+}
+
+/**
+ * Brings the company's change requests from the server into the screen data, so changes asked for or decided
+ * elsewhere show here. A change this person asked for before changes were saved on the server is sent there now,
+ * as theirs; one someone else asked for waits for them.
+ */
+export async function refreshProjectChanges(me: string): Promise<void> {
+  const { useProjectsStore } = await import("@/lib/stores/projects-store");
+  const known = new Set((await api<{ external_key: string }[]>("/project-records")).map((record) => record.external_key));
+  for (const change of useProjectsStore.getState().changes) {
+    if (change.serverId || change.status !== "pending" || change.requestedBy !== me || !known.has(change.projectId)) continue;
+    const saved = await sendProjectChange(change.projectId, change);
+    useProjectsStore.setState((state) => ({ changes: state.changes.map((c) => (c.id === change.id ? { ...c, serverId: saved.id } : c)) }));
+  }
+  const rows = await api<ServerChange[]>("/project-records/changes");
+  useProjectsStore.setState((state) => {
+    const local = new Map(state.changes.filter((c) => c.serverId).map((c) => [c.serverId, c]));
+    const fromServer = rows.map((row) => ({
+      id: local.get(row.id)?.id ?? `chg-${row.id}`,
+      serverId: row.id,
+      projectId: row.project_key,
+      description: row.description,
+      budgetChange: Number(row.budget_change),
+      dayChange: row.day_change,
+      status: row.status,
+      requestedBy: row.requested_by_name,
+      decidedBy: row.decided_by_name ?? undefined,
+    }));
+    return { changes: [...fromServer, ...state.changes.filter((c) => !c.serverId)] };
+  });
+}
+
 /** Mirrors a new milestone of a project that has a server record. A project without one is skipped quietly. */
 export async function mirrorMilestone(
   projectId: string,

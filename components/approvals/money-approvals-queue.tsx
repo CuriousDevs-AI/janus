@@ -12,6 +12,7 @@ import { approveFundRequest, rejectFundRequest } from "@/lib/finance/fund-record
 import { useFinanceStore } from "@/lib/stores/finance-store";
 import { useOperationsStore } from "@/lib/stores/operations-store";
 import { useProjectsStore } from "@/lib/stores/projects-store";
+import { refreshProjectChanges } from "@/lib/projects/project-records";
 import { formatMoney } from "@/lib/format";
 
 /**
@@ -46,6 +47,10 @@ export function MoneyApprovalsQueue() {
   const changes = useProjectsStore((state) => state.changes);
   const projects = useProjectsStore((state) => state.projects);
   const decideChange = useProjectsStore((state) => state.decideChange);
+  // Project changes are kept on the server; those asked for on another screen are listed here too.
+  React.useEffect(() => {
+    refreshProjectChanges(me).catch(() => { /* without Projects access, or offline, the list stays as it is */ });
+  }, [me]);
 
   const queue: QueueItem[] = [
     ...fundRequests

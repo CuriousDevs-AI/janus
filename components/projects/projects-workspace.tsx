@@ -22,7 +22,7 @@ import { TimelineView } from "@/components/projects/project-timeline";
 import { archiveProjectTimeline, describeUnmatched, syncProjectTimeline } from "@/lib/projects/timeline-sync";
 import { projectPersonRefs } from "@/lib/projects/timeline-team";
 import { repairMissingProjects } from "@/lib/projects/project-records";
-import { mirrorMilestone, mirrorMilestoneStatus, mirrorNewProject, mirrorTask, mirrorTaskStatus, refreshMilestones, refreshProjectRecords, refreshTasks, setProjectRecordStatus } from "@/lib/projects/project-records";
+import { mirrorMilestone, mirrorMilestoneStatus, mirrorNewProject, mirrorTask, mirrorTaskStatus, refreshMilestones, refreshProjectChanges, refreshProjectRecords, refreshTasks, setProjectRecordStatus } from "@/lib/projects/project-records";
 import { message } from "@/lib/api/client";
 import { formatMoney } from "@/lib/format";
 import { ownValue } from "@/lib/utils";
@@ -623,6 +623,19 @@ function ChangesView({ me }: { me: string }) {
   const [description, setDescription] = React.useState("");
   const [budgetChange, setBudgetChange] = React.useState("0");
   const [dayChange, setDayChange] = React.useState("0");
+  const [busy, setBusy] = React.useState(false);
+  // The server keeps the changes: those asked for or decided elsewhere show here too.
+  React.useEffect(() => {
+    refreshProjectChanges(me).catch(() => { /* the screen keeps its own copy if the server cannot be reached */ });
+  }, [me]);
+  async function run(work: Promise<string | null>, success: string) {
+    setBusy(true);
+    const problem = await work;
+    setBusy(false);
+    if (problem) toast.error(problem);
+    else toast.success(success);
+    return !problem;
+  }
 
   return (
     <>
@@ -651,7 +664,7 @@ function ChangesView({ me }: { me: string }) {
             <Input aria-label="Budget change" type="number" value={budgetChange} onChange={(e) => setBudgetChange(e.target.value)} />
             <Input aria-label="Days change" type="number" value={dayChange} onChange={(e) => setDayChange(e.target.value)} />
           </div>
-          <Button className="w-fit" disabled={!projectId || description.trim().length < 5} onClick={() => { const p = requestChange({ projectId, description, budgetChange: Number(budgetChange), dayChange: Number(dayChange) }, me); if (p) return toast.error(p); toast.success("Change request sent"); setDescription(""); }}>Send request</Button>
+          <Button className="w-fit" disabled={busy || !projectId || description.trim().length < 5} onClick={async () => { if (await run(requestChange({ projectId, description, budgetChange: Number(budgetChange), dayChange: Number(dayChange) }, me), "Change request sent")) setDescription(""); }}>Send request</Button>
         </CardContent>
       </Card>
       <Card>
@@ -662,7 +675,7 @@ function ChangesView({ me }: { me: string }) {
             return (
               <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 last:border-0">
                 <span>{project?.name} · {c.description} · budget {c.budgetChange >= 0 ? "+" : ""}{money(c.budgetChange)} · {c.dayChange >= 0 ? "+" : ""}{c.dayChange} days · by {c.requestedBy}</span>
-                {c.status === "pending" ? <span className="flex gap-1"><Button size="sm" variant="secondary" onClick={() => { const p = decide(c.id, true, me); if (p) toast.error(p); else toast.success("Change approved"); }}>Approve</Button><Button size="sm" variant="ghost" onClick={() => { const p = decide(c.id, false, me); if (p) toast.error(p); else toast.success("Change rejected"); }}>Reject</Button></span> : <Badge variant={c.status === "approved" ? "success" : "danger"}>{c.status}</Badge>}
+                {c.status === "pending" ? <span className="flex gap-1"><Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(decide(c.id, true, me), "Change approved")}>Approve</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(decide(c.id, false, me), "Change rejected")}>Reject</Button></span> : <Badge variant={c.status === "approved" ? "success" : "danger"}>{c.status}</Badge>}
               </div>
             );
           })}

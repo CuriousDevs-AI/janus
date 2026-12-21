@@ -72,6 +72,9 @@ async def test_a_change_is_decided_by_someone_else_once(
     assert requested.status_code == 201, requested.text
     change_id = requested.json()["id"]
     assert requested.json()["status"] == "pending"
+    asked_by = requested.json()["requested_by_name"]
+    decided_by = (await client.get("/v1/me", headers=second)).json()["user"]["name"]
+    assert asked_by and decided_by and asked_by != decided_by
 
     own = await client.post(
         f"/v1/project-records/prj-300/changes/{change_id}/decision",
@@ -86,12 +89,43 @@ async def test_a_change_is_decided_by_someone_else_once(
         json={"approve": True},
     )
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
+    # Approving moves the project's plan, so the screens read it back from the server.
+    [record] = (await client.get("/v1/project-records", headers=owner.headers)).json()
+    assert (record["budget"], record["end_on"]) == ("82000.00", "2026-11-22")
+    listed = (await client.get("/v1/project-records/changes", headers=owner.headers)).json()
+    assert [
+        (c["id"], c["project_key"], c["status"], c["requested_by_name"], c["decided_by_name"])
+        for c in listed
+    ] == [(change_id, "prj-300", "approved", asked_by, decided_by)]
     again = await client.post(
         f"/v1/project-records/prj-300/changes/{change_id}/decision",
         headers=second,
         json={"approve": False},
     )
     assert again.status_code == 409
+
+
+async def test_a_change_cannot_end_a_project_before_it_starts(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner, second, _ = await _setup(client, mailbox)
+    url = "/v1/project-records/prj-300/changes"
+    cut = {"description": "Cut it short", "budget_change": "-90000", "day_change": -60}
+    requested = await client.post(url, headers=owner.headers, json=cut)
+    refused = await client.post(
+        f"{url}/{requested.json()['id']}/decision", headers=second, json={"approve": True}
+    )
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "ends_before_start"
+    smaller = await client.post(url, headers=owner.headers, json={**cut, "day_change": -5})
+    approved = await client.post(
+        f"{url}/{smaller.json()['id']}/decision", headers=second, json={"approve": True}
+    )
+    assert approved.status_code == 200
+    [record] = (await client.get("/v1/project-records", headers=owner.headers)).json()
+    # The budget does not go below nothing.
+    assert (record["budget"], record["end_on"]) == ("0.00", "2026-11-15")
+    pending = (await client.get("/v1/project-records/changes", headers=owner.headers)).json()
+    assert [c["status"] for c in pending] == ["approved", "pending"]
 
 
 async def test_effort_needs_project_rights_and_stays_in_the_company(

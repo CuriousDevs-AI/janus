@@ -1,24 +1,27 @@
 """Typed hours, allocations and change requests for a project record.
 
 Logging hours needs projects:manage or the person's own hours. Allocations and change decisions need
-projects:manage. A change cannot be decided by the person who asked for it. Hours are capped at
-12 a day per person, across all projects.
+projects:manage. A change cannot be decided by the person who asked for it, and approving one
+moves the project's budget and end date. Hours are capped at 12 a day per person, across all
+projects.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from janus_api.audit import service as audit
+from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.org import service as org_service
 from janus_api.projects.effort_models import ProjectAllocation, ProjectChange, ProjectTimesheet
+from janus_api.projects.models import Project
 from janus_api.projects.planning import _project
 from janus_api.timeline.service import record_event
 
@@ -58,12 +61,15 @@ class ChangeCreate(BaseModel):
 
 class ChangeOut(BaseModel):
     id: str
+    project_key: str
     description: str
     budget_change: Decimal
     day_change: int
     status: str
     requested_by: str
+    requested_by_name: str
     decided_by: str | None
+    decided_by_name: str | None
 
 
 class ChangeDecision(BaseModel):
@@ -80,16 +86,50 @@ async def _active_user(db: Db, tenant_id: int, user_id: str) -> int:
     return value
 
 
-def _change_out(row: ProjectChange) -> ChangeOut:
+async def _change_out(db: Db, row: ProjectChange, project_key: str) -> ChangeOut:
+    ids = {row.requested_by, row.decided_by or row.requested_by}
+    rows = await db.execute(select(User.id, User.name).where(User.id.in_(ids)))
+    names: dict[int, str] = {user_id: name for user_id, name in rows.all()}
+    return _change_row(row, project_key, names)
+
+
+def _change_row(row: ProjectChange, project_key: str, names: dict[int, str]) -> ChangeOut:
     return ChangeOut(
         id=str(row.id),
+        project_key=project_key,
         description=row.description,
         budget_change=row.budget_change,
         day_change=row.day_change,
         status=row.status,
         requested_by=str(row.requested_by),
+        requested_by_name=names.get(row.requested_by, ""),
         decided_by=str(row.decided_by) if row.decided_by else None,
+        decided_by_name=names.get(row.decided_by) if row.decided_by else None,
     )
+
+
+@router.get("/changes", response_model=list[ChangeOut])
+async def list_changes(
+    actor: Manage, db: Db, limit: int = Query(default=200, ge=1, le=500)
+) -> list[ChangeOut]:
+    """The company's latest change requests, newest first, with who asked and who decided."""
+    requester = User.__table__.alias("requester")
+    decider = User.__table__.alias("decider")
+    rows = await db.execute(
+        select(ProjectChange, Project.external_key, requester.c.name, decider.c.name)
+        .join(Project, Project.id == ProjectChange.project_id)
+        .join(requester, requester.c.id == ProjectChange.requested_by)
+        .outerjoin(decider, decider.c.id == ProjectChange.decided_by)
+        .where(ProjectChange.tenant_id == actor.session.tenant_id)
+        .order_by(ProjectChange.id.desc())
+        .limit(limit)
+    )
+    return [
+        _change_row(
+            row, key, {row.requested_by: asked, **({row.decided_by: decided} if decided else {})}
+        )
+        for row, key, asked, decided in rows.all()
+    ]
 
 
 @router.post("/{project_key}/hours", response_model=TimesheetOut, status_code=201)
@@ -189,7 +229,7 @@ async def request_change(
         ip=request_ip(request),
         details={"project_key": project_key, "change_id": row.id},
     )
-    return _change_out(row)
+    return await _change_out(db, row, project_key)
 
 
 @router.post("/{project_key}/changes/{change_id}/decision", response_model=ChangeOut)
@@ -203,10 +243,11 @@ async def decide_change(
 ) -> ChangeOut:
     tenant_id = actor.session.tenant_id
     project = await _project(db, tenant_id, project_key)
+    # Locked, so two people deciding at once cannot both move the budget.
     row = await db.scalar(
-        select(ProjectChange).where(
-            ProjectChange.project_id == project.id, ProjectChange.id == change_id
-        )
+        select(ProjectChange)
+        .where(ProjectChange.project_id == project.id, ProjectChange.id == change_id)
+        .with_for_update()
     )
     if row is None:
         raise ApiError("not_found", "Change request not found.", 404)
@@ -214,6 +255,15 @@ async def decide_change(
         raise ApiError("decided", "This change has already been decided.", 409)
     if row.requested_by == actor.user.id:
         raise ApiError("self_decision", "The person who asked for a change cannot decide it.", 403)
+    if data.approve:
+        await db.refresh(project, with_for_update=True)
+        end_on = project.end_on + timedelta(days=row.day_change)
+        if end_on < project.start_on:
+            raise ApiError(
+                "ends_before_start", "This change would end the project before it starts.", 422
+            )
+        project.budget = max(Decimal(0), project.budget + row.budget_change)
+        project.end_on = end_on
     row.status = "approved" if data.approve else "rejected"
     row.decided_by = actor.user.id
     audit.record(
@@ -237,4 +287,4 @@ async def decide_change(
         },
     )
     await db.flush()
-    return _change_out(row)
+    return await _change_out(db, row, project_key)

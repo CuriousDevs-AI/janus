@@ -6,12 +6,14 @@ import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
 import { useFinanceStore } from "@/lib/stores/finance-store";
 import { moveBudget } from "@/lib/finance/finance-records";
+import { decideProjectChange, refreshProjectRecords, sendProjectChange } from "@/lib/projects/project-records";
 import { createInvoice } from "@/lib/finance/invoice-records";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { todayIso } from "@/lib/today";
 import { formatMoney } from "@/lib/format";
+import { message } from "@/lib/api/client";
 
 /**
  * Projects & Delivery (phase 1): projects with a budget drawn from a fund allocation, milestones
@@ -45,7 +47,8 @@ export interface Allocation { id: string; projectId: string; person: string; per
 /** What one hour of a person costs the company. Used for project cost; a person without a rate uses the default. */
 export interface CostRate { person: string; hourlyCost: number }
 export const DEFAULT_HOURLY_COST = 500;
-export interface ChangeRequest { id: string; projectId: string; description: string; budgetChange: number; dayChange: number; status: "pending" | "approved" | "rejected"; requestedBy: string; decidedBy?: string }
+/** A change to a project's plan. `serverId` is its record on the server, which decides it; a change without one was asked for before changes were saved there. */
+export interface ChangeRequest { id: string; serverId?: string; projectId: string; description: string; budgetChange: number; dayChange: number; status: "pending" | "approved" | "rejected"; requestedBy: string; decidedBy?: string }
 
 interface ProjectsState {
   projects: Project[];
@@ -71,8 +74,8 @@ interface ProjectsState {
   resolveDispute: (id: string, by: string) => string | null;
   addTask: (input: Omit<Task, "id" | "status">) => string | null;
   setTaskStatus: (id: string, status: Task["status"]) => void;
-  requestChange: (input: { projectId: string; description: string; budgetChange: number; dayChange: number }, by: string) => string | null;
-  decideChange: (id: string, approve: boolean, by: string) => string | null;
+  requestChange: (input: { projectId: string; description: string; budgetChange: number; dayChange: number }, by: string) => Promise<string | null>;
+  decideChange: (id: string, approve: boolean, by: string) => Promise<string | null>;
   /** Closes a project and hands back the part of its budget the logged hours did not use (plan §8.3AE). */
   closeProject: (id: string, by: string) => Promise<string | null>;
 }
@@ -247,9 +250,16 @@ export const useProjectsStore = create<ProjectsState>()(
         return null;
       },
       setTaskStatus: (id, status) => set((state) => ({ tasks: state.tasks.map((t) => t.id === id ? { ...t, status } : t) })),
-      requestChange: (input, by) => {
+      requestChange: async (input, by) => {
         if (input.description.trim().length < 5) return "Describe the change.";
-        set((state) => ({ changes: [{ id: `chg-${Date.now()}`, status: "pending", requestedBy: by, ...input, description: input.description.trim() }, ...state.changes] }));
+        // The server keeps the change, so it is counted and decided there, and reaches every screen.
+        let saved;
+        try {
+          saved = await sendProjectChange(input.projectId, { ...input, description: input.description.trim() });
+        } catch (error: unknown) {
+          return message(error);
+        }
+        set((state) => ({ changes: [{ id: `chg-${saved.id}`, serverId: saved.id, status: "pending", requestedBy: saved.requested_by_name || by, ...input, description: saved.description }, ...state.changes] }));
         return null;
       },
       closeProject: async (id, by) => {
@@ -286,10 +296,16 @@ export const useProjectsStore = create<ProjectsState>()(
         }));
         return null;
       },
-      decideChange: (id, approve, by) => {
+      decideChange: async (id, approve, by) => {
         const change = get().changes.find((c) => c.id === id);
         if (!change) return "Change request not found.";
         if (change.requestedBy === by) return "The person who asked for the change cannot approve it.";
+        if (!change.serverId) return `This change was asked for before changes were saved on the server. ${change.requestedBy} can send it again from Projects, then it can be decided.`;
+        try {
+          await decideProjectChange(change.projectId, change.serverId, approve);
+        } catch (error: unknown) {
+          return message(error);
+        }
         const project = get().projects.find((p) => p.id === change.projectId);
         const earlier = get().versions.filter((v) => v.projectId === change.projectId);
         // The first approved change keeps the plan as it was before it, so the original is never lost.
@@ -306,6 +322,8 @@ export const useProjectsStore = create<ProjectsState>()(
           changes: state.changes.map((c) => c.id === id ? { ...c, status: approve ? "approved" : "rejected", decidedBy: by } : c),
           projects: approve ? state.projects.map((p) => p.id === change.projectId ? { ...p, budget: Math.max(0, p.budget + change.budgetChange), end: addDays(p.end, change.dayChange) } : p) : state.projects,
         }));
+        // The server moved the plan too; its figures are the ones kept.
+        if (approve) void refreshProjectRecords().catch(() => { /* the screen keeps the figures it worked out */ });
         return null;
       },
     }),
