@@ -24,6 +24,8 @@ class Rule:
     # Fields the decider may change, and the statuses they may set.
     decider_fields: tuple[str, ...] = ()
     decider_statuses: tuple[str, ...] = ()
+    # The decider may change it only while its status is one of these (None: in any status).
+    decider_while: tuple[str, ...] | None = None
     # The decider may create it for someone who reports to them, with these values.
     decider_creates: dict[str, tuple[str, ...]] | None = None
     # A map entry's fields sit under "value"; the rule's fields refer to those.
@@ -33,13 +35,15 @@ class Rule:
 
 
 RULES: dict[str, Rule] = {
-    # A claim goes to the manager first, or straight to HR when the person has no manager.
+    # A claim goes to the manager first, or straight to HR when the person has no manager. Once
+    # it is with HR, or decided, the manager's step is over.
     "expense": Rule(
         asker_creates={"status": ("manager_review", "hr_review", "submitted")},
         asker_fields=ALL,
         asker_while=("submitted", "manager_review", "hr_review"),
         decider_fields=("status", "approverName", "approvedById"),
         decider_statuses=("manager_review", "hr_review", "approved", "rejected"),
+        decider_while=("submitted", "manager_review"),
     ),
     "expense_evidence": Rule(asker_creates={}, asker_fields=ALL, in_value=True),
     "regularisation": Rule(

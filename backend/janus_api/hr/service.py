@@ -423,6 +423,8 @@ async def _check_personal(
         allowed = rule.decider_fields
         if kind == "onboarding" and old.get("ownerRole") != "manager":
             allowed = ()
+        if rule.decider_while is not None and old_status not in rule.decider_while:
+            allowed = ()
         if not allowed:
             raise ApiError("hr_forbidden", "Only HR can change this.", 403)
         if rule.decider_statuses and status != old_status and status not in rule.decider_statuses:

@@ -38,6 +38,29 @@ async def test_expenses_are_submitted_by_the_person_and_decided_by_their_manager
     ).status_code == 200
 
 
+async def test_a_claim_with_hr_is_decided_by_hr_not_the_manager(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner, ravi, asha, _ = await _company(client, mailbox)
+    claim = {"id": "exp-2", "employeeId": "emp-003", "amount": 800, "status": "manager_review"}
+    assert (await _save(client, asha, "expense", "exp-2", claim)).status_code == 200
+    sent_on = await _save(client, ravi, "expense", "exp-2", {**claim, "status": "hr_review"}, 1)
+    assert sent_on.status_code == 200, sent_on.text
+    for status in ("approved", "rejected", "manager_review"):
+        late = await _save(client, ravi, "expense", "exp-2", {**claim, "status": status}, 2)
+        assert late.status_code == 403, status
+        assert late.json()["error"]["code"] == "hr_forbidden"
+    [kept] = await _get(client, owner.headers, "expense")
+    assert kept["data"]["status"] == "hr_review"
+    decided = await _save(
+        client, owner.headers, "expense", "exp-2", {**claim, "status": "approved"}, 2
+    )
+    assert decided.status_code == 200, decided.text
+    # Decided, it is not the manager's to change back either.
+    undone = await _save(client, ravi, "expense", "exp-2", {**claim, "status": "rejected"}, 3)
+    assert undone.status_code == 403
+
+
 async def test_corrections_can_be_withdrawn_while_they_wait(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
