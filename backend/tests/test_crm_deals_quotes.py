@@ -2,6 +2,7 @@
 per accepted quote, owner change and credit splits (docs/plans/crm-sales-readiness.md)."""
 
 from datetime import date
+from typing import Any
 
 import httpx
 from sqlalchemy import text
@@ -482,6 +483,87 @@ async def test_a_deal_is_invoiced_while_an_invoice_still_bills_it(
     assert await to_bill() == {**billed, "quote": (made.json()["number"], False)}
     await credit(made.json()["id"], made.json()["total_paise"], "credited-cn-3")
     assert await to_bill() == unbilled(made.json()["number"])
+
+
+async def test_a_written_off_invoice_still_bills_its_deal(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """A write-off (bad debt) is not a credit note: the sale was billed and not paid, so the deal
+    stays invoiced on its quote, in Finance's picker and dialog, the uninvoiced list and the
+    Advisor, whether written off in full or after a part credit."""
+    owner = await signup(client, mailbox)
+    second = await accept_new(
+        client, await invite(client, mailbox, owner, "second@example.com", role="owner")
+    )
+    today = date.today().isoformat()
+
+    async def billed_deal(key: str) -> tuple[str, str, dict[str, Any]]:
+        deal_id = await _deal(client, owner, key)
+        await _items(client, owner.headers, deal_id)
+        quote = (
+            await client.post(
+                f"/v1/deals/{deal_id}/quote", headers=owner.headers, json={"sameState": True}
+            )
+        ).json()
+        await client.patch(f"/v1/quotes/{quote['id']}", headers=owner.headers, json=YES)
+        deal = (await client.get(f"/v1/deals/{deal_id}", headers=owner.headers)).json()
+        won = await client.put(
+            f"/v1/deals/{deal_id}",
+            headers=owner.headers,
+            json={**{k: deal[k] for k in ("name", "amount", "version")}, "stage": "won"},
+        )
+        assert won.status_code == 200, won.text
+        made = await client.post(
+            f"/v1/finance/invoices/from-quote/{quote['id']}",
+            headers=owner.headers,
+            json={"invoice_date": today, "due_date": today},
+        )
+        assert made.status_code == 201, made.text
+        return deal_id, quote["id"], made.json()
+
+    async def note(invoice_id: str, kind: str, paise: int, key: str) -> None:
+        raised = await client.post(
+            f"/v1/finance/invoices/{invoice_id}/credit-notes",
+            headers={**owner.headers, "Idempotency-Key": key},
+            json={"amount_paise": paise, "kind": kind, "reason": "Settled", "noted_on": today},
+        )
+        assert raised.status_code == 201, raised.text
+        [pending] = [n["id"] for n in raised.json()["credit_notes"] if n["status"] == "pending"]
+        approved = await client.post(f"/v1/finance/credit-notes/{pending}/approve", headers=second)
+        assert approved.status_code == 200, approved.text
+
+    async def to_bill() -> set[str]:
+        """The deals each screen says are still to bill; every screen must agree."""
+        picker = {
+            d["id"] for d in (await client.get("/v1/finance/deals", headers=owner.headers)).json()
+        }
+        listed = {
+            d["id"]
+            for d in (await client.get("/v1/deals?uninvoiced=true", headers=owner.headers)).json()
+        }
+        assert picker == listed
+        advice = (await client.get("/v1/business/advisor", headers=owner.headers)).json()
+        assert any(f["id"] == "won-not-invoiced" for f in advice["findings"]) is bool(picker)
+        return picker
+
+    written, written_quote, invoice = await billed_deal("written-off-1")
+    await note(invoice["id"], "write-off", invoice["total_paise"], "wo-full")
+    mixed, _, other = await billed_deal("written-off-2")
+    await note(other["id"], "credit", 1000, "wo-part-credit")
+    await note(other["id"], "write-off", other["total_paise"] - 1000, "wo-rest")
+    assert await to_bill() == set()
+    for deal_id in (written, mixed):
+        dialog = (
+            await client.get(f"/v1/finance/invoices?deals={deal_id}", headers=owner.headers)
+        ).json()
+        assert len(dialog) == 1, deal_id
+    shown = (await client.get(f"/v1/quotes/{written_quote}", headers=owner.headers)).json()
+    assert shown["invoiceNumber"] == invoice["number"]
+
+    # A real credit note for all of it still puts the deal back to bill.
+    credited, _, third = await billed_deal("written-off-3")
+    await note(third["id"], "credit", third["total_paise"], "cn-full")
+    assert await to_bill() == {credited}
 
 
 async def test_an_invoice_needs_hsn_codes(client: httpx.AsyncClient, mailbox: Mailbox) -> None:

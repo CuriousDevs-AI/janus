@@ -894,12 +894,14 @@ async def customer_months(
 def invoice_bills() -> ColumnElement[bool]:
     """True where an invoice still bills its deal: approved credit notes do not cover all of it.
     The one meaning of "invoiced" for a deal, on its quote, in CRM's uninvoiced list, Finance's
-    deal picker and the owner's "won, not invoiced"."""
+    deal picker and the owner's "won, not invoiced". A write-off (bad debt) is not counted: the
+    sale was billed, only not paid."""
     credited = (
         select(func.coalesce(func.sum(FinanceCreditNote.amount_paise), 0))
         .where(
             FinanceCreditNote.invoice_id == FinanceInvoice.id,
             FinanceCreditNote.status == "approved",
+            FinanceCreditNote.kind == "credit",
         )
         .scalar_subquery()
     )
