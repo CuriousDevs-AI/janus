@@ -276,12 +276,13 @@ export default function ActivitiesPage() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === "n") { e.preventDefault(); setLogOpen(true); }
+      // Like the New Activity button, only for people who may add one.
+      if (e.key === "n" && canWrite) { e.preventDefault(); setLogOpen(true); }
       if (e.key === "q") { e.preventDefault(); document.getElementById("quick-add")?.focus(); }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [canWrite]);
 
   return (
     <div className="flex h-full flex-col">
