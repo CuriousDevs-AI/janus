@@ -221,11 +221,11 @@ export function ActivityForm({
   const session = useSession();
   const canGive = can(session, "leads:read_team") || can(session, "leads:read_all");
   const [start] = useState(() => inputsOf(activity));
+  const startKind: ActivityKind = activity?.kind ?? "call";
+  const startMode: "log" | "plan" = activity?.completedAt ? "log" : "plan";
 
-  const [kind, setKind] = useState<ActivityKind>(activity?.kind ?? "call");
-  const [mode, setMode] = useState<"log" | "plan">(
-    activity ? (activity.completedAt ? "log" : "plan") : "plan",
-  );
+  const [kind, setKind] = useState<ActivityKind>(startKind);
+  const [mode, setMode] = useState<"log" | "plan">(startMode);
   const [subject, setSubject] = useState(start.subject);
   const [description, setDescription] = useState(start.description);
   const [outcome, setOutcome] = useState(start.outcome);
@@ -322,6 +322,8 @@ export function ActivityForm({
         });
       }
       toast.success(editing ? "Saved" : logging ? `${cfg.label} logged` : `${cfg.label} planned`);
+      setKind(startKind);
+      setMode(startMode);
       setSubject("");
       setDescription("");
       setOutcome("");
