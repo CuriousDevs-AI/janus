@@ -3438,39 +3438,42 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto">
         <DialogHeader><DialogTitle>New invoice</DialogTitle><DialogDescription>GST tax invoice. Choose whether the customer is in the same state.</DialogDescription></DialogHeader>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-customer">Customer</Label><Input id="inv-customer" value={customer} onChange={(e) => setCustomer(e.target.value)} /></div>
-          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-company">Company</Label><Input id="inv-company" value={customerCompany} onChange={(e) => setCustomerCompany(e.target.value)} /></div>
-          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-deal">Won CRM deal (optional)</Label><Input aria-label="Find a won deal" placeholder="Find a deal or customer" value={dealQuery} onChange={(e) => setDealQuery(e.target.value)} /><select id="inv-deal" className={selectClass} value={dealId} onChange={(e) => chooseDeal(e.target.value)}><option value="">None</option>{dealChoices.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}</select></div>
-          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-supply">Place of supply</Label><select id="inv-supply" className={selectClass} value={sameState ? "same" : "other"} onChange={(e) => setSameState(e.target.value === "same")}><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select></div>
-          <div className="flex flex-col gap-1.5"><Label htmlFor="inv-due">Payment due in (days)</Label><Input id="inv-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} /></div>
-        </div>
-        {dealInvoices.length ? (
-          <div role="status" className="rounded-md border border-warning-border bg-warning-muted p-3 text-sm">
-            <p>This deal already has {dealInvoices.map((invoice) => `${invoice.number} (${money(invoice.total_paise / 100)}, ${money(invoice.due_paise / 100)} due)`).join(", ")}.</p>
-            <label className="mt-2 flex items-center gap-1.5 text-xs"><input type="checkbox" checked={againFor === dealId} onChange={(e) => setAgainFor(e.target.checked ? dealId : "")} />Raise another invoice for this deal (a further part or milestone)</label>
+        {/* The fields' own gap between every part, so the item lines do not touch the fields above. */}
+        <div className="flex flex-col gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-customer">Customer</Label><Input id="inv-customer" value={customer} onChange={(e) => setCustomer(e.target.value)} /></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-company">Company</Label><Input id="inv-company" value={customerCompany} onChange={(e) => setCustomerCompany(e.target.value)} /></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-deal">Won CRM deal (optional)</Label><Input aria-label="Find a won deal" placeholder="Find a deal or customer" value={dealQuery} onChange={(e) => setDealQuery(e.target.value)} /><select id="inv-deal" className={selectClass} value={dealId} onChange={(e) => chooseDeal(e.target.value)}><option value="">None</option>{dealChoices.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}</select></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-supply">Place of supply</Label><select id="inv-supply" className={selectClass} value={sameState ? "same" : "other"} onChange={(e) => setSameState(e.target.value === "same")}><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-due">Payment due in (days)</Label><Input id="inv-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} /></div>
           </div>
-        ) : null}
-        <div className="flex flex-col gap-2">
-          {lines.map((line, index) => (
-            <div key={index} className="grid gap-2 sm:grid-cols-[2fr_1fr_0.8fr_1fr_1fr_auto]">
-              <Input aria-label={`Item ${index + 1}`} placeholder="Item" value={line.item} onChange={(e) => update(index, { item: e.target.value })} />
-              <Input aria-label={`HSN ${index + 1}`} placeholder="HSN" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} />
-              <Input aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => update(index, { qty: Number(e.target.value) })} />
-              <Input aria-label={`Rate ${index + 1}`} type="number" min={0} value={line.rate} onChange={(e) => update(index, { rate: Number(e.target.value) })} />
-              <select aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select>
-              <Button variant="ghost" size="sm" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
-              {line.discount ? <p className="text-xs text-muted-foreground sm:col-span-6">Less {money(line.discount)} discount, before GST</p> : null}
+          {dealInvoices.length ? (
+            <div role="status" className="rounded-md border border-warning-border bg-warning-muted p-3 text-sm">
+              <p>This deal already has {dealInvoices.map((invoice) => `${invoice.number} (${money(invoice.total_paise / 100)}, ${money(invoice.due_paise / 100)} due)`).join(", ")}.</p>
+              <label className="mt-2 flex items-center gap-1.5 text-xs"><input type="checkbox" checked={againFor === dealId} onChange={(e) => setAgainFor(e.target.checked ? dealId : "")} />Raise another invoice for this deal (a further part or milestone)</label>
             </div>
-          ))}
-          <Button variant="secondary" size="sm" className="w-fit" onClick={() => setLines((current) => [...current, { item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }])}>Add line</Button>
+          ) : null}
+          <div className="flex flex-col gap-2">
+            {lines.map((line, index) => (
+              <div key={index} className="grid gap-2 sm:grid-cols-[2fr_1fr_0.8fr_1fr_1fr_auto]">
+                <Input aria-label={`Item ${index + 1}`} placeholder="Item" value={line.item} onChange={(e) => update(index, { item: e.target.value })} />
+                <Input aria-label={`HSN ${index + 1}`} placeholder="HSN" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} />
+                <Input aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => update(index, { qty: Number(e.target.value) })} />
+                <Input aria-label={`Rate ${index + 1}`} type="number" min={0} value={line.rate} onChange={(e) => update(index, { rate: Number(e.target.value) })} />
+                <select aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select>
+                <Button variant="ghost" size="sm" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
+                {line.discount ? <p className="text-xs text-muted-foreground sm:col-span-6">Less {money(line.discount)} discount, before GST</p> : null}
+              </div>
+            ))}
+            <Button variant="secondary" size="sm" className="w-fit" onClick={() => setLines((current) => [...current, { item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }])}>Add line</Button>
+          </div>
+          <div className="grid gap-1 rounded-md bg-surface-2 p-3 text-sm tabular-nums">
+            <div className="flex justify-between"><span>Taxable value</span><span>{money(preview.taxable)}</span></div>
+            {sameState ? <><div className="flex justify-between"><span>CGST</span><span>{money(preview.cgst)}</span></div><div className="flex justify-between"><span>SGST</span><span>{money(preview.sgst)}</span></div></> : <div className="flex justify-between"><span>IGST</span><span>{money(preview.igst)}</span></div>}
+            <div className="flex justify-between font-semibold"><span>Total</span><span>{money(preview.total)}</span></div>
+          </div>
+          {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
         </div>
-        <div className="grid gap-1 rounded-md bg-surface-2 p-3 text-sm tabular-nums">
-          <div className="flex justify-between"><span>Taxable value</span><span>{money(preview.taxable)}</span></div>
-          {sameState ? <><div className="flex justify-between"><span>CGST</span><span>{money(preview.cgst)}</span></div><div className="flex justify-between"><span>SGST</span><span>{money(preview.sgst)}</span></div></> : <div className="flex justify-between"><span>IGST</span><span>{money(preview.igst)}</span></div>}
-          <div className="flex justify-between font-semibold"><span>Total</span><span>{money(preview.total)}</span></div>
-        </div>
-        {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
         <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!canCreate} title={canCreate ? undefined : "Needs the billing:manage permission"} onClick={save}>Create invoice</Button></DialogFooter>
       </DialogContent>
     </Dialog>
