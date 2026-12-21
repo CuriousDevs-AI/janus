@@ -100,6 +100,20 @@ async def number(db: AsyncSession, number_id: int | None = None) -> WhatsAppConn
     return row
 
 
+async def managed_number(
+    db: AsyncSession, actor: Actor, number_id: int | None, *, change: bool = True
+) -> WhatsAppConnection:
+    """A number to manage, found as Plugins finds its account (`get_plugin`): outside the
+    person's CRM workspaces it is not found, and with `change` one whose chats are filed in a
+    workspace they are not in is refused."""
+    from janus_api.plugins.service import get_plugin
+
+    row = await number(db, number_id)
+    if row.plugin_connection_id is not None:
+        await get_plugin(db, actor, row.plugin_connection_id, change=change)
+    return row
+
+
 async def connection(db: AsyncSession) -> WhatsAppConnection:
     return await number(db)
 
@@ -153,8 +167,11 @@ async def link_plugin(
 async def configure(
     db: AsyncSession, actor: Actor, data: schemas.ConnectionInput, ip: str
 ) -> schemas.ConnectionOut:
+    from janus_api.plugins.service import check_number
+
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
+    await check_number(db, actor, data.phoneNumberId)
     row = await db.scalar(
         select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == data.phoneNumberId)
     )
@@ -1603,18 +1620,12 @@ async def routing_settings(db: AsyncSession, number_id: int | None = None) -> sc
 async def set_routing(
     db: AsyncSession, actor: Actor, data: schemas.RoutingInput, number_id: int | None = None
 ) -> schemas.RoutingOut:
+    from janus_api.plugins.service import scope_of, validate_crm
+
     tenant_id = actor.session.tenant_id
-    row = await number(db, number_id)
-    if data.crmId is not None:
-        exists = await db.scalar(
-            select(CrmWorkspace.id).where(
-                CrmWorkspace.tenant_id == tenant_id,
-                CrmWorkspace.id == data.crmId,
-                CrmWorkspace.active.is_(True),
-            )
-        )
-        if exists is None:
-            raise ApiError("not_found", "CRM workspace not found.", 404)
+    row = await managed_number(db, actor, number_id)
+    # Chats are filed only in a workspace the person may use (none: the default one).
+    await validate_crm(db, await scope_of(db, actor), data.crmId)
     for user_id in {r.userId for r in data.rules} | (
         {data.fallbackUserId} if data.fallbackUserId else set()
     ):
@@ -1861,7 +1872,7 @@ async def update_number(
     db: AsyncSession, actor: Actor, number_id: int, data: schemas.NumberUpdate
 ) -> schemas.ConnectionOut:
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
-    row = await number(db, number_id)
+    row = await managed_number(db, actor, number_id)
     if data.label is not None:
         row.label = data.label.strip()
     if data.isDefault:
@@ -1884,7 +1895,7 @@ async def disconnect_number(db: AsyncSession, actor: Actor, number_id: int, ip: 
     """Stops sending and receiving on the number. Chats and history stay; it can be connected
     again later with the same id."""
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
-    row = await number(db, number_id)
+    row = await managed_number(db, actor, number_id)
     source = await db.get(SourceConnection, row.connection_id)
     assert source is not None
     source.status = "disconnected"
@@ -1921,7 +1932,7 @@ async def disconnect_number(db: AsyncSession, actor: Actor, number_id: int, ip: 
 
 async def check_health(db: AsyncSession, actor: Actor, number_id: int) -> schemas.ConnectionOut:
     """Asks the provider how the number is doing (quality, daily limit, name approval)."""
-    row = await number(db, number_id)
+    row = await managed_number(db, actor, number_id, change=False)
     health = await providers.get(row.provider).health(providers.account_for(row))
     row.quality_rating = health.quality_rating[:20] or None
     row.messaging_limit = health.messaging_limit[:40] or None
@@ -1972,8 +1983,11 @@ async def embedded_signup(
     subscribes our app to their account (so its webhooks reach Janus), and registers the number
     for the Cloud API unless the business keeps the WhatsApp Business app on it (coexistence),
     where the number is already registered."""
+    from janus_api.plugins.service import check_number
+
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
+    await check_number(db, actor, data.phoneNumberId)
     if not signup_config().enabled:
         raise ApiError("embedded_signup_unavailable", "Connect with Facebook is not set up.", 503)
     s = get_settings()
@@ -2112,6 +2126,8 @@ async def connect_provider(
     """Connects a number that stays on its provider. The key is checked with a real call before
     anything is saved, and where the provider allows it Janus sets its own webhook address there;
     otherwise the address is shown to paste into the provider's dashboard."""
+    from janus_api.plugins.service import check_number
+
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
     provider = providers.get(data.provider)
@@ -2124,6 +2140,7 @@ async def connect_provider(
     if data.apiHost:
         config["api_host"] = providers.check_host(data.provider, data.apiHost)
     phone_id = f"{data.provider}:{digits}"
+    await check_number(db, actor, phone_id)
     supplied = data.webhookSecret.get_secret_value().strip() if data.webhookSecret else ""
     webhook_secret = supplied or random_token()
     account = providers.Account(
@@ -2211,9 +2228,12 @@ async def connect_mailbox(
 ) -> schemas.ConnectionOut:
     """A mailbox as a chat channel. The SMTP login is tried before anything is saved; the reply
     shows the secret address to forward incoming mail to."""
+    from janus_api.plugins.service import check_number
+
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
     address = str(data.address).lower()
+    await check_number(db, actor, f"email:{address}")
     config = {
         "from_address": address,
         "from_name": data.fromName.strip(),

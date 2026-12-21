@@ -3,11 +3,12 @@ from sqlalchemy import Date, and_, cast, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
+from janus_api.auth.service import Actor
 from janus_api.core import calendar as cal
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError, ProcessingError
 from janus_api.core.security import cipher, now, random_token
-from janus_api.core.tenancy import current_tenant
+from janus_api.crm.crm_access import CrmScope
 from janus_api.crm.models import CrmWorkspace, Lead
 from janus_api.crm.service import capture
 from janus_api.org.overview import company_calendar
@@ -88,8 +89,12 @@ def connection_out(
 
 
 async def connection_with_metrics(
-    db: AsyncSession, connection: SourceConnection
+    db: AsyncSession, scope: CrmScope, connection: SourceConnection
 ) -> schemas.ConnectionOut:
+    """The endpoint with its figures, counted in the workspaces this person may use (a shared
+    account's other workspaces are not theirs to see)."""
+    from janus_api.plugins.service import events_in
+
     captured_leads = await db.scalar(
         select(func.count(Lead.id))
         .join(IngestReceipt, Lead.receipt_id == IngestReceipt.id)
@@ -97,6 +102,7 @@ async def connection_with_metrics(
             Lead.tenant_id == connection.tenant_id,
             IngestReceipt.tenant_id == connection.tenant_id,
             IngestReceipt.connection_id == connection.id,
+            *scope.workspace(Lead.crm_id),
         )
     )
     crm_name: str | None = None
@@ -112,10 +118,12 @@ async def connection_with_metrics(
                 RawEvent.received_day == IngestReceipt.received_day,
             ),
         )
+        .outerjoin(Lead, and_(Lead.id == RawEvent.lead_id, Lead.tenant_id == connection.tenant_id))
         .where(
             IngestReceipt.connection_id == connection.id,
             IngestReceipt.tenant_id == connection.tenant_id,
             RawEvent.status == "failed",
+            *events_in(scope),
         )
     )
     last_error_at = await db.scalar(
@@ -127,10 +135,12 @@ async def connection_with_metrics(
                 RawEvent.received_day == IngestReceipt.received_day,
             ),
         )
+        .outerjoin(Lead, and_(Lead.id == RawEvent.lead_id, Lead.tenant_id == connection.tenant_id))
         .where(
             IngestReceipt.connection_id == connection.id,
             IngestReceipt.tenant_id == connection.tenant_id,
             RawEvent.status == "failed",
+            *events_in(scope),
         )
     )
     out = connection_out(
@@ -168,32 +178,38 @@ async def _route_state(db: AsyncSession, connection: SourceConnection) -> tuple[
     return bool(enabled), first.crm_id if first else None
 
 
-async def get_connection(db: AsyncSession, connection_id: int) -> SourceConnection:
-    connection = await db.scalar(
-        select(SourceConnection).where(
-            SourceConnection.id == connection_id,
-            SourceConnection.tenant_id == current_tenant(),
-            # The hidden source behind leads typed in by hand is Janus's own, not a connection.
-            SourceConnection.kind != "manual",
-        )
-    )
-    if connection is None:
-        raise ApiError("not_found", "Source connection not found.", 404)
-    return connection
+async def get_connection(
+    db: AsyncSession, actor: Actor, connection_id: int, *, change: bool = False
+) -> SourceConnection:
+    """A source by id, found as Plugins finds its account: outside the person's CRM workspaces
+    it is not found, and `change` refuses one that also feeds a workspace they are not in."""
+    from janus_api.plugins.service import get_source
+
+    return await get_source(db, actor, connection_id, change=change)
+
+
+async def scope_of(db: AsyncSession, actor: Actor) -> CrmScope:
+    from janus_api.plugins.service import scope_of as plugins_scope
+
+    return await plugins_scope(db, actor)
 
 
 async def list_connections(
-    db: AsyncSession, after_id: int, limit: int
+    db: AsyncSession, actor: Actor, after_id: int, limit: int
 ) -> list[schemas.ConnectionOut]:
+    from janus_api.plugins.service import sources_in
+
+    scope = await scope_of(db, actor)
     return [
-        await connection_with_metrics(db, connection)
+        await connection_with_metrics(db, scope, connection)
         for connection in (
             await db.scalars(
                 select(SourceConnection)
                 .where(
-                    SourceConnection.tenant_id == current_tenant(),
+                    SourceConnection.tenant_id == scope.tenant_id,
                     SourceConnection.id > after_id,
                     SourceConnection.kind != "manual",
+                    *sources_in(scope),
                 )
                 .order_by(SourceConnection.id)
                 .limit(limit)
@@ -202,25 +218,18 @@ async def list_connections(
     ]
 
 
-async def validate_crm_access(db: AsyncSession, tenant_id: int, crm_id: int | None) -> int | None:
-    if crm_id is None:
-        return None
-    crm = await db.scalar(
-        select(CrmWorkspace).where(CrmWorkspace.id == crm_id, CrmWorkspace.tenant_id == tenant_id)
-    )
-    if crm is None:
-        raise ApiError("invalid_crm", "CRM workspace not found or not accessible.", 422)
-    if not crm.active:
-        raise ApiError("invalid_crm", "CRM workspace is not active.", 422)
-    return crm.id
+async def source_metrics(db: AsyncSession, actor: Actor) -> schemas.SourceMetrics:
+    """Lead Sources' totals over the sources, leads and events of the person's workspaces."""
+    from janus_api.plugins.service import events_in, sources_in
 
-
-async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetrics:
+    scope = await scope_of(db, actor)
+    tenant_id = scope.tenant_id
     connections = (
         await db.scalars(
             select(SourceConnection).where(
                 SourceConnection.tenant_id == tenant_id,
                 SourceConnection.kind != "manual",
+                *sources_in(scope),
             )
         )
     ).all()
@@ -243,6 +252,7 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
             Lead.tenant_id == tenant_id,
             IngestReceipt.tenant_id == tenant_id,
             IngestReceipt.connection_id.in_(conn_ids),
+            *scope.workspace(Lead.crm_id),
         )
     )
     # "Today" is the company's day, not the server's UTC day.
@@ -256,6 +266,7 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
             IngestReceipt.tenant_id == tenant_id,
             IngestReceipt.connection_id.in_(conn_ids),
             cast(func.timezone(clock.timezone, Lead.created_at), Date) == today,
+            *scope.workspace(Lead.crm_id),
         )
     )
     failed = await db.scalar(
@@ -267,10 +278,12 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
                 RawEvent.received_day == IngestReceipt.received_day,
             ),
         )
+        .outerjoin(Lead, and_(Lead.id == RawEvent.lead_id, Lead.tenant_id == tenant_id))
         .where(
             IngestReceipt.tenant_id == tenant_id,
             IngestReceipt.connection_id.in_(conn_ids),
             RawEvent.status == "failed",
+            *events_in(scope),
         )
     )
     needs_attention = 0
@@ -288,11 +301,15 @@ async def source_metrics(db: AsyncSession, tenant_id: int) -> schemas.SourceMetr
 
 
 async def create_connection(
-    db: AsyncSession, tenant_id: int, user_id: int, data: schemas.ConnectionCreate, ip: str
+    db: AsyncSession, actor: Actor, data: schemas.ConnectionCreate, ip: str
 ) -> schemas.ConnectionSecret:
+    from janus_api.plugins.service import validate_crm
+
+    tenant_id, user_id = actor.session.tenant_id, actor.user.id
     await lock_workspace(db, tenant_id, user_id, "sources:manage")
     validate_settings(data)
-    crm_id = await validate_crm_access(db, tenant_id, data.crmId)
+    # Filed only in a workspace the person may use (no CRM: the default one).
+    crm_id = await validate_crm(db, await scope_of(db, actor), data.crmId)
     secret = random_token() if data.connectionKind == "webhook" else None
     connection = SourceConnection(
         tenant_id=tenant_id,
@@ -326,18 +343,25 @@ async def create_connection(
 
 async def update_connection(
     db: AsyncSession,
-    tenant_id: int,
-    user_id: int,
+    actor: Actor,
     connection_id: int,
     data: schemas.ConnectionUpdate,
     ip: str,
 ) -> schemas.ConnectionOut:
+    from janus_api.plugins.service import validate_crm
+
+    tenant_id, user_id = actor.session.tenant_id, actor.user.id
     await lock_workspace(db, tenant_id, user_id, "sources:manage")
-    connection = await get_connection(db, connection_id)
+    connection = await get_connection(db, actor, connection_id, change=True)
     validate_settings(data)
     if data.connectionKind != connection.kind:
         raise ApiError("invalid_source", "Create a new source to change its connection kind.", 422)
-    crm_id = await validate_crm_access(db, tenant_id, data.crmId)
+    # No CRM keeps the switch where it is.
+    crm_id = (
+        await validate_crm(db, await scope_of(db, actor), data.crmId)
+        if data.crmId is not None
+        else None
+    )
     old_crm_id = connection.crm_id
     connection.name, connection.description, connection.status = (
         data.name,
@@ -368,10 +392,11 @@ async def update_connection(
 
 
 async def rotate_secret(
-    db: AsyncSession, tenant_id: int, user_id: int, connection_id: int, ip: str
+    db: AsyncSession, actor: Actor, connection_id: int, ip: str
 ) -> schemas.ConnectionSecret:
+    tenant_id, user_id = actor.session.tenant_id, actor.user.id
     await lock_workspace(db, tenant_id, user_id, "sources:manage")
-    connection = await get_connection(db, connection_id)
+    connection = await get_connection(db, actor, connection_id, change=True)
     if connection.kind != "webhook":
         raise ApiError("invalid_source", "Only webhooks have signing secrets.", 422)
     secret = random_token()
@@ -394,10 +419,9 @@ async def rotate_secret(
     return secret_out(connection, secret)
 
 
-async def test_connection(
-    db: AsyncSession, tenant_id: int, connection_id: int
-) -> schemas.TestResult:
-    connection = await get_connection(db, connection_id)
+async def test_connection(db: AsyncSession, actor: Actor, connection_id: int) -> schemas.TestResult:
+    tenant_id = actor.session.tenant_id
+    connection = await get_connection(db, actor, connection_id)
     checks: list[dict[str, object]] = []
     all_ok = True
 
@@ -476,12 +500,17 @@ async def test_connection(
 
 async def list_events(
     db: AsyncSession,
+    actor: Actor,
     connection_id: int,
     after_id: int,
     limit: int,
     import_id: int | None = None,
 ) -> list[schemas.EventOut]:
-    await get_connection(db, connection_id)
+    """The source's events filed in the person's workspaces (or in none)."""
+    from janus_api.plugins.service import events_in
+
+    connection = await get_connection(db, actor, connection_id)
+    scope = await scope_of(db, actor)
     rows = (
         await db.execute(
             select(IngestReceipt, RawEvent)
@@ -490,8 +519,13 @@ async def list_events(
                 (RawEvent.receipt_id == IngestReceipt.id)
                 & (RawEvent.received_day == IngestReceipt.received_day),
             )
+            .outerjoin(
+                Lead, and_(Lead.id == RawEvent.lead_id, Lead.tenant_id == connection.tenant_id)
+            )
             .where(
+                IngestReceipt.tenant_id == connection.tenant_id,
                 IngestReceipt.connection_id == connection_id,
+                *events_in(scope),
                 IngestReceipt.id > after_id,
                 true() if import_id is None else IngestReceipt.csv_import_id == import_id,
             )
@@ -652,18 +686,24 @@ async def _capture_consent(
 
 
 async def retry_failed_event(
-    db: AsyncSession, tenant_id: int, user_id: int, connection_id: int, event_id: int
+    db: AsyncSession, scope: CrmScope, user_id: int, connection_id: int, event_id: int
 ) -> schemas.EventOut:
+    """Queues a failed event of a source the caller has found for this person again; one filed
+    in a workspace they may not use is not found."""
+    from janus_api.plugins.service import events_in
     from janus_api.worker.models import Job
 
-    await get_connection(db, connection_id)
+    tenant_id = scope.tenant_id
     receipt = await db.get(IngestReceipt, event_id)
     if receipt is None or receipt.connection_id != connection_id:
         raise ApiError("not_found", "Event not found.", 404)
     event = await db.scalar(
-        select(RawEvent).where(
+        select(RawEvent)
+        .outerjoin(Lead, and_(Lead.id == RawEvent.lead_id, Lead.tenant_id == tenant_id))
+        .where(
             RawEvent.receipt_id == receipt.id,
             RawEvent.received_day == receipt.received_day,
+            *events_in(scope),
         )
     )
     if event is None:

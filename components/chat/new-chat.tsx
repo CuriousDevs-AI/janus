@@ -56,7 +56,8 @@ function NewChatDialog({ onClose, onStarted }: { onClose: () => void; onStarted:
   const workspaces = useApi<CrmWorkspace[]>("/crm-workspaces");
   const active = (workspaces.data ?? []).filter((w) => w.active);
   const [workspace, setWorkspace] = useState("");
-  const fallback = routing.data?.crmId ?? active.find((w) => w.isDefault)?.id ?? "";
+  // The number's workspace when this person may use it, else one of theirs.
+  const fallback = (active.find((w) => w.id === routing.data?.crmId) ?? active.find((w) => w.isDefault) ?? active[0])?.id ?? "";
   const crmId = workspace || fallback;
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");

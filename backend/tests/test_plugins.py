@@ -981,3 +981,200 @@ async def test_accounts_and_switches_follow_the_crm_workspaces_a_person_may_use(
     assert off.status_code == 200, off.text
     gone = await call(rohan, "POST", f"connections/{private['id']}/disconnect")
     assert gone.status_code == 204, gone.text
+
+
+async def _desk(
+    client: httpx.AsyncClient, mailbox: Mailbox, owner: Account, exports: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Two people with sources:manage: Rohan is in Exports, Desk is not (Sales is open)."""
+    role = await client.post(
+        "/v1/roles",
+        headers=owner.headers,
+        json={"name": "Lead desk", "permissions": ["sources:manage", "leads:read_own"]},
+    )
+    assert role.status_code == 201, role.text
+    rohan = await accept_new(
+        client, await invite(client, mailbox, owner, "rohan@example.com", "Lead desk")
+    )
+    desk = await accept_new(
+        client, await invite(client, mailbox, owner, "desk@example.com", "Lead desk")
+    )
+    rohan_id = (await client.get("/v1/me", headers=rohan)).json()["user"]["id"]
+    added = await client.post(
+        f"/v1/crm-workspaces/{exports}/members", headers=owner.headers, json={"userId": rohan_id}
+    )
+    assert added.status_code == 201, added.text
+    return rohan, desk
+
+
+async def test_lead_sources_follow_the_crm_workspaces_a_person_may_use(
+    client: httpx.AsyncClient, mailbox: Mailbox, worker: async_sessionmaker[AsyncSession]
+) -> None:
+    """/v1/sources answers as the plugins API: a source outside the person's workspaces is not
+    found, one shared with such a workspace is not changed, nothing is filed there, and the
+    totals count their workspaces only. Leads keep arriving."""
+    owner = await signup(client, mailbox)
+    sales, exports = await crms(client, owner)
+    rohan, desk = await _desk(client, mailbox, owner, exports)
+
+    private = await connect(client, owner, "zapier", crmId=int(exports))
+    rest = await connect(client, owner, "rest_api", crmId=int(exports))
+    shared = await connect(client, owner, "make", crmId=int(sales))
+    both = await client.post(
+        "/v1/plugins/routes",
+        headers=owner.headers,
+        json={"connectionId": int(shared["id"]), "crmId": int(exports)},
+    )
+    assert both.status_code == 201, both.text
+    for n, connection in enumerate((private, shared)):
+        sent = await send(client, connection, {"event_id": f"s{n}", "phone": f"987650000{n}"})
+        assert sent.status_code == 200, sent.text
+    await drain(worker)
+    source = private["endpoint"]["sourceId"]
+    key_source = rest["endpoint"]["sourceId"]
+    shared_source = shared["endpoint"]["sourceId"]
+    event = (await client.get(f"/v1/sources/{source}/events", headers=owner.headers)).json()
+    key = (await client.get(f"/v1/sources/{key_source}/keys", headers=owner.headers)).json()
+    assert len(event) == 1 and len(key) == 1
+
+    async def call(
+        who: dict[str, str], method: str, path: str, body: dict[str, Any] | None = None
+    ) -> httpx.Response:
+        return await client.request(method, f"/v1/sources{path}", headers=who, json=body)
+
+    webhook = {"name": "Renamed", "connectionKind": "webhook", "status": "disconnected"}
+    for method, path, body in [
+        ("GET", f"/{source}", None),
+        ("GET", f"/{source}/events", None),
+        ("POST", f"/{source}/events/{event[0]['id']}/retry", None),
+        ("POST", f"/{source}/test", None),
+        ("PUT", f"/{source}", webhook),
+        ("POST", f"/{source}/rotate-secret", None),
+        ("GET", f"/{source}/imports", None),
+        ("GET", f"/{source}/embed", None),
+        ("GET", f"/{key_source}/keys", None),
+        ("POST", f"/{key_source}/keys", {"name": "Mine", "scopes": ["leads:ingest"]}),
+        ("DELETE", f"/{key_source}/keys/{key[0]['id']}", None),
+    ]:
+        refused = await call(desk, method, path, body)
+        assert refused.status_code == 404, (method, path, refused.text)
+
+    # The list and its totals hold their workspaces only; a shared source counts Sales' lead.
+    listed = {s["id"]: s for s in (await call(desk, "GET", "")).json()}
+    assert set(listed) == {shared_source}
+    assert listed[shared_source]["capturedLeads"] == 1
+    metrics = (await call(desk, "GET", "/metrics")).json()
+    assert (metrics["activeSources"], metrics["totalLeadsCaptured"]) == (1, 1)
+    # The owner's count has both: Exports' own lead, and the shared one filed in both workspaces.
+    owners = (await call(owner.headers, "GET", "/metrics")).json()
+    assert owners["totalLeadsCaptured"] == 3
+
+    # A shared source is read but not changed; nothing new is filed in Exports.
+    assert (await call(desk, "GET", f"/{shared_source}")).status_code == 200
+    for method, path, body in [
+        ("PUT", f"/{shared_source}", {**webhook, "preset": "make"}),
+        ("POST", f"/{shared_source}/rotate-secret", None),
+    ]:
+        refused = await call(desk, method, path, body)
+        assert refused.status_code == 403, (method, path, refused.text)
+        assert refused.json()["error"]["code"] == "shared_connection"
+    made = await call(desk, "POST", "", {"name": "Mine", "crmId": int(exports)})
+    assert made.status_code == 422 and made.json()["error"]["code"] == "invalid_crm"
+    mine = await call(desk, "POST", "", {"name": "Mine", "crmId": int(sales)})
+    assert mine.status_code == 201, mine.text
+    moved = await call(
+        desk, "PUT", f"/{mine.json()['id']}", {**webhook, "status": "connected", "crmId": exports}
+    )
+    assert moved.status_code == 422 and moved.json()["error"]["code"] == "invalid_crm"
+
+    # Exports' sources still take leads; Rohan, in both, manages all of them.
+    sent = await send(client, private, {"event_id": "s9", "phone": "9876500009"})
+    assert sent.status_code == 200, sent.text
+    assert (await call(rohan, "GET", f"/{source}/embed")).status_code == 422
+    made_key = await call(rohan, "POST", f"/{key_source}/keys", {"name": "Rohan's"})
+    assert made_key.status_code == 201, made_key.text
+    renamed = await call(rohan, "PUT", f"/{shared_source}", {**webhook, "preset": "make"})
+    assert renamed.status_code == 200, renamed.text
+
+
+async def test_numbers_are_managed_only_inside_the_crm_workspaces_a_person_may_use(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A WhatsApp number files its chats in one workspace: outside it the number is not found
+    for changes, connecting it again is refused, and its chats are not moved into a workspace
+    the person may not use."""
+    from janus_api.whatsapp import meta
+
+    async def phones(method: str, path: str, token: str, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "data": [
+                {"id": pid, "display_phone_number": f"+91 {pid}", "verified_name": "Shop"}
+                for pid in ("555555555", "666666666")
+            ]
+        }
+
+    monkeypatch.setattr(meta, "request", phones)
+    owner = await signup(client, mailbox)
+    sales, exports = await crms(client, owner)
+    rohan, desk = await _desk(client, mailbox, owner, exports)
+
+    async def number(who: dict[str, str], phone_id: str, label: str) -> httpx.Response:
+        return await client.put(
+            "/v1/whatsapp/connection",
+            headers=who,
+            json={
+                "wabaId": "987654321",
+                "phoneNumberId": phone_id,
+                "accessToken": "number-token-from-meta",
+                "appSecret": "app-secret-of-meta",
+                "label": label,
+            },
+        )
+
+    made = await number(owner.headers, "555555555", "Exports line")
+    assert made.status_code == 200, made.text
+    export_line = made.json()["id"]
+    moved = await client.put(
+        f"/v1/whatsapp/routing?number_id={export_line}",
+        headers=owner.headers,
+        json={"crmId": int(exports)},
+    )
+    assert moved.status_code == 200 and moved.json()["crmId"] == exports, moved.text
+    made = await number(owner.headers, "666666666", "Sales line")
+    assert made.status_code == 200, made.text
+    sales_line = made.json()["id"]
+    body: dict[str, Any] = {"crmId": None}
+
+    numbers = f"/v1/whatsapp/numbers/{export_line}"
+    for method, path, payload in [
+        ("PATCH", numbers, {"label": "Renamed"}),
+        ("PATCH", numbers, {"isDefault": True}),
+        ("DELETE", numbers, None),
+        ("POST", f"{numbers}/health", None),
+        ("PUT", f"/v1/whatsapp/routing?number_id={export_line}", body),
+    ]:
+        refused = await client.request(method, path, headers=desk, json=payload)
+        assert refused.status_code == 404, (method, path, refused.text)
+    again = await number(desk, "555555555", "Mine now")
+    assert again.status_code == 403 and again.json()["error"]["code"] == "shared_connection"
+
+    # Their own workspace's number is theirs to manage, but its chats stay out of Exports.
+    renamed = await client.patch(
+        f"/v1/whatsapp/numbers/{sales_line}", headers=desk, json={"label": "Front desk"}
+    )
+    assert renamed.status_code == 200, renamed.text
+    into = await client.put(
+        f"/v1/whatsapp/routing?number_id={sales_line}",
+        headers=desk,
+        json={**body, "crmId": int(exports)},
+    )
+    assert into.status_code == 422 and into.json()["error"]["code"] == "invalid_crm"
+
+    # Nothing changed on the Exports line; Rohan manages it.
+    kept = (await client.get(numbers.replace(f"/{export_line}", ""), headers=owner.headers)).json()
+    line = next(n for n in kept if n["id"] == export_line)
+    assert (line["label"], line["status"]) == ("Exports line", "available")
+    renamed = await client.patch(numbers, headers=rohan, json={"label": "Exports"})
+    assert renamed.status_code == 200, renamed.text
+    routed = await client.get(f"/v1/whatsapp/routing?number_id={export_line}", headers=rohan)
+    assert routed.json()["crmId"] == exports

@@ -9,6 +9,7 @@ from sqlalchemy import case, delete
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.auth.service import Actor
 from janus_api.core.config import get_settings
 from janus_api.core.deps import request_ip
 from janus_api.core.errors import ApiError
@@ -102,8 +103,8 @@ async def receive(db: AsyncSession, public_key: str, request: Request) -> Receip
         raise
 
 
-async def embed(db: AsyncSession, connection_id: int) -> dict[str, str]:
-    connection = await get_connection(db, connection_id)
+async def embed(db: AsyncSession, actor: Actor, connection_id: int) -> dict[str, str]:
+    connection = await get_connection(db, actor, connection_id)
     if connection.kind != "embed":
         raise ApiError("invalid_source", "Only website sources have an embed form.", 422)
     endpoint = (

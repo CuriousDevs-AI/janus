@@ -19,21 +19,19 @@ AfterId = Annotated[int, Query(ge=0, le=2**63 - 1)]
 async def create(
     data: schemas.ConnectionCreate, actor: SourceManager, db: Db, request: Request
 ) -> schemas.ConnectionSecret:
-    return await service.create_connection(
-        db, actor.session.tenant_id, actor.user.id, data, request_ip(request)
-    )
+    return await service.create_connection(db, actor, data, request_ip(request))
 
 
 @router.get("/sources/metrics", response_model=schemas.SourceMetrics)
 async def metrics(actor: SourceManager, db: Db) -> schemas.SourceMetrics:
-    return await source_metrics(db, actor.session.tenant_id)
+    return await source_metrics(db, actor)
 
 
 @router.get("/sources", response_model=list[schemas.ConnectionOut])
 async def connections(
     actor: SourceManager, db: Db, after_id: AfterId = 0, limit: Limit = 100
 ) -> list[schemas.ConnectionOut]:
-    return await service.list_connections(db, after_id, limit)
+    return await service.list_connections(db, actor, after_id, limit)
 
 
 @router.get("/sources/presets", response_model=list[schemas.PresetOut])
@@ -46,7 +44,9 @@ async def connection(
     connection_id: Identifier, actor: SourceManager, db: Db
 ) -> schemas.ConnectionOut:
     return await service.connection_with_metrics(
-        db, await service.get_connection(db, connection_id)
+        db,
+        await service.scope_of(db, actor),
+        await service.get_connection(db, actor, connection_id),
     )
 
 
@@ -58,23 +58,19 @@ async def update(
     db: Db,
     request: Request,
 ) -> schemas.ConnectionOut:
-    return await service.update_connection(
-        db, actor.session.tenant_id, actor.user.id, connection_id, data, request_ip(request)
-    )
+    return await service.update_connection(db, actor, connection_id, data, request_ip(request))
 
 
 @router.post("/sources/{connection_id}/test", response_model=schemas.TestResult)
 async def test_conn(connection_id: Identifier, actor: SourceManager, db: Db) -> schemas.TestResult:
-    return await service.test_connection(db, actor.session.tenant_id, connection_id)
+    return await service.test_connection(db, actor, connection_id)
 
 
 @router.post("/sources/{connection_id}/rotate-secret", response_model=schemas.ConnectionSecret)
 async def rotate(
     connection_id: Identifier, actor: SourceManager, db: Db, request: Request
 ) -> schemas.ConnectionSecret:
-    return await service.rotate_secret(
-        db, actor.session.tenant_id, actor.user.id, connection_id, request_ip(request)
-    )
+    return await service.rotate_secret(db, actor, connection_id, request_ip(request))
 
 
 @router.get("/sources/{connection_id}/events", response_model=list[schemas.EventOut])
@@ -85,7 +81,7 @@ async def events(
     after_id: AfterId = 0,
     limit: Limit = 100,
 ) -> list[schemas.EventOut]:
-    return await service.list_events(db, connection_id, after_id, limit)
+    return await service.list_events(db, actor, connection_id, after_id, limit)
 
 
 @router.post(
@@ -98,8 +94,9 @@ async def retry_event(
     actor: SourceManager,
     db: Db,
 ) -> schemas.EventOut:
+    await service.get_connection(db, actor, connection_id)
     return await service.retry_failed_event(
-        db, actor.session.tenant_id, actor.user.id, connection_id, event_id
+        db, await service.scope_of(db, actor), actor.user.id, connection_id, event_id
     )
 
 
@@ -118,7 +115,7 @@ async def webhook(public_key: str, request: Request, db: Db) -> JSONResponse:
 
 @router.get("/sources/{connection_id}/embed")
 async def embed(connection_id: Identifier, actor: SourceManager, db: Db) -> dict[str, str]:
-    return await website.embed(db, connection_id)
+    return await website.embed(db, actor, connection_id)
 
 
 @router.options("/ingest/forms/{public_key}", status_code=204)
@@ -146,9 +143,7 @@ async def create_key(
     db: Db,
     request: Request,
 ) -> schemas.ApiKeySecret:
-    return await api_keys.create_key(
-        db, actor.session.tenant_id, actor.user.id, connection_id, data, request_ip(request)
-    )
+    return await api_keys.create_key(db, actor, connection_id, data, request_ip(request))
 
 
 @router.get("/sources/{connection_id}/keys", response_model=list[schemas.ApiKeyOut])
@@ -159,16 +154,14 @@ async def keys(
     after_id: AfterId = 0,
     limit: Limit = 100,
 ) -> list[schemas.ApiKeyOut]:
-    return await api_keys.list_keys(db, connection_id, after_id, limit)
+    return await api_keys.list_keys(db, actor, connection_id, after_id, limit)
 
 
 @router.delete("/sources/{connection_id}/keys/{key_id}", status_code=204)
 async def revoke_key(
     connection_id: Identifier, key_id: Identifier, actor: SourceManager, db: Db, request: Request
 ) -> Response:
-    await api_keys.revoke_key(
-        db, actor.session.tenant_id, actor.user.id, connection_id, key_id, request_ip(request)
-    )
+    await api_keys.revoke_key(db, actor, connection_id, key_id, request_ip(request))
     return Response(status_code=204)
 
 
@@ -208,8 +201,7 @@ async def import_csv(
 ) -> schemas.CsvImportReceipt:
     return await csv_imports.upload(
         db,
-        actor.session.tenant_id,
-        actor.user.id,
+        actor,
         connection_id,
         fileName,
         request,
@@ -225,7 +217,7 @@ async def imports(
     after_id: AfterId = 0,
     limit: Limit = 100,
 ) -> list[schemas.CsvImportOut]:
-    return await csv_imports.list_imports(db, connection_id, after_id, limit)
+    return await csv_imports.list_imports(db, actor, connection_id, after_id, limit)
 
 
 @router.get("/sources/{connection_id}/imports/{import_id}", response_model=schemas.CsvImportOut)
@@ -235,7 +227,7 @@ async def import_status(
     actor: SourceManager,
     db: Db,
 ) -> schemas.CsvImportOut:
-    return await csv_imports.get_import(db, connection_id, import_id)
+    return await csv_imports.get_import(db, actor, connection_id, import_id)
 
 
 @router.get(
@@ -249,4 +241,4 @@ async def import_rows(
     after_id: AfterId = 0,
     limit: Limit = 100,
 ) -> list[schemas.EventOut]:
-    return await csv_imports.list_rows(db, connection_id, import_id, after_id, limit)
+    return await csv_imports.list_rows(db, actor, connection_id, import_id, after_id, limit)

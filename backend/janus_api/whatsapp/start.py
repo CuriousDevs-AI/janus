@@ -81,10 +81,10 @@ async def start(
 
     if data.crmId:
         crm_id = int(data.crmId)
-        # Not found unless it exists and this person may use it.
-        await crm_scope(db, tenant_id, user_id, actor.permissions, crm_id)
     else:
         crm_id = account.crm_id or await ensure_default_crm(db, tenant_id, user_id)
+    # Not found unless it exists and this person may use it, the number's own workspace too.
+    await crm_scope(db, tenant_id, user_id, actor.permissions, crm_id)
 
     # The same lock as every other lead capture, so two people starting a chat with one customer
     # at the same moment get one customer and one lead.

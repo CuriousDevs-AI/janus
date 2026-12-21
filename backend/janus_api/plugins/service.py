@@ -272,11 +272,53 @@ def _visible(scope: CrmScope) -> list[Any]:
     return [or_(routes.where(*inside).exists(), ~routes.exists())]
 
 
-def _events_in(scope: CrmScope) -> list[Any]:
+def events_in(scope: CrmScope) -> list[Any]:
     """Events filed in a workspace in scope (where their lead is now), and those filed in none.
     The query joins Lead."""
     inside = scope.workspace(func.coalesce(Lead.crm_id, RawEvent.crm_id))
     return [or_(RawEvent.result == "not_routed", *inside)] if inside else []
+
+
+def sources_in(scope: CrmScope) -> list[Any]:
+    """Endpoints (/v1/sources) whose account is in scope: the accounts list's rule. One not
+    linked to an account yet follows its own CRM."""
+    inside = _visible(scope)
+    if not inside:
+        return []
+    account = select(PluginConnection.id).where(
+        PluginConnection.id == SourceConnection.plugin_connection_id, *inside
+    )
+    return [
+        or_(
+            account.exists(),
+            and_(
+                SourceConnection.plugin_connection_id.is_(None),
+                *scope.workspace(SourceConnection.crm_id),
+            ),
+        )
+    ]
+
+
+async def get_source(
+    db: AsyncSession, actor: Actor, source_id: int, *, change: bool = False
+) -> SourceConnection:
+    """An endpoint by id, found as its account is (`get_plugin`). Pass `change` before changing
+    it: its account may feed workspaces the person is not in."""
+    scope = await scope_of(db, actor)
+    source = await db.scalar(
+        select(SourceConnection).where(
+            SourceConnection.tenant_id == scope.tenant_id,
+            SourceConnection.id == source_id,
+            # The hidden source behind leads typed in by hand is Janus's own, not a connection.
+            SourceConnection.kind != "manual",
+            *sources_in(scope),
+        )
+    )
+    if source is None:
+        raise ApiError("not_found", "Source connection not found.", 404)
+    if change and source.plugin_connection_id is not None:
+        await check_changeable(db, scope, source.plugin_connection_id)
+    return source
 
 
 async def _routes_in(db: AsyncSession, scope: CrmScope, connection_ids: list[int]) -> set[int]:
@@ -375,7 +417,7 @@ async def _stats(
                 IngestReceipt.tenant_id == tenant_id,
                 IngestReceipt.connection_id.in_(source_ids),
                 RawEvent.received_day >= cast(since, Date),
-                *_events_in(scope),
+                *events_in(scope),
             )
             .group_by(IngestReceipt.connection_id)
         )
@@ -783,9 +825,7 @@ async def connect(
         from janus_api.sources.api_keys import create_key
         from janus_api.sources.schemas import ApiKeyCreate
 
-        made = await create_key(
-            db, tenant_id, user_id, source.id, ApiKeyCreate(name=data.label[:120]), ip
-        )
+        made = await create_key(db, actor, source.id, ApiKeyCreate(name=data.label[:120]), ip)
         secret, secret_kind = made.key, "api_key"
     record(
         db,
@@ -1103,7 +1143,7 @@ async def events(
         .where(
             IngestReceipt.tenant_id == tenant_id,
             IngestReceipt.connection_id.in_(source_ids),
-            *_events_in(scope),
+            *events_in(scope),
         )
         .order_by(IngestReceipt.id.desc())
         .limit(limit)
@@ -1157,7 +1197,7 @@ async def retry(
         .where(
             RawEvent.receipt_id == receipt.id,
             RawEvent.received_day == receipt.received_day,
-            *_events_in(scope),
+            *events_in(scope),
         )
     )
     if event is None:
@@ -1186,7 +1226,7 @@ async def retry(
         )
         await db.flush()
     else:
-        await retry_failed_event(db, tenant_id, actor.user.id, receipt.connection_id, receipt.id)
+        await retry_failed_event(db, scope, actor.user.id, receipt.connection_id, receipt.id)
     rows = await events(db, actor, connection_id, receipt.id + 1, 1)
     return rows[0]
 

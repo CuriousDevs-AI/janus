@@ -5,6 +5,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit.service import record
+from janus_api.auth.service import Actor
 from janus_api.core.errors import ApiError
 from janus_api.core.security import digest, now, random_token
 from janus_api.core.tenancy import set_context
@@ -29,15 +30,12 @@ def key_out(key: ApiKey) -> schemas.ApiKeyOut:
 
 
 async def create_key(
-    db: AsyncSession,
-    tenant_id: int,
-    user_id: int,
-    connection_id: int,
-    data: schemas.ApiKeyCreate,
-    ip: str,
+    db: AsyncSession, actor: Actor, connection_id: int, data: schemas.ApiKeyCreate, ip: str
 ) -> schemas.ApiKeySecret:
+    tenant_id, user_id = actor.session.tenant_id, actor.user.id
     await lock_workspace(db, tenant_id, user_id, "sources:manage")
-    connection = await get_connection(db, connection_id)
+    # A key sends leads to every workspace the account feeds.
+    connection = await get_connection(db, actor, connection_id, change=True)
     if connection.kind != "api_key":
         raise ApiError("invalid_source", "API keys belong to REST API sources.", 422)
     token = "janus_" + random_token()
@@ -64,9 +62,9 @@ async def create_key(
 
 
 async def list_keys(
-    db: AsyncSession, connection_id: int, after_id: int, limit: int
+    db: AsyncSession, actor: Actor, connection_id: int, after_id: int, limit: int
 ) -> list[schemas.ApiKeyOut]:
-    await get_connection(db, connection_id)
+    await get_connection(db, actor, connection_id)
     return [
         key_out(key)
         for key in (
@@ -81,10 +79,11 @@ async def list_keys(
 
 
 async def revoke_key(
-    db: AsyncSession, tenant_id: int, user_id: int, connection_id: int, key_id: int, ip: str
+    db: AsyncSession, actor: Actor, connection_id: int, key_id: int, ip: str
 ) -> None:
+    tenant_id, user_id = actor.session.tenant_id, actor.user.id
     await lock_workspace(db, tenant_id, user_id, "sources:manage")
-    await get_connection(db, connection_id)
+    await get_connection(db, actor, connection_id, change=True)
     key = await db.scalar(
         select(ApiKey)
         .where(ApiKey.id == key_id, ApiKey.connection_id == connection_id)
