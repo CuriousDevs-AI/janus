@@ -22,15 +22,20 @@ export function useCursorPages(resetKey: string) {
   return { after: stack[stack.length - 1], page: stack.length, next, prev, first };
 }
 
-/** "26–50 of 1,240" with Previous and Next. */
+/**
+ * "26–50 of 1,240" with Previous and Next. `before`, when the server says how many rows come
+ * before this page, places the range even after rows on earlier pages have gone.
+ */
 export function ListPager({
   page,
   perPage,
   shown,
   total,
+  before,
   noun,
   onPrev,
   onNext,
+  prevDisabled,
   nextDisabled,
   className,
   children,
@@ -39,15 +44,18 @@ export function ListPager({
   perPage: number;
   shown: number;
   total: number | null;
+  before?: number | null;
   noun: [string, string];
   onPrev: () => void;
   onNext: () => void;
+  prevDisabled?: boolean;
   nextDisabled?: boolean;
   className?: string;
   children?: React.ReactNode;
 }) {
-  const start = shown === 0 ? 0 : (page - 1) * perPage + 1;
-  const end = (page - 1) * perPage + shown;
+  const offset = before ?? (page - 1) * perPage;
+  const start = shown === 0 ? 0 : offset + 1;
+  const end = offset + shown;
   const more = total !== null ? end < total : shown === perPage;
   const word = (total ?? shown) === 1 ? noun[0] : noun[1];
   return (
@@ -59,7 +67,7 @@ export function ListPager({
         </span>
       </div>
       <div className="flex items-center gap-1">
-        <button type="button" disabled={page <= 1} onClick={onPrev} className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground transition-colors enabled:hover:bg-surface-2 enabled:hover:text-foreground disabled:opacity-30">
+        <button type="button" disabled={page <= 1 || prevDisabled} onClick={onPrev} className="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground transition-colors enabled:hover:bg-surface-2 enabled:hover:text-foreground disabled:opacity-30">
           <ChevronLeft className="size-3" /> Previous
         </button>
         <button type="button" disabled={!more || nextDisabled} onClick={onNext} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-muted-foreground transition-colors enabled:hover:bg-surface-2 enabled:hover:text-foreground disabled:opacity-30">

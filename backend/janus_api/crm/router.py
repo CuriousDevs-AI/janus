@@ -1834,11 +1834,13 @@ async def find_entity_duplicates(
     after_id: AfterId = 0,
     limit: Limit = 50,
 ) -> list[schemas.DuplicateGroupOut]:
-    """A page of the groups to merge or dismiss; X-Total-Count says how many in all."""
-    groups, total = await duplicates.find_duplicates(
+    """A page of the groups to merge or dismiss; X-Total-Count says how many in all and
+    X-Before-Count how many come before this page."""
+    groups, total, before = await duplicates.find_duplicates(
         db, actor.session.tenant_id, entity_type, after_id, limit
     )
     response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Before-Count"] = str(before)
     return groups
 
 

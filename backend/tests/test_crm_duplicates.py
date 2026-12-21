@@ -202,17 +202,18 @@ async def test_the_list_is_paged_and_counts_every_waiting_group(
         )
     expected = [str(g) for n, g in enumerate(groups) if n != 1]
 
-    async def page(after: str) -> tuple[list[str], str]:
+    async def page(after: str) -> tuple[list[str], str, str]:
         got = await client.get(
             f"/v1/duplicates/contact?limit=2&after_id={after}", headers=owner.headers
         )
         assert got.status_code == 200, got.text
         assert all(len(g["entities"]) == 2 for g in got.json())
-        return [g["id"] for g in got.json()], got.headers["X-Total-Count"]
+        headers = got.headers
+        return [g["id"] for g in got.json()], headers["X-Total-Count"], headers["X-Before-Count"]
 
-    assert await page("0") == (expected[:2], "4")
-    assert await page(expected[1]) == (expected[2:], "4")
-    assert await page(expected[3]) == ([], "4")
+    assert await page("0") == (expected[:2], "4", "0")
+    assert await page(expected[1]) == (expected[2:], "4", "2")
+    assert await page(expected[3]) == ([], "4", "4")
 
     # Merging one takes it off the list and the total.
     merged = await client.post(
@@ -221,7 +222,10 @@ async def test_the_list_is_paged_and_counts_every_waiting_group(
         json={"winnerId": str(people[0][0])},
     )
     assert merged.status_code == 200, merged.text
-    assert await page("0") == (expected[1:3], "3")
+    assert await page("0") == (expected[1:3], "3", "0")
+    # The second page, from where it began before: one group now comes before it, not two, so it
+    # reads "2–3 of 3" and nothing is left after it.
+    assert await page(expected[1]) == (expected[2:], "3", "1")
 
 
 async def test_new_customers_are_checked_without_anyone_asking(

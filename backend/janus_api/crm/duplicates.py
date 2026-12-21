@@ -1,7 +1,18 @@
 """Duplicate customers: finding them and merging them into one."""
 
-from sqlalchemy import BigInteger, ColumnElement, cast, func, select, text, update
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    cast,
+    distinct,
+    func,
+    select,
+    text,
+    true,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from janus_api.audit.service import record
 from janus_api.core.errors import ApiError
@@ -241,32 +252,35 @@ async def erase_matches(db: AsyncSession, tenant_id: int, contact_ids: frozenset
 def _waiting(tenant_id: int) -> tuple[ColumnElement[bool], ...]:
     """Groups still to merge or dismiss. One whose customers were merged or archived since, so
     that fewer than two are left, is no longer a duplicate."""
-    member = func.json_array_elements_text(DuplicateGroup.entity_ids).column_valued("member")
-    alive = (
-        select(func.count(Contact.id))
+    # One join over every group's customers, grouped once: a count per group in the WHERE made
+    # Postgres scan the company's customers again for each group.
+    g = aliased(DuplicateGroup)
+    member = func.json_array_elements_text(g.entity_ids).table_valued("value").lateral()
+    live = (
+        select(g.id)
+        .join(member, true())
+        .join(Contact, Contact.id == cast(member.c.value, BigInteger))
         .where(
+            g.tenant_id == tenant_id,
+            g.entity_type == "contact",
+            g.status == "pending",
             Contact.tenant_id == tenant_id,
             Contact.archived_at.is_(None),
-            Contact.id.in_(select(cast(member, BigInteger)).correlate(DuplicateGroup)),
         )
-        .correlate(DuplicateGroup)
-        .scalar_subquery()
+        .group_by(g.id)
+        .having(func.count(distinct(Contact.id)) > 1)
     )
-    return (
-        DuplicateGroup.tenant_id == tenant_id,
-        DuplicateGroup.entity_type == "contact",
-        DuplicateGroup.status == "pending",
-        alive > 1,
-    )
+    return (DuplicateGroup.tenant_id == tenant_id, DuplicateGroup.id.in_(live))
 
 
 async def find_duplicates(
     db: AsyncSession, tenant_id: int, entity_type: str, after_id: int, limit: int
-) -> tuple[list[schemas.DuplicateGroupOut], int]:
-    """A page of the groups of customers waiting for someone to merge or dismiss them, and how
-    many wait in all. Only reads: the worker finds them (scan above)."""
+) -> tuple[list[schemas.DuplicateGroupOut], int, int]:
+    """A page of the groups of customers waiting for someone to merge or dismiss them, how many
+    wait in all and how many of those come before this page (groups handled since on earlier
+    pages move the page up). Only reads: the worker finds them (scan above)."""
     if entity_type != "contact":
-        return [], 0
+        return [], 0, 0
     waiting = _waiting(tenant_id)
     groups = (
         await db.scalars(
@@ -276,8 +290,15 @@ async def find_duplicates(
             .limit(limit)
         )
     ).all()
-    total = await db.scalar(select(func.count(DuplicateGroup.id)).where(*waiting))
-    return await _enrich_groups(db, tenant_id, list(groups)), int(total or 0)
+    total, before = (
+        await db.execute(
+            select(
+                func.count(DuplicateGroup.id),
+                func.count(DuplicateGroup.id).filter(DuplicateGroup.id <= after_id),
+            ).where(*waiting)
+        )
+    ).one()
+    return await _enrich_groups(db, tenant_id, list(groups)), int(total), int(before)
 
 
 # Everything that belongs to a customer moves to the one kept, so the person's data export and

@@ -147,9 +147,11 @@ async function bridge(request: NextRequest, context: { params: Promise<{ path: s
       ? new NextResponse(null, { status: upstream.status })
       : NextResponse.json(data, { status: upstream.status });
     response.headers.set("Cache-Control", "no-store");
-    // A paged list's true total, so the page can say "1–25 of 1,240".
-    const total = upstream.headers.get("x-total-count");
-    if (total && /^\d+$/.test(total)) response.headers.set("X-Total-Count", total);
+    // A paged list's true total, and how many come before this page, so the page can say "26–50 of 1,240".
+    for (const name of ["X-Total-Count", "X-Before-Count"]) {
+      const count = upstream.headers.get(name);
+      if (count && /^\d+$/.test(count)) response.headers.set(name, count);
+    }
     if ((upstream.ok && ["auth/logout", "auth/logout-all"].includes(route)) || (route === "auth/refresh" && [401, 403].includes(upstream.status))) {
       response.cookies.set(accessCookie, "", { ...cookieOptions, maxAge: 0 });
       response.cookies.set(refreshCookie, "", { ...cookieOptions, maxAge: 0 });

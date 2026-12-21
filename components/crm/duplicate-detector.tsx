@@ -22,17 +22,24 @@ const MATCH: Record<string, string> = {
 };
 
 const PER_PAGE = 25;
+// How long after the groups change a click on one is not taken as a decision: about a double
+// click's length, so its second click never merges or dismisses what moved under the pointer.
+const SETTLE_MS = 500;
 
 export function DuplicateDetector() {
   const session = useSession();
   const writable = can(session, "leads:write");
   const pages = useCursorPages("");
   const { after, prev } = pages;
-  // The page shown stays until the next one arrives.
-  const [list, setList] = useState<{ after: string; rows: DuplicateGroup[]; total: number | null; error?: string } | null>(null);
   const [version, setVersion] = useState(0);
+  const key = `${after}:${version}`;
+  // The page shown stays until the next one arrives; nothing on it can be pressed meanwhile.
+  const [list, setList] = useState<{ key: string; rows: DuplicateGroup[]; total: number | null; before: number | null; error?: string } | null>(null);
+  const loading = list?.key !== key;
   const reloadGroups = useCallback(() => setVersion((v) => v + 1), []);
   const top = useRef<HTMLDivElement>(null);
+  const turned = useRef(false);
+  const changedAt = useRef(0);
   const scan = useApi<DuplicateScan>("/duplicates/scan");
   const [busy, setBusy] = useState<string | null>(null);
   const scanning = scan.data?.scanning ?? false;
@@ -51,21 +58,38 @@ export function DuplicateDetector() {
   useEffect(() => {
     const controller = new AbortController();
     apiPage<DuplicateGroup>(`/duplicates/contact?limit=${PER_PAGE}&after_id=${after}`, { signal: controller.signal })
-      .then(({ rows, total }) => {
+      .then(({ rows, total, before }) => {
         if (controller.signal.aborted) return;
         // The last group on a later page was merged or dismissed: show the page before it.
         if (rows.length === 0 && after !== "0") prev();
-        else setList({ after, rows, total });
+        else {
+          changedAt.current = performance.now();
+          setList({ key: `${after}:${version}`, rows, total, before });
+        }
       })
       .catch((e) => {
-        if (!controller.signal.aborted) setList((shown) => ({ after, rows: shown?.rows ?? [], total: shown?.total ?? null, error: message(e) }));
+        if (!controller.signal.aborted)
+          setList((shown) => ({ key: `${after}:${version}`, rows: shown?.rows ?? [], total: shown?.total ?? null, before: shown?.before ?? null, error: message(e) }));
       });
     return () => controller.abort();
   }, [after, version, prev]);
 
-  function turn(go: () => void) {
-    go();
+  // Back to the top once the new page is drawn, not before: the old page must not slide under
+  // the pointer while it can still be clicked.
+  useEffect(() => {
+    if (loading || !turned.current) return;
+    turned.current = false;
     top.current?.scrollIntoView();
+  }, [loading]);
+
+  function turn(go: () => void) {
+    turned.current = true;
+    go();
+  }
+
+  /** A click meant for this group: not the second of a double click, nor one just as it moved in. */
+  function meant(e: React.MouseEvent) {
+    return e.detail <= 1 && e.timeStamp - changedAt.current > SETTLE_MS;
   }
 
   async function scanNow() {
@@ -182,8 +206,8 @@ export function DuplicateDetector() {
                         size="sm"
                         variant="ghost"
                         className="h-6 shrink-0 px-2 text-[10px]"
-                        disabled={busy === g.id}
-                        onClick={() => merge(g.id, entity.id)}
+                        disabled={loading || busy === g.id}
+                        onClick={(e) => meant(e) && merge(g.id, entity.id)}
                       >
                         <GitMerge className="size-3 mr-0.5" /> Keep this
                       </Button>
@@ -197,8 +221,8 @@ export function DuplicateDetector() {
                     size="sm"
                     variant="ghost"
                     className="text-muted-foreground"
-                    disabled={busy === g.id}
-                    onClick={() => dismiss(g.id)}
+                    disabled={loading || busy === g.id}
+                    onClick={(e) => meant(e) && dismiss(g.id)}
                   >
                     <XCircle className="size-3.5" /> Not duplicates
                   </Button>
@@ -211,10 +235,12 @@ export function DuplicateDetector() {
             perPage={PER_PAGE}
             shown={rows.length}
             total={list.total}
+            before={list.before}
             noun={["group", "groups"]}
             onPrev={() => turn(prev)}
             onNext={() => turn(() => pages.next(rows[rows.length - 1].id))}
-            nextDisabled={list.after !== after}
+            prevDisabled={loading}
+            nextDisabled={loading}
           />
         </div>
       )}

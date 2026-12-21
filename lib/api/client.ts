@@ -82,14 +82,16 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 /**
- * A page of a list and how many rows match in all (the X-Total-Count header), or null when the
- * server did not say.
+ * A page of a list, how many rows match in all (the X-Total-Count header) and how many come before
+ * this page (X-Before-Count), each null when the server did not say.
  */
-export async function apiPage<T>(path: string, init: RequestInit = {}): Promise<{ rows: T[]; total: number | null }> {
+export async function apiPage<T>(path: string, init: RequestInit = {}): Promise<{ rows: T[]; total: number | null; before: number | null }> {
   const response = await send(path, init);
-  const header = response.headers.get("X-Total-Count");
-  const total = header !== null && /^\d+$/.test(header) ? Number(header) : null;
-  return { rows: (await response.json()) as T[], total };
+  const count = (name: string) => {
+    const header = response.headers.get(name);
+    return header !== null && /^\d+$/.test(header) ? Number(header) : null;
+  };
+  return { rows: (await response.json()) as T[], total: count("X-Total-Count"), before: count("X-Before-Count") };
 }
 
 async function send(path: string, init: RequestInit): Promise<Response> {
