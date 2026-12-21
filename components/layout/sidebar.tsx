@@ -29,7 +29,7 @@ import { useCollapsed } from "@/lib/hooks/use-collapsed";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
-import { isSetupDone } from "@/lib/company/setup-steps";
+import { isSetupDone, workspacesOpen } from "@/lib/company/setup-steps";
 import { coIcon, type CustomObject } from "@/lib/crm/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { managesBusiness, openableWorkspaces, portfolioCompany, seesPortfolio } from "@/lib/access";
@@ -68,16 +68,15 @@ export function SidebarNav({
   const logos = usePortfolioLogos(portfolioCompany(tenant) ? [tenant.id] : []);
   const workspacesApi = useApi<Array<{ id: string; type: string; name: string; description: string; status: string }>>("/workspaces");
   const setupApi = useApi<{ completedSteps: string[]; setupCompleted: boolean }>("/business/setup");
-  const setupComplete = setupApi.data ? isSetupDone(setupApi.data) : true;
   React.useEffect(() => {
     const refresh = () => { setupApi.reload(); workspacesApi.reload(); };
     window.addEventListener("janus:setup-changed", refresh);
     return () => window.removeEventListener("janus:setup-changed", refresh);
   }, [setupApi.reload, workspacesApi.reload]);
   // Everything here comes from the server: the setup's steps and the workspaces switched on.
-  const setupWorkspaceChosen = setupApi.data?.completedSteps?.includes("workspaces") ?? false;
-  const apiHasActiveWorkspace = Boolean(workspacesApi.data?.some((item) => item.status === "active"));
-  const hasActiveWorkspace = setupComplete || (setupWorkspaceChosen && apiHasActiveWorkspace);
+  const hasActiveWorkspace = workspacesOpen(session.role, setupApi.data, workspacesApi.data);
+  // Only the Owner is held back by an unfinished setup (it is theirs to finish).
+  const setupComplete = session.role !== "owner" || !setupApi.data || isSetupDone(setupApi.data);
   // A department workspace that is not switched on for this company shows the business menu
   // instead (the server refuses its pages too); its records are kept.
   const switchedOff = OPERATIONAL_WORKSPACES.includes(workspaceId) && workspacesApi.data !== undefined && !workspacesApi.data.some((item) => item.status === "active" && item.type === workspaceId.replaceAll("-", "_"));

@@ -22,3 +22,19 @@ export function isSetupDone(setup: { setupCompleted: boolean; completedSteps?: s
 export function setupProgress(completedSteps: string[] = []) {
   return { done: SETUP_STEPS.filter((step) => completedSteps.includes(step.id)).length, total: SETUP_STEPS.length };
 }
+
+/**
+ * Whether the sidebar shows the workspaces switched on (else only Business Management). Setup is
+ * the Owner's (app-shell sends only them to it): until they have chosen the workspaces they set
+ * the company up first. Everyone else works in the workspaces already switched on. `undefined`
+ * is "not loaded yet".
+ */
+export function workspacesOpen(
+  role: string,
+  setup: { setupCompleted: boolean; completedSteps?: string[] } | undefined,
+  workspaces: { status: string }[] | undefined,
+) {
+  const switchedOn = Boolean(workspaces?.some((item) => item.status === "active"));
+  if (role !== "owner") return !workspaces || switchedOn;
+  return !setup || isSetupDone(setup) || ((setup.completedSteps ?? []).includes("workspaces") && switchedOn);
+}
