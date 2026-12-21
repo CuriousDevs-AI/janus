@@ -158,7 +158,9 @@ async def approvals(db: AsyncSession, tenant_id: int, reader: int) -> list[schem
     raised, which they may not decide, are a line of their own that says who decides them."""
     decides = await business.decided_by(db, tenant_id, reader)
     mine = {kind for kind, where in DECIDED_IN.items() if where in decides}
-    people = await hr.pending_approvals(db, tenant_id, reader)
+    # HR decides leave and claims request by request; switched off, it decides none.
+    off = "hr_people" in await business.switched_off(db, tenant_id)
+    people = {} if off else await hr.pending_approvals(db, tenant_id, reader)
     money = await finance.pending_approvals(db, tenant_id, reader)
     raised = money["credit_notes_raised"] if "credit_notes" in mine else 0
     counts = {

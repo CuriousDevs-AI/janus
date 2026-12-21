@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from janus_api.business import access, service
-from janus_api.business.models import AutomationExecution, AutomationWorkflow
+from janus_api.business.models import AutomationExecution, AutomationWorkflow, BusinessWorkspace
 
 # A run that did not do its work: it failed, or a step was refused. Test runs have their own
 # statuses, so they are never among these.
@@ -34,12 +34,28 @@ async def decided_by(db: AsyncSession, tenant_id: int, user_id: int) -> frozense
     """The workspaces (by type) whose requests this person decides: their permissions pass that
     workspace's approve routes, which ask for the permission of its leads (access.LEADS). With
     "business" when they approve workflow runs. Never HR: there it is decided request by request
-    (hr.overview.pending_approvals)."""
+    (hr.overview.pending_approvals). Nor a workspace the Owner switched off, whose routes refuse
+    every decision until it is on again."""
     held = await service._permissions(db, tenant_id, user_id)
-    decides = {kind for kind in access.LEADS if kind != "hr_people" and access.leads(kind, held)}
+    off = await switched_off(db, tenant_id)
+    decides = {
+        kind
+        for kind in access.LEADS
+        if kind != "hr_people" and kind not in off and access.leads(kind, held)
+    }
     if RUN_APPROVERS in held:
         decides.add(BUSINESS)
     return frozenset(decides)
+
+
+async def switched_off(db: AsyncSession, tenant_id: int) -> frozenset[str]:
+    """The workspaces (by type) the Owner created and then switched off (access.switched_off)."""
+    rows = await db.scalars(
+        select(BusinessWorkspace.workspace_type).where(
+            BusinessWorkspace.tenant_id == tenant_id, BusinessWorkspace.status != "active"
+        )
+    )
+    return frozenset(rows.all())
 
 
 async def pending_workflow_runs(db: AsyncSession, tenant_id: int, user_id: int) -> int:

@@ -207,3 +207,60 @@ async def test_a_request_the_reader_raised_is_not_theirs_to_decide(
     assert step.status_code == 200 and step.json()["status"] == "awaiting_finance", step.text
     assert await _needs(client, second) == [("funds", 1, None), ("it_changes", 1, None)]
     assert await _needs(client, third) == [("funds", 2, None), ("it_changes", 1, None)]
+
+
+async def test_a_switched_off_workspace_asks_nobody_to_decide(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner, _ = await _company(client, mailbox)
+    second = await accept_new(
+        client, await invite(client, mailbox, owner, "second@example.com", role="owner")
+    )
+    today = today_ist().isoformat()
+    person = {"title": "Staff", "department": "Sales", "status": "active"}
+    seeded = await client.post(
+        "/v1/hr/records/seed",
+        headers=owner.headers,
+        json={
+            "records": {
+                "employee": [
+                    {**person, "id": "emp-001", "name": "Owner", "email": "owner@example.com"},
+                    {**person, "id": "emp-002", "name": "Asha", "email": "asha@example.com"},
+                ],
+                "leave": [
+                    {
+                        "id": "leave-1",
+                        "employeeId": "emp-002",
+                        "managerId": "emp-001",
+                        "from": today,
+                        "to": today,
+                        "status": "pending",
+                    }
+                ],
+            }
+        },
+    )
+    assert seeded.status_code == 200, seeded.text
+    change = await client.post(
+        "/v1/it/changes", headers=second, json={"title": "Move the mail server", "risk": "low"}
+    )
+    assert change.status_code == 201, change.text
+    assert await _needs(client, owner.headers) == [("leave", 1, None), ("it_changes", 1, None)]
+
+    ids = {}
+    for kind in ("it_infrastructure", "hr_people"):
+        made = await client.post("/v1/workspaces", headers=owner.headers, json={"type": kind})
+        assert made.status_code in (200, 201), made.text
+        ids[kind] = made.json()["id"]
+        off = await client.post(f"/v1/workspaces/{ids[kind]}/deactivate", headers=owner.headers)
+        assert off.status_code == 204, off.text
+    assert await _needs(client, owner.headers) == []
+    refused = await client.post(
+        f"/v1/it/changes/{change.json()['id']}/decision",
+        headers=owner.headers,
+        json={"approve": True},
+    )
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "workspace_inactive"
+    on = await client.post("/v1/workspaces", headers=owner.headers, json={"type": "hr_people"})
+    assert on.status_code == 201 and on.json()["id"] == ids["hr_people"], on.text
+    assert await _needs(client, owner.headers) == [("leave", 1, None)]
