@@ -230,6 +230,7 @@ async function send(name: string, value: string | null, then = "Reload to see th
         }
       }
       if (merges.some((merge) => merge.clash)) toast.error(`Someone else changed this just now. ${then}`);
+      for (const customer of merges.flatMap((merge) => merge.refused)) toast.error(`${customer} already has a renewal, so the second one was not added. ${then}`, STAYS);
       for (const { from, to } of merges.flatMap((merge) => merge.renumberings)) toast.warning(`${from} was already taken. Yours is now ${to}.`, STAYS);
       // The server's copy has others' changes too, and keeps a customer's erased details out.
       put(name, JSON.stringify(server.get(name)?.data));

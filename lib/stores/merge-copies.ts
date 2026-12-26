@@ -31,6 +31,11 @@ const NUMBERED: Record<string, string[]> = {
   "janus.it.v1": ["incidents", "helpdesk", "softwareRequests", "problems"],
 };
 
+/** Lists that hold one record per `field`: a second one, added from an old copy, is refused, naming its `called`. */
+const ONE_PER: Record<string, Record<string, { field: string; called: string }>> = {
+  "janus.renewals.v1": { renewals: { field: "customerId", called: "customerName" } },
+};
+
 /** Lists that are only ever added to, newest first, with how many lines each keeps. */
 const LOGS: Record<string, number> = { trail: TRAIL_LIMIT, log: Infinity };
 
@@ -96,11 +101,13 @@ export function withNumbers<T extends object>(copy: T, changes: Renumbering[]): 
   return Object.fromEntries(Object.entries(copy).map(([key, value]) => [key, Array.isArray(value) ? value.map(row) : key === "state" && isRow(value) ? withNumbers(value, changes) : value])) as T;
 }
 
-export interface Merged { data: Row; changed: boolean; clash: boolean; renumberings: Renumbering[] }
+/** `refused` names whose second record was not added. */
+export interface Merged { data: Row; changed: boolean; clash: boolean; renumberings: Renumbering[]; refused: string[] }
 
 export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: StoreCopy): Merged {
   const renumberings: Renumbering[] = [];
-  if (!server) return { data: mine, changed: true, clash: false, renumberings };
+  const refused: string[] = [];
+  if (!server) return { data: mine, changed: true, clash: false, renumberings, refused };
   const theirs = unerased(server, mine) as Row;
   let clash = false;
 
@@ -137,6 +144,12 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
         news.set(row, { ...row, number: change.to });
       }
     }
+    const one = ONE_PER[store]?.[name];
+    const held = new Set(one && now.filter(isRow).map((row) => row[one.field]));
+    if (one) for (const row of fresh.filter((row) => row[one.field] && held.has(row[one.field]))) {
+      refused.push(String(row[one.called]));
+      news.set(row, undefined);
+    }
     const added = (rows: typeof only) => rows.map(([key, row]) => (news.has(row) ? news.get(row) : pick(before.get(key), row, undefined)));
     const above = new Set([...here.keys()].slice(0, Math.max(0, top)));
     return [...added(only.filter(([key]) => above.has(key))), ...kept, ...added(only.filter(([key]) => !above.has(key)))].filter((row) => row !== undefined);
@@ -164,5 +177,5 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
     }
   }
   const saved = withNumbers(data, renumberings);
-  return { data: saved, changed: !same(saved, theirs), clash, renumberings };
+  return { data: saved, changed: !same(saved, theirs), clash, renumberings, refused };
 }
