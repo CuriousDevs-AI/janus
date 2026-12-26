@@ -86,7 +86,7 @@ const READ: Record<string, string[]> = {
   "janus.record-documents.v1": [],
   "janus.crm-records.v1": ["leads:read_team"],
 };
-const WRITE: Record<string, string> = {
+const WRITE: Record<string, string | string[]> = {
   "janus.finance.v1": "billing:manage",
   "janus.period-lock.v1": "billing:manage",
   "janus.vendors.v1": "stock:adjust",
@@ -96,7 +96,8 @@ const WRITE: Record<string, string> = {
   "janus.feedback.v1": "leads:read_team",
   "janus.workflow-rules.v1": "settings:manage",
   "janus.it.v1": "it:manage",
-  "janus.record-documents.v1": "settings:manage",
+  // Any of these saves it; each only the documents of its own records (DOCUMENT_PERMISSIONS).
+  "janus.record-documents.v1": ["billing:manage", "stock:adjust"],
   "janus.crm-records.v1": "leads:read_team",
 };
 let granted: string[] | null = null;
@@ -110,7 +111,7 @@ export function setStorePermissions(permissions: string[]) {
 }
 const holds = (permissions: string[], needed: string) => permissions.includes("*") || permissions.includes(needed);
 const mayRead = (permissions: string[], name: string) => (READ[name] ?? []).length === 0 || (READ[name] ?? []).some((needed) => holds(permissions, needed));
-const mayWrite = (permissions: string[] | null, name: string) => permissions !== null && holds(permissions, WRITE[name] ?? "*");
+const mayWrite = (permissions: string[] | null, name: string) => permissions !== null && [WRITE[name] ?? "*"].flat().some((needed) => holds(permissions, needed));
 
 function local(): Storage | null {
   try {

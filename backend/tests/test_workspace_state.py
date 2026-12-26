@@ -136,3 +136,53 @@ async def test_each_store_is_read_only_by_the_roles_whose_work_uses_it(
         for headers, code in zip((owner.headers, manager, agent), codes, strict=True):
             response = await client.get(f"/v1/workspace-state/{key}", headers=headers)
             assert response.status_code == code, (key, code, response.text)
+
+
+async def test_a_record_s_documents_are_changed_only_by_who_may_change_the_record(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """Finance people were shown a document on an invoice that only a settings manager could save.
+    Now each area saves its own records' documents, and cannot touch another's."""
+    owner = await signup(client, mailbox)
+    people = {}
+    for name, held in (
+        ("finance", ["billing:manage"]),
+        ("stock", ["stock:adjust"]),
+        ("settings", ["settings:manage"]),
+    ):
+        role = await client.post(
+            "/v1/roles", headers=owner.headers, json={"name": f"{name} desk", "permissions": held}
+        )
+        assert role.status_code == 201, role.text
+        invited = await invite(client, mailbox, owner, f"{name}@example.com", f"{name} desk")
+        people[name] = await accept_new(client, invited)
+    people["owner"] = owner.headers
+    url = "/v1/workspace-state/janus.record-documents.v1"
+
+    def doc(kind: str, n: int, link: str = "https://drive.example/a") -> dict[str, str]:
+        return {"id": f"doc-{n}", "recordKind": kind, "recordId": "7", "name": "PO", "link": link}
+
+    async def save(who: str, *documents: dict[str, str]) -> int:
+        now = (await client.get(url, headers=owner.headers)).json()["version"]
+        data = {"state": {"documents": list(documents)}, "version": 1}
+        body = {"data": data, "expected_version": now}
+        return (await client.put(url, headers=people[who], json=body)).status_code
+
+    invoice, note, dispatch = doc("invoice", 1), doc("credit-note", 2), doc("dispatch", 3)
+    assert await save("finance", invoice, note) == 200
+    assert await save("stock", dispatch, invoice, note) == 200
+    # Another area's document is neither added, changed nor removed, nor moved to one's own.
+    assert await save("finance", invoice, note, dispatch, doc("dispatch", 4)) == 403
+    assert await save("stock", doc("invoice", 1, "https://evil.example"), note, dispatch) == 403
+    assert await save("stock", dispatch, note) == 403
+    assert await save("stock", dispatch, note, doc("dispatch", 1)) == 403
+    assert await save("finance", invoice, note) == 403
+    assert await save("settings", invoice, note, dispatch, doc("invoice", 5)) == 403
+    # A lead's documents are not kept here (migration 0182), not even the Owner's.
+    assert await save("owner", invoice, note, dispatch, doc("lead", 6)) == 403
+    kept = (await client.get(url, headers=people["stock"])).json()["data"]["state"]["documents"]
+    assert kept == [dispatch, invoice, note]
+    # One's own may go, whatever order the rest is in.
+    assert await save("finance", note, dispatch) == 200
+    assert await save("stock", note) == 200
+    assert await save("owner") == 200

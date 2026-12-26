@@ -7,6 +7,7 @@ write must name the version it was based on; a stale write is refused, never app
 data.
 """
 
+import json
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -22,8 +23,16 @@ from janus_api.state.models import WorkspaceState
 
 router = APIRouter(prefix="/v1", tags=["Workspace state"])
 
-# Store keys the operational workspaces may save, each with the permission a write needs.
-STORE_PERMISSIONS: dict[str, str] = {
+# The records whose documents janus.record-documents.v1 holds, each with the permission that
+# changes the record: whoever may change an invoice adds its documents, and no one else's.
+DOCUMENT_PERMISSIONS: dict[str, str] = {
+    "invoice": "billing:manage",
+    "credit-note": "billing:manage",
+    "dispatch": "stock:adjust",
+}
+# Store keys the operational workspaces may save, each with the permission a write needs, or the
+# ones of which any will do (what each may change is then checked by `_own_documents`).
+STORE_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     # Each permission is the one the owning screen checks, so the server agrees with the screen.
     "janus.finance.v1": "billing:manage",
     "janus.period-lock.v1": "billing:manage",
@@ -35,7 +44,7 @@ STORE_PERMISSIONS: dict[str, str] = {
     "janus.locations.v1": "settings:manage",
     "janus.workflow-rules.v1": "settings:manage",
     "janus.it.v1": "it:manage",
-    "janus.record-documents.v1": "settings:manage",
+    "janus.record-documents.v1": ("billing:manage", "stock:adjust"),
     "janus.crm-records.v1": "leads:read_team",
     "janus.pipeline.v1": "settings:manage",
 }
@@ -117,6 +126,35 @@ async def _workspace_on(db: Db, tenant_id: int, key: str) -> None:
         await ensure_on(db, tenant_id, STORE_WORKSPACES[key])
 
 
+def _may_write(key: str, permissions: list[str]) -> bool:
+    needed = STORE_PERMISSIONS[key]
+    return any(p in permissions for p in ((needed,) if isinstance(needed, str) else needed))
+
+
+def _own_documents(
+    permissions: list[str], stored: dict[str, Any] | None, sent: dict[str, Any]
+) -> None:
+    """Refuses a save that adds, changes or removes a document on a record this person may not
+    change. Entries of other kinds (leads', deals' and customers', moved out by migration 0182)
+    may only go."""
+
+    def others(data: dict[str, Any] | None, *, moved: bool) -> set[str]:
+        state = (data or {}).get("state")
+        rows = state.get("documents") if isinstance(state, dict) else None
+        found = set()
+        for row in rows if isinstance(rows, list) else []:
+            kind = row.get("recordKind") if isinstance(row, dict) else None
+            needed = DOCUMENT_PERMISSIONS.get(kind) if isinstance(kind, str) else None
+            if needed not in permissions and (needed or moved):
+                found.add(json.dumps(row, sort_keys=True))
+        return found
+
+    if others(sent, moved=True) - others(stored, moved=True) or others(
+        stored, moved=False
+    ) - others(sent, moved=False):
+        raise ApiError("forbidden", "You can only change documents on records you may change.", 403)
+
+
 @router.get("/workspace-state/{store_key}", response_model=StateOut)
 async def read_state(store_key: str, actor: CurrentActor, db: Db) -> StateOut:
     key = _store(store_key)
@@ -141,7 +179,7 @@ async def write_state(
     store_key: str, data: StateWrite, actor: CurrentActor, db: Db, request: Request
 ) -> StateOut:
     key = _store(store_key)
-    if STORE_PERMISSIONS[key] not in actor.permissions:
+    if not _may_write(key, actor.permissions):
         raise ApiError("forbidden", "You do not have permission to change this workspace.", 403)
     if len(str(data.data)) > MAX_DOCUMENT_BYTES:
         raise ApiError("too_large", "This workspace is too large to save in one go.", 413)
@@ -158,6 +196,8 @@ async def write_state(
             "Someone else changed this workspace. Reload to see the latest before saving again.",
             409,
         )
+    if key == "janus.record-documents.v1":
+        _own_documents(actor.permissions, row.data if row else None, data.data)
     # A browser open since before a customer's erasure sends their details again with its save.
     sent = privacy.keep_erased(key, row.data, data.data) if row else data.data
     sent = await privacy.cleared(db, actor.session.tenant_id, key, sent)

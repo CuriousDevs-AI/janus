@@ -19,6 +19,16 @@ export type RecordKind = "invoice" | "dispatch" | "credit-note" | "lead" | "deal
  */
 const CRM_KINDS: RecordKind[] = ["lead", "deal", "customer"];
 
+/**
+ * The permission that changes each record, and so adds and removes its documents, as the server
+ * decides (backend state/router.py DOCUMENT_PERMISSIONS).
+ */
+export const DOCUMENT_PERMISSION: Partial<Record<RecordKind, string>> = {
+  invoice: "billing:manage",
+  "credit-note": "billing:manage",
+  dispatch: "stock:adjust",
+};
+
 export interface RecordDocument {
   id: string;
   recordKind: RecordKind;

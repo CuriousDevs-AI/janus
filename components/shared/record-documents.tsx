@@ -14,7 +14,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, formatRelativeTime } from "@/lib/utils";
-import { DOCUMENT_KINDS, type DocumentKind, type RecordKind, documentsFor, useRecordDocumentsStore } from "@/lib/stores/record-documents-store";
+import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
+import { DOCUMENT_KINDS, DOCUMENT_PERMISSION, type DocumentKind, type RecordKind, documentsFor, useRecordDocumentsStore } from "@/lib/stores/record-documents-store";
 
 const KIND_ICON: Record<string, typeof FileText> = {
   Proposal: Presentation,
@@ -90,11 +92,18 @@ export function RecordDocuments({ recordKind, recordId, addedBy, today }: { reco
   const addDocument = useRecordDocumentsStore((state) => state.addDocument);
   const removeDocument = useRecordDocumentsStore((state) => state.removeDocument);
 
+  // Only who may change the record: the server refuses anyone else's save.
+  const needed = DOCUMENT_PERMISSION[recordKind];
+  const session = useSession();
+  const mayChange = needed !== undefined && can(session, needed);
+
+  // The server keeps files for CRM records only; an invoice, credit note or dispatch takes links.
+  const takesFiles = ["lead", "deal", "customer"].includes(recordKind);
   const entityType = recordKind === "customer" ? "contact" : recordKind;
-  const uploads = useApi<CrmAttachment[]>(`/attachments/${entityType}/${recordId}`);
+  const uploads = useApi<CrmAttachment[]>(takesFiles ? `/attachments/${entityType}/${recordId}` : null);
 
   const [adding, setAdding] = React.useState(false);
-  const [mode, setMode] = React.useState<AddMode>("upload");
+  const [mode, setMode] = React.useState<AddMode>(takesFiles ? "upload" : "link");
   const [name, setName] = React.useState("");
   const [kind, setKind] = React.useState<DocumentKind>("Proposal");
   const [link, setLink] = React.useState("");
@@ -179,15 +188,15 @@ export function RecordDocuments({ recordKind, recordId, addedBy, today }: { reco
             </span>
           )}
         </div>
-        <Button variant="secondary" size="sm" className="gap-1.5" onClick={() => { setAdding(!adding); if (adding) resetForm(); }}>
+        {mayChange && <Button variant="secondary" size="sm" className="gap-1.5" onClick={() => { setAdding(!adding); if (adding) resetForm(); }}>
           <Plus className="size-3" /> Add document
-        </Button>
+        </Button>}
       </div>
 
       {adding && (
         <div className="rounded-lg border border-accent/30 bg-surface p-4 space-y-3">
           {/* Mode toggle */}
-          <div className="flex gap-1 rounded-md bg-surface-2 p-0.5">
+          {takesFiles && <div className="flex gap-1 rounded-md bg-surface-2 p-0.5">
             <button
               type="button"
               onClick={() => setMode("upload")}
@@ -208,7 +217,7 @@ export function RecordDocuments({ recordKind, recordId, addedBy, today }: { reco
             >
               <Link2 className="size-3" /> Paste URL
             </button>
-          </div>
+          </div>}
 
           {/* Upload area */}
           {mode === "upload" && (
@@ -289,7 +298,7 @@ export function RecordDocuments({ recordKind, recordId, addedBy, today }: { reco
           <FileText className="mx-auto size-8 text-muted-foreground/40" />
           <p className="mt-3 text-sm font-medium text-muted-foreground">No documents yet</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Upload files or paste links to proposals, contracts, invoices, and more.
+            {!mayChange ? "Links added to this record appear here." : takesFiles ? "Upload files or paste links to proposals, contracts, invoices, and more." : "Paste links to proposals, contracts, invoices, and more."}
           </p>
         </div>
       ) : (
@@ -387,13 +396,13 @@ export function RecordDocuments({ recordKind, recordId, addedBy, today }: { reco
                         <p className="mt-1 text-xs text-muted-foreground leading-relaxed">{doc.notes}</p>
                       )}
                     </div>
-                    <button
+                    {mayChange && <button
                       type="button"
                       onClick={() => { removeDocument(doc.id); toast.success("Document removed"); }}
                       className="shrink-0 rounded p-1 text-muted-foreground opacity-0 transition-all hover:bg-danger/10 hover:text-danger group-hover:opacity-100"
                     >
                       <Trash2 className="size-3.5" />
-                    </button>
+                    </button>}
                   </div>
                 </div>
               </div>
