@@ -196,10 +196,11 @@ async def write_state(
             "Someone else changed this workspace. Reload to see the latest before saving again.",
             409,
         )
-    if key == "janus.record-documents.v1":
-        _own_documents(actor.permissions, row.data if row else None, data.data)
     # A browser open since before a customer's erasure sends their details again with its save.
     sent = privacy.keep_erased(key, row.data, data.data) if row else data.data
+    if key == "janus.record-documents.v1":
+        # After the erased details are back out, which are no change of this person's.
+        _own_documents(actor.permissions, row.data if row else None, sent)
     sent = await privacy.cleared(db, actor.session.tenant_id, key, sent)
     if row is None:
         row = WorkspaceState(
