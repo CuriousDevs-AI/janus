@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { activeSpec } from "@/lib/companies";
 import { scoped } from "@/lib/company/company";
+import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export type OrgPermission =
@@ -67,7 +68,7 @@ export const useHrOrgStore = create<HrOrgState>()(persist((set) => ({
   removeRole: (id) => set((state) => ({ roles: state.roles.filter((item) => item.id !== id), assignments: Object.fromEntries(Object.entries(state.assignments).filter(([, roleId]) => roleId !== id)) })),
   assignRole: (employeeId, roleId) => set((state) => { const next = { ...state.assignments }; if (roleId) next[employeeId] = roleId; else delete next[employeeId]; return { assignments: next }; }),
 }), {
-  name: scoped("janus.hr-org-demo.v1"), version: 3, storage: createJSONStorage(() => localStorage),
+  name: scoped("janus.hr-org-demo.v1"), version: 3, storage: createJSONStorage(() => hrStorage),
   // Version 2 replaced "route + steps" with an ordered list of approval levels.
   migrate: (persisted) => {
     const state = persisted as { departments?: (Partial<HrDepartment> & { leaveRoute?: string; chain?: string })[] };

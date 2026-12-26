@@ -2,7 +2,8 @@
 
 import { queuedChanges, endOffline, wipeOffline } from "@/lib/offline/store";
 import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
-import { browserHasUnsaved, closeStores, isUnsavedKey, OWNER_KEY, sendUnsaved, trimUnsaved } from "@/lib/stores/workspace-storage";
+import { browserHasUnsaved, closeStores, isUnsavedKey, OWNER_KEY, sendUnsaved, TENANT_KEY, trimUnsaved } from "@/lib/stores/workspace-storage";
+import { closeHr, hrOnlyHere } from "@/lib/stores/hr-browser";
 
 /**
  * What stays in this browser when someone's session here ends: their choices of how Janus looks, and
@@ -10,20 +11,14 @@ import { browserHasUnsaved, closeStores, isUnsavedKey, OWNER_KEY, sendUnsaved, t
  * first, and a session that ends by itself keeps it for the same person's next sign-in.
  */
 
-/** The company the session is in; other tabs watch it (lib/company/live-company.ts). */
-export const TENANT_KEY = "janus.live-tenant";
 /** How the app looks and lists are laid out on this device. */
 const PREFERENCE = /^janus[.:](account\.appearance|ws\.[^.]+\.(appearance|favorites)|sidebar|(leads|deals|customers|products):|pwa\.banner|workflow-(big|layout)|chat\.customer\.hidden|ai-model\.|team\.announcement-seen)/;
 /**
- * What people entered that only this browser can show again, so removing it would lose it: HR's Engage
- * posts, their status under their name (the server keeps its words, but no screen reads them back), and
- * the preview's list of companies, which the names of its saved keys depend on.
+ * What people entered that only this browser can show again, so removing it would lose it: their status
+ * under their name (the server keeps its words, but no screen reads them back), and the preview's list
+ * of companies, which the names of its saved keys depend on. HR's records say so themselves (`hrOnlyHere`).
  */
-const ONLY_HERE = /^janus\.(hr-engage-demo|user-profile|companies|company-active)/;
-/** HR's records, which the server has once `HR_SAVED_KEY` says so (lib/stores/hr-server-sync.ts). */
-const HR_RECORDS = /^janus\.hr-(career|document-centre|import|lifecycle|operations|org|people)/;
-/** Set while everything in this browser's HR records is on the server. Without it they may never have been uploaded. */
-export const HR_SAVED_KEY = "janus.hr-saved";
+const ONLY_HERE = /^janus\.(user-profile|companies|company-active)/;
 /** Kept in step with the offline copy, by lib/offline/store.ts. */
 const OFFLINE = /^janus\.(offline\.scope|pwa\.home)$/;
 
@@ -31,9 +26,9 @@ const OFFLINE = /^janus\.(offline\.scope|pwa\.home)$/;
 export function clearRecords(keep: (key: string) => boolean) {
   const store = window.localStorage;
   const keys = Array.from({ length: store.length }, (_, index) => store.key(index) ?? "");
-  const stays = [PREFERENCE, ONLY_HERE, OFFLINE, ...(store.getItem(HR_SAVED_KEY) ? [] : [HR_RECORDS])];
+  const stays = [PREFERENCE, ONLY_HERE, OFFLINE];
   // Asked of all before any goes: whether one is unsaved can depend on another.
-  const gone = keys.filter((key) => /^janus[.:]/.test(key) && !stays.some((some) => some.test(key)) && !keep(key));
+  const gone = keys.filter((key) => /^janus[.:]/.test(key) && !stays.some((some) => some.test(key)) && !hrOnlyHere(key) && !keep(key));
   for (const key of gone) store.removeItem(key);
 }
 
@@ -51,6 +46,7 @@ export async function hasWorkLeft() {
 /** Clears the browser once the session is over. `expired`: it ended by itself, so unsent work waits for its person. */
 export async function leaveBrowser(expired = false) {
   closeStores();
+  closeHr();
   setOfflineScope(null);
   try {
     if (expired) trimUnsaved();

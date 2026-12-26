@@ -300,3 +300,43 @@ async def test_a_leave_decision_is_one_line_in_the_audit_log_naming_the_leave(
     assert [row["what"] for row in log if row["action"] != "hr.records_uploaded"] == [
         "Rejected the leave of Someone, 10–11 Nov"
     ]
+
+
+async def test_a_page_open_on_another_company_changes_no_hr_records(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    me = (await client.get("/v1/me", headers=owner.headers)).json()
+    opened = {"company": me["tenant"]["id"], "person": me["user"]["id"]}
+    url = "/v1/hr/records"
+    candidate = {"id": "cand-1", "name": "Of the first company"}
+    # While the session is still in the page's company, it uploads as before.
+    own = await client.post(
+        f"{url}/seed",
+        headers=owner.headers,
+        params=opened,
+        json={"records": {"candidate": [candidate]}},
+    )
+    assert own.status_code == 200, own.text
+    second = await client.post(
+        "/v1/portfolio/companies",
+        headers=owner.headers,
+        json={"name": "Pune Retail", "industry": "Retail"},
+    )
+    moved = await client.post(
+        "/v1/me/switch-tenant", headers=owner.headers, json={"tenant_id": int(second.json()["id"])}
+    )
+    headers = {"Authorization": f"Bearer {moved.json()['access_token']}"}
+    body = {"data": candidate, "expected_version": 0}
+    late = {"headers": headers, "params": opened}
+    answers = [
+        await client.get(url, **late),
+        await client.post(f"{url}/seed", **late, json={"records": {"candidate": [candidate]}}),
+        await client.put(f"{url}/candidate/cand-1", **late, json=body),
+        await client.delete(f"{url}/candidate/cand-1", **late),
+    ]
+    assert [(a.status_code, a.json()["error"]["code"]) for a in answers] == [
+        (409, "session_moved")
+    ] * 4
+    here = (await client.get(url, headers=headers)).json()["records"]
+    assert here.get("candidate", []) == []

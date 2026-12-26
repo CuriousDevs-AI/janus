@@ -3,7 +3,7 @@ from collections.abc import Callable, Coroutine
 from functools import lru_cache
 from typing import Annotated, Any
 
-from fastapi import Depends, Request
+from fastapi import Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -129,3 +129,19 @@ def require_any(*permissions: str) -> Callable[..., Coroutine[Any, Any, Actor]]:
         return actor
 
     return check
+
+
+async def same_session(
+    actor: CurrentActor,
+    company: Annotated[int | None, Query()] = None,
+    person: Annotated[int | None, Query()] = None,
+) -> None:
+    """Refuses a page opened for another company or person than this session's: all tabs of a
+    browser share the session, so another tab may have moved it since. A page from before this
+    says neither, and is served as it always was."""
+    if company not in (None, actor.session.tenant_id) or person not in (None, actor.user.id):
+        raise ApiError(
+            "session_moved",
+            "This browser is now signed in to another company or account. Reload the page.",
+            409,
+        )

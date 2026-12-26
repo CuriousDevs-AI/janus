@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { scoped } from "@/lib/company/company";
+import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { standardChecklist } from "@/lib/hr/onboarding";
 import type {
@@ -139,7 +140,7 @@ export const useHrPeopleStore = create<HrPeopleState>()(
     {
       name: scoped("janus.hr-people-demo"),
       version: 3,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => hrStorage),
       merge: (persisted, current) => ({ ...current, ...(persisted as Partial<HrPeopleState>) }),
       migrate: (persisted) => persisted as HrPeopleState,
       partialize: (state) => ({

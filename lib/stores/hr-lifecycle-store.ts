@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { scoped } from "@/lib/company/company";
+import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export interface HrLifecycleEvent {
@@ -101,6 +102,6 @@ export const useHrLifecycleStore = create<HrLifecycleState>()(persist((set) => (
   }) })),
   addOnboardingNote: (id, event) => set((state) => ({ onboardingNotes: { ...state.onboardingNotes, [id]: [event, ...(state.onboardingNotes[id] ?? [])] } })),
 }), {
-  name: scoped("janus.hr-lifecycle-demo.v1"), storage: createJSONStorage(() => localStorage),
+  name: scoped("janus.hr-lifecycle-demo.v1"), storage: createJSONStorage(() => hrStorage),
   merge: (persisted, current) => ({ ...current, ...(persisted as Partial<HrLifecycleState>) }),
 }));

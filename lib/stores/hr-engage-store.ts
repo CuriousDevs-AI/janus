@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { scoped } from "@/lib/company/company";
+import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export type EngageKind = "post" | "kudos" | "poll" | "event" | "announcement";
@@ -43,6 +44,6 @@ export const useHrEngageStore = create<EngageState>()(persist((set) => ({
   }),
   comment: (key, comment) => set((state) => { const current = state.meta[key] ?? blank(); return { meta: { ...state.meta, [key]: { ...current, comments: [...current.comments, comment] } } }; }),
 }), {
-  name: scoped("janus.hr-engage-demo.v1"), storage: createJSONStorage(() => localStorage),
+  name: scoped("janus.hr-engage-demo.v1"), storage: createJSONStorage(() => hrStorage),
   merge: (persisted, current) => ({ ...current, ...(persisted as Partial<EngageState>) }),
 }));

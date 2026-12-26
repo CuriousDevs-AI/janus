@@ -1,10 +1,10 @@
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Path, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Request, Response
 
 from janus_api.audit.service import record, record_coalesced
 from janus_api.core.db import session_factory
-from janus_api.core.deps import CurrentActor, Db, request_ip
+from janus_api.core.deps import CurrentActor, Db, request_ip, same_session
 from janus_api.core.tenancy import set_context
 from janus_api.hr import schemas, service
 from janus_api.team import service as team
@@ -13,10 +13,12 @@ router = APIRouter(prefix="/v1/hr", tags=["HR"])
 # The HR screens change leave and claims with an entry in HR's own trail (kind "audit"), which the
 # audit log tells as one line; the records' own saves would repeat it.
 TOLD_BY_TRAIL = ("leave", "expense", "expense_evidence")
+# A page left open on another company neither reads, uploads nor changes records here.
+SAME_SESSION = [Depends(same_session)]
 Key = Annotated[str, Path(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")]
 
 
-@router.get("/records", response_model=schemas.RecordsOut)
+@router.get("/records", response_model=schemas.RecordsOut, dependencies=SAME_SESSION)
 async def records(actor: CurrentActor, db: Db) -> schemas.RecordsOut:
     return await service.list_records(db, actor)
 
@@ -27,7 +29,7 @@ async def _sync_dept_channels(tenant_id: int, user_id: int) -> None:
         await team.sync_department_channels(db, tenant_id, user_id)
 
 
-@router.put("/records/{kind}/{key}", response_model=schemas.RecordOut)
+@router.put("/records/{kind}/{key}", response_model=schemas.RecordOut, dependencies=SAME_SESSION)
 async def save(
     kind: schemas.Kind,
     key: Key,
@@ -68,7 +70,7 @@ async def save(
     return result
 
 
-@router.delete("/records/{kind}/{key}", status_code=204)
+@router.delete("/records/{kind}/{key}", status_code=204, dependencies=SAME_SESSION)
 async def delete(
     kind: schemas.Kind, key: Key, actor: CurrentActor, db: Db, request: Request
 ) -> Response:
@@ -84,7 +86,7 @@ async def delete(
     return Response(status_code=204)
 
 
-@router.post("/records/seed", response_model=schemas.RecordsOut)
+@router.post("/records/seed", response_model=schemas.RecordsOut, dependencies=SAME_SESSION)
 async def seed(
     body: schemas.BatchIn, actor: CurrentActor, db: Db, request: Request
 ) -> schemas.RecordsOut:

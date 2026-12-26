@@ -4,7 +4,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import type { StoreApi, UseBoundStore } from "zustand";
 import { api, APIError, message as errorText } from "@/lib/api/client";
-import { HR_SAVED_KEY } from "@/lib/auth/leave-browser";
+import { hasUnknownHr, hrSaved, hrSession, markHrSaved, setHrAside, takeHrBack } from "@/lib/stores/hr-browser";
 import { useHrCareerStore } from "@/lib/stores/hr-career-store";
 import { useHrDocumentStore } from "@/lib/stores/hr-document-store";
 import { useHrImportStore } from "@/lib/stores/hr-import-store";
@@ -21,7 +21,7 @@ import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
  * A store field is one of three shapes: a list of records with ids, a map from a key to a value
  * (each entry one record), or a single setting (one record for the whole field). The first time
  * an HR admin opens HR, any kind the server does not have yet is uploaded from their browser, so
- * nothing entered before the move is lost.
+ * nothing entered before the move is lost. Only this company's: see hr-browser.ts.
  */
 
 type Store = UseBoundStore<StoreApi<object>>;
@@ -113,12 +113,21 @@ let admin = false;
 let inFlight = 0;
 /** A save was refused, or never arrived, and the server's copy has not been read again since. */
 let unsent = false;
+/** This page has shown the server's records, so its copies come from there. */
+let read = false;
 /** Each record's latest save, true once the server has taken it. */
 const queue = new Map<string, Promise<boolean>>();
 
-/** Says whether all of this browser's HR records are on the server, so signing out may remove them. */
-function markSaved(saved: boolean) {
-  try { if (saved) window.localStorage.setItem(HR_SAVED_KEY, "1"); else window.localStorage.removeItem(HR_SAVED_KEY); } catch { /* private mode: nothing is kept */ }
+/** Asks the server about HR records, saying which company and person this page is for: another tab may have moved the session. */
+async function hrApi<T>(path: string, init?: RequestInit): Promise<T> {
+  const [company, person] = (await hrSession).split(":");
+  try {
+    return await api<T>(`/hr/records${path}?company=${company}&person=${person}`, init);
+  } catch (error) {
+    // The app reads the session again, and reloads into it (session-provider.tsx).
+    if (error instanceof APIError && error.code === "session_moved") window.dispatchEvent(new Event("janus-session-changed"));
+    throw error;
+  }
 }
 
 function apply(result: Records) {
@@ -137,20 +146,31 @@ function apply(result: Records) {
   }
   applying = false;
   unsent = false;
-  markSaved(!inFlight);
+  read = true;
+  markHrSaved(!inFlight);
 }
+
+const UNKNOWN_HR = "This browser holds older HR records that do not say which company they belong to, so they are not shown and were not uploaded. They are kept in this browser: ask Janus support before clearing its data.";
 
 let pulling: Promise<void> | null = null;
 
-/** Loads the server's records. Calls made while one is running share it, so the upload runs once. */
-function pull(): Promise<void> {
+/** Loads the server's records (exported for its test). Calls made while one is running share it, so the upload runs once. */
+export function pull(): Promise<void> {
   pulling ??= load().finally(() => { pulling = null; });
   return pulling;
 }
 
 async function load() {
-  let result = await api<Records>("/hr/records");
+  let result = await hrApi<Records>("");
+  const some = () => BINDINGS.some((binding) => binding.shape !== "setting" && toRecords(binding, (binding.store.getState() as Record<string, unknown>)[binding.field]).length > 0);
+  if (!result.admin && !read && !hrSaved() && some()) setHrAside();
   if (result.admin) {
+    if (!read && hasUnknownHr()) toast.warning(UNKNOWN_HR, { id: "hr-unknown", duration: Infinity, closeButton: true });
+    if (takeHrBack()) {
+      applying = true;
+      for (const store of STORE_NAMES.keys()) void (store as unknown as { persist: { rehydrate: () => void } }).persist.rehydrate();
+      applying = false;
+    }
     // Kinds the server has none of yet, but this HR admin's browser does: upload them once.
     const upload: Record<string, unknown[]> = {};
     for (const binding of BINDINGS) {
@@ -159,7 +179,7 @@ async function load() {
       if (local.length) upload[binding.kind] = [...(upload[binding.kind] ?? []), ...local];
     }
     if (Object.keys(upload).length) {
-      result = await api<Records>("/hr/records/seed", { method: "POST", body: JSON.stringify({ records: upload }) });
+      result = await hrApi<Records>("/seed", { method: "POST", body: JSON.stringify({ records: upload }) });
       toast.success("HR records moved to the server. Everyone now sees the same, by their access.");
     }
   }
@@ -172,12 +192,12 @@ function enqueue(id: string, run: () => Promise<boolean>) {
   const next = before.then(run, run);
   queue.set(id, next);
   inFlight += 1;
-  markSaved(false);
+  markHrSaved(false);
   void next.then((saved) => {
     inFlight -= 1;
     if (queue.get(id) === next) queue.delete(id);
     unsent ||= !saved;
-    if (!inFlight) markSaved(!unsent);
+    if (!inFlight) markHrSaved(!unsent);
   });
 }
 
@@ -206,7 +226,7 @@ function push(binding: Binding, value: unknown) {
     const parent = PARENT_KIND[binding.kind];
     enqueue(parent ? `${parent}:${record.id}` : id, async () => {
       try {
-        const saved = await api<ServerRecord>(`/hr/records/${binding.kind}/${encodeURIComponent(record.id)}`, {
+        const saved = await hrApi<ServerRecord>(`/${binding.kind}/${encodeURIComponent(record.id)}`, {
           method: "PUT",
           body: JSON.stringify({ data: record, expected_version: known.get(id)?.version ?? 0 }),
         });
@@ -238,7 +258,7 @@ function push(binding: Binding, value: unknown) {
     const key = id.slice(binding.kind.length + 1);
     enqueue(id, async () => {
       try {
-        await api(`/hr/records/${binding.kind}/${encodeURIComponent(key)}`, { method: "DELETE" });
+        await hrApi(`/${binding.kind}/${encodeURIComponent(key)}`, { method: "DELETE" });
         return true;
       } catch (error) {
         return failed(error);

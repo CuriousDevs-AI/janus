@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { scoped } from "@/lib/company/company";
+import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { HrDemoRole, HrDocument } from "@/lib/types";
 import type { SignatureRecord } from "@/lib/hr/document-content";
@@ -42,7 +43,7 @@ export const useHrDocumentStore = create<HrDocumentState>()(persist((set) => ({
 }), {
   name: scoped("janus.hr-document-centre.v1"),
   version: 2,
-  storage: createJSONStorage(() => localStorage),
+  storage: createJSONStorage(() => hrStorage),
   merge: (persisted, current) => ({ ...current, ...(persisted as Partial<HrDocumentState>) }),
   migrate: (persisted) => persisted as HrDocumentState,
 }));

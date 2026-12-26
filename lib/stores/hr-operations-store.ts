@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { scoped } from "@/lib/company/company";
+import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export interface HrOperationAudit { id: string; recordId: string; actorId: string; action: string; reason: string; at: string }
@@ -76,7 +77,7 @@ export const useHrOperationsStore = create<HrOperationsState>()(persist((set) =>
 }), {
   name: scoped("janus.hr-operations-demo.v1"),
   version: 2,
-  storage: createJSONStorage(() => localStorage),
+  storage: createJSONStorage(() => hrStorage),
   // Version 2 made leave types configurable. Keep the entitlement numbers HR had already set.
   migrate: (persisted) => {
     const state = persisted as Partial<HrOperationsState> & { settings?: Partial<HrPolicySettings> & { earnedDays?: number; casualDays?: number; sickDays?: number } };

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { setStorePermissions } from "@/lib/stores/workspace-storage";
+import { openHrOffline } from "@/lib/stores/hr-browser";
 import { ownerOf, rememberSession, watchSession } from "@/lib/company/live-company";
 import { scopeApiCache } from "@/lib/api/use-api";
 import { TwoStepCard } from "@/components/settings/two-step-card";
@@ -77,7 +78,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // Janus cannot be reached: a reloaded tab works on as its last known person until it can.
     const workOffline = () => {
       const known = readSessionCache();
-      if (known) setStorePermissions(known.permissions, ownerOf(known), true);
+      if (!known) return;
+      setStorePermissions(known.permissions, ownerOf(known), true);
+      openHrOffline(ownerOf(known));
     };
     const slow = setTimeout(workOffline, SLOW_MS);
     api<Me>("/me")

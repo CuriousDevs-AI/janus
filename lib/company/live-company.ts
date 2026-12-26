@@ -1,10 +1,11 @@
 "use client";
 
 import { api } from "@/lib/api/client";
-import { claimStores, editsPerson, hasUnsavedStores, isUnsavedKey, OWNER_KEY } from "@/lib/stores/workspace-storage";
+import { claimStores, editsPerson, hasUnsavedStores, isUnsavedKey, OWNER_KEY, TENANT_KEY } from "@/lib/stores/workspace-storage";
 import { wipeOffline } from "@/lib/offline/store";
 import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
-import { clearRecords, TENANT_KEY } from "@/lib/auth/leave-browser";
+import { clearRecords } from "@/lib/auth/leave-browser";
+import { closeHr, openHr } from "@/lib/stores/hr-browser";
 
 /**
  * Moving a real account between its companies. The server issues a new session for the other company
@@ -20,6 +21,12 @@ export const ownerOf = (me: { tenant: { id: string }; user: { id: string } }) =>
  * before any store loads. With none recorded, whose copies they are is unknown, so they go too.
  * Returns true when the page must reload, as it opened with what was kept for the old one. */
 export function rememberSession(tenant: string, owner: string): boolean {
+  const moved = claimBrowser(tenant, owner);
+  if (moved) closeHr();
+  return moved || openHr(owner);
+}
+
+function claimBrowser(tenant: string, owner: string): boolean {
   try {
     const before = window.localStorage.getItem(OWNER_KEY);
     const sameCompany = window.localStorage.getItem(TENANT_KEY) === tenant;
@@ -72,6 +79,7 @@ export async function switchTenant(id: string, to: string, name?: string) {
   try {
     // The browser is this person's in the other company from here on, so the next page finds it ready.
     const person = window.localStorage.getItem(OWNER_KEY)?.split(":")[1];
+    closeHr();
     clearRecords(isUnsavedKey);
     if (person) window.localStorage.setItem(OWNER_KEY, `${id}:${person}`);
     window.localStorage.setItem(TENANT_KEY, id);

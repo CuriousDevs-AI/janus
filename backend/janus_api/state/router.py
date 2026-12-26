@@ -8,15 +8,15 @@ data.
 """
 
 import json
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from janus_api.audit.service import record_coalesced
 from janus_api.business.service import ensure_on
-from janus_api.core.deps import CurrentActor, Db, request_ip
+from janus_api.core.deps import CurrentActor, Db, request_ip, same_session
 from janus_api.core.errors import ApiError
 from janus_api.state import links, privacy
 from janus_api.state.models import WorkspaceState
@@ -121,22 +121,6 @@ def _store(store_key: str) -> str:
     return store_key
 
 
-async def _same_session(
-    actor: CurrentActor,
-    company: Annotated[int | None, Query()] = None,
-    person: Annotated[int | None, Query()] = None,
-) -> None:
-    """Refuses a page opened for another company or person than this session's: all tabs of a
-    browser share the session, so another tab may have moved it since. A page from before this
-    says neither, and is served as it always was."""
-    if company not in (None, actor.session.tenant_id) or person not in (None, actor.user.id):
-        raise ApiError(
-            "session_moved",
-            "This browser is now signed in to another company or account. Reload the page.",
-            409,
-        )
-
-
 async def _workspace_on(db: Db, tenant_id: int, key: str) -> None:
     if key in STORE_WORKSPACES:
         await ensure_on(db, tenant_id, STORE_WORKSPACES[key])
@@ -174,7 +158,7 @@ def _own_documents(
 @router.get(
     "/workspace-state/{store_key}",
     response_model=StateOut,
-    dependencies=[Depends(_same_session)],
+    dependencies=[Depends(same_session)],
 )
 async def read_state(store_key: str, actor: CurrentActor, db: Db) -> StateOut:
     key = _store(store_key)
@@ -197,7 +181,7 @@ async def read_state(store_key: str, actor: CurrentActor, db: Db) -> StateOut:
 @router.put(
     "/workspace-state/{store_key}",
     response_model=StateOut,
-    dependencies=[Depends(_same_session)],
+    dependencies=[Depends(same_session)],
 )
 async def write_state(
     store_key: str, data: StateWrite, actor: CurrentActor, db: Db, request: Request

@@ -70,6 +70,8 @@ const unchanged = (name: string, value: string) => {
 const PAGE = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 /** Whose copies of the stores this browser holds: "<company>:<person>". */
 export const OWNER_KEY = "janus.store-owner";
+/** The company the session is in; other tabs watch it (lib/company/live-company.ts). */
+export const TENANT_KEY = "janus.live-tenant";
 /** Who this page is for, as "<company>:<person>". */
 let owner = "";
 /** Set once this page's session is over, or someone else's: nothing more is written to the browser. */
