@@ -2,27 +2,30 @@
 
 Logging hours needs projects:manage or the person's own hours. Allocations and change decisions need
 projects:manage. A change cannot be decided by the person who asked for it, and approving one
-moves the project's budget and end date. Hours are capped at 12 a day per person, across all
-projects.
+moves the project's budget and end date, and draws or releases the difference on its budget line.
+Hours are capped at 12 a day per person, across all projects.
 """
 
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from janus_api.audit import service as audit
+from janus_api.audit.models import AuditLog
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.core.money import rupees_to_paise
+from janus_api.finance import service as finance
 from janus_api.org import service as org_service
 from janus_api.projects.effort_models import ProjectAllocation, ProjectChange, ProjectTimesheet
 from janus_api.projects.models import Project
-from janus_api.projects.planning import _project
+from janus_api.projects.planning import _project, budgeted
 from janus_api.timeline.service import record_event
 
 router = APIRouter(prefix="/v1/project-records", tags=["Project effort"])
@@ -57,6 +60,9 @@ class ChangeCreate(BaseModel):
     description: str = Field(min_length=5, max_length=300)
     budget_change: Decimal = Field(ge=Decimal("-999999999999"), le=Decimal("999999999999"))
     day_change: int = Field(ge=-3650, le=3650)
+    # The change's id on the screen that kept it before changes were saved here. Screens send such
+    # a change on their own, so several can send the same one.
+    screen_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class ChangeOut(BaseModel):
@@ -70,6 +76,8 @@ class ChangeOut(BaseModel):
     requested_by_name: str
     decided_by: str | None
     decided_by_name: str | None
+    # What approving it drew or released on the project's budget line.
+    budget_move: finance.MovementOut | None = None
 
 
 class ChangeDecision(BaseModel):
@@ -204,12 +212,44 @@ async def set_allocation(
     return AllocationOut(user_id=str(user_id), percent=row.percent)
 
 
+async def _sent_before(
+    db: Db, project: Project, user_id: int, screen_id: str
+) -> ProjectChange | None:
+    """The change this person already sent from a screen's own copy, whatever became of it."""
+    change_id = await db.scalar(
+        select(AuditLog.details["change_id"].as_integer())
+        .where(
+            AuditLog.tenant_id == project.tenant_id,
+            AuditLog.user_id == user_id,
+            AuditLog.action == "project.change_requested",
+            AuditLog.details["project_key"].astext == project.external_key,
+            AuditLog.details["screen_id"].astext == screen_id,
+        )
+        .limit(1)
+    )
+    return None if change_id is None else await db.get(ProjectChange, change_id)
+
+
 @router.post("/{project_key}/changes", response_model=ChangeOut, status_code=201)
 async def request_change(
-    project_key: str, data: ChangeCreate, actor: Manage, db: Db, request: Request
+    project_key: str,
+    data: ChangeCreate,
+    actor: Manage,
+    db: Db,
+    request: Request,
+    response: Response,
 ) -> ChangeOut:
     tenant_id = actor.session.tenant_id
     project = await _project(db, tenant_id, project_key)
+    details: dict[str, str | int | bool] = {"project_key": project_key}
+    if data.screen_id is not None:
+        # Locked, so the same change sent twice at once is seen by the second.
+        await db.refresh(project, with_for_update=True)
+        sent = await _sent_before(db, project, actor.user.id, data.screen_id)
+        if sent is not None:
+            response.status_code = 200
+            return await _change_out(db, sent, project_key)
+        details["screen_id"] = data.screen_id
     row = ProjectChange(
         tenant_id=tenant_id,
         project_id=project.id,
@@ -227,7 +267,7 @@ async def request_change(
         user_id=actor.user.id,
         tenant_id=tenant_id,
         ip=request_ip(request),
-        details={"project_key": project_key, "change_id": row.id},
+        details={**details, "change_id": row.id},
     )
     return await _change_out(db, row, project_key)
 
@@ -255,8 +295,11 @@ async def decide_change(
         raise ApiError("decided", "This change has already been decided.", 409)
     if row.requested_by == actor.user.id:
         raise ApiError("self_decision", "The person who asked for a change cannot decide it.", 403)
+    moved: finance.MovementOut | None = None
     if data.approve:
         await db.refresh(project, with_for_update=True)
+        if project.status == "done":
+            raise ApiError("closed", "This project is closed, so its plan cannot change.", 409)
         end_on = project.end_on + timedelta(days=row.day_change)
         if end_on < project.start_on:
             raise ApiError(
@@ -264,6 +307,18 @@ async def decide_change(
             )
         project.budget = max(Decimal(0), project.budget + row.budget_change)
         project.end_on = end_on
+        if row.budget_change:
+            # The project keeps holding its budget on the line. A raise the line has no room for is
+            # refused, as a new project is; a cut only ever hands money back.
+            moved = await finance.move_project_budget(
+                db,
+                actor,
+                request,
+                budgeted(project),
+                to_paise=rupees_to_paise(project.budget),
+                may_draw=row.budget_change > 0,
+                reason=f"change-{change_id}",
+            )
     row.status = "approved" if data.approve else "rejected"
     row.decided_by = actor.user.id
     audit.record(
@@ -287,4 +342,6 @@ async def decide_change(
         },
     )
     await db.flush()
-    return await _change_out(db, row, project_key)
+    out = await _change_out(db, row, project_key)
+    out.budget_move = moved
+    return out

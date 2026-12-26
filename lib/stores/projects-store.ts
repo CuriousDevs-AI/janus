@@ -5,8 +5,8 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
 import { useFinanceStore } from "@/lib/stores/finance-store";
-import { moveBudget } from "@/lib/finance/finance-records";
-import { decideProjectChange, refreshProjectRecords, sendProjectChange } from "@/lib/projects/project-records";
+import { moveBudget, showMovement } from "@/lib/finance/finance-records";
+import { closeProjectRecord, decideProjectChange, refreshProjectRecords, sendProjectChange } from "@/lib/projects/project-records";
 import { createInvoice } from "@/lib/finance/invoice-records";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
@@ -166,9 +166,10 @@ export const useProjectsStore = create<ProjectsState>()(
         if (!(input.budget > 0)) return "Enter a budget above zero.";
         const line = useFinanceStore.getState().budgetLines.find((l) => l.id === input.budgetLineId);
         if (!line) return "Choose the budget line the project draws from.";
-        const problem = await moveBudget("draw", input.budgetLineId, input.budget, `Project: ${input.name.trim()}`, by, TODAY);
-        if (problem) return `Budget: ${problem}`;
         const id = `prj-${Date.now()}`;
+        // Keyed on the project, so its changes and its closing find what it drew.
+        const problem = await moveBudget("draw", input.budgetLineId, input.budget, `Project: ${input.name.trim()}`, by, TODAY, `project:${id}`);
+        if (problem) return `Budget: ${problem}`;
         const initialStatus = input.start <= TODAY ? "active" : "planned";
         set((state) => ({
           projects: [...state.projects, { ...input, id, name: input.name.trim(), status: initialStatus, createdBy: by }],
@@ -268,9 +269,14 @@ export const useProjectsStore = create<ProjectsState>()(
         if (project.status === "done") return "This project is already closed.";
         const { timesheets, rates } = get();
         const { cost } = projectProfitability(project, get().milestones, timesheets, rates);
-        const unused = Math.max(0, Math.round((project.budget - cost) * 100) / 100);
-        const released = unused > 0 ? await moveBudget("release", project.budgetLineId, unused, `Project: ${project.name}`, by, TODAY) : null;
-        if (released) return `Budget: ${released}`;
+        let released;
+        try {
+          released = await closeProjectRecord(id, cost);
+        } catch (error: unknown) {
+          return message(error);
+        }
+        if (released) showMovement(released, by);
+        const unused = released ? -released.amount_paise / 100 : 0;
         const money = (value: number) => formatMoney(value);
         const milestones = get().milestones.filter((m) => m.projectId === id);
         const accepted = milestones.filter((m) => m.status === "accepted");
@@ -302,7 +308,8 @@ export const useProjectsStore = create<ProjectsState>()(
         if (change.requestedBy === by) return "The person who asked for the change cannot approve it.";
         if (!change.serverId) return `This change was asked for before changes were saved on the server. ${change.requestedBy} can send it again from Projects, then it can be decided.`;
         try {
-          await decideProjectChange(change.projectId, change.serverId, approve);
+          const decided = await decideProjectChange(change.projectId, change.serverId, approve);
+          if (decided.budget_move) showMovement(decided.budget_move, by);
         } catch (error: unknown) {
           return message(error);
         }

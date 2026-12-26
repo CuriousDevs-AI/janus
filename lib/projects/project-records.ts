@@ -1,6 +1,7 @@
 "use client";
 
 import { api, APIError } from "@/lib/api/client";
+import type { ServerMovement } from "@/lib/finance/finance-records";
 
 
 /** The project has no record on the server yet (it was created before the server mirror), so the change stays on this screen. */
@@ -38,16 +39,19 @@ export async function createProjectRecord(project: {
   });
 }
 
-export async function setProjectRecordStatus(projectId: string, status: "planned" | "active" | "on hold" | "done"): Promise<void> {
+/**
+ * Closes a project on the server, which releases to its budget line what it drew and `cost` did not use.
+ * Returns that release, or null when there was nothing to hand back.
+ */
+export async function closeProjectRecord(projectId: string, cost: number): Promise<ServerMovement | null> {
   try {
-    await api(`/project-records/${encodeURIComponent(projectId)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status }),
+    const closed = await api<{ budget_move: ServerMovement | null }>(`/project-records/${encodeURIComponent(projectId)}/close`, {
+      method: "POST",
+      body: JSON.stringify({ cost: cost.toFixed(2) }),
     });
+    return closed.budget_move;
   } catch (error) {
-    // A project created before this mirror existed has no record yet; that is not an error to report.
-    if (error instanceof APIError && error.status === 404) throw new ProjectNotOnServer();
-    throw error;
+    notOnServer(error, "close it");
   }
 }
 
@@ -122,22 +126,27 @@ export interface ServerChange {
   status: "pending" | "approved" | "rejected";
   requested_by_name: string;
   decided_by_name: string | null;
+  /** What approving it drew or released on the project's budget line. */
+  budget_move?: ServerMovement | null;
 }
 
-function notOnServer(error: unknown): never {
-  if (error instanceof APIError && error.status === 404 && error.code === "not_found") throw new Error("This project is not on the server yet. Open Projects again while connected so it is copied there, then send the change.");
+function notOnServer(error: unknown, then: string): never {
+  if (error instanceof APIError && error.status === 404 && error.code === "not_found") throw new Error(`This project is not on the server yet. Open Projects again while connected so it is copied there, then ${then}.`);
   throw error;
 }
 
-/** Asks for a change to a project's budget or end date. The server keeps it, and someone else decides it there. */
-export async function sendProjectChange(projectId: string, change: { description: string; budgetChange: number; dayChange: number }): Promise<ServerChange> {
+/**
+ * Asks for a change to a project's budget or end date. The server keeps it, and someone else decides it there.
+ * `screenId` is the id of a change only the screens had: the server answers a repeat of it with the one it has.
+ */
+export async function sendProjectChange(projectId: string, change: { description: string; budgetChange: number; dayChange: number }, screenId?: string): Promise<ServerChange> {
   try {
     return await api<ServerChange>(`/project-records/${encodeURIComponent(projectId)}/changes`, {
       method: "POST",
-      body: JSON.stringify({ description: change.description, budget_change: change.budgetChange.toFixed(2), day_change: Math.trunc(change.dayChange) }),
+      body: JSON.stringify({ description: change.description, budget_change: change.budgetChange.toFixed(2), day_change: Math.trunc(change.dayChange), screen_id: screenId }),
     });
   } catch (error) {
-    notOnServer(error);
+    notOnServer(error, "send the change");
   }
 }
 
@@ -159,7 +168,7 @@ export async function refreshProjectChanges(me: string): Promise<void> {
   const known = new Set((await api<{ external_key: string }[]>("/project-records")).map((record) => record.external_key));
   for (const change of useProjectsStore.getState().changes) {
     if (change.serverId || change.status !== "pending" || change.requestedBy !== me || !known.has(change.projectId)) continue;
-    const saved = await sendProjectChange(change.projectId, change);
+    const saved = await sendProjectChange(change.projectId, change, change.id);
     useProjectsStore.setState((state) => ({ changes: state.changes.map((c) => (c.id === change.id ? { ...c, serverId: saved.id } : c)) }));
   }
   const rows = await api<ServerChange[]>("/project-records/changes");

@@ -12,6 +12,7 @@ from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.finance import service as finance
 from janus_api.org import service as org_service
 from janus_api.projects.models import Project
 from janus_api.projects.planning_models import ProjectMilestone, ProjectTask
@@ -70,6 +71,16 @@ async def _project(db: Db, tenant_id: int, project_key: str) -> Project:
     if row is None:
         raise ApiError("not_found", "Project not found.", 404)
     return row
+
+
+def budgeted(project: Project) -> finance.BudgetedProject:
+    """The project as Finance knows it by its movements on a budget line."""
+    return finance.BudgetedProject(
+        id=project.id,
+        key=project.external_key,
+        name=project.name,
+        recorded_at=project.created_at,
+    )
 
 
 async def _active_member(db: Db, tenant_id: int, user_id: str | None) -> int | None:

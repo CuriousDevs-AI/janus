@@ -17,9 +17,12 @@ from janus_api.auth.service import Actor
 from janus_api.core.db import session_factory
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.core.money import rupees_to_paise
 from janus_api.core.tenancy import set_context
+from janus_api.finance import service as finance
 from janus_api.org import service as org_service
 from janus_api.projects.models import Project
+from janus_api.projects.planning import _project, budgeted
 from janus_api.team import service as team
 from janus_api.timeline.service import record_event
 
@@ -50,6 +53,11 @@ class StatusChange(BaseModel):
     status: Status
 
 
+class ProjectClose(BaseModel):
+    # What the work cost: the screens keep people's hourly rates.
+    cost: Decimal = Field(ge=0, le=Decimal("999999999999"))
+
+
 class ProjectOut(BaseModel):
     external_key: str
     name: str
@@ -59,6 +67,11 @@ class ProjectOut(BaseModel):
     budget: Decimal
     start_on: date
     end_on: date
+
+
+class ProjectClosed(ProjectOut):
+    # What closing released to the project's budget line, if anything.
+    budget_move: finance.MovementOut | None
 
 
 def _out(row: Project) -> ProjectOut:
@@ -139,35 +152,57 @@ async def create_project(
     return _out(row)
 
 
-@router.patch("/{external_key}", response_model=ProjectOut)
-async def change_status(
-    external_key: str, data: StatusChange, actor: Manage, db: Db, request: Request
-) -> ProjectOut:
-    tenant_id = actor.session.tenant_id
-    row = await db.scalar(
-        select(Project).where(Project.tenant_id == tenant_id, Project.external_key == external_key)
-    )
-    if row is None:
-        raise ApiError("not_found", "Project not found.", 404)
-    if row.status == "done" and data.status != "done":
-        raise ApiError("closed", "A closed project cannot be reopened.", 409)
+async def _set_status(db: Db, actor: Actor, request: Request, row: Project, status: Status) -> None:
     previous = row.status
-    row.status = data.status
+    row.status = status
     audit.record(
         db,
         "project.status_changed",
         user_id=actor.user.id,
-        tenant_id=tenant_id,
+        tenant_id=row.tenant_id,
         ip=request_ip(request),
-        details={"external_key": external_key, "from": previous, "to": data.status},
+        details={"external_key": row.external_key, "from": previous, "to": status},
     )
     await record_event(
         db,
-        tenant_id,
-        external_key,
+        row.tenant_id,
+        row.external_key,
         "system",
-        f"Status changed from {previous} to {data.status}",
-        {"from": previous, "to": data.status},
+        f"Status changed from {previous} to {status}",
+        {"from": previous, "to": status},
     )
     await db.flush()
+
+
+@router.patch("/{external_key}", response_model=ProjectOut)
+async def change_status(
+    external_key: str, data: StatusChange, actor: Manage, db: Db, request: Request
+) -> ProjectOut:
+    row = await _project(db, actor.session.tenant_id, external_key)
+    if row.status == "done" and data.status != "done":
+        raise ApiError("closed", "A closed project cannot be reopened.", 409)
+    await _set_status(db, actor, request, row, data.status)
     return _out(row)
+
+
+@router.post("/{external_key}/close", response_model=ProjectClosed)
+async def close_project(
+    external_key: str, data: ProjectClose, actor: Manage, db: Db, request: Request
+) -> ProjectClosed:
+    """Closes a project and hands back to its budget line what it drew and did not spend."""
+    row = await _project(db, actor.session.tenant_id, external_key)
+    # Locked, so a change approved or a second close at the same moment waits for this one.
+    await db.refresh(row, with_for_update=True)
+    if row.status == "done":
+        raise ApiError("closed", "This project is already closed.", 409)
+    moved = await finance.move_project_budget(
+        db,
+        actor,
+        request,
+        budgeted(row),
+        to_paise=rupees_to_paise(data.cost),
+        may_draw=False,
+        reason="close",
+    )
+    await _set_status(db, actor, request, row, "done")
+    return ProjectClosed(**_out(row).model_dump(), budget_move=moved)

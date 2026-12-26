@@ -1,7 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
-import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
+import { trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type BudgetLine, useFinanceStore } from "@/lib/stores/finance-store";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { formatMoney } from "@/lib/format";
@@ -21,7 +21,8 @@ interface ServerBudgetLine {
   remaining_paise: number;
 }
 
-interface ServerMovement {
+/** A draw or release as the server booked it. */
+export interface ServerMovement {
   id: string;
   line_key: string;
   amount_paise: number;
@@ -79,9 +80,24 @@ export async function syncBudgetLines(): Promise<void> {
   });
 }
 
+/** Shows a draw or release the server has booked: the line's new balance, the movement and the trail. */
+export function showMovement(result: ServerMovement, by: string) {
+  applyLine(result.budget);
+  const { line_key: lineId, note, booked_on: date } = result;
+  const amount = result.amount_paise / 100;
+  const text = amount > 0
+    ? `Drew ${formatMoney(amount)} from ${result.budget.name} for ${note}`
+    : `Released ${formatMoney(-amount)} to ${result.budget.name} from ${note}`;
+  useFinanceStore.setState((state) => ({
+    draws: [{ id: `draw-${result.id}`, lineId, amount, note, by, date }, ...state.draws],
+    trail: withTrail(state.trail, trailEntry("finance", date, by, text)),
+  }));
+}
+
 /**
  * Draws (kind "draw") or releases (kind "release") money on a budget line. Returns the problem to show, or null.
  * The request is refused on the server when the line does not have enough left, so nothing is changed locally.
+ * `key` says what the money is for when the server must find it again (a project's budget: `project:<id>`).
  */
 export async function moveBudget(
   kind: "draw" | "release",
@@ -90,6 +106,7 @@ export async function moveBudget(
   note: string,
   by: string,
   date: string,
+  key: string = crypto.randomUUID(),
 ): Promise<string | null> {
   const line: BudgetLine | undefined = useFinanceStore.getState().budgetLines.find((item) => item.id === lineId);
   if (!line) return "Budget line not found.";
@@ -103,19 +120,10 @@ export async function moveBudget(
     const path = `/finance/budget-lines/${encodeURIComponent(lineId)}/${kind === "draw" ? "draws" : "releases"}`;
     const result = await api<ServerMovement>(path, {
       method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
+      headers: { "Idempotency-Key": key },
       body: JSON.stringify({ amount_paise: toPaise(rupees), note, booked_on: date }),
     });
-    applyLine(result.budget);
-    const amount = result.amount_paise / 100;
-    const entry: TrailEntry =
-      kind === "draw"
-        ? trailEntry("finance", date, by, `Drew ${formatMoney(amount)} from ${line.name} for ${note}`)
-        : trailEntry("finance", date, by, `Released ${formatMoney((-amount))} to ${line.name} from ${note}`);
-    useFinanceStore.setState((state) => ({
-      draws: [{ id: `draw-${result.id}`, lineId, amount, note, by, date }, ...state.draws],
-      trail: withTrail(state.trail, entry),
-    }));
+    showMovement(result, by);
     return null;
   } catch (error: unknown) {
     return message(error);

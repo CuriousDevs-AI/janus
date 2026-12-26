@@ -22,7 +22,7 @@ import { TimelineView } from "@/components/projects/project-timeline";
 import { archiveProjectTimeline, describeUnmatched, syncProjectTimeline } from "@/lib/projects/timeline-sync";
 import { projectPersonRefs } from "@/lib/projects/timeline-team";
 import { repairMissingProjects } from "@/lib/projects/project-records";
-import { mirrorMilestone, mirrorMilestoneStatus, mirrorNewProject, mirrorTask, mirrorTaskStatus, refreshMilestones, refreshProjectChanges, refreshProjectRecords, refreshTasks, setProjectRecordStatus } from "@/lib/projects/project-records";
+import { mirrorMilestone, mirrorMilestoneStatus, mirrorNewProject, mirrorTask, mirrorTaskStatus, refreshMilestones, refreshProjectChanges, refreshProjectRecords, refreshTasks } from "@/lib/projects/project-records";
 import { message } from "@/lib/api/client";
 import { formatMoney } from "@/lib/format";
 import { ownValue } from "@/lib/utils";
@@ -453,7 +453,7 @@ function ProjectsView({ me }: { me: string }) {
                     <td className="px-4 py-3">{p.end}</td>
                     <td className="px-4 py-3 text-right tabular-nums">{money(p.budget)}</td>
                     <td className="px-4 py-3"><Badge variant={healthTone(health) as "neutral"}>{health}</Badge></td>
-                    <td className="px-4 py-3 text-right">{p.status === "done" ? <span className="text-xs text-muted-foreground">Closed</span> : <Button size="sm" variant="ghost" onClick={async () => { const problem = await closeProject(p.id, me); if (problem) toast.error(problem); else { toast.success(`${p.name} closed; unused budget released. Closure summary saved.`); archiveProjectTimeline(p.id).catch((error: unknown) => toast.error(`Timeline not closed: ${message(error)}`)); setProjectRecordStatus(p.id, "done").catch((error: unknown) => toast.warning(`Closed here, but not on the server: ${message(error)}`)); } }}>Close project</Button>}</td>
+                    <td className="px-4 py-3 text-right">{p.status === "done" ? <span className="text-xs text-muted-foreground">Closed</span> : <Button size="sm" variant="ghost" onClick={async () => { const problem = await closeProject(p.id, me); if (problem) toast.error(problem); else { toast.success(`${p.name} closed; unused budget released. Closure summary saved.`); archiveProjectTimeline(p.id).catch((error: unknown) => toast.error(`Timeline not closed: ${message(error)}`)); } }}>Close project</Button>}</td>
                   </tr>
                 );
               })}
@@ -657,7 +657,7 @@ function ChangesView({ me }: { me: string }) {
       <Card>
         <CardHeader><CardTitle className="text-base">Request a change</CardTitle></CardHeader>
         <CardContent className="grid gap-3">
-          <p className="text-xs text-muted-foreground">Approval by someone other than the requester. Approving changes the project&apos;s budget and end date, and keeps a record of the decision.</p>
+          <p className="text-xs text-muted-foreground">Approval by someone other than the requester. Approving changes the project&apos;s budget and end date, draws or releases the difference on its budget line, and keeps a record of the decision.</p>
           <div className="grid gap-3 sm:grid-cols-4">
             <select aria-label="Project" className={selectClass} value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">Project…</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
             <Input aria-label="Change description" className="sm:col-span-2" placeholder="What changes" value={description} onChange={(e) => setDescription(e.target.value)} />
