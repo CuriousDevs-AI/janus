@@ -24,7 +24,7 @@ import { MoneyApprovalsQueue } from "@/components/approvals/money-approvals-queu
 import { PeriodLockView } from "@/components/finance/period-lock-view";
 import { periodLockProblem, usePeriodLockStore } from "@/lib/stores/period-lock-store";
 import { customerRecord, isSameState, stateOf } from "@/lib/finance/place-of-supply";
-import { PERIOD_MONTHS, followingDate, withExamples, type Frequency, type RecurringInvoice } from "@/lib/finance/recurring-invoices";
+import { PERIOD_MONTHS, followingDate, isExample, withExamples, type Frequency, type RecurringInvoice } from "@/lib/finance/recurring-invoices";
 import { useLocationRecords } from "@/lib/company/company-locations";
 import { addDays } from "@/lib/stores/projects-store";
 import { monthEnd, monthEndChecks } from "@/lib/finance/month-end";
@@ -1844,6 +1844,7 @@ function RecurringInvoicesView({ me }: { me: string }) {
   }
 
   async function generate(schedule: RecurringInvoice) {
+    if (isExample(schedule)) { toast.info("This is an example, so no invoice was made. Create a schedule of your own with New schedule."); return; }
     setGenerating(schedule.id);
     const dueDate = addDays(schedule.nextDate, customerRecord(customers, schedule.customer, schedule.customerCompany)?.creditLimitDays ?? 30);
     const created = await createInvoice({ customer: schedule.customer, customerCompany: schedule.customerCompany, date: schedule.nextDate, dueDate, sameState: schedule.sameState, lines: [{ item: schedule.item, hsn: schedule.hsn, qty: 1, rate: schedule.rate, gstRate: schedule.gstRate }] }, me, `recurring:${schedule.id}:${schedule.nextDate}`);
@@ -1873,7 +1874,7 @@ function RecurringInvoicesView({ me }: { me: string }) {
             <tbody>
               {schedules.length === 0 ? <tr><td colSpan={9} className="px-4 py-6 text-center text-muted-foreground">No recurring invoices set up.</td></tr> : null}
               {schedules.map((s) => <tr key={s.id} className={`border-b border-border last:border-0 ${!s.active ? "opacity-50" : ""}`}>
-                <td className="px-4 py-3"><p className="font-medium">{s.customerCompany || s.customer}</p><p className="text-xs text-muted-foreground">{s.customer}</p></td>
+                <td className="px-4 py-3"><p className="font-medium">{s.customerCompany || s.customer}</p><p className="text-xs text-muted-foreground">{s.customer}</p>{isExample(s) ? <Badge variant="neutral" className="mt-1">Example</Badge> : null}</td>
                 <td className="px-4 py-3">{s.item}<span className="block text-xs text-muted-foreground">HSN {s.hsn}</span></td>
                 <td className="px-4 py-3 text-right tabular-nums">{money(s.rate)}</td>
                 <td className="px-4 py-3">{s.gstRate}% · {s.sameState ? "CGST+SGST" : "IGST"}</td>
