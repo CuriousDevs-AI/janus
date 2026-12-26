@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { api, APIError, message } from "@/lib/api/client";
+import { hasWorkLeft } from "@/lib/auth/leave-browser";
 import { afterSignIn as afterSignInTo, SSO_BROWSER_KEY, SSO_NEXT_KEY } from "@/lib/auth/after-sign-in";
 
 const schema = z.object({
@@ -32,6 +33,10 @@ export default function LoginPage() {
     resolver: zodResolver(schema),
     defaultValues: { email: "", password: "" },
   });
+
+  // Work from a session that ended by itself waits here for its person.
+  const [waiting, setWaiting] = React.useState(false);
+  React.useEffect(() => { void hasWorkLeft().then(setWaiting, () => undefined); }, []);
 
   // Set when the password was right and the account uses two-step sign-in.
   const [challenge, setChallenge] = React.useState<string | null>(null);
@@ -112,6 +117,12 @@ export default function LoginPage() {
           {challenge ? "Enter the 6-digit code from your authenticator app." : ssoMode ? "Use your work email. Your company must have set up single sign-on in Janus." : "Sign in to your Janus workspace."}
         </p>
       </div>
+
+      {waiting && (
+        <p role="status" className="border border-warning/30 bg-warning-muted p-3 text-[12px] text-warning">
+          Some changes made here have not reached Janus yet. Sign in with the same account to save them. Signing in with another account removes them.
+        </p>
+      )}
 
       {challenge ? (
         <form onSubmit={submitCode} className="flex flex-col gap-4">

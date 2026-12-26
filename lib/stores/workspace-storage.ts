@@ -3,7 +3,7 @@
 import { toast } from "sonner";
 import type { StateStorage } from "zustand/middleware";
 import { api, APIError } from "@/lib/api/client";
-import { canonical, mergeCopies, withNumbers, type Renumbering, type StoreCopy } from "@/lib/stores/merge-copies";
+import { canonical, changesOnly, mergeCopies, withNumbers, type Renumbering, type StoreCopy } from "@/lib/stores/merge-copies";
 
 /**
  * Saves the operational stores on the server, one document per store and company (the backend's
@@ -19,7 +19,7 @@ import { canonical, mergeCopies, withNumbers, type Renumbering, type StoreCopy }
  *
  * It is also shared by everyone who uses the browser. The copies belong to one person in one company
  * (`OWNER_KEY`); unsaved edits carry theirs in their key, and are only shown and sent as that person's,
- * in that company.
+ * in that company. When the session ends, the copies go (lib/auth/leave-browser.ts).
  */
 
 /** The stores that sync. Each name must match the backend's STORE_PERMISSIONS keys. */
@@ -71,8 +71,10 @@ const PAGE = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8
 export const OWNER_KEY = "janus.store-owner";
 /** Who this page is for, as "<company>:<person>". */
 let owner = "";
-/** Set once this page is not this person's any more: nothing more is written to the browser. */
+/** Set once this page's session is over, or someone else's: nothing more is written to the browser. */
 let closed = false;
+/** The person whose unsaved edits a key holds; null for any other key. */
+export const editsPerson = (key: string) => /:edits:[^:]*:([^:]*):/.exec(key)?.[1] ?? null;
 const editsOf = (name: string, who = owner) => `${name}:edits:${who}:`;
 const ownKey = (name: string) => editsOf(name) + PAGE;
 
@@ -132,7 +134,10 @@ export function setStorePermissions(permissions: string[], who = "", offline = f
   granted = permissions;
   assumed = offline;
   announce(permissions);
-  if (!offline) void sendUnsaved();
+  if (!offline) {
+    for (const name of SYNCED_STORES) if (!mayWrite(permissions, name)) refuseUnsaved(name);
+    void sendUnsaved();
+  }
   return false;
 }
 /** Whether the copies in this browser are this person's, of this company. */
@@ -244,6 +249,13 @@ export function onRenumbered<S extends object>(name: string, store: { setState: 
 }
 
 const MAX_TRIES = 5;
+/** Why a save was not taken, when the person can do something about it. The edits are kept. */
+function explain(error: unknown) {
+  if (!(error instanceof APIError)) return;
+  const stays = { ...STAYS, id: "store-session", action: { label: "Reload", onClick: () => window.location.reload() } };
+  if (error.status === 401) toast.error("You have been signed out, so your change is not saved yet. It is kept in this browser until you sign in again.", stays);
+}
+
 /**
  * Sends this browser's changes, on top of what the server holds: this screen's (`value`), and what
  * other pages left unsaved. When someone else saved first it reads their copy and tries again. `then`
@@ -292,8 +304,9 @@ async function send(name: string, value: string | null, then = "Reload to see th
       if (numbers.length) screens.get(name)?.(numbers);
       return;
     }
-  } catch {
+  } catch (error) {
     /* The server could not be reached or refused: the edits are kept, for the next save or load. */
+    explain(error);
   }
 }
 
@@ -311,9 +324,9 @@ function enqueue(name: string, value: () => string | null) {
   return next.finally(() => { if (inflight.get(name) === next) inflight.delete(name); });
 }
 
-/** Sends what is waiting in the stores this page has open. */
-async function sendUnsaved() {
-  await Promise.all([...loaded].map(async (name) => {
+/** Sends what is waiting in the stores this page has open, or (`all`) in every store. */
+export async function sendUnsaved(all = false) {
+  await Promise.all([...(all ? SYNCED_STORES : loaded)].map(async (name) => {
     const entry = queued.get(name);
     if (entry) clearTimeout(entry.timer);
     queued.delete(name);
@@ -322,9 +335,17 @@ async function sendUnsaved() {
   }));
 }
 
+/** Drops the unsaved edits to a store this person may not change any more, and says so: they can never be sent. */
+function refuseUnsaved(name: string) {
+  const left = unsaved(name);
+  if (!left.length) return;
+  left.forEach(drop);
+  toast.error("Some changes kept in this browser were not saved: you may no longer change those records.", { ...STAYS, id: "store-refused" });
+}
+
 /** Drops this browser's copy of a store and every unsaved edit to it. */
 function forget(name: string) {
-  for (const edits of unsaved(name)) drop(edits);
+  refuseUnsaved(name);
   if (ours()) local()?.removeItem(name);
   letGo(name);
 }
@@ -375,6 +396,28 @@ export function hasUnsavedStores() {
   return [...SYNCED_STORES].some((name) => queued.has(name) || inflight.has(name) || ((granted === null || mayWrite(granted, name)) && unsaved(name).length > 0));
 }
 
+/** Notes kept only in the browser until 2026, moved to the account when My notes is next opened. */
+const oldNotes = (key: string) => key.startsWith("janus.personal-tasks.v1") && Boolean((parsed(local()?.getItem(key) ?? null)?.state as { tasks?: unknown[] } | undefined)?.tasks?.length);
+
+/** A key of localStorage that holds work Janus has not taken yet, or what is needed to send it. */
+export const isUnsavedKey = (key: string) => /^janus\..*:(edits|unsaved|base)(:|$)/.test(key) || local()?.getItem(`${key}:unsaved`) === "1" || oldNotes(key);
+
+/** True while this browser holds any such work: another tab's, or this person's in another company, too. */
+export const browserHasUnsaved = () => keysOf("janus.").some((key) => (/:(edits:.*|unsaved(:.*)?)$/.test(key) && parsed(local()?.getItem(key) ?? null) !== null) || oldNotes(key));
+
+/** Stops this page writing to the browser: its session is over. */
+export function closeStores() {
+  closed = true;
+}
+
+/** Cuts the unsaved edits down to the changes themselves, for the time nobody is signed in. */
+export function trimUnsaved() {
+  for (const key of keysOf("janus.").filter(editsPerson)) {
+    const edits = parsed(local()?.getItem(key) ?? null) as { base: StoreCopy; mine: Record<string, unknown> } | null;
+    if (edits?.mine) local()?.setItem(key, JSON.stringify(changesOnly(edits.base, edits.mine)));
+  }
+}
+
 /**
  * Takes the browser over for this person and company once the server has confirmed who they are. Someone
  * else's copies and unsaved edits go: they would be shown, or sent, as this person's. This person's own
@@ -384,11 +427,11 @@ export function claimStores(who: string, sameCompany: boolean) {
   const store = local();
   if (!store) return;
   const before = store.getItem(OWNER_KEY);
-  const mine = `:${who.split(":")[1]}:`;
+  const person = who.split(":")[1];
   // With no owner recorded, copies of the same company are from before owners were, and stay.
   const keepCopies = before === who || (before === null && sameCompany);
   for (const name of SYNCED_STORES) {
-    for (const key of keysOf(name)) if (key.startsWith(`${name}:edits:`) ? !key.includes(mine) : !keepCopies) store.removeItem(key);
+    for (const key of keysOf(name)) if (editsPerson(key) ? editsPerson(key) !== person : !keepCopies) store.removeItem(key);
   }
   store.setItem(OWNER_KEY, who);
 }

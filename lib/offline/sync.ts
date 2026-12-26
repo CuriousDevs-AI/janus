@@ -5,7 +5,7 @@ import {
   alreadySaved, makeChange, mergeLead, MAX_NOTES, outcomeOf, pickLead, pickNote, pickTask, prune, recentLeads, recoverInterrupted, retryDelay, sendOrder,
   type OfflineLead, type OfflineNote, type OfflineTask, type QueueItem,
 } from "./core";
-import { addChange, readQueue, readRecord, readRecords, writeChange, writeRecords, deleteChange, wipeOffline, type ListsMeta } from "./store";
+import { addChange, readQueue, readRecord, readRecords, writeChange, writeRecords, deleteChange, endOffline, type ListsMeta } from "./store";
 
 /**
  * Filling the offline copy while online, and sending changes made offline once Janus can be reached.
@@ -130,7 +130,7 @@ function failure(error: unknown): { status: number; code: string; message: strin
 /**
  * Sends this scope's waiting changes, oldest first, one tab at a time (a Web Lock), each with its
  * Idempotency-Key. A note or call log whose answer was lost is looked for on the server before it is
- * sent again. Stops at the first network failure; an expired session wipes the copy. `now` skips the
+ * sent again. Stops at the first network failure; an expired session removes the copy. `now` skips the
  * wait between retries (back online, the app in front again, "Send now").
  */
 export async function syncChanges(scope: string, options: { now?: boolean } = {}): Promise<SyncResult> {
@@ -188,8 +188,8 @@ export async function syncChanges(scope: string, options: { now?: boolean } = {}
     /* IndexedDB unavailable: nothing was queued */
   }
   if (result.signedOut) {
-    await wipeOffline();
     setOfflineScope(null);
+    await endOffline();
   }
   return result;
 }

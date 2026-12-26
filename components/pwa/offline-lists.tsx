@@ -14,7 +14,7 @@ import {
   changeProblems, keepsOfflineLists, pendingDone, scopeKey, telHref, updatedWords, whatsappHref,
   type CallOutcome, type NewLeadInput, type OfflineLead, type OfflineTask, type QueueItem,
 } from "@/lib/offline/core";
-import { OFFLINE_CHANGED, readPointer, readQueue, readRecord, readRecords, wipeOffline, writePointer, type ListsMeta } from "@/lib/offline/store";
+import { endOffline, OFFLINE_CHANGED, queuedChanges, readPointer, readQueue, readRecord, readRecords, wipeOffline, writePointer, type ListsMeta } from "@/lib/offline/store";
 import { discardChange, queueChange, refreshOfflineLists, resendAnyway, retryChange, setOfflineScope, syncChanges } from "@/lib/offline/sync";
 
 type Tab = "today" | "leads" | "add" | "sync";
@@ -128,11 +128,12 @@ export function OfflineLists() {
       await load(now);
     } catch (error) {
       if (error instanceof APIError && error.status === 401) {
-        await wipeOffline();
         setOfflineScope(null);
+        await endOffline();
         setScope(null);
         await load(null);
-        setNotice({ text: "You're signed out, so nothing is kept on this device. Sign in to use Janus." });
+        const waiting = (await queuedChanges()).length > 0;
+        setNotice({ text: waiting ? "You're signed out. Changes not sent yet are kept on this device: sign in with the same account to send them." : "You're signed out, so nothing is kept on this device. Sign in to use Janus." });
       } else {
         // Janus could not be reached: show what is on the device.
         setOfflineScope(pointer);

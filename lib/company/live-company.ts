@@ -1,37 +1,47 @@
 "use client";
 
 import { api } from "@/lib/api/client";
-import { claimStores, hasUnsavedStores, OWNER_KEY } from "@/lib/stores/workspace-storage";
+import { claimStores, editsPerson, hasUnsavedStores, isUnsavedKey, OWNER_KEY } from "@/lib/stores/workspace-storage";
 import { wipeOffline } from "@/lib/offline/store";
 import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
+import { clearRecords, TENANT_KEY } from "@/lib/auth/leave-browser";
 
 /**
  * Moving a real account between its companies. The server issues a new session for the other company
  * (/me/switch-tenant), and the browser forgets what it kept for the old one before the page reloads.
  * The preview's companies live in lib/company/company.ts instead.
  */
-const TENANT_KEY = "janus.live-tenant";
 
 /** Whose session it is, as the stores write it: the company, then the person. */
 export const ownerOf = (me: { tenant: { id: string }; user: { id: string } }) => `${me.tenant.id}:${me.user.id}`;
 
 /** Records whose session this browser is in, and in which company. Different from last time means it
  * moved elsewhere (another tab, a new sign-in), so the copies kept for the old one are dropped
- * before any store loads. With none recorded, whose copies they are is unknown, so they go too. */
-export function rememberSession(tenant: string, owner: string) {
+ * before any store loads. With none recorded, whose copies they are is unknown, so they go too.
+ * Returns true when the page must reload, as it opened with what was kept for the old one. */
+export function rememberSession(tenant: string, owner: string): boolean {
   try {
-    claimStores(owner, window.localStorage.getItem(TENANT_KEY) === tenant);
+    const before = window.localStorage.getItem(OWNER_KEY);
+    const sameCompany = window.localStorage.getItem(TENANT_KEY) === tenant;
+    claimStores(owner, sameCompany);
     window.localStorage.setItem(TENANT_KEY, tenant);
+    if (before ? before === owner : sameCompany) return false;
+    const person = owner.split(":")[1];
+    const samePerson = before?.split(":")[1] === person;
+    clearRecords((key) => key === OWNER_KEY || key === TENANT_KEY || editsPerson(key) === person || (samePerson && isUnsavedKey(key)));
+    return before !== null;
   } catch {
     /* private mode: nothing is kept between loads, so there is nothing to drop */
+    return false;
   }
 }
 
-/** Another tab moved the session (the cookie is shared) to another company or person, so this tab reloads into it. */
+/** Another tab moved the session (the cookie is shared) to another company or person, or signed out, so this tab reloads into that. */
 export function watchSession(tenant: string, owner: string) {
   const listener = (event: StorageEvent) => {
     const current = event.key === TENANT_KEY ? tenant : event.key === OWNER_KEY ? owner : null;
-    if (current && event.newValue && event.newValue !== current) window.location.reload();
+    const signedOut = event.key === OWNER_KEY && event.newValue === null;
+    if (signedOut || (current && event.newValue && event.newValue !== current)) window.location.reload();
   };
   window.addEventListener("storage", listener);
   return () => window.removeEventListener("storage", listener);
@@ -56,11 +66,14 @@ export async function switchTenant(id: string, to: string, name?: string) {
     cover.remove();
     throw error;
   }
-  // The next page drops this company's copies once it knows the session (rememberSession).
   // This company's offline copy and the app caches go; the next company's fills on arrival.
   setOfflineScope(null);
   await wipeOffline().catch(() => undefined);
   try {
+    // The browser is this person's in the other company from here on, so the next page finds it ready.
+    const person = window.localStorage.getItem(OWNER_KEY)?.split(":")[1];
+    clearRecords(isUnsavedKey);
+    if (person) window.localStorage.setItem(OWNER_KEY, `${id}:${person}`);
     window.localStorage.setItem(TENANT_KEY, id);
   } catch {
     /* private mode */

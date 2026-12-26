@@ -101,6 +101,40 @@ export function withNumbers<T extends object>(copy: T, changes: Renumbering[]): 
   return Object.fromEntries(Object.entries(copy).map(([key, value]) => [key, Array.isArray(value) ? value.map(row) : key === "state" && isRow(value) ? withNumbers(value, changes) : value])) as T;
 }
 
+/**
+ * One browser's changes without what it did not change, so that what waits for a person who is signed out
+ * is not a second copy of the company's records. Merging them gives the same as merging the whole
+ * copies. A list whose rows were moved, or added in the middle, is kept whole; of any other the first
+ * unchanged row stays, as it says at which end the new rows were put.
+ */
+export function changesOnly(base: StoreCopy, mine: Row): { base: StoreCopy; mine: Row } {
+  if (!base) return { base, mine };
+  const [was, ours]: Row[] = [{ ...base }, { ...mine }];
+  for (const key of Object.keys(ours)) {
+    const [before, here] = [base[key], mine[key]];
+    if (key === "state" && isRow(before) && isRow(here)) {
+      const inner = changesOnly(before, here);
+      [was[key], ours[key]] = [inner.base, inner.mine];
+    } else if (typeof here === "object" && same(before, here)) {
+      delete was[key];
+      delete ours[key];
+    } else if (Array.isArray(before) && Array.isArray(here)) {
+      const [old, now] = [keyed(key, before), keyed(key, here)];
+      if (!old || !now) continue;
+      const order = [...now.keys()];
+      const first = order.findIndex((row) => old.has(row));
+      const added = order.filter((row) => !old.has(row));
+      const above = added.filter((row) => order.indexOf(row) < first);
+      const rebuilt = [...above, ...[...old.keys()].filter((row) => now.has(row)), ...added.filter((row) => !above.includes(row))];
+      if (!same(rebuilt, order)) continue;
+      const kept = ([row]: [string, unknown]) => row === order[first] || !old.has(row) || !now.has(row) || !same(old.get(row), now.get(row));
+      was[key] = [...old].filter(kept).map(([, value]) => value);
+      ours[key] = [...now].filter(kept).map(([, value]) => value);
+    }
+  }
+  return { base: was, mine: ours };
+}
+
 /** `refused` names whose second record was not added. */
 export interface Merged { data: Row; changed: boolean; clash: boolean; renumberings: Renumbering[]; refused: string[] }
 

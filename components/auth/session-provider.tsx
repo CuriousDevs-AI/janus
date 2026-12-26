@@ -1,7 +1,6 @@
 "use client";
 import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { api, APIError, message } from "@/lib/api/client";
 import type { Me } from "@/lib/api/types";
 import { Button } from "@/components/ui/button";
@@ -12,8 +11,7 @@ import { ownerOf, rememberSession, watchSession } from "@/lib/company/live-compa
 import { scopeApiCache } from "@/lib/api/use-api";
 import { TwoStepCard } from "@/components/settings/two-step-card";
 import { formatSettings, setFormatSettings } from "@/lib/format";
-import { wipeOffline } from "@/lib/offline/store";
-import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
+import { leaveBrowser, workLeft } from "@/lib/auth/leave-browser";
 import { signInFor } from "@/lib/auth/sign-in-path";
 
 const SessionContext = createContext<Me | null>(null);
@@ -48,25 +46,22 @@ const SLOW_MS = 4000;
 const RETRY_MS = 15_000;
 const noSubscribe = () => () => {};
 export function useSignOut() {
-  const router = useRouter();
   return async () => {
-    // Offline changes still waiting get one short try to send; then this device keeps nothing of
-    // this person's (the offline copy, the queue and the app caches go).
-    await flushBeforeLeaving();
-    setOfflineScope(null);
-    await wipeOffline().catch(() => undefined);
-    writeSessionCache(null);
-    scopeApiCache(null);
+    // Work still waiting gets one short try to send. What is left would go with the sign-out, so the person decides.
+    if ((await workLeft()) && !window.confirm("Some of your changes have not reached Janus yet and are only in this browser. If you sign out now, they are lost.\n\nSign out anyway? Choose Cancel to stay signed in and keep them.")) return;
     try {
       await api("/auth/logout", { method: "POST" });
-      router.replace("/login");
-      router.refresh();
     } catch (error) {
-      if (error instanceof APIError && [401, 403].includes(error.status)) {
-        router.replace("/login");
-        router.refresh();
-      } else toast.error(message(error));
+      if (!(error instanceof APIError && [401, 403].includes(error.status))) {
+        toast.error(message(error));
+        return;
+      }
     }
+    writeSessionCache(null);
+    scopeApiCache(null);
+    await leaveBrowser();
+    // A full load, so nothing of this person's stays in the page's memory either.
+    window.location.replace("/login");
   };
 }
 export function SessionProvider({ children }: { children: React.ReactNode }) {
@@ -90,8 +85,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (active) {
           scopeApiCache(`${value.tenant.id}:${value.user.id}`);
           writeSessionCache(value);
-          rememberSession(value.tenant.id, ownerOf(value));
-          if (setStorePermissions(value.permissions, ownerOf(value))) {
+          const moved = rememberSession(value.tenant.id, ownerOf(value));
+          if (moved || setStorePermissions(value.permissions, ownerOf(value))) {
             window.location.reload();
             return;
           }
@@ -104,9 +99,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (error instanceof APIError && error.status === 401) {
           writeSessionCache(null);
           scopeApiCache(null);
-          // The session expired: the offline copy goes with it.
-          setOfflineScope(null);
-          void wipeOffline().catch(() => undefined).finally(() => window.location.replace(signInFor(window.location.pathname + window.location.search)));
+          // The session expired: what the browser kept goes with it, but for work not sent yet.
+          void leaveBrowser(true).finally(() => window.location.replace(signInFor(window.location.pathname + window.location.search)));
         }
         else {
           setError(message(error));

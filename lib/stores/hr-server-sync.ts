@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import type { StoreApi, UseBoundStore } from "zustand";
 import { api, APIError, message as errorText } from "@/lib/api/client";
+import { HR_SAVED_KEY } from "@/lib/auth/leave-browser";
 import { useHrCareerStore } from "@/lib/stores/hr-career-store";
 import { useHrDocumentStore } from "@/lib/stores/hr-document-store";
 import { useHrImportStore } from "@/lib/stores/hr-import-store";
@@ -110,8 +111,15 @@ const known = new Map<string, { version: number; json: string }>();
 let applying = false;
 let admin = false;
 let inFlight = 0;
+/** A save was refused, or never arrived, and the server's copy has not been read again since. */
+let unsent = false;
 /** Each record's latest save, true once the server has taken it. */
 const queue = new Map<string, Promise<boolean>>();
+
+/** Says whether all of this browser's HR records are on the server, so signing out may remove them. */
+function markSaved(saved: boolean) {
+  try { if (saved) window.localStorage.setItem(HR_SAVED_KEY, "1"); else window.localStorage.removeItem(HR_SAVED_KEY); } catch { /* private mode: nothing is kept */ }
+}
 
 function apply(result: Records) {
   admin = result.admin;
@@ -128,6 +136,8 @@ function apply(result: Records) {
     store.setState(patch);
   }
   applying = false;
+  unsent = false;
+  markSaved(!inFlight);
 }
 
 let pulling: Promise<void> | null = null;
@@ -162,9 +172,12 @@ function enqueue(id: string, run: () => Promise<boolean>) {
   const next = before.then(run, run);
   queue.set(id, next);
   inFlight += 1;
-  void next.finally(() => {
+  markSaved(false);
+  void next.then((saved) => {
     inFlight -= 1;
     if (queue.get(id) === next) queue.delete(id);
+    unsent ||= !saved;
+    if (!inFlight) markSaved(!unsent);
   });
 }
 

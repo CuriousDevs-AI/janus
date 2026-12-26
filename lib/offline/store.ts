@@ -4,8 +4,8 @@ import { belongsTo, recordKey, type QueueItem, type RecordKind } from "./core";
 
 /**
  * The device copy for offline use, in IndexedDB. One database for this browser, every row keyed by
- * scope (company + person), and the whole database deleted on sign-out, on an expired session and
- * when the company changes. Only what the API already returned to this person is written here, and
+ * scope (company + person), and the whole database deleted on sign-out, on an expired session (but
+ * for changes not sent yet) and when the company changes. Only what the API already returned to this person is written here, and
  * never a token: the session stays in its httpOnly cookies.
  *
  * public/sw.js opens the same database for background sync; keep DB_NAME, DB_VERSION and the two
@@ -163,7 +163,7 @@ export function writePointer(scope: string) {
 /**
  * Deletes everything kept for offline use in this browser: the IndexedDB copy and queue, the
  * service worker's caches (they hold only the app's own files, but go too), and the pointers.
- * Called on sign-out, an expired session and a company switch.
+ * Called on sign-out and a company switch; an expired session goes through `endOffline`.
  */
 export async function wipeOffline() {
   try { window.localStorage.removeItem(SCOPE_POINTER); window.localStorage.removeItem(HOME_POINTER); } catch { /* private mode */ }
@@ -185,5 +185,26 @@ export async function wipeOffline() {
   }
   // The honest "You're offline" page (no one's data in it) is stored again straight away.
   try { navigator.serviceWorker?.controller?.postMessage({ type: "janus-warm" }); } catch { /* no worker */ }
+  announce();
+}
+
+/** The changes this browser still has to send, or that need the person, whoever's they are. */
+export async function queuedChanges(): Promise<QueueItem[]> {
+  const scope = readPointer();
+  if (!scope) return [];
+  return (await readQueue(scope).catch(() => [])).filter((item) => item.status !== "synced");
+}
+
+/**
+ * The session ended by itself: the copy goes, but changes not sent yet wait here for the same person
+ * to sign in again. Anyone else signing in wipes them (components/pwa/pwa-runtime.tsx).
+ */
+export async function endOffline() {
+  if (!(await queuedChanges()).length) return wipeOffline();
+  try { window.localStorage.removeItem(HOME_POINTER); } catch { /* private mode */ }
+  const db = await openDb();
+  const tx = db.transaction("records", "readwrite");
+  tx.objectStore("records").clear();
+  await done(tx);
   announce();
 }
