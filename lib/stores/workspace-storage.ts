@@ -277,6 +277,11 @@ async function load(name: string): Promise<string | null> {
     return show(withUnsaved(name, cached));
   }
   server.set(name, { version: doc.version, data: doc.data });
+  // Edits to a store this person may not change (any more) would be refused.
+  if (!mayWrite(granted, name)) {
+    if (doc.data) put(name, JSON.stringify(doc.data));
+    return show(doc.data);
+  }
   // What only this browser has: edits from before, or a whole store the server never got.
   const left = unsaved(name).length > 0;
   if (left || (cached && !doc.data)) {
@@ -291,7 +296,7 @@ async function load(name: string): Promise<string | null> {
 
 /** True while any synced store holds edits the server has not taken yet. */
 export function hasUnsavedStores() {
-  return [...SYNCED_STORES].some((name) => queued.has(name) || unsaved(name).length > 0);
+  return [...SYNCED_STORES].some((name) => queued.has(name) || ((granted === null || mayWrite(granted, name)) && unsaved(name).length > 0));
 }
 
 /**
