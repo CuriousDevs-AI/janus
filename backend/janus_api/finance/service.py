@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from janus_api.audit import service as audit
 from janus_api.core.errors import ApiError
 from janus_api.core.money import inr_exact
+from janus_api.core.numbering import one_at_a_time
 
 # A company's invoice and bill registers, a page at a time, as Finance's own lists read them.
 from janus_api.finance.bills import BillOut as BillOut
@@ -65,6 +66,7 @@ async def record_bill(
 ) -> str:
     """Records a supplier bill in this company (the caller is in its context and has checked the
     person may record bills) and returns its number. Asking twice with one key records it once."""
+    await one_at_a_time(db, tenant_id, "bill")
     existing = await db.scalar(
         select(FinanceBill.number).where(
             FinanceBill.tenant_id == tenant_id, FinanceBill.idempotency_key == idempotency_key
@@ -331,6 +333,8 @@ async def record_openings(
     if len(customers) + len(suppliers) > 2000:
         raise ApiError("invalid_opening", "Import up to 2,000 opening balances at a time.", 422)
     await ensure_open(db, tenant_id, as_of)
+    await one_at_a_time(db, tenant_id, "invoice")
+    await one_at_a_time(db, tenant_id, "bill")
     added = [0, 0]
     for kind, rows in (("customer", customers), ("supplier", suppliers)):
         for row in rows:

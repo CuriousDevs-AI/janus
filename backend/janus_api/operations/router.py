@@ -21,6 +21,7 @@ from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.core.money import inr_exact
+from janus_api.core.numbering import one_at_a_time
 from janus_api.finance import service as finance
 from janus_api.operations.models import (
     OpsAdjustment,
@@ -1042,6 +1043,7 @@ async def create_dispatch(
     tenant_id = actor.session.tenant_id
     today = await company_today(db, tenant_id)
     await ensure_open(db, tenant_id, today)
+    await one_at_a_time(db, tenant_id, "dispatch")
     existing = await db.scalar(
         select(OpsDispatch).where(
             OpsDispatch.tenant_id == tenant_id, OpsDispatch.idempotency_key == idempotency_key
@@ -1209,6 +1211,7 @@ async def authorise_return(
 ) -> ReturnOut:
     """Authorises a return against a dispatch. Stock changes only after the goods are inspected."""
     tenant_id = actor.session.tenant_id
+    await one_at_a_time(db, tenant_id, "return")
     existing = await db.scalar(
         select(OpsReturn).where(
             OpsReturn.tenant_id == tenant_id, OpsReturn.idempotency_key == idempotency_key
@@ -1392,6 +1395,7 @@ async def send_transfer(
     tenant_id = actor.session.tenant_id
     today = await company_today(db, tenant_id)
     await ensure_open(db, tenant_id, today)
+    await one_at_a_time(db, tenant_id, "transfer")
     existing = await db.scalar(
         select(OpsTransfer).where(
             OpsTransfer.tenant_id == tenant_id, OpsTransfer.idempotency_key == idempotency_key
@@ -1514,6 +1518,7 @@ async def record_count(
     tenant_id = actor.session.tenant_id
     today = await company_today(db, tenant_id)
     await ensure_open(db, tenant_id, today)
+    await one_at_a_time(db, tenant_id, "stock-count")
     existing = await db.scalar(
         select(OpsCount).where(
             OpsCount.tenant_id == tenant_id, OpsCount.idempotency_key == idempotency_key
@@ -1643,6 +1648,7 @@ async def _insert_purchase_order(
     item_by_key: dict[str, OpsItem] | None = None,
 ) -> OpsPurchaseOrder:
     if number is None:
+        await one_at_a_time(db, tenant_id, "purchase-order")
         count = await db.scalar(
             select(func.count())
             .select_from(OpsPurchaseOrder)
@@ -1705,6 +1711,7 @@ async def create_purchase_order(
     idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
 ) -> PurchaseOrderOut:
     tenant_id = actor.session.tenant_id
+    await one_at_a_time(db, tenant_id, "purchase-order")
     existing = await db.scalar(
         select(OpsPurchaseOrder).where(
             OpsPurchaseOrder.tenant_id == tenant_id,
@@ -1902,6 +1909,7 @@ async def raise_requisition(
     idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
 ) -> RequisitionOut:
     tenant_id = actor.session.tenant_id
+    await one_at_a_time(db, tenant_id, "requisition")
     existing = await db.scalar(
         select(OpsRequisition).where(
             OpsRequisition.tenant_id == tenant_id,

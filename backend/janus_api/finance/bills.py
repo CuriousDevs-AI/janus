@@ -19,6 +19,7 @@ from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.core.numbering import one_at_a_time
 from janus_api.finance.models import FinanceBill, FinanceBillPayment
 from janus_api.finance.numbers import next_in_series
 from janus_api.operations import service as operations
@@ -280,6 +281,7 @@ async def record_bill(
     tenant_id = actor.session.tenant_id
     if data.due_date < data.bill_date:
         raise ApiError("due_before_bill", "The due date cannot be before the bill date.", 422)
+    await one_at_a_time(db, tenant_id, "bill")
     existing = await db.scalar(
         select(FinanceBill).where(
             FinanceBill.tenant_id == tenant_id, FinanceBill.idempotency_key == idempotency_key

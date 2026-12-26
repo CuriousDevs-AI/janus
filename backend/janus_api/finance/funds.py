@@ -16,6 +16,7 @@ from janus_api.audit import service as audit
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
+from janus_api.core.numbering import one_at_a_time
 from janus_api.finance.models import FinanceBudgetLine, FinanceFundRequest
 from janus_api.finance.router import MovementRequest, _move
 from janus_api.org.overview import company_today
@@ -124,6 +125,7 @@ async def raise_fund_request(
     idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
 ) -> FundRequestOut:
     tenant_id = actor.session.tenant_id
+    await one_at_a_time(db, tenant_id, "fund-request")
     existing = await db.scalar(
         select(FinanceFundRequest).where(
             FinanceFundRequest.tenant_id == tenant_id,

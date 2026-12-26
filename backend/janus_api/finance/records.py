@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit import service as audit
@@ -22,6 +22,7 @@ from janus_api.core import gst
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.core.gst import GstSlab
+from janus_api.core.numbering import one_at_a_time
 from janus_api.crm import overview as crm_overview
 from janus_api.finance.models import (
     FinanceCreditNote,
@@ -529,12 +530,7 @@ async def _raise_invoice(
     taxable = sum(f.taxable for f in figures)
     cgst, sgst = sum(f.cgst for f in figures), sum(f.sgst for f in figures)
     igst = sum(f.igst for f in figures)
-    # One invoice at a time per company, so the same request sent twice at once finds the first
-    # one's invoice, and two different ones never take the same number.
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"invoice-number:{tenant_id}"},
-    )
+    await one_at_a_time(db, tenant_id, "invoice")
     existing = await db.scalar(
         select(FinanceInvoice).where(
             FinanceInvoice.tenant_id == tenant_id,
@@ -820,6 +816,7 @@ async def raise_credit_note(
                 "A credit note cannot be more than the invoice total left to credit.",
                 422,
             )
+    await one_at_a_time(db, tenant_id, "credit-note")
     count = await db.scalar(
         select(func.count())
         .select_from(FinanceCreditNote)
