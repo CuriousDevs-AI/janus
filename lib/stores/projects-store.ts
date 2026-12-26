@@ -77,7 +77,8 @@ interface ProjectsState {
   requestChange: (input: { projectId: string; description: string; budgetChange: number; dayChange: number }, by: string) => Promise<string | null>;
   decideChange: (id: string, approve: boolean, by: string) => Promise<string | null>;
   /** Closes a project and hands back the part of its budget the logged hours did not use (plan §8.3AE). */
-  closeProject: (id: string, by: string) => Promise<string | null>;
+  /** `released` is the unused budget that went back to the budget line, 0 when nothing did. */
+  closeProject: (id: string, by: string) => Promise<{ problem: string } | { released: number }>;
 }
 
 const seed = (): Pick<ProjectsState, "projects" | "milestones" | "tasks" | "changes" | "timesheets" | "allocations"> => ({ projects: [], milestones: [], tasks: [], changes: [], timesheets: [], allocations: [] });
@@ -265,15 +266,15 @@ export const useProjectsStore = create<ProjectsState>()(
       },
       closeProject: async (id, by) => {
         const project = get().projects.find((p) => p.id === id);
-        if (!project) return "Project not found.";
-        if (project.status === "done") return "This project is already closed.";
+        if (!project) return { problem: "Project not found." };
+        if (project.status === "done") return { problem: "This project is already closed." };
         const { timesheets, rates } = get();
         const { cost } = projectProfitability(project, get().milestones, timesheets, rates);
         let released;
         try {
           released = await closeProjectRecord(id, cost);
         } catch (error: unknown) {
-          return message(error);
+          return { problem: message(error) };
         }
         if (released) showMovement(released, by);
         const unused = released ? -released.amount_paise / 100 : 0;
@@ -289,7 +290,7 @@ export const useProjectsStore = create<ProjectsState>()(
           closedBy: by,
           lines: [
             { label: "Milestones accepted", value: `${accepted.length} of ${milestones.length}, billed ${money(accepted.reduce((sum, m) => sum + m.amount, 0))}` },
-            { label: "Budget", value: `${money(project.budget)}; cost of logged hours ${money(profit.cost)}; released to the fund line ${money(unused)}` },
+            { label: "Budget", value: `${money(project.budget)}; cost of logged hours ${money(profit.cost)}${unused ? `; released to the fund line ${money(unused)}` : ""}` },
             { label: "Hours logged", value: `${profit.hours} hours` },
             { label: "Plan versions", value: `${versions.length} (${approvedChanges} approved change${approvedChanges === 1 ? "" : "s"})` },
             { label: "Margin on billing", value: profit.margin === null ? "no billing recorded" : `${profit.margin}%` },
@@ -298,9 +299,9 @@ export const useProjectsStore = create<ProjectsState>()(
         set((state) => ({
           projects: state.projects.map((p) => p.id === id ? { ...p, status: "done" } : p),
           closures: [...state.closures.filter((c) => c.projectId !== id), closure],
-          trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Closed ${project.name}; ${money(unused)} of budget released`)),
+          trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Closed ${project.name}${unused ? `; ${money(unused)} of budget released` : ""}`)),
         }));
-        return null;
+        return { released: unused };
       },
       decideChange: async (id, approve, by) => {
         const change = get().changes.find((c) => c.id === id);

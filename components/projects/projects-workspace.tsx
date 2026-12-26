@@ -453,7 +453,7 @@ function ProjectsView({ me }: { me: string }) {
                     <td className="px-4 py-3">{p.end}</td>
                     <td className="px-4 py-3 text-right tabular-nums">{money(p.budget)}</td>
                     <td className="px-4 py-3"><Badge variant={healthTone(health) as "neutral"}>{health}</Badge></td>
-                    <td className="px-4 py-3 text-right">{p.status === "done" ? <span className="text-xs text-muted-foreground">Closed</span> : <Button size="sm" variant="ghost" onClick={async () => { const problem = await closeProject(p.id, me); if (problem) toast.error(problem); else { toast.success(`${p.name} closed; unused budget released. Closure summary saved.`); archiveProjectTimeline(p.id).catch((error: unknown) => toast.error(`Timeline not closed: ${message(error)}`)); } }}>Close project</Button>}</td>
+                    <td className="px-4 py-3 text-right">{p.status === "done" ? <span className="text-xs text-muted-foreground">Closed</span> : <Button size="sm" variant="ghost" onClick={async () => { const closed = await closeProject(p.id, me); if ("problem" in closed) toast.error(closed.problem); else { toast.success(`${p.name} closed${closed.released ? "; unused budget released" : ""}. Closure summary saved.`); archiveProjectTimeline(p.id).catch((error: unknown) => toast.error(`Timeline not closed: ${message(error)}`)); } }}>Close project</Button>}</td>
                   </tr>
                 );
               })}
