@@ -717,11 +717,16 @@ async def validate_crm(db: AsyncSession, scope: CrmScope, crm_id: int | None) ->
                 422,
             )
         return None
+    if scope.crm_ids is not None and crm_id not in scope.crm_ids:
+        # The same answer whether or not that workspace exists: they may not know of it.
+        raise ApiError(
+            "invalid_crm",
+            "You don't work in that CRM workspace. Choose another CRM, or ask an owner or admin.",
+            422,
+        )
     crm = await db.scalar(
         select(CrmWorkspace).where(
-            CrmWorkspace.id == crm_id,
-            CrmWorkspace.tenant_id == scope.tenant_id,
-            *scope.workspace(CrmWorkspace.id),
+            CrmWorkspace.id == crm_id, CrmWorkspace.tenant_id == scope.tenant_id
         )
     )
     if crm is None or not crm.active:

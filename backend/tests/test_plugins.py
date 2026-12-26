@@ -1080,6 +1080,11 @@ async def test_lead_sources_follow_the_crm_workspaces_a_person_may_use(
         assert refused.json()["error"]["code"] == "shared_connection"
     made = await call(desk, "POST", "", {"name": "Mine", "crmId": int(exports)})
     assert made.status_code == 422 and made.json()["error"]["code"] == "invalid_crm"
+    # The refusal says why, and is the same for a workspace that does not exist (T-crm-sales-186).
+    assert made.json()["error"]["message"].startswith("You don't work in that CRM workspace.")
+    unknown = await call(desk, "POST", "", {"name": "Mine", "crmId": int(exports) + 100_000})
+    assert unknown.status_code == 422
+    assert unknown.json()["error"]["message"] == made.json()["error"]["message"]
     mine = await call(desk, "POST", "", {"name": "Mine", "crmId": int(sales)})
     assert mine.status_code == 201, mine.text
     moved = await call(
