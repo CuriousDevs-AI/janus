@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ListPager, useCursorPages } from "@/components/crm/list-paging";
 import { formatPhone } from "@/lib/phone";
+import { restsOnTurn, type TurnSpot } from "@/lib/crm/page-turn";
 
 const MATCH: Record<string, string> = {
   email: "Same email",
@@ -40,6 +41,8 @@ export function DuplicateDetector() {
   const top = useRef<HTMLDivElement>(null);
   const turned = useRef(false);
   const changedAt = useRef(0);
+  const pressed = useRef<TurnSpot | null>(null);
+  const turnedAt = useRef<TurnSpot | null>(null);
   const scan = useApi<DuplicateScan>("/duplicates/scan");
   const [busy, setBusy] = useState<string | null>(null);
   const scanning = scan.data?.scanning ?? false;
@@ -64,6 +67,7 @@ export function DuplicateDetector() {
         if (rows.length === 0 && after !== "0") prev();
         else {
           changedAt.current = performance.now();
+          if (turnedAt.current) turnedAt.current = { ...turnedAt.current, at: changedAt.current };
           setList({ key: `${after}:${version}`, rows, total, before });
         }
       })
@@ -82,14 +86,35 @@ export function DuplicateDetector() {
     top.current?.scrollIntoView();
   }, [loading]);
 
+  // Moving the pointer away or scrolling ends the wait: the next click is meant for what it is on.
+  useEffect(() => {
+    const moved = (e: PointerEvent) => {
+      if (!restsOnTurn(turnedAt.current, e.clientX, e.clientY, performance.now())) turnedAt.current = null;
+    };
+    const scrolled = () => {
+      turnedAt.current = null;
+    };
+    window.addEventListener("pointermove", moved);
+    window.addEventListener("wheel", scrolled, { passive: true });
+    return () => {
+      window.removeEventListener("pointermove", moved);
+      window.removeEventListener("wheel", scrolled);
+    };
+  }, []);
+
   function turn(go: () => void) {
     turned.current = true;
+    turnedAt.current = pressed.current;
     go();
   }
 
-  /** A click meant for this group: not the second of a double click, nor one just as it moved in. */
+  /** A click meant for this group: not the second of a double click, nor one just as it moved in,
+   * nor another press where Next was. A key press (detail 0) has no place on the screen. */
   function meant(e: React.MouseEvent) {
-    return e.detail <= 1 && e.timeStamp - changedAt.current > SETTLE_MS;
+    if (e.detail > 1 || e.timeStamp - changedAt.current <= SETTLE_MS) return false;
+    if (e.detail === 0 || !restsOnTurn(turnedAt.current, e.clientX, e.clientY, e.timeStamp)) return true;
+    toast.info("The page just changed, so nothing was done. Move to the group you mean and choose again.", { id: "page-turned" });
+    return false;
   }
 
   async function scanNow() {
@@ -133,7 +158,16 @@ export function DuplicateDetector() {
   }
 
   return (
-    <div ref={top} className="space-y-4">
+    <div
+      ref={top}
+      className="space-y-4"
+      onPointerDownCapture={(e) => {
+        pressed.current = { x: e.clientX, y: e.clientY, touch: e.pointerType !== "mouse", at: e.timeStamp };
+      }}
+      onKeyDownCapture={() => {
+        pressed.current = null;
+      }}
+    >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <p className="text-xs text-muted-foreground">
           Janus compares customers: the same email written differently, the same phone number
