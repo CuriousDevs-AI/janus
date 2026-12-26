@@ -3,7 +3,7 @@
 import { toast } from "sonner";
 import type { StateStorage } from "zustand/middleware";
 import { api, APIError } from "@/lib/api/client";
-import { canonical, mergeCopies, type StoreCopy } from "@/lib/stores/merge-copies";
+import { canonical, mergeCopies, withNumbers, type Renumbering, type StoreCopy } from "@/lib/stores/merge-copies";
 
 /**
  * Saves the operational stores on the server, one document per store and company (the backend's
@@ -185,7 +185,17 @@ function noticeSent(name: string) {
 /** What the browser last saw on the server, with every page's unsaved edits, for when the server cannot be reached. */
 const withUnsaved = (name: string, copy: StoreCopy) => unsaved(name).reduce((data, edits) => mergeCopies(name, edits.base, edits.value!, data).data as StoreCopy, copy);
 
+/** How each store's open screen takes new numbers, see `onRenumbered`. */
+const screens = new Map<string, (changes: Renumbering[]) => void>();
+
+/** Lets a store whose records are numbered here show the new number when one was already taken. */
+export function onRenumbered<S extends object>(name: string, store: { setState: (change: (state: S) => S) => void }) {
+  screens.set(name, (changes) => store.setState((state) => withNumbers(state, changes)));
+}
+
 const MAX_TRIES = 5;
+/** A message about a record that is not as the person left it stays until they close it. */
+const STAYS = { duration: Infinity, closeButton: true };
 
 /**
  * Sends this browser's changes, on top of what the server holds: this screen's (`value`), and what
@@ -205,7 +215,7 @@ async function send(name: string, value: string | null, then = "Reload to see th
       const merges = all.map((edits) => {
         const merge = mergeCopies(name, edits.base, edits.value!, data);
         data = merge.data;
-        return merge;
+        return { ...merge, own: edits.value === mine };
       });
       if (merges.some((merge) => merge.changed)) {
         try {
@@ -220,15 +230,18 @@ async function send(name: string, value: string | null, then = "Reload to see th
         }
       }
       if (merges.some((merge) => merge.clash)) toast.error(`Someone else changed this just now. ${then}`);
+      for (const { from, to } of merges.flatMap((merge) => merge.renumberings)) toast.warning(`${from} was already taken. Yours is now ${to}.`, STAYS);
       // The server's copy has others' changes too, and keeps a customer's erased details out.
       put(name, JSON.stringify(server.get(name)?.data));
       // A tab still open may have added to its edits meanwhile: those stay, for the next save.
       for (const edits of others) if (local()?.getItem(edits.key) === edits.text) drop(edits);
       if (!mine) return;
-      base.set(name, mine);
+      const numbers = merges.filter((merge) => merge.own).flatMap((merge) => merge.renumberings);
+      base.set(name, withNumbers(mine, numbers));
       const next = queued.get(name)?.value;
       letGo(name);
       if (next !== undefined) keep(name, next);
+      if (numbers.length) screens.get(name)?.(numbers);
       return;
     }
   } catch {

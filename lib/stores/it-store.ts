@@ -2,7 +2,8 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { workspaceStorage } from "@/lib/stores/workspace-storage";
+import { nextInSeries } from "@/lib/stores/numbering";
+import { onRenumbered, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
 import { addDays } from "@/lib/stores/projects-store";
 import { todayIso } from "@/lib/today";
@@ -179,7 +180,7 @@ export const useITStore = create<ITState>()(
           const openForIt = get().incidents.some((i) => i.status !== "resolved" && i.title === `${monitor.name} is down`);
           const opens = status === "down" && !openForIt;
           const closes = status === "up" && get().incidents.some((i) => i.status !== "resolved" && i.title === `${monitor.name} is down`);
-          const number = `INC-${1002 + get().incidents.length}`;
+          const number = `INC-${nextInSeries(get().incidents, 1002)}`;
           set((state) => ({
             monitors: state.monitors.map((m) => m.id === id ? { ...m, status, lastChecked: TODAY, note: note.trim() } : m),
             incidents: opens
@@ -193,7 +194,7 @@ export const useITStore = create<ITState>()(
         },
         raiseIncident: (input, by) => {
           if (input.title.trim().length < 5) return "Describe the incident in a few words.";
-          const number = `INC-${1002 + get().incidents.length}`;
+          const number = `INC-${nextInSeries(get().incidents, 1002)}`;
           const incident: Incident = { id: `inc-${Date.now()}`, number, title: input.title.trim(), severity: input.severity, status: "open", reportedBy: by, assetId: input.assetId, raisedOn: TODAY, updates: [] };
           set((state) => ({ incidents: [incident, ...state.incidents], log: [record(by, `Opened ${number} (${input.severity}): ${incident.title}`), ...state.log] }));
           return null;
@@ -212,7 +213,7 @@ export const useITStore = create<ITState>()(
         },
         requestChange: (input, by) => {
           if (input.title.trim().length < 5) return "Describe the change.";
-          const number = `CHG-${1002 + get().changes.length}`;
+          const number = `CHG-${nextInSeries(get().changes, 1002)}`;
           const change: ITChange = { id: `chg-${Date.now()}`, number, title: input.title.trim(), risk: input.risk, requestedBy: by, status: "pending", decidedBy: null, raisedOn: TODAY };
           set((state) => ({ changes: [change, ...state.changes], log: [record(by, `Requested ${number}: ${change.title}`), ...state.log] }));
           return null;
@@ -241,7 +242,7 @@ export const useITStore = create<ITState>()(
         raiseTicket: (input, by) => {
           if (!input.requester) return "Choose who the request is for.";
           if (input.subject.trim().length < 5) return "Describe the problem in a few words.";
-          const number = `IT-${1001 + get().helpdesk.length}`;
+          const number = `IT-${nextInSeries(get().helpdesk, 1001)}`;
           if (input.category === "Access") {
             if (!input.system || input.system.trim().length < 2) return "Name the system the access is for.";
             if (!input.level) return "Choose the access level.";
@@ -423,7 +424,7 @@ export const useITStore = create<ITState>()(
           if (!input.requester) return "Choose who needs the software.";
           if (input.software.trim().length < 2) return "Name the software.";
           if (input.reason.trim().length < 5) return "Explain why the software is needed.";
-          const number = `SW-${1001 + get().softwareRequests.length}`;
+          const number = `SW-${nextInSeries(get().softwareRequests, 1001)}`;
           const req: SoftwareRequest = { id: `sw-${Date.now()}`, number, requester: input.requester, software: input.software.trim(), reason: input.reason.trim(), status: "pending", requestedAt: TODAY, decidedBy: null };
           set((state) => ({ softwareRequests: [req, ...state.softwareRequests], log: [record(by, `${number}: ${input.requester} requested ${req.software}`), ...state.log] }));
           return null;
@@ -538,7 +539,7 @@ export const useITStore = create<ITState>()(
         },
         addProblem: (input, by) => {
           if (input.title.trim().length < 5) return "Describe the problem.";
-          const number = `PRB-${1001 + get().problems.length}`;
+          const number = `PRB-${nextInSeries(get().problems, 1001)}`;
           const problem: Problem = { id: `prb-${Date.now()}`, number, title: input.title.trim(), description: input.description?.trim() ?? "", status: "open", incidentIds: [], rootCause: "", workaround: "", createdBy: by, createdAt: TODAY };
           set((state) => ({ problems: [problem, ...state.problems], log: [record(by, `Opened ${number}: ${problem.title}`), ...state.log] }));
           return null;
@@ -591,3 +592,5 @@ export const useITStore = create<ITState>()(
     },
   ),
 );
+
+onRenumbered(scoped("janus.it.v1"), useITStore);

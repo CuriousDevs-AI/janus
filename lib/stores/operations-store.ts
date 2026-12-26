@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { nextNumber } from "@/lib/stores/numbering";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { scoped } from "@/lib/company/company";
@@ -95,8 +96,6 @@ export function isExpired(batch: Batch | undefined) {
   return !!batch && batch.expiry < TODAY;
 }
 
-const nextNumber = (prefix: string, count: number) => `${prefix}-2026-${String(101 + count).padStart(4, "0")}`;
-
 export const useOperationsStore = create<OperationsState>()(
   persist(
     (set, get) => ({
@@ -116,7 +115,7 @@ export const useOperationsStore = create<OperationsState>()(
         if (!(input.estimatedRate >= 0)) return "The estimated rate cannot be negative.";
         if (!input.budgetLineId) return "Choose the budget line this buying is paid from.";
         if (input.reason.trim().length < 5) return "Say why it is needed.";
-        const number = nextNumber("REQ", get().requisitions.length);
+        const number = nextNumber("REQ", get().requisitions, TODAY);
         const requisition: Requisition = { ...input, id: `req-${Date.now()}`, number, requester: by, reason: input.reason.trim(), status: "pending", raisedOn: TODAY };
         set((state) => ({
           requisitions: [requisition, ...state.requisitions],
@@ -172,7 +171,7 @@ export const useOperationsStore = create<OperationsState>()(
           if (!(line.qty > 0)) return `Enter a quantity above zero for ${item.name}.`;
           if (!(line.rate >= 0)) return `The rate for ${item.name} cannot be negative.`;
         }
-        const number = nextNumber("PO", get().purchaseOrders.length);
+        const number = nextNumber("PO", get().purchaseOrders, TODAY);
         const order: PurchaseOrder = { id: `po-${Date.now()}`, number, vendor: input.vendor.trim(), date: TODAY, locationId: input.locationId, lines: input.lines.map((line) => ({ ...line, received: 0 })), createdBy: by };
         const value = input.lines.reduce((sum, line) => sum + line.qty * line.rate, 0);
         set((state) => ({
@@ -249,7 +248,7 @@ export const useOperationsStore = create<OperationsState>()(
           const available = stockOn(movements, item.id, input.locationId, item.trackBatch ? line.batchNo : undefined);
           if (line.qty > available) return `Only ${available} ${item.unit} of ${item.name} is in stock here.`;
         }
-        const number = nextNumber("DN", get().dispatches.length);
+        const number = nextNumber("DN", get().dispatches, TODAY);
         const id = `dsp-${Date.now()}`;
         const dispatch: Dispatch = { id, number, challanNo: `DC-${number.slice(3)}`, date: TODAY, customer: input.customer.trim(), customerCompany: input.customerCompany.trim(), locationId: input.locationId, lines: input.lines, status: "dispatched", createdBy: by, dealId: input.dealId, transporter: input.transporter?.trim() || undefined, lrNumber: input.lrNumber?.trim() || undefined };
         const outgoing: Movement[] = input.lines.map((line, i) => ({ id: `mv-${Date.now()}-${i}`, date: TODAY, type: "dispatch", itemId: line.itemId, locationId: input.locationId, batchNo: line.batchNo, qty: -line.qty, reason: `Dispatch ${number}`, by }));
@@ -297,7 +296,7 @@ export const useOperationsStore = create<OperationsState>()(
         if (!line) return "That item was not on this dispatch.";
         if (input.qty <= 0 || input.qty > line.qty) return `Return between 1 and ${line.qty}.`;
         if (input.reason.trim().length < 3) return "Give the reason for the return.";
-        const number = nextNumber("RMA", get().returns.length);
+        const number = nextNumber("RMA", get().returns, TODAY);
         const rma: Return = { id: `rma-${Date.now()}`, number, dispatchId: dispatch.id, itemId: input.itemId, batchNo: line.batchNo, qty: input.qty, reason: input.reason.trim(), status: "authorised", raisedBy: by, locationId: dispatch.locationId };
         const item = get().items.find((i) => i.id === input.itemId);
         set((state) => ({
@@ -334,7 +333,7 @@ export const useOperationsStore = create<OperationsState>()(
         if (input.transporter.trim().length < 2) return "Name the transporter.";
         const available = stockOn(get().movements, item.id, input.fromLocationId, item.trackBatch ? batchNo : undefined);
         if (input.qty > available) return `Only ${available} ${item.unit} of ${item.name}${batchNo ? ` (batch ${batchNo})` : ""} is at the sending location.`;
-        const number = nextNumber("TRF", get().transfers.length);
+        const number = nextNumber("TRF", get().transfers, TODAY);
         const transfer: Transfer = { ...input, batchNo, id: `trf-${Date.now()}`, number, date: TODAY, status: "in transit", by, transporter: input.transporter.trim(), lrNumber: input.lrNumber.trim() };
         set((state) => ({
           transfers: [transfer, ...state.transfers],
@@ -361,7 +360,7 @@ export const useOperationsStore = create<OperationsState>()(
         const locked = periodLockProblem(TODAY);
         if (locked) return locked;
         if (counts.length === 0) return "Count at least one item.";
-        const number = nextNumber("CNT", get().counts.length);
+        const number = nextNumber("CNT", get().counts, TODAY);
         const lines: StockCount["lines"] = [];
         for (const row of counts) {
           const item = get().items.find((i) => i.id === row.itemId);

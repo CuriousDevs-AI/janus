@@ -1,10 +1,13 @@
 import { TRAIL_LIMIT, type TrailEntry } from "@/lib/stores/audit-trail";
+import { renumbered } from "@/lib/stores/numbering";
 
 /**
  * Puts one browser's changes on top of what someone else saved to the same workspace store
  * meanwhile. A change is told from an old copy by comparing with the copy the changes were made on:
  * records changed on one side only keep that change, and one changed on both sides stays as the
- * server has it and is reported (`clash`), so the person can be told.
+ * server has it and is reported (`clash`), so the person can be told. A new record whose number
+ * someone else took first gets the next one (`renumberings`), also in this browser's own trail lines
+ * about it.
  */
 
 type Row = Record<string, unknown>;
@@ -21,6 +24,18 @@ const MIRRORED: Record<string, string[]> = {
   "janus.workflow-rules.v1": ["adjustmentApprovalValue", "matchTolerancePercent"],
   "janus.it.v1": ["changes"],
 };
+
+/** Lists whose numbers this browser gives (lib/stores/numbering.ts); every other number is the server's. */
+const NUMBERED: Record<string, string[]> = {
+  "janus.finance.v1": ["quotations", "paymentVouchers", "receiptVouchers", "contraEntries"],
+  "janus.it.v1": ["incidents", "helpdesk", "softwareRequests", "problems"],
+};
+
+/** Lists that are only ever added to, newest first, with how many lines each keeps. */
+const LOGS: Record<string, number> = { trail: TRAIL_LIMIT, log: Infinity };
+
+/** A record's new number, and the texts of the trail lines that name it, by line id. */
+export interface Renumbering { id: string; from: string; to: string; lines: Record<string, string> }
 
 /** What the server writes where a customer's details were erased (backend core/person.py). */
 const ERASED = "[erased]";
@@ -61,17 +76,31 @@ function unerased(theirs: unknown, mine: unknown, name = ""): unknown {
   return theirs;
 }
 
-/** The trail is only ever added to, so no line of either side is dropped: newest first, within its cap. */
-function mergeTrail(mine: unknown[], theirs: unknown[]): unknown[] {
+/** No line of either side is dropped: newest first, within the cap. */
+function mergeTrail(mine: unknown[], theirs: unknown[], cap: number): unknown[] {
   const ids = new Set(theirs.map((line) => (line as TrailEntry).id));
   const added = mine.filter((line) => !ids.has((line as TrailEntry).id));
   if (!added.length) return theirs;
   const when = (line: unknown) => (line as TrailEntry).ts ?? "";
-  return [...added, ...theirs].sort((a, b) => when(b).localeCompare(when(a))).slice(0, TRAIL_LIMIT);
+  return [...added, ...theirs].sort((a, b) => when(b).localeCompare(when(a))).slice(0, cap);
 }
 
-export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: StoreCopy): { data: Row; changed: boolean; clash: boolean } {
-  if (!server) return { data: mine, changed: true, clash: false };
+/** A copy (or a store's state) with the new numbers put in. */
+export function withNumbers<T extends object>(copy: T, changes: Renumbering[]): T {
+  if (!changes.length) return copy;
+  const row = (value: unknown) => {
+    if (!isRow(value)) return value;
+    const change = changes.find((c) => (c.id === value.id && c.from === value.number) || c.lines[value.id as string]);
+    return !change ? value : change.id === value.id ? { ...value, number: change.to } : { ...value, text: change.lines[value.id as string] };
+  };
+  return Object.fromEntries(Object.entries(copy).map(([key, value]) => [key, Array.isArray(value) ? value.map(row) : key === "state" && isRow(value) ? withNumbers(value, changes) : value])) as T;
+}
+
+export interface Merged { data: Row; changed: boolean; clash: boolean; renumberings: Renumbering[] }
+
+export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: StoreCopy): Merged {
+  const renumberings: Renumbering[] = [];
+  if (!server) return { data: mine, changed: true, clash: false, renumberings };
   const theirs = unerased(server, mine) as Row;
   let clash = false;
 
@@ -85,17 +114,35 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
   const list = (name: string, was: unknown[], ours: unknown[], now: unknown[]) => {
     const [before, here, there] = [was, ours, now].map((rows) => keyed(name, rows));
     if (!before || !here || !there) return pick(was, ours, now);
-    const kept = [...there].map(([key, row]) => pick(before.get(key), here.get(key), row));
+    const kept = [...there].map(([key, row]) => {
+      const ours = here.get(key);
+      // Our own new record, saved before under its new number: the answer to that save was lost.
+      const moved = NUMBERED[store]?.includes(name) && !before.has(key) && isRow(ours) && isRow(row) && ours.number !== row.number && same({ ...ours, number: row.number }, row);
+      if (moved) renumberings.push({ id: String(row.id), from: String(ours.number), to: String(row.number), lines: {} });
+      return moved ? row : pick(before.get(key), ours, row);
+    });
     // Rows only this browser has: new here, or removed by someone else (then only a change made here is a clash).
     const only = [...here].filter(([key]) => !there.has(key));
     // New rows stay at the end of the list they were put at.
     const top = [...here.keys()].findIndex((key) => there.has(key));
-    const added = (rows: typeof only) => rows.map(([key, row]) => pick(before.get(key), row, undefined));
+    const fresh = only.map(([, row]) => row).filter((row): row is Row => isRow(row) && !before.has(rowKey(name, row)));
+    const news = new Map<unknown, unknown>();
+    if (NUMBERED[store]?.includes(name)) {
+      const rows = [...now, ...fresh].filter(isRow);
+      const taken = new Set(now.filter(isRow).map((row) => row.number));
+      for (const row of fresh.filter(({ number }) => taken.has(number)).sort((a, b) => String(a.number).localeCompare(String(b.number)))) {
+        const change = { id: String(row.id), from: String(row.number), to: renumbered(String(row.number), rows), lines: {} };
+        rows.push({ number: change.to });
+        renumberings.push(change);
+        news.set(row, { ...row, number: change.to });
+      }
+    }
+    const added = (rows: typeof only) => rows.map(([key, row]) => (news.has(row) ? news.get(row) : pick(before.get(key), row, undefined)));
     const above = new Set([...here.keys()].slice(0, Math.max(0, top)));
     return [...added(only.filter(([key]) => above.has(key))), ...kept, ...added(only.filter(([key]) => !above.has(key)))].filter((row) => row !== undefined);
   };
   const field = (name: string, was: unknown, ours: unknown, now: unknown) => {
-    if (name === "trail" && Array.isArray(ours) && Array.isArray(now)) return mergeTrail(ours, now);
+    if (LOGS[name] && Array.isArray(ours) && Array.isArray(now)) return mergeTrail(ours, now, LOGS[name]);
     if (same(now, was)) return ours;
     if (MIRRORED[store]?.includes(name)) return now;
     return Array.isArray(ours) && Array.isArray(now) ? list(name, Array.isArray(was) ? was : [], ours, now) : pick(was, ours, now);
@@ -106,5 +153,16 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
       .filter(([, value]) => value !== undefined),
   );
   const data = fields(base ?? {}, mine, theirs, true);
-  return { data, changed: !same(data, theirs), clash };
+  // This browser's new trail lines about a renumbered record say its new number, and the first one.
+  const [ours, before, there] = [mine, base, theirs].map((copy) => (isRow(copy?.state) ? copy.state : copy ?? {}));
+  for (const name of Object.keys(LOGS)) {
+    const lines = (copy: Row) => (Array.isArray(copy[name]) ? (copy[name] as TrailEntry[]) : []);
+    const old = new Set([...lines(before), ...lines(there)].map((line) => line.id));
+    for (const line of lines(ours).filter(({ id }) => !old.has(id))) {
+      const change = renumberings.find(({ from }) => new RegExp(`\\b${from}\\b`).test(line.text));
+      if (change) change.lines[line.id] = `${line.text.replaceAll(change.from, change.to)} (first numbered ${change.from})`;
+    }
+  }
+  const saved = withNumbers(data, renumberings);
+  return { data: saved, changed: !same(saved, theirs), clash, renumberings };
 }

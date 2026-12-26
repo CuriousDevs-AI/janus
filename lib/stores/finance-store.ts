@@ -2,7 +2,8 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { workspaceStorage } from "@/lib/stores/workspace-storage";
+import { nextNumber } from "@/lib/stores/numbering";
+import { onRenumbered, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { scoped } from "@/lib/company/company";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
@@ -188,7 +189,6 @@ interface FinanceState {
 const today = todayIso();
 type FinanceSeed = Pick<FinanceState, "invoices" | "creditNotes" | "budgetLines" | "fundRequests" | "draws" | "bills" | "bankEntries" | "openingCash" | "bankLines" | "closeReviews" | "expenses" | "pettyCashTopUps" | "accounts" | "costCenters" | "vendors" | "customers" | "quotations" | "paymentVouchers" | "receiptVouchers" | "contraEntries" | "advancePayments" | "eInvoiceStatuses" | "currencyRates" | "fyClosings">;
 const emptyFinance = (): FinanceSeed => ({ invoices: [], creditNotes: [], budgetLines: [], fundRequests: [], draws: [], bills: [], bankEntries: [], openingCash: 0, bankLines: [], closeReviews: [], expenses: [], pettyCashTopUps: [], accounts: [], costCenters: [], vendors: [], customers: [], quotations: [], paymentVouchers: [], receiptVouchers: [], contraEntries: [], advancePayments: [], eInvoiceStatuses: [], currencyRates: [], fyClosings: [] });
-const nextNumber = (prefix: string, count: number) => `${prefix}-2026-${String(101 + count).padStart(4, "0")}`;
 
 export const useFinanceStore = create<FinanceState>()(
   persist(
@@ -271,7 +271,7 @@ export const useFinanceStore = create<FinanceState>()(
         return null;
       },
       addInvoice: (input, by) => {
-        const number = nextNumber("INV", get().invoices.length);
+        const number = nextNumber("INV", get().invoices, input.date);
         const id = `inv-${Date.now()}`;
         const invoice: Invoice = { ...input, id, number, payments: [], createdBy: by };
         const total = invoiceTotals(invoice).total;
@@ -304,7 +304,7 @@ export const useFinanceStore = create<FinanceState>()(
           : invoiceTotals(invoice).total - creditedAmount(invoice.id, get().creditNotes, true);
         if (input.amount > left) return writeOff ? "A write-off cannot be more than what the customer still owes." : "A credit note cannot be more than the invoice total left to credit.";
         if (input.reason.trim().length < 3) return writeOff ? "Give the reason this debt cannot be recovered." : "Give a reason for the credit note.";
-        const number = nextNumber(writeOff ? "WO" : "CN", get().creditNotes.length);
+        const number = nextNumber(writeOff ? "WO" : "CN", get().creditNotes, input.date);
         const label = writeOff ? "write-off" : "credit note";
         set((state) => ({
           creditNotes: [{ id: `cn-${Date.now()}`, number, status: "pending", createdBy: by, ...input, kind: writeOff ? "write-off" : "credit" }, ...state.creditNotes],
@@ -397,7 +397,7 @@ export const useFinanceStore = create<FinanceState>()(
           const received = threeWayMatch(input.amount, order, workflowRules().matchTolerancePercent);
           if (received.status === "goods not received") return `No goods have been received against ${order.number} yet.`;
         }
-        const number = nextNumber("BILL", get().bills.length);
+        const number = nextNumber("BILL", get().bills, input.date);
         const bill: Bill = { id: `bill-${Date.now()}`, number, vendor: input.vendor.trim(), vendorBillNo: input.vendorBillNo.trim(), date: input.date, dueDate: input.dueDate, amount: input.amount, payments: [], createdBy: by, poId: input.poId };
         set((state) => ({
           bills: [bill, ...state.bills],
@@ -426,7 +426,7 @@ export const useFinanceStore = create<FinanceState>()(
         return null;
       },
       addFundRequest: (input, by) => {
-        const number = nextNumber("FR", get().fundRequests.length);
+        const number = nextNumber("FR", get().fundRequests, input.date);
         set((state) => ({
           fundRequests: [{ id: `fund-${Date.now()}`, number, status: "pending", requestedBy: by, ...input }, ...state.fundRequests],
           trail: withTrail(state.trail, trailEntry("finance", today, by, `Requested funds ${number} of ${formatMoney(input.amount)}: ${input.purpose}`)),
@@ -570,7 +570,7 @@ export const useFinanceStore = create<FinanceState>()(
       addQuotation: (input, by) => {
         if (input.customer.trim().length < 2) return "Select a customer.";
         if (input.lines.length === 0) return "Add at least one line item.";
-        const number = nextNumber("QT", get().quotations.length);
+        const number = nextNumber("QT", get().quotations, input.date);
         const quotation: Quotation = { ...input, id: `qt-${Date.now()}`, number, status: "draft", createdBy: by };
         set((state) => ({ quotations: [quotation, ...state.quotations], trail: withTrail(state.trail, trailEntry("finance", today, by, `Created quotation ${number} for ${input.customerCompany}`)) }));
         return null;
@@ -587,7 +587,7 @@ export const useFinanceStore = create<FinanceState>()(
       addPaymentVoucher: (input, by) => {
         if (input.paidTo.trim().length < 2) return "Enter who was paid.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
-        const number = nextNumber("PV", get().paymentVouchers.length);
+        const number = nextNumber("PV", get().paymentVouchers, input.date);
         const voucher: PaymentVoucher = { ...input, id: `pv-${Date.now()}`, number, createdBy: by };
         set((state) => ({ paymentVouchers: [voucher, ...state.paymentVouchers], trail: withTrail(state.trail, trailEntry("finance", today, by, `Payment voucher ${number}: ${storeMoney(input.amount)} to ${input.paidTo}`)) }));
         return null;
@@ -595,7 +595,7 @@ export const useFinanceStore = create<FinanceState>()(
       addReceiptVoucher: (input, by) => {
         if (input.receivedFrom.trim().length < 2) return "Enter who paid.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
-        const number = nextNumber("RV", get().receiptVouchers.length);
+        const number = nextNumber("RV", get().receiptVouchers, input.date);
         const voucher: ReceiptVoucher = { ...input, id: `rv-${Date.now()}`, number, createdBy: by };
         set((state) => ({ receiptVouchers: [voucher, ...state.receiptVouchers], trail: withTrail(state.trail, trailEntry("finance", today, by, `Receipt voucher ${number}: ${storeMoney(input.amount)} from ${input.receivedFrom}`)) }));
         return null;
@@ -603,7 +603,7 @@ export const useFinanceStore = create<FinanceState>()(
       addContraEntry: (input, by) => {
         if (input.from === input.to) return "From and to must be different.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
-        const number = nextNumber("CE", get().contraEntries.length);
+        const number = nextNumber("CE", get().contraEntries, input.date);
         const entry: ContraEntry = { ...input, id: `ce-${Date.now()}`, number, createdBy: by };
         set((state) => ({ contraEntries: [entry, ...state.contraEntries], trail: withTrail(state.trail, trailEntry("finance", today, by, `Contra ${number}: ${storeMoney(input.amount)} ${input.from} → ${input.to}`)) }));
         return null;
@@ -675,6 +675,8 @@ export const useFinanceStore = create<FinanceState>()(
     partialize: (state) => ({ invoices: state.invoices, creditNotes: state.creditNotes, budgetLines: state.budgetLines, fundRequests: state.fundRequests, draws: state.draws, bills: state.bills, plans: state.plans, bankEntries: state.bankEntries, openingCash: state.openingCash, shareCapital: state.shareCapital, bankLines: state.bankLines, closeReviews: state.closeReviews, expenses: state.expenses, pettyCashTopUps: state.pettyCashTopUps, trail: state.trail, accounts: state.accounts, costCenters: state.costCenters, vendors: state.vendors, customers: state.customers, quotations: state.quotations, paymentVouchers: state.paymentVouchers, receiptVouchers: state.receiptVouchers, contraEntries: state.contraEntries, advancePayments: state.advancePayments, eInvoiceStatuses: state.eInvoiceStatuses, currencyRates: state.currencyRates, fyClosings: state.fyClosings }) },
   ),
 );
+
+onRenumbered(scoped("janus.finance.v1"), useFinanceStore);
 
 async function allocateFunds(request: FundRequest): Promise<string | null> {
   try {
