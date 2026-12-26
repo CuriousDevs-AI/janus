@@ -1066,7 +1066,10 @@ async def ask(
     facts = ""
     if answer is not None and answer.intent:
         listed = [f"- {i.label}: {i.detail} ({i.href})" for i in answer.items]
-        facts = "\n".join([answer.text, *answer.facts, *listed])
+        # The model reads the answer as the asker would (crm/field_security).
+        facts = field_security.scrub_text(
+            "\n".join([answer.text, *answer.facts, *listed]), field_security.current().hidden
+        )
     try:
         await knowledge.check_chat_budget(db)
         found = await ai_agent.run(

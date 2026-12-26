@@ -492,8 +492,24 @@ async def gather(
     )
 
 
+def _shown(text: str) -> str:
+    """Text of the record as the asker reads it on screen: a phone or another field hidden from
+    their role reads as hidden (crm/field_security)."""
+    from janus_api.crm import field_security
+
+    return field_security.scrub_text(text, field_security.current().hidden)
+
+
+def _task(a: Activity) -> tuple[str, str]:
+    """A task's subject and description as the asker reads them."""
+    from janus_api.crm import field_security
+
+    return field_security.task_text(a)
+
+
 def _short(text: str, n: int) -> str:
-    text = " ".join((text or "").split())
+    # Read as shown before it is cut, which could leave half a hidden number.
+    text = _shown(" ".join((text or "").split()))
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
@@ -508,7 +524,7 @@ def sources(f: Facts) -> list[SourceOut]:
             SourceOut(
                 ref=f"A{a.id}",
                 kind="activity",
-                label=f"{KIND_NAMES.get(a.kind, a.kind.title())}: {_short(a.subject, 60)}",
+                label=f"{KIND_NAMES.get(a.kind, a.kind.title())}: {_short(_task(a)[0], 60)}",
                 at=a.completed_at,
                 href=f.href,
             )
@@ -518,7 +534,7 @@ def sources(f: Facts) -> list[SourceOut]:
             SourceOut(
                 ref=f"A{a.id}",
                 kind="task",
-                label=f"{KIND_NAMES.get(a.kind, a.kind.title())} task: {_short(a.subject, 60)}",
+                label=f"{KIND_NAMES.get(a.kind, a.kind.title())} task: {_short(_task(a)[0], 60)}",
                 at=a.due_at,
                 href="/activities",
             )
@@ -609,9 +625,9 @@ def facts_data(f: Facts) -> dict[str, Any]:
         {
             "ref": f"A{a.id}",
             "kind": a.kind,
-            "subject": _short(a.subject, 120),
+            "subject": _short(_task(a)[0], 120),
             "outcome": a.outcome,
-            "note": _short(a.outcome_note or a.description, 240),
+            "note": _short(a.outcome_note or _task(a)[1], 240),
             "when": f.when(a.completed_at) if a.completed_at else None,
             "by": who,
         }
@@ -621,7 +637,7 @@ def facts_data(f: Facts) -> dict[str, Any]:
         {
             "ref": f"A{a.id}",
             "kind": a.kind,
-            "subject": _short(a.subject, 120),
+            "subject": _short(_task(a)[0], 120),
             "due": f.when(a.due_at) if a.due_at else None,
             "overdue": bool(a.due_at and a.due_at < f.now),
             "assigned_to": who or "Nobody",
@@ -655,10 +671,16 @@ def facts_data(f: Facts) -> dict[str, Any]:
             if f.chat.awaiting_since
             else None,
         }
-    # A field hidden from the asker's role is never read by the model (crm/field_security).
+    # A field hidden from the asker's role is never read by the model, in a text of the record
+    # neither (crm/field_security). Done here and not on the finished prompt, where a cut or an
+    # escaped character can already have made a number unrecognisable.
     from janus_api.crm import field_security
 
-    redacted: dict[str, Any] = field_security.redact_keys(data, field_security.current().hidden)
+    hidden = field_security.current().hidden
+    if "owner" in hidden:
+        for touch in (*data["last_touches"], *data["notes"]):
+            del touch["by"]  # As on their timeline: not who wrote it.
+    redacted: dict[str, Any] = field_security.redact_all(data, hidden)
     return redacted
 
 
@@ -770,7 +792,7 @@ def rules_next_step(f: Facts, found: list[Risk]) -> NextStep | None:
     if overdue:
         a = overdue[0][0]
         return NextStep(
-            text=f"Do the overdue {KIND_NAMES.get(a.kind, 'task').lower()}: {a.subject}.",
+            text=f"Do the overdue {KIND_NAMES.get(a.kind, 'task').lower()}: {_task(a)[0]}.",
             refs=[f"A{a.id}"],
         )
     if not f.is_open:
@@ -802,7 +824,7 @@ def rules_next_step(f: Facts, found: list[Risk]) -> NextStep | None:
     if f.tasks:
         a = f.tasks[0][0]
         when = f" ({f.when(a.due_at)})" if a.due_at else ""
-        return NextStep(text=f"Next planned: {a.subject}{when}.", refs=[f"A{a.id}"])
+        return NextStep(text=f"Next planned: {_task(a)[0]}{when}.", refs=[f"A{a.id}"])
     lead = f.lead
     if lead is not None and lead.stage == "new" and not f.done:
         return NextStep(
@@ -858,7 +880,7 @@ def rules_summary(f: Facts) -> list[Line]:
     if f.done:
         a, by = f.done[0]
         outcome = f" ({a.outcome.replace('_', ' ')})" if a.outcome else ""
-        said = _short(a.outcome_note or a.description, 100)
+        said = _short(a.outcome_note or _task(a)[1], 100)
         when = f.day(a.completed_at) if a.completed_at else ""
         lines.append(
             Line(
@@ -1119,7 +1141,7 @@ async def _keep(
 
 def _query_of(f: Facts) -> str:
     parts = [f.requirement, f.deal.name if f.deal else ""]
-    return " ".join(p for p in parts if p)[:300]
+    return _shown(" ".join(p for p in parts if p))[:300]
 
 
 async def brief(
@@ -1234,7 +1256,7 @@ def language_of(f: Facts, asked: Language) -> Literal["en", "hinglish"]:
         [
             (f.chat.last_message_body or "") if f.chat is not None else "",
             *[n.description for n, _ in f.notes[:2]],
-            *[a.outcome_note or a.description for a, _ in f.done[:2]],
+            *[a.outcome_note or _task(a)[1] for a, _ in f.done[:2]],
         ]
     )
     if re.search(r"[ऀ-ॿ]", sample) or len(HINGLISH.findall(sample)) >= 2:
@@ -1354,7 +1376,8 @@ async def draft(
     language = language_of(f, data.language)
     purpose = data.purpose.strip()
     step = None if purpose else rules_next_step(f, risks(f))
-    step_text = purpose or (step.text if step else "")
+    # What the person typed is theirs; a step worked out from the record reads as on screen.
+    step_text = purpose or (_shown(step.text) if step else "")
     subject, text = rules_draft(f, data.channel, language, purpose)
     out = DraftOut(
         channel=data.channel,
@@ -1514,8 +1537,8 @@ def pinned(f: Facts) -> str:
         ids.setdefault("deal_id", f.deal.id)
     ids["contact_id"] = f.contact.id
     head = (
-        f"The salesperson is looking at {f.kind} {f.title} ({f.href}). 'This {f.kind}', 'this"
-        f" customer', 'it', 'he', 'she' and 'them' mean this record. Its ids:"
+        f"The salesperson is looking at {f.kind} {_shown(f.title)} ({f.href}). 'This {f.kind}',"
+        f" 'this customer', 'it', 'he', 'she' and 'them' mean this record. Its ids:"
         f" {json.dumps(ids)}. Use these ids for any proposal about it."
     )
     data = facts_data(f)

@@ -562,7 +562,9 @@ async def _record(db: AsyncSession, asker: acts.Asker, kind: str, rid: int) -> d
         select(Contact).where(Contact.tenant_id == asker.tenant_id, Contact.id == rec.contact_id)
     )
     if lead is not None:
-        out["requirement"] = (lead.requirement or "")[:500]
+        # As shown before it is cut, which could leave half a hidden number.
+        wants = field_security.scrub_text(lead.requirement or "", field_security.current().hidden)
+        out["requirement"] = wants[:500]
         out["nextFollowUpOn"] = (
             lead.next_follow_up_on.isoformat() if lead.next_follow_up_on else None
         )
@@ -590,7 +592,12 @@ async def _open_tasks(db: AsyncSession, asker: acts.Asker, rec: acts.Rec) -> lis
     on = Activity.deal_id == rec.id if rec.kind == "deal" else Activity.lead_id == rec.id
     rows = (
         await db.execute(
-            select(Activity.kind, Activity.subject, Activity.due_at, Activity.assigned_to)
+            select(
+                Activity.kind,
+                field_security.task_text_column(Activity, "subject"),
+                Activity.due_at,
+                Activity.assigned_to,
+            )
             .where(
                 Activity.tenant_id == asker.tenant_id,
                 on,
@@ -911,10 +918,10 @@ async def _call(
     args: dict[str, Any],
     work: _Work,
 ) -> Any:
-    """One tool's result, without the fields this person's role hides: a hidden deal value or
-    phone number never reaches the model (crm/field_security)."""
+    """One tool's result as this person reads it on screen: a hidden deal value or phone number,
+    typed into a text included, never reaches the model (crm/field_security)."""
     found = await _run_tool(db, c, asker, name, args, work)
-    return field_security.redact_keys(found, field_security.current().hidden)
+    return field_security.redact_all(found, field_security.current().hidden)
 
 
 async def _run_tool(

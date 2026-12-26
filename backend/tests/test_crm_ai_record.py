@@ -572,3 +572,179 @@ async def test_a_question_reads_the_email_and_phone_the_asker_may_see(
     # Nor in the earlier answers of this chat, given before it was hidden.
     given = json.dumps([sent, read])
     assert "meena@example.com" not in given and "9876500221" not in given
+
+
+async def test_text_of_the_record_reaches_the_model_as_the_asker_reads_it(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Phone and Email hidden from a role: one typed into a requirement, a note, a call, a task, a
+    name, a fact or an earlier answer is in nothing sent to the provider, not even half of it."""
+    owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Meena Rao 98111 00001", "9876500221")
+    who = {"i": int(lead["id"])}
+
+    # A number across the length each text is cut to, besides a whole one.
+    def across(at: int, whole: str, cut: str) -> str:
+        start = f"Call {whole} or meena.{whole[-1]}@private.in. "
+        return start + "x" * (at - len(start) - 7) + " " + cut
+
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE leads SET requirement = :r WHERE id = :i"),
+            who | {"r": across(500, "98111 00002", "9811100003")},
+        )
+    await _note(client, rep, lead["id"], across(300, "9811100004", "9811100005"))
+    for done, subject, note in (
+        (True, across(120, "9811100006", "9811100007"), across(240, "9811100008", "9811100009")),
+        (False, "Ring +91 98111 00010\nRs. 4,000", ""),
+    ):
+        made = await client.post(
+            "/v1/activities",
+            headers=rep,
+            json={
+                "kind": "call",
+                "subject": subject,
+                "description": note,
+                "contactId": lead["customerId"],
+                "leadId": lead["id"],
+                "dueAt": f"{_tomorrow_11()}:00+05:30",
+            },
+        )
+        assert made.status_code == 201, made.text
+        if done:
+            async with admin_engine.begin() as db:
+                await db.execute(
+                    text("UPDATE crm_activities SET completed_at = now() WHERE id = :i"),
+                    {"i": int(made.json()["id"])},
+                )
+    fact = await client.post(
+        "/v1/knowledge/sources/fact",
+        headers=owner.headers,
+        json={"answer": "Meena Rao's poplin orders go through her brother on 9811100011."},
+    )
+    assert fact.status_code == 201, fact.text
+
+    sent: list[str] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content.decode())
+        return replies.pop(0) if replies else _said("Meena can be reached on 98111 00012.")
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+    record = f"{BASE}/lead/{lead['id']}"
+
+    async def everything() -> str:
+        """All that is sent for a brief, a draft, and a question and a change on both paths."""
+        sent.clear()
+        for path, body in (
+            ("brief", None),
+            ("draft", {"channel": "whatsapp"}),
+            ("ask", {"question": "What do her poplin orders go through?"}),
+        ):
+            got = await client.post(f"{record}/{path}", headers=rep, json=body)
+            assert got.status_code == 200, got.text
+        for question in (
+            "What do Meena's poplin orders go through?",
+            "What are the follow-ups due tomorrow?",
+        ):
+            replies[:] = [
+                _tool_call("get_record", {"kind": "lead", "id": who["i"]}, 1),
+                _tool_call("search_records", {"query": "Meena"}, 2),
+                _tool_call("list_records", {"kind": "lead"}, 3),
+            ]
+            got = await client.post(
+                "/v1/crm/analytics/assistant", headers=rep, json={"question": question}
+            )
+            assert got.status_code == 200 and got.json()["mode"] == "ai", got.text
+            assert not replies
+        # What was looked up for a change is given again for the rest of the message.
+        replies[:] = [
+            _tool_call("get_record", {"kind": "lead", "id": who["i"]}, 1),
+            _tool_call("propose_create_task", {"lead_id": who["i"], "due_at": _tomorrow_11()}, 2),
+        ]
+        mixed = {"question": "What does she want? Create a task to call Meena tomorrow at 11"}
+        got = await client.post("/v1/crm/analytics/assistant", headers=rep, json=mixed)
+        assert got.status_code == 200 and len(got.json()["proposals"]) == 1, got.text
+        assert not replies
+        return " ".join(sent).replace(" ", "").replace("-", "")
+
+    # A role that may see them: they are there, the ones cut short as far as they go.
+    seen = await everything()
+    for n in (1, 2, 4, 6, 8, 10, 11, 12):
+        assert f"98111{n:05d}" in seen, n
+    assert "meena.2@private.in" in seen and "hidden" not in seen
+
+    listed = (await client.get("/v1/field-access", headers=owner.headers)).json()
+    agent = next(r["id"] for r in listed["roles"] if r["name"] == "agent")
+    rules = {"fields": {"email": "hidden", "phone": "hidden"}}
+    put = await client.put(f"/v1/field-access/{agent}", headers=owner.headers, json=rules)
+    assert put.status_code == 200, put.text
+    for _ in range(2):  # Again, with the first round among the earlier turns of the chat.
+        read = await everything()
+        assert "98111" not in read and "private.in" not in read, read
+        assert "MeenaRao(phonehidden)" in read and "(emailhidden)" in read
+        assert "brotheron(phonehidden)" in read
+
+    # What the person types themselves is sent as typed, and can be saved.
+    sent.clear()
+    args = {"lead_id": who["i"], "email": "meena@new.in"}
+    replies[:] = [_tool_call("propose_update_lead", args, 1)]
+    typed = {"question": "Update her email to meena@new.in"}
+    asked = await client.post(f"{record}/ask", headers=rep, json=typed)
+    assert "Update her email to meena@new.in" in sent[0] and not replies, asked.text
+    # A card worded with the name as the model read it takes the stored name.
+    title = {"title": "Call Meena Rao (phone hidden)", "due_at": _tomorrow_11()}
+    replies[:] = [_tool_call("propose_create_task", {"lead_id": who["i"], **title}, 1)]
+    asked = await client.post(
+        f"{record}/ask", headers=rep, json={"question": "Create a task to call her tomorrow at 11"}
+    )
+    done = await _approve(client, rep, asked.json()["proposals"][0]["id"])
+    stored = await _rows(
+        admin_engine,
+        "SELECT subject FROM crm_activities WHERE id = :i",
+        i=int(done["result"]["recordId"]),
+    )
+    assert stored == [("Call Meena Rao 98111 00001",)]
+
+
+def test_a_task_and_chat_message_reach_the_model_as_shown() -> None:
+    from janus_api.crm import field_security as fs
+    from janus_api.crm.ai_record import Facts, facts_data
+    from janus_api.crm.models import Activity, Contact
+    from janus_api.whatsapp.models import Conversation
+
+    at = datetime(2026, 12, 1, 9, 0, tzinfo=IST)
+    task = Activity(
+        id=3,
+        kind="call",
+        subject="Call Kavya, says Priya",
+        description="",
+        due_at=at,
+        owner_hidden_text={"subject": "Call Kavya, says (owner hidden)"},
+    )
+    facts = Facts(
+        kind="customer",
+        id=2,
+        title="Kavya",
+        href="/customers/2",
+        contact=Contact(name="Kavya", company="", do_not_contact=False, whatsapp_opt_in=False),
+        tz="Asia/Kolkata",
+        now=at,
+        owner="Priya",
+        lead=None,
+        deal=None,
+        tasks=[(task, "Priya")],
+        notes=[(Activity(id=4, description="Budget ₹40,000", created_at=at), "Priya")],
+        chat=Conversation(id=5, last_message_body="Mera number 98111 00013", last_message_at=at),
+    )
+    assert "98111 00013" in str(facts_data(facts)) and "₹40,000" in str(facts_data(facts))
+    hidden = dict.fromkeys(("phone", "owner", "amount"), "hidden")
+    with fs.use(fs.FieldPolicy(hidden)):
+        read = str(facts_data(facts))
+    assert "Mera number (phone hidden)" in read and "Budget ₹ (hidden)" in read
+    assert "Priya" not in read and "says (owner hidden)" in read
