@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit import service as audit
@@ -526,6 +526,12 @@ async def _raise_invoice(
     taxable = sum(f.taxable for f in figures)
     cgst, sgst = sum(f.cgst for f in figures), sum(f.sgst for f in figures)
     igst = sum(f.igst for f in figures)
+    # One invoice at a time per company, so the same request sent twice at once finds the first
+    # one's invoice, and two different ones never take the same number.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"invoice-number:{tenant_id}"},
+    )
     existing = await db.scalar(
         select(FinanceInvoice).where(
             FinanceInvoice.tenant_id == tenant_id,

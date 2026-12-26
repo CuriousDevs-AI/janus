@@ -23,6 +23,10 @@ import { TrailPanel } from "@/components/shared/audit-trail-panel";
 import { MoneyApprovalsQueue } from "@/components/approvals/money-approvals-queue";
 import { PeriodLockView } from "@/components/finance/period-lock-view";
 import { periodLockProblem, usePeriodLockStore } from "@/lib/stores/period-lock-store";
+import { customerRecord, isSameState, stateOf } from "@/lib/finance/place-of-supply";
+import { PERIOD_MONTHS, followingDate, withExamples, type Frequency, type RecurringInvoice } from "@/lib/finance/recurring-invoices";
+import { useLocationRecords } from "@/lib/company/company-locations";
+import { addDays } from "@/lib/stores/projects-store";
 import { monthEnd, monthEndChecks } from "@/lib/finance/month-end";
 import { EXPENSE_CATEGORIES, gstSummary, pettyCashBalance } from "@/lib/stores/finance-store";
 import { moveBudget, syncBudgetLines } from "@/lib/finance/finance-records";
@@ -37,7 +41,7 @@ import { syncOperations } from "@/lib/operations/operations-records";
 import { useVendorsStore } from "@/lib/stores/vendors-store";
 import { threeWayMatch } from "@/lib/finance/three-way-match";
 import { workflowRules } from "@/lib/stores/workflow-rules-store";
-import { FUND_OWNER_LIMIT, GST_RATES, agingBucket, dueAmount, bookPayments, cashFlowByMonth, fiscalPeriod, invoiceStatus, invoiceTotals, profitAndLoss, useFinanceStore, type CreditNote, type FundRequest, type Invoice, type InvoiceLine, type AccountMaster, type VendorMaster, type CustomerMaster, type CostCenter } from "@/lib/stores/finance-store";
+import { FUND_OWNER_LIMIT, GST_RATES, agingBucket, dueAmount, bookPayments, cashFlowByMonth, fiscalPeriod, invoiceStatus, invoiceTotals, profitAndLoss, useFinanceStore, type CreditNote, type FundRequest, type Invoice, type InvoiceLine, type Quotation, type AccountMaster, type VendorMaster, type CustomerMaster, type CostCenter } from "@/lib/stores/finance-store";
 import { todayIso } from "@/lib/today";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
@@ -1807,13 +1811,12 @@ function PartyLedgerView() {
 
 /** Recurring invoices: auto-generated invoices on a schedule for subscription or retainer billing. */
 function RecurringInvoicesView({ me }: { me: string }) {
-  type Frequency = "monthly" | "quarterly" | "half-yearly" | "yearly";
-  interface RecurringInvoice { id: string; customer: string; customerCompany: string; item: string; hsn: string; rate: number; gstRate: number; sameState: boolean; frequency: Frequency; nextDate: string; active: boolean; invoicesRaised: number; createdBy: string }
-  const [schedules, setSchedules] = React.useState<RecurringInvoice[]>([
-    { id: "ri-1", customer: "Priya Sharma", customerCompany: "TechNova Solutions Pvt Ltd", item: "Monthly SaaS subscription — Enterprise plan", hsn: "998314", rate: 75000, gstRate: 18, sameState: true, frequency: "monthly", nextDate: "2026-12-01", active: true, invoicesRaised: 3, createdBy: me },
-    { id: "ri-2", customer: "Vikram Kapoor", customerCompany: "Greenfield Agritech", item: "Quarterly support retainer", hsn: "998313", rate: 125000, gstRate: 18, sameState: false, frequency: "quarterly", nextDate: "2027-01-01", active: true, invoicesRaised: 2, createdBy: me },
-    { id: "ri-3", customer: "Anjali Desai", customerCompany: "Meridian Consulting", item: "Annual AMC — hardware maintenance", hsn: "998719", rate: 240000, gstRate: 18, sameState: true, frequency: "yearly", nextDate: "2027-04-01", active: false, invoicesRaised: 1, createdBy: me },
-  ]);
+  const canCreate = can(useSession(), "billing:manage");
+  const saved = useFinanceStore((state) => state.recurringInvoices);
+  const schedules = withExamples(saved);
+  const save = useFinanceStore((state) => state.saveRecurringInvoice);
+  const customers = useFinanceStore((state) => state.customers);
+  const [generating, setGenerating] = React.useState("");
   const [adding, setAdding] = React.useState(false);
   const [customer, setCustomer] = React.useState("");
   const [company, setCompany] = React.useState("");
@@ -1821,41 +1824,35 @@ function RecurringInvoicesView({ me }: { me: string }) {
   const [hsn, setHsn] = React.useState("");
   const [rate, setRate] = React.useState("");
   const [gstRate, setGstRate] = React.useState("18");
-  const [sameState, setSameState] = React.useState(true);
+  const [supply, setSupply] = React.useState<boolean | null>(null);
+  const known = useSupply(customer, company);
+  const sameState = supply ?? known.sameState;
   const [frequency, setFrequency] = React.useState<Frequency>("monthly");
   const [nextDate, setNextDate] = React.useState(todayIso());
 
   const freqLabel: Record<Frequency, string> = { monthly: "Monthly", quarterly: "Quarterly", "half-yearly": "Half-yearly", yearly: "Yearly" };
   const activeCount = schedules.filter((s) => s.active).length;
   const monthlyValue = schedules.filter((s) => s.active).reduce((sum, s) => {
-    const mult = s.frequency === "monthly" ? 1 : s.frequency === "quarterly" ? 1 / 3 : s.frequency === "half-yearly" ? 1 / 6 : 1 / 12;
-    return sum + s.rate * mult;
+    return sum + s.rate / PERIOD_MONTHS[s.frequency];
   }, 0);
 
   function create() {
-    if (customer.trim().length < 2 || item.trim().length < 2 || !(Number(rate) > 0) || !/^\d{4,8}$/.test(hsn.trim())) return;
-    setSchedules((prev) => [{ id: `ri-${crypto.randomUUID().slice(0, 8)}`, customer: customer.trim(), customerCompany: company.trim(), item: item.trim(), hsn: hsn.trim(), rate: Number(rate), gstRate: Number(gstRate), sameState, frequency, nextDate, active: true, invoicesRaised: 0, createdBy: me }, ...prev]);
+    if (customer.trim().length < 2 || item.trim().length < 2 || !(Number(rate) > 0) || !/^\d{4,8}$/.test(hsn.trim()) || sameState === null || !nextDate) return;
+    save({ id: `ri-${crypto.randomUUID().slice(0, 8)}`, customer: customer.trim(), customerCompany: company.trim(), item: item.trim(), hsn: hsn.trim(), rate: Number(rate), gstRate: Number(gstRate), sameState, frequency, nextDate, dayOfMonth: Number(nextDate.slice(8, 10)), active: true, invoicesRaised: 0, createdBy: me });
     toast.success("Recurring invoice schedule created");
-    setAdding(false); setCustomer(""); setCompany(""); setItem(""); setHsn(""); setRate("");
+    setAdding(false); setCustomer(""); setCompany(""); setItem(""); setHsn(""); setRate(""); setSupply(null);
   }
 
-  function toggle(id: string) {
-    setSchedules((prev) => prev.map((s) => s.id === id ? { ...s, active: !s.active } : s));
-  }
-
-  const addInvoice = useFinanceStore((state) => state.addInvoice);
-
-  function generate(schedule: RecurringInvoice) {
-    const dueDate = new Date(Date.parse(schedule.nextDate) + 30 * 86400000).toISOString().slice(0, 10);
-    const number = addInvoice({ customer: schedule.customer, customerCompany: schedule.customerCompany, date: schedule.nextDate, dueDate, sameState: schedule.sameState, lines: [{ item: schedule.item, hsn: schedule.hsn, qty: 1, rate: schedule.rate, gstRate: schedule.gstRate }] }, me);
-    if (!number) { toast.error("Could not create the invoice."); return; }
-    setSchedules((prev) => prev.map((s) => {
-      if (s.id !== schedule.id) return s;
-      const months = s.frequency === "monthly" ? 1 : s.frequency === "quarterly" ? 3 : s.frequency === "half-yearly" ? 6 : 12;
-      const next = new Date(Date.parse(s.nextDate) + months * 30.44 * 86400000).toISOString().slice(0, 10);
-      return { ...s, nextDate: next, invoicesRaised: s.invoicesRaised + 1 };
-    }));
-    toast.success(`Invoice ${number} generated for ${schedule.customerCompany || schedule.customer}`);
+  async function generate(schedule: RecurringInvoice) {
+    setGenerating(schedule.id);
+    const dueDate = addDays(schedule.nextDate, customerRecord(customers, schedule.customer, schedule.customerCompany)?.creditLimitDays ?? 30);
+    const created = await createInvoice({ customer: schedule.customer, customerCompany: schedule.customerCompany, date: schedule.nextDate, dueDate, sameState: schedule.sameState, lines: [{ item: schedule.item, hsn: schedule.hsn, qty: 1, rate: schedule.rate, gstRate: schedule.gstRate }] }, me, `recurring:${schedule.id}:${schedule.nextDate}`);
+    setGenerating("");
+    if (created.error !== null) { toast.error(`No invoice was made: ${created.error}`); return; }
+    // The schedule as it is now: someone else may have moved it on, or paused it, meanwhile.
+    const latest = withExamples(useFinanceStore.getState().recurringInvoices).find((s) => s.id === schedule.id);
+    if (latest?.nextDate === schedule.nextDate) save({ ...latest, nextDate: followingDate(latest), invoicesRaised: latest.invoicesRaised + 1 });
+    toast.success(`${schedule.customerCompany || schedule.customer}: invoice ${created.number} for ${formatDate(schedule.nextDate)}`);
   }
 
   return (
@@ -1884,7 +1881,7 @@ function RecurringInvoicesView({ me }: { me: string }) {
                 <td className="px-4 py-3 text-muted-foreground">{s.nextDate}</td>
                 <td className="px-4 py-3 tabular-nums">{s.invoicesRaised}</td>
                 <td className="px-4 py-3"><Badge variant={s.active ? "success" : "neutral"}>{s.active ? "Active" : "Paused"}</Badge></td>
-                <td className="px-4 py-3"><div className="flex gap-1">{s.active && <Button size="sm" variant="secondary" onClick={() => generate(s)}>Generate now</Button>}<Button size="sm" variant="ghost" onClick={() => toggle(s.id)}>{s.active ? "Pause" : "Resume"}</Button></div></td>
+                <td className="px-4 py-3"><div className="flex gap-1">{s.active && <Button size="sm" variant="secondary" disabled={!canCreate || generating !== ""} title={canCreate ? undefined : "Needs the billing:manage permission"} onClick={(event) => { /* The second press of a double click would bill the next period. */ if (event.detail < 2) void generate(s); }}>{generating === s.id ? "Generating…" : "Generate now"}</Button>}<Button size="sm" variant="ghost" onClick={() => save({ ...s, active: !s.active })}>{s.active ? "Pause" : "Resume"}</Button></div></td>
               </tr>)}
             </tbody>
           </table>
@@ -1901,11 +1898,11 @@ function RecurringInvoicesView({ me }: { me: string }) {
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-hsn">HSN / SAC code</Label><Input id="ri-hsn" value={hsn} onChange={(e) => setHsn(e.target.value)} placeholder="e.g. 998314" /></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-rate">Rate per period (₹)</Label><Input id="ri-rate" type="number" min={0} value={rate} onChange={(e) => setRate(e.target.value)} /></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-gst">GST rate</Label><select id="ri-gst" className={selectClass} value={gstRate} onChange={(e) => setGstRate(e.target.value)}>{GST_RATES.map((r) => <option key={r} value={r}>{r}%</option>)}</select></div>
-              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-state">Supply</Label><select id="ri-state" className={selectClass} value={sameState ? "same" : "other"} onChange={(e) => setSameState(e.target.value === "same")}><option value="same">Same state</option><option value="other">Other state</option></select></div>
+              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-state">Supply</Label><select id="ri-state" className={selectClass} value={supplyValue(sameState)} onChange={(e) => setSupply(e.target.value === "same")}><option value="" disabled>Choose</option><option value="same">Same state</option><option value="other">Other state</option></select><p className="text-xs text-muted-foreground">{known.why}</p></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-freq">Frequency</Label><select id="ri-freq" className={selectClass} value={frequency} onChange={(e) => setFrequency(e.target.value as Frequency)}>{(Object.keys(freqLabel) as Frequency[]).map((f) => <option key={f} value={f}>{freqLabel[f]}</option>)}</select></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-next">First invoice date</Label><Input id="ri-next" type="date" value={nextDate} onChange={(e) => setNextDate(e.target.value)} /></div>
             </div>
-            <DialogFooter><Button variant="secondary" onClick={() => setAdding(false)}>Cancel</Button><Button disabled={customer.trim().length < 2 || item.trim().length < 2 || !(Number(rate) > 0) || !/^\d{4,8}$/.test(hsn.trim())} onClick={create}>Create schedule</Button></DialogFooter>
+            <DialogFooter><Button variant="secondary" onClick={() => setAdding(false)}>Cancel</Button><Button disabled={customer.trim().length < 2 || item.trim().length < 2 || !(Number(rate) > 0) || !/^\d{4,8}$/.test(hsn.trim()) || sameState === null || !nextDate} onClick={create}>Create schedule</Button></DialogFooter>
           </DialogContent>
         </Dialog>
       )}
@@ -2393,10 +2390,78 @@ function CustomerMasterView({ me }: { me: string }) {
   );
 }
 
+/** Whether the customer is in the company's state, from what Janus has on both, and how it is known. */
+function useSupply(customer: string, company: string) {
+  const record = customerRecord(useFinanceStore((state) => state.customers), customer, company);
+  // The registration is shown only to those who manage settings; everyone sees the main location.
+  const profile = useApi<{ gstin: string | null; registration: { state?: string | null } | null }>("/organization/profile").data;
+  const main = useLocationRecords().data?.find((location) => location.primary);
+  const seller = stateOf({ gstin: profile?.gstin, state: profile?.registration?.state }) ?? stateOf(main);
+  const buyer = stateOf(record);
+  const why = seller && buyer ? `The customer is in ${buyer}, your company in ${seller}.` : !buyer ? "Janus does not have this customer's state, so choose it." : "Janus does not have your company's state, so choose it.";
+  return { record, sameState: isSameState(seller, buyer), why };
+}
+const supplyValue = (sameState: boolean | null) => (sameState === null ? "" : sameState ? "same" : "other");
+
+/** Bills an accepted quotation: asks only what the quotation and the customer's record do not say. */
+function ConvertQuotationDialog({ quotation, me, onClose }: { quotation: Quotation; me: string; onClose: () => void }) {
+  const canCreate = can(useSession(), "billing:manage");
+  const markInvoiced = useFinanceStore((state) => state.markQuotationInvoiced);
+  const known = useSupply(quotation.customer, quotation.customerCompany);
+  const [supply, setSupply] = React.useState<boolean | null>(null);
+  const sameState = supply ?? known.sameState;
+  const [dueDays, setDueDays] = React.useState(String(known.record?.creditLimitDays ?? 30));
+  const [hsns, setHsns] = React.useState(quotation.lines.map((line) => line.hsn));
+  const [error, setError] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
+  const lines = quotation.lines.map((line, index) => ({ ...line, hsn: hsns[index].trim() }));
+  const today = todayIso();
+  const days = dueDays.trim() ? Number(dueDays) : NaN;
+  const daysOk = Number.isInteger(days) && days >= 0 && days <= 3650;
+  const totals = invoiceTotals({ id: "", number: "", customer: quotation.customer, customerCompany: quotation.customerCompany, date: today, dueDate: today, sameState: sameState ?? true, lines, payments: [], createdBy: me });
+
+  async function save() {
+    if (lines.some((line) => !/^\d{4,8}$/.test(line.hsn))) return setError("Each line needs an HSN or SAC code (4 to 8 digits).");
+    if (sameState === null) return setError("Choose whether the customer is in your state.");
+    if (!daysOk) return setError("Enter the days to pay as a whole number, 0 or more.");
+    setSaving(true);
+    const created = await createInvoice({ customer: quotation.customer, customerCompany: quotation.customerCompany, date: today, dueDate: addDays(today, days), sameState, lines }, me, `quotation:${quotation.id}`);
+    setSaving(false);
+    if (created.error !== null) return setError(`No invoice was made: ${created.error}`);
+    markInvoiced(quotation.id, { id: created.id, number: created.number });
+    toast.success(`${quotation.number} is invoice ${created.number}`);
+    onClose();
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[92vh] overflow-y-auto">
+        <DialogHeader><DialogTitle>Invoice for {quotation.number}</DialogTitle><DialogDescription>GST tax invoice for {quotation.customerCompany || quotation.customer}, dated today.</DialogDescription></DialogHeader>
+        <div className="flex flex-col gap-3">
+          {quotation.lines.map((line, index) => line.hsn ? null : (
+            <div key={index} className="flex flex-col gap-1.5"><Label htmlFor={`cq-hsn-${index}`}>HSN or SAC code for {line.item}</Label><Input id={`cq-hsn-${index}`} inputMode="numeric" value={hsns[index]} onChange={(e) => setHsns(hsns.map((hsn, i) => i === index ? e.target.value : hsn))} /></div>
+          ))}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5"><Label htmlFor="cq-supply">Place of supply</Label><select id="cq-supply" className={selectClass} value={supplyValue(sameState)} onChange={(e) => setSupply(e.target.value === "same")}><option value="" disabled>Choose</option><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select><p className="text-xs text-muted-foreground">{known.why}</p></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="cq-due">Payment due in (days)</Label><Input id="cq-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} />{daysOk ? <p className="text-xs text-muted-foreground">Due {formatDate(addDays(today, days))}</p> : null}</div>
+          </div>
+          <div className="grid gap-1 rounded-md bg-surface-2 p-3 text-sm tabular-nums">
+            <div className="flex justify-between"><span>Taxable value</span><span>{money(totals.taxable)}</span></div>
+            {sameState === null ? <div className="flex justify-between"><span>GST</span><span>{money(totals.total - totals.taxable)}</span></div> : sameState ? <><div className="flex justify-between"><span>CGST</span><span>{money(totals.cgst)}</span></div><div className="flex justify-between"><span>SGST</span><span>{money(totals.sgst)}</span></div></> : <div className="flex justify-between"><span>IGST</span><span>{money(totals.igst)}</span></div>}
+            <div className="flex justify-between font-semibold"><span>Total</span><span>{money(totals.total)}</span></div>
+          </div>
+          {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
+        </div>
+        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!canCreate || saving} title={canCreate ? undefined : "Needs the billing:manage permission"} onClick={save}>{saving ? "Creating…" : "Create invoice"}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function QuotationsView({ me }: { me: string }) {
   const quotations = useFinanceStore((s) => s.quotations);
   const customers = useFinanceStore((s) => s.customers);
-  const convertQuotation = useFinanceStore((s) => s.convertQuotation);
+  const [converting, setConverting] = React.useState<Quotation | null>(null);
   const addQuotation = useFinanceStore((s) => s.addQuotation);
   const [adding, setAdding] = React.useState(false);
   const [custId, setCustId] = React.useState("");
@@ -2456,8 +2521,8 @@ function QuotationsView({ me }: { me: string }) {
                 <td className="px-4 py-3 text-xs tabular-nums">{q.validUntil}</td>
                 <td className="px-4 py-3 text-xs">{q.lines.length} item{q.lines.length !== 1 ? "s" : ""}</td>
                 <td className="px-4 py-3 text-right tabular-nums font-medium">{money(total)}</td>
-                <td className="px-4 py-3"><Badge variant={statusColor(q.status)} className="capitalize">{q.status}</Badge></td>
-                <td className="px-4 py-3">{q.status === "accepted" && <Button size="sm" onClick={() => { const err = convertQuotation(q.id, me); if (err) toast.error(err); else toast.success(`Converted to invoice`); }}>Convert to invoice</Button>}</td>
+                <td className="px-4 py-3"><Badge variant={statusColor(q.status)} className="capitalize">{q.status}</Badge>{q.invoice ? <Link className="mt-1 block text-xs text-accent hover:underline" href={`/workspace/finance-accounting?view=invoices&workspace=finance-accounting&q=${encodeURIComponent(q.invoice.number)}`}>{q.invoice.number}</Link> : q.status === "invoiced" ? <p className="mt-1 text-xs text-muted-foreground">No saved invoice. Convert it again.</p> : null}</td>
+                <td className="px-4 py-3">{(q.status === "accepted" || (q.status === "invoiced" && !q.invoice)) && <Button size="sm" onClick={() => setConverting(q)}>{q.status === "accepted" ? "Convert to invoice" : "Convert again"}</Button>}</td>
               </tr>
             );
           })}</tbody></table>
@@ -2483,7 +2548,8 @@ function QuotationsView({ me }: { me: string }) {
           <DialogFooter><Button variant="outline" onClick={() => setAdding(false)}>Cancel</Button><Button onClick={save} disabled={lines.length === 0}>Create quotation</Button></DialogFooter>
         </DialogContent>
       </Dialog>
-      <Card><CardContent className="p-4 text-sm text-muted-foreground">Quotations are pre-sale estimates sent to customers before invoicing. When a customer accepts a quote, convert it to a real invoice with one click.</CardContent></Card>
+      {converting ? <ConvertQuotationDialog quotation={converting} me={me} onClose={() => setConverting(null)} /> : null}
+      <Card><CardContent className="p-4 text-sm text-muted-foreground">Quotations are pre-sale estimates sent to customers before invoicing. When a customer accepts a quote, convert it to a real invoice.</CardContent></Card>
     </>
   );
 }

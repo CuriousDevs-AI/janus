@@ -128,9 +128,9 @@ export async function syncInvoices(): Promise<void> {
  */
 const saves = new Map<string, { key: string; running: Promise<ServerInvoice> | null }>();
 
-function saveOnce(path: string, body: string, done: (row: ServerInvoice) => void): Promise<ServerInvoice> {
+function saveOnce(path: string, body: string, done: (row: ServerInvoice) => void, key: string = crypto.randomUUID()): Promise<ServerInvoice> {
   const id = `${path}\n${body}`;
-  const save = saves.get(id) ?? { key: crypto.randomUUID(), running: null };
+  const save = saves.get(id) ?? { key, running: null };
   saves.set(id, save);
   save.running ??= api<ServerInvoice>(path, { method: "POST", headers: { "Idempotency-Key": save.key }, body })
     .then((row) => {
@@ -144,10 +144,14 @@ function saveOnce(path: string, body: string, done: (row: ServerInvoice) => void
 
 type NewInvoice = Omit<Invoice, "id" | "number" | "payments" | "createdBy">;
 
-/** Books an invoice on the server and returns its number. The server assigns the number and works out the tax. */
-export async function createInvoice(input: NewInvoice, by: string): Promise<{ number: string | null; error: string | null }> {
+/**
+ * Books an invoice on the server and returns its number. The server assigns the number and works out the tax.
+ * `key` names what is billed (one quotation, one period of a schedule) when it may be billed only once: whoever
+ * asks again, on any screen, gets the invoice already made.
+ */
+export async function createInvoice(input: NewInvoice, by: string, key?: string): Promise<{ id: string; number: string; error: null } | { id: null; number: null; error: string }> {
   const locked = periodLockProblem(input.date);
-  if (locked) return { number: null, error: locked };
+  if (locked) return { id: null, number: null, error: locked };
   try {
     const body = JSON.stringify({
       customer: input.customer,
@@ -159,11 +163,12 @@ export async function createInvoice(input: NewInvoice, by: string): Promise<{ nu
       lines: input.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate_paise: toPaise(line.rate), gst_rate: line.gstRate, discount_paise: toPaise(line.discount ?? 0), unit: line.unit || null })),
     });
     const row = await saveOnce("/finance/invoices", body, (saved) =>
-      apply(saved, trailEntry("finance", input.date, by, `Created invoice ${saved.number} for ${input.customer} · ${shown(rupees(saved.total_paise))}`)),
-    );
-    return { number: row.number, error: null };
+      // One someone else had already made for this key is not this person's to log.
+      apply(saved, key && saved.created_by !== by ? undefined : trailEntry("finance", input.date, by, `Created invoice ${saved.number} for ${input.customer} · ${shown(rupees(saved.total_paise))}`)),
+    key);
+    return { id: row.id, number: row.number, error: null };
   } catch (error: unknown) {
-    return { number: null, error: message(error) };
+    return { id: null, number: null, error: message(error) };
   }
 }
 

@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -86,6 +88,25 @@ async def test_other_state_invoices_charge_igst(
     assert created.status_code == 201
     assert created.json()["igst_paise"] == 1008000
     assert created.json()["cgst_paise"] == 0 and created.json()["sgst_paise"] == 0
+
+
+async def test_two_people_billing_the_same_thing_at_once_get_one_invoice(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+
+    async def raised(key: str) -> httpx.Response:
+        return await client.post(
+            "/v1/finance/invoices", headers={**owner.headers, **_key(key)}, json=INVOICE
+        )
+
+    same = await asyncio.gather(*(raised("quotation:qt-1") for _ in range(3)))
+    assert sorted(r.status_code for r in same) == [200, 200, 201]
+    assert len({r.json()["id"] for r in same}) == 1
+    # Different ones at once each get their own number.
+    others = await asyncio.gather(*(raised(f"quotation:qt-{n}") for n in range(2, 5)))
+    assert [r.status_code for r in others] == [201] * 3
+    assert len({r.json()["number"] for r in [same[0], *others]}) == 4
 
 
 async def test_the_invoices_of_given_deals_are_listed_for_the_new_invoice_dialog(

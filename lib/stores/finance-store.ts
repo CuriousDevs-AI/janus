@@ -16,6 +16,7 @@ import { workflowRules } from "@/lib/stores/workflow-rules-store";
 import { api } from "@/lib/api/client";
 import { todayIso } from "@/lib/today";
 import { formatMoney } from "@/lib/format";
+import type { RecurringInvoice } from "@/lib/finance/recurring-invoices";
 
 /**
  * Finance & Accounting (phase 1): invoices with GST split, payments, credit notes,
@@ -67,7 +68,8 @@ export interface AccountMaster { code: string; name: string; group: "Assets" | "
 export interface CostCenter { id: string; name: string; code: string; head: string; type: "revenue" | "cost" | "profit"; parent?: string; active: boolean }
 export interface VendorMaster { id: string; name: string; gstin?: string; pan?: string; address: string; state: string; paymentTermsDays: number; contactName: string; contactEmail: string; contactPhone: string; category: string; msme?: boolean; active: boolean }
 export interface CustomerMaster { id: string; name: string; company: string; gstin?: string; pan?: string; address: string; state: string; creditLimitDays: number; creditLimitAmount: number; contactName: string; contactEmail: string; contactPhone: string; segment: string; active: boolean }
-export interface Quotation { id: string; number: string; customer: string; customerCompany: string; date: string; validUntil: string; lines: InvoiceLine[]; status: "draft" | "sent" | "accepted" | "rejected" | "expired" | "invoiced"; convertedInvoiceId?: string; createdBy: string; notes: string }
+/** `invoice` is the server's. `convertedInvoiceId` is a number from when converting only changed the screen: that invoice was never saved. */
+export interface Quotation { id: string; number: string; customer: string; customerCompany: string; date: string; validUntil: string; lines: InvoiceLine[]; status: "draft" | "sent" | "accepted" | "rejected" | "expired" | "invoiced"; invoice?: { id: string; number: string }; convertedInvoiceId?: string; createdBy: string; notes: string }
 export interface PaymentVoucher { id: string; number: string; date: string; paidTo: string; amount: number; method: "UPI" | "Bank transfer" | "Cash" | "Cheque"; reference: string; narration: string; costCenter?: string; linkedBillId?: string; createdBy: string }
 export interface ReceiptVoucher { id: string; number: string; date: string; receivedFrom: string; amount: number; method: "UPI" | "Bank transfer" | "Cash" | "Cheque"; reference: string; narration: string; linkedInvoiceId?: string; createdBy: string }
 export interface ContraEntry { id: string; number: string; date: string; from: "cash" | "bank"; to: "cash" | "bank"; amount: number; narration: string; createdBy: string }
@@ -127,7 +129,6 @@ interface FinanceState {
   expenses: Expense[];
   pettyCashTopUps: PettyCashTopUp[];
   trail: TrailEntry[];
-  addInvoice: (invoice: Omit<Invoice, "id" | "number" | "payments" | "createdBy">, by: string) => string;
   recordPayment: (invoiceId: string, payment: Omit<Payment, "id">, by: string) => string | null;
   addBankEntry: (input: Omit<BankEntry, "id">, by: string) => string | null;
   markCloseReviewed: (month: string, item: string, by: string) => string | null;
@@ -157,6 +158,7 @@ interface FinanceState {
   vendors: VendorMaster[];
   customers: CustomerMaster[];
   quotations: Quotation[];
+  recurringInvoices: RecurringInvoice[];
   paymentVouchers: PaymentVoucher[];
   receiptVouchers: ReceiptVoucher[];
   contraEntries: ContraEntry[];
@@ -173,7 +175,10 @@ interface FinanceState {
   addCostCenter: (input: Omit<CostCenter, "id">, by: string) => string | null;
   updateCostCenter: (id: string, input: Partial<Omit<CostCenter, "id">>, by: string) => string | null;
   addQuotation: (input: Omit<Quotation, "id" | "number" | "status" | "createdBy">, by: string) => string | null;
-  convertQuotation: (id: string, by: string) => string | null;
+  /** After the server has the invoice (lib/finance/invoice-records.ts createInvoice). */
+  markQuotationInvoiced: (id: string, invoice: { id: string; number: string }) => void;
+  /** Adds the schedule, or replaces the one with its id. */
+  saveRecurringInvoice: (schedule: RecurringInvoice) => void;
   addPaymentVoucher: (input: Omit<PaymentVoucher, "id" | "number" | "createdBy">, by: string) => string | null;
   addReceiptVoucher: (input: Omit<ReceiptVoucher, "id" | "number" | "createdBy">, by: string) => string | null;
   addContraEntry: (input: Omit<ContraEntry, "id" | "number" | "createdBy">, by: string) => string | null;
@@ -187,8 +192,8 @@ interface FinanceState {
 }
 
 const today = todayIso();
-type FinanceSeed = Pick<FinanceState, "invoices" | "creditNotes" | "budgetLines" | "fundRequests" | "draws" | "bills" | "bankEntries" | "openingCash" | "bankLines" | "closeReviews" | "expenses" | "pettyCashTopUps" | "accounts" | "costCenters" | "vendors" | "customers" | "quotations" | "paymentVouchers" | "receiptVouchers" | "contraEntries" | "advancePayments" | "eInvoiceStatuses" | "currencyRates" | "fyClosings">;
-const emptyFinance = (): FinanceSeed => ({ invoices: [], creditNotes: [], budgetLines: [], fundRequests: [], draws: [], bills: [], bankEntries: [], openingCash: 0, bankLines: [], closeReviews: [], expenses: [], pettyCashTopUps: [], accounts: [], costCenters: [], vendors: [], customers: [], quotations: [], paymentVouchers: [], receiptVouchers: [], contraEntries: [], advancePayments: [], eInvoiceStatuses: [], currencyRates: [], fyClosings: [] });
+type FinanceSeed = Pick<FinanceState, "invoices" | "creditNotes" | "budgetLines" | "fundRequests" | "draws" | "bills" | "bankEntries" | "openingCash" | "bankLines" | "closeReviews" | "expenses" | "pettyCashTopUps" | "accounts" | "costCenters" | "vendors" | "customers" | "quotations" | "recurringInvoices" | "paymentVouchers" | "receiptVouchers" | "contraEntries" | "advancePayments" | "eInvoiceStatuses" | "currencyRates" | "fyClosings">;
+const emptyFinance = (): FinanceSeed => ({ invoices: [], creditNotes: [], budgetLines: [], fundRequests: [], draws: [], bills: [], bankEntries: [], openingCash: 0, bankLines: [], closeReviews: [], expenses: [], pettyCashTopUps: [], accounts: [], costCenters: [], vendors: [], customers: [], quotations: [], recurringInvoices: [], paymentVouchers: [], receiptVouchers: [], contraEntries: [], advancePayments: [], eInvoiceStatuses: [], currencyRates: [], fyClosings: [] });
 
 export const useFinanceStore = create<FinanceState>()(
   persist(
@@ -269,14 +274,6 @@ export const useFinanceStore = create<FinanceState>()(
           trail: withTrail(state.trail, trailEntry("finance", today, by, `Bank ${input.amount > 0 ? "in" : "out"} ${formatMoney(Math.abs(input.amount))}: ${entry.description}`)),
         }));
         return null;
-      },
-      addInvoice: (input, by) => {
-        const number = nextNumber("INV", get().invoices, input.date);
-        const id = `inv-${Date.now()}`;
-        const invoice: Invoice = { ...input, id, number, payments: [], createdBy: by };
-        const total = invoiceTotals(invoice).total;
-        set((state) => ({ invoices: [invoice, ...state.invoices], trail: withTrail(state.trail, trailEntry("finance", today, by, `Created invoice ${number} for ${input.customer} · ${formatMoney(total)}`)) }));
-        return number;
       },
       recordPayment: (invoiceId, payment, by) => {
         const locked = periodLockProblem(payment.date);
@@ -508,6 +505,7 @@ export const useFinanceStore = create<FinanceState>()(
       vendors: emptyFinance().vendors,
       customers: emptyFinance().customers,
       quotations: emptyFinance().quotations,
+      recurringInvoices: emptyFinance().recurringInvoices,
       paymentVouchers: emptyFinance().paymentVouchers,
       receiptVouchers: emptyFinance().receiptVouchers,
       contraEntries: emptyFinance().contraEntries,
@@ -575,15 +573,8 @@ export const useFinanceStore = create<FinanceState>()(
         set((state) => ({ quotations: [quotation, ...state.quotations], trail: withTrail(state.trail, trailEntry("finance", today, by, `Created quotation ${number} for ${input.customerCompany}`)) }));
         return null;
       },
-      convertQuotation: (id, by) => {
-        const qt = get().quotations.find((q) => q.id === id);
-        if (!qt) return "Quotation not found.";
-        if (qt.status === "invoiced") return "Already converted to an invoice.";
-        const invNumber = get().addInvoice({ customer: qt.customer, customerCompany: qt.customerCompany, date: todayIso(), dueDate: todayIso().replace(/\d{2}$/, "30"), sameState: true, lines: qt.lines }, by);
-        if (!invNumber) return "Could not create the invoice.";
-        set((state) => ({ quotations: state.quotations.map((q) => q.id === id ? { ...q, status: "invoiced" as const, convertedInvoiceId: invNumber } : q) }));
-        return null;
-      },
+      markQuotationInvoiced: (id, invoice) => set((state) => ({ quotations: state.quotations.map((q) => q.id === id ? { ...q, status: "invoiced" as const, invoice } : q) })),
+      saveRecurringInvoice: (schedule) => set((state) => ({ recurringInvoices: state.recurringInvoices.some((r) => r.id === schedule.id) ? state.recurringInvoices.map((r) => r.id === schedule.id ? schedule : r) : [schedule, ...state.recurringInvoices] })),
       addPaymentVoucher: (input, by) => {
         if (input.paidTo.trim().length < 2) return "Enter who was paid.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
@@ -672,7 +663,7 @@ export const useFinanceStore = create<FinanceState>()(
       // store (synced as the company's workspace state), so the saved copy is kept, less any demo records.
       return mergeServerOwned<FinanceState>(["trail", "invoices", "creditNotes", "budgetLines", "fundRequests", "bills"])(persisted, current);
     },
-    partialize: (state) => ({ invoices: state.invoices, creditNotes: state.creditNotes, budgetLines: state.budgetLines, fundRequests: state.fundRequests, draws: state.draws, bills: state.bills, plans: state.plans, bankEntries: state.bankEntries, openingCash: state.openingCash, shareCapital: state.shareCapital, bankLines: state.bankLines, closeReviews: state.closeReviews, expenses: state.expenses, pettyCashTopUps: state.pettyCashTopUps, trail: state.trail, accounts: state.accounts, costCenters: state.costCenters, vendors: state.vendors, customers: state.customers, quotations: state.quotations, paymentVouchers: state.paymentVouchers, receiptVouchers: state.receiptVouchers, contraEntries: state.contraEntries, advancePayments: state.advancePayments, eInvoiceStatuses: state.eInvoiceStatuses, currencyRates: state.currencyRates, fyClosings: state.fyClosings }) },
+    partialize: (state) => ({ invoices: state.invoices, creditNotes: state.creditNotes, budgetLines: state.budgetLines, fundRequests: state.fundRequests, draws: state.draws, bills: state.bills, plans: state.plans, bankEntries: state.bankEntries, openingCash: state.openingCash, shareCapital: state.shareCapital, bankLines: state.bankLines, closeReviews: state.closeReviews, expenses: state.expenses, pettyCashTopUps: state.pettyCashTopUps, trail: state.trail, accounts: state.accounts, costCenters: state.costCenters, vendors: state.vendors, customers: state.customers, quotations: state.quotations, recurringInvoices: state.recurringInvoices, paymentVouchers: state.paymentVouchers, receiptVouchers: state.receiptVouchers, contraEntries: state.contraEntries, advancePayments: state.advancePayments, eInvoiceStatuses: state.eInvoiceStatuses, currencyRates: state.currencyRates, fyClosings: state.fyClosings }) },
   ),
 );
 
