@@ -171,6 +171,24 @@ WH = re.compile(
     r"^(what|which|who|whose|how|why|when|where|show|list|tell me|kitne|kitna|kitni|kaun|kab"
     r"|kahan)\b"
 )
+# Something to be told, asked without a question word or "?".
+TELL = re.compile(
+    r"^(?:(?:please|pls|plz|kindly|can you|could you)\s+)*(?:summari[sz]e|sum up|recap|explain"
+    r"|describe|compare|brief me|show me|tell me(?! to\b)"
+    r"|give me(?! (?:(?:the|this|that) )?lead\b(?!'))(?!.*\b(?:task|reminder|to-?do)\b))\b"
+    r"|\b(?:batao|bata do|bataiye|samjhao|summary (?:do|de do))\W*$"
+)
+# Neither asked nor to be changed: a courtesy, or how the reply should read ("reply only with …").
+ASIDE = re.compile(
+    r"^(?:(?:please|pls|plz|thanks|thank you|thx|ok|okay|hi|hello|hey|dhanyavaad|shukriya)\W*)+$"
+    r"|^(?:end|start|begin|finish)\b.*\b(?:reply|answer|message)\b"
+    r"|^(?:reply|respond|answer)\b(?! to\b)|^(?:say|bolo)\s*[:'\"“]"
+)
+# One part that may hold several changes: "both deals", "set her email to …, call her tomorrow".
+SEVERAL = re.compile(
+    r"\b(both|all|each|every|dono|sab|two|three|deals|leads|tasks|calls|meetings|reminders|notes)\b"
+    rf"|[,;&].*\b({CREATE}|log|move|mark|assign|give|update|change|remind|tag|call|meet)\b"
+)
 
 
 def _parts(message: str) -> list[str]:
@@ -184,11 +202,17 @@ def _asks(part: str) -> bool:
     q = _norm(part)
     if q.endswith("?") and WH.search(q):
         return True
-    return kind_of(part) is None and (q.endswith("?") or READ.search(q) is not None)
+    return kind_of(part) is None and (
+        q.endswith("?") or READ.search(q) is not None or TELL.search(q) is not None
+    )
+
+
+def _aside(part: str) -> bool:
+    return ASIDE.search(_norm(part)) is not None
 
 
 def _changes(part: str) -> bool:
-    return kind_of(part) is not None and not _asks(part)
+    return kind_of(part) is not None and not _asks(part) and not _aside(part)
 
 
 def _keep(message: str, wanted: Callable[[str], bool]) -> str:
@@ -214,21 +238,48 @@ def without_changes(message: str) -> str:
     return _keep(message, lambda part: not _changes(part))
 
 
-def has_more(message: str) -> bool:
-    """Whether a part of the message is neither a change nor a question Janus recognises."""
-    return any(not _changes(p) and not _asks(p) for p in _parts(message))
+def still_to_ask(message: str, also_asked: str) -> str:
+    """What the message asks besides changes: the model's words for it (`also_asked`), with the
+    person's own where the model handed over less than they asked."""
+    said, own = without_changes(also_asked), questions_in(message)
+    enough = len(_parts(said)) >= len(_parts(own))
+    return said if enough else "\n".join(filter(None, [said, own]))
 
 
-def all_drafted(message: str, also_asked: str, drafted: int) -> bool:
-    """Whether nothing is left to draft: every part of the message is something else it asks
-    (`also_asked`, in its words) or a change, with a draft for each."""
-    if not also_asked or not drafted:
-        return False
-    parts = [p for p in _parts(message) if not _asks(p)]
-    changes = [p for p in parts if _changes(p)]
-    said = _norm(also_asked)
-    return len(changes) <= drafted and all(
-        p in changes or _norm(p).strip(" .!") in said for p in parts
+def left_out(message: str, also_asked: str, drafts: list[acts.Draft]) -> bool:
+    """Whether the message holds more than was drafted or handed over: more parts that are not
+    questions than there are drafts. A part Janus does not recognise counts, unless it is in
+    `also_asked`. One draft that changes a lead answers every part with a value it saves
+    ("set her email to … and company to Meena Textiles")."""
+    said, spare = _norm(also_asked), len(drafts)
+    left = [
+        _norm(p)
+        for p in _parts(message)
+        if not _asks(p) and not _aside(p) and (_changes(p) or _norm(p).strip(" .!") not in said)
+    ]
+    for draft in drafts:
+        if draft.kind != "update_lead":
+            continue
+        saved = [_norm(v) for v in draft.payload.values() if isinstance(v, str) and len(v) > 1]
+        rest = [
+            p
+            for p in left
+            if not any(v in p for v in saved)
+            and not (draft.payload.get("next_follow_up_on") and NEXT_FOLLOW.search(p))
+        ]
+        if len(rest) < len(left):
+            left, spare = rest, spare - 1
+    return len(left) > spare
+
+
+def all_drafted(message: str, also_asked: str, drafts: list[acts.Draft]) -> bool:
+    """Whether the model need not be asked for another change."""
+    return (
+        bool(drafts)
+        and not left_out(message, also_asked, drafts)
+        and not any(
+            SEVERAL.search(_norm(p)) for p in _parts(message) if not _asks(p) and not _aside(p)
+        )
     )
 
 

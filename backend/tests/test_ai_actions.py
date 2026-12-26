@@ -551,7 +551,6 @@ async def test_the_model_uses_tools_and_only_proposes(
             {"lead_id": int(lead), "title": "Call Ramesh Sharma", "due_at": due, "kind": "call"},
             2,
         ),
-        _said(f"Call task for [Ramesh Sharma](/leads/{lead}) tomorrow 11 am is ready."),
     ]
     found = await _ask(client, rep, "Sharma ko kal 11 baje call karna hai")
     assert found["mode"] == "ai", found
@@ -559,7 +558,7 @@ async def test_the_model_uses_tools_and_only_proposes(
     assert found["proposals"][0]["source"] == "ai"
     assert "approve" in found["answer"].lower()
     assert [i["href"] for i in found["items"]] == [f"/leads/{lead}"]
-    assert len(sent) == 3
+    assert len(sent) == 2 and not replies  # Drafted: no further call whose text is not shown.
     names = {t["function"]["name"] for t in sent[0]["tools"]}
     assert {"search_records", "get_record", "crm_figures", "propose_create_task"} <= names
     tool_result = next(m for m in sent[1]["messages"] if m["role"] == "tool")
@@ -576,7 +575,7 @@ async def test_the_model_uses_tools_and_only_proposes(
         admin_engine,
         "SELECT count(*) FROM ai_usage WHERE feature = 'crm_assistant' AND status = 'succeeded'",
     )
-    assert usage[0][0] == 3
+    assert usage[0][0] == 2
 
     # A question that asks for no change is not offered the write tools, so words inside a
     # record cannot start one.

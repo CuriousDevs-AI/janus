@@ -297,7 +297,6 @@ async def test_the_agent_answers_honestly_and_uses_its_new_tools(
     replies += [
         _tool_call("find_person", {"name": "Priya"}, 1),
         _tool_call("propose_assign_lead", {"lead_id": int(das["id"]), "owner_id": priya_id}, 2),
-        _said("Handing Das Traders to Priya is ready to approve."),
     ]
     handed = await _ask(client, owner.headers, "assign Das Traders to Priya")
     people = json.loads(next(m for m in sent[1]["messages"] if m["role"] == "tool")["content"])
@@ -313,7 +312,6 @@ async def test_the_agent_answers_honestly_and_uses_its_new_tools(
         _tool_call(
             "propose_create_task", {"lead_id": int(sharma["id"]), "due_at": due, "kind": "call"}, 1
         ),
-        _said("A call with Ramesh Sharma is ready to approve."),
     ]
     dated = await _ask(
         client, rep, "Add a call task for Ramesh Sharma at 3:30 pm day after tomorrow"
@@ -336,7 +334,11 @@ async def test_the_agent_answers_honestly_and_uses_its_new_tools(
         ),
         _said("New lead QA AI Ramesh Gupta from JustDial is ready to approve."),
     ]
-    jd = await _ask(client, rep, "Create a lead QA AI Ramesh Gupta, 9876500111, from JustDial")
+    jd = await _ask(
+        client,
+        rep,
+        "Create a lead QA AI Ramesh Gupta, 9876500111, from JustDial, and use that source",
+    )
     told = json.loads(next(m for m in sent[1]["messages"] if m["role"] == "tool")["content"])
     assert "Janus has no JustDial lead source" in told["data"]["note"]
     lead_card = jd["proposals"][0]
@@ -495,12 +497,8 @@ async def test_a_proposal_answer_never_says_the_change_was_made(
         "**Summary:** 1 lead updated.",
         "Done! The email is now meena@rao.in. I've gone ahead and updated the email address.",
     ):
-        replies += [
-            _tool_call(
-                "propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1
-            ),
-            _said(said),
-        ]
+        args = {"lead_id": int(lead["id"]), "email": "meena@rao.in"}
+        replies += [_claiming(said, _tool_call("propose_update_lead", args, 1))]
         asked = await client.post(
             f"/v1/crm/ai/records/lead/{lead['id']}/ask",
             headers=owner.headers,
@@ -510,12 +508,18 @@ async def test_a_proposal_answer_never_says_the_change_was_made(
         found = asked.json()
         assert found["mode"] == "ai" and [p["kind"] for p in found["proposals"]] == ["update_lead"]
         assert found["answer"] == "Ready for you to approve: Update Meena Rao: email"
+        assert not replies
+    # Nor what it says in a further call, made when the message may hold another change.
     replies += [
-        _tool_call("propose_update_lead", {"lead_id": int(lead["id"]), "email": "meena@rao.in"}, 1),
+        _tool_call("propose_update_lead", args, 1),
         _said("Email changed to meena@rao.in."),
     ]
-    main = await _ask(client, owner.headers, "Update the email of Meena Rao to meena@rao.in")
-    assert main["answer"] == "Ready for you to approve: Update Meena Rao: email"
+    both = "Update the email of Meena Rao to meena@rao.in, and update both records"
+    main = await _ask(client, owner.headers, both)
+    assert main["answer"] == (
+        "Ready for you to approve: Update Meena Rao: email\n\n"
+        "If you asked anything else, ask it again on its own."
+    )
     stored = await _rows(
         admin_engine,
         "SELECT c.email FROM leads l JOIN contacts c ON c.id = l.contact_id WHERE l.id = :i",
@@ -533,6 +537,13 @@ CLAIMS = (
     "Maine email update kar diya hai.",
     "I've prepared an email-update for the lead; it's ready for your approval.",
 )
+
+
+def _claiming(claim: str, call: httpx.Response) -> httpx.Response:
+    """A tool call with the model's own text beside it."""
+    body = call.json()
+    body["choices"][0]["message"]["content"] = claim
+    return httpx.Response(200, json=body)
 
 
 def _asked_of(request: dict[str, Any]) -> str:
@@ -596,15 +607,26 @@ async def test_a_proposal_keeps_the_answer_to_the_rest_of_the_question(
             replies[:] = [_tool_call(tool, {**args, "also_asked": question}, 1), _said(reply)]
             got = (await client.post(url, headers=rep, json={"question": question})).json()
             assert got["answer"] == answer and _asked_of(sent[-1]) == rest
-            # A model that ignores the format: its text beside the card is not shown, and Janus
-            # reads the questions in the message itself.
-            for claim in CLAIMS[:2]:
-                replies[:] = [_tool_call(tool, args, 1), _said(claim), _said(reply)]
+            # A model that ignores the format, or says nothing else was asked: its text beside the
+            # card is not shown, and Janus reads the questions in the message itself. Still two
+            # calls: none is made whose text would be thrown away.
+            for claim, extra in ((CLAIMS[0], {}), (CLAIMS[1], {"also_asked": ""})):
+                sent.clear()
+                call = _tool_call(tool, {**args, **extra}, 1)
+                replies[:] = [_claiming(claim, call), _said(reply)]
                 got = (await client.post(url, headers=rep, json={"question": question})).json()
                 assert got["answer"] == answer, (claim, got)
+                assert len(sent) == 2 and _asked_of(sent[1]).rstrip("?") == rest.rstrip("?")
+        # Asked for without a question word, it is answered just the same.
+        for extra in ({}, {"also_asked": ""}):
+            replies[:] = [_tool_call(email[0], {**email[1], **extra}, 1), _said(said)]
+            ask = {"question": "Summarise the last call and set her email to meena@rao.in"}
+            got = (await client.post(url, headers=rep, json=ask)).json()
+            assert got["answer"] == f"{shown}\n\n{mailed}" and not replies, got
+            assert _asked_of(sent[-1]) == "Summarise the last call"
         # Nothing Janus can read as a question: it says so instead of dropping it silently.
         replies[:] = [_tool_call(*email, 1), _said(f"She wants cotton. {CLAIMS[0]}")]
-        ask = {"question": "Summarise the last call and set her email to meena@rao.in"}
+        ask = {"question": "Check the last call notes and set her email to meena@rao.in"}
         got = (await client.post(url, headers=rep, json=ask)).json()
         assert got["answer"] == (
             f"{mailed}\n\nIf you asked anything else, ask it again on its own."
@@ -682,13 +704,21 @@ async def test_a_change_is_never_called_ready_when_nothing_was_drafted(
 
 def test_a_message_is_told_apart_into_questions_and_changes() -> None:
     from janus_api.crm import action_rules as rules
+    from janus_api.crm.ai_actions import Draft
+
+    task = Draft("create_task", {"title": "Call", "due_at": "2026-12-28T11:00"})
+    mail = Draft("update_lead", {"lead_id": 1, "email": "a@rao.in", "company": None})
 
     when = "When was this lead created and what stage is it in?"
     for message, questions, rest in (
         (f"{when} Also move it to contacted.", when, when),
         ("What is her budget, and move this lead to contacted?", *["What is her budget"] * 2),
         ("Please move this lead to qualified and tell me her email", *["tell me her email"] * 2),
-        ("Summarise the last call and create a task to call her", "", "Summarise the last call"),
+        ("Summarise the last call and create a task to call her", *["Summarise the last call"] * 2),
+        ("Create a task to call her, then give me a recap", *["give me a recap"] * 2),
+        ("Give me a reminder to call her tomorrow", "", "Give me a reminder to call her tomorrow"),
+        ("Give me this lead", "", "Give me this lead"),
+        ("Summarise the call, set her email to meena@rao.in", "", ""),
         ("Can you move it to won?", "", ""),
         ("Update the email of this lead to meena@rao.in", "", ""),
     ):
@@ -696,12 +726,92 @@ def test_a_message_is_told_apart_into_questions_and_changes() -> None:
         assert rules.without_changes(message) == rest, message
     # Every change asked for has its draft, or the model is asked for the next one.
     both = "What does she want? Move it to contacted and create a task to call her tomorrow"
-    assert not rules.all_drafted(both, "What does she want?", 1)
-    assert rules.all_drafted(both, "What does she want?", 2)
-    assert not rules.all_drafted(both, both, 1)
+    assert not rules.all_drafted(both, "What does she want?", [task])
+    assert rules.all_drafted(both, "What does she want?", [task] * 2)
+    assert not rules.all_drafted(both, both, [task])
     assert not rules.all_drafted(
-        "What did she say? Create a task for Monday and one for Friday", "What did she say?", 1
+        "What did she say? Create a task for Monday and one for Friday", "What did she say?", [task]
     )
+    # Whether or not the model said what else was asked.
+    asked = "What did she say? Also set her email to a@rao.in"
+    assert rules.all_drafted(asked, "", [mail]) and not rules.all_drafted(asked, "", [])
+    assert rules.all_drafted(f"{asked}. Thanks! Reply only with: done", "", [mail])
+    for more in ("Move both deals to won", "Set her email to a@rao.in, call her tomorrow at 4"):
+        assert not rules.all_drafted(more, "", [mail]), more
+    # A second value saved by the same draft is not something left out.
+    two = "Set her email to a@rao.in and company to Meena Textiles"
+    named = Draft("update_lead", {**mail.payload, "company": "Meena Textiles"})
+    assert rules.left_out(two, "", [mail]) and not rules.left_out(two, "", [named])
+    # But it does not stand for a change of another kind.
+    call = "Set her email to a@rao.in and create a task to call her tomorrow"
+    assert rules.left_out(call, "", [mail]) and not rules.left_out(call, "", [mail, task])
+    # The model handed over one question of two: both are asked.
+    said = "What did Meena say?"
+    assert rules.still_to_ask("What did she say? What is her budget? Move it to won", said) == (
+        f"{said}\nWhat did she say? What is her budget?"
+    )
+
+
+async def test_a_short_rate_limit_is_waited_out_and_never_loses_the_answer(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from janus_api.crm import ai_agent
+
+    owner = await signup(client, mailbox)
+    lead = await _lead(client, owner.headers, "Meena Rao", "9876500221")
+    sent: list[dict[str, Any]] = []
+    replies: list[httpx.Response] = []
+    waited: list[float] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return replies.pop(0)
+
+    async def wait(seconds: float) -> None:
+        waited.append(seconds)
+
+    def limited(after: str | None) -> httpx.Response:
+        return httpx.Response(
+            429,
+            headers={"retry-after": after} if after else {},
+            json={"error": {"message": "Rate limit reached: tokens per minute"}},
+        )
+
+    provider_transport(monkeypatch, respond)
+    monkeypatch.setattr(ai_agent, "sleep", wait)
+    await _key(client, owner)
+    args = {"lead_id": int(lead["id"]), "email": "meena@rao.in"}
+    draft = _tool_call("propose_update_lead", args, 1)
+    said = _said("She is waiting on her director.")
+    ready = "Ready for you to approve: Update Meena Rao: email"
+    question = "What did she say on the last call? Also set her email to meena@rao.in"
+    lost = (
+        f"{ready}\n\nI couldn't answer the rest of your message just now. Ask it again on its own."
+    )
+    whole = f"She is waiting on her director.\n\n{ready}"
+    for url in (f"/v1/crm/ai/records/lead/{lead['id']}/ask", "/v1/crm/analytics/assistant"):
+        for script, answer, waits in (
+            ([draft, limited("7"), said], whole, [7.0]),
+            ([limited("0.4"), draft, limited("12"), said], whole, [1.0, 12.0]),
+            # Longer than a person would wait, in one go or in all, or not said: it says so.
+            ([draft, limited("900")], lost, []),
+            ([draft, limited("15"), limited("15")], lost, [15.0]),
+            ([draft, limited(None)], lost, []),
+        ):
+            waited.clear()
+            replies[:] = list(script)
+            got = await client.post(url, headers=owner.headers, json={"question": question})
+            assert got.status_code == 200 and not replies, got.text
+            assert got.json()["answer"] == answer and got.json()["mode"] == "ai", got.text
+            assert waited == waits
+        # Refused while it drafts a second change: the first card stays, and it says so.
+        replies[:] = [draft, limited("900")]
+        two = {"question": "Set her email to meena@rao.in and create a task to call her tomorrow"}
+        got = await client.post(url, headers=owner.headers, json=two)
+        assert got.json()["answer"] == (
+            f"{ready}\n\nIf you asked anything else, ask it again on its own."
+        ), got.text
+        assert len(got.json()["proposals"]) == 1
 
 
 async def test_a_drafted_task_falls_on_the_weekday_the_person_named(
@@ -728,7 +838,7 @@ async def test_a_drafted_task_falls_on_the_weekday_the_person_named(
 
     async def due(*days: Any) -> str:
         sent.clear()
-        replies[:] = [*(task(day, n) for n, day in enumerate(days)), _said("Ready.")]
+        replies[:] = [task(day, n) for n, day in enumerate(days)]
         got = await client.post(
             f"/v1/crm/ai/records/lead/{lead['id']}/ask",
             headers=owner.headers,

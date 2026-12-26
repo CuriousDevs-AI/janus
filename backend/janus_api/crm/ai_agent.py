@@ -14,6 +14,9 @@ A message that asks for a change and something else is answered in two parts. Wh
 model's own text is not shown: it hands over what else was asked (`also_asked`), or why it
 drafted nothing (`no_change`), as tool arguments. What else was asked is then put to it on its
 own, with nothing about the change in front of it, so that answer has no change to call made.
+Drafting stops once every change asked for has its draft, and a provider that asks for a short
+wait (a per-minute limit) is given it, so the answer is not lost to the limit. What was neither
+drafted nor answered is always said.
 
 Tool parameters are plain JSON Schema (string, integer, boolean, enum, array, object), without
 "format" or anyOf, because providers such as Groq validate a tool call against the schema before
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+from asyncio import sleep
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -34,6 +38,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.ai import service as ai
+from janus_api.ai.gateway import RateLimited
 from janus_api.auth.models import User
 from janus_api.core import calendar as cal
 from janus_api.core.errors import ApiError
@@ -45,6 +50,8 @@ from janus_api.crm.models import Activity, Contact, Deal, Lead
 
 MAX_CALLS = 5
 MAX_TOKENS = 1500
+# The seconds one question may wait, in all, for a provider's rate limit to pass.
+PATIENCE = 20.0
 FEATURE = "crm_assistant"
 PERIODS = (
     "today",
@@ -628,6 +635,9 @@ class _Work:
     also_asked: str | None = None
     why: str | None = None
     weekday_queried: bool = False
+    # Drafting ended on a provider failure, with some of it done.
+    cut_short: bool = False
+    patience: float = PATIENCE
 
 
 def _sentences(text: str) -> list[str]:
@@ -706,7 +716,8 @@ async def run(
             if not work.drafts and not work.why:
                 raise
         if not text:
-            note = "\n\n".join(filter(None, [note, UNANSWERED]))
+            # It covers what ASK_AGAIN says.
+            note = "\n\n".join(filter(None, [note.replace(ASK_AGAIN, ""), UNANSWERED]))
     if not text and not work.drafts and not work.why:
         raise ApiError("ai_unfinished", UNFINISHED, 502)
     cited = [
@@ -723,12 +734,13 @@ async def run(
 
 def _left_over(work: _Work) -> tuple[str, str]:
     """(what is still to be answered, what Janus says about the change besides the cards)."""
-    asked = rules.without_changes(work.also_asked or "") or rules.questions_in(work.question)
+    also = work.also_asked or ""
+    asked = rules.still_to_ask(work.question, also)
     if work.why:
         why = work.why
         return asked, why if _only_asks_back(why) else f"Not prepared: {why}"
     if work.drafts:
-        unsaid = work.also_asked is None and not asked and rules.has_more(work.question)
+        unsaid = work.cut_short or rules.left_out(work.question, also, work.drafts)
         return asked, ASK_AGAIN if unsaid else ""
     if work.why is not None and not asked and rules.kind_of(work.question) is None:
         return work.question, ""  # No change was asked for after all.
@@ -757,11 +769,22 @@ async def _draft(
     tools = [*READ_TOOLS, *write_tools(asker), NO_CHANGE]
     nudged = False
     while work.calls < MAX_CALLS:
-        text, called = await _turn(
-            db, c, asker, provider, messages, tools, work, last=work.calls == MAX_CALLS - 1
+        before = len(work.looked)
+        try:
+            text, called = await _turn(
+                db, c, asker, provider, messages, tools, work, last=work.calls == MAX_CALLS - 1
+            )
+        except ApiError:
+            if not work.drafts:
+                raise
+            work.cut_short = True
+            break
+        refused = any(
+            name.startswith("propose_") and "error" in result
+            for name, _, result in work.looked[before:]
         )
-        if work.why is not None or rules.all_drafted(
-            work.question, work.also_asked or "", len(work.drafts)
+        if work.why is not None or (
+            not refused and rules.all_drafted(work.question, work.also_asked or "", work.drafts)
         ):
             break
         if called:
@@ -812,17 +835,27 @@ async def _turn(
     *,
     last: bool,
 ) -> tuple[str, bool]:
-    """One model call with the tools it asked for run: (its text, whether it asked for any).
+    """One model call with the tools it asked for run: (its text, whether it asked for any). A
+    rate limit the provider says will pass soon is waited out, within the question's patience.
     The last call must answer with what it has."""
-    turn = await ai.complete_with_tools(
-        db,
-        provider,  # type: ignore[arg-type]
-        messages,
-        tools,
-        feature=FEATURE,
-        max_tokens=MAX_TOKENS,
-        tool_choice="none" if last else "auto",
-    )
+    while True:
+        try:
+            turn = await ai.complete_with_tools(
+                db,
+                provider,  # type: ignore[arg-type]
+                messages,
+                tools,
+                feature=FEATURE,
+                max_tokens=MAX_TOKENS,
+                tool_choice="none" if last else "auto",
+            )
+            break
+        except RateLimited as error:
+            wait = max(error.retry_after, 1.0) if error.retry_after is not None else None
+            if wait is None or wait > work.patience:
+                raise
+            work.patience -= wait
+            await sleep(wait)
     work.calls += 1
     if last or not turn.calls:
         return _tidy(turn.text), False

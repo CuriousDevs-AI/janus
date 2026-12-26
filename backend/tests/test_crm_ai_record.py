@@ -370,7 +370,6 @@ async def test_asking_about_a_record_pins_it_and_only_proposes(
             {"lead_id": int(lead["id"]), "due_at": _tomorrow_11(), "kind": "call"},
             1,
         ),
-        _said("A call task for tomorrow at 11 is ready to approve."),
     ]
     asked = await client.post(
         url, headers=rep, json={"question": "Create a task to call him tomorrow at 11"}

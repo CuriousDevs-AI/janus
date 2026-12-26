@@ -175,6 +175,25 @@ def _reason(error: Exception) -> str:
     return text.strip().splitlines()[0][:180] if text.strip() else ""
 
 
+class RateLimited(ApiError):
+    """The provider refused the call for now. `retry_after`: the seconds it asks to wait, when it
+    said (a per-minute limit says seconds, a daily one can say many minutes)."""
+
+    def __init__(self, retry_after: float | None):
+        super().__init__("ai_rate_limited", "The provider's rate or usage limit was reached.", 429)
+        self.retry_after = retry_after
+
+
+def _retry_after(error: RateLimitError) -> float | None:
+    # LiteLLM keeps the provider's headers here for some providers, on the response for others.
+    kept = getattr(error, "litellm_response_headers", None) or error.response.headers
+    try:
+        seconds = float(kept.get("retry-after"))
+    except (TypeError, ValueError):
+        return None  # Not said, or said as a date.
+    return seconds if 0 <= seconds < 10**6 else None
+
+
 def provider_error(error: Exception) -> ApiError:
     """What went wrong, in words a person can act on. Providers answer a wrong key or model in
     different ways (Groq says 400 "Invalid API Key"), so the reason is read, not only the type."""
@@ -228,7 +247,7 @@ def provider_error(error: Exception) -> ApiError:
             503,
         )
     if isinstance(error, RateLimitError):
-        return ApiError("ai_rate_limited", "The provider's rate or usage limit was reached.", 429)
+        return RateLimited(_retry_after(error))
     if isinstance(error, (TimeoutError, Timeout)):
         return ApiError("ai_timeout", "The provider did not respond in time.", 504)
     if isinstance(error, APIConnectionError):
