@@ -19,11 +19,11 @@ export const ownerOf = (me: { tenant: { id: string }; user: { id: string } }) =>
 /** Records whose session this browser is in, and in which company. Different from last time means it
  * moved elsewhere (another tab, a new sign-in), so the copies kept for the old one are dropped
  * before any store loads. With none recorded, whose copies they are is unknown, so they go too.
- * Returns true when the page must reload, as it opened with what was kept for the old one. */
-export function rememberSession(tenant: string, owner: string): boolean {
+ * `only`: it is the one company this person has. Returns true when the page must reload, as it opened with what was kept for the old one. */
+export function rememberSession(tenant: string, owner: string, only: boolean): boolean {
   const moved = claimBrowser(tenant, owner);
   if (moved) closeHr();
-  return moved || openHr(owner);
+  return moved || openHr(owner, only);
 }
 
 function claimBrowser(tenant: string, owner: string): boolean {

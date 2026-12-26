@@ -13,7 +13,7 @@ import { OWNER_KEY, TENANT_KEY } from "@/lib/stores/workspace-storage";
 const HR_KEY = /^(janus\.hr-(?:career|document-centre|engage|import|lifecycle|operations|org|people)[^:]*)(?::of:([^:]+))?(:aside\d)?$/;
 /** HR's Engage posts are saved nowhere but in the browser, so no copy of them is ever only a copy. */
 const ENGAGE = "janus.hr-engage";
-/** Records whose company nobody noted. */
+/** Copies from before they had a company, with the one the browser was last in, if noted: ":of:unknown-12". */
 const UNKNOWN = "unknown";
 /** Set while everything in a company's copies is on its server. Without it they may never have been uploaded. */
 const SAVED = "janus.hr-saved";
@@ -60,7 +60,7 @@ function setAside(from: string[], places: string[]): boolean {
   return same || Boolean(free);
 }
 
-/** Until 27 December 2026 the copies had no company: they are the one's this browser was last in, if it says which. */
+/** Until 27 December 2026 the copies had no company. Whose they are is settled once the session is known (`openHr`). */
 function nameOldCopies() {
   const store = local();
   const old = copies("");
@@ -69,9 +69,9 @@ function nameOldCopies() {
   store.removeItem(SAVED);
   const tenant = store.getItem(TENANT_KEY);
   const owner = store.getItem(OWNER_KEY)?.split(":")[0] ?? tenant;
-  const company = tenant && tenant === owner ? tenant : UNKNOWN;
-  // At once, while it is still known: by the next page the browser may be in another company.
-  setAside(copies(""), [`:of:${company}`, ...asides(company)]);
+  const label = tenant && tenant === owner ? `${UNKNOWN}-${tenant}` : UNKNOWN;
+  // At once, while the last company is still noted: by the next page the browser may be in another.
+  setAside(copies(""), [`:of:${label}`, ...asides(label)]);
 }
 try { nameOldCopies(); } catch { /* no room for a second copy: tried again on the next page */ }
 
@@ -107,9 +107,26 @@ let announce: (owner: string) => void = () => {};
 /** Who the session is for ("<company>:<person>"), once known. */
 export const hrSession = new Promise<string>((resolve) => { announce = resolve; });
 
-/** The session is known. Returns true when the page must reload, as its HR stores opened for another company. */
-export function openHr(owner: string): boolean {
+/** Old copies are this company's when it is the person's only one, and the browser was last in it. True when there were any. */
+function settleOldCopies(tenant: string): boolean {
+  const label = `${UNKNOWN}-${tenant}`;
+  const from = [`:of:${label}`, ...asides(label)].filter((place) => copies(place).length);
+  for (const place of from) setAside(copies(place), [`:of:${tenant}`, ...asides(tenant)]);
+  return from.length > 0 && !from.some((place) => copies(place).length);
+}
+
+/**
+ * The session is known; `only` says it is the person's one company. Returns true when the page must
+ * reload, as its HR stores opened for another company, or without the copies that are now this one's.
+ */
+export function openHr(owner: string, only: boolean): boolean {
   const tenant = owner.split(":")[0];
+  let settled = false;
+  try { settled = only && settleOldCopies(tenant); } catch { /* no room: they stay unknown */ }
+  if (settled && company !== undefined) {
+    closeHr();
+    return true;
+  }
   if (company !== undefined && company !== tenant && (company || copies(`:of:${tenant}`).length)) {
     closeHr();
     // Had the company not been noted (no room), the next page would open the same: HR then stays shut here.
@@ -148,8 +165,15 @@ export function takeHrBack(): boolean {
   return true;
 }
 
-/** Whether the browser holds HR records nobody can tell the company of. */
-export const hasUnknownHr = () => copies(`:of:${UNKNOWN}`).length > 0;
+/** Each set of old records whose company nobody can tell, by its ending. */
+export const unknownHr = () => [...new Set(keys().map((key) => HR_KEY.exec(key)).filter((found) => found?.[2]?.startsWith(UNKNOWN)).map((found) => `:of:${found![2]}${found![3] ?? ""}`))].filter((place) => records(place).length);
+/** One store's copy in such a set, as zustand persist wrote it. */
+export const readUnknownHr = (place: string, name: string) => local()?.getItem(name + place) ?? null;
+/** The set turned out to be this company's, and its server has it all: only the Engage posts are still worth keeping. */
+export function dropUnknownHr(place: string) {
+  for (const key of records(place)) local()?.removeItem(key);
+  if (company) setAside(copies(place), [`:of:${company}`]);
+}
 
 /** Whether an HR key holds what its company's server may not have, so it must not be removed. */
 export function hrOnlyHere(key: string) {

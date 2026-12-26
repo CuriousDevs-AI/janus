@@ -67,6 +67,7 @@ import { useSession } from "@/components/auth/session-provider";
 import { can as checkPermission } from "@/lib/permissions";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrServerSync } from "@/lib/stores/hr-server-sync";
+import { OlderRecordsDialog } from "@/components/hr-people/older-records";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import type { HrDemoRole, HrEmployee } from "@/lib/types";
 import { companyDay, formatDate, formatMoney } from "@/lib/format";
@@ -125,6 +126,7 @@ export function HrPeopleWorkspace() {
         description={selfServiceViews.has(shown) ? "Your work, time off, pay and documents in one place." : "Employee records, approvals and people operations in one permission-aware workspace."}
         actions={<div className="flex flex-wrap items-center gap-2"></div>}
       />
+      <OlderRecordsDialog company={session.tenant.name} />
       <div className="px-6 pb-10">
         {!synced ? <p className="py-10 text-center text-sm text-muted-foreground" role="status">Loading HR records…</p> : !Object.hasOwn(VIEW_TITLES, shown) ? <UnknownView home={landing ?? "overview"} /> : blocked ? <AccessNotice role={role} /> : (
           <>

@@ -88,7 +88,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (active) {
           scopeApiCache(`${value.tenant.id}:${value.user.id}`);
           writeSessionCache(value);
-          const moved = rememberSession(value.tenant.id, ownerOf(value));
+          const moved = rememberSession(value.tenant.id, ownerOf(value), value.tenants.length === 1);
           if (moved || setStorePermissions(value.permissions, ownerOf(value))) {
             window.location.reload();
             return;

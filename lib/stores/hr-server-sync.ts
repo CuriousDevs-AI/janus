@@ -2,9 +2,9 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import type { StoreApi, UseBoundStore } from "zustand";
+import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { api, APIError, message as errorText } from "@/lib/api/client";
-import { hasUnknownHr, hrSaved, hrSession, markHrSaved, setHrAside, takeHrBack } from "@/lib/stores/hr-browser";
+import { dropUnknownHr, hrSaved, hrSession, markHrSaved, readUnknownHr, setHrAside, takeHrBack, unknownHr } from "@/lib/stores/hr-browser";
 import { useHrCareerStore } from "@/lib/stores/hr-career-store";
 import { useHrDocumentStore } from "@/lib/stores/hr-document-store";
 import { useHrImportStore } from "@/lib/stores/hr-import-store";
@@ -150,7 +150,66 @@ function apply(result: Records) {
   markHrSaved(!inFlight);
 }
 
-const UNKNOWN_HR = "This browser holds older HR records that do not say which company they belong to, so they are not shown and were not uploaded. They are kept in this browser: ask Janus support before clearing its data.";
+/** What the person is asked about old records nobody can tell the company of (components/hr-people/older-records.tsx). */
+export interface OlderRecords { employees: number; others: number; canAdd: boolean }
+export const useOlderRecords = create<{ found: OlderRecords | null }>(() => ({ found: null }));
+
+type Item = Record<string, unknown> & { id: string };
+/** One set of old records, against what this company's server has. */
+function compareUnknown(place: string, { records }: Records) {
+  const all: Array<{ kind: string; item: Item; there: boolean }> = [];
+  const held = (kind: string, id: string) => records[kind]?.find((record) => record.key === id)?.data;
+  const text = (value: unknown) => String(value ?? "").trim().toLowerCase();
+  // Every company's first employee has the same id, so the id alone does not say it is the same person.
+  const samePerson = (a: Item, b: Item) => (Boolean(text(a.email)) && text(a.email) === text(b.email)) || (Boolean(text(a.name)) && text(a.name) === text(b.name));
+  for (const store of STORE_NAMES.keys()) {
+    const { name, version, migrate } = (store as unknown as { persist: { getOptions: () => { name: string; version?: number; migrate?: (state: unknown, version: number) => unknown } } }).persist.getOptions();
+    const copy = JSON.parse(readUnknownHr(place, name) ?? "null") as { state: unknown; version?: number } | null;
+    if (!copy) continue;
+    const state = (migrate && copy.version !== version ? migrate(copy.state, copy.version ?? 0) : copy.state) as Record<string, unknown>;
+    for (const binding of BINDINGS.filter((item) => item.store === store)) {
+      if (binding.shape === "setting") {
+        // Company policies, holidays and teams are lists inside one setting, which the server already has.
+        const list = state[binding.field];
+        const here = held(binding.kind, settingKey(binding))?.value;
+        const ids = new Set(Array.isArray(here) ? here.map((item: Item) => item?.id) : []);
+        if (Array.isArray(list)) for (const item of list as Item[]) if (item?.id) all.push({ kind: binding.kind, item, there: ids.has(item.id) });
+      } else {
+        for (const item of toRecords(binding, state[binding.field])) {
+          const data = held(binding.kind, item.id);
+          all.push({ kind: binding.kind, item, there: Boolean(data) && (binding.kind !== "employee" || samePerson(item, data!)) });
+        }
+      }
+    }
+  }
+  const missing = all.filter((record) => !record.there);
+  // An id that is someone else here: the rest would be filed under the wrong people.
+  const others = missing.some(({ kind, item }) => kind === "employee" && held(kind, item.id));
+  const upload: Record<string, Item[]> = {};
+  if (!others) for (const { kind, item } of missing) if (kind !== "config" && !records[kind]?.length) (upload[kind] ??= []).push(item);
+  // With no employee to tell by, nothing says whose they are, so they are never taken for a copy.
+  return { missing, upload, copy: !missing.length && all.some(({ kind }) => kind === "employee") };
+}
+
+/** Old records this company's server has are only a copy, and go; the person is asked about the others. */
+function settleUnknown(result: Records): OlderRecords | null {
+  const sets = unknownHr().map((place) => ({ place, ...compareUnknown(place, result) }));
+  for (const set of sets) if (set.copy) dropUnknownHr(set.place);
+  const missing = sets.flatMap((set) => set.missing);
+  const employees = missing.filter(({ kind }) => kind === "employee").length;
+  return missing.length ? { employees, others: missing.length - employees, canAdd: sets.some((set) => Object.keys(set.upload).length > 0) } : null;
+}
+
+/** "Add them": uploads the old records of kinds this company's server lacks. Returns what is still only in this browser. */
+export async function addOlderRecords(): Promise<OlderRecords | null> {
+  let result = await hrApi<Records>("");
+  for (const place of unknownHr()) {
+    const { upload } = compareUnknown(place, result);
+    if (Object.keys(upload).length) result = await hrApi<Records>("/seed", { method: "POST", body: JSON.stringify({ records: upload }) });
+  }
+  apply(result);
+  return settleUnknown(result);
+}
 
 let pulling: Promise<void> | null = null;
 
@@ -165,7 +224,6 @@ async function load() {
   const some = () => BINDINGS.some((binding) => binding.shape !== "setting" && toRecords(binding, (binding.store.getState() as Record<string, unknown>)[binding.field]).length > 0);
   if (!result.admin && !read && !hrSaved() && some()) setHrAside();
   if (result.admin) {
-    if (!read && hasUnknownHr()) toast.warning(UNKNOWN_HR, { id: "hr-unknown", duration: Infinity, closeButton: true });
     if (takeHrBack()) {
       applying = true;
       for (const store of STORE_NAMES.keys()) void (store as unknown as { persist: { rehydrate: () => void } }).persist.rehydrate();
@@ -183,7 +241,9 @@ async function load() {
       toast.success("HR records moved to the server. Everyone now sees the same, by their access.");
     }
   }
+  const first = !read;
   apply(result);
+  if (first && result.admin) useOlderRecords.setState({ found: settleUnknown(result) });
 }
 
 /** Saves one record, after any earlier save of the same record, so versions stay in order. */
