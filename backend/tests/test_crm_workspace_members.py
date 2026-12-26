@@ -412,3 +412,45 @@ async def test_a_web_form_follows_where_its_switch_now_feeds(
     assert edited.status_code == 200, edited.text
     gone = await client.delete(f"/v1/web-forms/{into}", headers=rohan)
     assert gone.status_code == 204, gone.text
+
+
+async def test_who_is_in_a_workspace_is_shown_only_to_people_who_may_open_it(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    rohan = await accept_new(client, await invite(client, mailbox, owner, "rohan@example.com"))
+    priya = await accept_new(client, await invite(client, mailbox, owner, "priya@example.com"))
+    admin = await accept_new(
+        client, await invite(client, mailbox, owner, "admin@example.com", "admin")
+    )
+    made = await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": "Exports"})
+    crm = f"/v1/crm-workspaces/{made.json()['id']}"
+    # Open to everyone with CRM access until it has members.
+    assert (await client.get(f"{crm}/members", headers=priya)).json() == []
+    rohan_id = (await client.get("/v1/me", headers=rohan)).json()["user"]["id"]
+    added = await client.post(f"{crm}/members", headers=owner.headers, json={"userId": rohan_id})
+    assert added.status_code == 201, added.text
+    member = f"{crm}/members/{added.json()['id']}"
+
+    for path in (crm, f"{crm}/members"):
+        refused = await client.get(path, headers=priya)
+        assert refused.status_code == 404, (path, refused.text)
+        assert refused.json()["error"]["message"] == "CRM workspace not found."
+    # Changing a workspace is for admins: an agent, in it or not, may not.
+    for who in (priya, rohan):
+        for method, path, body in (
+            ("PATCH", crm, {"name": "Mine"}),
+            ("POST", f"{crm}/archive", None),
+            ("POST", f"{crm}/members", {"userId": rohan_id}),
+            ("PATCH", member, {"role": "manager"}),
+            ("DELETE", member, None),
+        ):
+            denied = await client.request(method, path, headers=who, json=body)
+            assert denied.status_code == 403, (method, path, denied.text)
+    # Someone in it sees who else is; an owner or admin manages it without being added.
+    for who in (rohan, owner.headers, admin):
+        listed = await client.get(f"{crm}/members", headers=who)
+        assert [m["userId"] for m in listed.json()] == [rohan_id], listed.text
+    changed = await client.patch(member, headers=admin, json={"role": "manager"})
+    assert changed.status_code == 200 and changed.json()["role"] == "manager", changed.text
+    assert (await client.delete(member, headers=admin)).status_code == 204

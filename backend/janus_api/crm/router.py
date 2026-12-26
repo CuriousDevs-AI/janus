@@ -1970,6 +1970,10 @@ async def list_crm_members(
     actor: Reader,
     db: Db,
 ) -> list[schemas.CrmMemberOut]:
+    # A workspace this person may not open is "not found", as is who works in it.
+    await crm_access.crm_scope(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
+    )
     return await crm_workspace.list_members(
         db,
         actor.session.tenant_id,
