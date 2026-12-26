@@ -127,3 +127,78 @@ async def test_documents_added_at_once_each_get_their_own_number(
         post("finance/invoices", "beside", INVOICE),
     )
     assert [r.status_code for r in got] == [201] * 5, [r.text for r in got]
+
+
+async def test_saves_of_the_same_items_at_once_all_succeed(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """Every operations save takes its locks in one order, whatever order the items are typed in."""
+    owner = await signup(client, mailbox)
+    keys = [f"itm-{n}" for n in range(8)]
+    sent = 0
+
+    async def post(path: str, body: dict[str, Any] | None = None) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        headers = {**owner.headers, "Idempotency-Key": f"mixed-{sent}"}
+        return await client.post(f"/v1/operations/{path}", headers=headers, json=body)
+
+    async def made(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        got = await post(path, body)
+        assert got.status_code in (200, 201), got.text
+        return dict(got.json())
+
+    def dispatch(order: list[str]) -> dict[str, Any]:
+        lines = [{"item_key": key, "qty": 1, "rate_paise": 100} for key in order]
+        return {"location_id": 2, "customer": "Metro Value Mart", "lines": lines}
+
+    def purchase(order: list[str]) -> dict[str, Any]:
+        lines = [{"item_key": key, "qty": 5, "rate_paise": 100} for key in order]
+        return {"key": f"po-{sent}-{order[0]}", "vendor": "Packers", "location_id": 2} | {
+            "lines": lines
+        }
+
+    def transfer(key: str) -> dict[str, Any]:
+        route = {"from_location_id": 2, "to_location_id": 3, "transporter": "Blue Dart"}
+        return {"item_key": key, "qty": 1, **route}
+
+    # Two imports of the same items at once, typed the other way round: one is taken.
+    movement = {"location_id": 2, "qty": 5000, "reason": "Opening", "booked_on": "2026-10-01"}
+    imports = [
+        {
+            "items": [{**BOX, "key": key, "sku": key} for key in order],
+            "batches": [],
+            "movements": [{"key": f"mv-{key}", "item_key": key, **movement} for key in order],
+        }
+        for order in (keys, keys[::-1])
+    ]
+    got = await asyncio.gather(*(post("import", body) for body in imports))
+    assert sorted(r.status_code for r in got) == [201, 409], [r.text for r in got]
+    count = {"location_id": 2, "lines": [{"item_key": key, "counted": 4000} for key in keys]}
+
+    for _ in range(10):
+        booked = await made("dispatches", dispatch(keys))
+        backs = [
+            await made(
+                "returns",
+                {"dispatch_id": int(booked["id"]), "item_key": key, "qty": 1, "reason": "Crushed"},
+            )
+            for key in (keys[0], keys[-1])
+        ]
+        moved = await made("transfers", transfer(keys[-1]))
+        order = await made("purchase-orders", purchase(keys))
+        receipts = [{"item_key": key, "qty": 1} for key in reversed(keys)]
+        got = await asyncio.gather(
+            post("dispatches", dispatch(keys)),
+            post("purchase-orders", purchase(keys[::-1])),
+            post(f"purchase-orders/{order['id']}/receive", {"receipts": receipts}),
+            post("counts", count),
+            post("dispatches", dispatch(keys[::-1])),
+            post("purchase-orders", purchase(keys[1:] + keys[:1])),
+            post("transfers", transfer(keys[0])),
+            post(f"transfers/{moved['id']}/receive"),
+            *(post(f"returns/{back['id']}/inspect", {"condition": "good"}) for back in backs),
+            return_exceptions=True,
+        )
+        failed = [r for r in got if isinstance(r, BaseException) or r.is_error]
+        assert not failed, failed

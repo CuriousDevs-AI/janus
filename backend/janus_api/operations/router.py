@@ -1,13 +1,14 @@
 """The stock ledger on the server: item master, batches, goods received and adjustments.
 
 Stock on hand is the sum of the movements for an item, location and batch, and never goes negative.
-Each change locks its item, so two requests cannot both take the last unit. An adjustment above the
-approval value waits for someone other than the person who asked. Every change needs stock:adjust
-and writes its audit row in the same transaction. Requests that could book stock twice carry an
-Idempotency-Key.
+Each change locks its items (`_lock_items`), so two requests cannot both take the last unit. An
+adjustment above the approval value waits for someone other than the person who asked. Every change
+needs stock:adjust and writes its audit row in the same transaction. Requests that could book stock
+twice carry an Idempotency-Key.
 """
 
 import uuid
+from collections.abc import Iterable
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
@@ -309,14 +310,37 @@ def _item_out(row: OpsItem) -> ItemOut:
     )
 
 
-async def _item(db: Db, tenant_id: int, key: str, *, lock: bool = False) -> OpsItem:
-    query = select(OpsItem).where(OpsItem.tenant_id == tenant_id, OpsItem.item_key == key)
-    if lock:
-        query = query.with_for_update()
-    row = await db.scalar(query)
+async def _item(db: Db, tenant_id: int, key: str) -> OpsItem:
+    row = await db.scalar(
+        select(OpsItem).where(OpsItem.tenant_id == tenant_id, OpsItem.item_key == key)
+    )
     if row is None:
         raise ApiError("not_found", "Item not found.", 404)
     return row
+
+
+async def _lock_items(db: Db, tenant_id: int, keys: Iterable[str]) -> dict[str, OpsItem]:
+    """The items a save touches, by key, held until it ends.
+
+    Every save takes its locks in one order, so two never each wait for the other: the number of
+    the document it adds (`one_at_a_time`), the document it changes, then its items, all here and
+    always in the same order. A line refers to its item, which locks the item too, so a save of
+    several items calls this before it adds the first line."""
+    wanted = set(keys)
+    rows = await db.scalars(
+        select(OpsItem)
+        .where(OpsItem.tenant_id == tenant_id, OpsItem.item_key.in_(wanted))
+        .order_by(OpsItem.id)
+        .with_for_update()
+    )
+    items = {row.item_key: row for row in rows}
+    if len(items) < len(wanted):
+        raise ApiError("not_found", "Item not found.", 404)
+    return items
+
+
+async def _lock_item(db: Db, tenant_id: int, key: str) -> OpsItem:
+    return (await _lock_items(db, tenant_id, [key]))[key]
 
 
 async def _item_by_id(db: Db, item_id: int) -> OpsItem:
@@ -561,6 +585,8 @@ async def import_opening_ledger(
     It is refused once the company has any item, so it cannot be used to add stock later.
     """
     tenant_id = actor.session.tenant_id
+    # Two imports at once would add the same items, each in its own order; it also adds orders.
+    await one_at_a_time(db, tenant_id, "purchase-order")
     has_items = await db.scalar(
         select(func.count()).select_from(OpsItem).where(OpsItem.tenant_id == tenant_id)
     )
@@ -669,7 +695,7 @@ async def receive_stock(
     tenant_id = actor.session.tenant_id
     today = await company_today(db, tenant_id)
     await ensure_open(db, tenant_id, today)
-    item = await _item(db, tenant_id, key, lock=True)
+    item = await _lock_item(db, tenant_id, key)
     existing = await db.scalar(
         select(OpsMovement).where(
             OpsMovement.tenant_id == tenant_id, OpsMovement.idempotency_key == idempotency_key
@@ -793,7 +819,7 @@ async def request_adjustment(
     idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
 ) -> AdjustmentOut:
     tenant_id = actor.session.tenant_id
-    item = await _item(db, tenant_id, key, lock=True)
+    item = await _lock_item(db, tenant_id, key)
     existing = await db.scalar(
         select(OpsAdjustment).where(
             OpsAdjustment.tenant_id == tenant_id, OpsAdjustment.idempotency_key == idempotency_key
@@ -854,7 +880,7 @@ async def approve_adjustment(
             "self_approval", "The person who requested an adjustment cannot approve it.", 403
         )
     item = await _item_by_id(db, row.item_id)
-    await db.execute(select(OpsItem.id).where(OpsItem.id == item.id).with_for_update())
+    await _lock_item(db, tenant_id, item.item_key)
     if row.qty < 0:
         available = await _on_hand(db, tenant_id, item, row.location_id, row.batch_no)
         if -row.qty > available:
@@ -1052,10 +1078,7 @@ async def create_dispatch(
     if existing is not None:
         response.status_code = 200
         return await _dispatch_out(db, existing)
-    # Items are locked in key order, so two dispatches cannot wait on each other.
-    items: dict[str, OpsItem] = {}
-    for key in sorted({line.item_key for line in data.lines}):
-        items[key] = await _item(db, tenant_id, key, lock=True)
+    items = await _lock_items(db, tenant_id, (line.item_key for line in data.lines))
     needed: dict[tuple[int, str | None], Decimal] = {}
     for line in data.lines:
         item = items[line.item_key]
@@ -1279,6 +1302,8 @@ async def inspect_return(
         raise ApiError("not_found", "Return not found.", 404)
     if row.status != "authorised":
         raise ApiError("already_inspected", "This return has already been inspected.", 409)
+    item = await _item_by_id(db, row.item_id)
+    await _lock_item(db, tenant_id, item.item_key)
     row.status = "inspected"
     row.condition = data.condition
     row.inspected_by_name = actor.user.name
@@ -1406,7 +1431,7 @@ async def send_transfer(
         return await _transfer_out(db, existing)
     if data.from_location_id == data.to_location_id:
         raise ApiError("same_location", "The item is already at that location.", 422)
-    item = await _item(db, tenant_id, data.item_key, lock=True)
+    item = await _lock_item(db, tenant_id, data.item_key)
     batch_no = _batch_for_item(item, data.batch_no)
     available = await _on_hand(db, tenant_id, item, data.from_location_id, batch_no)
     if data.qty > available:
@@ -1477,6 +1502,7 @@ async def receive_transfer(transfer_id: int, actor: Stock, db: Db, request: Requ
     if row.status != "in transit":
         raise ApiError("already_received", "This transfer has already been received.", 409)
     item = await _item_by_id(db, row.item_id)
+    await _lock_item(db, tenant_id, item.item_key)
     row.status = "received"
     row.received_by_name = actor.user.name
     db.add(
@@ -1527,8 +1553,7 @@ async def record_count(
     if existing is not None:
         response.status_code = 200
         return await _count_out(db, existing)
-    keys = sorted({line.item_key for line in data.lines})
-    items = {key: await _item(db, tenant_id, key, lock=True) for key in keys}
+    items = await _lock_items(db, tenant_id, (line.item_key for line in data.lines))
     seen: set[tuple[int, str | None]] = set()
     priced: list[tuple[OpsItem, str | None, Decimal, Decimal]] = []
     for line in data.lines:
@@ -1645,7 +1670,7 @@ async def _insert_purchase_order(
     *,
     idempotency_key: str,
     booked_on: date,
-    item_by_key: dict[str, OpsItem] | None = None,
+    item_by_key: dict[str, OpsItem],
 ) -> OpsPurchaseOrder:
     if number is None:
         await one_at_a_time(db, tenant_id, "purchase-order")
@@ -1669,17 +1694,12 @@ async def _insert_purchase_order(
     db.add(row)
     await db.flush()
     for position, line in enumerate(lines):
-        item = (
-            item_by_key[line.item_key]
-            if item_by_key is not None
-            else await _item(db, tenant_id, line.item_key)
-        )
         db.add(
             OpsPoLine(
                 tenant_id=tenant_id,
                 po_id=row.id,
                 position=position,
-                item_id=item.id,
+                item_id=item_by_key[line.item_key].id,
                 qty=line.qty,
                 rate_paise=line.rate_paise,
                 received_qty=Decimal(0),
@@ -1721,8 +1741,7 @@ async def create_purchase_order(
     if existing is not None:
         response.status_code = 200
         return await _po_out(db, existing)
-    for line in data.lines:
-        await _item(db, tenant_id, line.item_key)
+    items = await _lock_items(db, tenant_id, (line.item_key for line in data.lines))
     today = await company_today(db, tenant_id)
     row = await _insert_purchase_order(
         db,
@@ -1735,6 +1754,7 @@ async def create_purchase_order(
         data.lines,
         idempotency_key=idempotency_key,
         booked_on=today,
+        item_by_key=items,
     )
     audit.record(
         db,
@@ -1785,8 +1805,9 @@ async def receive_against_order(
     totals: dict[str, Decimal] = {}
     for receipt in data.receipts:
         totals[receipt.item_key] = totals.get(receipt.item_key, Decimal(0)) + receipt.qty
+    items = await _lock_items(db, tenant_id, totals)
     for item_key, qty in totals.items():
-        item = await _item(db, tenant_id, item_key)
+        item = items[item_key]
         line = by_item_id.get(item.id)
         if line is None:
             raise ApiError("not_on_order", "That item is not on this order.", 422)
@@ -1804,7 +1825,7 @@ async def receive_against_order(
                 422,
             )
     for position, receipt in enumerate(data.receipts):
-        item = await _item(db, tenant_id, receipt.item_key)
+        item = items[receipt.item_key]
         db.add(
             OpsMovement(
                 tenant_id=tenant_id,
@@ -1820,11 +1841,9 @@ async def receive_against_order(
                 idempotency_key=f"{idempotency_key}-{position}",
             )
         )
-    items_by_id = await _items_by_id(db, [line.item_id for line in lines])
+    received = {items[key].id: qty for key, qty in totals.items()}
     for line in lines:
-        added = totals.get(items_by_id[line.item_id].item_key)
-        if added:
-            line.received_qty = line.received_qty + added
+        line.received_qty += received.get(line.item_id, Decimal(0))
     await db.flush()
     audit.record(
         db,
@@ -1835,11 +1854,6 @@ async def receive_against_order(
         details={"order": row.number, "lines": len(totals)},
     )
     return await _po_out(db, row)
-
-
-async def _items_by_id(db: Db, ids: list[int]) -> dict[int, OpsItem]:
-    rows = (await db.scalars(select(OpsItem).where(OpsItem.id.in_(ids)))).all()
-    return {row.id: row for row in rows}
 
 
 # ---- Requisitions ------------------------------------------------------------------------------
@@ -2031,6 +2045,7 @@ async def order_requisition(
 ) -> RequisitionOut:
     """Turns an approved requisition into a purchase order to the chosen vendor, once."""
     tenant_id = actor.session.tenant_id
+    await one_at_a_time(db, tenant_id, "purchase-order")
     row = await _req(db, tenant_id, key, lock=True)
     if row.status != "approved":
         raise ApiError(
