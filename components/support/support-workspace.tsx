@@ -281,7 +281,7 @@ function RenewalsView() {
   // The company's people on a real account; the demo's own team in the preview.
   const people = usePeople();
   const [customerId, setCustomerId] = React.useState("");
-  const [contractEnd, setContractEndDraft] = React.useState("2027-03-31");
+  const [contractEnd, setContractEndDraft] = React.useState("");
   const [value, setValue] = React.useState("");
   const [owner, setOwner] = React.useState("");
   const [drafts, setDrafts] = React.useState<Record<string, string>>({});

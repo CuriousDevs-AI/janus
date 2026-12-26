@@ -201,18 +201,18 @@ function PayablesView({ me }: { me: string }) {
   const [tds, setTds] = React.useState("");
   const [tdsSection, setTdsSection] = React.useState("194C");
   const [amount, setAmount] = React.useState("");
-  const [dueDate, setDueDate] = React.useState("2026-11-15");
+  const today = todayIso();
+  const [dueDate, setDueDate] = React.useState(() => addDays(today, 30));
   /** A vendor's payment terms set the due date: the bill date plus its days. Vendors without terms use 30 days. */
   function chooseVendor(name: string) {
     setVendor(name);
     const days = vendors.find((v) => v.name === name)?.paymentTermsDays ?? 30;
-    setDueDate(new Date(Date.parse(today) + days * 86400000).toISOString().slice(0, 10));
+    setDueDate(addDays(today, days));
   }
   const [poId, setPoId] = React.useState("");
   const purchaseOrders = useOperationsStore((state) => state.purchaseOrders);
   const vendors = useVendorsStore((state) => state.vendors);
   const [payAmounts, setPayAmounts] = React.useState<Record<string, string>>({});
-  const today = todayIso();
 
   React.useEffect(() => {
     syncBills().catch((error: unknown) => toast.warning(`Bills not loaded from the server: ${message(error)}`));

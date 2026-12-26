@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { GST_RATES } from "@/lib/stores/finance-store";
 import { TODAY, isExpired, stockOn, useOperationsStore, type Dispatch, type PurchaseOrder } from "@/lib/stores/operations-store";
+import { todayIso } from "@/lib/today";
 import { syncBudgetLines } from "@/lib/finance/finance-records";
 import { setWorkflowRule, syncCompanyRules } from "@/lib/company/company-rules-records";
 import { addRequisition, approveRequisition, orderRequisition, rejectRequisition, addItemRecord, addPurchaseOrder, approveAdjustment, authoriseReturn, checkpointDispatch, createDispatch, inspectReturn, markDelivered, receiveAgainstPO, receiveStock, recordCount, requestAdjustment, receiveTransfer, sendTransfer, syncOperations } from "@/lib/operations/operations-records";
@@ -997,7 +998,7 @@ function OrdersView({ me }: { me: string }) {
       <Dialog open={docsFor !== null} onOpenChange={(open) => !open && setDocsFor(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>Documents for {docsFor?.number}</DialogTitle><DialogDescription>Challans, receipts and contracts for this dispatch.</DialogDescription></DialogHeader>
-          {docsFor ? <RecordDocuments recordKind="dispatch" recordId={docsFor.id} addedBy={me} today="2026-10-23" /> : null}
+          {docsFor ? <RecordDocuments recordKind="dispatch" recordId={docsFor.id} addedBy={me} today={todayIso()} /> : null}
         </DialogContent>
       </Dialog>
 
