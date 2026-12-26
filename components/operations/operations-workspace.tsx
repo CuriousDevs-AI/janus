@@ -452,8 +452,8 @@ function PurchaseOrdersView({ me }: { me: string }) {
         <CardContent className="grid gap-3">
           <p className="text-xs text-muted-foreground">Goods received against an order add stock at the location the order names. Each receipt cannot be more than what is still due on its line.</p>
           <div className="grid gap-3 sm:grid-cols-3">
-            <select aria-label="Vendor" className={selectClass} value={vendor} onChange={(e) => setVendor(e.target.value)}><option value="">Vendor…</option>{vendors.map((v) => <option key={v.id} value={v.name}>{v.name}</option>)}</select>
-            <select aria-label="Deliver to" className={selectClass} value={locationId} onChange={(e) => setLocationId(e.target.value)}><option value="">Deliver to…</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="po-vendor">Vendor</Label><select id="po-vendor" className={selectClass} value={vendor} onChange={(e) => setVendor(e.target.value)}><option value="">Vendor…</option>{vendors.map((v) => <option key={v.id} value={v.name}>{v.name}</option>)}</select></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="po-deliver">Deliver to</Label><select id="po-deliver" className={selectClass} value={locationId} onChange={(e) => setLocationId(e.target.value)}><option value="">Deliver to…</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></div>
           </div>
           {lines.map((line, index) => (
             <div key={index} className="grid grid-cols-2 gap-3 sm:grid-cols-[2fr_1fr_1fr_auto]">
