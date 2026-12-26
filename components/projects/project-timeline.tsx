@@ -223,10 +223,10 @@ export function TimelineView() {
   }
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <label htmlFor="timeline-project" className="text-muted-foreground">Project</label>
-        <select id="timeline-project" className="h-9 rounded-md border border-input bg-surface px-3 text-sm" value={key} onChange={(e) => { setProjectId(e.target.value); setTimeline(undefined); setEntries([]); lastId.current = 0; }}>
+        <select id="timeline-project" className="h-9 max-w-full rounded-md border border-input bg-surface px-3 text-sm" value={key} onChange={(e) => { setProjectId(e.target.value); setTimeline(undefined); setEntries([]); lastId.current = 0; }}>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </div>
