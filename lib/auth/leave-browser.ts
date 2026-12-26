@@ -12,7 +12,7 @@ import { closeHr, hrOnlyHere } from "@/lib/stores/hr-browser";
  */
 
 /** How the app looks and lists are laid out on this device. */
-const PREFERENCE = /^janus[.:](account\.appearance|ws\.[^.]+\.(appearance|favorites)|sidebar|(leads|deals|customers|products):|pwa\.banner|workflow-(big|layout)|chat\.customer\.hidden|ai-model\.|team\.announcement-seen)/;
+const PREFERENCE = /^janus[.:](account\.appearance|ws\.[^.]+\.(appearance|favorites)|sidebar|(leads|deals|customers|products):|pwa\.banner|workflow-(big|layout)|chat\.customer\.hidden|ai-model\.|team\.announcement-seen|hr-older-told)/;
 /**
  * What people entered that only this browser can show again, so removing it would lose it: their status
  * under their name (the server keeps its words, but no screen reads them back), and the preview's list

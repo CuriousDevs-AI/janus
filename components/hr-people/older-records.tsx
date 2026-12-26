@@ -13,11 +13,21 @@ function amount({ employees, others }: OlderRecords) {
   return [employees > 0 && count(employees, "employee", "employees"), others > 0 && count(others, employees ? "other record" : "HR record", employees ? "other records" : "HR records")].filter(Boolean).join(" and ");
 }
 
-/** Asks HR, once per page load, about HR records this browser kept before they said which company they belong to. */
-export function OlderRecordsDialog({ company }: { company: string }) {
+/** What HR was last told stays in this browser with nothing they can do about it, per company. */
+const toldKey = (companyId: string) => `janus.hr-older-told:${companyId}`;
+const wasTold = (companyId: string, found: OlderRecords) => {
+  try { return window.localStorage.getItem(toldKey(companyId)) === amount(found); } catch { return false; }
+};
+
+/** Asks HR, once per page load, about HR records this browser kept before they said which company they belong to. When they cannot be added, it says so once. */
+export function OlderRecordsDialog({ company, companyId }: { company: string; companyId: string }) {
   const found = useOlderRecords((state) => state.found);
   const [busy, setBusy] = React.useState(false);
   const close = () => useOlderRecords.setState({ found: null });
+  function dismiss() {
+    if (found && !found.canAdd) try { window.localStorage.setItem(toldKey(companyId), amount(found)); } catch { /* private mode: told again next time */ }
+    close();
+  }
   async function add() {
     setBusy(true);
     try {
@@ -31,9 +41,9 @@ export function OlderRecordsDialog({ company }: { company: string }) {
       setBusy(false);
     }
   }
-  if (!found) return null;
+  if (!found || (!found.canAdd && wasTold(companyId, found))) return null;
   return (
-    <Dialog open onOpenChange={(open) => !open && !busy && close()}>
+    <Dialog open onOpenChange={(open) => !open && !busy && dismiss()}>
       <DialogContent className="max-w-lg rounded-none">
         <DialogHeader>
           <DialogTitle>Older HR records in this browser</DialogTitle>
@@ -47,7 +57,7 @@ export function OlderRecordsDialog({ company }: { company: string }) {
             : `They cannot be added here, as ${company} already has its own records of these kinds. They stay in this browser.`}
         </p>
         <DialogFooter className="flex-wrap">
-          <Button variant="outline" disabled={busy} onClick={close}>Not now</Button>
+          <Button variant="outline" disabled={busy} onClick={dismiss}>{found.canAdd ? "Not now" : "OK"}</Button>
           {found.canAdd && <Button className="max-w-full" disabled={busy} onClick={() => void add()}><span className="truncate">{busy ? "Adding…" : `Add them to ${company}`}</span></Button>}
         </DialogFooter>
       </DialogContent>

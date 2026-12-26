@@ -126,7 +126,7 @@ export function HrPeopleWorkspace() {
         description={selfServiceViews.has(shown) ? "Your work, time off, pay and documents in one place." : "Employee records, approvals and people operations in one permission-aware workspace."}
         actions={<div className="flex flex-wrap items-center gap-2"></div>}
       />
-      <OlderRecordsDialog company={session.tenant.name} />
+      <OlderRecordsDialog company={session.tenant.name} companyId={session.tenant.id} />
       <div className="px-6 pb-10">
         {!synced ? <p className="py-10 text-center text-sm text-muted-foreground" role="status">Loading HR records…</p> : !Object.hasOwn(VIEW_TITLES, shown) ? <UnknownView home={landing ?? "overview"} /> : blocked ? <AccessNotice role={role} /> : (
           <>
