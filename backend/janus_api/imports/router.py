@@ -34,7 +34,7 @@ async def imports(
     system: Annotated[str | None, Query(pattern="^[a-z0-9_]{2,30}$")] = None,
     limit: Limit = 50,
 ) -> list[schemas.ImportOut]:
-    return await service.list_imports(db, actor.session.tenant_id, system, limit)
+    return await service.list_imports(db, actor, system, limit)
 
 
 @router.post("", status_code=201, response_model=schemas.ImportOut)
@@ -123,7 +123,7 @@ async def oauth_callback(
 
 @router.get("/{import_id}", response_model=schemas.ImportDetail)
 async def detail(import_id: Identifier, actor: Manager, db: Db) -> schemas.ImportDetail:
-    return await service.detail(db, actor.session.tenant_id, import_id)
+    return await service.detail(db, actor, import_id)
 
 
 @router.put("/{import_id}", response_model=schemas.ImportDetail)
@@ -161,12 +161,12 @@ async def issues(
     after_id: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
     limit: Limit = 100,
 ) -> list[schemas.IssueOut]:
-    return await service.issues(db, actor.session.tenant_id, import_id, severity, after_id, limit)
+    return await service.issues(db, actor, import_id, severity, after_id, limit)
 
 
 @router.get("/{import_id}/errors")
 async def errors(import_id: Identifier, actor: Manager, db: Db) -> Response:
-    name, data = await service.error_report(db, actor.session.tenant_id, import_id)
+    name, data = await service.error_report(db, actor, import_id)
     return Response(
         data,
         media_type="text/csv; charset=utf-8",

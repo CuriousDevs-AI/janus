@@ -12,7 +12,7 @@ from datetime import timedelta
 from typing import Any
 from urllib.parse import urlencode
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -39,6 +39,7 @@ from janus_api.imports.providers.http import ProviderError
 from janus_api.org.models import Membership
 from janus_api.org.service import lock_workspace
 from janus_api.plugins.models import PluginConnection
+from janus_api.plugins.service import scope_of, validate_crm
 
 UNDO_DAYS = 7
 API_PLUGINS = {"zoho_crm": "oauth", "hubspot": "oauth", "leadsquared": "api_key"}
@@ -135,10 +136,16 @@ def system_for_plugin(plugin: str) -> str:
 # ── Reading imports ───────────────────────────────────────────────────────────────────────────
 
 
-async def _get(
-    db: AsyncSession, tenant_id: int, import_id: int, *, lock: bool = False
-) -> DataImport:
-    query = select(DataImport).where(DataImport.tenant_id == tenant_id, DataImport.id == import_id)
+async def _in_scope(db: AsyncSession, actor: Actor) -> Select[tuple[DataImport]]:
+    """The imports into the CRM workspaces this person may use; the rest are not found."""
+    scope = await scope_of(db, actor)
+    return select(DataImport).where(
+        DataImport.tenant_id == scope.tenant_id, *scope.workspace(DataImport.crm_id)
+    )
+
+
+async def _get(db: AsyncSession, actor: Actor, import_id: int, *, lock: bool = False) -> DataImport:
+    query = (await _in_scope(db, actor)).where(DataImport.id == import_id)
     if lock:
         query = query.with_for_update()
     imp = await db.scalar(query)
@@ -220,20 +227,21 @@ async def _out(
 
 
 async def list_imports(
-    db: AsyncSession, tenant_id: int, system: str | None, limit: int
+    db: AsyncSession, actor: Actor, system: str | None, limit: int
 ) -> list[schemas.ImportOut]:
-    query = select(DataImport).where(DataImport.tenant_id == tenant_id)
+    query = await _in_scope(db, actor)
     if system:
         query = query.where(DataImport.system == system)
     rows = list((await db.scalars(query.order_by(DataImport.id.desc()).limit(limit))).all())
     users = {r.created_by for r in rows if r.created_by}
     names = await _user_names(db, users)
-    crms = await _crm_names(db, tenant_id)
+    crms = await _crm_names(db, actor.session.tenant_id)
     return [await _out(db, r, names, crms) for r in rows]
 
 
-async def detail(db: AsyncSession, tenant_id: int, import_id: int) -> schemas.ImportDetail:
-    imp = await _get(db, tenant_id, import_id)
+async def detail(db: AsyncSession, actor: Actor, import_id: int) -> schemas.ImportDetail:
+    tenant_id = actor.session.tenant_id
+    imp = await _get(db, actor, import_id)
     base = await _out(db, imp)
     stages = DEFAULT_STAGES
     if imp.crm_id:
@@ -327,16 +335,16 @@ def _fetch_note(imp: DataImport) -> str:
 
 async def issues(
     db: AsyncSession,
-    tenant_id: int,
+    actor: Actor,
     import_id: int,
     severity: str | None,
     after_id: int,
     limit: int,
 ) -> list[schemas.IssueOut]:
-    imp = await _get(db, tenant_id, import_id)
+    imp = await _get(db, actor, import_id)
     phase = _report_phase(imp)
     query = select(DataImportIssue).where(
-        DataImportIssue.tenant_id == tenant_id,
+        DataImportIssue.tenant_id == imp.tenant_id,
         DataImportIssue.import_id == imp.id,
         DataImportIssue.phase == phase,
         DataImportIssue.id > after_id,
@@ -361,10 +369,10 @@ def _report_phase(imp: DataImport) -> str:
     return "import" if imp.started_at is not None else "preview"
 
 
-async def error_report(db: AsyncSession, tenant_id: int, import_id: int) -> tuple[str, bytes]:
+async def error_report(db: AsyncSession, actor: Actor, import_id: int) -> tuple[str, bytes]:
     """The rows that failed or were skipped (and warnings), with their original cells, as CSV
     (UTF-8 with BOM, so Excel shows Hindi correctly)."""
-    imp = await _get(db, tenant_id, import_id)
+    imp = await _get(db, actor, import_id)
     out = io.StringIO()
     writer = csv.writer(out)
     width = max((len(p.get("headers") or []) for p in imp.parts or []), default=0)
@@ -383,7 +391,7 @@ async def error_report(db: AsyncSession, tenant_id: int, import_id: int) -> tupl
     rows = await db.scalars(
         select(DataImportIssue)
         .where(
-            DataImportIssue.tenant_id == tenant_id,
+            DataImportIssue.tenant_id == imp.tenant_id,
             DataImportIssue.import_id == imp.id,
             DataImportIssue.phase == _report_phase(imp),
         )
@@ -417,15 +425,12 @@ def _safe(value: str) -> str:
 # ── Starting and steering imports ─────────────────────────────────────────────────────────────
 
 
-async def _crm(db: AsyncSession, tenant_id: int, user_id: int, crm_id: int | None) -> int:
-    if crm_id is None:
-        return await ensure_default_crm(db, tenant_id, user_id)
-    crm = await db.scalar(
-        select(CrmWorkspace).where(CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.id == crm_id)
-    )
-    if crm is None or not crm.active:
-        raise ApiError("invalid_crm", "That CRM is not active in this company.", 422)
-    return crm.id
+async def _crm(db: AsyncSession, actor: Actor, crm_id: int | None) -> int:
+    """The workspace an import goes into, the default when none is chosen: one this person may
+    use, by the same check as a source's."""
+    # Before the scope is read: a company without a default gets one here.
+    default = await ensure_default_crm(db, actor.session.tenant_id, actor.user.id)
+    return await validate_crm(db, await scope_of(db, actor), crm_id) or default
 
 
 async def upload(
@@ -463,7 +468,7 @@ async def upload(
         raise ApiError(
             "invalid_file", "Upload a .csv or .xlsx file (save older .xls as .xlsx).", 415
         )
-    crm = await _crm(db, tenant_id, user_id, crm_id)
+    crm = await _crm(db, actor, crm_id)
     receipts = await manual_connection(db, tenant_id)
     imp = DataImport(
         tenant_id=tenant_id,
@@ -498,7 +503,7 @@ async def save_settings(
 ) -> schemas.ImportDetail:
     tenant_id, user_id = actor.session.tenant_id, actor.user.id
     await lock_workspace(db, tenant_id, user_id, "sources:manage")
-    imp = await _get(db, tenant_id, import_id, lock=True)
+    imp = await _get(db, actor, import_id, lock=True)
     if imp.status not in ("mapping", "ready", "previewing"):
         raise ApiError("import_locked", "This import can no longer be changed.", 409)
     parts = [dict(p) for p in imp.parts]
@@ -513,7 +518,7 @@ async def save_settings(
     for part in parts:
         _check_mapping(part)
     if data.crmId is not None:
-        imp.crm_id = await _crm(db, tenant_id, user_id, data.crmId)
+        imp.crm_id = await _crm(db, actor, data.crmId)
     members = set(
         (
             await db.scalars(
@@ -548,7 +553,7 @@ async def save_settings(
         for part in parts:
             await _save_template(db, tenant_id, user_id, imp.system, part, data.stageMap)
     await db.flush()
-    return await detail(db, tenant_id, imp.id)
+    return await detail(db, actor, imp.id)
 
 
 def _check_mapping(part: dict[str, Any]) -> None:
@@ -618,7 +623,7 @@ async def _save_template(
 async def start(db: AsyncSession, actor: Actor, import_id: int, ip: str) -> schemas.ImportOut:
     tenant_id, user_id = actor.session.tenant_id, actor.user.id
     await lock_workspace(db, tenant_id, user_id, "sources:manage")
-    imp = await _get(db, tenant_id, import_id, lock=True)
+    imp = await _get(db, actor, import_id, lock=True)
     if imp.status != "ready":
         raise ApiError("not_ready", "Check the dry run first; the import starts from there.", 409)
     imp.status = "importing"
@@ -645,7 +650,7 @@ async def start(db: AsyncSession, actor: Actor, import_id: int, ip: str) -> sche
 async def cancel(db: AsyncSession, actor: Actor, import_id: int) -> schemas.ImportOut:
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    imp = await _get(db, tenant_id, import_id, lock=True)
+    imp = await _get(db, actor, import_id, lock=True)
     if imp.status not in (*OPEN, "importing"):
         raise ApiError("import_locked", "This import has already finished.", 409)
     if imp.status == "importing":
@@ -660,7 +665,7 @@ async def cancel(db: AsyncSession, actor: Actor, import_id: int) -> schemas.Impo
 async def undo(db: AsyncSession, actor: Actor, import_id: int, ip: str) -> schemas.ImportOut:
     tenant_id, user_id = actor.session.tenant_id, actor.user.id
     await lock_workspace(db, tenant_id, user_id, "sources:manage")
-    imp = await _get(db, tenant_id, import_id, lock=True)
+    imp = await _get(db, actor, import_id, lock=True)
     if not _can_undo(imp):
         raise ApiError(
             "cannot_undo",
@@ -951,7 +956,7 @@ async def fetch(
         )
     if not objects:
         raise ApiError("invalid_object", "Choose what to import.", 422)
-    crm = await _crm(db, tenant_id, user_id, data.crmId)
+    crm = await _crm(db, actor, data.crmId)
     receipts = await manual_connection(db, tenant_id)
     imp = DataImport(
         tenant_id=tenant_id,

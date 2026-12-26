@@ -286,7 +286,8 @@ function AccountCard({ account, system, crms, onFetched, onChanged }: {
   const choices = system.objects;
   const [objects, setObjects] = useState<ImportObject[]>(choices.filter((o) => o !== "activities"));
   const active = crms.filter((c) => c.active);
-  const [crmId, setCrmId] = useState(active.find((c) => c.isDefault)?.id ?? active[0]?.id ?? "");
+  const [chosen, setCrmId] = useState<string | null>(null);
+  const crmId = chosen ?? active.find((c) => c.isDefault)?.id ?? active[0]?.id ?? "";
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const labels: Record<ImportObject, string> = { companies: "Companies", customers: "Customers", leads: "Leads", deals: system.key === "leadsquared" ? "Opportunities" : "Deals", activities: "Activities and notes" };

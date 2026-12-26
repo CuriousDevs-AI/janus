@@ -184,7 +184,9 @@ function Choose({
   const spec = catalog.systems.find((s) => s.key === from) ?? catalog.systems[0];
   const [picked, setWhat] = useState<ImportObject>(object ?? spec.defaultObject);
   const what = spec.objects.includes(picked) ? picked : spec.defaultObject;
-  const [crm, setCrm] = useState(crmId ?? crms.find((c) => c.isDefault)?.id ?? crms[0]?.id ?? "");
+  // Read from the list each time: it may load after this opens.
+  const [chosen, setCrm] = useState(crmId);
+  const crm = chosen ?? crms.find((c) => c.isDefault)?.id ?? crms[0]?.id ?? "";
   const labels = Object.fromEntries(catalog.objects.map((o) => [o.key, o.label]));
   return (
     <div className="flex flex-col gap-4">
