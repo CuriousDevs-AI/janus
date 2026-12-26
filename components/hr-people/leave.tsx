@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
+import { whenSaved } from "@/lib/stores/hr-server-sync";
 import { actorDisplayName, canManageHr } from "@/lib/hr/people-access";
 import { useCompanyHolidayDates } from "@/lib/hr/holidays";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
@@ -54,16 +55,22 @@ export function HrLeaveView({ role, actorId, personal = false }: { role: HrDemoR
     if (kind === "approve") {
       const next = afterApproval(request, mode, settings, employees.find((item) => item.id === request.employeeId)?.department);
       updateLeave(request.id, next.status, next.step, next.patch);
-      log({ recordId: request.id, actorId, action: next.status === "pending" ? "approved_by_manager" : "approved", reason: reason || (mode === "delegate" ? "Approved as delegate" : mode === "hr" && request.step === "manager" ? "Approved by HR on the manager's behalf" : "") });
-      toast.success(next.status === "approved" ? "Leave approved" : next.step === "hr" ? "Approved. Sent to HR for final approval." : `Approved. Sent to ${next.patch?.managerName ?? "the next approver"}.`);
+      void whenSaved("leave", request.id, () => {
+        log({ recordId: request.id, actorId, action: next.status === "pending" ? "approved_by_manager" : "approved", reason: reason || (mode === "delegate" ? "Approved as delegate" : mode === "hr" && request.step === "manager" ? "Approved by HR on the manager's behalf" : "") });
+        toast.success(next.status === "approved" ? "Leave approved" : next.step === "hr" ? "Approved. Sent to HR for final approval." : `Approved. Sent to ${next.patch?.managerName ?? "the next approver"}.`);
+      });
     } else if (kind === "reject") {
       updateLeave(request.id, "rejected", request.step);
-      log({ recordId: request.id, actorId, action: "rejected", reason });
-      toast.success("Leave rejected");
+      void whenSaved("leave", request.id, () => {
+        log({ recordId: request.id, actorId, action: "rejected", reason });
+        toast.success("Leave rejected");
+      });
     } else {
       updateLeave(request.id, "needs_clarification", request.step);
-      log({ recordId: request.id, actorId, action: "clarification_requested", reason });
-      toast.success("Clarification requested");
+      void whenSaved("leave", request.id, () => {
+        log({ recordId: request.id, actorId, action: "clarification_requested", reason });
+        toast.success("Clarification requested");
+      });
     }
   }
 
@@ -81,7 +88,7 @@ export function HrLeaveView({ role, actorId, personal = false }: { role: HrDemoR
           <td className={hrCell}><div className="flex flex-wrap gap-1">
             {verdict.allowed && verdict.mode && <><Button size="sm" onClick={() => setDecision({ request, kind: "approve", mode: verdict.mode! })}>Approve</Button><Button size="sm" variant="outline" onClick={() => setDecision({ request, kind: "clarify", mode: verdict.mode! })}>Clarify</Button><Button size="sm" variant="outline" onClick={() => setDecision({ request, kind: "reject", mode: verdict.mode! })}>Reject</Button></>}
             {mine && request.status === "needs_clarification" && <Button size="sm" onClick={() => setResponding(request)}>Respond</Button>}
-            {mine && (request.status === "pending" || request.status === "needs_clarification") && <Button size="sm" variant="ghost" onClick={() => { updateLeave(request.id, "rejected", request.step); log({ recordId: request.id, actorId, action: "withdrawn", reason: "Withdrawn by the employee" }); toast.success("Request withdrawn"); }}>Withdraw</Button>}
+            {mine && (request.status === "pending" || request.status === "needs_clarification") && <Button size="sm" variant="ghost" onClick={() => { updateLeave(request.id, "rejected", request.step); void whenSaved("leave", request.id, () => { log({ recordId: request.id, actorId, action: "withdrawn", reason: "Withdrawn by the employee" }); toast.success("Request withdrawn"); }); }}>Withdraw</Button>}
             {hrAdmin && !mine && ["pending", "needs_clarification", "approved"].includes(request.status) && <Button size="sm" variant="ghost" onClick={() => setCancelling(request)}>Cancel leave</Button>}<Button size="sm" variant="ghost" onClick={() => setHistory(request)}>History</Button>
           </div></td></tr>; })}
       </HrTable> : <HrEmpty>{personal ? "You haven't requested leave yet." : openOnly ? "No open leave requests in your scope." : "No leave requests in your scope."}</HrEmpty>}
@@ -92,7 +99,7 @@ export function HrLeaveView({ role, actorId, personal = false }: { role: HrDemoR
     {cancelling && <CancelLeaveDialog request={cancelling} actorId={actorId} onClose={() => setCancelling(null)} />}
     {adjusting && <AdjustBalanceDialog employeeId={adjusting} actorId={actorId} onClose={() => setAdjusting(null)} />}
     {decision && <DecisionDialog decision={decision} onClose={() => setDecision(null)} onSubmit={(reason) => { decide(decision.request, decision.kind, decision.mode, reason); setDecision(null); }} />}
-    {responding && <ResponseDialog request={responding} onClose={() => setResponding(null)} onSubmit={(reply) => { updateLeave(responding.id, "pending", responding.step); log({ recordId: responding.id, actorId, action: "clarification_answered", reason: reply }); toast.success("Reply sent. The request is pending again."); setResponding(null); }} />}
+    {responding && <ResponseDialog request={responding} onClose={() => setResponding(null)} onSubmit={(reply) => { updateLeave(responding.id, "pending", responding.step); void whenSaved("leave", responding.id, () => { log({ recordId: responding.id, actorId, action: "clarification_answered", reason: reply }); toast.success("Reply sent. The request is pending again."); }); setResponding(null); }} />}
     {history && <HistoryDialog request={history} entries={audit.filter((item) => item.recordId === history.id)} nameOf={(id) => employees.find((item) => item.id === id)?.name ?? id} onClose={() => setHistory(null)} />}
     <p className="text-[11px] text-muted-foreground">Acting as {actorName}.</p>
   </div>;
@@ -187,7 +194,7 @@ function CancelLeaveDialog({ request, actorId, onClose }: { request: HrLeaveRequ
   const types = useLeaveTypes();
   const [reason, setReason] = React.useState("");
   return <HrModal open onOpenChange={(value) => !value && onClose()} title={`Cancel ${request.employeeName}'s leave?`} description={`${types.name(request.type)} · ${hrDate(request.from)}${request.to !== request.from ? ` – ${hrDate(request.to)}` : ""} · ${dayText(request.days)}. The days go back to their balance.`}>
-    <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (reason.trim().length < 5) return; updateLeave(request.id, "rejected", request.step); log({ recordId: request.id, actorId, action: "cancelled_by_hr", reason: reason.trim() }); toast.success("Leave cancelled and the days returned."); onClose(); }}>
+    <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (reason.trim().length < 5) return; updateLeave(request.id, "rejected", request.step); void whenSaved("leave", request.id, () => { log({ recordId: request.id, actorId, action: "cancelled_by_hr", reason: reason.trim() }); toast.success("Leave cancelled and the days returned."); }); onClose(); }}>
       <HrField label="Reason (the employee sees it)"><Textarea required maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} className="rounded-none" placeholder="e.g. Recalled for the stock audit" /></HrField>
       <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onClose}>Keep leave</Button><Button disabled={reason.trim().length < 5}>Cancel leave</Button></div>
     </form>

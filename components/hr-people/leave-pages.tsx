@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore, type HrHoliday } from "@/lib/stores/hr-operations-store";
+import { whenSaved } from "@/lib/stores/hr-server-sync";
 import { canManageHr } from "@/lib/hr/people-access";
 import { LeaveRequestForm } from "@/components/hr-people/leave";
 import { leaveYear, stepLabel, type LeaveType } from "@/lib/hr/leave";
@@ -41,7 +42,7 @@ export function HrLeaveApplyView({ actorId }: { actorId: string }) {
         <div className="grid grid-cols-2 gap-3 p-5 sm:grid-cols-3">{types.limited.map((item) => { const balance = types.balance(actorId, item.id); return <div key={item.id} className="border border-border p-3 text-center"><p className="text-xs text-muted-foreground">{item.name}</p><p className="mt-1 text-xl font-semibold">{balance.remaining}</p><p className="text-[11px] text-muted-foreground">of {balance.total}</p></div>; })}</div>
         <p className="border-t border-border px-5 py-3 text-xs"><Link className="text-accent underline" href="/workspace/hr-people?view=leave-balances&workspace=hr-people">See full balances</Link></p>
       </HrPanel>
-      <HrPanel title="My recent requests">{mine.length ? <ul className="divide-y divide-border text-sm">{mine.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3"><div><p className="font-medium">{types.name(item.type)} · {item.days} {item.days === 1 ? "day" : "days"}</p><p className="text-xs text-muted-foreground">{hrDate(item.from)}{item.to !== item.from ? ` – ${hrDate(item.to)}` : ""} · {stepLabel(item)}</p></div><div className="flex items-center gap-2"><HrStatus status={item.status} />{(item.status === "pending" || item.status === "needs_clarification") && <Button size="sm" variant="ghost" onClick={() => { updateLeave(item.id, "rejected", item.step); log({ recordId: item.id, actorId, action: "withdrawn", reason: "Withdrawn by the employee" }); toast.success("Request withdrawn"); }}>Withdraw</Button>}</div></li>)}</ul> : <HrEmpty>You haven&apos;t applied for leave yet.</HrEmpty>}</HrPanel>
+      <HrPanel title="My recent requests">{mine.length ? <ul className="divide-y divide-border text-sm">{mine.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3"><div><p className="font-medium">{types.name(item.type)} · {item.days} {item.days === 1 ? "day" : "days"}</p><p className="text-xs text-muted-foreground">{hrDate(item.from)}{item.to !== item.from ? ` – ${hrDate(item.to)}` : ""} · {stepLabel(item)}</p></div><div className="flex items-center gap-2"><HrStatus status={item.status} />{(item.status === "pending" || item.status === "needs_clarification") && <Button size="sm" variant="ghost" onClick={() => { updateLeave(item.id, "rejected", item.step); void whenSaved("leave", item.id, () => { log({ recordId: item.id, actorId, action: "withdrawn", reason: "Withdrawn by the employee" }); toast.success("Request withdrawn"); }); }}>Withdraw</Button>}</div></li>)}</ul> : <HrEmpty>You haven&apos;t applied for leave yet.</HrEmpty>}</HrPanel>
     </div>
   </div>;
 }

@@ -110,7 +110,8 @@ const known = new Map<string, { version: number; json: string }>();
 let applying = false;
 let admin = false;
 let inFlight = 0;
-const queue = new Map<string, Promise<void>>();
+/** Each record's latest save, true once the server has taken it. */
+const queue = new Map<string, Promise<boolean>>();
 
 function apply(result: Records) {
   admin = result.admin;
@@ -156,8 +157,8 @@ async function load() {
 }
 
 /** Saves one record, after any earlier save of the same record, so versions stay in order. */
-function enqueue(id: string, run: () => Promise<void>) {
-  const before = queue.get(id) ?? Promise.resolve();
+function enqueue(id: string, run: () => Promise<boolean>) {
+  const before = queue.get(id) ?? Promise.resolve(true);
   const next = before.then(run, run);
   queue.set(id, next);
   inFlight += 1;
@@ -167,9 +168,16 @@ function enqueue(id: string, run: () => Promise<void>) {
   });
 }
 
-function failed(error: unknown) {
+/** Calls `then` once the server has taken the record's latest change. A refused one has been told
+ * already and the screen shows the server's copy again, so nothing says or logs that it was done. */
+export async function whenSaved(kind: string, id: string, then: () => void) {
+  if (await (queue.get(`${kind}:${id}`) ?? true)) then();
+}
+
+function failed(error: unknown): false {
   toast.error(error instanceof APIError && error.code === "version_conflict" ? "Someone else changed this just now. Showing the latest." : errorText(error));
   void pull().catch(() => undefined);
+  return false;
 }
 
 function push(binding: Binding, value: unknown) {
@@ -202,8 +210,9 @@ function push(binding: Binding, value: unknown) {
           });
           applying = false;
         }
+        return true;
       } catch (error) {
-        failed(error);
+        return failed(error);
       }
     });
   }
@@ -217,8 +226,9 @@ function push(binding: Binding, value: unknown) {
     enqueue(id, async () => {
       try {
         await api(`/hr/records/${binding.kind}/${encodeURIComponent(key)}`, { method: "DELETE" });
+        return true;
       } catch (error) {
-        failed(error);
+        return failed(error);
       }
     });
   }

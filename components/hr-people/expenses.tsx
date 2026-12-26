@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore, type HrPolicySettings } from "@/lib/stores/hr-operations-store";
+import { whenSaved } from "@/lib/stores/hr-server-sync";
 import { canManageHr } from "@/lib/hr/people-access";
 import { isTeamOf } from "@/lib/hr/leave";
 import { HrEmpty, HrHistoryAction, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
@@ -56,8 +57,10 @@ export function HrExpensesView({ role, actorId, personal = false }: { role: HrDe
   function decide(claim: HrExpenseClaim, mode: "manager" | "hr" | "finance") {
     const status = nextExpenseStatus(mode, settings);
     updateExpense(claim.id, status, mode === "finance" ? undefined : actorId);
-    log({ recordId: claim.id, actorId, action: status === "paid" ? "marked_paid" : status === "hr_review" ? "approved_by_manager" : "approved", reason: mode === "hr" && claim.status === "manager_review" ? "Approved by HR on the manager's behalf" : "" });
-    toast.success(status === "paid" ? "Marked as paid. Nothing is transferred from here." : status === "hr_review" ? "Approved. Sent to HR." : "Claim approved");
+    void whenSaved("expense", claim.id, () => {
+      log({ recordId: claim.id, actorId, action: status === "paid" ? "marked_paid" : status === "hr_review" ? "approved_by_manager" : "approved", reason: mode === "hr" && claim.status === "manager_review" ? "Approved by HR on the manager's behalf" : "" });
+      toast.success(status === "paid" ? "Marked as paid. Nothing is transferred from here." : status === "hr_review" ? "Approved. Sent to HR." : "Claim approved");
+    });
   }
 
   return <div className="space-y-5">
@@ -73,7 +76,7 @@ export function HrExpensesView({ role, actorId, personal = false }: { role: HrDe
     </HrPanel>
     {wide && claims.some((c) => c.status === "approved") && <p className="text-xs text-muted-foreground">Approved claims also appear in <Link href="/workspace/finance-accounting?view=hr-costs" className="text-accent underline">Finance → Payroll & HR Costs</Link> for payment tracking.</p>}
     {submitting && actor && <SubmitDialog actor={actor} onClose={() => setSubmitting(false)} />}
-    {rejecting && <ReasonDialog claim={rejecting} onClose={() => setRejecting(null)} onSubmit={(reason) => { updateExpense(rejecting.id, "rejected"); log({ recordId: rejecting.id, actorId, action: "rejected", reason }); toast.success("Claim rejected"); setRejecting(null); }} />}
+    {rejecting && <ReasonDialog claim={rejecting} onClose={() => setRejecting(null)} onSubmit={(reason) => { updateExpense(rejecting.id, "rejected"); void whenSaved("expense", rejecting.id, () => { log({ recordId: rejecting.id, actorId, action: "rejected", reason }); toast.success("Claim rejected"); }); setRejecting(null); }} />}
     {detail && <DetailDialog claim={detail} evidence={evidence[detail.id]} entries={audit.filter((item) => item.recordId === detail.id)} nameOf={(id) => employees.find((item) => item.id === id)?.name ?? id} onClose={() => setDetail(null)} />}
   </div>;
 }
