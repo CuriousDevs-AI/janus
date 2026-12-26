@@ -1630,11 +1630,11 @@ function JournalEntriesView({ me }: { me: string }) {
               <div className="flex flex-col gap-1.5 sm:col-span-2"><Label htmlFor="je-narration">Narration</Label><Input id="je-narration" value={narration} onChange={(e) => setNarration(e.target.value)} placeholder="e.g. Provision for doubtful debts" /></div>
             </div>
             {lines.map((line, i) => (
-              <div key={i} className="grid gap-2 sm:grid-cols-[2fr_1fr_1fr_auto]">
-                <select aria-label={`Account ${i + 1}`} className={selectClass} value={line.account} onChange={(e) => setLines((prev) => prev.map((l, j) => j === i ? { ...l, account: e.target.value } : l))}><option value="">Account…</option>{accounts.map((a) => <option key={a}>{a}</option>)}</select>
-                <Input aria-label={`Debit ${i + 1}`} type="number" min={0} placeholder="Debit ₹" value={line.debit || ""} onChange={(e) => setLines((prev) => prev.map((l, j) => j === i ? { ...l, debit: Number(e.target.value) || 0, credit: Number(e.target.value) > 0 ? 0 : l.credit } : l))} />
-                <Input aria-label={`Credit ${i + 1}`} type="number" min={0} placeholder="Credit ₹" value={line.credit || ""} onChange={(e) => setLines((prev) => prev.map((l, j) => j === i ? { ...l, credit: Number(e.target.value) || 0, debit: Number(e.target.value) > 0 ? 0 : l.debit } : l))} />
-                <Button variant="ghost" size="sm" disabled={lines.length <= 2} onClick={() => setLines((prev) => prev.filter((_, j) => j !== i))}>Remove</Button>
+              <div key={i} className="grid grid-cols-2 gap-2 sm:grid-cols-[2fr_1fr_1fr_auto]">
+                <div className="col-span-2 flex flex-col gap-1.5 sm:col-span-1"><Label htmlFor={`je-account-${i}`}>Account</Label><select id={`je-account-${i}`} aria-label={`Account ${i + 1}`} className={selectClass} value={line.account} onChange={(e) => setLines((prev) => prev.map((l, j) => j === i ? { ...l, account: e.target.value } : l))}><option value="">Account…</option>{accounts.map((a) => <option key={a}>{a}</option>)}</select></div>
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`je-debit-${i}`}>Debit ₹</Label><Input id={`je-debit-${i}`} aria-label={`Debit ${i + 1}`} type="number" min={0} placeholder="Debit ₹" value={line.debit || ""} onChange={(e) => setLines((prev) => prev.map((l, j) => j === i ? { ...l, debit: Number(e.target.value) || 0, credit: Number(e.target.value) > 0 ? 0 : l.credit } : l))} /></div>
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`je-credit-${i}`}>Credit ₹</Label><Input id={`je-credit-${i}`} aria-label={`Credit ${i + 1}`} type="number" min={0} placeholder="Credit ₹" value={line.credit || ""} onChange={(e) => setLines((prev) => prev.map((l, j) => j === i ? { ...l, credit: Number(e.target.value) || 0, debit: Number(e.target.value) > 0 ? 0 : l.debit } : l))} /></div>
+                <Button variant="ghost" size="sm" className="col-span-2 self-end sm:col-span-1" disabled={lines.length <= 2} onClick={() => setLines((prev) => prev.filter((_, j) => j !== i))}>Remove</Button>
               </div>
             ))}
             <div className="flex items-center gap-3">
@@ -3455,14 +3455,14 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
           ) : null}
           <div className="flex flex-col gap-2">
             {lines.map((line, index) => (
-              <div key={index} className="grid gap-2 sm:grid-cols-[2fr_1fr_0.8fr_1fr_1fr_auto]">
-                <Input aria-label={`Item ${index + 1}`} placeholder="Item" value={line.item} onChange={(e) => update(index, { item: e.target.value })} />
-                <Input aria-label={`HSN ${index + 1}`} placeholder="HSN" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} />
-                <Input aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => update(index, { qty: Number(e.target.value) })} />
-                <Input aria-label={`Rate ${index + 1}`} type="number" min={0} value={line.rate} onChange={(e) => update(index, { rate: Number(e.target.value) })} />
-                <select aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select>
-                <Button variant="ghost" size="sm" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
-                {line.discount ? <p className="text-xs text-muted-foreground sm:col-span-6">Less {money(line.discount)} discount, before GST</p> : null}
+              <div key={index} className="grid grid-cols-2 gap-2 sm:grid-cols-[2fr_1fr_0.8fr_1fr_1fr_auto]">
+                <div className="col-span-2 flex flex-col gap-1.5 sm:col-span-1"><Label htmlFor={`inv-item-${index}`}>Item</Label><Input id={`inv-item-${index}`} aria-label={`Item ${index + 1}`} placeholder="Item" value={line.item} onChange={(e) => update(index, { item: e.target.value })} /></div>
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-hsn-${index}`}>HSN</Label><Input id={`inv-hsn-${index}`} aria-label={`HSN ${index + 1}`} placeholder="HSN" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} /></div>
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-qty-${index}`}>Quantity</Label><Input id={`inv-qty-${index}`} aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => update(index, { qty: Number(e.target.value) })} /></div>
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-rate-${index}`}>Rate</Label><Input id={`inv-rate-${index}`} aria-label={`Rate ${index + 1}`} type="number" min={0} value={line.rate} onChange={(e) => update(index, { rate: Number(e.target.value) })} /></div>
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-gst-${index}`}>GST rate</Label><select id={`inv-gst-${index}`} aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select></div>
+                <Button variant="ghost" size="sm" className="col-span-2 self-end sm:col-span-1" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
+                {line.discount ? <p className="col-span-2 text-xs text-muted-foreground sm:col-span-6">Less {money(line.discount)} discount, before GST</p> : null}
               </div>
             ))}
             <Button variant="secondary" size="sm" className="w-fit" onClick={() => setLines((current) => [...current, { item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }])}>Add line</Button>

@@ -456,11 +456,11 @@ function PurchaseOrdersView({ me }: { me: string }) {
             <select aria-label="Deliver to" className={selectClass} value={locationId} onChange={(e) => setLocationId(e.target.value)}><option value="">Deliver to…</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
           </div>
           {lines.map((line, index) => (
-            <div key={index} className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr_auto]">
-              <select aria-label={`Item line ${index + 1}`} className={selectClass} value={line.itemId} onChange={(e) => setLine(index, { itemId: e.target.value })}><option value="">Item…</option>{items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</select>
-              <Input aria-label={`Quantity line ${index + 1}`} type="number" min={0} placeholder="Qty" value={line.qty} onChange={(e) => setLine(index, { qty: e.target.value })} />
-              <Input aria-label={`Rate line ${index + 1}`} type="number" min={0} placeholder="Rate ₹" value={line.rate} onChange={(e) => setLine(index, { rate: e.target.value })} />
-              <Button size="sm" variant="ghost" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
+            <div key={index} className="grid grid-cols-2 gap-3 sm:grid-cols-[2fr_1fr_1fr_auto]">
+              <div className="col-span-2 flex flex-col gap-1.5 sm:col-span-1"><Label htmlFor={`po-item-${index}`}>Item</Label><select id={`po-item-${index}`} aria-label={`Item line ${index + 1}`} className={selectClass} value={line.itemId} onChange={(e) => setLine(index, { itemId: e.target.value })}><option value="">Item…</option>{items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</select></div>
+              <div className="flex flex-col gap-1.5"><Label htmlFor={`po-qty-${index}`}>Quantity</Label><Input id={`po-qty-${index}`} aria-label={`Quantity line ${index + 1}`} type="number" min={0} placeholder="Qty" value={line.qty} onChange={(e) => setLine(index, { qty: e.target.value })} /></div>
+              <div className="flex flex-col gap-1.5"><Label htmlFor={`po-rate-${index}`}>Rate ₹</Label><Input id={`po-rate-${index}`} aria-label={`Rate line ${index + 1}`} type="number" min={0} placeholder="Rate ₹" value={line.rate} onChange={(e) => setLine(index, { rate: e.target.value })} /></div>
+              <Button size="sm" variant="ghost" className="col-span-2 self-end sm:col-span-1" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
             </div>
           ))}
           <div className="flex flex-wrap gap-2">
@@ -941,11 +941,11 @@ function OrdersView({ me }: { me: string }) {
             const available = item && locationId !== "" ? stockOn(movements, item.id, Number(locationId), item.trackBatch ? line.batchNo || undefined : undefined) : null;
             const itemBatches = batches.filter((b) => b.itemId === line.itemId && !isExpired(b));
             return (
-              <div key={index} className="grid gap-2 sm:grid-cols-[2fr_1.2fr_1fr_auto]">
-                <select aria-label={`Item ${index + 1}`} className={selectClass} value={line.itemId} onChange={(e) => setLines((cur) => cur.map((l, i) => i === index ? { ...l, itemId: e.target.value, batchNo: "" } : l))}><option value="">Item…</option>{items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</select>
-                {item?.trackBatch ? <select aria-label={`Batch ${index + 1}`} className={selectClass} value={line.batchNo} onChange={(e) => setLines((cur) => cur.map((l, i) => i === index ? { ...l, batchNo: e.target.value } : l))}><option value="">Batch…</option>{itemBatches.map((b) => <option key={b.id} value={b.batchNo}>{b.batchNo} (exp {b.expiry})</option>)}</select> : <span className="self-center text-xs text-muted-foreground">{available !== null ? `${available} ${item?.unit} here` : ""}</span>}
-                <Input aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => setLines((cur) => cur.map((l, i) => i === index ? { ...l, qty: e.target.value } : l))} />
-                <Button variant="ghost" size="sm" disabled={lines.length === 1} onClick={() => setLines((cur) => cur.filter((_, i) => i !== index))}>Remove</Button>
+              <div key={index} className="grid grid-cols-2 gap-2 sm:grid-cols-[2fr_1.2fr_1fr_auto]">
+                <div className="col-span-2 flex flex-col gap-1.5 sm:col-span-1"><Label htmlFor={`ds-item-${index}`}>Item</Label><select id={`ds-item-${index}`} aria-label={`Item ${index + 1}`} className={selectClass} value={line.itemId} onChange={(e) => setLines((cur) => cur.map((l, i) => i === index ? { ...l, itemId: e.target.value, batchNo: "" } : l))}><option value="">Item…</option>{items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</select></div>
+                {item?.trackBatch ? <div className="flex flex-col gap-1.5"><Label htmlFor={`ds-batch-${index}`}>Batch</Label><select id={`ds-batch-${index}`} aria-label={`Batch ${index + 1}`} className={selectClass} value={line.batchNo} onChange={(e) => setLines((cur) => cur.map((l, i) => i === index ? { ...l, batchNo: e.target.value } : l))}><option value="">Batch…</option>{itemBatches.map((b) => <option key={b.id} value={b.batchNo}>{b.batchNo} (exp {b.expiry})</option>)}</select></div> : <span className="self-end pb-2 text-xs text-muted-foreground">{available !== null ? `${available} ${item?.unit} here` : ""}</span>}
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`ds-qty-${index}`}>Quantity</Label><Input id={`ds-qty-${index}`} aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => setLines((cur) => cur.map((l, i) => i === index ? { ...l, qty: e.target.value } : l))} /></div>
+                <Button variant="ghost" size="sm" className="col-span-2 self-end sm:col-span-1" disabled={lines.length === 1} onClick={() => setLines((cur) => cur.filter((_, i) => i !== index))}>Remove</Button>
               </div>
             );
           })}
