@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.core.calendar import today_in
 from janus_api.core.security import now
 from janus_api.org.models import Invitation, Membership, Role, Tenant
 
@@ -192,3 +193,8 @@ async def company_calendar(db: AsyncSession, tenant_id: int) -> CompanyCalendar:
         timezone=row.timezone or DEFAULT_CALENDAR.timezone,
         fiscal_year_start=row.fiscal_year_start or DEFAULT_CALENDAR.fiscal_year_start,
     )
+
+
+async def company_today(db: AsyncSession, tenant_id: int) -> date:
+    """Today on the company's clock: what a document made now is dated and numbered by."""
+    return today_in((await company_calendar(db, tenant_id)).timezone)

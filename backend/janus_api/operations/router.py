@@ -37,6 +37,7 @@ from janus_api.operations.models import (
     OpsReturn,
     OpsTransfer,
 )
+from janus_api.org.overview import company_today
 from janus_api.rules.service import ensure_open, rules_for
 
 router = APIRouter(prefix="/v1/operations", tags=["Operations"])
@@ -569,6 +570,7 @@ async def import_opening_ledger(
     # An empty import (a screen with no opening stock) loads nothing, so nothing is recorded.
     if not (data.items or data.batches or data.movements or data.purchase_orders):
         return await ledger(actor, db)
+    today = await company_today(db, tenant_id)
     by_key: dict[str, OpsItem] = {}
     for spec in data.items:
         row = OpsItem(
@@ -638,7 +640,7 @@ async def import_opening_ledger(
             order.location_id,
             order.lines,
             idempotency_key=f"import-{order.key}",
-            booked_on=_today(),
+            booked_on=today,
             item_by_key=by_key,
         )
     await db.flush()
@@ -664,7 +666,8 @@ async def receive_stock(
     idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
 ) -> MovementOut:
     tenant_id = actor.session.tenant_id
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     item = await _item(db, tenant_id, key, lock=True)
     existing = await db.scalar(
         select(OpsMovement).where(
@@ -710,7 +713,7 @@ async def receive_stock(
         kind="receipt",
         qty=data.qty,
         reason=data.reason.strip() or "Goods received",
-        booked_on=_today(),
+        booked_on=today,
         recorded_by_name=actor.user.name,
         idempotency_key=idempotency_key,
     )
@@ -739,7 +742,8 @@ async def _book_adjustment(
     idempotency_key: str,
 ) -> OpsAdjustment:
     """Books an adjustment. Under the approval value it is applied at once; above it, it waits."""
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     rules = await rules_for(db, tenant_id)
     value = int((abs(qty) * item.rate_paise).to_integral_value(rounding=ROUND_HALF_UP))
     needs_approval = value > rules.adjustment_approval_paise
@@ -752,7 +756,7 @@ async def _book_adjustment(
         reason=reason,
         value_paise=value,
         status="pending" if needs_approval else "applied",
-        booked_on=_today(),
+        booked_on=today,
         requested_by=actor.user.id,
         requested_by_name=actor.user.name,
         idempotency_key=idempotency_key,
@@ -839,7 +843,8 @@ async def approve_adjustment(
     adjustment_id: int, actor: Stock, db: Db, request: Request
 ) -> AdjustmentOut:
     tenant_id = actor.session.tenant_id
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     row = await _adjustment(db, tenant_id, adjustment_id)
     if row.status != "pending":
         raise ApiError("not_pending", "This adjustment is already applied or rejected.", 409)
@@ -867,7 +872,7 @@ async def approve_adjustment(
             kind="adjustment",
             qty=row.qty,
             reason=row.reason,
-            booked_on=_today(),
+            booked_on=today,
             recorded_by_name=actor.user.name,
         )
     )
@@ -908,10 +913,6 @@ async def reject_adjustment(
         details={"adjustment": row.id},
     )
     return await _adjustment_out(db, row)
-
-
-def _today() -> date:
-    return date.today()
 
 
 # ---- Dispatches and returns --------------------------------------------------------------------
@@ -1039,7 +1040,8 @@ async def create_dispatch(
     cannot take more than is there. Expired batches are refused.
     """
     tenant_id = actor.session.tenant_id
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     existing = await db.scalar(
         select(OpsDispatch).where(
             OpsDispatch.tenant_id == tenant_id, OpsDispatch.idempotency_key == idempotency_key
@@ -1064,7 +1066,7 @@ async def create_dispatch(
                 raise ApiError(
                     "unknown_batch", f"Batch {batch_no} is not known for {item.name}.", 422
                 )
-            if batch.expiry < _today():
+            if batch.expiry < today:
                 raise ApiError(
                     "batch_expired", f"Batch {batch_no} has expired and cannot be dispatched.", 422
                 )
@@ -1083,7 +1085,6 @@ async def create_dispatch(
     count = await db.scalar(
         select(func.count()).select_from(OpsDispatch).where(OpsDispatch.tenant_id == tenant_id)
     )
-    today = _today()
     number = f"DN-{today.year}-{101 + (count or 0):04d}"
     row = OpsDispatch(
         tenant_id=tenant_id,
@@ -1230,9 +1231,10 @@ async def authorise_return(
     count = await db.scalar(
         select(func.count()).select_from(OpsReturn).where(OpsReturn.tenant_id == tenant_id)
     )
+    today = await company_today(db, tenant_id)
     row = OpsReturn(
         tenant_id=tenant_id,
-        number=f"RMA-{_today().year}-{101 + (count or 0):04d}",
+        number=f"RMA-{today.year}-{101 + (count or 0):04d}",
         dispatch_id=dispatch.id,
         item_id=item.id,
         batch_no=line.batch_no,
@@ -1263,7 +1265,8 @@ async def inspect_return(
 ) -> ReturnOut:
     """Records the condition of returned goods. Good goods go back to stock; damaged do not."""
     tenant_id = actor.session.tenant_id
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     row = await db.scalar(
         select(OpsReturn)
         .where(OpsReturn.tenant_id == tenant_id, OpsReturn.id == return_id)
@@ -1287,7 +1290,7 @@ async def inspect_return(
                 kind="return",
                 qty=row.qty,
                 reason=f"Return {row.number} inspected good",
-                booked_on=_today(),
+                booked_on=today,
                 recorded_by_name=actor.user.name,
             )
         )
@@ -1387,7 +1390,8 @@ async def send_transfer(
 ) -> TransferOut:
     """Sends stock to another location. It leaves the sender now and arrives when received."""
     tenant_id = actor.session.tenant_id
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     existing = await db.scalar(
         select(OpsTransfer).where(
             OpsTransfer.tenant_id == tenant_id, OpsTransfer.idempotency_key == idempotency_key
@@ -1412,7 +1416,7 @@ async def send_transfer(
     )
     row = OpsTransfer(
         tenant_id=tenant_id,
-        number=f"TRF-{_today().year}-{101 + (count or 0):04d}",
+        number=f"TRF-{today.year}-{101 + (count or 0):04d}",
         item_id=item.id,
         batch_no=batch_no,
         qty=data.qty,
@@ -1421,7 +1425,7 @@ async def send_transfer(
         transporter=data.transporter.strip(),
         lr_number=(data.lr_number or "").strip() or None,
         status="in transit",
-        booked_on=_today(),
+        booked_on=today,
         sent_by=actor.user.id,
         sent_by_name=actor.user.name,
         idempotency_key=idempotency_key,
@@ -1457,7 +1461,8 @@ async def send_transfer(
 @router.post("/transfers/{transfer_id}/receive", response_model=TransferOut)
 async def receive_transfer(transfer_id: int, actor: Stock, db: Db, request: Request) -> TransferOut:
     tenant_id = actor.session.tenant_id
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     row = await db.scalar(
         select(OpsTransfer)
         .where(OpsTransfer.tenant_id == tenant_id, OpsTransfer.id == transfer_id)
@@ -1480,7 +1485,7 @@ async def receive_transfer(transfer_id: int, actor: Stock, db: Db, request: Requ
             kind="transfer_in",
             qty=row.qty,
             reason=f"Received {row.number}",
-            booked_on=_today(),
+            booked_on=today,
             recorded_by_name=actor.user.name,
         )
     )
@@ -1507,7 +1512,8 @@ async def record_count(
 ) -> CountOut:
     """Records a physical count. Each difference from the system is booked as an adjustment."""
     tenant_id = actor.session.tenant_id
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     existing = await db.scalar(
         select(OpsCount).where(
             OpsCount.tenant_id == tenant_id, OpsCount.idempotency_key == idempotency_key
@@ -1543,9 +1549,9 @@ async def record_count(
     )
     row = OpsCount(
         tenant_id=tenant_id,
-        number=f"CNT-{_today().year}-{101 + (count or 0):04d}",
+        number=f"CNT-{today.year}-{101 + (count or 0):04d}",
         location_id=data.location_id,
-        booked_on=_today(),
+        booked_on=today,
         counted_by=actor.user.id,
         counted_by_name=actor.user.name,
         idempotency_key=idempotency_key,
@@ -1710,6 +1716,7 @@ async def create_purchase_order(
         return await _po_out(db, existing)
     for line in data.lines:
         await _item(db, tenant_id, line.item_key)
+    today = await company_today(db, tenant_id)
     row = await _insert_purchase_order(
         db,
         tenant_id,
@@ -1720,7 +1727,7 @@ async def create_purchase_order(
         data.location_id,
         data.lines,
         idempotency_key=idempotency_key,
-        booked_on=_today(),
+        booked_on=today,
     )
     audit.record(
         db,
@@ -1749,7 +1756,8 @@ async def receive_against_order(
     received with their batch from the stock ledger, not against the order.
     """
     tenant_id = actor.session.tenant_id
-    await ensure_open(db, tenant_id, _today())
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
     row = await _po(db, tenant_id, key, lock=True)
     replay = await db.scalar(
         select(OpsMovement.id).where(
@@ -1788,7 +1796,6 @@ async def receive_against_order(
                 f"Only {due} {item.unit} of {item.name} is still due on this order.",
                 422,
             )
-    today = _today()
     for position, receipt in enumerate(data.receipts):
         item = await _item(db, tenant_id, receipt.item_key)
         db.add(
@@ -1914,10 +1921,11 @@ async def raise_requisition(
         .select_from(OpsRequisition)
         .where(OpsRequisition.tenant_id == tenant_id)
     )
+    today = await company_today(db, tenant_id)
     row = OpsRequisition(
         tenant_id=tenant_id,
         req_key=data.key,
-        number=f"REQ-{_today().year}-{101 + (count or 0):04d}",
+        number=f"REQ-{today.year}-{101 + (count or 0):04d}",
         item_id=item.id,
         qty=data.qty,
         estimated_rate_paise=data.estimated_rate_paise,
@@ -1927,7 +1935,7 @@ async def raise_requisition(
         status="pending",
         requested_by=actor.user.id,
         requested_by_name=actor.user.name,
-        raised_on=_today(),
+        raised_on=today,
         idempotency_key=idempotency_key,
     )
     db.add(row)
@@ -2021,6 +2029,7 @@ async def order_requisition(
             "not_approved", "Only an approved requisition can be turned into an order.", 409
         )
     item = await _item_by_id(db, row.item_id)
+    today = await company_today(db, tenant_id)
     order = await _insert_purchase_order(
         db,
         tenant_id,
@@ -2031,7 +2040,7 @@ async def order_requisition(
         row.location_id,
         [PoLineIn(item_key=item.item_key, qty=row.qty, rate_paise=row.estimated_rate_paise)],
         idempotency_key=f"req-{row.req_key}"[:80],
-        booked_on=_today(),
+        booked_on=today,
         item_by_key={item.item_key: item},
     )
     row.status = "ordered"

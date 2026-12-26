@@ -19,6 +19,7 @@ from janus_api.business.service import enqueue_event
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.crm import overview as crm
+from janus_api.org.overview import company_today
 from janus_api.support.models import SupportTicket
 
 router = APIRouter(prefix="/v1/support", tags=["Support"])
@@ -218,7 +219,7 @@ async def create_ticket(
         priority=data.priority,
         status=data.status,
         opened_by=actor.user.id,
-        raised_on=date.today(),
+        raised_on=await company_today(db, tenant_id),
     )
     db.add(row)
     await db.flush()

@@ -18,6 +18,7 @@ from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.finance.models import FinanceBudgetLine, FinanceFundRequest
 from janus_api.finance.router import MovementRequest, _move
+from janus_api.org.overview import company_today
 
 router = APIRouter(prefix="/v1/finance", tags=["Finance"])
 Billing = Annotated[Actor, Depends(require("billing:manage"))]
@@ -145,17 +146,18 @@ async def raise_fund_request(
         .select_from(FinanceFundRequest)
         .where(FinanceFundRequest.tenant_id == tenant_id)
     )
+    today = await company_today(db, tenant_id)
     row = FinanceFundRequest(
         tenant_id=tenant_id,
         req_key=data.key,
-        number=f"FR-{date.today().year}-{101 + (count or 0):04d}",
+        number=f"FR-{today.year}-{101 + (count or 0):04d}",
         purpose=data.purpose.strip(),
         amount_paise=data.amount_paise,
         budget_line_key=data.budget_line_key,
         status="pending",
         requested_by=actor.user.id,
         requested_by_name=actor.user.name,
-        raised_on=date.today(),
+        raised_on=today,
         idempotency_key=idempotency_key,
     )
     db.add(row)

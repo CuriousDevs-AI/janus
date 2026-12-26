@@ -1,7 +1,11 @@
+from datetime import UTC, datetime, tzinfo
+
 import httpx
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from janus_api.core import calendar
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 
@@ -165,3 +169,41 @@ async def test_bad_requests_and_other_roles_are_refused(
     assert hidden.status_code == 404
     listed = (await client.get("/v1/operations/ledger", headers=other.headers)).json()
     assert listed["requisitions"] == []
+
+
+async def test_documents_are_dated_and_numbered_by_the_companys_day(
+    client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """20:00 UTC on 31 December is already 1 January in India, wherever the server runs."""
+
+    class NewYear(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return datetime(2026, 12, 31, 20, tzinfo=UTC).astimezone(tz)
+
+    owner = await _setup(client, mailbox)
+    monkeypatch.setattr(calendar, "datetime", NewYear)
+
+    async def made(path: str, body: dict[str, object]) -> dict[str, str]:
+        sent = await client.post(path, headers={**owner.headers, **_key("ny-1")}, json=body)
+        assert sent.status_code == 201, sent.text
+        return sent.json()
+
+    requisition = await made("/v1/operations/requisitions", REQUEST)
+    assert requisition["number"].startswith("REQ-2027-")
+    assert requisition["raised_on"] == "2027-01-01"
+    received = await made(
+        "/v1/operations/items/itm-1/receipts",
+        {"location_id": 2, "qty": 200},
+    )
+    assert received["booked_on"] == "2027-01-01"
+    fund = await made(
+        "/v1/finance/fund-requests",
+        {
+            "key": "fr-ny",
+            "purpose": "Festive packing",
+            "amount_paise": 100000,
+            "budget_line_key": "line-sales",
+        },
+    )
+    assert fund["number"].startswith("FR-2027-") and fund["raised_on"] == "2027-01-01"

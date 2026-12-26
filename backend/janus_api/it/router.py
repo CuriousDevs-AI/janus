@@ -17,6 +17,7 @@ from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.it.models import ITChange
+from janus_api.org.overview import company_today
 
 router = APIRouter(prefix="/v1/it", tags=["IT"])
 Manage = Annotated[Actor, Depends(require("it:manage"))]
@@ -118,7 +119,7 @@ async def request_change(data: ChangeCreate, actor: Manage, db: Db, request: Req
         risk=data.risk,
         status="pending",
         requested_by=actor.user.id,
-        raised_on=date.today(),
+        raised_on=await company_today(db, tenant_id),
     )
     db.add(row)
     await db.flush()
