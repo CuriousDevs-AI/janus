@@ -76,6 +76,7 @@ export function Topbar() {
         {onTeam || inPortfolio ? null : <CallPill />}
         <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
           <Search className="size-3.5" />
+          <span className="sr-only sm:hidden">Search</span>
           <span className="hidden sm:inline">Go to… ⌘K</span>
         </Button>
         <NotificationBell />
