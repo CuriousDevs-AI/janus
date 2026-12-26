@@ -454,3 +454,62 @@ async def test_who_is_in_a_workspace_is_shown_only_to_people_who_may_open_it(
     changed = await client.patch(member, headers=admin, json={"role": "manager"})
     assert changed.status_code == 200 and changed.json()["role"] == "manager", changed.text
     assert (await client.delete(member, headers=admin)).status_code == 204
+
+
+async def test_adding_a_lead_or_customer_says_when_the_person_is_in_no_workspace(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """The lead went to the default workspace, which its adder could not open, and they were told
+    "Lead not found."."""
+    owner = await signup(client, mailbox)
+    rohan = await accept_new(client, await invite(client, mailbox, owner, "rohan@example.com"))
+    priya = await accept_new(client, await invite(client, mailbox, owner, "priya@example.com"))
+    count = 0
+
+    async def add(kind: str, who: dict[str, str]) -> httpx.Response:
+        nonlocal count
+        count += 1
+        return await client.post(
+            f"/v1/{kind}",
+            headers={**who, "Idempotency-Key": f"add-{count}"},
+            json={"name": f"Meena Rao {count}", "phone": f"98765002{count:02d}"},
+        )
+
+    async def workspace(name: str) -> str:
+        made = await client.post("/v1/crm-workspaces", headers=owner.headers, json={"name": name})
+        assert made.status_code == 201, made.text
+        return str(made.json()["id"])
+
+    async def join(crm: str, who: dict[str, str]) -> None:
+        person = (await client.get("/v1/me", headers=who)).json()["user"]["id"]
+        added = await client.post(
+            f"/v1/crm-workspaces/{crm}/members", headers=owner.headers, json={"userId": person}
+        )
+        assert added.status_code == 201, added.text
+
+    # A workspace without members is open: even the company's first lead may be an agent's.
+    assert (await add("leads", priya)).status_code == 201
+    crms = (await client.get("/v1/crm-workspaces", headers=owner.headers)).json()
+    await join(next(c["id"] for c in crms if c["isDefault"]), rohan)
+    for kind in ("leads", "customers"):
+        refused = await add(kind, priya)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["error"]["message"] == (
+            "You are not in any CRM workspace yet, so there is nowhere to add this. Ask your"
+            " company's Owner or an admin to add you to one."
+        )
+        assert (await add(kind, rohan)).status_code == 201
+        assert (await add(kind, owner.headers)).status_code == 201
+    assert (await client.get("/v1/leads", headers=owner.headers)).headers["x-total-count"] == "5"
+
+    # In one workspace that is not the default: it goes there. In two: they choose.
+    exports = await workspace("Exports")
+    await join(exports, priya)
+    lead = await add("leads", priya)
+    assert lead.status_code == 201 and lead.json()["crmId"] == exports, lead.text
+    assert (await add("customers", priya)).status_code == 201
+    await join(await workspace("Retail"), priya)
+    for kind in ("leads", "customers"):
+        asked = await add(kind, priya)
+        assert asked.status_code == 422, asked.text
+        assert asked.json()["error"]["message"] == "Choose which CRM workspace this goes into."

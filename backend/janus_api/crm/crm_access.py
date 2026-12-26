@@ -141,3 +141,39 @@ async def crm_scope(
         crm_ids = [crm_id]
     include_no_crm = crm_ids is None or (default_id is not None and default_id in crm_ids)
     return CrmScope(tenant_id, user_id, owners, crm_ids, include_no_crm)
+
+
+async def crm_for_new(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], crm_id: int | None
+) -> int:
+    """The workspace a lead or customer this person adds goes into: the one chosen, else the
+    default when they may use it, else the only one they are in."""
+    from janus_api.crm.crm_workspace import ensure_default_crm
+
+    # Before the scope is read: a company without a default gets one here.
+    default = await ensure_default_crm(db, tenant_id, user_id)
+    # A CRM this person may not use is "not found", the same as on every CRM list.
+    scope = await crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    if crm_id is not None:
+        return crm_id
+    if scope.crm_ids is None or default in scope.crm_ids:
+        return default
+    mine = (
+        await db.scalars(
+            select(CrmWorkspace.id).where(
+                CrmWorkspace.tenant_id == tenant_id,
+                CrmWorkspace.id.in_(scope.crm_ids),
+                CrmWorkspace.active.is_(True),
+            )
+        )
+    ).all()
+    if not mine:
+        raise ApiError(
+            "no_crm_workspace",
+            "You are not in any CRM workspace yet, so there is nowhere to add this. Ask your"
+            " company's Owner or an admin to add you to one.",
+            403,
+        )
+    if len(mine) > 1:
+        raise ApiError("choose_crm", "Choose which CRM workspace this goes into.", 422)
+    return mine[0]

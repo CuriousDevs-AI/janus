@@ -1633,8 +1633,7 @@ async def create_manual_lead(
     """Creates a lead for the person who typed it in, once per key. Returns (lead, created).
     machine: sent by an integration (the public API), not typed: a returning customer's enquiry
     becomes a lead and keeps the customer's stored name and company (see `_duplicate_warning`)."""
-    # A CRM this person may not use is "not found", the same as on every CRM list.
-    await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    crm_id = await crm_access.crm_for_new(db, tenant_id, user_id, permissions, crm_id)
     connection = await manual_connection(db, tenant_id)
     fields = data.model_dump(mode="json", exclude={"skipDuplicateCheck", "ownerId"})
     owner = await _starting_owner(db, tenant_id, user_id, permissions, data.ownerId, "a lead")
@@ -1713,8 +1712,7 @@ async def create_customer(
     someone the team already deals with, not a fresh enquiry). A mobile number or email that is
     already a customer's is never joined silently: the person is told and can open that one.
     """
-    # A CRM this person may not use is "not found", the same as on every CRM list.
-    await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    crm_id = await crm_access.crm_for_new(db, tenant_id, user_id, permissions, crm_id)
     connection = await manual_connection(db, tenant_id)
     # The same manual-entry connection keeps typed-in leads' keys; a prefix keeps them apart.
     key = f"customer:{idempotency_key}"
