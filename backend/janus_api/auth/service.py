@@ -637,7 +637,7 @@ async def me(db: AsyncSession, actor: Actor) -> schemas.Me:
     from janus_api.billing import service as billing
     from janus_api.crm.crm_workspace import list_crms_brief
 
-    crm_rows = await list_crms_brief(db, actor.session.tenant_id)
+    crm_rows = await list_crms_brief(db, actor.session.tenant_id, actor.user.id, actor.permissions)
     crms = [
         schemas.CrmBrief(id=c.id, name=c.name, slug=c.slug, isDefault=c.isDefault) for c in crm_rows
     ]

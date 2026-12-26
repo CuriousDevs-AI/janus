@@ -11,6 +11,7 @@ from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.crm import schemas
+from janus_api.crm.crm_access import visible_crm_ids
 from janus_api.crm.models import CrmMember, CrmWorkspace, Deal, Lead
 from janus_api.org.models import Membership
 
@@ -216,14 +217,19 @@ async def list_crms(
     return out
 
 
-async def list_crms_brief(db: AsyncSession, tenant_id: int) -> list[schemas.CrmBrief]:
-    rows = (
-        await db.execute(
-            select(CrmWorkspace.id, CrmWorkspace.name, CrmWorkspace.slug, CrmWorkspace.is_default)
-            .where(CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.active.is_(True))
-            .order_by(CrmWorkspace.is_default.desc(), CrmWorkspace.name)
-        )
-    ).all()
+async def list_crms_brief(
+    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str]
+) -> list[schemas.CrmBrief]:
+    """The active CRM workspaces this person may use, for the CRM pickers."""
+    crm_ids = await visible_crm_ids(db, tenant_id, user_id, permissions)
+    q = (
+        select(CrmWorkspace.id, CrmWorkspace.name, CrmWorkspace.slug, CrmWorkspace.is_default)
+        .where(CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.active.is_(True))
+        .order_by(CrmWorkspace.is_default.desc(), CrmWorkspace.name)
+    )
+    if crm_ids is not None:
+        q = q.where(CrmWorkspace.id.in_(crm_ids))
+    rows = (await db.execute(q)).all()
     return [schemas.CrmBrief(id=str(r[0]), name=r[1], slug=r[2], isDefault=r[3]) for r in rows]
 
 

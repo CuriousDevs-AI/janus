@@ -271,7 +271,7 @@ function WorkspacesPanel() {
           })}
         </div>
         {created.some((workspace) => staffing(workspace.id)?.warn) && <p className="mt-3 text-xs text-muted-foreground">A workspace nobody runs leaves its approvals and follow-ups to you. Give someone a role that runs it, or extra access to it, in <Link href="/settings?tab=team&workspace=business" className="text-accent hover:underline">People &amp; Access</Link>.</p>}
-        {loadError && <div className="mt-3 border border-warning/40 bg-warning-muted px-3 py-2 text-xs text-warning">The workspace list could not be loaded: {loadError}. Showing the usual workspaces.</div>}
+        {loadError && <div className="mt-3 border border-warning/40 bg-warning-muted px-3 py-2 text-xs text-warning">The workspace list could not be loaded: {loadError} Showing the usual workspaces.</div>}
       </SectionCard>
 
       {ready && available.length > 0 && <SectionCard title="Available workspaces" description="Switch on a department when you are ready. A workspace switched off before comes back with all its records.">

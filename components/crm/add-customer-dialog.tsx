@@ -55,7 +55,7 @@ export function AddCustomerDialog({
   const [fieldErrors, setFieldErrors] = React.useState<Partial<Record<Field, string>>>({});
   const [error, setError] = React.useState("");
   const [existing, setExisting] = React.useState<{ id: string; text: string } | null>(null);
-  const chosenCrm = multiCrm ? (selectedId ?? crmId) : "";
+  const chosenCrm = selectedId ?? crmId;
   const billingProblems = billingErrors(billing, { gstinAllowed: form.company.trim().length > 0 });
 
   const set = (field: keyof typeof empty) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {

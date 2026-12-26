@@ -148,7 +148,7 @@ export function LeadScoringSettings() {
   }, [previewBody, model]);
 
   if (!allowed) return <EmptyState icon={ShieldAlert} title="Only admins change lead scoring" description="Ask someone who manages settings in your company." />;
-  if (overview.error) return <p role="alert" className="border border-danger/30 bg-danger/10 px-4 py-2.5 text-sm text-danger">Lead scoring could not be read: {overview.error}. Refresh to try again.</p>;
+  if (overview.error) return <p role="alert" className="border border-danger/30 bg-danger/10 px-4 py-2.5 text-sm text-danger">Lead scoring could not be read: {overview.error} Refresh to try again.</p>;
   if (!overview.data || !model || !draft || !settings) return <p className="text-sm text-muted-foreground">Reading your scoring…</p>;
 
   const set = (patch: Partial<ModelSettings>) => setDraft({ ...draft, settings: { ...settings, ...patch } });

@@ -33,7 +33,7 @@ export function AddLeadDialog({ open, onOpenChange, onAdded }: { open: boolean; 
   const [key, setKey] = React.useState(() => crypto.randomUUID());
   const canAssign = can(session, "leads:assign");
   const people = useApi<{ user_id: string | number; name: string; status: string }[]>(open && canAssign ? "/members/directory" : null);
-  const chosenCrm = multiCrm ? (selectedId ?? crmId) : "";
+  const chosenCrm = selectedId ?? crmId;
   const [form, setForm] = React.useState(empty);
   const [saving, setSaving] = React.useState(false);
   // A problem with one field shows under that field; anything else the server says shows above the buttons.
