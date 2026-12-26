@@ -186,3 +186,38 @@ async def test_a_record_s_documents_are_changed_only_by_who_may_change_the_recor
     assert await save("finance", note, dispatch) == 200
     assert await save("stock", note) == 200
     assert await save("owner") == 200
+
+
+async def test_a_page_for_another_company_or_person_is_refused(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    url = f"/v1/workspace-state/{STORE}"
+    me = (await client.get("/v1/me", headers=owner.headers)).json()
+    first, person = me["tenant"]["id"], me["user"]["id"]
+    opened = {"company": first, "person": person}
+    body = {"data": {"n": 1}, "expected_version": 0}
+    saved = await client.put(url, headers=owner.headers, params=opened, json=body)
+    assert saved.status_code == 200, saved.text
+
+    second = await client.post(
+        "/v1/portfolio/companies",
+        headers=owner.headers,
+        json={"name": "Pune Retail", "industry": "Retail"},
+    )
+    moved = await client.post(
+        "/v1/me/switch-tenant", headers=owner.headers, json={"tenant_id": int(second.json()["id"])}
+    )
+    headers = {"Authorization": f"Bearer {moved.json()['access_token']}"}
+    # The first company's page, still open: neither saved in the second company nor shown its copy.
+    late = await client.put(url, headers=headers, params=opened, json=body)
+    assert (late.status_code, late.json()["error"]["code"]) == (409, "session_moved")
+    assert (await client.get(url, headers=headers, params=opened)).status_code == 409
+    other_person = {"company": second.json()["id"], "person": "999999"}
+    assert (
+        await client.put(url, headers=headers, params=other_person, json=body)
+    ).status_code == 409
+    assert (await client.get(url, headers=headers)).json()["version"] == 0
+
+    # A page from before pages said whose they are still saves.
+    assert (await client.put(url, headers=headers, json=body)).status_code == 200

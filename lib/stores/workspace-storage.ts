@@ -19,7 +19,8 @@ import { canonical, changesOnly, mergeCopies, withNumbers, type Renumbering, typ
  *
  * It is also shared by everyone who uses the browser. The copies belong to one person in one company
  * (`OWNER_KEY`); unsaved edits carry theirs in their key, and are only shown and sent as that person's,
- * in that company. When the session ends, the copies go (lib/auth/leave-browser.ts).
+ * in that company. Every request says who it is for, so the server refuses it once another tab has moved
+ * the session. When the session ends, the copies go (lib/auth/leave-browser.ts).
  */
 
 /** The stores that sync. Each name must match the backend's STORE_PERMISSIONS keys. */
@@ -249,11 +250,18 @@ export function onRenumbered<S extends object>(name: string, store: { setState: 
 }
 
 const MAX_TRIES = 5;
+/** A store's address, saying which company and person this page is for. A server from before this ignores it. */
+function address(name: string) {
+  const [company, person] = owner.split(":");
+  return `/workspace-state/${name}${person ? `?company=${company}&person=${person}` : ""}`;
+}
+
 /** Why a save was not taken, when the person can do something about it. The edits are kept. */
 function explain(error: unknown) {
   if (!(error instanceof APIError)) return;
   const stays = { ...STAYS, id: "store-session", action: { label: "Reload", onClick: () => window.location.reload() } };
   if (error.status === 401) toast.error("You have been signed out, so your change is not saved yet. It is kept in this browser until you sign in again.", stays);
+  if (error.code === "session_moved") toast.error("This browser is now open in another company or account, so your change was not saved there. It is kept, and saved when you open this company again.", stays);
 }
 
 /**
@@ -268,7 +276,7 @@ async function send(name: string, value: string | null, then = "Reload to see th
   const all = [...others, ...(mine ? [{ page: PAGE, value: mine, base: base.get(name) ?? null }] : [])].sort((a, b) => (a.page < b.page ? -1 : 1));
   try {
     for (let tries = 0; tries < MAX_TRIES; tries += 1) {
-      const held = server.get(name) ?? await api<{ version: number; data: StoreCopy }>(`/workspace-state/${name}`);
+      const held = server.get(name) ?? await api<{ version: number; data: StoreCopy }>(address(name));
       server.set(name, held);
       let data = held.data;
       const merges = all.map((edits) => {
@@ -278,7 +286,7 @@ async function send(name: string, value: string | null, then = "Reload to see th
       });
       if (merges.some((merge) => merge.changed)) {
         try {
-          server.set(name, await api<{ version: number; data: StoreCopy }>(`/workspace-state/${name}`, {
+          server.set(name, await api<{ version: number; data: StoreCopy }>(address(name), {
             method: "PUT",
             body: JSON.stringify({ data, expected_version: held.version }),
           }));
@@ -365,12 +373,14 @@ async function load(name: string): Promise<string | null> {
   }
   let doc: { version: number; data: StoreCopy };
   try {
-    doc = await api(`/workspace-state/${name}`);
+    doc = await api(address(name));
   } catch (error) {
     if (error instanceof APIError && error.status === 403) {
       forget(name);
       return null;
     }
+    // Another tab moved the session: the app reads it again, and reloads into it (session-provider.tsx).
+    if (error instanceof APIError && error.code === "session_moved") window.dispatchEvent(new Event("janus-session-changed"));
     return show(withUnsaved(name, cached));
   }
   server.set(name, { version: doc.version, data: doc.data });
