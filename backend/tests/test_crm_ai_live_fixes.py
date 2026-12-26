@@ -773,6 +773,7 @@ def test_a_message_is_told_apart_into_questions_and_changes() -> None:
 async def test_a_short_rate_limit_is_waited_out_and_never_loses_the_answer(
     client: httpx.AsyncClient, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from janus_api.core.db import session_factory
     from janus_api.crm import ai_agent
 
     owner = await signup(client, mailbox)
@@ -786,6 +787,8 @@ async def test_a_short_rate_limit_is_waited_out_and_never_loses_the_answer(
         return replies.pop(0)
 
     async def wait(seconds: float) -> None:
+        # The request gives its database connection back while it waits.
+        assert session_factory().kw["bind"].pool.checkedout() == 0
         waited.append(seconds)
 
     def limited(after: str | None) -> httpx.Response:

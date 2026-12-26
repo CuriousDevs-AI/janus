@@ -42,6 +42,7 @@ from janus_api.ai.gateway import RateLimited
 from janus_api.auth.models import User
 from janus_api.core import calendar as cal
 from janus_api.core.errors import ApiError
+from janus_api.core.tenancy import released
 from janus_api.crm import action_rules as rules
 from janus_api.crm import ai_actions as acts
 from janus_api.crm import analytics as engine
@@ -874,7 +875,9 @@ async def _turn(
             if wait is None or wait > work.patience:
                 raise
             work.patience -= wait
-            await sleep(wait)
+            # Nothing of the answer is written yet, so the wait need not hold a connection.
+            async with released(db):
+                await sleep(wait)
     work.calls += 1
     if last or not turn.calls:
         return _tidy(turn.text), False
