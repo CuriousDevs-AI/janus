@@ -30,7 +30,7 @@ export function HrApprovalsView({ role, actorId }: { role: HrDemoRole; actorId: 
   const total = leaves.length + expenses.length + fixes.length;
 
   const leaveAges = leaves.map((item) => daysSince(item.from));
-  const expenseAges = expenses.map((item) => daysSince(item.submittedAt));
+  const expenseAges = expenses.flatMap((item) => item.submittedAt ? [daysSince(item.submittedAt)] : []);
   const fixAges = fixes.map((item) => daysSince(item.requestedAt));
   const allAges = [...leaveAges, ...expenseAges, ...fixAges];
   const oldest = allAges.length ? Math.max(...allAges) : 0;
@@ -68,13 +68,13 @@ export function HrApprovalsView({ role, actorId }: { role: HrDemoRole; actorId: 
 
     {expenses.length > 0 && <HrPanel title={`Expense claims · ${expenses.length}`} description="Approve expenses or mark them paid.">
       <ul className="divide-y divide-border text-sm">
-        {expenses.map((item) => { const age = daysSince(item.submittedAt); return <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+        {expenses.map((item) => { const age = item.submittedAt ? daysSince(item.submittedAt) : null; return <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
           <div className="min-w-0 flex-1">
             <p className="font-medium">{item.employeeName} · {expenseLabels[item.category]} expense</p>
             <p className="text-xs text-muted-foreground">{hrMoney(item.amount)} · submitted {hrDate(item.submittedAt)}</p>
           </div>
           <div className="flex items-center gap-2">
-            <AgeBadge days={age} threshold={threshold} />
+            {age !== null && <AgeBadge days={age} threshold={threshold} />}
             <HrStatus status={item.status === "approved" ? "approved" : "pending"} />
             <Button size="sm" asChild><Link href="/workspace/hr-people?view=expenses&workspace=hr-people" aria-label={`Review expense from ${item.employeeName}`}>Review</Link></Button>
           </div>

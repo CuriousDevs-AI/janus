@@ -298,6 +298,13 @@ def _near_today(value: object) -> bool:
     return abs(day - datetime.now(UTC).date()) <= timedelta(days=1)
 
 
+def _is_day(value: object) -> bool:
+    try:
+        return bool(date.fromisoformat(str(value)[:10]))
+    except ValueError:
+        return False
+
+
 async def save(
     db: Db, actor: Actor, kind: str, key: str, body: schemas.RecordIn
 ) -> schemas.RecordOut:
@@ -326,6 +333,13 @@ async def save(
                 if fact in existing.data:
                     data[fact] = existing.data[fact]
             subject = existing.subject
+    # Claims are listed and counted by this day. One kept without it can still be decided.
+    if (
+        kind == "expense"
+        and not _is_day(data.get("submittedAt"))
+        and (existing is None or _is_day(existing.data.get("submittedAt")))
+    ):
+        raise ApiError("hr_claim_date", "Say which day the claim was submitted.", 422)
     if kind == "employee" and existing is not None and not _has(actor, FULL):
         for field in PAY_FIELDS:
             if field in existing.data:

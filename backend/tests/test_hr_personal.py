@@ -1,4 +1,6 @@
 import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import Mailbox
 from tests.test_hr_records import _company, _save
@@ -12,7 +14,13 @@ async def test_expenses_are_submitted_by_the_person_and_decided_by_their_manager
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
     owner, ravi, asha, meera = await _company(client, mailbox)
-    claim = {"id": "exp-1", "employeeId": "emp-003", "amount": 1200, "status": "manager_review"}
+    claim = {
+        "id": "exp-1",
+        "employeeId": "emp-003",
+        "amount": 1200,
+        "submittedAt": "2026-10-30",
+        "status": "manager_review",
+    }
     assert (
         await _save(client, asha, "expense", "exp-1", {**claim, "status": "approved"})
     ).status_code == 422
@@ -38,11 +46,37 @@ async def test_expenses_are_submitted_by_the_person_and_decided_by_their_manager
     ).status_code == 200
 
 
+async def test_a_claim_needs_the_day_it_was_submitted(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner, _, asha, _ = await _company(client, mailbox)
+    claim = {"id": "exp-1", "employeeId": "emp-003", "amount": 1200, "status": "manager_review"}
+    for headers in (asha, owner.headers):
+        for day in ({}, {"submittedAt": None}, {"submittedAt": "soon"}):
+            refused = await _save(client, headers, "expense", "exp-1", {**claim, **day})
+            assert refused.status_code == 422, day
+            assert refused.json()["error"]["code"] == "hr_claim_date"
+    dated = {**claim, "submittedAt": "2026-10-30"}
+    assert (await _save(client, asha, "expense", "exp-1", dated)).status_code == 200
+    assert (await _save(client, owner.headers, "expense", "exp-1", claim, 1)).status_code == 422
+    # One kept from before the rule can still be decided.
+    async with admin_engine.begin() as db:
+        await db.execute(text("UPDATE hr_records SET data = data - 'submittedAt'"))
+    decided = {**claim, "status": "approved"}
+    assert (await _save(client, owner.headers, "expense", "exp-1", decided, 1)).status_code == 200
+
+
 async def test_a_claim_with_hr_is_decided_by_hr_not_the_manager(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
     owner, ravi, asha, _ = await _company(client, mailbox)
-    claim = {"id": "exp-2", "employeeId": "emp-003", "amount": 800, "status": "manager_review"}
+    claim = {
+        "id": "exp-2",
+        "employeeId": "emp-003",
+        "amount": 800,
+        "submittedAt": "2026-10-30",
+        "status": "manager_review",
+    }
     assert (await _save(client, asha, "expense", "exp-2", claim)).status_code == 200
     sent_on = await _save(client, ravi, "expense", "exp-2", {**claim, "status": "hr_review"}, 1)
     assert sent_on.status_code == 200, sent_on.text

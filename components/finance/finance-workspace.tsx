@@ -883,7 +883,7 @@ function ProfitLossView() {
   );
   const lockedRuns = payrollRuns.filter((r) => r.status === "locked" && inPeriod(r.id.replace(/^pay-/, "") + "-01"));
   const payrollNet = lockedRuns.reduce((sum, r) => sum + r.net, 0);
-  const reimbursements = paidClaims.filter((c) => inPeriod(c.submittedAt)).reduce((sum, c) => sum + c.amount, 0);
+  const reimbursements = paidClaims.filter((c) => inPeriod(c.submittedAt ?? "")).reduce((sum, c) => sum + c.amount, 0);
   const profitAfterPayroll = Math.round((pnl.profit - payrollNet - reimbursements) * 100) / 100;
   const rows: [string, number, boolean][] = [
     ["Sales (ex-GST)", pnl.sales, false],
@@ -1036,12 +1036,12 @@ function PayrollHrCostsView() {
             <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">Employee</th><th className="px-4 py-2">Category</th><th className="px-4 py-2 text-right">Amount</th><th className="px-4 py-2">Submitted</th><th className="px-4 py-2">Status</th></tr></thead>
             <tbody>
               {[...approved, ...paid].length === 0 ? <tr><td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">No approved or paid employee reimbursements.</td></tr> : null}
-              {[...approved, ...paid].sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)).map((claim) => (
+              {[...approved, ...paid].sort((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? "")).map((claim) => (
                 <tr key={claim.id} className="border-b border-border last:border-0">
                   <td className="px-4 py-3 font-medium">{claim.employeeName}</td>
                   <td className="px-4 py-3">{expenseLabels[claim.category]}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{money(claim.amount)}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{claim.submittedAt.slice(0, 10)}</td>
+                  <td className="px-4 py-3 text-muted-foreground">{claim.submittedAt?.slice(0, 10) ?? "—"}</td>
                   <td className="px-4 py-3"><Badge variant={claim.status === "paid" ? "success" : "warning"}>{claim.status === "approved" ? "Approved · awaiting payment" : "Paid"}</Badge></td>
                 </tr>
               ))}

@@ -354,7 +354,8 @@ export interface HrExpenseClaim {
   approvedById?: ID;
   category: "travel" | "meals" | "phone" | "supplies" | "other";
   amount: number;
-  submittedAt: string;
+  /** Missing on a claim saved before the server asked for it. */
+  submittedAt?: string;
   status: HrExpenseStatus;
   approverName: string;
   receiptAttached: boolean;

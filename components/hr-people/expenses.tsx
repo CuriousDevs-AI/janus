@@ -49,10 +49,10 @@ export function HrExpensesView({ role, actorId, personal = false }: { role: HrDe
   const actor = employees.find((item) => item.id === actorId);
   const managesAny = employees.some((item) => item.managerId === actorId);
   const scopeIds = new Set(employees.filter((item) => wide || (!personal && role === "reporting_manager" ? isTeamOf(item, actorId) : item.id === actorId)).map((item) => item.id));
-  const claims = expenseClaims.filter((item) => scopeIds.has(item.employeeId)).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+  const claims = expenseClaims.filter((item) => scopeIds.has(item.employeeId)).sort((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""));
   const verdict = (claim: HrExpenseClaim) => canDecideExpense(claim, employees.find((item) => item.id === claim.employeeId), actorId, role, managesAny);
   const month = hrToday().slice(0, 7);
-  const monthTotal = claims.filter((item) => item.submittedAt.startsWith(month) && item.status !== "rejected").reduce((sum, item) => sum + item.amount, 0);
+  const monthTotal = claims.filter((item) => item.submittedAt?.startsWith(month) && item.status !== "rejected").reduce((sum, item) => sum + item.amount, 0);
 
   function decide(claim: HrExpenseClaim, mode: "manager" | "hr" | "finance") {
     const status = nextExpenseStatus(mode, settings);

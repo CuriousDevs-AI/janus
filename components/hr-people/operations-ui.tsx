@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { companyDay, formatDate, formatMoney } from "@/lib/format";
 export const hrMoney = (value: number) => formatMoney(value, { decimals: 0 });
-export const hrDate = (value: string) => formatDate(value.slice(0, 10));
+export const hrDate = (value?: string) => value ? formatDate(value.slice(0, 10)) : "—";
 export const hrToday = () => companyDay();
 export const hrInputClass = "h-9 w-full border border-border bg-surface px-3 text-sm rounded-none focus:outline-none focus:ring-2 focus:ring-accent/25";
 export function HrField({ label, children }: { label: string; children: React.ReactNode }) { return <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">{label}{children}</label>; }
