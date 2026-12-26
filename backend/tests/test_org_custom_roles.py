@@ -130,6 +130,28 @@ async def test_custom_role_is_given_and_works(client: httpx.AsyncClient, mailbox
     ).status_code == 422
 
 
+async def test_me_says_whether_a_role_of_the_company_opens_the_portfolio(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    for name, held, opens in (
+        ("Figures", ["portfolio:read", "leads:read_own"], True),
+        ("Desk", ["reports:read", "leads:read_own"], False),
+    ):
+        role = {"name": name, "permissions": held}
+        made = await client.post("/v1/roles", headers=owner.headers, json=role)
+        assert made.status_code == 201, made.text
+        member = await accept_new(
+            client, await invite(client, mailbox, owner, f"{name.lower()}@example.com", name)
+        )
+        [company] = (await client.get("/v1/me", headers=member)).json()["tenants"]
+        assert (company["role"], company["portfolio"]) == (name, opens)
+        read = await client.get("/v1/portfolio/summary", headers=member)
+        assert read.status_code == (200 if opens else 403), name
+    [own] = (await client.get("/v1/me", headers=owner.headers)).json()["tenants"]
+    assert own["portfolio"] is True
+
+
 async def test_roles_need_roles_manage_and_never_exceed_the_giver(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

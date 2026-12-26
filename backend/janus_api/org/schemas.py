@@ -50,6 +50,8 @@ class TenantOut(BaseModel):
     sandbox: bool = False
     # Made by restoring a backup into a new company: a copy, until the Owner closes it.
     restored: bool = False
+    # Their role here holds portfolio:read, so the Portfolio opens and shows this company.
+    portfolio: bool = False
 
 
 class BusinessHours(BaseModel):

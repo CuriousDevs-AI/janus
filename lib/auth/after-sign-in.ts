@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { isSetupDone } from "@/lib/company/setup-steps";
 import type { Me } from "@/lib/api/types";
-import { PORTFOLIO_ROLES, homeForPermissions, managesBusiness } from "@/lib/access";
+import { homeForPermissions, managesBusiness, sharesPortfolio } from "@/lib/access";
 import { samePath } from "@/lib/auth/sign-in-path";
 
 /** The page asked for before signing in, kept in this tab while it is away at single sign-on. */
@@ -24,7 +24,7 @@ export async function afterSignIn(replace: (href: string) => void, next?: string
     }
     // Someone who owns or oversees two or more companies starts on the Portfolio, across them;
     // a single new company still starts on its own setup.
-    const overseen = me.tenants.filter((item) => item.status === "active" && PORTFOLIO_ROLES.includes(item.role));
+    const overseen = me.tenants.filter(sharesPortfolio);
     if (overseen.length >= 2) {
       replace("/portfolio?view=overview");
       return;

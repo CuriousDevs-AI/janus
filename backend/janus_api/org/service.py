@@ -218,6 +218,7 @@ async def list_workspaces(
                     currency=tenant.currency or "INR",
                     sandbox=await is_sandbox(db, tenant.id),
                     restored=await is_restored_copy(db, tenant.id),
+                    portfolio="portfolio:read" in role.permissions,
                 )
             )
     await set_context(db, user_id=user_id, tenant_id=current_tenant)

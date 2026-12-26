@@ -63,18 +63,25 @@ export function openableWorkspaces(switchedOn: Array<{ type: string; name: strin
   return (list.some((item) => item.id === "team-chat") ? list : [...list, TEAM_CHAT]).filter((item) => mayOpenWorkspace(item.id, permissions));
 }
 
-/** Roles that see the Portfolio: the Owner, the Admin, and the roles it is shared with, company by
- * company (the server's portfolio:read). */
-export const PORTFOLIO_ROLES = ["owner", "admin", "group_admin", "company_admin", "finance_manager", "operations_manager", "group_finance", "group_analyst"];
+type PortfolioTenant = { role: string; status: string; portfolio?: boolean };
+
+/** Built-in roles holding portfolio:read, for a server that does not say so company by company yet. */
+const PORTFOLIO_ROLES = ["owner", "admin", "group_admin", "company_admin", "finance_manager", "operations_manager", "group_finance", "group_analyst"];
+
+/** Whether the person's role in this company, built-in or the company's own, opens the Portfolio
+ * (portfolio:read, which the server reads from the role: /me tenants[].portfolio). */
+export function sharesPortfolio(tenant: PortfolioTenant) {
+  return tenant.status === "active" && (tenant.portfolio ?? PORTFOLIO_ROLES.includes(tenant.role));
+}
 
 /** Whether any of a person's companies shows them the Portfolio. */
-export function seesPortfolio(tenants: { role: string; status: string }[]) {
-  return tenants.some((item) => item.status === "active" && PORTFOLIO_ROLES.includes(item.role));
+export function seesPortfolio(tenants: PortfolioTenant[]) {
+  return tenants.some(sharesPortfolio);
 }
 /** Whether a company is one of the person's Portfolio companies, whose logo and figures they read:
- * an active membership in a Portfolio role, and not a sandbox (a copy for trying things). */
-export function portfolioCompany(tenant: { role: string; status: string; sandbox?: boolean }) {
-  return tenant.status === "active" && !tenant.sandbox && PORTFOLIO_ROLES.includes(tenant.role);
+ * one that shares the Portfolio with them, and not a sandbox (a copy for trying things). */
+export function portfolioCompany(tenant: PortfolioTenant & { sandbox?: boolean }) {
+  return !tenant.sandbox && sharesPortfolio(tenant);
 }
 /** Portfolio roles that include money. */
 export const MONEY_ROLES = ["owner", "group_admin", "company_admin", "finance_manager", "group_finance"];

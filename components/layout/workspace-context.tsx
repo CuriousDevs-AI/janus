@@ -34,7 +34,7 @@ export function workspaceStart(workspaceId: WorkspaceId) {
 
 /** Where "/" sends someone: the workspace they last worked in if they may still open it, else the
  * start page of their role. */
-export function startPage(permissions: string[], tenants: { role: string; status: string }[]) {
+export function startPage(permissions: string[], tenants: Parameters<typeof seesPortfolio>[0]) {
   let last: string | null = null;
   try { last = window.localStorage.getItem(scoped(LAST_WORKSPACE)); } catch { /* storage blocked: the role's start page */ }
   const open = isWorkspaceId(last) && (last === "portfolio" ? seesPortfolio(tenants) : mayOpenWorkspace(last, permissions));

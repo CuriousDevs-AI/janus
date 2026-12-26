@@ -27,6 +27,8 @@ export interface Me {
     sandbox?: boolean;
     /** Made by restoring a backup into a new company: a copy until its Owner closes it. */
     restored?: boolean;
+    /** The person's role here opens the Portfolio (portfolio:read); read by lib/access. */
+    portfolio?: boolean;
   };
   role: string;
   permissions: string[];
