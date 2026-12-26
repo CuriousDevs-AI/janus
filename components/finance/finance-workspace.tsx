@@ -21,11 +21,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { useSession } from "@/components/auth/session-provider";
 import { TrailPanel } from "@/components/shared/audit-trail-panel";
 import { MoneyApprovalsQueue } from "@/components/approvals/money-approvals-queue";
+import { PlaceOfSupplyField, useSupply } from "@/components/finance/place-of-supply-field";
 import { PeriodLockView } from "@/components/finance/period-lock-view";
 import { periodLockProblem, usePeriodLockStore } from "@/lib/stores/period-lock-store";
-import { customerRecord, isSameState, stateOf } from "@/lib/finance/place-of-supply";
+import { customerRecord } from "@/lib/finance/place-of-supply";
 import { PERIOD_MONTHS, followingDate, isExample, withExamples, type Frequency, type RecurringInvoice } from "@/lib/finance/recurring-invoices";
-import { useLocationRecords } from "@/lib/company/company-locations";
 import { addDays } from "@/lib/stores/projects-store";
 import { monthEnd, monthEndChecks } from "@/lib/finance/month-end";
 import { EXPENSE_CATEGORIES, gstSummary, pettyCashBalance } from "@/lib/stores/finance-store";
@@ -1893,13 +1893,13 @@ function RecurringInvoicesView({ me }: { me: string }) {
           <DialogContent className="max-w-2xl">
             <DialogHeader><DialogTitle>New recurring invoice</DialogTitle><DialogDescription>Set up a schedule to auto-generate invoices at a fixed interval. The same item and rate apply each time.</DialogDescription></DialogHeader>
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-customer">Customer</Label><Input id="ri-customer" value={customer} onChange={(e) => setCustomer(e.target.value)} /></div>
-              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-company">Company</Label><Input id="ri-company" value={company} onChange={(e) => setCompany(e.target.value)} /></div>
+              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-customer">Customer</Label><Input id="ri-customer" value={customer} onChange={(e) => { setCustomer(e.target.value); setSupply(null); }} /></div>
+              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-company">Company</Label><Input id="ri-company" value={company} onChange={(e) => { setCompany(e.target.value); setSupply(null); }} /></div>
               <div className="flex flex-col gap-1.5 sm:col-span-2"><Label htmlFor="ri-item">Item / description</Label><Input id="ri-item" value={item} onChange={(e) => setItem(e.target.value)} placeholder="e.g. Monthly SaaS subscription" /></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-hsn">HSN / SAC code</Label><Input id="ri-hsn" value={hsn} onChange={(e) => setHsn(e.target.value)} placeholder="e.g. 998314" /></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-rate">Rate per period (₹)</Label><Input id="ri-rate" type="number" min={0} value={rate} onChange={(e) => setRate(e.target.value)} /></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-gst">GST rate</Label><select id="ri-gst" className={selectClass} value={gstRate} onChange={(e) => setGstRate(e.target.value)}>{GST_RATES.map((r) => <option key={r} value={r}>{r}%</option>)}</select></div>
-              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-state">Supply</Label><select id="ri-state" className={selectClass} value={supplyValue(sameState)} onChange={(e) => setSupply(e.target.value === "same")}><option value="" disabled>Choose</option><option value="same">Same state</option><option value="other">Other state</option></select><p className="text-xs text-muted-foreground">{known.why}</p></div>
+              <PlaceOfSupplyField id="ri-state" label="Supply" value={sameState} why={known.why} onChange={setSupply} />
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-freq">Frequency</Label><select id="ri-freq" className={selectClass} value={frequency} onChange={(e) => setFrequency(e.target.value as Frequency)}>{(Object.keys(freqLabel) as Frequency[]).map((f) => <option key={f} value={f}>{freqLabel[f]}</option>)}</select></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-next">First invoice date</Label><Input id="ri-next" type="date" value={nextDate} onChange={(e) => setNextDate(e.target.value)} /></div>
             </div>
@@ -2391,19 +2391,6 @@ function CustomerMasterView({ me }: { me: string }) {
   );
 }
 
-/** Whether the customer is in the company's state, from what Janus has on both, and how it is known. */
-function useSupply(customer: string, company: string) {
-  const record = customerRecord(useFinanceStore((state) => state.customers), customer, company);
-  // The registration is shown only to those who manage settings; everyone sees the main location.
-  const profile = useApi<{ gstin: string | null; registration: { state?: string | null } | null }>("/organization/profile").data;
-  const main = useLocationRecords().data?.find((location) => location.primary);
-  const seller = stateOf({ gstin: profile?.gstin, state: profile?.registration?.state }) ?? stateOf(main);
-  const buyer = stateOf(record);
-  const why = seller && buyer ? `The customer is in ${buyer}, your company in ${seller}.` : !buyer ? "Janus does not have this customer's state, so choose it." : "Janus does not have your company's state, so choose it.";
-  return { record, sameState: isSameState(seller, buyer), why };
-}
-const supplyValue = (sameState: boolean | null) => (sameState === null ? "" : sameState ? "same" : "other");
-
 /** Bills an accepted quotation: asks only what the quotation and the customer's record do not say. */
 function ConvertQuotationDialog({ quotation, me, onClose }: { quotation: Quotation; me: string; onClose: () => void }) {
   const canCreate = can(useSession(), "billing:manage");
@@ -2443,7 +2430,7 @@ function ConvertQuotationDialog({ quotation, me, onClose }: { quotation: Quotati
             <div key={index} className="flex flex-col gap-1.5"><Label htmlFor={`cq-hsn-${index}`}>HSN or SAC code for {line.item}</Label><Input id={`cq-hsn-${index}`} inputMode="numeric" value={hsns[index]} onChange={(e) => setHsns(hsns.map((hsn, i) => i === index ? e.target.value : hsn))} /></div>
           ))}
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5"><Label htmlFor="cq-supply">Place of supply</Label><select id="cq-supply" className={selectClass} value={supplyValue(sameState)} onChange={(e) => setSupply(e.target.value === "same")}><option value="" disabled>Choose</option><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select><p className="text-xs text-muted-foreground">{known.why}</p></div>
+            <PlaceOfSupplyField id="cq-supply" value={sameState} why={known.why} onChange={setSupply} />
             <div className="flex flex-col gap-1.5"><Label htmlFor="cq-due">Payment due in (days)</Label><Input id="cq-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} />{daysOk ? <p className="text-xs text-muted-foreground">Due {formatDate(addDays(today, days))}</p> : null}</div>
           </div>
           <div className="grid gap-1 rounded-md bg-surface-2 p-3 text-sm tabular-nums">
@@ -3419,6 +3406,8 @@ type DraftLine = Omit<InvoiceLine, "gstRate"> & { gstRate: number | null };
 
 /** A won CRM deal as Finance bills it, with what it sold; read through Finance, so no CRM access is needed. */
 interface DealToInvoice extends Pick<ApiDeal, "id" | "name" | "customerName" | "company" | "amount"> {
+  /** The GST state of its customer in the CRM, when known. */
+  customerState: string | null;
   items: Pick<DealItem, "description" | "productName" | "quantity" | "unitPrice" | "lineTotal" | "hsn" | "unit" | "gstRate">[];
 }
 
@@ -3441,7 +3430,8 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   const [customerCompany, setCustomerCompany] = React.useState("");
   const [dealId, setDealId] = React.useState("");
   const links = useCrmLinkOptions();
-  const [sameState, setSameState] = React.useState(true);
+  // What was chosen by hand, for this customer only: another customer starts from what Janus knows again.
+  const [supply, setSupply] = React.useState<boolean | null>(null);
   const [dueDays, setDueDays] = React.useState("30");
   const [lines, setLines] = React.useState<DraftLine[]>([{ item: "", hsn: "", qty: 1, rate: 0, gstRate: 18 }]);
   const [error, setError] = React.useState("");
@@ -3468,6 +3458,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
     if (!deal) return;
     setCustomer(deal.customerName);
     setCustomerCompany(deal.company ?? "");
+    setSupply(null);
   }, [crmDeals.data, picked]);
   const [chosenInitial, setChosenInitial] = React.useState(false);
   if (initialDeal && !chosenInitial && crmDeals.data) { setChosenInitial(true); chooseDeal(initialDeal); }
@@ -3481,7 +3472,10 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   }
   const today = todayIso();
   const due = new Date(Date.parse(today) + Number(dueDays || 0) * 86400000).toISOString().slice(0, 10);
-  const preview = invoiceTotals({ sameState, lines: lines.map((line) => ({ ...line, gstRate: line.gstRate ?? 0 })), id: "", number: "", customer, customerCompany, date: today, dueDate: due, payments: [], createdBy: me });
+  const ofDeal = picked && picked.customerName === customer && (picked.company ?? "") === customerCompany;
+  const known = useSupply(customer, customerCompany, ofDeal ? { state: picked.customerState } : null);
+  const sameState = supply ?? known.sameState;
+  const preview = invoiceTotals({ sameState: sameState ?? true, lines: lines.map((line) => ({ ...line, gstRate: line.gstRate ?? 0 })), id: "", number: "", customer, customerCompany, date: today, dueDate: due, payments: [], createdBy: me });
 
   function update(index: number, patch: Partial<DraftLine>) {
     setLines((current) => current.map((line, i) => i === index ? { ...line, ...patch } : line));
@@ -3495,6 +3489,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
       if (line.gstRate === null) return setError("Choose the GST rate for each line.");
       priced.push({ ...line, gstRate: line.gstRate, item: line.item.trim(), hsn: line.hsn.trim() });
     }
+    if (sameState === null) return setError("Choose whether the customer is in your state.");
     const locked = periodLockProblem(today);
     if (locked) return setError(locked);
     const created = await createInvoice({ customer: customer.trim(), customerCompany: customerCompany.trim(), dealId: dealId || undefined, date: today, dueDate: due, sameState, lines: priced }, me);
@@ -3510,10 +3505,10 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
         {/* The fields' own gap between every part, so the item lines do not touch the fields above. */}
         <div className="flex flex-col gap-3">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-customer">Customer</Label><Input id="inv-customer" value={customer} onChange={(e) => setCustomer(e.target.value)} /></div>
-            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-company">Company</Label><Input id="inv-company" value={customerCompany} onChange={(e) => setCustomerCompany(e.target.value)} /></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-customer">Customer</Label><Input id="inv-customer" value={customer} onChange={(e) => { setCustomer(e.target.value); setSupply(null); }} /></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-company">Company</Label><Input id="inv-company" value={customerCompany} onChange={(e) => { setCustomerCompany(e.target.value); setSupply(null); }} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="inv-deal">Won CRM deal (optional)</Label><Input aria-label="Find a won deal" placeholder="Find a deal or customer" value={dealQuery} onChange={(e) => setDealQuery(e.target.value)} /><select id="inv-deal" className={selectClass} value={dealId} onChange={(e) => chooseDeal(e.target.value)}><option value="">None</option>{dealChoices.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}</select></div>
-            <div className="flex flex-col gap-1.5"><Label htmlFor="inv-supply">Place of supply</Label><select id="inv-supply" className={selectClass} value={sameState ? "same" : "other"} onChange={(e) => setSameState(e.target.value === "same")}><option value="same">Same state (CGST + SGST)</option><option value="other">Other state (IGST)</option></select></div>
+            <PlaceOfSupplyField id="inv-supply" value={sameState} why={known.why} onChange={setSupply} />
             <div className="flex flex-col gap-1.5"><Label htmlFor="inv-due">Payment due in (days)</Label><Input id="inv-due" type="number" min={0} value={dueDays} onChange={(e) => setDueDays(e.target.value)} /></div>
           </div>
           {dealInvoices.length ? (
@@ -3538,7 +3533,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
           </div>
           <div className="grid gap-1 rounded-md bg-surface-2 p-3 text-sm tabular-nums">
             <div className="flex justify-between"><span>Taxable value</span><span>{money(preview.taxable)}</span></div>
-            {sameState ? <><div className="flex justify-between"><span>CGST</span><span>{money(preview.cgst)}</span></div><div className="flex justify-between"><span>SGST</span><span>{money(preview.sgst)}</span></div></> : <div className="flex justify-between"><span>IGST</span><span>{money(preview.igst)}</span></div>}
+            {sameState === null ? <div className="flex justify-between"><span>GST</span><span>{money(preview.total - preview.taxable)}</span></div> : sameState ? <><div className="flex justify-between"><span>CGST</span><span>{money(preview.cgst)}</span></div><div className="flex justify-between"><span>SGST</span><span>{money(preview.sgst)}</span></div></> : <div className="flex justify-between"><span>IGST</span><span>{money(preview.igst)}</span></div>}
             <div className="flex justify-between font-semibold"><span>Total</span><span>{money(preview.total)}</span></div>
           </div>
           {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}

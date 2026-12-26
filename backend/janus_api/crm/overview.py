@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 from sqlalchemy import false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.core import gst
 from janus_api.core.errors import ProcessingError
 from janus_api.core.person import PHONE_TEXT
 from janus_api.crm import analytics as engine
@@ -24,7 +25,7 @@ from janus_api.crm.field_security import HIDDEN_WHEN_ANSWERED as HIDDEN_WHEN_ANS
 from janus_api.crm.field_security import hidden_since as hidden_since
 from janus_api.crm.field_security import saved_turn as saved_turn
 from janus_api.crm.field_security import text_like
-from janus_api.crm.models import Contact, Deal, Lead
+from janus_api.crm.models import Contact, CrmAccount, Deal, Lead
 
 if TYPE_CHECKING:
     from janus_api.auth.service import Actor
@@ -474,7 +475,13 @@ class BillableDeal:
     amount: Decimal
     customer: str
     company: str
+    # The GST state of who is billed: their company's, else their own; None when not known.
+    state: str | None
     lines: list[BillableLine]
+
+
+def _state(billed: Contact | CrmAccount) -> str | None:
+    return gst.STATES.get(gst.state_code(billed.gstin, billed.place_of_supply) or "")
 
 
 async def deals_to_invoice(
@@ -497,9 +504,10 @@ async def deals_to_invoice(
     if also is not None:
         wanted = or_(wanted, Deal.id == also)
     query = (
-        select(Deal.id, Deal.name, Deal.amount, Contact.name, Contact.company)
+        select(Deal, Contact, CrmAccount)
         .join(Lead, (Lead.id == Deal.lead_id) & (Lead.tenant_id == Deal.tenant_id))
         .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+        .outerjoin(CrmAccount, CrmAccount.id == Contact.account_id)
         .where(Deal.tenant_id == tenant_id, Deal.stage == "won", wanted)
         .order_by(Deal.id.desc())
         .limit(limit)
@@ -521,7 +529,10 @@ async def deals_to_invoice(
         for item, product in await db.execute(
             select(DealItem, CrmProduct.name)
             .outerjoin(CrmProduct, CrmProduct.id == DealItem.product_id)
-            .where(DealItem.tenant_id == tenant_id, DealItem.deal_id.in_([d[0] for d in deals]))
+            .where(
+                DealItem.tenant_id == tenant_id,
+                DealItem.deal_id.in_([deal.id for deal, *_ in deals]),
+            )
             .order_by(DealItem.id)
         ):
             lines.setdefault(item.deal_id, []).append(
@@ -537,8 +548,16 @@ async def deals_to_invoice(
                 )
             )
     return [
-        BillableDeal(int(i), str(n), Decimal(a), str(c or ""), str(co or ""), lines.get(int(i), []))
-        for i, n, a, c, co in deals
+        BillableDeal(
+            id=deal.id,
+            name=deal.name,
+            amount=Decimal(deal.amount),
+            customer=contact.name or "",
+            company=contact.company or "",
+            state=_state(account or contact),
+            lines=lines.get(deal.id, []),
+        )
+        for deal, contact, account in deals
     ]
 
 

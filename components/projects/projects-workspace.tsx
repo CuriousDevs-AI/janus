@@ -6,6 +6,11 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { api } from "@/lib/api/client";
+import { useApi } from "@/lib/api/use-api";
+import type { Contact } from "@/lib/api/types";
+import { can } from "@/lib/permissions";
+import { PlaceOfSupplyField, useSupply } from "@/components/finance/place-of-supply-field";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PageHeader } from "@/components/shared/page-header";
 import { FilterChips, StatTile as Kpi, workspaceHref } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
@@ -16,7 +21,7 @@ import { Label } from "@/components/ui/label";
 import { useSession } from "@/components/auth/session-provider";
 import { TrailPanel } from "@/components/shared/audit-trail-panel";
 import { useFinanceStore, dueAmount } from "@/lib/stores/finance-store";
-import { DEFAULT_HOURLY_COST, PROJECT_TYPES, TODAY, addDays, projectHealth, projectProfitability, useProjectsStore, type Project } from "@/lib/stores/projects-store";
+import { DEFAULT_HOURLY_COST, PROJECT_TYPES, TODAY, addDays, projectHealth, projectProfitability, useProjectsStore, type Milestone, type Project } from "@/lib/stores/projects-store";
 import { useCrmLinkOptions } from "@/lib/crm/record-links";
 import { TimelineView } from "@/components/projects/project-timeline";
 import { archiveProjectTimeline, describeUnmatched, syncProjectTimeline } from "@/lib/projects/timeline-sync";
@@ -486,6 +491,15 @@ function MilestonesView({ me }: { me: string }) {
   const [due, setDue] = React.useState(TODAY);
   const [amount, setAmount] = React.useState("");
 
+  const [accepting, setAccepting] = React.useState<Milestone | null>(null);
+  async function acceptOne(m: Milestone, sameState: boolean | null) {
+    const problem = await accept(m.id, me, sameState);
+    if (problem) return problem;
+    mirrorMilestoneStatus(m.projectId, m.id, "accepted").catch((error: unknown) => toast.warning(`Not accepted on the server: ${message(error)}`));
+    toast.success(m.amount > 0 ? "Accepted; invoice created in Finance" : "Accepted");
+    return null;
+  }
+
   const open = milestones.filter((m) => m.dispute);
   return (
     <>
@@ -539,7 +553,7 @@ function MilestonesView({ me }: { me: string }) {
                       {m.status === "planned" ? <Button size="sm" variant="secondary" onClick={() => { const p = complete(m.id, me); if (p) toast.error(p); else { mirrorMilestoneStatus(m.projectId, m.id, "done").catch((error: unknown) => toast.warning(`Not updated on the server: ${message(error)}`)); toast.success("Marked complete"); } }}>Mark complete</Button> : null}
                       {m.status === "done" && m.dispute ? <span className="self-center text-xs text-muted-foreground">Resolve the dispute to accept</span> : null}
                       {m.status === "done" && !m.dispute && m.completedBy === me ? <span className="self-center text-xs text-muted-foreground">Completed by you — someone else must accept</span> : null}
-                      {m.status === "done" && !m.dispute && m.completedBy !== me ? <Button size="sm" variant="secondary" onClick={() => { void accept(m.id, me).then((p) => { if (p) toast.error(p); else { mirrorMilestoneStatus(m.projectId, m.id, "accepted").catch((error: unknown) => toast.warning(`Not accepted on the server: ${message(error)}`)); toast.success(m.amount > 0 ? "Accepted; invoice created in Finance" : "Accepted"); } }); }}>Accept</Button> : null}
+                      {m.status === "done" && !m.dispute && m.completedBy !== me ? <Button size="sm" variant="secondary" onClick={() => { if (m.amount > 0) setAccepting(m); else void acceptOne(m, null).then((p) => { if (p) toast.error(p); }); }}>Accept</Button> : null}
                     </div></td>
                   </tr>
                 );
@@ -548,7 +562,38 @@ function MilestonesView({ me }: { me: string }) {
           </table>
         </CardContent>
       </Card>
+      {accepting ? <AcceptMilestoneDialog milestone={accepting} project={projects.find((p) => p.id === accepting.projectId)} onAccept={(sameState) => acceptOne(accepting, sameState)} onClose={() => setAccepting(null)} /> : null}
     </>
+  );
+}
+
+/** Accepting a milestone bills it: says whom and how much, and asks for the place of supply when Janus does not know it. */
+function AcceptMilestoneDialog({ milestone, project, onAccept, onClose }: { milestone: Milestone; project: Project | undefined; onAccept: (sameState: boolean | null) => Promise<string | null>; onClose: () => void }) {
+  const readsCrm = can(useSession(), "leads:read_own");
+  const contact = useApi<Contact>(project?.customerId && readsCrm ? `/contacts/${encodeURIComponent(project.customerId)}` : null).data;
+  const known = useSupply(project?.client ?? "", "", contact ? { gstin: contact.gstin, state: contact.placeOfSupply } : null);
+  const [supply, setSupply] = React.useState<boolean | null>(null);
+  const sameState = supply ?? known.sameState;
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  async function save() {
+    if (sameState === null) return setError("Choose whether the client is in your state.");
+    setSaving(true);
+    const problem = await onAccept(sameState);
+    setSaving(false);
+    if (problem) setError(problem); else onClose();
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Accept {milestone.name}</DialogTitle><DialogDescription>This bills {project?.client ?? "the client"} {money(milestone.amount)} plus 18% GST, due in 30 days.</DialogDescription></DialogHeader>
+        <PlaceOfSupplyField id="ms-supply" value={sameState} why={known.why} onChange={setSupply} />
+        {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
+        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={saving} onClick={save}>{saving ? "Accepting…" : "Accept and invoice"}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

@@ -351,6 +351,20 @@ async def test_finance_bills_a_won_deal_without_crm_access(
 
     offered = (await client.get("/v1/finance/deals", headers=finance)).json()
     assert [d["id"] for d in offered] == [won_id]
+    assert offered[0]["customerState"] is None
+    deal = next(
+        d
+        for d in (await client.get("/v1/deals", headers=owner.headers)).json()
+        if d["id"] == won_id
+    )
+    placed = await client.patch(
+        f"/v1/contacts/{deal['customerId']}",
+        headers=owner.headers,
+        json={"placeOfSupply": "Karnataka"},
+    )
+    assert placed.status_code == 200, placed.text
+    offered = (await client.get("/v1/finance/deals", headers=finance)).json()
+    assert offered[0]["customerState"] == "Karnataka"
     assert [(i["hsn"], i["lineTotal"]) for i in offered[0]["items"]] == [
         ("9403", "1800.00"),
         ("996511", "10.20"),

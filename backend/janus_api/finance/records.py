@@ -343,6 +343,8 @@ class DealToInvoiceOut(BaseModel):
     name: str
     customerName: str
     company: str
+    # The GST state of the customer in the CRM, when known, to tell IGST from CGST and SGST.
+    customerState: str | None
     amount: str
     stage: Literal["won"] = "won"
     items: list[DealLineOut]
@@ -374,6 +376,7 @@ async def deals_to_invoice(
             name=row.name,
             customerName=row.customer,
             company=row.company,
+            customerState=row.state,
             amount=format(row.amount, ".2f"),
             items=[
                 DealLineOut(
