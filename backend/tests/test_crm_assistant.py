@@ -33,6 +33,10 @@ def test_questions_go_to_the_intent_that_fits_them() -> None:
         "sales report for this month by rep": "reps",
         "top 5 customers by revenue": "top_customers",
         "pipeline by stage with values": "stages",
+        "which stage has the most money": "stages",
+        "kis stage mein kitne deals hain": "stages",
+        "When was the lead Meena Rao created and what stage is it in?": None,
+        "What stage is the Kavya Silks deal at?": None,
         "which leads came from IndiaMART this week": "leads_in",
         "conversion rate by source": "sources",
         "overdue follow-ups per rep": "followups",
@@ -161,6 +165,11 @@ async def test_reports_refusals_and_honest_answers_in_the_askers_scope(
     assert stages["intent"] == "stages"
     assert stages["answer"].startswith("You have ₹20,000 open in 1 deal, by stage")
     assert len(stages["items"]) == 1 and stages["items"][0]["detail"].startswith("1 deal · ₹20,000")
+
+    # One lead's stage is not a question about the pipeline: no table of it, nor its figures.
+    one = await _ask(client, owner.headers, "What stage is the lead Menon Sarees in?")
+    assert one["report"] is None and "by stage (" not in one["answer"], one
+    assert one["intent"] is None and one["items"] == []
 
     by_rep = await _ask(client, owner.headers, "sales report for this month by rep")
     assert by_rep["intent"] == "reps"

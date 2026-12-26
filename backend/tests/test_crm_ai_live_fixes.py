@@ -598,6 +598,7 @@ async def test_a_proposal_keeps_the_answer_to_the_rest_of_the_question(
             got = (await client.post(url, headers=rep, json={"question": question})).json()
             assert got["answer"] == answer, (url, got)
             assert len(got["proposals"]) == 1 and len(sent) == 2
+            assert got.get("report") is None  # The lead's stage, not the pipeline by stage.
             assert _asked_of(sent[1]) == rest
             # Earlier turns of the chat aside, nothing it reads mentions the change.
             alone = json.dumps([sent[1]["messages"][0], sent[1]["messages"][-1]])

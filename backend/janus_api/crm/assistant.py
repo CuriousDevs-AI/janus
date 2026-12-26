@@ -129,7 +129,16 @@ RULES: list[Rule] = [
         ),
         4,
     ),
-    Rule("stages", re.compile(r"\bstages?\b|\bstage[\s-]?wise\b"), 4),
+    # The pipeline by stage; "what stage is it in?" asks about one record.
+    Rule(
+        "stages",
+        re.compile(
+            r"\bstages\b|\bstage[\s-]?(wise|report|breakdown)\b|\b(by|per|each|every|har) stage\b"
+            r"|\bwhich stage (has|have|holds)\b|\b(pipeline|deals|leads)\b.*\bstage\b"
+            r"|\bstage\b.*\b(pipeline|deals|leads)\b"
+        ),
+        4,
+    ),
     Rule("reps", re.compile(_BY_PERSON), 4),
     Rule("top_leads", re.compile(r"\b(top|hot|best|important|priority|sabse|achh?e)\b.*\blead"), 4),
     Rule(
