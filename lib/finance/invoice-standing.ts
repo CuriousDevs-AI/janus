@@ -8,6 +8,9 @@ export interface InvoiceStanding {
   credit_notes: { kind: string; status: string; amount_paise: number }[];
 }
 
+/** Whether a note is an approved write-off: bad debt the business gave up on, not money received. */
+export const isWrittenOff = (note: { kind?: string; status: string }) => note.kind === "write-off" && note.status === "approved";
+
 /**
  * How an invoice stands, in words: "paid" when payments cover it, else what was paid, credited,
  * written off and is still due. An invoice with nothing due was not always paid: a written-off
@@ -16,7 +19,7 @@ export interface InvoiceStanding {
 export function invoiceStanding(invoice: InvoiceStanding, money: (paise: number) => string): string {
   if (invoice.paid_paise >= invoice.total_paise) return "paid";
   const writtenOff = invoice.credit_notes
-    .filter((note) => note.kind === "write-off" && note.status === "approved")
+    .filter(isWrittenOff)
     .reduce((sum, note) => sum + note.amount_paise, 0);
   const parts: [number, string][] = [
     [invoice.paid_paise, "paid"],

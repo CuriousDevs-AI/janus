@@ -8,6 +8,7 @@ import { scoped } from "@/lib/company/company";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { useOperationsStore } from "@/lib/stores/operations-store";
+import { isWrittenOff } from "@/lib/finance/invoice-standing";
 import { threeWayMatch } from "@/lib/finance/three-way-match";
 import { workflowRules } from "@/lib/stores/workflow-rules-store";
 
@@ -829,7 +830,7 @@ export function dueAmount(invoice: Invoice, notes: CreditNote[], options: { incl
 export function invoiceStatus(invoice: Invoice, notes: CreditNote[]) {
   const due = dueAmount(invoice, notes);
   const paid = invoice.payments.reduce((sum, payment) => sum + payment.amount, 0);
-  if (due <= 0) return "paid" as const;
+  if (due <= 0) return notes.some((note) => note.invoiceId === invoice.id && isWrittenOff(note)) ? "written off" as const : "paid" as const;
   if (invoice.dueDate < today) return "overdue" as const;
   return paid > 0 ? "partly paid" as const : "sent" as const;
 }
