@@ -175,6 +175,77 @@ async def test_a_message_scheduled_before_the_erasure_is_sent_without_the_custom
     assert await chat.get("scheduled") == []
 
 
+async def test_a_message_forwarded_out_of_the_projects_channel_is_cleared_where_it_went(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    hers, _ = await _customers(client, owner, admin_engine)
+    colleague = await accept_new(client, await invite(client, mailbox, owner, "km@example.com"))
+    colleague_id = (await client.get("/v1/me", headers=colleague)).json()["user"]["id"]
+    chat = Chat(client, owner.headers)
+    ours, twins = [(await chat.channel(f"{name}-kitchen"))["id"] for name in ("shahqa", "second")]
+    visits = (await chat.post("channels", json={"name": "site-visits"}))["id"]
+    direct = (await chat.post("conversations", json={"user_id": int(colleague_id)}))["id"]
+
+    async def say(space: str, body: str) -> str:
+        return str((await chat.post(f"spaces/{space}/messages", json={"body": body}))["id"])
+
+    async def forward(message: str, to: str) -> str:
+        sent = await chat.post(f"messages/{message}/forward", json={"to_space_id": int(to)})
+        return str(sent["id"])
+
+    words = "Ring Kavya Shahqa on 90000 01101"
+    said = await say(ours, words)
+    file = {"file": ("kavya_shahqa-plan.png", PNG, "image/png")}
+    plan = (await chat.post(f"spaces/{ours}/files", data={"body": ""}, files=file))["id"]
+    long = await say(ours, "Kavya Shahqa " + "x" * 3987)
+    edited = await say(ours, "Kavya Shahqa moved")
+    in_direct = await forward(said, direct)
+    in_visits = await forward(said, visits)
+    ring, old = f"Ring {ERASED} on {ERASED}", "[Forwarded from #shahqa-kitchen]\n"
+    new, via = "[Forwarded from #erased-kitchen]\n", "[Forwarded from #site-visits]\n"
+    cleared = {
+        in_direct: new + ring,
+        in_visits: new + ring,
+        await forward(in_visits, direct): via + new + ring,
+        await forward(in_direct, visits): f"[Forwarded from a conversation]\n{new}{ring}",
+        await forward(in_visits, twins): via + new + ring,
+        await forward(in_visits, ours): via + new + ring,
+        await forward(plan, visits): f"{new}{ERASED}-plan.png",
+        await forward(edited, visits): f"{new}{ERASED} moved",
+    }
+    cut = await forward(long, visits)
+    edit = await client.patch(
+        f"/v1/team/messages/{edited}", headers=owner.headers, json={"body": "Moved"}
+    )
+    assert edit.status_code == 200, edit.text
+    # The same-name customer's, and what was only typed: the line itself, or below other words.
+    same_name = await say(twins, words)
+    in_visits = await forward(same_name, visits)
+    kept = {
+        same_name: words,
+        in_visits: f"[Forwarded from #second-kitchen]\n{words}",
+        await forward(same_name, direct): f"[Forwarded from #second-kitchen]\n{words}",
+        await forward(in_visits, direct): f"{via}[Forwarded from #second-kitchen]\n{words}",
+        await say(visits, words): words,
+        await say(direct, f"See:\n{old}{words}"): f"See:\n{old}{words}",
+    }
+    await _sql(admin_engine, "UPDATE team_messages SET created_at = created_at - interval '1 hour'")
+    typed = await say(visits, f"{old}Kavya Shahqa was never written there")
+    kept[typed] = f"{old}Kavya Shahqa was never written there"
+
+    await _erase(client, owner, hers, "kavya@example.in")
+
+    shown = {
+        m["id"]: m["body"]
+        for space in (ours, twins, visits, direct)
+        for m in await chat.get(f"spaces/{space}/messages")
+    }
+    assert {i: shown[i] for i in cleared} == cleared
+    assert {i: shown[i] for i in kept} == kept
+    assert shown[cut].startswith(f"{new}{ERASED} xxx") and len(shown[cut]) <= 4000
+
+
 async def _customers(
     client: httpx.AsyncClient, owner: Account, engine: AsyncEngine
 ) -> tuple[int, int]:

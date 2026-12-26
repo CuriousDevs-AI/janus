@@ -16,7 +16,7 @@ from typing import Any
 
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
@@ -1948,6 +1948,11 @@ async def saved_messages(db: Db, actor: Actor, limit: int = 50) -> list[schemas.
     return await _messages_out(db, actor, list(rows))
 
 
+def _forwarded_from(name: str | None) -> str:
+    """The first line of a message forwarded from the space of that name."""
+    return f"[Forwarded from {f'#{name}' if name else 'a conversation'}]\n"
+
+
 async def forward_message(
     db: Db,
     actor: Actor,
@@ -1960,8 +1965,7 @@ async def forward_message(
     await _readable(db, actor, orig_space)
     target = await _space(db, actor.session.tenant_id, to_space_id)
     sender = await _postable(db, actor, target)
-    label = f"#{orig_space.name}" if orig_space.name else "a conversation"
-    body = f"[Forwarded from {label}]\n{original.body}"
+    body = _forwarded_from(orig_space.name) + original.body
     row = TeamMessage(
         tenant_id=actor.session.tenant_id,
         space_id=target.id,
@@ -2806,7 +2810,8 @@ async def erase_project_channels(
 ) -> None:
     """Takes a customer whose details were erased out of the channels of their projects: the
     channel's name and topic, made from the project's name, and what people wrote there or have
-    scheduled: messages, posts' titles, options, places and agendas, and files' names."""
+    scheduled: messages, posts' titles, options, places and agendas, and files' names. A message
+    forwarded out of one of them is cleared wherever it went."""
     spaces = (
         await db.scalars(
             select(TeamSpace).where(
@@ -2816,7 +2821,15 @@ async def erase_project_channels(
             )
         )
     ).all()
+    forwards: dict[TeamMessage, int] = {}
+    labels: dict[str, str] = {}
+    files_named: dict[str, str] = {}
+    # Every channel's forwards are found by the words and names they still have before any change.
     for space in spaces:
+        for forward, start in await _forwarded_out(db, space):
+            forwards[forward] = min(start, forwards.get(forward, start))
+    for space in spaces:
+        label = _forwarded_from(space.name)
         space.topic = person.scrub(space.topic)[:200]
         if space.name and person.scrub(space.name.replace("-", " ")) != space.name.replace(
             "-", " "
@@ -2829,6 +2842,7 @@ async def erase_project_channels(
                 )
             )
             space.name = (name if taken is None else f"{name}-{space.source_id}")[:40]
+        labels[label] = _forwarded_from(space.name)
         # Before the messages, and locked: one being sent now is a message below once this has it.
         waiting = await db.scalars(
             select(TeamScheduledMessage)
@@ -2846,25 +2860,75 @@ async def erase_project_channels(
             .where(TeamAttachment.tenant_id == tenant_id, TeamMessage.space_id == space.id)
             .options(load_only(TeamAttachment.message_id, TeamAttachment.filename))
         )
-        renamed: dict[tuple[int, str], str] = {}
         for file in files.all():
             # An underscore joins words in a file's name, and would hide the person's.
             spaced = file.filename.replace("_", " ")
             if person.scrub(spaced) != spaced:
                 old, file.filename = file.filename, person.scrub(spaced)[:200]
-                renamed[file.message_id, old] = file.filename
-        messages = await db.scalars(
-            select(TeamMessage).where(
-                TeamMessage.tenant_id == tenant_id, TeamMessage.space_id == space.id
-            )
+                files_named[old] = file.filename
+
+    def cleared(body: str) -> str:
+        heads = _FORWARD_LINES.match(body)
+        text = body[heads.end() :] if heads else body
+        lines = body[: len(body) - len(text)].splitlines(keepends=True)
+        # A file posted without a caption has its name as the message.
+        text = files_named.get(text) or person.scrub(text)
+        return ("".join(labels.get(n) or person.scrub(n) for n in lines) + text)[:MAX_BODY_CHARS]
+
+    messages = await db.scalars(
+        select(TeamMessage).where(
+            TeamMessage.tenant_id == tenant_id,
+            TeamMessage.space_id.in_([space.id for space in spaces]),
         )
-        for message in messages.all():
-            # A file posted without a caption has its name as the message.
-            message.body = (
-                renamed.get((message.id, message.body)) or person.scrub(message.body)[:4000]
+    )
+    for message in messages.all():
+        forwards.pop(message, None)
+        message.body = cleared(message.body)
+        if message.meta:
+            message.meta = _scrubbed_meta(person, message.meta)
+    for message, start in forwards.items():
+        message.body = message.body[:start] + cleared(message.body[start:])
+        message.body = message.body[:MAX_BODY_CHARS]
+
+
+# The lines a message forwarded once or more starts with.
+_FORWARD_LINES = re.compile(r"(?:\[Forwarded from (?:#[^\]\n]+|a conversation)\]\n)+")
+
+
+async def _forwarded_out(db: Db, space: TeamSpace) -> list[tuple[TeamMessage, int]]:
+    """The tenant's messages forwarded from this space, and where in each its line starts.
+
+    A forward keeps no link to its original, so the line alone is not enough: anyone can type it,
+    and another channel may have had the name. What follows must be a message of this space, or
+    one of its messages must have been edited since."""
+    line = _forwarded_from(space.name)
+    forward, original = aliased(TeamMessage), aliased(TeamMessage)
+    start = func.strpos(forward.body, line)
+    copied = func.concat(func.left(forward.body, start - 1), line, original.body)
+    rows = await db.execute(
+        select(forward, start).where(
+            forward.tenant_id == space.tenant_id,
+            forward.body.startswith("[Forwarded from "),
+            start > 0,
+            select(original.id)
+            .where(
+                original.space_id == space.id,
+                original.created_at <= forward.created_at,
+                original.id != forward.id,
+                or_(
+                    forward.body == func.left(copied, MAX_BODY_CHARS),
+                    original.edited_at > forward.created_at,
+                ),
             )
-            if message.meta:
-                message.meta = _scrubbed_meta(person, message.meta)
+            .exists(),
+        )
+    )
+    found = []
+    for message, at in rows.all():
+        heads = _FORWARD_LINES.match(message.body)
+        if heads and at <= heads.end():
+            found.append((message, at - 1))
+    return found
 
 
 def _scrubbed_meta(person: Person, meta: dict[str, Any]) -> dict[str, Any]:
