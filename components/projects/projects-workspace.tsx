@@ -7,7 +7,6 @@ import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { api } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
-import type { Contact } from "@/lib/api/types";
 import { can } from "@/lib/permissions";
 import { PlaceOfSupplyField, useSupply } from "@/components/finance/place-of-supply-field";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -569,9 +568,10 @@ function MilestonesView({ me }: { me: string }) {
 
 /** Accepting a milestone bills it: says whom and how much, and asks for the place of supply when Janus does not know it. */
 function AcceptMilestoneDialog({ milestone, project, onAccept, onClose }: { milestone: Milestone; project: Project | undefined; onAccept: (sameState: boolean | null) => Promise<string | null>; onClose: () => void }) {
-  const readsCrm = can(useSession(), "leads:read_own");
-  const contact = useApi<Contact>(project?.customerId && readsCrm ? `/contacts/${encodeURIComponent(project.customerId)}` : null).data;
-  const known = useSupply(project?.client ?? "", "", contact ? { gstin: contact.gstin, state: contact.placeOfSupply } : null);
+  // Billing the project is enough to learn the state of its customer: opening them in the CRM is not needed.
+  const bills = can(useSession(), "billing:manage");
+  const linked = useApi<{ customerState: string | null }>(project?.customerId && bills ? `/project-records/${encodeURIComponent(project.id)}/customer-state` : null).data;
+  const known = useSupply(project?.client ?? "", "", linked ? { state: linked.customerState } : null);
   const [supply, setSupply] = React.useState<boolean | null>(null);
   const sameState = supply ?? known.sameState;
   const [saving, setSaving] = React.useState(false);

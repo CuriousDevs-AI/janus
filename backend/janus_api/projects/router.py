@@ -20,15 +20,18 @@ from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.core.money import rupees_to_paise
 from janus_api.core.tenancy import set_context
+from janus_api.crm import overview as crm
 from janus_api.finance import service as finance
 from janus_api.org import service as org_service
 from janus_api.projects.models import Project
 from janus_api.projects.planning import _project, budgeted
+from janus_api.state.links import project_customer
 from janus_api.team import service as team
 from janus_api.timeline.service import record_event
 
 router = APIRouter(prefix="/v1/project-records", tags=["Project records"])
 Manage = Annotated[Actor, Depends(require("projects:manage"))]
+Billing = Annotated[Actor, Depends(require("billing:manage"))]
 
 Status = Literal["planned", "active", "on hold", "done"]
 
@@ -73,6 +76,11 @@ class ProjectOut(BaseModel):
 class ProjectClosed(ProjectOut):
     # What closing released to the project's budget line, if anything.
     budget_move: finance.MovementOut | None
+
+
+class CustomerStateOut(BaseModel):
+    # The GST state of the linked customer, to tell IGST from CGST and SGST; null when not known.
+    customerState: str | None
 
 
 def _out(row: Project) -> ProjectOut:
@@ -191,6 +199,20 @@ async def change_status(
         )
     await _set_status(db, actor, request, row, data.status)
     return _out(row)
+
+
+@router.get("/{external_key}/customer-state", response_model=CustomerStateOut)
+async def customer_state(
+    external_key: str, actor: Manage, _billing: Billing, db: Db
+) -> CustomerStateOut:
+    """The GST state of the CRM customer this project is linked to and nothing else of theirs, for
+    whoever bills its milestones without access to that customer. No project, no link and no known
+    state all read the same."""
+    tenant_id = actor.session.tenant_id
+    customer = await project_customer(db, tenant_id, external_key)
+    return CustomerStateOut(
+        customerState=await crm.customer_state(db, tenant_id, customer) if customer else None
+    )
 
 
 @router.post("/{external_key}/close", response_model=ProjectClosed)

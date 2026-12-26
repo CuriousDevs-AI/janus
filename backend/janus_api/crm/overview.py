@@ -568,6 +568,34 @@ async def customer_exists(db: AsyncSession, tenant_id: int, contact_id: int) -> 
     return found is not None
 
 
+async def customers_open_to(db: AsyncSession, actor: "Actor", contact_ids: set[int]) -> set[int]:
+    """Which of these customers this person may open in the CRM."""
+    from janus_api.crm.service import contact_seen
+
+    if not contact_ids or "leads:read_own" not in actor.permissions:
+        return set()
+    tenant_id = actor.session.tenant_id
+    seen = await contact_seen(db, tenant_id, actor.user.id, actor.permissions)
+    rows = await db.scalars(
+        select(Contact.id).where(Contact.tenant_id == tenant_id, Contact.id.in_(contact_ids), seen)
+    )
+    return set(rows.all())
+
+
+async def customer_state(db: AsyncSession, tenant_id: int, contact_id: int) -> str | None:
+    """The GST state this customer is billed in, as `deals_to_invoice` gives it, for whoever bills
+    them: they need not see the CRM, and it is given even with Address hidden from them, as the
+    tax on the bill depends on it and shows it."""
+    row = (
+        await db.execute(
+            select(Contact, CrmAccount)
+            .outerjoin(CrmAccount, CrmAccount.id == Contact.account_id)
+            .where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
+        )
+    ).one_or_none()
+    return _state(row[1] or row[0]) if row else None
+
+
 async def erased_customers(db: AsyncSession, tenant_id: int, contact_ids: set[int]) -> set[int]:
     """Which of these customers had their details erased on request."""
     if not contact_ids:

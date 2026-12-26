@@ -18,7 +18,7 @@ from janus_api.audit.service import record_coalesced
 from janus_api.business.service import ensure_on
 from janus_api.core.deps import CurrentActor, Db, request_ip
 from janus_api.core.errors import ApiError
-from janus_api.state import privacy
+from janus_api.state import links, privacy
 from janus_api.state.models import WorkspaceState
 
 router = APIRouter(prefix="/v1", tags=["Workspace state"])
@@ -201,6 +201,8 @@ async def write_state(
     if key == "janus.record-documents.v1":
         # After the erased details are back out, which are no change of this person's.
         _own_documents(actor.permissions, row.data if row else None, sent)
+    if key == links.PROJECTS:
+        sent = await links.own_links(db, actor, row.data if row else None, sent)
     sent = await privacy.cleared(db, actor.session.tenant_id, key, sent)
     if row is None:
         row = WorkspaceState(
