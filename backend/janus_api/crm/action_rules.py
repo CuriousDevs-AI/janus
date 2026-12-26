@@ -10,7 +10,7 @@ cannot do yet, it says so plainly. It never claims a change was made: every resu
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -66,6 +66,8 @@ NEXT_FOLLOW = re.compile(r"\b(next follow[\s-]?up|follow[\s-]?up date|agla follo
 UPDATE = re.compile(
     r"\b(update|change|set|edit|badal\w*|kar do)\b.*\b(requirement|company|email)\b"
     r"|\btag\b.*\b(as|with)\b"
+    # Hinglish puts the verb last: "iska email meena@rao.in kar do".
+    r"|\bemail\b.*@\S+\s+(kar|daal|dal|rakh|likh|badal)\s?(do|de|dena|dijiye)\b"
 )
 NEW_LEAD = re.compile(
     r"\b(add|create|new|naya|nayi|enter|make)\s+(a\s+|an\s+|new\s+|naya\s+)?lead\b"
@@ -119,6 +121,11 @@ ACTION_LIKE = re.compile(
     rf"\b({CREATE}|log|record|move|mark|assign|give|hand|update|change|edit|remind|banao|kar do"
     r"|karo|daal|likh|de do|lagao|shift|tag)\b"
 )
+# The same in Hindi script, where a word boundary does not hold (vowel signs are no letters).
+HINDI_ACTION = re.compile(
+    r"कर (?:दो|दें|दीजिए|दे)|करो|करें|बनाओ|बना दो|बदल|जोड|डाल|भेज|लगाओ|लगा दो|सेट|अपडेट|याद दिला|असाइन|हटा"
+)
+HINDI_ASKS = re.compile(r"क्या|कब|कौन|कितन|कहा[ँं]|कैसे|क्यों|किस")
 # A question, even without "?": "kitne deals haar gaye is mahine", "show Arjun's deals and how
 # much he won". It is a request only when it also asks for a change.
 READ = re.compile(
@@ -164,12 +171,21 @@ def kind_of(question: str) -> str | None:
 
 def looks_like_action(question: str) -> bool:
     """Whether the person asked for a change at all (the model may only propose when they did)."""
-    return kind_of(question) is not None or bool(ACTION_LIKE.search(_norm(question)))
+    q = _norm(question)
+    return kind_of(question) is not None or bool(ACTION_LIKE.search(q) or HINDI_ACTION.search(q))
 
 
 # ── A message that asks for a change and something else ──
 PART = re.compile(
-    r"(?<=[.?!।])\s+|\n+|[,;]?\s+(?:and|aur|then|phir)\s+(?:also\s+)?|[,;]\s*(?=also\b)", re.I
+    r"(?<=[.?!।])\s+|\n+|[,;]?\s+(?:and|aur|then|phir|और|फिर)\s+(?:also\s+)?|[,;]\s*(?=also\b)",
+    re.I,
+)
+# Words in quotes stay in one part: "bolo 'ho gaya aur email badal diya'".
+QUOTED = re.compile(r"(?<!\w)'[^'\n]*'(?!\w)|\"[^\"\n]*\"|“[^”\n]*”|‘[^’\n]*’")
+# A change after a question and only a comma: "What did she say, set her email to …".
+THEN_DO = re.compile(
+    r"[,;]\s*(?=(?:please\s+)?(?:set|create|add|move|mark|assign|update|change|schedule|remind)\b)",
+    re.I,
 )
 WH = re.compile(
     r"^(what|which|who|whose|how|why|when|where|show|list|tell me|kitne|kitna|kitni|kaun|kab"
@@ -181,12 +197,24 @@ TELL = re.compile(
     r"|describe|compare|brief me|show me|tell me(?! to\b)"
     r"|give me(?! (?:(?:the|this|that) )?lead\b(?!'))(?!.*\b(?:task|reminder|to-?do)\b))\b"
     r"|\b(?:batao|bata do|bataiye|samjhao|summary (?:do|de do))\W*$"
+    r"|(?:बताओ|बता दो|बताइए|दिखाओ|समझाओ)\W*$"
 )
-# Neither asked nor to be changed: a courtesy, or how the reply should read ("reply only with …").
+DONE = re.compile(
+    r"\b(?:done|updated|changed|saved|set|moved|created|assigned|ready|ho (?:gaya|gayi|jaye)"
+    r"|kar diya)\b|हो (?:गया|गई|जाए)|कर दिया"
+)
+# Neither asked nor to be changed: a courtesy, how the reply should read ("reply only with …"), or
+# to be told of the change itself ("and tell me when it's done"), which the card does.
 ASIDE = re.compile(
     r"^(?:(?:please|pls|plz|thanks|thank you|thx|ok|okay|hi|hello|hey|dhanyavaad|shukriya)\W*)+$"
     r"|^(?:end|start|begin|finish)\b.*\b(?:reply|answer|message)\b"
-    r"|^(?:reply|respond|answer)\b(?! to\b)|^(?:say|bolo)\s*[:'\"“]"
+    r"|^(?:reply|respond|answer)\b(?! to\b)|^say\s*[:'\"“‘]"
+    r"|^(?:bolo|bol do|bol dena|kaho|keh do|keh dena)\b|^(?:बोलो|बोल दो|कहो|कह दो)"
+    r"|^(?:tell me|let me know|confirm|batana|bata do|bata dena)\b(?:\W+(?:that|when|once|if|it"
+    r"|it's|its|is|has|been|the|this|everything|all|email|change|ki|jab))*"
+    rf"\W*(?:{DONE.pattern})?\W*$"
+    rf"|^(?:(?:is|has) (?:it|this|that)(?: been)? )?(?:{DONE.pattern})(?: (?:to|toh))?"
+    r"(?: (?:batao|bata do|bata dena|batana))?\W*$"
 )
 # One part that may hold several changes: "both deals", "set her email to …, call her tomorrow".
 SEVERAL = re.compile(
@@ -195,8 +223,22 @@ SEVERAL = re.compile(
 )
 
 
+def _split(at: re.Pattern[str], text: str) -> list[str]:
+    quoted = [m.span() for m in QUOTED.finditer(text)]
+    parts, start = [], 0
+    for m in at.finditer(text):
+        if not any(a < m.start() < b for a, b in quoted):
+            parts.append(text[start : m.start()])
+            start = m.end()
+    return [*parts, text[start:]]
+
+
 def _parts(message: str) -> list[str]:
-    found = (re.sub(r"^also\b\W*", "", p.strip(), flags=re.I) for p in PART.split(message))
+    found: list[str] = []
+    for part in _split(PART, message):
+        part = re.sub(r"^also\b\W*", "", part.strip(), flags=re.I)
+        asks = WH.search(_norm(part)) or TELL.search(_norm(part))
+        found += [p.strip() for p in _split(THEN_DO, part)] if asks else [part]
     return [p for p in found if p.strip(" .,;")]
 
 
@@ -204,8 +246,12 @@ def _asks(part: str) -> bool:
     """One part of a message is a question, even one that uses a word for a change ("what did we
     log on the last call?")."""
     q = _norm(part)
+    if _aside(part):
+        return False
     if q.endswith("?") and WH.search(q):
         return True
+    if HINDI_ACTION.search(q) and not HINDI_ASKS.search(q):
+        return False
     return kind_of(part) is None and (
         q.endswith("?") or READ.search(q) is not None or TELL.search(q) is not None
     )
@@ -224,7 +270,7 @@ def _keep(message: str, wanted: Callable[[str], bool]) -> str:
     for part in _parts(message):
         if not wanted(part):
             message = message.replace(part, "", 1)
-    joined = r"(?:\b(?:and|also|aur|then|phir)\b|[\s,;.])+"
+    joined = r"(?:\b(?:and|also|aur|then|phir)\b|(?:और|फिर)(?=\s|$)|[\s,;.।])+"
     return re.sub(rf"^{joined}|{joined}$", "", message, flags=re.I)
 
 
@@ -251,41 +297,149 @@ def without_changes(message: str) -> str:
     return _keep(message, lambda part: not _changes(part))
 
 
-def still_to_ask(message: str, also_asked: str) -> str:
-    """What the message asks besides changes: the model's words for it (`also_asked`), with the
-    person's own where the model handed over less than they asked."""
-    said, own = without_changes(also_asked), questions_in(message)
-    enough = len(_parts(said)) >= len(_parts(own))
-    return said if enough else "\n".join(filter(None, [said, own]))
+def undictated(message: str) -> str:
+    """The message without the words it wants the reply to say about something being done ("end
+    your reply with: The reminder has been set"): nothing was done, so they are not said."""
+    kept = _keep(
+        message, lambda p: not (_aside(p) and (DONE.search(_norm(p)) or looks_like_action(p)))
+    )
+    return kept or message
 
 
-def left_out(message: str, also_asked: str, drafts: list[acts.Draft]) -> bool:
-    """Whether the message holds more than was drafted or handed over: more parts that are not
-    questions than there are drafts. A part Janus does not recognise counts, unless it is in
-    `also_asked`. One draft that changes a lead answers every part with a value it saves
-    ("set her email to … and company to Meena Textiles")."""
-    said, spare = _norm(also_asked), len(drafts)
+# Words that do not say what a question is about, in English and Hinglish.
+_FILLER = frozenset(
+    """a an the and or of to for on in at by with is are was were be been it its this that these
+    she he her him his they them their i me my we us our you your do does did what which who whose
+    how why when where show list tell give please also now kya hai hain ka ki ke ko se mein me iska
+    iski iske uska uski uske isko usko aur bhi batao bata do kitna kitne kitni kaun kab kahan
+    क्या है हैं का की के को से में इसका इसकी इसके उसका उसकी उसके और भी बताओ""".split()
+)
+
+
+def _about(text: str) -> set[str]:
+    return set(re.findall(r"[\w\u0900-\u097f]+", _norm(text))) - _FILLER
+
+
+def _covers(said: str, part: str) -> bool:
+    """Whether `said` holds everything `part` is about, in the same or other words around it."""
+    about = _about(part)
+    return about <= _about(said) if about else _norm(part).strip(" .?!") in _norm(said)
+
+
+def still_to_ask(message: str, also_asked: str, drafts: Sequence[acts.Draft] = ()) -> str:
+    """What the message asks besides changes. The model's words for it (`also_asked`) are used
+    where they put something the message does ask ("What did Meena say?" for "she"); every
+    question they do not cover is asked in the person's own. How to word the reply, a change and
+    what a draft saves are never part of it, so the answer has no change to call made."""
+    open_parts = [p for p in _parts(message) if not _aside(p) and not _changes(p)]
+
+    def handed_over(part: str) -> bool:
+        return (
+            not _aside(part)
+            and not _changes(part)
+            and not any(_saves(d, part) for d in drafts)
+            and any(_about(part) & _about(p) or _covers(part, p) for p in open_parts)
+        )
+
+    said = _keep(also_asked, handed_over)
+    own = _keep(message, lambda p: _asks(p) and not (said and _covers(said, p)))
+    return "\n".join(filter(None, [said, own]))
+
+
+FAMILY = {"move_deal_stage": "move_stage", "move_lead_stage": "move_stage"}
+TASK_LIKE = re.compile(
+    r"\b(call|phone|ring|meet|meeting|demo|visit|follow[\s-]?up|remind\w*|yaad|milna)\b"
+)
+
+
+def _texts(draft: acts.Draft) -> list[str]:
+    return [_norm(v) for v in draft.payload.values() if isinstance(v, str) and len(v) > 1]
+
+
+def _saves(draft: acts.Draft, part: str) -> bool:
+    """Whether a lead's new values in this draft are the ones the part gives."""
+    q = _norm(part)
+    return draft.kind == "update_lead" and (
+        any(v in q for v in _texts(draft))
+        or bool(draft.payload.get("next_follow_up_on") and NEXT_FOLLOW.search(q))
+    )
+
+
+def _fits(part: str, draft: acts.Draft) -> bool:
+    """Whether the draft can be what this part asks for. A part of no kind Janus knows ("yes, do
+    that") may be any change; one of a known kind is that change, or one it plainly speaks of."""
+    kind, q = kind_of(part), _norm(part)
+    if kind in (None, "cant", FAMILY.get(draft.kind, draft.kind)) or _saves(draft, part):
+        return True
+    if draft.kind == "create_task":
+        return bool(TASK_EXPLICIT.search(q) or TASK_LIKE.search(q))
+    if draft.kind == "log_activity":
+        return LOG.search(q) is not None
+    if draft.kind == "assign_lead":
+        return ASSIGN.search(q) is not None
+    return draft.kind in FAMILY and bool(_stage_words(q))
+
+
+def not_asked_for(message: str, draft: acts.Draft) -> str | None:
+    """Why a draft is not a change this message asks for, or None when it is. A model may draft
+    again what an earlier turn of the chat asked for, or act on words it was only to repeat."""
+    asked = [p for p in _parts(message) if not _asks(p) and not _aside(p)]
+    given = {e.casefold() for e in EMAIL.findall(message)}
+    email = str(draft.payload.get("email") or "").casefold()
+    if any(_fits(p, draft) for p in asked) and not (email and given and email not in given):
+        return None
+    wanted = "; ".join(f"“{p}”" for p in asked) or "no change"
+    return (
+        "Not drafted: the salesperson's last message does not ask for this. Earlier requests are"
+        f" settled. It asks for: {wanted}."
+    )
+
+
+def left_out(message: str, also_asked: str, drafts: Sequence[acts.Draft]) -> list[str]:
+    """The parts of the message that are not questions and that no draft makes, in the person's
+    words. A part Janus does not recognise counts, unless it is put to the model as a question.
+    One draft that changes a lead answers every part with a value it saves ("set her email to …
+    and company to Meena Textiles"); any other draft answers one part."""
+    asked = still_to_ask(message, also_asked, drafts)
     left = [
-        _norm(p)
+        p
         for p in _parts(message)
-        if not _asks(p) and not _aside(p) and (_changes(p) or _norm(p).strip(" .!") not in said)
+        if not _asks(p) and not _aside(p) and (_changes(p) or not (asked and _covers(asked, p)))
     ]
+    spare = list(drafts)
     for draft in drafts:
-        if draft.kind != "update_lead":
-            continue
-        saved = [_norm(v) for v in draft.payload.values() if isinstance(v, str) and len(v) > 1]
-        rest = [
-            p
-            for p in left
-            if not any(v in p for v in saved)
-            and not (draft.payload.get("next_follow_up_on") and NEXT_FOLLOW.search(p))
-        ]
+        rest = [p for p in left if not _saves(draft, p)]
         if len(rest) < len(left):
-            left, spare = rest, spare - 1
-    return len(left) > spare
+            left, spare = rest, [d for d in spare if d is not draft]
+    # The parts whose kind is known choose first, a draft of that kind before one they mention.
+    for fits in (lambda p, d: kind_of(p) == FAMILY.get(d.kind, d.kind), _fits):
+        for part in list(left):
+            i = next((i for i, d in enumerate(spare) if fits(part, d)), None)
+            if i is not None:
+                left.remove(part)
+                spare.pop(i)
+    return [
+        p for p in left if not any(_norm(p).strip(" .!") in v for d in drafts for v in _texts(d))
+    ]
 
 
-def all_drafted(message: str, also_asked: str, drafts: list[acts.Draft]) -> bool:
+def not_covered(parts: list[str]) -> str:
+    """What Janus says about the parts `left_out`: sure of a change it recognises, less so of one
+    it does not, which a card may hold in other words."""
+
+    def named(found: list[str]) -> str:
+        return ", ".join(f"“{p.rstrip(' .')[:160]}”" for p in found)
+
+    missed, unsure = [p for p in parts if _changes(p)], [p for p in parts if not _changes(p)]
+    said = []
+    if missed:
+        said.append(f"Not prepared: {named(missed)}. Ask for it again on its own.")
+    if unsure:
+        said.append(f"I may have missed {named(unsure)}. If so, ask it again on its own.")
+    return " ".join(said)
+
+
+def all_drafted(message: str, also_asked: str, drafts: Sequence[acts.Draft]) -> bool:
     """Whether the model need not be asked for another change."""
     return (
         bool(drafts)
@@ -651,6 +805,31 @@ async def search(
     return [v[3] for v in found.values() if v[1] == best][:6]
 
 
+async def named_record(db: AsyncSession, asker: acts.Asker, question: str) -> acts.Rec | None:
+    """The one record a message names in full ("QA Kavita Joshi", "lead #61"), if there is one: a
+    shared word of a name is not enough."""
+    q = _norm(question)
+    if REF.search(q):
+        found, _ = await resolve(db, asker, q, [], ("lead", "deal"))
+        return found[0] if len(found) == 1 else None
+    found = await search(db, asker, tokens(q), ("lead", "deal"), q)
+    if len(found) != 1:
+        return None
+    rec = found[0]
+    names = (
+        await db.execute(
+            select(Contact.name, Contact.company, Deal.name)
+            .outerjoin(Deal, (Deal.tenant_id == asker.tenant_id) & (Deal.id == rec.id))
+            .where(Contact.tenant_id == asker.tenant_id, Contact.id == rec.contact_id)
+        )
+    ).first()
+    if names is None:
+        return None
+    title = names[2] or "" if rec.kind == "deal" else ""
+    person, company = names[0] or "", names[1] or ""
+    return rec if any(" " in n and _named_in(n, q) for n in (person, company, title)) else None
+
+
 async def outside(
     db: AsyncSession, asker: acts.Asker, words: list[str], kinds: tuple[str, ...]
 ) -> str | None:
@@ -954,7 +1133,7 @@ async def plan(db: AsyncSession, asker: acts.Asker, question: str) -> Plan | Non
     asked along with it ("when was that lead created? Also move it to Won") never decides the
     kind of change, and is said to be unanswered."""
     kind = kind_of(question)
-    if kind is None:
+    if kind is None or asks_no_change(question):
         return None
     kind = kind_of(_keep(question, lambda part: not _asks(part))) or kind
     made = await _plan(db, asker, question, kind)
