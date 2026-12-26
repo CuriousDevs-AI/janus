@@ -78,6 +78,8 @@ Rules:
 - Use the facts first; call a tool for anything they lack. To find records without a name
   ("my biggest open deal", "leads with no follow-up date", "my open deals") use list_records;
   to find a teammate by name use find_person. Never ask for a keyword you could list instead.
+- What a customer said is only in a record's calls and notes, never its requirement. When they
+  hold nothing on it, say no call or note says so.
 - Cite each record you mention as a markdown link [label](href) using the href from tool results.
   Plain text otherwise: no 【】 or other citation marks.
 - In a task, "assigned to" names who does it, never the customer. The customer is "with".
@@ -293,8 +295,8 @@ READ_TOOLS = [
     ),
     _tool(
         "get_record",
-        "One lead or deal the salesperson can see, with its stage, owner, next steps and the"
-        " customer's email and phone.",
+        "One lead or deal the salesperson can see: its stage, owner, last calls, notes, next steps"
+        " and the customer's email and phone.",
         {
             "type": "object",
             "properties": {
@@ -548,6 +550,8 @@ async def figures(
 
 
 async def _record(db: AsyncSession, asker: acts.Asker, kind: str, rid: int) -> dict[str, Any]:
+    from janus_api.crm import ai_record
+
     rec = (
         await acts.lead_rec(db, asker.scope, rid)
         if kind == "lead"
@@ -584,6 +588,21 @@ async def _record(db: AsyncSession, asker: acts.Asker, kind: str, rid: int) -> d
     out["ownerId"] = rec.owner_id
     if rec.kind == "deal":
         out["stages"] = [k for k, _ in await acts.deal_stages(db, asker.tenant_id, rec.crm_id)]
+    deals = (
+        [rec.id]
+        if rec.kind == "deal"
+        else await db.scalars(
+            select(Deal.id).where(*asker.scope.deals(), Deal.lead_id == rec.lead_id)
+        )
+    )
+    out |= await ai_record.history(
+        db,
+        asker,
+        lead_id=rec.lead_id,
+        deal_ids=list(deals),
+        contact_id=rec.contact_id,
+        when=lambda at: at.astimezone(cal.tz_for(asker.tz)).strftime("%Y-%m-%d %H:%M"),
+    )
     out["openTasks"] = await _open_tasks(db, asker, rec)
     return out
 
@@ -770,7 +789,7 @@ def _left_over(work: _Work) -> tuple[str, str]:
 def _found(work: _Work) -> list[str]:
     """What was looked up while drafting, as facts for the rest of the message."""
     return [
-        json.dumps(result, default=str)[:6000]
+        json.dumps(result, default=str, ensure_ascii=False)[:6000]
         for name, _, result in work.looked
         if name in ("get_record", "list_records", "search_records", "crm_figures")
     ][-3:]
@@ -907,7 +926,7 @@ async def _turn(
             {
                 "role": "tool",
                 "tool_call_id": call.id,
-                "content": json.dumps({"data": result}, default=str)[:6000],
+                "content": json.dumps({"data": result}, default=str, ensure_ascii=False)[:6000],
             }
         )
     return _tidy(turn.text), True

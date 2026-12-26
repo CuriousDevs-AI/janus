@@ -748,3 +748,92 @@ def test_a_task_and_chat_message_reach_the_model_as_shown() -> None:
         read = str(facts_data(facts))
     assert "Mera number (phone hidden)" in read and "Budget ₹ (hidden)" in read
     assert "Priya" not in read and "says (owner hidden)" in read
+
+
+async def test_the_assistant_reads_the_calls_and_notes_the_asker_may_see(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Asked what a customer said on a call, the assistant had only her requirement to answer
+    from. Opening a lead or its deal now gives the calls and notes its page shows this person, or
+    says that there are none."""
+    owner, rep, rep_id, priya, priya_id = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Kavita Joshi", "9876500222")
+    quiet = await _lead(client, rep, "Nisha Pillai", "9876500223")
+    deal = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=rep,
+        json={"name": "Linen order", "amount": "475000", "stage": "new"},
+    )
+    assert deal.status_code == 200, deal.text
+    said = "She said the PO waits on her director's signature. Ring 98111 00021."
+
+    async def logged(kind: str, by: int, note: str, ago: int) -> None:
+        async with admin_engine.begin() as db:
+            await db.execute(
+                text(
+                    "INSERT INTO crm_activities (tenant_id, crm_id, lead_id, contact_id, kind,"
+                    " subject, description, outcome_note, completed_at, due_at, assigned_to,"
+                    " created_by) SELECT tenant_id, crm_id, id, contact_id, :k, 'With Kavita', '',"
+                    " :n, now() - make_interval(hours => :h), now(), :u, :u"
+                    " FROM leads WHERE id = :i"
+                ),
+                {"k": kind, "n": note, "h": ago, "u": by, "i": int(lead["id"])},
+            )
+
+    # The last call is older than everything else done since.
+    await logged("call", rep_id, said, 9)
+    for ago in range(1, 8):
+        await logged("email", rep_id, f"Sent rate card {ago}", ago)
+    await logged("call", priya_id, "Told Priya she may cancel", 2)
+    await _note(client, rep, lead["id"], "Budget went from 2 lakh to 3 lakh.")
+
+    read: list[dict[str, Any]] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        read.extend(json.loads(m["content"])["data"] for m in messages if m["role"] == "tool")
+        pinned.append(messages[0]["content"])
+        return replies.pop(0) if replies else _said("She is waiting on her director.")
+
+    pinned: list[str] = []
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+
+    async def opened(kind: str, rid: Any) -> dict[str, Any]:
+        read.clear()
+        replies[:] = [_tool_call("get_record", {"kind": kind, "id": int(rid)}, 1)]
+        got = await client.post(
+            "/v1/crm/analytics/assistant",
+            headers=rep,
+            json={"question": "What did she say on the last call?"},
+        )
+        assert got.status_code == 200 and got.json()["mode"] == "ai", got.text
+        return read[-1]
+
+    for kind, rid in (("lead", lead["id"]), ("deal", deal.json()["id"])):
+        found = await opened(kind, rid)
+        assert [c["note"] for c in found["calls"]] == [said], found
+        assert [n["text"] for n in found["notes"]] == ["Budget went from 2 lakh to 3 lakh."]
+        assert "Priya" not in json.dumps(found)
+    none = await opened("lead", quiet["id"])
+    assert none["calls"] == "No call the salesperson may see is logged here."
+    assert none["notes"] == "No note is saved here."
+    # The lead page's AI has that call too, and is told when there is none.
+    for one, line in ((lead, said), (quiet, none["calls"])):
+        pinned.clear()
+        ask = {"question": "What did she say on the last call?"}
+        await client.post(f"{BASE}/lead/{one['id']}/ask", headers=rep, json=ask)
+        assert line in pinned[0], pinned[0]
+
+    listed = (await client.get("/v1/field-access", headers=owner.headers)).json()
+    agent = next(r["id"] for r in listed["roles"] if r["name"] == "agent")
+    rules = {"fields": {"phone": "hidden", "owner": "hidden"}}
+    put = await client.put(f"/v1/field-access/{agent}", headers=owner.headers, json=rules)
+    assert put.status_code == 200, put.text
+    found = await opened("lead", lead["id"])
+    assert found["calls"][0]["note"].endswith("Ring (phone hidden).")
+    assert not any("by" in row for row in (*found["calls"], *found["notes"]))

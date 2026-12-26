@@ -24,13 +24,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import BigInteger, DateTime, String, false, func, or_, select
+from sqlalchemy import BigInteger, DateTime, String, and_, false, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -340,6 +341,72 @@ async def _activities(
     return [(a, n) for a, n in (await db.execute(query.limit(limit))).all()]
 
 
+def touch_data(a: Activity, who: str | None, when: str | None) -> dict[str, Any]:
+    """A past call, meeting, email or chat as the model reads it, as the asker sees it."""
+    return {
+        "ref": f"A{a.id}",
+        "kind": a.kind,
+        "subject": _short(_task(a)[0], 120),
+        "outcome": a.outcome,
+        "note": _short(a.outcome_note or _task(a)[1], 240),
+        "when": when,
+        "by": who,
+    }
+
+
+def note_data(n: Activity, who: str | None, when: str) -> dict[str, Any]:
+    return {"ref": f"N{n.id}", "text": _short(n.description, 300), "when": when, "by": who}
+
+
+def without_authors(rows: list[dict[str, Any]]) -> None:
+    """As on the timeline: with Owner hidden, not who wrote an entry."""
+    from janus_api.crm import field_security
+
+    if "owner" in field_security.current().hidden:
+        for row in rows:
+            del row["by"]
+
+
+NO_CALL = "No call the salesperson may see is logged here."
+NO_NOTE = "No note is saved here."
+
+
+async def history(
+    db: AsyncSession,
+    asker: acts.Asker,
+    *,
+    lead_id: int,
+    deal_ids: list[int],
+    contact_id: int,
+    when: Callable[[datetime], str],
+) -> dict[str, Any]:
+    """What was said and done on a lead or deal, for the CRM assistant: the last calls, the other
+    touches and the notes, as its page shows them to this person. It says when there are none, so
+    the model has no reason to look for a call's words elsewhere."""
+    from janus_api.crm import notes as note_store
+
+    on_record = or_(
+        Activity.lead_id == lead_id, Activity.deal_id.in_(deal_ids) if deal_ids else false()
+    )
+    is_call = Activity.kind == "call"
+    calls = await _activities(db, asker, and_(on_record, is_call), done=True, limit=2)
+    others = await _activities(db, asker, and_(on_record, ~is_call), done=True, limit=2)
+    written = await note_store.read(
+        db,
+        asker.tenant_id,
+        note_store.concerning(lead_ids=[lead_id], deal_ids=deal_ids, customer_of=[contact_id]),
+        limit=3,
+    )
+
+    def touches(rows: list[tuple[Activity, str | None]]) -> list[dict[str, Any]]:
+        return [touch_data(a, who, when(a.completed_at)) for a, who in rows if a.completed_at]
+
+    said, done = touches(calls), touches(others)
+    notes = [note_data(n, who, when(n.created_at)) for n, who in written]
+    without_authors([*said, *done, *notes])
+    return {"calls": said or NO_CALL, "otherTouches": done, "notes": notes or NO_NOTE}
+
+
 async def gather(
     db: AsyncSession, actor: Actor, asker: acts.Asker, kind: RecordKind, record_id: int
 ) -> Facts:
@@ -424,6 +491,11 @@ async def gather(
             Activity.deal_id.in_(deal_ids) if deal_ids else false(),
         )
     done = await _activities(db, asker, on_record, done=True, limit=6)
+    if len(done) == 6 and not any(a.kind == "call" for a, _ in done):
+        # Asked about the last call, the model must not say there was none.
+        done += await _activities(
+            db, asker, and_(on_record, Activity.kind == "call"), done=True, limit=1
+        )
     tasks = await _activities(db, asker, on_record, done=False, limit=5)
     notes = await note_store.read(
         db,
@@ -622,16 +694,7 @@ def facts_data(f: Facts) -> dict[str, Any]:
             "updated": f.local(f.deal.updated_at).isoformat(),
         }
     data["last_touches"] = [
-        {
-            "ref": f"A{a.id}",
-            "kind": a.kind,
-            "subject": _short(_task(a)[0], 120),
-            "outcome": a.outcome,
-            "note": _short(a.outcome_note or _task(a)[1], 240),
-            "when": f.when(a.completed_at) if a.completed_at else None,
-            "by": who,
-        }
-        for a, who in f.done
+        touch_data(a, who, f.when(a.completed_at) if a.completed_at else None) for a, who in f.done
     ]
     data["open_tasks"] = [
         {
@@ -644,15 +707,7 @@ def facts_data(f: Facts) -> dict[str, Any]:
         }
         for a, who in f.tasks
     ]
-    data["notes"] = [
-        {
-            "ref": f"N{n.id}",
-            "text": _short(n.description, 300),
-            "when": f.day(n.created_at),
-            "by": who,
-        }
-        for n, who in f.notes
-    ]
+    data["notes"] = [note_data(n, who, f.day(n.created_at)) for n, who in f.notes]
     if f.quote is not None:
         q = f.quote
         data["quote"] = {
@@ -677,9 +732,7 @@ def facts_data(f: Facts) -> dict[str, Any]:
     from janus_api.crm import field_security
 
     hidden = field_security.current().hidden
-    if "owner" in hidden:
-        for touch in (*data["last_touches"], *data["notes"]):
-            del touch["by"]  # As on their timeline: not who wrote it.
+    without_authors([*data["last_touches"], *data["notes"]])
     redacted: dict[str, Any] = field_security.redact_all(data, hidden)
     return redacted
 
@@ -1543,6 +1596,8 @@ def pinned(f: Facts) -> str:
     )
     data = facts_data(f)
     data["customer"] |= field_security.reach_of(f.contact.email, f.contact.phone_e164)
+    if not any(a.kind == "call" for a, _ in f.done):
+        data["calls"] = NO_CALL
     return head + "\n" + json.dumps(data, ensure_ascii=False)
 
 
