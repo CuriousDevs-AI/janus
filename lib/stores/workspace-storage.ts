@@ -13,6 +13,9 @@ import { canonical, mergeCopies, type StoreCopy } from "@/lib/stores/merge-copie
  * Every save names the version it was based on. If someone else saved first, now or while this
  * browser was offline, only what changed here is put on top of their copy (merge-copies.ts); a record
  * both changed stays as they saved it, and the user is told.
+ *
+ * localStorage is shared by every tab of the browser, so each page keeps its own unsaved edits, under
+ * its own id. Whichever tab saves or loads next sends them all: also those of a tab closed offline.
  */
 
 /** The stores that sync. Each name must match the backend's STORE_PERMISSIONS keys. */
@@ -35,8 +38,8 @@ const DEBOUNCE_MS = 400;
 const server = new Map<string, { version: number; data: StoreCopy }>();
 /**
  * The copy this screen's changes are made on: what it loaded, then what it last saved. A save compares
- * with it to tell a change made here from a record that is only old. Kept with unsaved edits, so the
- * next load can tell too.
+ * with it to tell a change made here from a record that is only old. Kept with unsaved edits, so
+ * another page can tell too.
  */
 const base = new Map<string, StoreCopy>();
 const queued = new Map<string, { value: string; timer: ReturnType<typeof setTimeout> }>();
@@ -58,8 +61,10 @@ const unchanged = (name: string, value: string) => {
     return false;
   }
 };
-const dirtyKey = (name: string) => `${name}:unsaved`;
-const baseKey = (name: string) => `${name}:base`;
+/** This page load, for its unsaved edits' keys: in time order, as a later page starts from what earlier ones left. */
+const PAGE = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const unsavedKey = (name: string, page = PAGE) => `${name}:unsaved:${page}`;
+const baseKey = (name: string, page = PAGE) => `${name}:base:${page}`;
 
 const synced = (name: string) => SYNCED_STORES.has(name);
 
@@ -115,63 +120,94 @@ function local(): Storage | null {
   }
 }
 
-function setDirty(name: string, dirty: boolean) {
+function put(key: string, value: string) {
   try {
-    if (dirty) local()?.setItem(dirtyKey(name), "1");
-    else {
-      local()?.removeItem(dirtyKey(name));
-      local()?.removeItem(baseKey(name));
-    }
+    local()?.setItem(key, value);
   } catch {
-    /* private mode: the flag is simply not kept */
+    // Private mode or no room for it: an older copy would tell changes wrongly, so none is kept.
+    local()?.removeItem(key);
   }
 }
 
-/** Takes `copy` as what this screen's changes are made on, and keeps it while some are unsaved. */
-function setBase(name: string, copy: StoreCopy) {
-  base.set(name, copy);
-  if (isDirty(name)) keepBase(name);
-}
-
-function keepBase(name: string) {
+const parsed = (text: string | null): StoreCopy => {
   try {
-    local()?.setItem(baseKey(name), JSON.stringify(base.get(name) ?? null));
-  } catch {
-    // No room for it: an older one would tell changes wrongly, so none is kept.
-    local()?.removeItem(baseKey(name));
-  }
-}
-
-function keptBase(name: string): StoreCopy {
-  try {
-    return JSON.parse(local()?.getItem(baseKey(name)) ?? "null") as StoreCopy;
+    return JSON.parse(text ?? "null") as StoreCopy;
   } catch {
     return null;
   }
+};
+
+/** One page's unsaved edits: the store's value with them, and the copy they were made on. */
+interface Unsaved { key: string; baseKey: string; text: string; value: StoreCopy; base: StoreCopy }
+
+/** The unsaved edits every page of this browser left, oldest page first. */
+function unsaved(name: string): Unsaved[] {
+  const store = local();
+  if (!store) return [];
+  // Kept as one copy for the whole browser until December 2026: a flag, with the edits in the store's own copy.
+  const flag = `${name}:unsaved`;
+  const old = store.getItem(flag) === "1" ? [{ key: flag, baseKey: `${name}:base`, text: "1", value: parsed(store.getItem(name)), base: parsed(store.getItem(`${name}:base`)) }] : [];
+  const pages = Array.from({ length: store.length }, (_, index) => store.key(index) ?? "").filter((key) => key.startsWith(`${flag}:`)).map((key) => key.slice(flag.length + 1)).sort();
+  return [...old, ...pages.map((page) => {
+    const text = store.getItem(unsavedKey(name, page)) ?? "";
+    return { key: unsavedKey(name, page), baseKey: baseKey(name, page), text, value: parsed(text), base: parsed(store.getItem(baseKey(name, page))) };
+  })].filter((edits) => edits.value);
 }
 
-function isDirty(name: string) {
-  try {
-    return local()?.getItem(dirtyKey(name)) === "1";
-  } catch {
-    return false;
-  }
+const drop = (edits: Pick<Unsaved, "key" | "baseKey">) => {
+  local()?.removeItem(edits.key);
+  local()?.removeItem(edits.baseKey);
+};
+
+/** What this page has in localStorage as unsaved, per store. */
+const keeping = new Map<string, string>();
+
+function keep(name: string, value: string) {
+  if (!keeping.has(name)) put(baseKey(name), JSON.stringify(base.get(name) ?? null));
+  put(unsavedKey(name), value);
+  if (local()?.getItem(unsavedKey(name)) === value) keeping.set(name, value);
+  else letGo(name);
 }
+
+function letGo(name: string) {
+  keeping.delete(name);
+  drop({ key: unsavedKey(name), baseKey: baseKey(name) });
+}
+
+/** Another tab sent this page's edits (they are gone from localStorage): the next change is made on top of them. */
+function noticeSent(name: string) {
+  const text = keeping.get(name);
+  if (text === undefined || !local() || local()?.getItem(unsavedKey(name)) !== null) return;
+  base.set(name, parsed(text));
+  keeping.delete(name);
+}
+
+/** What the browser last saw on the server, with every page's unsaved edits, for when the server cannot be reached. */
+const withUnsaved = (name: string, copy: StoreCopy) => unsaved(name).reduce((data, edits) => mergeCopies(name, edits.base, edits.value!, data).data as StoreCopy, copy);
 
 const MAX_TRIES = 5;
 
 /**
- * Sends one save: this screen's changes, on top of what the server holds. When someone else saved
- * first it reads their copy and tries again. `then` says what the user sees after a clash.
+ * Sends this browser's changes, on top of what the server holds: this screen's (`value`), and what
+ * other pages left unsaved. When someone else saved first it reads their copy and tries again. `then`
+ * says what the user sees after a clash.
  */
-async function send(name: string, value: string, then = "Reload to see the latest."): Promise<void> {
-  const mine = JSON.parse(value) as Record<string, unknown>;
+async function send(name: string, value: string | null, then = "Reload to see the latest."): Promise<void> {
+  noticeSent(name);
+  const mine = value === null ? null : parsed(value);
+  const others = unsaved(name).filter((edits) => edits.key !== unsavedKey(name));
+  const all = [...others, ...(mine ? [{ key: unsavedKey(name), value: mine, base: base.get(name) ?? null }] : [])].sort((a, b) => (a.key < b.key ? -1 : 1));
   try {
     for (let tries = 0; tries < MAX_TRIES; tries += 1) {
       const held = server.get(name) ?? await api<{ version: number; data: StoreCopy }>(`/workspace-state/${name}`);
       server.set(name, held);
-      const { data, changed, clash } = mergeCopies(name, base.get(name) ?? null, mine, held.data);
-      if (changed) {
+      let data = held.data;
+      const merges = all.map((edits) => {
+        const merge = mergeCopies(name, edits.base, edits.value!, data);
+        data = merge.data;
+        return merge;
+      });
+      if (merges.some((merge) => merge.changed)) {
         try {
           server.set(name, await api<{ version: number; data: StoreCopy }>(`/workspace-state/${name}`, {
             method: "PUT",
@@ -183,26 +219,21 @@ async function send(name: string, value: string, then = "Reload to see the lates
           continue;
         }
       }
-      if (clash) toast.error(`Someone else changed this just now. ${then}`);
-      setBase(name, mine);
-      if (queued.has(name)) return;
-      setDirty(name, false);
+      if (merges.some((merge) => merge.clash)) toast.error(`Someone else changed this just now. ${then}`);
       // The server's copy has others' changes too, and keeps a customer's erased details out.
-      const saved = server.get(name)?.data;
-      if (canonical(saved) !== canonical(mine)) {
-        try {
-          local()?.setItem(name, JSON.stringify(saved));
-        } catch {
-          /* private mode: nothing was kept */
-        }
-      }
+      put(name, JSON.stringify(server.get(name)?.data));
+      // A tab still open may have added to its edits meanwhile: those stay, for the next save.
+      for (const edits of others) if (local()?.getItem(edits.key) === edits.text) drop(edits);
+      if (!mine) return;
+      base.set(name, mine);
+      const next = queued.get(name)?.value;
+      letGo(name);
+      if (next !== undefined) keep(name, next);
       return;
     }
   } catch {
-    /* The server could not be reached or refused: the edit is kept, for the next save or load. */
+    /* The server could not be reached or refused: the edits are kept, for the next save or load. */
   }
-  setDirty(name, true);
-  keepBase(name);
 }
 
 function flush(name: string) {
@@ -216,59 +247,51 @@ function flush(name: string) {
   void next.finally(() => { if (inflight.get(name) === next) inflight.delete(name); });
 }
 
-/** The store's stored value: the server copy when it is newer, or this browser's unsaved edits. */
+/** Drops this browser's copy of a store and every unsaved edit to it. */
+function forget(name: string) {
+  for (const edits of unsaved(name)) drop(edits);
+  local()?.removeItem(name);
+  letGo(name);
+}
+
+/** The store's stored value: the server's copy, with this browser's unsaved edits, which are sent first. */
 async function load(name: string): Promise<string | null> {
-  const cached = local()?.getItem(name) ?? null;
-  let doc: { version: number; data: StoreCopy };
+  const cached = parsed(local()?.getItem(name) ?? null);
+  const show = (copy: StoreCopy) => {
+    base.set(name, copy);
+    return copy && JSON.stringify(copy);
+  };
+  // Not this person's workspace: forget any copy this browser kept from before, and show nothing.
   if (!mayRead(await permissionsKnown, name)) {
-    // Not this person's workspace: forget any copy this browser kept from before, and show nothing.
-    try {
-      local()?.removeItem(name);
-      setDirty(name, false);
-    } catch {
-      /* private mode: nothing was kept */
-    }
+    forget(name);
     return null;
   }
+  let doc: { version: number; data: StoreCopy };
   try {
     doc = await api(`/workspace-state/${name}`);
   } catch (error) {
-    // Not this person's workspace: forget any copy this browser kept from before, and show nothing.
     if (error instanceof APIError && error.status === 403) {
-      try {
-        local()?.removeItem(name);
-        setDirty(name, false);
-      } catch {
-        /* private mode: nothing was kept */
-      }
+      forget(name);
       return null;
     }
-    base.set(name, isDirty(name) ? keptBase(name) : cached ? (JSON.parse(cached) as StoreCopy) : null);
-    return cached;
+    return show(withUnsaved(name, cached));
   }
   server.set(name, { version: doc.version, data: doc.data });
-  if (cached && (isDirty(name) || doc.data === null)) {
-    // Unsaved edits from before: send them now, on top of what others saved since.
-    base.set(name, isDirty(name) ? keptBase(name) : null);
-    await send(name, cached, "Showing the latest.");
-    const shown = local()?.getItem(name) ?? cached;
-    if (!isDirty(name)) base.set(name, JSON.parse(shown) as StoreCopy);
-    return shown;
+  // What only this browser has: edits from before, or a whole store the server never got.
+  const left = unsaved(name).length > 0;
+  if (left || (cached && !doc.data)) {
+    await send(name, left ? null : JSON.stringify(cached), "Showing the latest.");
+    const latest = server.get(name)?.data ?? doc.data;
+    if (!latest && !left) return JSON.stringify(cached);
+    return show(withUnsaved(name, latest));
   }
-  base.set(name, doc.data);
-  if (doc.data === null) return null;
-  const fresh = JSON.stringify(doc.data);
-  try {
-    local()?.setItem(name, fresh);
-  } catch {
-    /* private mode: the server copy is still used for this load */
-  }
-  return fresh;
+  if (doc.data) put(name, JSON.stringify(doc.data));
+  return show(doc.data);
 }
 
 /** True while any synced store holds edits the server has not taken yet. */
 export function hasUnsavedStores() {
-  return [...SYNCED_STORES].some((name) => isDirty(name) || queued.has(name));
+  return [...SYNCED_STORES].some((name) => queued.has(name) || unsaved(name).length > 0);
 }
 
 /**
@@ -277,14 +300,7 @@ export function hasUnsavedStores() {
  * to the other.
  */
 export function forgetStoreCopies() {
-  for (const name of SYNCED_STORES) {
-    try {
-      local()?.removeItem(name);
-      setDirty(name, false);
-    } catch {
-      /* private mode: nothing was kept */
-    }
-  }
+  for (const name of SYNCED_STORES) forget(name);
 }
 
 export const workspaceStorage: StateStorage = {
@@ -295,30 +311,20 @@ export const workspaceStorage: StateStorage = {
     return load(name).finally(() => loaded.add(name));
   },
   setItem: (name, value) => {
-    if (synced(name) && !loaded.has(name)) return;
-    try {
-      local()?.setItem(name, value);
-    } catch {
-      /* private mode: the value is kept in memory only */
-    }
-    if (!synced(name)) return;
+    if (!synced(name)) return put(name, value);
     // A change to a store this person may not change stays on this screen; the server would refuse it.
-    if (!mayWrite(granted, name)) return;
+    if (!loaded.has(name) || !mayWrite(granted, name)) return;
+    noticeSent(name);
+    const waiting = queued.get(name);
+    if (waiting) clearTimeout(waiting.timer);
     // While a save is on its way, going back to what was there before is a change to it.
     if (!inflight.has(name) && unchanged(name, value)) {
       // Nothing changed: drop any save waiting with an older value.
-      const waiting = queued.get(name);
-      if (waiting) clearTimeout(waiting.timer);
       queued.delete(name);
-      setDirty(name, false);
+      letGo(name);
       return;
     }
-    if (!isDirty(name)) {
-      setDirty(name, true);
-      keepBase(name);
-    }
-    const pending = queued.get(name);
-    if (pending) clearTimeout(pending.timer);
+    keep(name, value);
     queued.set(name, { value, timer: setTimeout(() => flush(name), DEBOUNCE_MS) });
   },
   removeItem: (name) => {
