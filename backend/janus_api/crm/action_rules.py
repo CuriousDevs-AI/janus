@@ -19,6 +19,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core import calendar as cal
+from janus_api.core.errors import ApiError
 from janus_api.crm import ai_actions as acts
 from janus_api.crm.analytics import CLOSED_DEAL_STAGES, LOST_LABELS
 from janus_api.crm.models import Contact, CrmWorkspace, Deal, Lead
@@ -34,6 +35,7 @@ CAN_DO = [
 ]
 CANT = "I can't do that yet. I can: " + "; ".join(CAN_DO) + "."
 PREPARED = "I've prepared this — approve to save it."
+PREPARED_ALL = "I've prepared these — approve each one to save it."
 QUESTION_LEFT = "I haven't answered your question: ask it again on its own."
 
 
@@ -49,6 +51,8 @@ class Plan:
     kind: str | None
     drafts: list[acts.Draft] = field(default_factory=list)
     needs: Needs | None = None
+    # The request names no lead or deal.
+    unnamed: bool = False
 
 
 def _norm(question: str) -> str:
@@ -79,6 +83,8 @@ CREATE = (
     r"(add|create|make|schedule|set( up)?|book|put|plan|fix|arrange|banao|bana do|bana de"
     r"|laga do|lagao|daal do|dal do|rakh do|rakho|yaad dila\w*)"
 )
+# "(Create a task to call her tomorrow and) a task to email her on Friday".
+A_TASK = r"(?:a|an|another|one more) (?:task|reminder|to-?do) (?:to|for)\b"
 TASK_IMPLICIT = re.compile(
     rf"\b{CREATE}\b.*\b(call|meeting|follow[\s-]?up|demo|visit)\b"
     r"|\b(call|phone|milna|meeting) (karna|karni|karo|kar lena) (hai|h)\b"
@@ -152,7 +158,7 @@ def kind_of(question: str) -> str | None:
         return "update_lead"
     if NEW_LEAD.search(q):
         return "create_lead"
-    if TASK_EXPLICIT.search(q) and re.search(rf"\b{CREATE}\b|remind me|yaad", q):
+    if TASK_EXPLICIT.search(q) and re.search(rf"\b{CREATE}\b|remind me|yaad|^{A_TASK}", q):
         return "create_task"
     if ASSIGN.search(q):
         return "assign_lead"
@@ -956,7 +962,8 @@ async def _choose(
         return found[0], None
     if not found:
         if not named:
-            return None, Plan(f"Tell me which {what} — by name, or as “lead #61”.", None)
+            tell = f"Tell me which {what} — by name, or as “lead #61”."
+            return None, Plan(tell, None, unnamed=True)
         theirs = None if REF.search(q) else await outside(db, asker, words, kinds)
         if theirs:
             return None, Plan(not_yours(theirs, named), None)
@@ -1131,21 +1138,154 @@ def _rec_ids(rec: acts.Rec) -> dict[str, int]:
 async def plan(db: AsyncSession, asker: acts.Asker, question: str) -> Plan | None:
     """Proposals for a request for sales work, or None when the request is a question. A question
     asked along with it ("when was that lead created? Also move it to Won") never decides the
-    kind of change, and is said to be unanswered."""
+    kind of change, and is said to be unanswered. Several changes are planned one by one."""
     kind = kind_of(question)
     if kind is None or asks_no_change(question):
         return None
     kind = kind_of(_keep(question, lambda part: not _asks(part))) or kind
-    made = await _plan(db, asker, question, kind)
+    changes = _requests(question)
+    made = (
+        await _plan_each(db, asker, changes)
+        if len(changes) > 1
+        else await _plan(db, asker, _without_asides(question), kind)
+    )
     if made.drafts and questions_in(question):
         made.text += " " + QUESTION_LEFT
     return made
+
+
+# The record a page adds to what is asked on it ("… (lead #61)").
+ON_RECORD = re.compile(r"\s*\((?:lead|deal|customer) #\d+\)\s*$")
+# A part that asks for something itself, against one that only goes on ("… and Ravi tomorrow").
+IMPERATIVE = re.compile(
+    r"^(?:(?:and|aur|then|please|pls|plz|kindly|can you|could you) )*"
+    rf"(?:{A_TASK}|(?:{CREATE}|log|note|move|mark|shift|push|change|update|assign|give|remind|tag"
+    r"|send|email|mail|call|ring|whatsapp|message|sms|delete|remove)\b)"
+)
+HINGLISH_VERB = re.compile(
+    r"\b(?:kar\w*|de do|dedo|daal\w*|laga\w*|bana\w*|bhej\w*|hata\w*|yaad dila\w*)\b"
+)
+FIELD_TO = re.compile(r"^(?:(?:her|his|their|its|the) )?(?:email|company|requirement)\b")
+NOTE_OPEN = re.compile(r":\s*\S")
+SAID_OF = re.compile(
+    r"\b(?:her|him|his|she|he|they|them|their|it|its|that|this|uska|uski|usko|uske|unka|unko"
+    r"|iska|iski|isko|iske)\b"
+)
+
+
+def _without_asides(question: str) -> str:
+    """How to word the reply is no part of a value to save."""
+    page = ON_RECORD.search(question)
+    said = question[: page.start()] if page else question
+    return _keep(said, lambda p: not _aside(p)) + (page.group() if page else "")
+
+
+def _requests(question: str) -> list[str]:
+    """The changes a message asks for, each in its own words. What only goes on from a change
+    stays with it: "remind me to call Meena and Ravi tomorrow", or the words of a note."""
+    page = ON_RECORD.search(question)
+    said = question[: page.start()] if page else question
+    found: list[str] = []
+    at = 0  # The end of what `found` holds, or -1 after a part left out of it.
+    end = 0
+    for part in [p for whole in _parts(said) for p in _split(THEN_DO, whole)]:
+        start = said.index(part, end)
+        end = start + len(part)
+        if _asks(part) or _aside(part):
+            at = -1
+            continue
+        q, kind, before = _norm(part), kind_of(part), kind_of(found[-1]) if found else None
+        in_note = before == "log_activity" and NOTE_OPEN.search(found[-1]) is not None
+        own = kind is not None and (
+            IMPERATIVE.search(q) is not None
+            if in_note
+            else IMPERATIVE.search(q) or HINGLISH_VERB.search(q) or kind == "log_activity"
+        )
+        if before == "create_task" and re.match(r"(?:call|e?mail|whatsapp|meet)\b", q):
+            part, own = f"create a task to {part}", True
+        elif before == "update_lead" and FIELD_TO.search(q):
+            part, own = f"set {part}", True
+        elif before == "move_stage" and _stage_words(q.partition(" to ")[2]) and not own:
+            part, own = f"move {part}", True
+        elif in_note and kind == "cant":
+            own = False  # "Log a call: interested, and send the quote" is all the note.
+        if found and not (before and own):
+            found[-1] += (said[at:start] if at >= 0 else " ") + part
+        else:
+            found.append(part)
+        at = end
+    return [p if REF.search(_norm(p)) or not page else p + page.group() for p in found]
+
+
+async def _plan_each(db: AsyncSession, asker: acts.Asker, changes: list[str]) -> Plan:
+    """One card for each change asked for, or why there is none. A change that names no record is
+    about the one named with it ("move the Gupta deal to Won and remind me to call them")."""
+    kinds = [kind_of(p) or "cant" for p in changes]
+    plans = [await _plan(db, asker, p, k) for p, k in zip(changes, kinds, strict=True)]
+
+    def ref(made: Plan) -> str | None:
+        payload = made.drafts[0].payload if made.drafts else {}
+        for key in ("deal_id", "lead_id"):
+            if payload.get(key):
+                return f"({key.removesuffix('_id')} #{payload[key]})"
+        return None
+
+    refs = [ref(made) for made in plans]
+    for i, (part, kind, made) in enumerate(zip(changes, kinds, plans, strict=True)):
+        q = _norm(part)
+        if refs[i] or made.needs or REF.search(q) or kind in ("cant", "create_lead"):
+            continue
+        to_do = bool(made.drafts) and not tokens(q)  # A task that names nobody.
+        if not (made.unnamed or to_do or (not made.drafts and SAID_OF.search(q))):
+            continue
+        near = next((r for r in (*refs[:i][::-1], *refs[i + 1 :]) if r), None)
+        if near:
+            plans[i] = await _plan(db, asker, f"{part} {near}", kind)
+        elif SAID_OF.search(q) and "create_lead" in kinds:
+            plans[i] = Plan("Ask for it again once the new lead is saved.", kind)
+
+    out = Plan("", next((k for k, made in zip(kinds, plans, strict=True) if made.drafts), kinds[0]))
+    said: list[str] = []
+    for part, made in zip(changes, plans, strict=True):
+        shown, why = ON_RECORD.sub("", part).strip(" .,"), made.text
+        draft = made.drafts[0] if made.drafts else None
+        if draft:
+            why = ""
+            try:
+                p = acts.validate(draft.kind, draft.payload, asker.tz)
+                await acts.check(db, asker, draft.kind, p)
+            except ApiError as error:
+                why = error.message
+            if len(out.drafts) == acts.MAX_PROPOSALS:
+                why = "Ask for it again on its own."
+        if draft is None or why:
+            said.append(f"Not prepared: “{shown}”. {why}")
+            out.needs = out.needs or made.needs
+            continue
+        if note := made.text.removeprefix(PREPARED).strip():
+            said.append(f"“{shown}”: {note}")
+        same = next((d for d in out.drafts if _same_lead(d, draft)), None)
+        if same:
+            same.payload |= draft.payload
+        else:
+            out.drafts.append(draft)
+    if out.drafts:
+        said.insert(0, PREPARED if len(out.drafts) == 1 else PREPARED_ALL)
+    out.text = " ".join(said)
+    return out
+
+
+def _same_lead(a: acts.Draft, b: acts.Draft) -> bool:
+    """Two values for one lead ("set her email to … and company to …") go on one card."""
+    return a.kind == b.kind == "update_lead" and a.payload["lead_id"] == b.payload["lead_id"]
 
 
 async def _plan(db: AsyncSession, asker: acts.Asker, question: str, kind: str) -> Plan:
     if kind == "cant":
         return Plan(CANT, None)
     q = _norm(question)
+    # It says which record, and is no part of a value or a note's words.
+    question = ON_RECORD.sub("", question)
     blocked = acts.may(asker, "assign_lead" if kind == "assign_lead" else "create_task")
     if blocked:
         return Plan(blocked, kind)

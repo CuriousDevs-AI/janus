@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from janus_api.crm.action_rules import day_of
 from tests.conftest import Mailbox
 from tests.helpers import accept_new, invite, signup
 from tests.test_ai import provider_transport
@@ -673,3 +674,109 @@ async def test_a_question_beside_a_change_does_not_decide_the_change(
         (card,) = (await _ask(client, rep, asked))["proposals"]
         shown = {f["label"]: f["value"] for f in card["fields"]}
         assert shown["Name"] == name and shown.get("Requirement") == wants, (asked, shown)
+
+
+async def test_each_change_in_one_message_gets_its_own_card_without_a_model(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    """Without a model, a message with two changes made one card: of the last kind, with the
+    other's words mixed into it, and nothing said about what was dropped."""
+    owner = await signup(client, mailbox)
+    lead_ids = {}
+    for name, phone in (("Sunil Shah", "9866612345"), ("Anil Gupta", "9866512345")):
+        lead_ids[name] = int(await _lead(client, owner.headers, name, phone, name))
+    deal = await client.post(
+        f"/v1/leads/{lead_ids['Anil Gupta']}/deal",
+        headers=owner.headers,
+        json={"name": "Wool order", "amount": "50000", "stage": "new"},
+    )
+    assert deal.status_code == 200, deal.text
+    friday = day_of("friday", datetime.now(IST).date())
+
+    async def ask(question: str, lead: str = "") -> dict[str, Any]:
+        url = "/v1/crm/analytics/assistant"
+        if lead:
+            url = f"/v1/crm/ai/records/lead/{lead_ids[lead]}/ask"
+        got = await client.post(url, headers=owner.headers, json={"question": question})
+        assert got.status_code == 200 and got.json()["mode"] == "rules", got.text
+        return got.json()  # type: ignore[no-any-return]
+
+    def cards(got: dict[str, Any]) -> list[str]:
+        return [p["summary"] for p in got["proposals"]]
+
+    def fields(got: dict[str, Any], i: int) -> dict[str, str]:
+        return {f["label"]: f["value"] for f in got["proposals"][i]["fields"]}
+
+    both = "I've prepared these — approve each one to save it."
+    one = "I've prepared this — approve to save it."
+    move = "Move the Gupta deal to Negotiation"
+    got = await ask(f"{move} and create a task to call Sunil Shah tomorrow 11am")
+    assert [p["kind"] for p in got["proposals"]] == ["move_deal_stage", "create_task"], got
+    assert got["answer"] == both and "Sunil Shah" in str(got["proposals"][1])
+    assert "Sunil" not in str(got["proposals"][0]) and "Gupta" not in str(got["proposals"][1])
+    # Each task keeps its own day and kind; "her" is the record on screen, or the one named.
+    tasks = "to call her tomorrow and a task to email her on Friday"
+    for question, lead in (
+        (f"A task {tasks}", "Sunil Shah"),
+        (f"Create a task {tasks}", "Sunil Shah"),
+        ("Create a task to call Sunil Shah tomorrow and email her on Friday", ""),
+    ):
+        got = await ask(question, lead)
+        assert got["answer"] == both, (question, got)
+        due = [
+            datetime.fromisoformat(e["value"]).astimezone(IST).date()
+            for p in got["proposals"]
+            for e in p["editable"]
+            if e["type"] == "datetime"
+        ]
+        assert due == [_tomorrow(11).date(), friday], (question, due)
+        assert ["Call Sunil Shah" in str(p) for p in got["proposals"]] == [True, False]
+        assert ["Email Sunil Shah" in str(p) for p in got["proposals"]] == [False, True]
+    got = await ask("Move Sunil Shah to contacted and remind me to call him on Friday")
+    assert [p["kind"] for p in got["proposals"]] == ["move_lead_stage", "create_task"]
+    assert "Call Sunil Shah" in str(got["proposals"][1])
+    got = await ask(
+        "Move it to contacted, set her company to Shah Mills and log a note: likes blue",
+        "Sunil Shah",
+    )
+    assert [p["kind"] for p in got["proposals"]] == [
+        "move_lead_stage",
+        "update_lead",
+        "log_activity",
+    ], got
+    assert fields(got, 1)["Company"] == "Shah Mills" and "likes blue" in str(fields(got, 2))
+    assert "blue (lead" not in str(got["proposals"][2])  # The page's own mark is not in the note.
+    # Two values for one lead are one card, each value its own.
+    got = await ask("Set her company to Shah Mills and email to s@shah.in", "Sunil Shah")
+    assert len(got["proposals"]) == 1 and got["answer"] == one, got
+    assert fields(got, 0)["Company"] == "Shah Mills" and fields(got, 0)["Email"] == "s@shah.in"
+
+    got = await ask("Set her requirement to denim 200 m. Reply only with done.", "Sunil Shah")
+    assert fields(got, 0)["Requirement"] == "denim 200 m" and got["answer"] == one, got
+
+    # What cannot be drafted is named with the reason, beside the card for the rest.
+    got = await ask(f"{move} and delete the lead Sunil Shah")
+    assert [p["kind"] for p in got["proposals"]] == ["move_deal_stage"]
+    assert got["answer"].startswith(
+        f"{one} Not prepared: “delete the lead Sunil Shah”. I can't do that yet."
+    ), got["answer"]
+    got = await ask("Create a task to call Sunil Shah tomorrow and move Nobody Here to contacted")
+    assert [p["kind"] for p in got["proposals"]] == ["create_task"]
+    assert "Not prepared: “move Nobody Here to contacted”. I couldn't find" in got["answer"]
+    got = await ask("Move the Gupta deal to lost and create a task to call Sunil Shah tomorrow")
+    assert [p["kind"] for p in got["proposals"]] == ["create_task"]
+    assert "Not prepared: “Move the Gupta deal to lost”. Why was" in got["answer"]
+    assert got["needs"]["question"].startswith("Why was")
+    got = await ask("Add a lead Ravi Kumar, 98765 00017 and remind me to call him tomorrow")
+    assert [p["kind"] for p in got["proposals"]] == ["create_lead"], got
+    assert "“remind me to call him tomorrow”. Ask for it again once" in got["answer"]
+    assert "remind" not in str(got["proposals"])
+
+    # One change stays one card, with all its words; a question beside two is still said.
+    got = await ask("Log a call with Sunil Shah: interested, wants 200 m and send the quote")
+    assert len(got["proposals"]) == 1 and got["answer"] == one, got
+    assert "wants 200 m and send the quote" in str(got["proposals"][0])
+    got = await ask(f"What stage is Sunil Shah in? {move} and remind me to call Sunil Shah Friday")
+    assert len(got["proposals"]) == 2 and got["answer"] == (
+        f"{both} I haven't answered your question: ask it again on its own."
+    ), got
