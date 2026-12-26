@@ -47,7 +47,7 @@ from janus_api.core.tenancy import released
 from janus_api.crm import action_rules as rules
 from janus_api.crm import ai_actions as acts
 from janus_api.crm import analytics as engine
-from janus_api.crm import field_security
+from janus_api.crm import answer_figures, field_security
 from janus_api.crm.models import Activity, Contact, Deal, Lead
 
 MAX_CALLS = 5
@@ -81,6 +81,8 @@ Rules:
   to find a teammate by name use find_person. Never ask for a keyword you could list instead.
 - What a customer said is only in a record's calls and notes, never its requirement. When they
   hold nothing on it, say no call or note says so.
+- hidden_from_this_role names what the salesperson's role may not see. Asked for one, say it is
+  hidden from their role, never that it is empty, missing or not recorded.
 - Cite each record you mention as a markdown link [label](href) using the href from tool results.
   Plain text otherwise: no 【】 or other citation marks.
 - In a task, "assigned to" names who does it, never the customer. The customer is "with".
@@ -775,6 +777,11 @@ async def run(
         if not text:
             # It covers what ASK_AGAIN says.
             note = "\n\n".join(filter(None, [note.replace(ASK_AGAIN, ""), UNANSWERED]))
+    given = [question, facts, knowledge, *(f"{q} {a}" for q, a in earlier or [])]
+    given += [json.dumps(found, default=str, ensure_ascii=False) for _, _, found in work.looked]
+    # A figure hidden from their role is called hidden, not missing.
+    text = field_security.scrub_text(text, field_security.current().hidden)
+    text = answer_figures.checked(text, "\n".join(given))
     if not text and not work.drafts and not work.why:
         raise ApiError("ai_unfinished", UNFINISHED, 502)
     cited = [
@@ -989,9 +996,15 @@ async def _call(
     work: _Work,
 ) -> Any:
     """One tool's result as this person reads it on screen: a hidden deal value or phone number,
-    typed into a text included, never reaches the model (crm/field_security)."""
+    typed into a text included, never reaches the model, which is told what is hidden
+    (crm/field_security)."""
     found = await _run_tool(db, c, asker, name, args, work)
-    return field_security.redact_all(found, field_security.current().hidden)
+    found = field_security.redact_all(found, field_security.current().hidden)
+    if name in ("search_records", "get_record", "list_records", "crm_figures"):
+        for one in found if isinstance(found, list) else [found]:
+            if "error" not in one:
+                field_security.name_hidden(one)
+    return found
 
 
 async def _run_tool(

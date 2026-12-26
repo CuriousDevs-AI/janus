@@ -549,7 +549,7 @@ async def test_a_question_reads_the_email_and_phone_the_asker_may_see(
     assert "hidden_from_this_role" not in read[0]
     assert "meena@example.com" in await ask()
     assert '"email": "meena@example.com"' in sent[0] and '"phone": "+919876500221"' in sent[0]
-    assert "hidden_from_this_role" not in sent[0]
+    assert '"hidden_from_this_role"' not in sent[0]
     # The brief has no use for them, so they are not sent for it.
     sent.clear()
     assert (await client.post(f"{record}/brief", headers=rep)).status_code == 200
@@ -632,7 +632,7 @@ async def test_text_of_the_record_reaches_the_model_as_the_asker_reads_it(
 
     def respond(request: httpx.Request) -> httpx.Response:
         sent.append(request.content.decode())
-        return replies.pop(0) if replies else _said("Meena can be reached on 98111 00012.")
+        return replies.pop(0) if replies else _said("Meena can be reached on 98111 00010.")
 
     provider_transport(monkeypatch, respond)
     await _key(client, owner)
@@ -675,9 +675,11 @@ async def test_text_of_the_record_reaches_the_model_as_the_asker_reads_it(
 
     # A role that may see them: they are there, the ones cut short as far as they go.
     seen = await everything()
-    for n in (1, 2, 4, 6, 8, 10, 11, 12):
+    for n in (1, 2, 4, 6, 8, 10, 11):
         assert f"98111{n:05d}" in seen, n
-    assert "meena.2@private.in" in seen and "hidden" not in seen
+    assert "Meenacanbereachedon9811100010" in seen  # An earlier turn's answer.
+    assert "meena.2@private.in" in seen
+    assert not any(gone in seen for gone in ("(phonehidden)", "(emailhidden)", '"hidden_from'))
 
     listed = (await client.get("/v1/field-access", headers=owner.headers)).json()
     agent = next(r["id"] for r in listed["roles"] if r["name"] == "agent")
@@ -837,3 +839,117 @@ async def test_the_assistant_reads_the_calls_and_notes_the_asker_may_see(
     found = await opened("lead", lead["id"])
     assert found["calls"][0]["note"].endswith("Ring (phone hidden).")
     assert not any("by" in row for row in (*found["calls"], *found["notes"]))
+
+
+def test_a_phone_or_email_in_an_answer_is_the_one_the_model_was_given() -> None:
+    from janus_api.crm.answer_figures import checked
+
+    given = (
+        'phone": "+919877777384", "email": "qa.r7a.meena.rao@example.com", requirement: "80 m,'
+        ' call her assistant on 98111 31089", order 9000000001, second lead "+919811131090",'
+        ' note "Numbers:\\n98333 00044 98444 00055"'
+    )
+    no_number = "(number left out: it is not in the record)"
+    no_email = "(email left out: it is not in the record)"
+    for answer, shown in (
+        # Live, 27 Dec 2026: a digit of the record's number was lost.
+        (
+            "email **qa.r7a.meena.rao@example.com** — mobile **+91 98777 7384**.",
+            "email **qa.r7a.meena.rao@example.com** — mobile **+919877777384**.",
+        ),
+        ("Call +91 98777 77384 or 9811131089.", None),
+        ("Call 98111\u201131089.", "Call 98111-31089."),
+        ("Mobile 09877777394", "Mobile +919877777384"),
+        # Near two numbers, or none: which one is not guessed.
+        ("Mobile 9811131080", f"Mobile {no_number}"),
+        ("Mobile 98222 00011", f"Mobile {no_number}"),
+        ("Write to qa.r7a.meena.ra@example.com.", "Write to qa.r7a.meena.rao@example.com."),
+        ("Two: 9811131089 9877777384", None),
+        ("Ask for 98333 00044 or 98444 00055", None),
+        ("Write to someone@else.in", f"Write to {no_email}"),
+        # Nothing else is a phone: amounts, dates, sizes, ids.
+        ("₹9,87,65,432 on 2026-12-26 23:32 for lead #9876543", None),
+        ("Order 9000000001, sizes 80 100 125 150 mm, [lead](/leads/9812345678)", None),
+    ):
+        assert checked(answer, given) == (shown or answer), answer
+
+
+async def test_every_field_hidden_from_the_asker_is_named_as_hidden(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    admin_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hidden deal value was taken out of what the assistant reads without a word, and it said
+    that the value was empty."""
+    owner, rep, _rep_id, _priya, _ = await _world(client, mailbox, admin_engine)
+    lead = await _lead(client, rep, "Farah Khan", "9876500224")
+    made = await client.post(
+        f"/v1/leads/{lead['id']}/deal",
+        headers=rep,
+        json={"name": "Linen order", "amount": "475000", "stage": "new"},
+    )
+    assert made.status_code == 200, made.text
+    deal_id = int(made.json()["id"])
+    read: list[Any] = []
+    system: list[str] = []
+    replies: list[httpx.Response] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        system.append(messages[0]["content"])
+        read.extend(json.loads(m["content"])["data"] for m in messages if m["role"] == "tool")
+        return replies.pop(0) if replies else _said("Her mobile is +91 98765 0022.")
+
+    provider_transport(monkeypatch, respond)
+    await _key(client, owner)
+
+    async def ask(url: str, question: str, *script: httpx.Response) -> str:
+        read.clear()
+        system.clear()
+        replies[:] = list(script)
+        got = await client.post(url, headers=rep, json={"question": question})
+        assert got.status_code == 200 and not replies, got.text
+        return str(got.json()["answer"])
+
+    chat = "/v1/crm/analytics/assistant"
+    looks = (
+        _tool_call("get_record", {"kind": "deal", "id": deal_id}, 1),
+        _tool_call("search_records", {"query": "Farah"}, 2),
+        _tool_call("list_records", {"kind": "deal"}, 3),
+        _tool_call("crm_figures", {"measure": "pipeline"}, 4),
+    )
+    # Seen by this role: nothing is named, and the number is put right from the record.
+    answer = await ask(chat, "What is her deal worth?", *looks)
+    assert answer == "Her mobile is +919876500224."
+    assert '"hidden_from_this_role"' not in json.dumps([read, system])
+    assert "475000.00" in json.dumps(read)
+
+    listed = (await client.get("/v1/field-access", headers=owner.headers)).json()
+    agent = next(r["id"] for r in listed["roles"] if r["name"] == "agent")
+    for fields, named in (
+        (["amount"], ["amount (deal value)"]),
+        (
+            ["amount", "discount", "phone", "email", "gstin", "address", "score", "owner"],
+            [
+                *("address", "amount (deal value)", "discount", "email", "gstin", "owner"),
+                *("phone", "score"),
+            ],
+        ),
+    ):
+        rules = {"fields": dict.fromkeys(fields, "hidden")}
+        put = await client.put(f"/v1/field-access/{agent}", headers=owner.headers, json=rules)
+        assert put.status_code == 200, put.text
+        await ask(chat, "What is her deal worth?", *looks)
+        for found in read[-4:]:
+            one = found[0] if isinstance(found, list) else found
+            assert one["hidden_from_this_role"] == named, found
+        # So does the record a message names, and every page that has the record's own AI.
+        line = f'"hidden_from_this_role": {json.dumps(named)}'
+        await ask(chat, "What is the value of the deal Linen order?")
+        assert line in system[0]
+        for path in (f"lead/{lead['id']}", f"deal/{deal_id}", f"customer/{lead['customerId']}"):
+            await ask(f"{BASE}/{path}/ask", "What is the deal worth?")
+            assert line in system[0], path
+            assert "475000" not in system[0]
+        assert "never that it is empty" in system[0]

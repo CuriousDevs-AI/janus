@@ -609,15 +609,23 @@ def redact_keys(data: Any, hidden: frozenset[str]) -> Any:
     return _redact(data, frozenset(names))
 
 
+def name_hidden(data: dict[str, Any]) -> dict[str, Any]:
+    """`data` for the model, naming every field hidden from the asker's role. Taken out without a
+    word, a hidden deal value read as an empty one."""
+    hidden = [f for f in FIELDS if f.key in current().hidden]
+    if hidden:
+        data["hidden_from_this_role"] = sorted(
+            f.key if f.key in f.label.casefold() else f"{f.key} ({f.label.casefold()})"
+            for f in hidden
+        )
+    return data
+
+
 def reach_of(email: str | None, phone: str | None) -> dict[str, Any]:
-    """A customer's email and phone for the model, as the asker may see them. A hidden one is
-    named as hidden, so the model does not say the customer has none."""
-    hidden = current().hidden
+    """A customer's email and phone for the model, as the asker may see them, and what else of
+    the record is hidden from them."""
     reach = {"email": email or None, "phone": phone or None}
-    out: dict[str, Any] = redact_keys(reach, hidden)
-    if kept_back := sorted(hidden & reach.keys()):
-        out["hidden_from_this_role"] = kept_back
-    return out
+    return name_hidden(redact_keys(reach, current().hidden))
 
 
 def redact_all(data: Any, hidden: frozenset[str]) -> Any:
