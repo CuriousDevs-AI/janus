@@ -200,7 +200,8 @@ async def chat_suggest(conversation_id: Identifier, actor: Sender, db: Db) -> sc
     """A suggested reply grounded in the company's knowledge and catalogue, with the sources it
     used. It only fills the agent's reply box; it is never sent by itself."""
     thread = await chats.get_conversation(db, actor, conversation_id)
-    text, sources = await assist.suggest_with_sources(db, thread)
+    hidden = await chats.hidden_from(db, actor)
+    text, sources = await assist.suggest_with_sources(db, thread, hidden)
     # Read by the agent before it is sent: as the chat itself reads for them.
     suggested = schemas.SuggestOut(text=text, sources=sources)
-    return chats.as_read(suggested, await chats.hidden_from(db, actor))
+    return chats.as_read(suggested, hidden)

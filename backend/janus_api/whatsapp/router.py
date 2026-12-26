@@ -188,8 +188,9 @@ async def typing(conversation_id: Identifier, actor: Sender, db: Db) -> Response
 async def ai_summary(conversation_id: Identifier, actor: Reader, db: Db) -> schemas.AiText:
     """A short summary of the chat for a hand-over (save it as a note if useful)."""
     thread = await service.get_conversation(db, actor, conversation_id)
-    text = await assist.summarize(db, thread)
-    return service.as_read(schemas.AiText(text=text), await service.hidden_from(db, actor))
+    hidden = await service.hidden_from(db, actor)
+    text = await assist.summarize(db, thread, hidden)
+    return service.as_read(schemas.AiText(text=text), hidden)
 
 
 @router.get("/whatsapp/usage", response_model=schemas.UsageOut)

@@ -375,3 +375,120 @@ async def test_a_chat_workflow_reads_the_customer_as_the_runner_sees_them(
         await client.get(f"/v1/business/automations/{dialled}/runs", headers=manager)
     ).json()
     assert refused["steps"][0]["error"]["code"] == "field_hidden", refused
+
+
+async def test_ai_reads_the_chat_as_the_person_it_helps_does(
+    number: Number, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phone, Email and Deal value hidden from a role reach neither the model nor the answer, for a
+    suggestion, a summary and a summary note a workflow saves; the Owner's keep them, and the note
+    the Owner's workflow saves still reads without them for the manager."""
+    client, owner = number.client, number.owner
+    manager = await accept_new(
+        client, await invite(client, mailbox, owner, "arjun@example.com", "manager")
+    )
+    roles = (await client.get("/v1/field-access", headers=owner.headers)).json()["roles"]
+    role = next(r["id"] for r in roles if r["name"] == "manager")
+    fields = {"phone": "hidden", "email": "hidden", "amount": "hidden"}
+    saved = await client.put(
+        f"/v1/field-access/{role}", headers=owner.headers, json={"fields": fields}
+    )
+    assert saved.status_code == 200, saved.text
+    fact = await client.post(
+        "/v1/knowledge/sources/fact",
+        headers=owner.headers,
+        json={"answer": "For chairs call the store on 98111 77705."},
+    )
+    assert fact.status_code == 201, fact.text
+
+    await number.customer_says("919800001011", "Price of chairs? Mail buyer@example.org")
+    # The number starts just before a long message is cut.
+    await number.customer_says("919800001011", "x" * 1490 + " 98111 77704 is mine")
+    chat = await number.chat(owner.headers, "919800001011")
+    row = await number.sql(
+        "SELECT lead_id FROM whatsapp_conversations WHERE id = :c", c=int(chat["id"])
+    )
+    await number.sql(
+        "UPDATE leads SET owner_id = NULL, requirement = 'Chairs, ring 98111 77702' WHERE id = :l",
+        l=row.lead_id,
+    )
+    await number.sql(
+        "UPDATE contacts SET name = 'Ravi 98111 77703'"
+        " WHERE id = (SELECT contact_id FROM leads WHERE id = :l)",
+        l=row.lead_id,
+    )
+    await number.sql(
+        "INSERT INTO deals (tenant_id, crm_id, lead_id, name, amount, stage, version, lost_reason)"
+        " SELECT tenant_id, crm_id, id, 'Chairs 98111 77706', 450000, 'negotiation', 1, ''"
+        " FROM leads WHERE id = :l",
+        l=row.lead_id,
+    )
+
+    seen: list[str] = []
+    asked: list[str] = []
+
+    async def fake_provider(db: Any) -> str:
+        return "openai"
+
+    async def fake_converse(
+        db: Any, provider: str, system: str, turns: list[tuple[str, str]], **kw: Any
+    ) -> SimpleNamespace:
+        seen.append(system + turns[-1][1])
+        return SimpleNamespace(text="- Deal of ₹4,50,000.00, ring 98111 77702")
+
+    search = assist.retrieve.search
+
+    async def spy_search(db: Any, question: str, **kw: Any) -> Any:
+        asked.append(question)
+        return await search(db, question, **kw)
+
+    monkeypatch.setattr(assist, "_provider", fake_provider)
+    monkeypatch.setattr(assist.ai, "converse", fake_converse)
+    monkeypatch.setattr(assist.retrieve, "search", spy_search)
+    paths = (
+        f"/v1/knowledge/chats/{chat['id']}/suggest",
+        f"/v1/whatsapp/conversations/{chat['id']}/ai/summary",
+    )
+    for path in paths:
+        full = await client.post(path, headers=owner.headers)
+        assert full.status_code == 200, full.text
+        for value in ("77702", "77703", "77706", "buyer@example.org", "4,50,000"):
+            assert value in seen[-1], value
+        masked = await client.post(path, headers=manager)
+        assert masked.status_code == 200, masked.text
+        for value in ("98111", "7770", "buyer@example.org", "4,50,000"):
+            assert value not in seen[-1], value
+            assert value not in masked.text
+        assert "What they asked for: Chairs, ring (phone hidden)" in seen[-1]
+        assert "value ₹ (hidden)" in seen[-1]
+    assert "call the store on (phone hidden)" in seen[1]
+    assert "buyer@" in asked[0] and "buyer@" not in asked[1]
+
+    # A summary saved by a workflow is written from what the person it acts as sees.
+    notes = {}
+    for runner in (manager, owner.headers):
+        made = await client.post(
+            "/v1/business/automations",
+            headers=runner,
+            json={
+                "name": f"Sum {len(notes)}",
+                "trigger": {"type": "chat_message", "keyword": f"sum{len(notes)}"},
+                "actions": [
+                    {"id": "s", "module": "crm_sales", "action": "summarize_chat", "config": {}}
+                ],
+                "requiresApproval": False,
+            },
+        )
+        assert made.status_code == 201, made.text
+        on = await client.post(f"/v1/business/automations/{made.json()['id']}/on", headers=runner)
+        assert on.status_code == 200, on.text
+        await number.customer_says("919800001011", f"sum{len(notes)}")
+        assert await _run_all(number) == 1
+        notes[len(notes)] = seen[-1]
+    assert "98111" not in notes[0] and "4,50,000" not in notes[0]
+    assert "77702" in notes[1] and "4,50,000" in notes[1]
+    for reader, shown in ((owner.headers, True), (manager, False)):
+        rows = await number.timeline(reader, chat["id"])
+        last = [r["body"] for r in rows if r["direction"] == "note"][-1]
+        assert ("4,50,000" in last and "77702" in last) is shown
+        assert ("(phone hidden)" in last and "₹ (hidden)" in last) is not shown

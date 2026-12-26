@@ -194,10 +194,14 @@ async def run_step(
         await db.flush()
         return {"detail": "Closed the chat", "output": {"chatId": thread.id}}
     if action == "summarize_chat":
+        from janus_api.crm import field_security
         from janus_api.whatsapp import assist
 
+        # Read by everyone on the chat: written from what the person the run acts as sees, like a
+        # note's own text, and shown to each reader without what their role hides.
+        hidden = await field_security.hidden_for(db, tenant_id, user_id)
         try:
-            summary = await assist.summarize(db, thread)
+            summary = await assist.summarize(db, thread, hidden)
         except ApiError as error:
             raise ChatStepError(error.code, error.message) from error
         db.add(
