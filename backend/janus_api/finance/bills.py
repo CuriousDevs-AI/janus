@@ -20,6 +20,7 @@ from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.finance.models import FinanceBill, FinanceBillPayment
+from janus_api.finance.numbers import next_in_series
 from janus_api.operations import service as operations
 from janus_api.rules.service import ensure_open, rules_for
 
@@ -300,12 +301,10 @@ async def record_bill(
                 422,
             )
     await ensure_open(db, tenant_id, data.bill_date)
-    count = await db.scalar(
-        select(func.count()).select_from(FinanceBill).where(FinanceBill.tenant_id == tenant_id)
-    )
+    number = await next_in_series(db, tenant_id, FinanceBill, "BILL", 101)
     row = FinanceBill(
         tenant_id=tenant_id,
-        number=f"BILL-{data.bill_date.year}-{101 + (count or 0):04d}",
+        number=f"BILL-{data.bill_date.year}-{number:04d}",
         vendor=data.vendor.strip(),
         vendor_bill_no=data.vendor_bill_no.strip(),
         bill_date=data.bill_date,

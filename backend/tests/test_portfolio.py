@@ -2947,6 +2947,48 @@ async def test_an_opening_balance_can_be_corrected_or_removed_until_it_is_settle
     assert stray.status_code == 404
 
 
+async def test_a_removed_opening_balance_does_not_stop_the_next_number(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """Bills and opening balances are numbered after the highest number used, not their count,
+    which goes down when an opening balance is removed (T-business-management-114)."""
+    owner = await signup(client, mailbox)
+    today = today_ist().isoformat()
+    url = f"/v1/portfolio/companies/{owner.tenant_id}/opening-balances"
+
+    async def opening(*names: str) -> list[dict[str, Any]]:
+        rows = [{"name": name, "amount": "2000"} for name in names]
+        body = {"asOf": today, "customers": rows, "suppliers": rows}
+        made = await client.post(url, headers=owner.headers, json=body)
+        assert made.status_code < 300, made.text
+        return (await client.get(url, headers=owner.headers)).json()
+
+    async def bill(key: str) -> str:
+        made = await client.post(
+            "/v1/finance/bills",
+            headers={**owner.headers, "Idempotency-Key": key},
+            json={
+                "vendor": "Pune Retail",
+                "vendor_bill_no": key,
+                "bill_date": today,
+                "due_date": today,
+                "amount_paise": 30000,
+            },
+        )
+        assert made.status_code == 201, made.text
+        return made.json()["number"]
+
+    listed = await opening("Surat Yarn Co", "Ravi Traders")
+    first = await bill("b-1")
+    for row in listed:
+        if row["name"] == "Surat Yarn Co":
+            gone = await client.delete(f"{url}/{row['id']}", headers=owner.headers)
+            assert gone.status_code == 204, gone.text
+    second = await bill("b-2")
+    assert int(second[-4:]) == int(first[-4:]) + 1
+    assert len(await opening("Kavita Stores")) == 4
+
+
 async def test_one_link_accepts_every_company_a_portfolio_share_covered(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

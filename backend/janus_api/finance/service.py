@@ -27,6 +27,7 @@ from janus_api.finance.models import (
     FinancePayment,
     FinancePayrollPosting,
 )
+from janus_api.finance.numbers import next_in_series
 
 # What a project holds on its budget line, moved with its plan (projects/effort, projects/router).
 from janus_api.finance.project_budget import BudgetedProject as BudgetedProject
@@ -76,12 +77,10 @@ async def record_bill(
     if due_date < bill_date:
         due_date = bill_date
     await ensure_open(db, tenant_id, bill_date)
-    count = await db.scalar(
-        select(func.count()).select_from(FinanceBill).where(FinanceBill.tenant_id == tenant_id)
-    )
+    number = await next_in_series(db, tenant_id, FinanceBill, "BILL", 101)
     row = FinanceBill(
         tenant_id=tenant_id,
-        number=f"BILL-{bill_date.year}-{101 + (count or 0):04d}",
+        number=f"BILL-{bill_date.year}-{number:04d}",
         vendor=vendor.strip()[:160],
         vendor_bill_no=vendor_bill_no.strip()[:80],
         bill_date=bill_date,
@@ -344,17 +343,14 @@ async def record_openings(
                 select(model.id).where(model.tenant_id == tenant_id, model.idempotency_key == key)
             ):
                 continue
-            count = await db.scalar(
-                select(func.count())
-                .select_from(model)
-                .where(model.tenant_id == tenant_id, model.opening.is_(True))
-            )
+            series = "OB" if kind == "customer" else "OBB"
+            number = await next_in_series(db, tenant_id, model, series, 1)
             due = max(row.due, as_of)
             if kind == "customer":
                 db.add(
                     FinanceInvoice(
                         tenant_id=tenant_id,
-                        number=f"OB-{as_of.year}-{1 + (count or 0):04d}",
+                        number=f"{series}-{as_of.year}-{number:04d}",
                         customer=name,
                         customer_company=name,
                         invoice_date=as_of,
@@ -376,7 +372,7 @@ async def record_openings(
                 db.add(
                     FinanceBill(
                         tenant_id=tenant_id,
-                        number=f"OBB-{as_of.year}-{1 + (count or 0):04d}",
+                        number=f"{series}-{as_of.year}-{number:04d}",
                         vendor=name,
                         vendor_bill_no="Opening balance",
                         bill_date=as_of,
