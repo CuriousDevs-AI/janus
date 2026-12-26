@@ -292,7 +292,8 @@ READ_TOOLS = [
     ),
     _tool(
         "get_record",
-        "One lead or deal the salesperson can see, with its stage, owner and next steps.",
+        "One lead or deal the salesperson can see, with its stage, owner, next steps and the"
+        " customer's email and phone.",
         {
             "type": "object",
             "properties": {
@@ -576,6 +577,7 @@ async def _record(db: AsyncSession, asker: acts.Asker, kind: str, rid: int) -> d
     if contact is not None:
         out["customer"] = contact.name
         out["company"] = contact.company
+        out |= field_security.reach_of(contact.email, contact.phone_e164)
     out["ownerId"] = rec.owner_id
     if rec.kind == "deal":
         out["stages"] = [k for k, _ in await acts.deal_stages(db, asker.tenant_id, rec.crm_id)]

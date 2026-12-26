@@ -609,6 +609,17 @@ def redact_keys(data: Any, hidden: frozenset[str]) -> Any:
     return _redact(data, frozenset(names))
 
 
+def reach_of(email: str | None, phone: str | None) -> dict[str, Any]:
+    """A customer's email and phone for the model, as the asker may see them. A hidden one is
+    named as hidden, so the model does not say the customer has none."""
+    hidden = current().hidden
+    reach = {"email": email or None, "phone": phone or None}
+    out: dict[str, Any] = redact_keys(reach, hidden)
+    if kept_back := sorted(hidden & reach.keys()):
+        out["hidden_from_this_role"] = kept_back
+    return out
+
+
 def redact_all(data: Any, hidden: frozenset[str]) -> Any:
     """`data` sent out of Janus for someone (webhooks, a workflow's values): without the keys that
     carry a hidden field, and with hidden figures taken out of every text in it, as their own

@@ -1519,12 +1519,7 @@ def pinned(f: Facts) -> str:
         f" {json.dumps(ids)}. Use these ids for any proposal about it."
     )
     data = facts_data(f)
-    reach = {"email": f.contact.email or None, "phone": f.contact.phone_e164 or None}
-    hidden = field_security.current().hidden
-    data["customer"] |= field_security.redact_keys(reach, hidden)
-    if kept_back := sorted(hidden & reach.keys()):
-        # Said to be hidden, so the model does not say the customer has none.
-        data["customer"]["hidden_from_this_role"] = kept_back
+    data["customer"] |= field_security.reach_of(f.contact.email, f.contact.phone_e164)
     return head + "\n" + json.dumps(data, ensure_ascii=False)
 
 

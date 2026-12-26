@@ -506,10 +506,16 @@ async def test_a_question_reads_the_email_and_phone_the_asker_may_see(
         json={"name": "Meena Rao", "phone": "9876500221", "email": "meena@example.com"},
     )
     assert made.status_code == 201, made.text
+    lead_id = int(made.json()["id"])
     sent: list[str] = []
+    replies: list[httpx.Response] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        sent.append(json.loads(request.content)["messages"][0]["content"])
+        messages = json.loads(request.content)["messages"]
+        sent.append(messages[0]["content"])
+        read.extend(m["content"] for m in messages if m["role"] == "tool")
+        if replies:
+            return replies.pop(0)
         return _said("Her email is meena@example.com and her phone is +919876500221.")
 
     provider_transport(monkeypatch, respond)
@@ -524,6 +530,23 @@ async def test_a_question_reads_the_email_and_phone_the_asker_may_see(
         assert got.status_code == 200, got.text
         return str(got.json()["answer"])
 
+    read: list[str] = []
+
+    async def in_chat() -> str:
+        """The CRM assistant, which finds the lead by name and opens it."""
+        read.clear()
+        replies.append(_tool_call("get_record", {"kind": "lead", "id": lead_id}, 1))
+        got = await client.post(
+            "/v1/crm/analytics/assistant",
+            headers=rep,
+            json={"question": "What is the email and mobile number of Meena Rao?"},
+        )
+        assert got.status_code == 200 and got.json()["mode"] == "ai", got.text
+        return str(got.json()["answer"])
+
+    assert "meena@example.com" in await in_chat()
+    assert '"email": "meena@example.com"' in read[0] and '"phone": "+919876500221"' in read[0]
+    assert "hidden_from_this_role" not in read[0]
     assert "meena@example.com" in await ask()
     assert '"email": "meena@example.com"' in sent[0] and '"phone": "+919876500221"' in sent[0]
     assert "hidden_from_this_role" not in sent[0]
@@ -542,3 +565,10 @@ async def test_a_question_reads_the_email_and_phone_the_asker_may_see(
     assert "meena@example.com" not in answer and "9876500221" not in answer, answer
     assert "meena@example.com" not in sent[0] and "9876500221" not in sent[0]
     assert '"hidden_from_this_role": ["email", "phone"]' in sent[0]
+    sent.clear()
+    answer = await in_chat()
+    assert "meena@example.com" not in answer and "9876500221" not in answer, answer
+    assert '"hidden_from_this_role": ["email", "phone"]' in read[0]
+    # Nor in the earlier answers of this chat, given before it was hidden.
+    given = json.dumps([sent, read])
+    assert "meena@example.com" not in given and "9876500221" not in given
