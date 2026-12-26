@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { message } from "@/lib/api/client";
 import { switchTenant } from "@/lib/company/live-company";
 import { openableWorkspaces, seesPortfolio } from "@/lib/access";
+import { opensDuringSetup, setupHolds } from "@/lib/company/setup-steps";
 import { can } from "@/lib/permissions";
 import {
   Command,
@@ -58,12 +59,15 @@ export function CommandPalette() {
   const canWriteLeads = can(session, "leads:write");
   // Importing needs what the Leads page's Import button and the import API need.
   const canImportLeads = can(session, "sources:manage");
+  // While setup is unfinished most pages only send the Owner back to it: those are not offered.
+  const setup = useApi<{ completedSteps: string[]; setupCompleted: boolean }>(open && session.role === "owner" ? "/business/setup" : null);
+  const held = setupHolds(session.role, setup.data);
   // The pages of a workspace this person may open, with the permissions its menu checks.
   const allowed = (sections: NavSection[]) => sections
     .map((section) => ({
       ...section,
       items: section.items.filter(
-        (item) => listsItem(item, session),
+        (item) => listsItem(item, session) && (!held || opensDuringSetup(item.href)),
       ),
     }))
     .filter((section) => section.items.length > 0);

@@ -29,7 +29,7 @@ import { useCollapsed } from "@/lib/hooks/use-collapsed";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
-import { isSetupDone, workspacesOpen } from "@/lib/company/setup-steps";
+import { setupHolds, workspacesOpen } from "@/lib/company/setup-steps";
 import { coIcon, type CustomObject } from "@/lib/crm/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { managesBusiness, openableWorkspaces, portfolioCompany, seesPortfolio } from "@/lib/access";
@@ -76,7 +76,7 @@ export function SidebarNav({
   // Everything here comes from the server: the setup's steps and the workspaces switched on.
   const hasActiveWorkspace = workspacesOpen(session.role, setupApi.data, workspacesApi.data);
   // Only the Owner is held back by an unfinished setup (it is theirs to finish).
-  const setupComplete = session.role !== "owner" || !setupApi.data || isSetupDone(setupApi.data);
+  const setupComplete = !setupHolds(session.role, setupApi.data);
   // A department workspace that is not switched on for this company shows the business menu
   // instead (the server refuses its pages too); its records are kept.
   const switchedOff = OPERATIONAL_WORKSPACES.includes(workspaceId) && workspacesApi.data !== undefined && !workspacesApi.data.some((item) => item.status === "active" && item.type === workspaceId.replaceAll("-", "_"));
@@ -151,6 +151,23 @@ export function SidebarNav({
     return `/workspace/${id}?workspace=${id}`;
   }
 
+  // The switcher's workspaces, the same from a company and from the Portfolio: locked, with the way
+  // to unlock them, while an unfinished setup would only send the Owner back to Company Setup.
+  const workspaceItems = (
+    <>
+      {!setupComplete && <DropdownMenuItem asChild><Link href="/portfolio?view=companies" className="flex items-center gap-2 text-xs text-accent"><LockKeyhole className="size-3" />Complete setup to unlock workspaces</Link></DropdownMenuItem>}
+      {accessibleWorkspaces.map((item) => <DropdownMenuItem key={item.id} asChild disabled={!setupComplete} className={cn(workspaceId === item.id && "bg-accent-muted")}>
+        {setupComplete ? <Link href={workspaceHref(item.id)} className="flex items-center justify-between">
+          <span className="flex min-w-0 flex-col gap-0.5"><span className="font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{item.description}</span></span>
+          {workspaceId === item.id && <Circle className="size-2 shrink-0 fill-accent text-accent" />}
+        </Link> : <span className="flex items-center justify-between opacity-50">
+          <span className="flex min-w-0 flex-col gap-0.5"><span className="font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{item.description}</span></span>
+          <LockKeyhole className="size-3 shrink-0 text-muted-foreground" />
+        </span>}
+      </DropdownMenuItem>)}
+    </>
+  );
+
   return (
     <>
       {/* Top of the sidebar: the company in a company, the Portfolio in the Portfolio, laid out the same. */}
@@ -181,11 +198,7 @@ export function SidebarNav({
                 <Circle className="size-2 shrink-0 fill-accent text-accent" />
               </Link>
             </DropdownMenuItem>
-            {accessibleWorkspaces.map((item) => <DropdownMenuItem key={item.id} asChild>
-              <Link href={workspaceHref(item.id)} className="flex items-center justify-between">
-                <span className="flex min-w-0 flex-col gap-0.5"><span className="font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{item.description}</span></span>
-              </Link>
-            </DropdownMenuItem>)}
+            {workspaceItems}
           </DropdownMenuContent>
         </DropdownMenu> : <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -214,16 +227,8 @@ export function SidebarNav({
           <DropdownMenuContent align="start" className="w-64">
 
             <DropdownMenuLabel>{ownerView ? "Created workspaces" : "Your workspaces"}</DropdownMenuLabel>
-            {!setupComplete && <DropdownMenuItem asChild><Link href="/portfolio?view=companies" className="flex items-center gap-2 text-xs text-accent"><LockKeyhole className="size-3" />Complete setup to unlock workspaces</Link></DropdownMenuItem>}
-            {accessibleWorkspaces.length ? accessibleWorkspaces.map((item) => <DropdownMenuItem key={item.id} asChild disabled={!setupComplete} className={cn(workspaceId === item.id && "bg-accent-muted")}>
-              {setupComplete ? <Link href={workspaceHref(item.id)} className="flex items-center justify-between">
-                <span className="flex min-w-0 flex-col gap-0.5"><span className="font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{item.description}</span></span>
-                {workspaceId === item.id && <Circle className="size-2 shrink-0 fill-accent text-accent" />}
-              </Link> : <span className="flex items-center justify-between opacity-50">
-                <span className="flex min-w-0 flex-col gap-0.5"><span className="font-medium">{item.name}</span><span className="truncate text-[11px] text-muted-foreground">{item.description}</span></span>
-                <LockKeyhole className="size-3 shrink-0 text-muted-foreground" />
-              </span>}
-            </DropdownMenuItem>) : <DropdownMenuItem disabled><span className="text-xs text-muted-foreground">No active workspace yet</span></DropdownMenuItem>}
+            {workspaceItems}
+            {accessibleWorkspaces.length === 0 && <DropdownMenuItem disabled><span className="text-xs text-muted-foreground">No active workspace yet</span></DropdownMenuItem>}
             {canCreateWorkspace && setupComplete && <><DropdownMenuSeparator />
             <DropdownMenuItem asChild>
               <Link href="/settings?tab=workspace&view=workspaces&create=1&workspace=business">

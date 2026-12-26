@@ -38,3 +38,23 @@ export function workspacesOpen(
   if (role !== "owner") return !workspaces || switchedOn;
   return !setup || isSetupDone(setup) || ((setup.completedSteps ?? []).includes("workspaces") && switchedOn);
 }
+
+/**
+ * Whether an unfinished setup holds this person back: only the Owner, whose setup it is to finish.
+ * Not held back until the setup is loaded.
+ */
+export function setupHolds(role: string, setup: { setupCompleted: boolean; completedSteps?: string[] } | undefined) {
+  return role === "owner" && setup !== undefined && !isSetupDone(setup);
+}
+
+// Until setup is done, only the setup itself and the pages its steps send you to are reachable:
+// the Portfolio (where the wizard is), choosing a plan, your account, inviting people (People &
+// Access) and connecting lead sources.
+const SETUP_PAGES = ["/choose-plan", "/portfolio", "/verify-email", "/account", "/setup", "/lead-sources"];
+
+/** Whether a page (path, with its query) opens while setup is unfinished; app-shell sends the rest to Company Setup. */
+export function opensDuringSetup(href: string) {
+  const [path, query] = href.split("?");
+  return SETUP_PAGES.some((page) => path === page || path.startsWith(`${page}/`))
+    || (path === "/settings" && new URLSearchParams(query).get("tab") === "team");
+}
