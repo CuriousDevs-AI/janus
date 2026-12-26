@@ -15,7 +15,7 @@ import { workflowRules } from "@/lib/stores/workflow-rules-store";
 
 import { api } from "@/lib/api/client";
 import { todayIso } from "@/lib/today";
-import { formatMoney } from "@/lib/format";
+import { formatDate, formatMoney } from "@/lib/format";
 import type { RecurringInvoice } from "@/lib/finance/recurring-invoices";
 
 /**
@@ -70,6 +70,9 @@ export interface VendorMaster { id: string; name: string; gstin?: string; pan?: 
 export interface CustomerMaster { id: string; name: string; company: string; gstin?: string; pan?: string; address: string; state: string; creditLimitDays: number; creditLimitAmount: number; contactName: string; contactEmail: string; contactPhone: string; segment: string; active: boolean }
 /** `invoice` is the server's. `convertedInvoiceId` is a number from when converting only changed the screen: that invoice was never saved. */
 export interface Quotation { id: string; number: string; customer: string; customerCompany: string; date: string; validUntil: string; lines: InvoiceLine[]; status: "draft" | "sent" | "accepted" | "rejected" | "expired" | "invoiced"; invoice?: { id: string; number: string }; convertedInvoiceId?: string; createdBy: string; notes: string }
+export type QuotationAnswer = Extract<Quotation["status"], "sent" | "accepted" | "rejected">;
+/** Past its valid date with no answer yet. */
+export const isExpired = (quotation: Pick<Quotation, "status" | "validUntil">) => ["draft", "sent", "expired"].includes(quotation.status) && quotation.validUntil < todayIso();
 export interface PaymentVoucher { id: string; number: string; date: string; paidTo: string; amount: number; method: "UPI" | "Bank transfer" | "Cash" | "Cheque"; reference: string; narration: string; costCenter?: string; linkedBillId?: string; createdBy: string }
 export interface ReceiptVoucher { id: string; number: string; date: string; receivedFrom: string; amount: number; method: "UPI" | "Bank transfer" | "Cash" | "Cheque"; reference: string; narration: string; linkedInvoiceId?: string; createdBy: string }
 export interface ContraEntry { id: string; number: string; date: string; from: "cash" | "bank"; to: "cash" | "bank"; amount: number; narration: string; createdBy: string }
@@ -175,6 +178,8 @@ interface FinanceState {
   addCostCenter: (input: Omit<CostCenter, "id">, by: string) => string | null;
   updateCostCenter: (id: string, input: Partial<Omit<CostCenter, "id">>, by: string) => string | null;
   addQuotation: (input: Omit<Quotation, "id" | "number" | "status" | "createdBy">, by: string) => string | null;
+  /** What the customer said. An invoiced quotation stays as it is; one past its valid date is accepted only with `evenExpired`. */
+  setQuotationStatus: (id: string, status: QuotationAnswer, by: string, evenExpired?: boolean) => string | null;
   /** After the server has the invoice (lib/finance/invoice-records.ts createInvoice). */
   markQuotationInvoiced: (id: string, invoice: { id: string; number: string }) => void;
   /** Adds the schedule, or replaces the one with its id. */
@@ -571,6 +576,15 @@ export const useFinanceStore = create<FinanceState>()(
         const number = nextNumber("QT", get().quotations, input.date);
         const quotation: Quotation = { ...input, id: `qt-${Date.now()}`, number, status: "draft", createdBy: by };
         set((state) => ({ quotations: [quotation, ...state.quotations], trail: withTrail(state.trail, trailEntry("finance", today, by, `Created quotation ${number} for ${input.customerCompany}`)) }));
+        return null;
+      },
+      setQuotationStatus: (id, status, by, evenExpired) => {
+        const quotation = get().quotations.find((q) => q.id === id);
+        if (!quotation) return "Quotation not found.";
+        if (quotation.status === "invoiced") return `${quotation.number} is already invoiced.`;
+        const expired = status === "accepted" && isExpired(quotation);
+        if (expired && !evenExpired) return `${quotation.number} was valid until ${formatDate(quotation.validUntil)}.`;
+        set((state) => ({ quotations: state.quotations.map((q) => q.id === id ? { ...q, status } : q), trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Marked quotation ${quotation.number} ${status}${expired ? `, after it expired on ${formatDate(quotation.validUntil)}` : ""}`)) }));
         return null;
       },
       markQuotationInvoiced: (id, invoice) => set((state) => ({ quotations: state.quotations.map((q) => q.id === id ? { ...q, status: "invoiced" as const, invoice } : q) })),

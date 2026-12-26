@@ -41,7 +41,7 @@ import { syncOperations } from "@/lib/operations/operations-records";
 import { useVendorsStore } from "@/lib/stores/vendors-store";
 import { threeWayMatch } from "@/lib/finance/three-way-match";
 import { workflowRules } from "@/lib/stores/workflow-rules-store";
-import { FUND_OWNER_LIMIT, GST_RATES, agingBucket, dueAmount, bookPayments, cashFlowByMonth, fiscalPeriod, invoiceStatus, invoiceTotals, profitAndLoss, useFinanceStore, type CreditNote, type FundRequest, type Invoice, type InvoiceLine, type Quotation, type AccountMaster, type VendorMaster, type CustomerMaster, type CostCenter } from "@/lib/stores/finance-store";
+import { FUND_OWNER_LIMIT, GST_RATES, agingBucket, dueAmount, bookPayments, cashFlowByMonth, fiscalPeriod, invoiceStatus, invoiceTotals, profitAndLoss, useFinanceStore, type CreditNote, type FundRequest, type Invoice, type InvoiceLine, isExpired, type Quotation, type QuotationAnswer, type AccountMaster, type VendorMaster, type CustomerMaster, type CostCenter } from "@/lib/stores/finance-store";
 import { todayIso } from "@/lib/today";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
@@ -2450,6 +2450,15 @@ function QuotationsView({ me }: { me: string }) {
   const quotations = useFinanceStore((s) => s.quotations);
   const customers = useFinanceStore((s) => s.customers);
   const [converting, setConverting] = React.useState<Quotation | null>(null);
+  const canChange = can(useSession(), "billing:manage");
+  const setStatus = useFinanceStore((s) => s.setQuotationStatus);
+  const [lateFor, setLateFor] = React.useState<Quotation | null>(null);
+  function mark(q: Quotation, status: QuotationAnswer, evenExpired = false) {
+    if (status === "accepted" && !evenExpired && isExpired(q)) return setLateFor(q);
+    const problem = setStatus(q.id, status, me, evenExpired);
+    if (problem) toast.error(problem); else toast.success(`${q.number} marked ${status}`);
+    setLateFor(null);
+  }
   const addQuotation = useFinanceStore((s) => s.addQuotation);
   const [adding, setAdding] = React.useState(false);
   const [custId, setCustId] = React.useState("");
@@ -2509,8 +2518,8 @@ function QuotationsView({ me }: { me: string }) {
                 <td className="px-4 py-3 text-xs tabular-nums">{q.validUntil}</td>
                 <td className="px-4 py-3 text-xs">{q.lines.length} item{q.lines.length !== 1 ? "s" : ""}</td>
                 <td className="px-4 py-3 text-right tabular-nums font-medium">{money(total)}</td>
-                <td className="px-4 py-3"><Badge variant={statusColor(q.status)} className="capitalize">{q.status}</Badge>{q.invoice ? <Link className="mt-1 block text-xs text-accent hover:underline" href={`/workspace/finance-accounting?view=invoices&workspace=finance-accounting&q=${encodeURIComponent(q.invoice.number)}`}>{q.invoice.number}</Link> : q.status === "invoiced" ? <p className="mt-1 text-xs text-muted-foreground">No saved invoice. Convert it again.</p> : null}</td>
-                <td className="px-4 py-3">{(q.status === "accepted" || (q.status === "invoiced" && !q.invoice)) && <Button size="sm" onClick={() => setConverting(q)}>{q.status === "accepted" ? "Convert to invoice" : "Convert again"}</Button>}</td>
+                <td className="px-4 py-3"><Badge variant={statusColor(q.status)} className="capitalize">{q.status}</Badge>{q.invoice ? <Link className="mt-1 block text-xs text-accent hover:underline" href={`/workspace/finance-accounting?view=invoices&workspace=finance-accounting&q=${encodeURIComponent(q.invoice.number)}`}>{q.invoice.number}</Link> : q.status === "invoiced" ? <p className="mt-1 text-xs text-muted-foreground">No saved invoice. Convert it again.</p> : isExpired(q) ? <p className="mt-1 text-xs text-warning">Expired {formatDate(q.validUntil)}</p> : null}</td>
+                <td className="px-4 py-3"><div className="flex items-center justify-end gap-2">{q.status !== "invoiced" ? <select aria-label={`Mark ${q.number}`} className={`${selectClass} w-32`} disabled={!canChange} title={canChange ? undefined : "Needs the billing:manage permission"} value="" onChange={(e) => mark(q, e.target.value as QuotationAnswer)}><option value="" disabled>Mark as…</option>{(["sent", "accepted", "rejected"] as const).filter((status) => status !== q.status).map((status) => <option key={status} value={status} className="capitalize">{status}</option>)}</select> : null}{(q.status === "accepted" || (q.status === "invoiced" && !q.invoice)) && <Button size="sm" onClick={() => setConverting(q)}>{q.status === "accepted" ? "Convert to invoice" : "Convert again"}</Button>}</div></td>
               </tr>
             );
           })}</tbody></table>
@@ -2536,6 +2545,14 @@ function QuotationsView({ me }: { me: string }) {
           <DialogFooter><Button variant="outline" onClick={() => setAdding(false)}>Cancel</Button><Button onClick={save} disabled={lines.length === 0}>Create quotation</Button></DialogFooter>
         </DialogContent>
       </Dialog>
+      {lateFor ? (
+        <Dialog open onOpenChange={(open) => !open && setLateFor(null)}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>{lateFor.number} has expired</DialogTitle><DialogDescription>It was valid until {formatDate(lateFor.validUntil)}. Accept it only if you still agree to its prices.</DialogDescription></DialogHeader>
+            <DialogFooter><Button variant="secondary" onClick={() => setLateFor(null)}>Cancel</Button><Button onClick={() => mark(lateFor, "accepted", true)}>Accept anyway</Button></DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
       {converting ? <ConvertQuotationDialog quotation={converting} me={me} onClose={() => setConverting(null)} /> : null}
       <Card><CardContent className="p-4 text-sm text-muted-foreground">Quotations are pre-sale estimates sent to customers before invoicing. When a customer accepts a quote, convert it to a real invoice.</CardContent></Card>
     </>
