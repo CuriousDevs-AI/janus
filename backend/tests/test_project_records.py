@@ -26,8 +26,8 @@ async def test_create_list_and_close_a_project(client: httpx.AsyncClient, mailbo
     duplicate = await client.post("/v1/project-records", headers=owner.headers, json=BODY)
     assert duplicate.status_code == 409
 
-    done = await client.patch(
-        "/v1/project-records/prj-100", headers=owner.headers, json={"status": "done"}
+    done = await client.post(
+        "/v1/project-records/prj-100/close", headers=owner.headers, json={"cost": "0"}
     )
     assert done.status_code == 200 and done.json()["status"] == "done"
     reopened = await client.patch(

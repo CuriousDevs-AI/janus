@@ -1,7 +1,8 @@
 """Project records on the server: the typed source for each project's key facts.
 
-Creating, listing and changing a project's status need projects:manage. A project that is done
-cannot be reopened, so its history stays fixed. The owner must be an active member of the company.
+Creating, listing and changing a project's status need projects:manage. A project is done by closing
+it, which releases its unused budget; it cannot be reopened, so its history stays fixed. The owner
+must be an active member of the company.
 """
 
 from datetime import date
@@ -181,6 +182,13 @@ async def change_status(
     row = await _project(db, actor.session.tenant_id, external_key)
     if row.status == "done" and data.status != "done":
         raise ApiError("closed", "A closed project cannot be reopened.", 409)
+    if data.status == "done" and row.status != "done":
+        # Done alone would leave what the project did not spend drawn on its budget line for good.
+        raise ApiError(
+            "use_close",
+            "Close the project instead, so its unused budget goes back to its budget line.",
+            409,
+        )
     await _set_status(db, actor, request, row, data.status)
     return _out(row)
 

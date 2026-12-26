@@ -269,6 +269,28 @@ async def test_a_budget_changed_before_changes_moved_money_releases_only_what_wa
     assert await _drawn(client, owner.headers) == 310000
 
 
+async def test_a_project_is_not_marked_done_without_handing_its_budget_back(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    """A page open since before closing was done here releases by itself, then marks it done."""
+    owner, _, _ = await _setup(client, mailbox)
+    await _budgeted(client, owner.headers, None)
+    released = await client.post(
+        f"{LINE}/line-ops/releases",
+        headers={**owner.headers, "Idempotency-Key": "4be1-old"},
+        json={"amount_paise": 40000, "note": "Project: Bay works", "booked_on": "2026-10-10"},
+    )
+    assert released.status_code == 201, released.text
+    done = await client.patch(
+        "/v1/project-records/prj-7", headers=owner.headers, json={"status": "done"}
+    )
+    assert done.status_code == 409 and done.json()["error"]["code"] == "use_close"
+    # Still open, so closing it hands back the rest, counting what that page released.
+    closed = await _close(client, owner.headers, "100")
+    assert closed.json()["budget_move"]["amount_paise"] == -50000
+    assert await _drawn(client, owner.headers) == 10000
+
+
 async def test_a_project_that_never_drew_changes_and_closes_without_moving_money(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
