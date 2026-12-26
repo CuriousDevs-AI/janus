@@ -1,7 +1,7 @@
 "use client";
 
 import { api } from "@/lib/api/client";
-import { forgetStoreCopies, hasUnsavedStores } from "@/lib/stores/workspace-storage";
+import { claimStores, hasUnsavedStores, OWNER_KEY } from "@/lib/stores/workspace-storage";
 import { wipeOffline } from "@/lib/offline/store";
 import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
 
@@ -12,24 +12,26 @@ import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
  */
 const TENANT_KEY = "janus.live-tenant";
 
-/** Records the company this browser's session is in. A different one than last time means the
- * session moved elsewhere (another tab, a new sign-in), so the copies kept for the old one are dropped
+/** Whose session it is, as the stores write it: the company, then the person. */
+export const ownerOf = (me: { tenant: { id: string }; user: { id: string } }) => `${me.tenant.id}:${me.user.id}`;
+
+/** Records whose session this browser is in, and in which company. Different from last time means it
+ * moved elsewhere (another tab, a new sign-in), so the copies kept for the old one are dropped
  * before any store loads. With none recorded, whose copies they are is unknown, so they go too. */
-export function rememberTenant(id: string) {
+export function rememberSession(tenant: string, owner: string) {
   try {
-    const before = window.localStorage.getItem(TENANT_KEY);
-    if (before === id) return;
-    forgetStoreCopies();
-    window.localStorage.setItem(TENANT_KEY, id);
+    claimStores(owner, window.localStorage.getItem(TENANT_KEY) === tenant);
+    window.localStorage.setItem(TENANT_KEY, tenant);
   } catch {
     /* private mode: nothing is kept between loads, so there is nothing to drop */
   }
 }
 
-/** Another tab moved the session (the cookie is shared), so this tab reloads into the new company. */
-export function watchTenant(current: string) {
+/** Another tab moved the session (the cookie is shared) to another company or person, so this tab reloads into it. */
+export function watchSession(tenant: string, owner: string) {
   const listener = (event: StorageEvent) => {
-    if (event.key === TENANT_KEY && event.newValue && event.newValue !== current) window.location.reload();
+    const current = event.key === TENANT_KEY ? tenant : event.key === OWNER_KEY ? owner : null;
+    if (current && event.newValue && event.newValue !== current) window.location.reload();
   };
   window.addEventListener("storage", listener);
   return () => window.removeEventListener("storage", listener);
@@ -54,7 +56,7 @@ export async function switchTenant(id: string, to: string, name?: string) {
     cover.remove();
     throw error;
   }
-  forgetStoreCopies();
+  // The next page drops this company's copies once it knows the session (rememberSession).
   // This company's offline copy and the app caches go; the next company's fills on arrival.
   setOfflineScope(null);
   await wipeOffline().catch(() => undefined);

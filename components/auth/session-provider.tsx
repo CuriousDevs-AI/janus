@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 import { setStorePermissions } from "@/lib/stores/workspace-storage";
-import { rememberTenant, watchTenant } from "@/lib/company/live-company";
+import { ownerOf, rememberSession, watchSession } from "@/lib/company/live-company";
 import { scopeApiCache } from "@/lib/api/use-api";
 import { TwoStepCard } from "@/components/settings/two-step-card";
 import { formatSettings, setFormatSettings } from "@/lib/format";
@@ -42,6 +42,10 @@ function cachedSession() {
   }
   return firstPaint;
 }
+/** How long to wait for the session before opening the stores as this tab's last known person. */
+const SLOW_MS = 4000;
+/** How often to ask again while Janus cannot be reached. */
+const RETRY_MS = 15_000;
 const noSubscribe = () => () => {};
 export function useSignOut() {
   const router = useRouter();
@@ -73,14 +77,25 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const again = () => setAttempt((value) => value + 1);
+    // Janus cannot be reached: a reloaded tab works on as its last known person until it can.
+    const workOffline = () => {
+      const known = readSessionCache();
+      if (known) setStorePermissions(known.permissions, ownerOf(known), true);
+    };
+    const slow = setTimeout(workOffline, SLOW_MS);
     api<Me>("/me")
       .then((value) => {
         if (active) {
           scopeApiCache(`${value.tenant.id}:${value.user.id}`);
           writeSessionCache(value);
+          rememberSession(value.tenant.id, ownerOf(value));
+          if (setStorePermissions(value.permissions, ownerOf(value))) {
+            window.location.reload();
+            return;
+          }
           setSession(value);
-          rememberTenant(value.tenant.id);
-          setStorePermissions(value.permissions);
           setError("");
         }
       })
@@ -93,10 +108,20 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           setOfflineScope(null);
           void wipeOffline().catch(() => undefined).finally(() => window.location.replace(signInFor(window.location.pathname + window.location.search)));
         }
-        else setError(message(error));
-      });
+        else {
+          setError(message(error));
+          if (!(error instanceof APIError) || (error.status > 0 && error.status < 500)) return;
+          workOffline();
+          retry = setTimeout(again, RETRY_MS);
+          window.addEventListener("online", again, { once: true });
+        }
+      })
+      .finally(() => clearTimeout(slow));
     return () => {
       active = false;
+      clearTimeout(slow);
+      clearTimeout(retry);
+      window.removeEventListener("online", again);
     };
   }, [attempt]);
   useEffect(() => {
@@ -109,7 +134,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   if (session) setFormatSettings({ locale: session.tenant.locale, timeZone: session.tenant.timezone, currency: session.tenant.currency, dateFormat: session.tenant.dateFormat });
   const formatKey = Object.values(formatSettings()).join("|");
   const tenantId = session?.tenant.id ?? null;
-  useEffect(() => (tenantId ? watchTenant(tenantId) : undefined), [tenantId]);
+  const owner = session && ownerOf(session);
+  useEffect(() => (tenantId && owner ? watchSession(tenantId, owner) : undefined), [tenantId, owner]);
   if (!session)
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center gap-4 text-sm">
