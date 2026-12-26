@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import load_only
 
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
@@ -2650,11 +2651,14 @@ async def flush_scheduled(db: Db) -> int:
 async def _flush_tenant(db: Db, tenant_id: int, now: datetime) -> int:
     rows = (
         await db.scalars(
-            select(TeamScheduledMessage).where(
+            select(TeamScheduledMessage)
+            .where(
                 TeamScheduledMessage.tenant_id == tenant_id,
                 TeamScheduledMessage.sent.is_(False),
                 TeamScheduledMessage.send_at <= now,
             )
+            # Not while an erasure is changing it (erase_project_channels): it goes next time.
+            .with_for_update(skip_locked=True)
         )
     ).all()
     count = 0
@@ -2801,7 +2805,8 @@ async def erase_project_channels(
     db: Db, tenant_id: int, person: Person, project_keys: set[str]
 ) -> None:
     """Takes a customer whose details were erased out of the channels of their projects: the
-    channel's name and topic, made from the project's name, and what people wrote there."""
+    channel's name and topic, made from the project's name, and what people wrote there or have
+    scheduled: messages, posts' titles, options, places and agendas, and files' names."""
     spaces = (
         await db.scalars(
             select(TeamSpace).where(
@@ -2824,10 +2829,53 @@ async def erase_project_channels(
                 )
             )
             space.name = (name if taken is None else f"{name}-{space.source_id}")[:40]
+        # Before the messages, and locked: one being sent now is a message below once this has it.
+        waiting = await db.scalars(
+            select(TeamScheduledMessage)
+            .where(
+                TeamScheduledMessage.tenant_id == tenant_id,
+                TeamScheduledMessage.space_id == space.id,
+            )
+            .with_for_update()
+        )
+        for scheduled in waiting.all():
+            scheduled.body = person.scrub(scheduled.body)[:4000]
+        files = await db.scalars(
+            select(TeamAttachment)
+            .join(TeamMessage, TeamMessage.id == TeamAttachment.message_id)
+            .where(TeamAttachment.tenant_id == tenant_id, TeamMessage.space_id == space.id)
+            .options(load_only(TeamAttachment.message_id, TeamAttachment.filename))
+        )
+        renamed: dict[tuple[int, str], str] = {}
+        for file in files.all():
+            # An underscore joins words in a file's name, and would hide the person's.
+            spaced = file.filename.replace("_", " ")
+            if person.scrub(spaced) != spaced:
+                old, file.filename = file.filename, person.scrub(spaced)[:200]
+                renamed[file.message_id, old] = file.filename
         messages = await db.scalars(
             select(TeamMessage).where(
                 TeamMessage.tenant_id == tenant_id, TeamMessage.space_id == space.id
             )
         )
         for message in messages.all():
-            message.body = person.scrub(message.body)[:4000]
+            # A file posted without a caption has its name as the message.
+            message.body = (
+                renamed.get((message.id, message.body)) or person.scrub(message.body)[:4000]
+            )
+            if message.meta:
+                message.meta = _scrubbed_meta(person, message.meta)
+
+
+def _scrubbed_meta(person: Person, meta: dict[str, Any]) -> dict[str, Any]:
+    """A post's own fields without the person. Times, who kudos are for and the options' ids stay,
+    so votes and answers still count."""
+    clean = {
+        key: person.scrub(value)
+        if key in ("title", "value", "place", "agenda") and isinstance(value, str)
+        else value
+        for key, value in meta.items()
+    }
+    if options := meta.get("options"):
+        clean["options"] = [{**option, "text": person.scrub(option["text"])} for option in options]
+    return clean
