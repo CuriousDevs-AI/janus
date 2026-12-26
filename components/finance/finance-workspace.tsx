@@ -44,6 +44,7 @@ import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { canDecideExpense, nextExpenseStatus, expenseLabels } from "@/components/hr-people/expenses";
 import { canManageHr } from "@/lib/hr/people-access";
 import type { HrDemoRole } from "@/lib/types";
+import { invoiceStanding, type InvoiceStanding } from "@/lib/finance/invoice-standing";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { ownValue } from "@/lib/utils";
 
@@ -3343,7 +3344,7 @@ function InvoicesView({ me }: { me: string }) {
 }
 
 /** An invoice already raised against a CRM deal, as the New invoice dialog shows it. */
-interface DealInvoice { id: string; number: string; deal_ref: string | null; total_paise: number; due_paise: number }
+interface DealInvoice extends InvoiceStanding { id: string; number: string; deal_ref: string | null }
 
 /** An invoice line being typed: a deal with no priced lines leaves the GST rate for the user to choose. */
 type DraftLine = Omit<InvoiceLine, "gstRate"> & { gstRate: number | null };
@@ -3449,7 +3450,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
           </div>
           {dealInvoices.length ? (
             <div role="status" className="rounded-md border border-warning-border bg-warning-muted p-3 text-sm">
-              <p>This deal already has {dealInvoices.map((invoice) => `${invoice.number} (${money(invoice.total_paise / 100)}, ${money(invoice.due_paise / 100)} due)`).join(", ")}.</p>
+              <p>This deal already has {dealInvoices.map((invoice) => `${invoice.number} (${money(invoice.total_paise / 100)}, ${invoiceStanding(invoice, (paise) => money(paise / 100))})`).join(", ")}.</p>
               <label className="mt-2 flex items-center gap-1.5 text-xs"><input type="checkbox" checked={againFor === dealId} onChange={(e) => setAgainFor(e.target.checked ? dealId : "")} />Raise another invoice for this deal (a further part or milestone)</label>
             </div>
           ) : null}
