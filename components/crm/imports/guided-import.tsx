@@ -121,7 +121,8 @@ export function GuidedImport({
           </DialogDescription>
         </DialogHeader>
 
-        {!current && catalog.data && (
+        {/* After the workspaces are known: a file is uploaded as soon as it is chosen, into the one shown. */}
+        {!current && catalog.data && !crms.loading && (
           <Choose
             catalog={catalog.data}
             crms={(crms.data ?? []).filter((c) => c.active)}
@@ -184,9 +185,7 @@ function Choose({
   const spec = catalog.systems.find((s) => s.key === from) ?? catalog.systems[0];
   const [picked, setWhat] = useState<ImportObject>(object ?? spec.defaultObject);
   const what = spec.objects.includes(picked) ? picked : spec.defaultObject;
-  // Read from the list each time: it may load after this opens.
-  const [chosen, setCrm] = useState(crmId);
-  const crm = chosen ?? crms.find((c) => c.isDefault)?.id ?? crms[0]?.id ?? "";
+  const [crm, setCrm] = useState(crmId ?? crms.find((c) => c.isDefault)?.id ?? crms[0]?.id ?? "");
   const labels = Object.fromEntries(catalog.objects.map((o) => [o.key, o.label]));
   return (
     <div className="flex flex-col gap-4">
