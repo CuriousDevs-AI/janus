@@ -3279,12 +3279,12 @@ function InvoicesView({ me }: { me: string }) {
   const [dated, setDated] = React.useState(() => { const from = params.get("from"), to = params.get("to"); return from && to ? { from, to } : null; });
   const live = invoices.filter((invoice) => !invoice.cancelled);
   const statusOf = (invoice: Invoice) => invoiceStatus(invoice, creditNotes);
-  const owes = (status: ReturnType<typeof invoiceStatus>) => status !== "paid" && status !== "written off";
-  const counts = { all: invoices.length, unpaid: live.filter((invoice) => owes(statusOf(invoice))).length, overdue: live.filter((invoice) => statusOf(invoice) === "overdue").length, paid: invoices.filter((invoice) => statusOf(invoice) === "paid").length };
+  const owes = (invoice: Invoice) => dueAmount(invoice, creditNotes) > 0;
+  const counts = { all: invoices.length, unpaid: live.filter(owes).length, overdue: live.filter((invoice) => statusOf(invoice) === "overdue").length, paid: invoices.filter((invoice) => statusOf(invoice) === "paid").length };
   const term = find.trim().toLowerCase();
   const shown = invoices.filter((invoice) => {
     const status = statusOf(invoice);
-    if (show === "unpaid" && (!owes(status) || invoice.cancelled)) return false;
+    if (show === "unpaid" && (!owes(invoice) || invoice.cancelled)) return false;
     if (show === "overdue" && (status !== "overdue" || invoice.cancelled)) return false;
     if (show === "paid" && status !== "paid") return false;
     if (aging && agingBucket(invoice, creditNotes) !== aging) return false;
@@ -3327,7 +3327,7 @@ function InvoicesView({ me }: { me: string }) {
                     <td className="px-4 py-3 text-right tabular-nums">{money(invoiceTotals(invoice).total)}</td>
                     <td className="px-4 py-3 text-right tabular-nums">{money(dueAmount(invoice, creditNotes))}</td>
                     <td className="px-4 py-3"><Badge variant={status === "overdue" ? "warning" : status === "paid" ? "success" : "neutral"}>{status}</Badge></td>
-                    <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1">{owes(status) && <Button size="sm" variant="secondary" onClick={() => setPaying(invoice)}>Record payment</Button>}{status === "overdue" ? <Button size="sm" variant="ghost" asChild><Link href={`/workspace/finance-accounting?view=credit-notes&workspace=finance-accounting&invoice=${invoice.id}&kind=write-off`}>Write off</Link></Button> : null}</div></td>
+                    <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1">{owes(invoice) && <Button size="sm" variant="secondary" onClick={() => setPaying(invoice)}>Record payment</Button>}{status === "overdue" ? <Button size="sm" variant="ghost" asChild><Link href={`/workspace/finance-accounting?view=credit-notes&workspace=finance-accounting&invoice=${invoice.id}&kind=write-off`}>Write off</Link></Button> : null}</div></td>
                   </tr>
                 );
               })}

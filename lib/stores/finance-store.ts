@@ -830,7 +830,12 @@ export function dueAmount(invoice: Invoice, notes: CreditNote[], options: { incl
 export function invoiceStatus(invoice: Invoice, notes: CreditNote[]) {
   const due = dueAmount(invoice, notes);
   const paid = invoice.payments.reduce((sum, payment) => sum + payment.amount, 0);
-  if (due <= 0) return notes.some((note) => note.invoiceId === invoice.id && isWrittenOff(note)) ? "written off" as const : "paid" as const;
+  if (due <= 0) {
+    if (notes.some((note) => note.invoiceId === invoice.id && isWrittenOff(note))) return "written off" as const;
+    // Credit notes for all of it: the sale was taken back. For a part, the customer paid the rest.
+    const credited = creditedAmount(invoice.id, notes, false);
+    return credited > 0 && invoiceTotals(invoice).total - credited < 0.005 ? "credited" as const : "paid" as const;
+  }
   if (invoice.dueDate < today) return "overdue" as const;
   return paid > 0 ? "partly paid" as const : "sent" as const;
 }
