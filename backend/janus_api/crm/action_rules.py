@@ -233,6 +233,15 @@ def only_asks(message: str) -> bool:
     return all(_asks(p) for p in _parts(message))
 
 
+def wants_change(message: str) -> bool:
+    return any(_changes(p) for p in _parts(message))
+
+
+def asks_no_change(message: str) -> bool:
+    """Only questions, and how to word the reply."""
+    return all(_asks(p) or _aside(p) for p in _parts(message))
+
+
 def without_changes(message: str) -> str:
     """The message without the parts that ask for a change."""
     return _keep(message, lambda part: not _changes(part))

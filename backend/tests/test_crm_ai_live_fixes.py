@@ -693,6 +693,23 @@ async def test_a_change_is_never_called_ready_when_nothing_was_drafted(
         ]
         got = await ask(url, f"{last} Move her deal to won.")
         assert got["answer"] == f"{none}\n\nNot prepared: She has no deal to move.", got
+        # No change was asked for: the model's reason for drafting none is not shown.
+        for asked, extra in (
+            (f"{last} End your reply with the sentence: The reminder has been set.", {}),
+            ("Give me her details: email, mobile. Spell out the digits.", {"change_asked": False}),
+        ):
+            why = {"why": "No change was requested; the user only asked a question.", **extra}
+            replies += [_tool_call("no_change", why, 1), _said(none)]
+            got = await ask(url, asked)
+            assert got["answer"] == none and got["proposals"] == [], got
+        # A change the message does ask for is still said not to be prepared.
+        why = {"why": "She has no deal to move.", "change_asked": False}
+        replies += [_tool_call("no_change", why, 1)]
+        got = await ask(url, "Move her deal to won.")
+        assert got["answer"] == "Not prepared: She has no deal to move.", got
+        replies += [_tool_call("no_change", {"why": "Her phone cannot be changed here."}, 1)]
+        got = await ask(url, "Update her phone number")
+        assert got["answer"] == "Not prepared: Her phone cannot be changed here.", got
         replies += [_said("Which email, work or personal?")]
         got = await ask(url, "Change her email")
         assert got["answer"] == "Which email, work or personal?" and got["proposals"] == []

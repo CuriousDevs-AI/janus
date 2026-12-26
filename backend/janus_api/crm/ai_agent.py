@@ -348,6 +348,10 @@ NO_CHANGE = _tool(
                 "description": "One short question for the missing detail, or why it cannot be"
                 " drafted. Empty when no change was asked for.",
             },
+            "change_asked": {
+                "type": "boolean",
+                "description": "Whether the message asks for a change at all.",
+            },
             "also_asked": ALSO_ASKED,
         },
         "required": ["why"],
@@ -634,6 +638,7 @@ class _Work:
     # What the model handed over with its tools; None while it has not said.
     also_asked: str | None = None
     why: str | None = None
+    change_asked: bool = True
     weekday_queried: bool = False
     # Drafting ended on a provider failure, with some of it done.
     cut_short: bool = False
@@ -736,13 +741,18 @@ def _left_over(work: _Work) -> tuple[str, str]:
     """(what is still to be answered, what Janus says about the change besides the cards)."""
     also = work.also_asked or ""
     asked = rules.still_to_ask(work.question, also)
+    none_asked = rules.asks_no_change(work.question) or not (
+        work.change_asked or rules.wants_change(work.question)
+    )
+    if work.why and none_asked and not _only_asks_back(work.why):
+        work.why = ""  # The model's own reason ("No change was requested"), of no use to them.
     if work.why:
         why = work.why
         return asked, why if _only_asks_back(why) else f"Not prepared: {why}"
     if work.drafts:
         unsaid = work.cut_short or rules.left_out(work.question, also, work.drafts)
         return asked, ASK_AGAIN if unsaid else ""
-    if work.why is not None and not asked and rules.kind_of(work.question) is None:
+    if work.why is not None and not asked and not rules.wants_change(work.question):
         return work.question, ""  # No change was asked for after all.
     return asked, "" if work.why is not None and asked else UNFINISHED
 
@@ -919,6 +929,7 @@ async def _run_tool(
     try:
         if name == "no_change":
             work.why = str(args.get("why") or "").strip()[:500]
+            work.change_asked = args.get("change_asked") is not False
             return {"status": "nothing drafted"}
         if name == "search_records":
             kinds = tuple(k for k in args.get("kinds") or ("lead", "deal") if k in ("lead", "deal"))
