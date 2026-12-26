@@ -125,6 +125,8 @@ READ = re.compile(
     r"^(what|which|who|whose|how|why|when|where|show|list|tell me|kitne|kitna|kitni|kya|kaun"
     r"|kis|kab|kahan|any|are|is|do|does|did)\b"
 )
+# "Won value by salesperson", "lost deals this month": figures, not a deal to move.
+WON_FIGURES = re.compile(r"\b(won|lost) (value|amount|revenue|sales|business|deals)\b")
 CHART = re.compile(r"\b(chart|graph|plot)\b")
 
 
@@ -132,6 +134,8 @@ def kind_of(question: str) -> str | None:
     """The kind of change asked for, "cant" for a change Janus cannot make, or None (a question)."""
     q = _norm(question)
     if (q.endswith("?") or READ.search(q)) and not ACTION_LIKE.search(q):
+        return None
+    if WON_FIGURES.search(q) and not ACTION_LIKE.search(q):
         return None
     if CHART.search(q) and not TASK_EXPLICIT.search(q):
         return None  # a chart of won deals is a report, not a deal to move (assistant.NO_FILES)
@@ -1110,7 +1114,7 @@ async def _lead(db: AsyncSession, asker: acts.Asker, question: str, q: str) -> P
     )
     name_m = re.match(
         r"\s*([^,;:\n]+?)(?=\s*(?:,|;|\n|$|\bfrom\b|\bneeds?\b|\bwants?\b|\brequirement\b"
-        r"|\blooking\b|\bchahiye\b|\bat\b|\bof\b|\bcompany\b|\binterested\b))",
+        r"|\blooking\b|\bchahiye\b|\bat\b|\bof\b|\bcompany\b|\binterested\b|\bfor\b))",
         body,
         flags=re.I,
     )
@@ -1146,6 +1150,10 @@ async def _lead(db: AsyncSession, asker: acts.Asker, question: str, q: str) -> P
         people, _ = await _people_in(db, asker, q)
         if people and re.search(r"\b(for|to|assign)\b|\bko\b", q):
             owner = people[0][0] if people[0][0] != asker.user_id else None
+    # "Add a lead Meena Rao, 98…, for silk": what they want, unless it is who the lead is for.
+    wants = re.search(r"\bfor\s+([^,;:\n]+?)(?=\s+(?:from|via)\b|[,;:\n]|$)", body, re.I)
+    if wants and not requirement and not (await _people_in(db, asker, _norm(wants.group(0))))[0]:
+        requirement = wants.group(1).strip(" .")
     if not name:
         return Plan(
             "To add the lead, tell me the person's name and a mobile number or email"

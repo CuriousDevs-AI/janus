@@ -659,3 +659,17 @@ async def test_a_question_beside_a_change_does_not_decide_the_change(
     added = await _ask(client, rep, "Ek lead add karo: Suresh Kumar 9811122335")
     assert [p["kind"] for p in added["proposals"]] == ["create_lead"], added
     assert left not in added["answer"]
+    # What the lead is for is the requirement, not part of the name; a colleague is neither.
+    for asked, name, wants in (
+        ("Add a lead Sunita Rao 9811122336 for silk", "Sunita Rao", "silk"),
+        (
+            "Add a lead Sunita Rao for silk sarees from IndiaMart, 9811122336",
+            "Sunita Rao",
+            "silk sarees",
+        ),
+        ("Add a lead for Sunita Rao, 9811122336", "Sunita Rao", None),
+        ("Add a lead Sunita Rao 9811122336 for me", "Sunita Rao", None),
+    ):
+        (card,) = (await _ask(client, rep, asked))["proposals"]
+        shown = {f["label"]: f["value"] for f in card["fields"]}
+        assert shown["Name"] == name and shown.get("Requirement") == wants, (asked, shown)

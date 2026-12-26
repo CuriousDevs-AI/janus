@@ -52,6 +52,8 @@ def test_questions_go_to_the_intent_that_fits_them() -> None:
     for question in [
         *asks,
         "show Arjun Mehta's deals and how much he won",
+        "Won value by salesperson this month",
+        "lost deals this quarter",
         "make a chart of won deals by month",
         *assistant.CAN_ANSWER,
     ]:
@@ -59,6 +61,8 @@ def test_questions_go_to_the_intent_that_fits_them() -> None:
     # Requests for work still are (commit 995d76e).
     assert action_rules.kind_of("add a follow-up task tomorrow 11am") == "create_task"
     assert action_rules.kind_of("assign unassigned leads round-robin") == "assign_lead"
+    assert action_rules.kind_of("Gupta deal won") == "move_stage"
+    assert action_rules.kind_of("move the won deals to lost") == "move_stage"
     assert action_rules.BULK.search("assign unassigned leads round-robin")
     assert not action_rules.BULK.search("give lead #12 to priya")
 
@@ -176,6 +180,8 @@ async def test_reports_refusals_and_honest_answers_in_the_askers_scope(
     lines = {i["label"]: i["detail"] for i in by_rep["items"]}
     assert lines["Rahul Verma"].startswith("1 new lead · won 1 (₹50,000)"), lines
     assert lines["Priya Singh"].startswith("1 new lead · won 0"), lines
+    won = await _ask(client, owner.headers, "Won value by salesperson this month")
+    assert won["report"]["kind"] == by_rep["report"]["kind"] and won["proposals"] == [], won
     own = await _ask(client, rahul, "sales report for this month by rep")
     assert own["answer"].startswith("I can only show your own figures.")
     assert [i["label"] for i in own["items"]] == ["Rahul Verma"]
