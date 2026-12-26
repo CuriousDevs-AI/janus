@@ -49,8 +49,9 @@ export function setupHolds(role: string, setup: { setupCompleted: boolean; compl
 
 // Until setup is done, only the setup itself and the pages its steps send you to are reachable:
 // the Portfolio (where the wizard is), choosing a plan, your account, inviting people (People &
-// Access) and connecting lead sources.
-const SETUP_PAGES = ["/choose-plan", "/portfolio", "/verify-email", "/account", "/setup", "/lead-sources"];
+// Access), and connecting lead sources: Lead Sources and Plugins, where each one is connected and
+// where a provider's sign-in returns to.
+const SETUP_PAGES = ["/choose-plan", "/portfolio", "/verify-email", "/account", "/setup", "/lead-sources", "/plugins"];
 
 /** Whether a page (path, with its query) opens while setup is unfinished; app-shell sends the rest to Company Setup. */
 export function opensDuringSetup(href: string) {

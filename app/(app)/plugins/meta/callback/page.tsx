@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/shared/page-header";
 import { META_PURPOSE, MetaChannels, MetaPages } from "@/components/plugins/meta-connect";
 import { api, message } from "@/lib/api/client";
+import { useSetupHeld } from "@/lib/company/use-setup-held";
 import type { MetaFinish } from "@/lib/api/meta-types";
 
 const PLUGIN_FOR: Record<string, string> = Object.fromEntries(Object.entries(META_PURPOSE).map(([plugin, purpose]) => [purpose, plugin]));
@@ -35,6 +36,7 @@ function Finish() {
   const sent = useRef(false);
   const [result, setResult] = useState<MetaFinish | null>(null);
   const [error, setError] = useState("");
+  const held = useSetupHeld();
 
   useEffect(() => {
     // The code works once: never send it twice (React may run effects twice in development).
@@ -87,7 +89,7 @@ function Finish() {
       <MetaChannels channels={result.channels} />
       <div className="flex flex-wrap gap-3 text-xs">
         <Link href={back(plugin)} className="text-accent hover:underline">Back to Plugins</Link>
-        {result.channels.some((c) => c.ok) && <Link href="/inbox" className="text-accent hover:underline">Open Chats</Link>}
+        {!held && result.channels.some((c) => c.ok) && <Link href="/inbox" className="text-accent hover:underline">Open Chats</Link>}
       </div>
     </div>
   );

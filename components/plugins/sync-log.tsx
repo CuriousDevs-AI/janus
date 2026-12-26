@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import type { SyncEvent } from "@/lib/api/plugins-types";
+import { useSetupHeld } from "@/lib/company/use-setup-held";
 import { Button } from "@/components/ui/button";
 import { cn, formatDateTime } from "@/lib/utils";
 
@@ -13,6 +14,7 @@ export function SyncLog({ connectionId, onChanged }: { connectionId: string; onC
   const [before, setBefore] = useState<string | null>(null);
   const path = `/plugins/connections/${connectionId}/events?limit=25${before ? `&before_id=${before}` : ""}`;
   const events = useApi<SyncEvent[]>(path);
+  const held = useSetupHeld();
   const [busy, setBusy] = useState<string | null>(null);
   const rows = events.data ?? [];
 
@@ -54,7 +56,7 @@ export function SyncLog({ connectionId, onChanged }: { connectionId: string; onC
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {event.leadId && (
+              {event.leadId && !held && (
                 <Link href={`/leads/${event.leadId}?workspace=crm-sales`} className="text-accent hover:underline">
                   Open lead in CRM &amp; Sales
                 </Link>
