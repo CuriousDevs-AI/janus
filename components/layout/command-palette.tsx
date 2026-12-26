@@ -115,7 +115,7 @@ export function CommandPalette() {
             <CommandList>
               <CommandEmpty>No results found.</CommandEmpty>
               {/* Adding leads belongs to CRM & Sales: offered there only, to people who may. */}
-              {canWriteLeads && workspaceId === "crm-sales" && <CommandGroup heading="Quick actions">
+              {canWriteLeads && workspaceId === "crm-sales" && !held && <CommandGroup heading="Quick actions">
                 <CommandItem onSelect={() => { go("/leads?workspace=crm-sales&add=lead"); }}>
                   <Plus className="size-4" />Add new lead<CommandShortcut>N</CommandShortcut>
                 </CommandItem>
@@ -125,9 +125,9 @@ export function CommandPalette() {
               </CommandGroup>}
               {/* The pages below are this workspace's own menu, with the permissions it checks. */}
               <CommandGroup heading="Quick access">
-                <CommandItem onSelect={() => go(`/work?workspace=${workspaceId}`)}>
+                {!held && <CommandItem onSelect={() => go(`/work?workspace=${workspaceId}`)}>
                   <NotebookPen className="size-4" />My notes
-                </CommandItem>
+                </CommandItem>}
                 {navSections.flatMap((section) => section.items).filter((item) => item.essential).slice(0, 4).map((item) => (
                   <CommandItem key={`quick:${item.href}`} onSelect={() => go(appendWorkspace(item.href, workspaceId))}>
                     <item.icon className="size-4" />{item.label}

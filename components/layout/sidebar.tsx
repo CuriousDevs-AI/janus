@@ -29,7 +29,7 @@ import { useCollapsed } from "@/lib/hooks/use-collapsed";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { OPERATIONAL_WORKSPACES } from "@/lib/workspace-config";
 import { useApi } from "@/lib/api/use-api";
-import { setupHolds, workspacesOpen } from "@/lib/company/setup-steps";
+import { opensDuringSetup, setupHolds, workspacesOpen } from "@/lib/company/setup-steps";
 import { coIcon, type CustomObject } from "@/lib/crm/custom-objects";
 import { useTeamChatStore } from "@/lib/stores/team-chat-store";
 import { managesBusiness, openableWorkspaces, portfolioCompany, seesPortfolio } from "@/lib/access";
@@ -80,7 +80,8 @@ export function SidebarNav({
   // A department workspace that is not switched on for this company shows the business menu
   // instead (the server refuses its pages too); its records are kept.
   const switchedOff = OPERATIONAL_WORKSPACES.includes(workspaceId) && workspacesApi.data !== undefined && !workspacesApi.data.some((item) => item.status === "active" && item.type === workspaceId.replaceAll("-", "_"));
-  const effectiveWorkspaceId = hasActiveWorkspace && !switchedOff ? workspaceId : "business";
+  // The Portfolio is no workspace to switch on: its own menu shows there, also during setup.
+  const effectiveWorkspaceId = workspaceId === "portfolio" || (hasActiveWorkspace && !switchedOff) ? workspaceId : "business";
   // CRM & Sales → Custom records: one item per custom object this person may see (the server
   // lists only those their role may view), right under CRM & Sales.
   const crmReader = effectiveWorkspaceId === "crm-sales" && (session.permissions.includes("*") || session.permissions.includes("leads:read_own"));
@@ -125,7 +126,7 @@ export function SidebarNav({
       return {
         ...section,
         items: section.items.filter(
-          (item) => (item.essential || (!isCollapsed && !hiddenItems.includes(item.href))) && listsItem(item, session),
+          (item) => (item.essential || (!isCollapsed && !hiddenItems.includes(item.href))) && listsItem(item, session) && (setupComplete || opensDuringSetup(item.href)),
         ),
       };
     })
@@ -244,7 +245,7 @@ export function SidebarNav({
       {teamChatList ? <TeamChatSidebarList onNavigate={onNavigate} /> : <nav className="flex-1 overflow-y-auto py-3">
         {workspaceId === "portfolio" && !collapsed && <div className="mb-4 rounded-lg mx-3 bg-accent/8 px-3.5 py-2.5"><p className="text-[13px] font-medium text-foreground">Hi, {session.user.name?.split(" ")[0] ?? "there"} <span className="text-[18px] leading-none">👋</span></p><p className="mt-0.5 text-[11px] text-muted-foreground">Your portfolio at a glance</p></div>}
         {/* My notes: your own notes, tasks and reminders, kept on the server and the same in every workspace. */}
-        {workspaceId !== "portfolio" && <div className={cn("mb-4", collapsed ? "px-2" : "px-3")}>
+        {workspaceId !== "portfolio" && setupComplete && <div className={cn("mb-4", collapsed ? "px-2" : "px-3")}>
           <ul className="flex flex-col gap-0.5">
             <li>
               {collapsed ? (
