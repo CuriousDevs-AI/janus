@@ -62,6 +62,12 @@ const comingSoon: Record<string, string> = {
 export function SupportWorkspace() {
   const searchParams = useSearchParams();
   const view = searchParams.get("view") ?? "overview";
+  // Every view counts or lists the company's tickets, whichever is opened first; Tickets itself asks
+  // the server a page at a time.
+  const usesTickets = view !== "tickets" && !ownValue(comingSoon, view);
+  React.useEffect(() => {
+    if (usesTickets) syncSupportTickets().catch((error: unknown) => toast.error(message(error)));
+  }, [usesTickets]);
   const titles: Record<string, string> = { overview: "Support overview", tickets: "Tickets", queues: "Queues & assignments", sla: "SLA management", renewals: "Renewals & contracts", feedback: "Customer feedback", reports: "Support reports" };
 
   const soon = ownValue(comingSoon, view);
@@ -349,9 +355,6 @@ function QueuesView() {
   const open = useOpenTickets();
   // The company's people on a real account; the demo's own team in the preview.
   const users = usePeople();
-  React.useEffect(() => {
-    syncSupportTickets().catch((error: unknown) => toast.error(message(error)));
-  }, []);
   const customers = useAppStore((state) => state.customers);
   const params = useSearchParams();
   type Show = "all" | "unassigned" | "breached" | "due soon" | "escalated";
