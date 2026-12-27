@@ -1149,7 +1149,9 @@ function TdsComplianceView({ me }: { me: string }) {
   const bills = useFinanceStore((state) => state.bills);
   const withTds = bills.filter((b) => (b.tds ?? 0) > 0);
   const months = [...new Set(withTds.map((b) => b.date.slice(0, 7)))].sort().reverse();
-  const [month, setMonth] = React.useState(() => months[0] ?? todayIso().slice(0, 7));
+  const [chosen, setMonth] = React.useState("");
+  // The bills arrive after the page opens, so the newest month is not known at first.
+  const month = months.includes(chosen) ? chosen : months[0] ?? todayIso().slice(0, 7);
   const inMonth = withTds.filter((b) => b.date.startsWith(month));
 
   const bySection: Record<string, { count: number; billAmount: number; tdsAmount: number }> = {};
