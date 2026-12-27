@@ -26,7 +26,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import BigInteger, any_, delete, func, literal, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -425,7 +425,8 @@ async def list_pages(db: AsyncSession, actor: Actor) -> list[BookingPageOut]:
     )
     if not (_manages(actor) or "leads:read_all" in actor.permissions):
         query = query.where(
-            (BookingPage.owner_id == actor.user.id) | BookingPage.team_member_ids.any(actor.user.id)
+            (BookingPage.owner_id == actor.user.id)
+            | (literal(actor.user.id, BigInteger) == any_(BookingPage.team_member_ids))
         )
     pages = (await db.scalars(query.order_by(BookingPage.id.desc()).limit(200))).all()
     return [await _out(db, p) for p in pages]

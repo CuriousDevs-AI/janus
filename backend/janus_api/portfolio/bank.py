@@ -2,6 +2,7 @@
 lasts can be shown. The page reads the bank's CSV in the browser and sends its lines; Finance keeps
 them, skipping any already imported."""
 
+from datetime import date
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +27,7 @@ async def import_statement(
 ) -> schemas.BankImported:
     try:
         tenant_id = await enter_company(db, user_id, company_id, EDITS_MONEY)
-        seen: set[tuple[str, str, int]] = set()
+        seen: set[tuple[date, str, int]] = set()
         deduped = []
         for row in data.rows:
             key = (row.date, row.description, _paise(row.amount))

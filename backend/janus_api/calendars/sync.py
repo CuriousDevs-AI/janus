@@ -156,22 +156,22 @@ async def push_activity(
     await db.flush()
     if target is None or activity is None:
         return
-    link = next((x for x in links if x.connection_id == target.id), None)
+    current = next((x for x in links if x.connection_id == target.id), None)
     if target.user_id not in hidden:
         hidden[target.user_id] = await hidden_for(db, tenant_id, target.user_id)
     event = await _event(db, activity, target.id, hidden[target.user_id])
     digest = _hash(event)
-    if link is not None and link.synced_hash == digest:
+    if current is not None and current.synced_hash == digest:
         return
     try:
         access = await access_token(db, target)
         external = await providers.upsert_event(
-            target.provider, access, link.external_id if link else None, event
+            target.provider, access, current.external_id if current else None, event
         )
     except SignInExpired as error:
         await _reconnect(db, target, error)
         return
-    if link is None:
+    if current is None:
         db.add(
             CalendarEventLink(
                 tenant_id=tenant_id,
@@ -182,7 +182,7 @@ async def push_activity(
             )
         )
     else:
-        link.external_id, link.synced_hash, link.synced_at = external, digest, now()
+        current.external_id, current.synced_hash, current.synced_at = external, digest, now()
     await db.flush()
 
 

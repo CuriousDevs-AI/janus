@@ -66,9 +66,11 @@ async def _settings(db: AsyncSession, tenant_id: int, user_id: int) -> BackupSet
             db.add(made)
             await db.flush()
     except IntegrityError:
-        found = await db.scalar(select(BackupSettings).where(BackupSettings.tenant_id == tenant_id))
-        assert found is not None
-        return found
+        kept: BackupSettings | None = await db.scalar(
+            select(BackupSettings).where(BackupSettings.tenant_id == tenant_id)
+        )
+        assert kept is not None
+        return kept
     return made
 
 
@@ -76,8 +78,8 @@ def backup_out(backup: CompanyBackup, names: dict[int, str]) -> s.BackupOut:
     tables = backup.manifest.get("tables") if isinstance(backup.manifest, dict) else None
     return s.BackupOut(
         id=str(backup.id),
-        kind=backup.kind,  # type: ignore[arg-type]
-        status=backup.status,  # type: ignore[arg-type]
+        kind=backup.kind,
+        status=backup.status,
         fileName=backup.file_name,
         fileBytes=backup.file_bytes,
         rows=backup.rows_done,
@@ -118,7 +120,7 @@ async def overview(db: AsyncSession, tenant_id: int) -> s.BackupsOverview:
     return s.BackupsOverview(
         backups=[backup_out(b, names) for b in backups],
         schedule=s.ScheduleOut(
-            frequency=settings.frequency if settings else "off",  # type: ignore[arg-type]
+            frequency=settings.frequency if settings else "off",
             keep=settings.keep if settings else 7,
             nextRunAt=settings.next_run_at if settings else None,
         ),
@@ -170,7 +172,7 @@ async def set_schedule(
     )
     await db.flush()
     return s.ScheduleOut(
-        frequency=settings.frequency,  # type: ignore[arg-type]
+        frequency=settings.frequency,
         keep=settings.keep,
         nextRunAt=settings.next_run_at,
     )
@@ -233,10 +235,10 @@ async def _plain(storage_key: str, key: bytes) -> AsyncIterator[bytes]:
             await asyncio.to_thread(sealed.write, piece)
         pieces = crypto.pieces(key, sealed)
         while True:
-            piece = await asyncio.to_thread(next, pieces, None)
-            if piece is None:
+            opened = await asyncio.to_thread(lambda: next(pieces, None))
+            if opened is None:
                 return
-            yield piece
+            yield opened
 
 
 async def delete_backup(
@@ -427,7 +429,7 @@ async def _jobs_out(
             s.JobOut(
                 id=str(job.id),
                 kind=job.kind,
-                status=job.status,  # type: ignore[arg-type]
+                status=job.status,
                 targetCompanyId=str(job.target_tenant_id),
                 targetCompanyName=names.get(job.target_tenant_id, ""),
                 backupId=str(job.backup_id) if job.backup_id else None,
@@ -461,9 +463,10 @@ async def recent_jobs(db: AsyncSession, tenant_id: int, user_id: int) -> list[s.
 
 
 async def _active_sandbox(db: AsyncSession, source_id: int) -> Sandbox | None:
-    return await db.scalar(
+    sandbox: Sandbox | None = await db.scalar(
         select(Sandbox).where(Sandbox.source_tenant_id == source_id, Sandbox.status == "active")
     )
+    return sandbox
 
 
 async def sandbox_state(db: AsyncSession, tenant_id: int, user_id: int) -> s.SandboxOut:

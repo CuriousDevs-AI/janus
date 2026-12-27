@@ -273,7 +273,7 @@ async def deactivate_workspace(
 
 
 async def _resolve(db: AsyncSession, tenant_id: int, raw: str) -> BusinessWorkspace | None:
-    return await db.scalar(
+    workspace: BusinessWorkspace | None = await db.scalar(
         select(BusinessWorkspace).where(
             BusinessWorkspace.tenant_id == tenant_id,
             or_(
@@ -282,6 +282,7 @@ async def _resolve(db: AsyncSession, tenant_id: int, raw: str) -> BusinessWorksp
             ),
         )
     )
+    return workspace
 
 
 async def _permissions(db: AsyncSession, tenant_id: int, user_id: int) -> set[str]:
@@ -401,7 +402,7 @@ async def structure(db: AsyncSession, tenant_id: int) -> schemas.StructureOut:
     listed = [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
     active = [item for item in listed if item.get("active") is not False and item.get("name")]
     department = HrRecord.data["department"].astext
-    counts = dict(
+    counts: dict[str | None, int] = dict(
         (
             await db.execute(
                 select(department, func.count(HrRecord.id))
@@ -412,10 +413,12 @@ async def structure(db: AsyncSession, tenant_id: int) -> schemas.StructureOut:
                 )
                 .group_by(department)
             )
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     heads = [str(item.get("headId")) for item in active if item.get("headId")]
-    names = (
+    names: dict[str, str | None] = (
         dict(
             (
                 await db.execute(
@@ -425,7 +428,9 @@ async def structure(db: AsyncSession, tenant_id: int) -> schemas.StructureOut:
                         HrRecord.data["id"].astext.in_(heads),
                     )
                 )
-            ).all()
+            )
+            .tuples()
+            .all()
         )
         if heads
         else {}

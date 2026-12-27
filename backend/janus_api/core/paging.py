@@ -30,7 +30,8 @@ def order_by(keys: Sequence[SortKey]) -> list[Any]:
 
 
 def _same(column: Any, value: Any) -> ColumnElement[bool]:
-    return column.is_(None) if value is None else column == value
+    same: ColumnElement[bool] = column.is_(None) if value is None else column == value
+    return same
 
 
 def _beyond(key: SortKey, value: Any) -> ColumnElement[bool]:

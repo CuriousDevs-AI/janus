@@ -177,7 +177,7 @@ async def view(
     jit_role = await db.get(Role, row.jit_role_id) if row.jit_role_id else None
     can_scim = "members:manage" in permissions
     return s.SsoSettingsOut(
-        provider=row.provider,  # type: ignore[arg-type]
+        provider=row.provider,
         enabled=row.enabled,
         allowPassword=row.allow_password,
         jitEnabled=row.jit_enabled,

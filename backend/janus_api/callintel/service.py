@@ -102,9 +102,10 @@ class SettingsIn(BaseModel):
 
 
 async def settings_row(db: AsyncSession, tenant_id: int) -> CallIntelSettings | None:
-    return await db.scalar(
+    row: CallIntelSettings | None = await db.scalar(
         select(CallIntelSettings).where(CallIntelSettings.tenant_id == tenant_id)
     )
+    return row
 
 
 async def settings_out(db: AsyncSession, tenant_id: int) -> dict[str, Any]:
@@ -114,14 +115,16 @@ async def settings_out(db: AsyncSession, tenant_id: int) -> dict[str, Any]:
     choice, why = await speech.speech_choice(db)
     chat = await knowledge.provider(db)
     since = now() - timedelta(days=30)
-    counts = dict(
+    counts: dict[str, int] = dict(
         (
             await db.execute(
                 select(CallRecording.status, func.count())
                 .where(CallRecording.tenant_id == tenant_id, CallRecording.created_at >= since)
                 .group_by(CallRecording.status)
             )
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     return {
         "enabled": bool(row and row.enabled),
@@ -562,16 +565,16 @@ async def team_insights(
         }
     trackers: dict[str, int] = {}
     sentiments = {"positive": 0, "neutral": 0, "negative": 0}
-    for who, measured, said in analysed:
+    for who, measures, said in analysed:
         item = stats.get(who)
-        measured = measured or {}
+        figures = measures or {}
         if item is not None:
             item["analysed"] += 1
-            if measured.get("agentTalkPercent") is not None:
-                item["_talk"].append(int(measured["agentTalkPercent"]))
-            if measured.get("agentQuestions") is not None:
-                item["_questions"].append(int(measured["agentQuestions"]))
-        for hit in measured.get("trackers") or []:
+            if figures.get("agentTalkPercent") is not None:
+                item["_talk"].append(int(figures["agentTalkPercent"]))
+            if figures.get("agentQuestions") is not None:
+                item["_questions"].append(int(figures["agentQuestions"]))
+        for hit in figures.get("trackers") or []:
             name = str(hit.get("name") or "")
             trackers[name] = trackers.get(name, 0) + int(hit.get("count") or 0)
         mood = (said or {}).get("sentiment")

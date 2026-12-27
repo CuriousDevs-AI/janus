@@ -18,8 +18,9 @@ from xml.sax.saxutils import escape
 
 from cryptography import x509
 from lxml import etree
-from signxml import InvalidInput, InvalidSignature, SignatureMethod, XMLVerifier
-from signxml.verifier import SignatureConfiguration
+from signxml.algorithms import SignatureMethod
+from signxml.exceptions import InvalidInput, InvalidSignature
+from signxml.verifier import SignatureConfiguration, XMLVerifier
 
 from janus_api.core.errors import ApiError
 

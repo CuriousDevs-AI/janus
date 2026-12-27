@@ -220,7 +220,7 @@ def delivery_out(d: WebhookDelivery) -> DeliveryOut:
         eventId=d.event_id,
         event=d.event,
         test=d.is_test,
-        status=d.status,  # type: ignore[arg-type]
+        status=d.status,
         attempts=d.attempts,
         responseCode=d.response_code,
         error=d.last_error,
@@ -263,7 +263,7 @@ async def list_endpoints(actor: Admin, db: Db) -> list[Any]:
             .order_by(WebhookDelivery.endpoint_id, WebhookDelivery.id.desc())
         )
     ).all()
-    waiting = dict(
+    waiting: dict[int, int] = dict(
         (
             await db.execute(
                 select(WebhookDelivery.endpoint_id, func.count())
@@ -274,7 +274,9 @@ async def list_endpoints(actor: Admin, db: Db) -> list[Any]:
                 )
                 .group_by(WebhookDelivery.endpoint_id)
             )
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     last = {d.endpoint_id: d for d in latest}
     return [endpoint_out(e, last.get(e.id), int(waiting.get(e.id, 0))) for e in endpoints]

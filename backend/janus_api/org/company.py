@@ -334,7 +334,7 @@ def _out(row: CompanyLocation) -> LocationOut:
     return LocationOut(
         id=row.ref,
         name=row.name,
-        kind=row.kind,  # type: ignore[arg-type]
+        kind=row.kind,
         address=row.address,
         city=row.city,
         stateCode=row.state_code,

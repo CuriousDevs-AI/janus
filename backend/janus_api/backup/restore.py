@@ -372,7 +372,7 @@ class Restorer:
                     reference = references.get(name)
                     if reference is not None:
                         state, value = self._resolve(table, reference, value, pending)
-                        if state == "defer":
+                        if state == "defer" and raw is not None:
                             if not column.nullable:
                                 keep = False
                                 break

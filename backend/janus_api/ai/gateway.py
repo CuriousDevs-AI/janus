@@ -434,7 +434,7 @@ EMBED_CHARS = 8000
 
 
 def _field(item: Any, name: str) -> Any:
-    """A field of one embedding: a dict from some providers, an object from others."""
+    """A field of a provider's answer: a dict from some providers, an object from others."""
     return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
 
 
@@ -544,10 +544,6 @@ class Transcript:
     language: str | None
     duration: float | None
     segments: list[dict[str, Any]]
-
-
-def _field(item: Any, key: str) -> Any:
-    return item.get(key) if isinstance(item, dict) else getattr(item, key, None)
 
 
 def _segments(

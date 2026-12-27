@@ -77,7 +77,8 @@ def measure(segments: list[dict[str, Any]], trackers: list[dict[str, Any]]) -> d
     hits: list[dict[str, Any]] = []
     for tracker in trackers:
         patterns = [phrase_pattern(p) for p in tracker.get("phrases") or [] if str(p).strip()]
-        count, by, at = 0, {"agent": 0, "customer": 0, "unknown": 0}, []
+        count, by = 0, {"agent": 0, "customer": 0, "unknown": 0}
+        at: list[float] = []
         for side, start, text in lines:
             found = sum(len(p.findall(text)) for p in patterns)
             if found:

@@ -83,14 +83,14 @@ class NoteOut(BaseModel):
 def _out(note: PersonalNote) -> NoteOut:
     return NoteOut(
         id=str(note.id),
-        kind=note.kind,  # type: ignore[arg-type]
+        kind=note.kind,
         title=note.title,
         body=note.body,
         dueDate=note.due_date.isoformat() if note.due_date else "",
         completed=note.completed_at is not None,
         completedAt=note.completed_at.isoformat() if note.completed_at else None,
         pinned=note.pinned,
-        color=note.color,  # type: ignore[arg-type]
+        color=note.color,
         tags=list(note.tags or []),
         createdAt=note.created_at.isoformat(),
         updatedAt=note.updated_at.isoformat(),

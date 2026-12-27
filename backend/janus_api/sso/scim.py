@@ -118,11 +118,12 @@ def _truthy(value: Any) -> bool:
 
 
 async def _link(db: AsyncSession, tenant_id: int, kind: str, local_id: int) -> ScimLink | None:
-    return await db.scalar(
+    link: ScimLink | None = await db.scalar(
         select(ScimLink).where(
             ScimLink.tenant_id == tenant_id, ScimLink.kind == kind, ScimLink.local_id == local_id
         )
     )
+    return link
 
 
 async def _set_external(

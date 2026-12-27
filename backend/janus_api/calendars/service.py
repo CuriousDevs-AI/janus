@@ -104,21 +104,23 @@ async def access_token(db: AsyncSession, conn: CalendarConnection) -> str:
 
 
 async def mine(db: AsyncSession, tenant_id: int, user_id: int) -> CalendarConnection | None:
-    return await db.scalar(
+    row: CalendarConnection | None = await db.scalar(
         select(CalendarConnection).where(
             CalendarConnection.tenant_id == tenant_id, CalendarConnection.user_id == user_id
         )
     )
+    return row
 
 
 async def _feed_row(db: AsyncSession, tenant_id: int, user_id: int) -> CalendarFeed | None:
-    return await db.scalar(
+    row: CalendarFeed | None = await db.scalar(
         select(CalendarFeed).where(
             CalendarFeed.tenant_id == tenant_id,
             CalendarFeed.user_id == user_id,
             CalendarFeed.revoked_at.is_(None),
         )
     )
+    return row
 
 
 async def status(db: AsyncSession, actor: Actor) -> CalendarStatusOut:

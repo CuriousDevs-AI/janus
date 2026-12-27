@@ -1590,10 +1590,11 @@ async def team_tree(db: AsyncSession, tenant_id: int) -> dict[int, list[int]]:
 
 async def membership_for_user(db: AsyncSession, tenant_id: int, user_id: int) -> int | None:
     """The membership ID for a user in a tenant, or None."""
-    return await db.scalar(
+    membership_id: int | None = await db.scalar(
         select(Membership.id).where(
             Membership.tenant_id == tenant_id,
             Membership.user_id == user_id,
             Membership.status == "active",
         )
     )
+    return membership_id
