@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 
 /**
  * Customer feedback after a ticket is resolved (plan §AG/§8.7, Support V2). Staff record the rating the customer
@@ -24,7 +25,7 @@ export const useFeedbackStore = create<FeedbackState>()(
       recordFeedback: (input) => {
         if (get().feedback.some((f) => f.ticketId === input.ticketId)) return "Feedback is already recorded for this ticket.";
         if (![1, 2, 3, 4, 5].includes(input.rating)) return "Choose a rating from 1 to 5.";
-        set((state) => ({ feedback: [{ ...input, id: `fb-${Date.now()}`, comment: input.comment.trim() }, ...state.feedback] }));
+        set((state) => ({ feedback: [{ ...input, id: newId("fb"), comment: input.comment.trim() }, ...state.feedback] }));
         return null;
       },
     }),

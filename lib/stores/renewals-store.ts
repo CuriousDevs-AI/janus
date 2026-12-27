@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 
 /**
  * Renewals and contract dates (plan §AH, Support & Success V2). A renewal is a customer's contract with an end
@@ -30,7 +31,7 @@ export const useRenewalsStore = create<RenewalsState>()(
         if (!input.contractEnd) return "Enter the contract end date.";
         if (!(input.value >= 0)) return "The contract value cannot be negative.";
         if (!input.owner) return "Choose who owns the renewal.";
-        set((state) => ({ renewals: [...state.renewals, { ...input, id: `ren-${Date.now()}` }] }));
+        set((state) => ({ renewals: [...state.renewals, { ...input, id: newId("ren") }] }));
         return null;
       },
       setContractEnd: (id, contractEnd) => {

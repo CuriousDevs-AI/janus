@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 import { useFinanceStore } from "@/lib/stores/finance-store";
 import { moveBudget, showMovement } from "@/lib/finance/finance-records";
 import { closeProjectRecord, decideProjectChange, refreshProjectRecords, sendProjectChange } from "@/lib/projects/project-records";
@@ -143,7 +144,7 @@ export const useProjectsStore = create<ProjectsState>()(
         set((state) => ({
           allocations: existing
             ? state.allocations.map((a) => a.id === existing.id ? { ...a, percent } : a)
-            : [...state.allocations, { id: `al-${Date.now()}`, projectId, person, percent }],
+            : [...state.allocations, { id: newId("al"), projectId, person, percent }],
           trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Planned ${person} at ${percent}% on ${project.name}`)),
         }));
         return null;
@@ -157,7 +158,7 @@ export const useProjectsStore = create<ProjectsState>()(
         if (dayTotal + input.hours > 12) return `${input.person} already has ${dayTotal} hours on ${input.date}. A day cannot go over 12.`;
         const project = get().projects.find((p) => p.id === input.projectId);
         set((state) => ({
-          timesheets: [{ ...input, id: `ts-${Date.now()}`, note: input.note.trim() }, ...state.timesheets],
+          timesheets: [{ ...input, id: newId("ts"), note: input.note.trim() }, ...state.timesheets],
           trail: withTrail(state.trail, trailEntry("projects", input.date, by, `Logged ${input.hours} hours for ${input.person} on ${project?.name ?? "a project"}`)),
         }));
         return null;
@@ -168,7 +169,7 @@ export const useProjectsStore = create<ProjectsState>()(
         if (!(input.budget > 0)) return "Enter a budget above zero.";
         const line = useFinanceStore.getState().budgetLines.find((l) => l.id === input.budgetLineId);
         if (!line) return "Choose the budget line the project draws from.";
-        const id = `prj-${Date.now()}`;
+        const id = newId("prj");
         // Keyed on the project, so its changes and its closing find what it drew.
         const problem = await moveBudget("draw", input.budgetLineId, input.budget, `Project: ${input.name.trim()}`, by, TODAY, `project:${id}`);
         if (problem) return `Budget: ${problem}`;
@@ -176,7 +177,7 @@ export const useProjectsStore = create<ProjectsState>()(
         set((state) => ({
           projects: [...state.projects, { ...input, id, name: input.name.trim(), status: initialStatus, createdBy: by }],
           // Version 1 is the plan as first set, so every later change can be compared with it.
-          versions: [...state.versions, { id: `pv-${Date.now()}`, projectId: id, number: 1, budget: input.budget, end: input.end, note: "Plan as first set", by, date: TODAY }],
+          versions: [...state.versions, { id: newId("pv"), projectId: id, number: 1, budget: input.budget, end: input.end, note: "Plan as first set", by, date: TODAY }],
           trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Created project ${input.name.trim()} · budget ${formatMoney(input.budget)} from ${line.name}`)),
         }));
         return null;
@@ -185,7 +186,7 @@ export const useProjectsStore = create<ProjectsState>()(
         if (input.name.trim().length < 3) return "Enter the milestone name.";
         if (input.amount < 0) return "The amount cannot be negative.";
         set((state) => ({
-          milestones: [...state.milestones, { ...input, id: `ms-${Date.now()}`, status: "planned" }],
+          milestones: [...state.milestones, { ...input, id: newId("ms"), status: "planned" }],
           projects: state.projects.map((p) => p.id === input.projectId && p.status === "planned" ? { ...p, status: "active" } : p),
         }));
         return null;
@@ -248,7 +249,7 @@ export const useProjectsStore = create<ProjectsState>()(
       addTask: (input) => {
         if (input.title.trim().length < 3) return "Enter the task title.";
         set((state) => ({
-          tasks: [...state.tasks, { ...input, id: `tk-${Date.now()}`, status: "todo" }],
+          tasks: [...state.tasks, { ...input, id: newId("tk"), status: "todo" }],
           projects: state.projects.map((p) => p.id === input.projectId && p.status === "planned" ? { ...p, status: "active" } : p),
         }));
         return null;
@@ -320,11 +321,11 @@ export const useProjectsStore = create<ProjectsState>()(
         const earlier = get().versions.filter((v) => v.projectId === change.projectId);
         // The first approved change keeps the plan as it was before it, so the original is never lost.
         const original: PlanVersion[] = approve && project && earlier.length === 0
-          ? [{ id: `pv-${Date.now()}-0`, projectId: change.projectId, number: 1, budget: project.budget, end: project.end, note: "Plan before its first recorded change", by: project.createdBy, date: TODAY }]
+          ? [{ id: newId("pv"), projectId: change.projectId, number: 1, budget: project.budget, end: project.end, note: "Plan before its first recorded change", by: project.createdBy, date: TODAY }]
           : [];
         const base = [...earlier, ...original];
         const next = approve && project
-          ? [{ id: `pv-${Date.now()}`, projectId: change.projectId, number: base.length + 1, budget: Math.max(0, project.budget + change.budgetChange), end: addDays(project.end, change.dayChange), note: change.description, by, date: TODAY }]
+          ? [{ id: newId("pv"), projectId: change.projectId, number: base.length + 1, budget: Math.max(0, project.budget + change.budgetChange), end: addDays(project.end, change.dayChange), note: change.description, by, date: TODAY }]
           : [];
         set((state) => ({
           versions: [...state.versions, ...original, ...next],

@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 import type {
   Lead,
   LeadStage,
@@ -27,15 +28,6 @@ import type {
   Company,
 } from "@/lib/types";
 const currentUser = { id: "user-me", name: "You", email: "me@company.com", role: "admin" as const, avatarColor: "#2563eb", online: true };
-
-/**
- * A record id. These records are shared by everyone in the company, and a counter restarts in every
- * browser, so two people would make the same id; a real account gets a random one. The preview keeps
- * short readable ids, since its data never leaves the browser.
- */
-function nextId(prefix: string) {
-  return `${prefix}-${crypto.randomUUID()}`;
-}
 
 /**
  * Each record once, with an id of its own. An earlier per-browser counter could give two records the
@@ -157,7 +149,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
 
   addActivity: (customerId, type, actor, title, extra) => {
     const activity: Activity = {
-      id: nextId("act"),
+      id: newId("act"),
       customerId,
       type,
       actor,
@@ -374,14 +366,14 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     const conversation = get().conversations.find((c) => c.id === conversationId);
     if (!conversation) return;
     const message: Message = {
-      id: nextId("msg"),
+      id: newId("msg"),
       conversationId,
       channel: conversation.channel,
       sender: { type: "human", userId: currentUser.id },
       direction: "outbound",
       content,
       createdAt: new Date().toISOString(),
-      externalMessageId: nextId("ext"),
+      externalMessageId: newId("ext"),
     };
     set((s) => ({
       messages: [...s.messages, message],
@@ -399,7 +391,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     const conversation = get().conversations.find((c) => c.id === conversationId);
     if (!conversation) return;
     const message: Message = {
-      id: nextId("msg"),
+      id: newId("msg"),
       conversationId,
       channel: conversation.channel,
       sender: { type: "ai", agentId: "agent-sales" },
@@ -407,7 +399,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
       content,
       createdAt: new Date().toISOString(),
       aiMeta: meta,
-      externalMessageId: nextId("ext"),
+      externalMessageId: newId("ext"),
     };
     set((s) => ({
       messages: [...s.messages, message],
@@ -466,9 +458,9 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   },
 
   createLead: ({ name, email, companyName, source, requirement, ownerId }) => {
-    const companyId = nextId("co");
-    const customerId = nextId("cus");
-    const leadId = nextId("lead");
+    const companyId = newId("co");
+    const customerId = newId("cus");
+    const leadId = newId("lead");
     const company: Company = {
       id: companyId,
       name: companyName,
@@ -518,7 +510,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   },
 
   createDeal: ({ name, customerId, amount, stage, expectedCloseAt }) => {
-    const dealId = nextId("deal");
+    const dealId = newId("deal");
     const deal: Deal = {
       id: dealId,
       name,
@@ -539,8 +531,8 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
 
   createTicket: ({ customerId, subject, description, priority }) => {
     // The id is the server's key for the ticket, so it must be unique per company, not just on this screen.
-    const ticketId = `tck-${crypto.randomUUID()}`;
-    const conversationId = nextId("conv");
+    const ticketId = newId("tck");
+    const conversationId = newId("conv");
     const now = new Date().toISOString();
     const conversation: Conversation = {
       id: conversationId,
@@ -554,7 +546,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
       lastMessagePreview: description,
       aiActive: true,
       status: "active",
-      externalThreadId: nextId("ext"),
+      externalThreadId: newId("ext"),
     };
     const ticket: Ticket = {
       id: ticketId,
@@ -577,7 +569,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   },
 
   createAutomation: ({ name, description, trigger }) => {
-    const id = nextId("auto");
+    const id = newId("auto");
     const automation: Automation = {
       id,
       name,

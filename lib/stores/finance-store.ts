@@ -6,6 +6,7 @@ import { nextNumber } from "@/lib/stores/numbering";
 import { onRenumbered, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { useOperationsStore } from "@/lib/stores/operations-store";
@@ -229,7 +230,7 @@ export const useFinanceStore = create<FinanceState>()(
           if (!/^\d{4}-\d{2}-\d{2}$/.test((date ?? "").trim())) return errors.push(`Line ${index + 1}: the date must be YYYY-MM-DD.`);
           if (description.length < 2) return errors.push(`Line ${index + 1}: add a description.`);
           if (!Number.isFinite(amount) || amount === 0) return errors.push(`Line ${index + 1}: the amount must be a number, + for money in and - for money out.`);
-          lines.push({ id: `bl-${Date.now()}-${index}`, date: date.trim(), description, amount, matchedKey: null });
+          lines.push({ id: newId("bl"), date: date.trim(), description, amount, matchedKey: null });
         });
         if (lines.length > 0) {
           set((state) => ({
@@ -273,7 +274,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (locked) return locked;
         if (input.description.trim().length < 3) return "Describe the bank movement.";
         if (!(input.amount !== 0)) return "Enter an amount.";
-        const entry: BankEntry = { id: `bank-${Date.now()}`, date: input.date, description: input.description.trim(), amount: input.amount };
+        const entry: BankEntry = { id: newId("bank"), date: input.date, description: input.description.trim(), amount: input.amount };
         set((state) => ({
           bankEntries: [entry, ...state.bankEntries],
           trail: withTrail(state.trail, trailEntry("finance", today, by, `Bank ${input.amount > 0 ? "in" : "out"} ${formatMoney(Math.abs(input.amount))}: ${entry.description}`)),
@@ -289,7 +290,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (payment.amount <= 0) return "Enter an amount above zero.";
         if (payment.amount > due + 0.001) return `Payment is more than the ${formatMoney(due)} still due.`;
         set((state) => ({
-          invoices: state.invoices.map((item) => item.id === invoiceId ? { ...item, payments: [...item.payments, { ...payment, id: `pay-${Date.now()}` }] } : item),
+          invoices: state.invoices.map((item) => item.id === invoiceId ? { ...item, payments: [...item.payments, { ...payment, id: newId("pay") }] } : item),
           trail: withTrail(state.trail, trailEntry("finance", today, by,`Payment ${formatMoney(payment.amount)} recorded on ${invoice.number} (${payment.method})`)),
         }));
         return null;
@@ -309,7 +310,7 @@ export const useFinanceStore = create<FinanceState>()(
         const number = nextNumber(writeOff ? "WO" : "CN", get().creditNotes, input.date);
         const label = writeOff ? "write-off" : "credit note";
         set((state) => ({
-          creditNotes: [{ id: `cn-${Date.now()}`, number, status: "pending", createdBy: by, ...input, kind: writeOff ? "write-off" : "credit" }, ...state.creditNotes],
+          creditNotes: [{ id: newId("cn"), number, status: "pending", createdBy: by, ...input, kind: writeOff ? "write-off" : "credit" }, ...state.creditNotes],
           trail: withTrail(state.trail, trailEntry("finance", today, by, `Requested ${label} ${number} of ${formatMoney(input.amount)} against ${invoice.number}`)),
         }));
         return null;
@@ -347,7 +348,7 @@ export const useFinanceStore = create<FinanceState>()(
           const paid = expensePaid(input);
           if (paid > balance + 0.001) return `Petty cash has ${formatMoney(balance)}. Top it up before paying ${formatMoney(paid)} from it.`;
         }
-        const expense: Expense = { ...input, id: `exp-${Date.now()}`, payee: input.payee.trim(), by };
+        const expense: Expense = { ...input, id: newId("exp"), payee: input.payee.trim(), by };
         set((state) => ({
           expenses: [expense, ...state.expenses],
           trail: withTrail(state.trail, trailEntry("finance", input.date, by, `Expense ${input.category}: ${formatMoney(input.amount)} to ${expense.payee}, paid from ${input.paidFrom}`)),
@@ -358,7 +359,7 @@ export const useFinanceStore = create<FinanceState>()(
         const locked = periodLockProblem(input.date);
         if (locked) return locked;
         if (!(input.amount > 0)) return "Enter an amount above zero.";
-        const topUp: PettyCashTopUp = { id: `pct-${Date.now()}`, date: input.date, amount: input.amount, by };
+        const topUp: PettyCashTopUp = { id: newId("pct"), date: input.date, amount: input.amount, by };
         set((state) => ({
           pettyCashTopUps: [topUp, ...state.pettyCashTopUps],
           trail: withTrail(state.trail, trailEntry("finance", input.date, by, `Moved ${formatMoney(input.amount)} from the bank to petty cash`)),
@@ -379,7 +380,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (!line) return "Budget line not found.";
         if (!(planned >= 0)) return "The plan cannot be negative.";
         const existing = get().plans.find((item) => item.lineId === lineId && item.fiscalYear === fiscalYear && item.quarter === quarter);
-        const plan: BudgetPlan = existing ? { ...existing, planned } : { id: `plan-${Date.now()}`, lineId, fiscalYear, quarter, planned };
+        const plan: BudgetPlan = existing ? { ...existing, planned } : { id: newId("plan"), lineId, fiscalYear, quarter, planned };
         set((state) => ({
           plans: existing ? state.plans.map((item) => item.id === existing.id ? plan : item) : [...state.plans, plan],
           trail: withTrail(state.trail, trailEntry("finance", today, by, `Planned ${formatMoney(planned)} for ${line.name}, Q${quarter} ${fiscalYear}`)),
@@ -400,7 +401,7 @@ export const useFinanceStore = create<FinanceState>()(
           if (received.status === "goods not received") return `No goods have been received against ${order.number} yet.`;
         }
         const number = nextNumber("BILL", get().bills, input.date);
-        const bill: Bill = { id: `bill-${Date.now()}`, number, vendor: input.vendor.trim(), vendorBillNo: input.vendorBillNo.trim(), date: input.date, dueDate: input.dueDate, amount: input.amount, payments: [], createdBy: by, poId: input.poId };
+        const bill: Bill = { id: newId("bill"), number, vendor: input.vendor.trim(), vendorBillNo: input.vendorBillNo.trim(), date: input.date, dueDate: input.dueDate, amount: input.amount, payments: [], createdBy: by, poId: input.poId };
         set((state) => ({
           bills: [bill, ...state.bills],
           trail: withTrail(state.trail, trailEntry("finance", today, by, `Recorded bill ${number} from ${bill.vendor} · ${formatMoney(input.amount)}`)),
@@ -422,7 +423,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (payment.amount <= 0) return "Enter an amount above zero.";
         if (payment.amount > due + 0.001) return `Payment is more than the ${formatMoney(due)} still owed on ${bill.number}.`;
         set((state) => ({
-          bills: state.bills.map((item) => item.id === billId ? { ...item, payments: [...item.payments, { ...payment, id: `bpay-${Date.now()}` }] } : item),
+          bills: state.bills.map((item) => item.id === billId ? { ...item, payments: [...item.payments, { ...payment, id: newId("bpay") }] } : item),
           trail: withTrail(state.trail, trailEntry("finance", today, by, `Paid ${formatMoney(payment.amount)} on ${bill.number} to ${bill.vendor} (${payment.method})`)),
         }));
         return null;
@@ -430,7 +431,7 @@ export const useFinanceStore = create<FinanceState>()(
       addFundRequest: (input, by) => {
         const number = nextNumber("FR", get().fundRequests, input.date);
         set((state) => ({
-          fundRequests: [{ id: `fund-${Date.now()}`, number, status: "pending", requestedBy: by, ...input }, ...state.fundRequests],
+          fundRequests: [{ id: newId("fund"), number, status: "pending", requestedBy: by, ...input }, ...state.fundRequests],
           trail: withTrail(state.trail, trailEntry("finance", today, by, `Requested funds ${number} of ${formatMoney(input.amount)}: ${input.purpose}`)),
         }));
       },
@@ -472,7 +473,7 @@ export const useFinanceStore = create<FinanceState>()(
       },
       addBudgetLine: (input) => {
         set((state) => ({
-          budgetLines: [...state.budgetLines, { id: `line-${Date.now()}`, drawn: 0, ...input }],
+          budgetLines: [...state.budgetLines, { id: newId("line"), drawn: 0, ...input }],
           trail: withTrail(state.trail, trailEntry("finance", today, "Finance", `Added budget line ${input.name} · ${formatMoney(input.allocated)}`)),
         }));
       },
@@ -486,7 +487,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (line.drawn + amount > line.allocated) return `Only ${formatMoney((line.allocated - line.drawn))} is left on this line.`;
         set((state) => ({
           budgetLines: state.budgetLines.map((item) => item.id === lineId ? { ...item, drawn: item.drawn + amount } : item),
-          draws: [{ id: `draw-${Date.now()}`, lineId, amount, note, by, date }, ...state.draws],
+          draws: [{ id: newId("draw"), lineId, amount, note, by, date }, ...state.draws],
           trail: withTrail(state.trail, trailEntry("finance", date, by, `Drew ${formatMoney(amount)} from ${line.name} for ${note}`)),
         }));
         return null;
@@ -500,7 +501,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (amount > line.drawn) return `Only ${formatMoney(line.drawn)} is drawn on this line.`;
         set((state) => ({
           budgetLines: state.budgetLines.map((item) => item.id === lineId ? { ...item, drawn: item.drawn - amount } : item),
-          draws: [{ id: `draw-${Date.now()}`, lineId, amount: -amount, note, by, date }, ...state.draws],
+          draws: [{ id: newId("draw"), lineId, amount: -amount, note, by, date }, ...state.draws],
           trail: withTrail(state.trail, trailEntry("finance", date, by, `Released ${formatMoney(amount)} to ${line.name} from ${note}`)),
         }));
         return null;
@@ -520,7 +521,7 @@ export const useFinanceStore = create<FinanceState>()(
       fyClosings: emptyFinance().fyClosings,
       addVendor: (input, by) => {
         if (input.name.trim().length < 2) return "Enter the vendor name.";
-        const vendor: VendorMaster = { ...input, id: `vm-${Date.now()}`, name: input.name.trim(), active: true };
+        const vendor: VendorMaster = { ...input, id: newId("vm"), name: input.name.trim(), active: true };
         set((state) => ({ vendors: [vendor, ...state.vendors], trail: withTrail(state.trail, trailEntry("finance", today, by, `Added vendor ${vendor.name}`)) }));
         return null;
       },
@@ -532,7 +533,7 @@ export const useFinanceStore = create<FinanceState>()(
       },
       addCustomer: (input, by) => {
         if (input.name.trim().length < 2) return "Enter the customer name.";
-        const customer: CustomerMaster = { ...input, id: `cm-${Date.now()}`, name: input.name.trim(), active: true };
+        const customer: CustomerMaster = { ...input, id: newId("cm"), name: input.name.trim(), active: true };
         set((state) => ({ customers: [customer, ...state.customers], trail: withTrail(state.trail, trailEntry("finance", today, by, `Added customer ${customer.name} (${customer.company})`)) }));
         return null;
       },
@@ -560,7 +561,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (input.name.trim().length < 2) return "Enter a cost center name.";
         if (input.code.trim().length < 2) return "Enter a cost center code.";
         if (get().costCenters.some((c) => c.code === input.code)) return "Cost center code already exists.";
-        const cc: CostCenter = { ...input, id: `cc-${Date.now()}` };
+        const cc: CostCenter = { ...input, id: newId("cc") };
         set((state) => ({ costCenters: [...state.costCenters, cc], trail: withTrail(state.trail, trailEntry("finance", today, by, `Added cost center ${cc.name}`)) }));
         return null;
       },
@@ -574,7 +575,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (input.customer.trim().length < 2) return "Select a customer.";
         if (input.lines.length === 0) return "Add at least one line item.";
         const number = nextNumber("QT", get().quotations, input.date);
-        const quotation: Quotation = { ...input, id: `qt-${Date.now()}`, number, status: "draft", createdBy: by };
+        const quotation: Quotation = { ...input, id: newId("qt"), number, status: "draft", createdBy: by };
         set((state) => ({ quotations: [quotation, ...state.quotations], trail: withTrail(state.trail, trailEntry("finance", today, by, `Created quotation ${number} for ${input.customerCompany}`)) }));
         return null;
       },
@@ -593,7 +594,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (input.paidTo.trim().length < 2) return "Enter who was paid.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
         const number = nextNumber("PV", get().paymentVouchers, input.date);
-        const voucher: PaymentVoucher = { ...input, id: `pv-${Date.now()}`, number, createdBy: by };
+        const voucher: PaymentVoucher = { ...input, id: newId("pv"), number, createdBy: by };
         set((state) => ({ paymentVouchers: [voucher, ...state.paymentVouchers], trail: withTrail(state.trail, trailEntry("finance", today, by, `Payment voucher ${number}: ${storeMoney(input.amount)} to ${input.paidTo}`)) }));
         return null;
       },
@@ -601,7 +602,7 @@ export const useFinanceStore = create<FinanceState>()(
         if (input.receivedFrom.trim().length < 2) return "Enter who paid.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
         const number = nextNumber("RV", get().receiptVouchers, input.date);
-        const voucher: ReceiptVoucher = { ...input, id: `rv-${Date.now()}`, number, createdBy: by };
+        const voucher: ReceiptVoucher = { ...input, id: newId("rv"), number, createdBy: by };
         set((state) => ({ receiptVouchers: [voucher, ...state.receiptVouchers], trail: withTrail(state.trail, trailEntry("finance", today, by, `Receipt voucher ${number}: ${storeMoney(input.amount)} from ${input.receivedFrom}`)) }));
         return null;
       },
@@ -609,14 +610,14 @@ export const useFinanceStore = create<FinanceState>()(
         if (input.from === input.to) return "From and to must be different.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
         const number = nextNumber("CE", get().contraEntries, input.date);
-        const entry: ContraEntry = { ...input, id: `ce-${Date.now()}`, number, createdBy: by };
+        const entry: ContraEntry = { ...input, id: newId("ce"), number, createdBy: by };
         set((state) => ({ contraEntries: [entry, ...state.contraEntries], trail: withTrail(state.trail, trailEntry("finance", today, by, `Contra ${number}: ${storeMoney(input.amount)} ${input.from} → ${input.to}`)) }));
         return null;
       },
       addAdvancePayment: (input, by) => {
         if (input.vendor.trim().length < 2) return "Enter the vendor name.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
-        const advance: AdvancePayment = { ...input, id: `adv-${Date.now()}`, adjustedAmount: 0, createdBy: by };
+        const advance: AdvancePayment = { ...input, id: newId("adv"), adjustedAmount: 0, createdBy: by };
         set((state) => ({ advancePayments: [advance, ...state.advancePayments], trail: withTrail(state.trail, trailEntry("finance", today, by, `Advance ${storeMoney(input.amount)} to ${input.vendor}`)) }));
         return null;
       },
@@ -643,7 +644,7 @@ export const useFinanceStore = create<FinanceState>()(
         const existing = get().fyClosings.find((f) => f.fiscalYear === fiscalYear);
         if (existing?.status === "closed") return "This fiscal year is already closed.";
         const pl = profitAndLoss(get().invoices, get().creditNotes, get().bills, get().expenses);
-        const closing: FyClosing = { id: `fy-${Date.now()}`, fiscalYear, status: "closed", closedBy: by, closedAt: todayIso(), retainedEarnings: pl.profit, openingBalancesCarried: true };
+        const closing: FyClosing = { id: newId("fy"), fiscalYear, status: "closed", closedBy: by, closedAt: todayIso(), retainedEarnings: pl.profit, openingBalancesCarried: true };
         set((state) => ({ fyClosings: [...state.fyClosings.filter((f) => f.fiscalYear !== fiscalYear), closing], trail: withTrail(state.trail, trailEntry("finance", today, by, `Closed FY ${fiscalYear} — retained earnings ${storeMoney(pl.profit)}`)) }));
         return null;
       },

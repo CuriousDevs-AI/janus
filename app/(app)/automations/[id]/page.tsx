@@ -24,6 +24,7 @@ import { WorkflowVersions } from "@/components/business/workflow-versions";
 import { WorkflowTest } from "@/components/business/workflow-test";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { newId } from "@/lib/stores/new-id";
 import { workflowModule } from "@/components/automations/automation-meta";
 import { insertStep, messagesCustomers, moveStep, normalizeSteps, pathKey, pathLabel, removeStep, stepAt, updateStep, walkSteps, type AutomationCatalog, type CatalogStep, type RunStep, type StepPath, type TestResult, type Workflow, type WorkflowNotice, type WorkflowRun, type WorkflowStep } from "@/lib/api/automations-types";
 
@@ -175,7 +176,7 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
 
   const addStep = (item: CatalogStep) => {
     if (!draft || !picker) return;
-    const step: WorkflowStep = { id: `${item.type}-${Date.now().toString(36)}`, action: item.type, module: item.module, title: item.label, config: item.type === "wait" ? { mode: "for", amount: 1, unit: "days" } : item.type === "condition" ? { match: "all", rules: [] } : {}, ...(item.type === "condition" ? { yes: [], no: [] } : {}) };
+    const step: WorkflowStep = { id: newId(item.type), action: item.type, module: item.module, title: item.label, config: item.type === "wait" ? { mode: "for", amount: 1, unit: "days" } : item.type === "condition" ? { match: "all", rules: [] } : {}, ...(item.type === "condition" ? { yes: [], no: [] } : {}) };
     change({ ...draft, actions: insertStep(draft.actions, picker.listPath, picker.at, step) });
     select(pathKey([...picker.listPath, picker.at]));
     setPicker(null);

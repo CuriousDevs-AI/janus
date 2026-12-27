@@ -5,6 +5,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { nextInSeries } from "@/lib/stores/numbering";
 import { onRenumbered, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 import { addDays } from "@/lib/stores/projects-store";
 import { todayIso } from "@/lib/today";
 
@@ -157,7 +158,7 @@ export const useITStore = create<ITState>()(
             const alreadyHas = get().access.some((g) => g.status === "active" && g.person === ticket.requester && g.system === ticket.system);
             if (alreadyHas) note = " (access was already in place)";
             else {
-              const grant: AccessGrant = { id: `acc-${Date.now()}`, system: ticket.system, person: ticket.requester, level: ticket.level, status: "active", grantedBy: by };
+              const grant: AccessGrant = { id: newId("acc"), system: ticket.system, person: ticket.requester, level: ticket.level, status: "active", grantedBy: by };
               set((state) => ({ access: [...state.access, grant], log: [record(by, `Granted ${ticket.requester} ${ticket.level} access to ${ticket.system} from ${ticket.number}`), ...state.log] }));
               note = " and access granted";
             }
@@ -171,7 +172,7 @@ export const useITStore = create<ITState>()(
         addMonitor: (input, by) => {
           if (input.name.trim().length < 3) return "Enter the system's name.";
           if (get().monitors.some((m) => m.name.toLowerCase() === input.name.trim().toLowerCase())) return `${input.name.trim()} is already being monitored.`;
-          set((state) => ({ monitors: [...state.monitors, { id: `mon-${Date.now()}`, name: input.name.trim(), kind: input.kind, status: "up", lastChecked: TODAY, note: "" }], log: [record(by, `Added ${input.name.trim()} to monitoring`), ...state.log] }));
+          set((state) => ({ monitors: [...state.monitors, { id: newId("mon"), name: input.name.trim(), kind: input.kind, status: "up", lastChecked: TODAY, note: "" }], log: [record(by, `Added ${input.name.trim()} to monitoring`), ...state.log] }));
           return null;
         },
         recordCheck: (id, status, note, by) => {
@@ -184,7 +185,7 @@ export const useITStore = create<ITState>()(
           set((state) => ({
             monitors: state.monitors.map((m) => m.id === id ? { ...m, status, lastChecked: TODAY, note: note.trim() } : m),
             incidents: opens
-              ? [{ id: `inc-${Date.now()}`, number, title: `${monitor.name} is down`, severity: "critical", status: "open", reportedBy: by, assetId: null, raisedOn: TODAY, updates: note.trim() ? [note.trim()] : [] }, ...state.incidents]
+              ? [{ id: newId("inc"), number, title: `${monitor.name} is down`, severity: "critical", status: "open", reportedBy: by, assetId: null, raisedOn: TODAY, updates: note.trim() ? [note.trim()] : [] }, ...state.incidents]
               : closes
                 ? state.incidents.map((i) => i.status !== "resolved" && i.title === `${monitor.name} is down` ? { ...i, status: "resolved", updates: [...i.updates, "Back up at check; closed automatically"] } : i)
                 : state.incidents,
@@ -195,7 +196,7 @@ export const useITStore = create<ITState>()(
         raiseIncident: (input, by) => {
           if (input.title.trim().length < 5) return "Describe the incident in a few words.";
           const number = `INC-${nextInSeries(get().incidents, 1002)}`;
-          const incident: Incident = { id: `inc-${Date.now()}`, number, title: input.title.trim(), severity: input.severity, status: "open", reportedBy: by, assetId: input.assetId, raisedOn: TODAY, updates: [] };
+          const incident: Incident = { id: newId("inc"), number, title: input.title.trim(), severity: input.severity, status: "open", reportedBy: by, assetId: input.assetId, raisedOn: TODAY, updates: [] };
           set((state) => ({ incidents: [incident, ...state.incidents], log: [record(by, `Opened ${number} (${input.severity}): ${incident.title}`), ...state.log] }));
           return null;
         },
@@ -214,7 +215,7 @@ export const useITStore = create<ITState>()(
         requestChange: (input, by) => {
           if (input.title.trim().length < 5) return "Describe the change.";
           const number = `CHG-${nextInSeries(get().changes, 1002)}`;
-          const change: ITChange = { id: `chg-${Date.now()}`, number, title: input.title.trim(), risk: input.risk, requestedBy: by, status: "pending", decidedBy: null, raisedOn: TODAY };
+          const change: ITChange = { id: newId("chg"), number, title: input.title.trim(), risk: input.risk, requestedBy: by, status: "pending", decidedBy: null, raisedOn: TODAY };
           set((state) => ({ changes: [change, ...state.changes], log: [record(by, `Requested ${number}: ${change.title}`), ...state.log] }));
           return null;
         },
@@ -255,7 +256,7 @@ export const useITStore = create<ITState>()(
             }
           }
           const dueOn = new Date(Date.parse(TODAY) + HELPDESK_DUE_DAYS[input.priority] * 86400000).toISOString().slice(0, 10);
-          const ticket: HelpdeskTicket = { id: `hd-${Date.now()}`, number, requester: input.requester, category: input.category, priority: input.priority, subject: input.subject.trim(), status: "open", assignee: null, raisedOn: TODAY, dueOn, system: input.category === "Access" ? input.system?.trim() : undefined, level: input.category === "Access" ? input.level : undefined, comments: [], description: input.description?.trim() ?? "", firstResponseAt: null, resolvedAt: null, satisfaction: null, escalatedTo: null, customValues: input.customValues ?? {} };
+          const ticket: HelpdeskTicket = { id: newId("hd"), number, requester: input.requester, category: input.category, priority: input.priority, subject: input.subject.trim(), status: "open", assignee: null, raisedOn: TODAY, dueOn, system: input.category === "Access" ? input.system?.trim() : undefined, level: input.category === "Access" ? input.level : undefined, comments: [], description: input.description?.trim() ?? "", firstResponseAt: null, resolvedAt: null, satisfaction: null, escalatedTo: null, customValues: input.customValues ?? {} };
           set((state) => ({ helpdesk: [ticket, ...state.helpdesk], log: [record(by, `Raised ${number} for ${input.requester}: ${ticket.subject}`), ...state.log] }));
           return null;
         },
@@ -287,7 +288,7 @@ export const useITStore = create<ITState>()(
           if (input.serial.trim().length < 3) return "Enter the serial number.";
           if (get().assets.some((a) => a.serial === input.serial.trim())) return "An asset with this serial number already exists.";
           if (!(input.cost >= 0)) return "The cost cannot be negative.";
-          const asset: Asset = { ...input, id: `ast-${Date.now()}`, name: input.name.trim(), serial: input.serial.trim(), status: "in stock", assignedTo: null, maintenanceLog: [], location: input.location || "Head office" };
+          const asset: Asset = { ...input, id: newId("ast"), name: input.name.trim(), serial: input.serial.trim(), status: "in stock", assignedTo: null, maintenanceLog: [], location: input.location || "Head office" };
           set((state) => ({ assets: [...state.assets, asset], log: [record(by, `Added asset ${asset.name} (${asset.serial})`), ...state.log] }));
           return null;
         },
@@ -328,7 +329,7 @@ export const useITStore = create<ITState>()(
           if (system.length < 2) return "Enter the system name.";
           if (!input.person) return "Choose the person.";
           if (get().access.some((g) => g.status === "active" && g.system === system && g.person === input.person)) return `${input.person} already has active access to ${system}.`;
-          const grant: AccessGrant = { id: `acc-${Date.now()}`, system, person: input.person, level: input.level, status: "active", grantedBy: by };
+          const grant: AccessGrant = { id: newId("acc"), system, person: input.person, level: input.level, status: "active", grantedBy: by };
           set((state) => ({ access: [...state.access, grant], log: [record(by, `Granted ${input.person} ${input.level} access to ${system}`), ...state.log] }));
           return null;
         },
@@ -364,7 +365,7 @@ export const useITStore = create<ITState>()(
           if (!(input.seats >= 1)) return "Enter at least one seat.";
           if (!(input.annualCost >= 0)) return "The cost cannot be negative.";
           if (!input.renewal) return "Enter the renewal date.";
-          const licence: Licence = { ...input, id: `lic-${Date.now()}`, name: input.name.trim(), assigned: [] };
+          const licence: Licence = { ...input, id: newId("lic"), name: input.name.trim(), assigned: [] };
           set((state) => ({ licences: [...state.licences, licence], log: [record(by, `Added licence ${licence.name} (${licence.seats} seats)`), ...state.log] }));
           return null;
         },
@@ -396,7 +397,7 @@ export const useITStore = create<ITState>()(
           const ticket = get().helpdesk.find((t) => t.id === ticketId);
           if (!ticket) return "Request not found.";
           if (text.trim().length < 2) return "Enter a comment.";
-          const comment = { id: `cmt-${Date.now()}`, text: text.trim(), by, at: TODAY, internal };
+          const comment = { id: newId("cmt"), text: text.trim(), by, at: TODAY, internal };
           set((state) => ({
             helpdesk: state.helpdesk.map((t) => t.id === ticketId ? { ...t, comments: [...t.comments, comment] } : t),
             log: [record(by, `${internal ? "Internal note" : "Comment"} on ${ticket.number}`), ...state.log],
@@ -416,7 +417,7 @@ export const useITStore = create<ITState>()(
         addKbArticle: (input, by) => {
           if (input.title.trim().length < 5) return "Enter a title for the article.";
           if (input.body.trim().length < 10) return "Write at least a short article body.";
-          const article: KbArticle = { id: `kb-${Date.now()}`, title: input.title.trim(), category: input.category, body: input.body.trim(), createdBy: input.createdBy || by, createdAt: TODAY, views: 0 };
+          const article: KbArticle = { id: newId("kb"), title: input.title.trim(), category: input.category, body: input.body.trim(), createdBy: input.createdBy || by, createdAt: TODAY, views: 0 };
           set((state) => ({ kbArticles: [article, ...state.kbArticles], log: [record(by, `Published KB article: ${article.title}`), ...state.log] }));
           return null;
         },
@@ -425,7 +426,7 @@ export const useITStore = create<ITState>()(
           if (input.software.trim().length < 2) return "Name the software.";
           if (input.reason.trim().length < 5) return "Explain why the software is needed.";
           const number = `SW-${nextInSeries(get().softwareRequests, 1001)}`;
-          const req: SoftwareRequest = { id: `sw-${Date.now()}`, number, requester: input.requester, software: input.software.trim(), reason: input.reason.trim(), status: "pending", requestedAt: TODAY, decidedBy: null };
+          const req: SoftwareRequest = { id: newId("sw"), number, requester: input.requester, software: input.software.trim(), reason: input.reason.trim(), status: "pending", requestedAt: TODAY, decidedBy: null };
           set((state) => ({ softwareRequests: [req, ...state.softwareRequests], log: [record(by, `${number}: ${input.requester} requested ${req.software}`), ...state.log] }));
           return null;
         },
@@ -453,14 +454,14 @@ export const useITStore = create<ITState>()(
         addVendorContract: (input, by) => {
           if (input.vendor.trim().length < 2) return "Enter the vendor name.";
           if (!input.contractEnd) return "Enter the contract end date.";
-          const contract: ITVendorContract = { ...input, id: `vc-${Date.now()}`, vendor: input.vendor.trim() };
+          const contract: ITVendorContract = { ...input, id: newId("vc"), vendor: input.vendor.trim() };
           set((state) => ({ vendorContracts: [...state.vendorContracts, contract], log: [record(by, `Added IT vendor contract: ${contract.vendor}`), ...state.log] }));
           return null;
         },
         addNetworkItem: (input, by) => {
           if (input.name.trim().length < 2) return "Enter the item name.";
           if (input.value.trim().length < 2) return "Enter the value (IP, domain, SSID, etc.).";
-          const item: NetworkItem = { ...input, id: `net-${Date.now()}`, name: input.name.trim(), value: input.value.trim() };
+          const item: NetworkItem = { ...input, id: newId("net"), name: input.name.trim(), value: input.value.trim() };
           set((state) => ({ networkItems: [...state.networkItems, item], log: [record(by, `Added network item: ${item.name}`), ...state.log] }));
           return null;
         },
@@ -476,7 +477,7 @@ export const useITStore = create<ITState>()(
         addOnboarding: (input, by) => {
           if (input.employeeName.trim().length < 2) return "Enter the employee name.";
           if (!input.joiningDate) return "Enter the joining date.";
-          const checklist: OnboardingChecklist = { id: `onb-${Date.now()}`, employeeName: input.employeeName.trim(), joiningDate: input.joiningDate, items: ONBOARDING_ITEMS.map((label) => ({ label, done: false, doneBy: null, doneAt: null })), createdBy: by };
+          const checklist: OnboardingChecklist = { id: newId("onb"), employeeName: input.employeeName.trim(), joiningDate: input.joiningDate, items: ONBOARDING_ITEMS.map((label) => ({ label, done: false, doneBy: null, doneAt: null })), createdBy: by };
           set((state) => ({ onboardingChecklists: [checklist, ...state.onboardingChecklists], log: [record(by, `Created onboarding checklist for ${checklist.employeeName}`), ...state.log] }));
           return null;
         },
@@ -495,7 +496,7 @@ export const useITStore = create<ITState>()(
         addITPolicy: (input, by) => {
           if (input.name.trim().length < 3) return "Enter the policy name.";
           if (input.body.trim().length < 10) return "Write at least a short policy body.";
-          const policy: ITPolicy = { ...input, id: `pol-${Date.now()}`, name: input.name.trim(), body: input.body.trim(), acknowledgedBy: [] };
+          const policy: ITPolicy = { ...input, id: newId("pol"), name: input.name.trim(), body: input.body.trim(), acknowledgedBy: [] };
           set((state) => ({ itPolicies: [...state.itPolicies, policy], log: [record(by, `Published IT policy: ${policy.name} v${policy.version}`), ...state.log] }));
           return null;
         },
@@ -540,7 +541,7 @@ export const useITStore = create<ITState>()(
         addProblem: (input, by) => {
           if (input.title.trim().length < 5) return "Describe the problem.";
           const number = `PRB-${nextInSeries(get().problems, 1001)}`;
-          const problem: Problem = { id: `prb-${Date.now()}`, number, title: input.title.trim(), description: input.description?.trim() ?? "", status: "open", incidentIds: [], rootCause: "", workaround: "", createdBy: by, createdAt: TODAY };
+          const problem: Problem = { id: newId("prb"), number, title: input.title.trim(), description: input.description?.trim() ?? "", status: "open", incidentIds: [], rootCause: "", workaround: "", createdBy: by, createdAt: TODAY };
           set((state) => ({ problems: [problem, ...state.problems], log: [record(by, `Opened ${number}: ${problem.title}`), ...state.log] }));
           return null;
         },
@@ -569,7 +570,7 @@ export const useITStore = create<ITState>()(
           if (input.label.trim().length < 2) return "Enter a field label.";
           if (input.type === "dropdown" && input.options.length < 2) return "A dropdown needs at least two options.";
           if (input.categories.length === 0) return "Choose at least one ticket category.";
-          const field: CustomField = { ...input, id: `cf-${Date.now()}`, label: input.label.trim() };
+          const field: CustomField = { ...input, id: newId("cf"), label: input.label.trim() };
           set((state) => ({ customFields: [...state.customFields, field], log: [record(by, `Added custom ticket field: ${field.label}`), ...state.log] }));
           return null;
         },

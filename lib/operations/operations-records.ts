@@ -1,6 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
+import { newId } from "@/lib/stores/new-id";
 import { toPaise } from "@/lib/finance/finance-records";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
@@ -361,7 +362,7 @@ async function loadLedger(): Promise<void> {
 
 /** Adds an item to the item master on the server. The screen keeps it once the server accepts it. */
 export async function addItemRecord(input: Omit<Item, "id">): Promise<string | null> {
-  const key = `itm-${Date.now()}`;
+  const key = newId("itm");
   try {
     await api("/operations/items", {
       method: "POST",

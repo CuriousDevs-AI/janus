@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 
 export const DOCUMENT_KINDS = [
   "Proposal", "Contract", "Agreement", "Invoice copy", "Receipt",
@@ -60,7 +61,7 @@ export const useRecordDocumentsStore = create<RecordDocumentsState>()(
         if (input.link && get().documents.some((d) => d.recordKind === input.recordKind && d.recordId === input.recordId && d.link === input.link.trim())) return "This link is already attached to the record.";
         const document: RecordDocument = {
           ...input,
-          id: `doc-${Date.now()}`,
+          id: newId("doc"),
           name: input.name.trim(),
           link: input.link.trim(),
           notes: (input.notes ?? "").trim(),

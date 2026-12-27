@@ -6,6 +6,7 @@ import { nextNumber } from "@/lib/stores/numbering";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { workflowRules } from "@/lib/stores/workflow-rules-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
@@ -106,7 +107,7 @@ export const useOperationsStore = create<OperationsState>()(
         if (input.name.trim().length < 2) return "Enter the item name.";
         if (!/^\d{4,8}$/.test(input.hsn.trim())) return "HSN code must be 4 to 8 digits.";
         if (get().items.some((item) => item.sku.toLowerCase() === input.sku.trim().toLowerCase())) return "This SKU already exists.";
-        set((state) => ({ items: [...state.items, { ...input, id: `itm-${Date.now()}` }] }));
+        set((state) => ({ items: [...state.items, { ...input, id: newId("itm") }] }));
         return null;
       },
       addRequisition: (input, by) => {
@@ -116,7 +117,7 @@ export const useOperationsStore = create<OperationsState>()(
         if (!input.budgetLineId) return "Choose the budget line this buying is paid from.";
         if (input.reason.trim().length < 5) return "Say why it is needed.";
         const number = nextNumber("REQ", get().requisitions, TODAY);
-        const requisition: Requisition = { ...input, id: `req-${Date.now()}`, number, requester: by, reason: input.reason.trim(), status: "pending", raisedOn: TODAY };
+        const requisition: Requisition = { ...input, id: newId("req"), number, requester: by, reason: input.reason.trim(), status: "pending", raisedOn: TODAY };
         set((state) => ({
           requisitions: [requisition, ...state.requisitions],
           trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Raised requisition ${number} for ${input.qty} of ${get().items.find((i) => i.id === input.itemId)?.name ?? "an item"}`)),
@@ -172,7 +173,7 @@ export const useOperationsStore = create<OperationsState>()(
           if (!(line.rate >= 0)) return `The rate for ${item.name} cannot be negative.`;
         }
         const number = nextNumber("PO", get().purchaseOrders, TODAY);
-        const order: PurchaseOrder = { id: `po-${Date.now()}`, number, vendor: input.vendor.trim(), date: TODAY, locationId: input.locationId, lines: input.lines.map((line) => ({ ...line, received: 0 })), createdBy: by };
+        const order: PurchaseOrder = { id: newId("po"), number, vendor: input.vendor.trim(), date: TODAY, locationId: input.locationId, lines: input.lines.map((line) => ({ ...line, received: 0 })), createdBy: by };
         const value = input.lines.reduce((sum, line) => sum + line.qty * line.rate, 0);
         set((state) => ({
           purchaseOrders: [order, ...state.purchaseOrders],
@@ -197,7 +198,7 @@ export const useOperationsStore = create<OperationsState>()(
         const moves = receipts.filter((r) => r.qty > 0);
         set((state) => ({
           movements: [
-            ...moves.map((r, i) => ({ id: `mv-${Date.now()}-${i}`, date: TODAY, type: "receipt" as const, itemId: r.itemId, locationId: order.locationId, batchNo: null, qty: r.qty, reason: `Goods received against ${order.number}`, by })),
+            ...moves.map((r) => ({ id: newId("mv"), date: TODAY, type: "receipt" as const, itemId: r.itemId, locationId: order.locationId, batchNo: null, qty: r.qty, reason: `Goods received against ${order.number}`, by })),
             ...state.movements,
           ],
           purchaseOrders: state.purchaseOrders.map((o) => o.id === poId ? { ...o, lines: o.lines.map((l) => {
@@ -221,11 +222,11 @@ export const useOperationsStore = create<OperationsState>()(
           const known = get().batches.find((b) => b.itemId === item.id && b.batchNo === batchNo);
           if (!known) {
             if (!input.expiry) return "A new batch needs an expiry date.";
-            set((state) => ({ batches: [...state.batches, { id: `bat-${Date.now()}`, itemId: item.id, batchNo: batchNo as string, expiry: input.expiry as string }] }));
+            set((state) => ({ batches: [...state.batches, { id: newId("bat"), itemId: item.id, batchNo: batchNo as string, expiry: input.expiry as string }] }));
           }
         }
         set((state) => ({
-          movements: [{ id: `mv-${Date.now()}`, date: TODAY, type: "receipt", itemId: item.id, locationId: input.locationId, batchNo: batchNo ?? null, qty: input.qty, reason: input.reason.trim() || "Goods received", by }, ...state.movements],
+          movements: [{ id: newId("mv"), date: TODAY, type: "receipt", itemId: item.id, locationId: input.locationId, batchNo: batchNo ?? null, qty: input.qty, reason: input.reason.trim() || "Goods received", by }, ...state.movements],
           trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Received ${input.qty} ${item.unit} of ${item.name}${batchNo ? ` (batch ${batchNo})` : ""}`)),
         }));
         return null;
@@ -249,9 +250,9 @@ export const useOperationsStore = create<OperationsState>()(
           if (line.qty > available) return `Only ${available} ${item.unit} of ${item.name} is in stock here.`;
         }
         const number = nextNumber("DN", get().dispatches, TODAY);
-        const id = `dsp-${Date.now()}`;
+        const id = newId("dsp");
         const dispatch: Dispatch = { id, number, challanNo: `DC-${number.slice(3)}`, date: TODAY, customer: input.customer.trim(), customerCompany: input.customerCompany.trim(), locationId: input.locationId, lines: input.lines, status: "dispatched", createdBy: by, dealId: input.dealId, transporter: input.transporter?.trim() || undefined, lrNumber: input.lrNumber?.trim() || undefined };
-        const outgoing: Movement[] = input.lines.map((line, i) => ({ id: `mv-${Date.now()}-${i}`, date: TODAY, type: "dispatch", itemId: line.itemId, locationId: input.locationId, batchNo: line.batchNo, qty: -line.qty, reason: `Dispatch ${number}`, by }));
+        const outgoing: Movement[] = input.lines.map((line) => ({ id: newId("mv"), date: TODAY, type: "dispatch", itemId: line.itemId, locationId: input.locationId, batchNo: line.batchNo, qty: -line.qty, reason: `Dispatch ${number}`, by }));
         const units = input.lines.reduce((sum, line) => sum + line.qty, 0);
         set((state) => ({
           dispatches: [dispatch, ...state.dispatches],
@@ -297,7 +298,7 @@ export const useOperationsStore = create<OperationsState>()(
         if (input.qty <= 0 || input.qty > line.qty) return `Return between 1 and ${line.qty}.`;
         if (input.reason.trim().length < 3) return "Give the reason for the return.";
         const number = nextNumber("RMA", get().returns, TODAY);
-        const rma: Return = { id: `rma-${Date.now()}`, number, dispatchId: dispatch.id, itemId: input.itemId, batchNo: line.batchNo, qty: input.qty, reason: input.reason.trim(), status: "authorised", raisedBy: by, locationId: dispatch.locationId };
+        const rma: Return = { id: newId("rma"), number, dispatchId: dispatch.id, itemId: input.itemId, batchNo: line.batchNo, qty: input.qty, reason: input.reason.trim(), status: "authorised", raisedBy: by, locationId: dispatch.locationId };
         const item = get().items.find((i) => i.id === input.itemId);
         set((state) => ({
           returns: [rma, ...state.returns],
@@ -316,7 +317,7 @@ export const useOperationsStore = create<OperationsState>()(
         const restock = condition === "good";
         set((state) => ({
           returns: state.returns.map((r) => r.id === id ? { ...r, status: "inspected", condition, inspectedBy: by } : r),
-          movements: restock ? [{ id: `mv-${Date.now()}`, date: TODAY, type: "return", itemId: rma.itemId, locationId: rma.locationId, batchNo: rma.batchNo, qty: rma.qty, reason: `Return ${rma.number} inspected good`, by }, ...state.movements] : state.movements,
+          movements: restock ? [{ id: newId("mv"), date: TODAY, type: "return", itemId: rma.itemId, locationId: rma.locationId, batchNo: rma.batchNo, qty: rma.qty, reason: `Return ${rma.number} inspected good`, by }, ...state.movements] : state.movements,
           trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Inspected ${rma.number}: ${rma.qty} ${name} ${restock ? "back to stock" : "not restocked (damaged)"}`)),
         }));
         return null;
@@ -334,10 +335,10 @@ export const useOperationsStore = create<OperationsState>()(
         const available = stockOn(get().movements, item.id, input.fromLocationId, item.trackBatch ? batchNo : undefined);
         if (input.qty > available) return `Only ${available} ${item.unit} of ${item.name}${batchNo ? ` (batch ${batchNo})` : ""} is at the sending location.`;
         const number = nextNumber("TRF", get().transfers, TODAY);
-        const transfer: Transfer = { ...input, batchNo, id: `trf-${Date.now()}`, number, date: TODAY, status: "in transit", by, transporter: input.transporter.trim(), lrNumber: input.lrNumber.trim() };
+        const transfer: Transfer = { ...input, batchNo, id: newId("trf"), number, date: TODAY, status: "in transit", by, transporter: input.transporter.trim(), lrNumber: input.lrNumber.trim() };
         set((state) => ({
           transfers: [transfer, ...state.transfers],
-          movements: [{ id: `mv-${Date.now()}`, date: TODAY, type: "transfer", itemId: item.id, locationId: input.fromLocationId, batchNo, qty: -input.qty, reason: `Sent ${number}`, by }, ...state.movements],
+          movements: [{ id: newId("mv"), date: TODAY, type: "transfer", itemId: item.id, locationId: input.fromLocationId, batchNo, qty: -input.qty, reason: `Sent ${number}`, by }, ...state.movements],
           trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Sent ${input.qty} ${item.unit} of ${item.name} under ${number}`)),
         }));
         return null;
@@ -351,7 +352,7 @@ export const useOperationsStore = create<OperationsState>()(
         const item = get().items.find((i) => i.id === transfer.itemId);
         set((state) => ({
           transfers: state.transfers.map((t) => t.id === id ? { ...t, status: "received" } : t),
-          movements: [{ id: `mv-${Date.now()}`, date: TODAY, type: "transfer", itemId: transfer.itemId, locationId: transfer.toLocationId, batchNo: transfer.batchNo, qty: transfer.qty, reason: `Received ${transfer.number}`, by }, ...state.movements],
+          movements: [{ id: newId("mv"), date: TODAY, type: "transfer", itemId: transfer.itemId, locationId: transfer.toLocationId, batchNo: transfer.batchNo, qty: transfer.qty, reason: `Received ${transfer.number}`, by }, ...state.movements],
           trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Received ${transfer.number}: ${transfer.qty} ${item?.unit ?? ""} of ${item?.name ?? "item"}`)),
         }));
         return null;
@@ -371,7 +372,7 @@ export const useOperationsStore = create<OperationsState>()(
           const system = stockOn(get().movements, item.id, locationId, item.trackBatch ? batchNo : undefined);
           lines.push({ itemId: item.id, batchNo, system, counted: row.counted, variance: row.counted - system });
         }
-        set((state) => ({ counts: [{ id: `cnt-${Date.now()}`, number, date: TODAY, locationId, lines, by }, ...state.counts] }));
+        set((state) => ({ counts: [{ id: newId("cnt"), number, date: TODAY, locationId, lines, by }, ...state.counts] }));
         for (const line of lines.filter((l) => l.variance !== 0)) {
           const problem = get().requestAdjustment({ itemId: line.itemId, locationId, batchNo: line.batchNo, qty: line.variance, reason: `Physical count ${number}` }, by);
           if (problem) return `Count recorded, but the adjustment for one item was refused: ${problem}`;
@@ -390,11 +391,11 @@ export const useOperationsStore = create<OperationsState>()(
         if (input.qty < 0 && -input.qty > available) return `Only ${available} ${item.unit} is in stock here.`;
         const value = Math.abs(input.qty) * item.rate;
         const needsApproval = value > workflowRules().adjustmentApprovalValue;
-        const adjustment: Adjustment = { id: `adj-${Date.now()}`, date: TODAY, value, status: needsApproval ? "pending" : "applied", by, ...input, reason: input.reason.trim() };
+        const adjustment: Adjustment = { id: newId("adj"), date: TODAY, value, status: needsApproval ? "pending" : "applied", by, ...input, reason: input.reason.trim() };
         const change = `${input.qty > 0 ? "+" : ""}${input.qty} ${item.unit} of ${item.name}`;
         set((state) => ({
           adjustments: [adjustment, ...state.adjustments],
-          movements: needsApproval ? state.movements : [{ id: `mv-${Date.now()}`, date: TODAY, type: "adjustment", itemId: item.id, locationId: input.locationId, batchNo: input.batchNo, qty: input.qty, reason: input.reason.trim(), by }, ...state.movements],
+          movements: needsApproval ? state.movements : [{ id: newId("mv"), date: TODAY, type: "adjustment", itemId: item.id, locationId: input.locationId, batchNo: input.batchNo, qty: input.qty, reason: input.reason.trim(), by }, ...state.movements],
           trail: withTrail(state.trail, trailEntry("operations", TODAY, by, needsApproval ? `Requested adjustment ${change} (${formatMoney(value)}), waiting approval` : `Adjusted ${change}`)),
         }));
         return null;
@@ -420,7 +421,7 @@ export const useOperationsStore = create<OperationsState>()(
         if (adjustment.by === by) return "The person who requested an adjustment cannot approve it.";
         set((state) => ({
           adjustments: state.adjustments.map((a) => a.id === id ? { ...a, status: "applied", approvedBy: by } : a),
-          movements: [{ id: `mv-${Date.now()}`, date: TODAY, type: "adjustment", itemId: adjustment.itemId, locationId: adjustment.locationId, batchNo: adjustment.batchNo, qty: adjustment.qty, reason: adjustment.reason, by }, ...state.movements],
+          movements: [{ id: newId("mv"), date: TODAY, type: "adjustment", itemId: adjustment.itemId, locationId: adjustment.locationId, batchNo: adjustment.batchNo, qty: adjustment.qty, reason: adjustment.reason, by }, ...state.movements],
           trail: withTrail(state.trail, trailEntry("operations", TODAY, by, `Approved adjustment of ${adjustment.qty > 0 ? "+" : ""}${adjustment.qty} (${formatMoney(adjustment.value)})`)),
         }));
         return null;

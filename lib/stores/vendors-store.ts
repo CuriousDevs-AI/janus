@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
+import { newId } from "@/lib/stores/new-id";
 
 
 /**
@@ -37,7 +38,7 @@ export const useVendorsStore = create<VendorsState>()(
         if (get().vendors.some((v) => v.name.toLowerCase() === name.toLowerCase())) return `${name} is already in the vendor list.`;
         if (gstin && !GSTIN_PATTERN.test(gstin)) return "A GSTIN has 15 characters in the usual format, for example 06AAGCG5555P1ZA.";
         if (!(input.paymentTermsDays >= 0 && input.paymentTermsDays <= 365)) return "Payment terms must be between 0 and 365 days.";
-        set((state) => ({ vendors: [...state.vendors, { id: `ven-${Date.now()}`, name, gstin, paymentTermsDays: input.paymentTermsDays }] }));
+        set((state) => ({ vendors: [...state.vendors, { id: newId("ven"), name, gstin, paymentTermsDays: input.paymentTermsDays }] }));
         return null;
       },
     }),
