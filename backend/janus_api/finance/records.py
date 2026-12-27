@@ -538,10 +538,18 @@ async def _raise_invoice(
         )
     )
     if existing is not None:
-        _replayed(
-            existing.customer == data.customer.strip()
-            and existing.total_paise == taxable + cgst + sgst + igst
-        )
+        # The key names what is billed (one milestone, one quotation), so someone else may have
+        # billed it first, with other tax or amounts: say where, as nobody sees the key.
+        if (
+            existing.customer != data.customer.strip()
+            or existing.total_paise != taxable + cgst + sgst + igst
+        ):
+            raise ApiError(
+                "idempotency_conflict",
+                f"This is already billed on {existing.number}, with different details."
+                " Reload to see it.",
+                409,
+            )
         return existing, True
     await ensure_open(db, tenant_id, data.invoice_date)
     # Link the invoice to its CRM customer: the one given, else the customer of its deal.

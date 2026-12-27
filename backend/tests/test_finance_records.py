@@ -107,6 +107,15 @@ async def test_two_people_billing_the_same_thing_at_once_get_one_invoice(
     others = await asyncio.gather(*(raised(f"quotation:qt-{n}") for n in range(2, 5)))
     assert [r.status_code for r in others] == [201] * 3
     assert len({r.json()["number"] for r in [same[0], *others]}) == 4
+    # Asked again with other tax, it is told which invoice bills it, and nothing is made.
+    changed = await client.post(
+        "/v1/finance/invoices",
+        headers={**owner.headers, **_key("quotation:qt-1")},
+        json={**INVOICE, "customer": "Someone Else"},
+    )
+    assert changed.status_code == 409
+    assert same[0].json()["number"] in changed.json()["error"]["message"]
+    assert len((await client.get("/v1/finance/invoices", headers=owner.headers)).json()) == 4
 
 
 async def test_the_invoices_of_given_deals_are_listed_for_the_new_invoice_dialog(
