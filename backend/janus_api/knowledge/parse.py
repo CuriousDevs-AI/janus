@@ -238,7 +238,7 @@ def _rows(lines: list[str], label: str, first: int, last: int) -> Piece:
 
 
 def read_xlsx(data: bytes) -> list[Piece]:
-    from openpyxl import load_workbook  # type: ignore[import-untyped]
+    from openpyxl import load_workbook
 
     try:
         book = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
@@ -248,7 +248,7 @@ def read_xlsx(data: bytes) -> list[Piece]:
     try:
         many = len(book.worksheets) > 1
         for sheet in book.worksheets:
-            rows = []
+            rows: list[list[object]] = []
             for row in sheet.iter_rows(values_only=True):
                 rows.append(list(row))
                 if len(rows) > MAX_ROWS:
