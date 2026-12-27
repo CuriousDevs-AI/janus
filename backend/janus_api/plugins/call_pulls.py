@@ -20,7 +20,7 @@ enough to build on).
 """
 
 import json
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.audit.models import DetailValue
 from janus_api.audit.service import record
 from janus_api.auth.service import Actor
 from janus_api.core.errors import ApiError
@@ -157,7 +158,7 @@ async def _smartflo_page(
     return results, page * 50 < count
 
 
-def _stamp(moment: Any) -> str:
+def _stamp(moment: datetime) -> str:
     return moment.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -279,7 +280,7 @@ async def update_settings(
     if plugin.plugin not in CALL_PLUGINS:
         raise ApiError("not_telephony", "This account is not a telephony account.", 422)
     config = dict(plugin.config or {})
-    changes: dict[str, object] = {}
+    changes: dict[str, DetailValue] = {}
     if data.leadMode:
         config["lead_mode"] = data.leadMode
         changes["lead_mode"] = data.leadMode

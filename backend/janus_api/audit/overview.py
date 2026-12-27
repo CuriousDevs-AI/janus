@@ -9,7 +9,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.audit.models import AuditLog
+from janus_api.audit.models import AuditLog, DetailValue
 from janus_api.audit.service import customer_named
 
 
@@ -19,7 +19,7 @@ class Event:
     user_id: int | None
     at: datetime
     # What the module recorded with it: a document number, an amount in paise, a name.
-    details: dict[str, str | int | bool] = field(default_factory=dict)
+    details: dict[str, DetailValue] = field(default_factory=dict)
     # A customer's own answer on a quote link names them here ("Customer: Ravi Kumar").
     customer: str | None = None
 

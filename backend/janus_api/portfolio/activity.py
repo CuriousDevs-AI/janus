@@ -13,6 +13,7 @@ from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.audit import overview as audit
+from janus_api.audit.models import DetailValue
 from janus_api.auth.service import user_directory
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
@@ -120,12 +121,12 @@ REVERSALS = {
 BURST = timedelta(minutes=30)
 
 
-def _paise(details: dict[str, str | int | bool]) -> int | None:
+def _paise(details: dict[str, DetailValue]) -> int | None:
     value = details.get("amount_paise", details.get("total_paise"))
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _detail(details: dict[str, str | int | bool]) -> str | None:
+def _detail(details: dict[str, DetailValue]) -> str | None:
     number = next(
         (str(details[key]) for key in ("invoice", "bill", "note") if details.get(key)), None
     )

@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -6,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import text
 
-from janus_api.audit.models import AuditLog
+from janus_api.audit.models import AuditLog, DetailValue
 
 # The detail that names the customer on a row their own action wrote (`as_customer`).
 BY_CUSTOMER = "by_customer"
@@ -19,10 +20,16 @@ def record(
     user_id: int | None = None,
     tenant_id: int | None = None,
     ip: str | None = None,
-    details: dict[str, str | int | bool] | None = None,
+    details: Mapping[str, DetailValue] | None = None,
 ) -> None:
     db.add(
-        AuditLog(action=action, user_id=user_id, tenant_id=tenant_id, ip=ip, details=details or {})
+        AuditLog(
+            action=action,
+            user_id=user_id,
+            tenant_id=tenant_id,
+            ip=ip,
+            details=dict(details or {}),
+        )
     )
 
 
@@ -57,7 +64,7 @@ async def record_coalesced(
     user_id: int,
     tenant_id: int,
     ip: str | None,
-    details: dict[str, str | int | bool],
+    details: Mapping[str, DetailValue],
     same: tuple[str, ...],
     minutes: int = 10,
 ) -> None:

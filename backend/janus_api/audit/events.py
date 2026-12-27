@@ -291,7 +291,8 @@ SSO_PROVIDERS = {"google": "Google", "microsoft": "Microsoft", "okta": "Okta"}
 def _said(row: AuditLog) -> str | None:
     """Events whose details complete the sentence: HR steps, privacy requests, single sign-on."""
     d = row.details or {}
-    reference = f"DPR-{int(d['request_id']):05d}" if str(d.get("request_id", "")).isdigit() else ""
+    request_id = str(d.get("request_id", ""))
+    reference = f"DPR-{int(request_id):05d}" if request_id.isdigit() else ""
     match row.action:
         case "hr.step_recorded" if d.get("record"):
             step = str(d.get("step", ""))

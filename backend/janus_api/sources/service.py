@@ -2,6 +2,7 @@ from cryptography.fernet import InvalidToken
 from sqlalchemy import Date, and_, cast, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.audit.models import DetailValue
 from janus_api.audit.service import record
 from janus_api.auth.service import Actor
 from janus_api.core import calendar as cal
@@ -376,7 +377,7 @@ async def update_connection(
     from janus_api.plugins.service import sync_source
 
     await sync_source(db, connection, crm_id)
-    details: dict[str, object] = {"connection_id": connection.id}
+    details: dict[str, DetailValue] = {"connection_id": connection.id}
     if old_crm_id != crm_id:
         details["from_crm_id"] = old_crm_id
         details["to_crm_id"] = crm_id
