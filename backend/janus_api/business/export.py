@@ -49,6 +49,12 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "finance_budget_lines",
         "finance_budget_movements",
         "finance_fund_requests",
+        "finance_expenses",
+        "finance_petty_cash_top_ups",
+        "finance_bank_movements",
+        "finance_budget_plans",
+        "finance_close_reviews",
+        "finance_settings",
         "finance_payroll_postings",
         "finance_history_customers",
         "finance_history_months",
@@ -90,6 +96,38 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "automation_workflows",
     ),
 }
+# Lists the saved workspaces only copy from the tables above (MIRRORED in
+# lib/stores/merge-copies.ts). The copy can be old or empty, so it is left out.
+COPIED = {
+    "janus.finance.v1": {
+        "invoices",
+        "creditNotes",
+        "budgetLines",
+        "fundRequests",
+        "bills",
+        "expenses",
+        "pettyCashTopUps",
+        "bankEntries",
+        "bankLines",
+        "openingCash",
+        "shareCapital",
+        "closeReviews",
+        "plans",
+    },
+    "janus.operations.v1": {
+        "items",
+        "batches",
+        "movements",
+        "adjustments",
+        "dispatches",
+        "returns",
+        "transfers",
+        "counts",
+        "purchaseOrders",
+        "requisitions",
+    },
+    "janus.it.v1": {"changes"},
+}
 # Columns that are never written out, by name: secrets, sign-in material, encrypted values and
 # the internal keys that only stop a request being saved twice.
 HIDDEN = re.compile(
@@ -103,7 +141,7 @@ Exported {when} by {who} for {company}.
 Each folder holds spreadsheets (CSV) that open in Excel, Google Sheets or Numbers:
 
   sales/      leads, contacts, deals and calls
-  finance/    invoices, payments, credit notes, bills, bank lines, budgets and payroll postings
+  finance/    invoices, payments, credit notes, bills, expenses, bank and cash, budgets, payroll
   people/     employees, leave, attendance and the rest of HR (one file per kind), and payslips
   stock/      items, batches, stock movements, purchase orders, dispatches, returns and transfers
   projects/   projects, milestones, tasks, timesheets and change requests
@@ -138,6 +176,15 @@ def _scrub(value: Any) -> Any:
     if isinstance(value, list):
         return [_scrub(item) for item in value]
     return value
+
+
+def _own(store: str, data: Any) -> Any:
+    """What a workspace keeps itself: its saved copy without the lists the sheets have."""
+    copied = COPIED.get(store)
+    if not copied or not isinstance(data, dict) or not isinstance(data.get("state"), dict):
+        return data
+    kept = {key: value for key, value in data["state"].items() if key not in copied}
+    return {**data, "state": kept}
 
 
 def _line(values: list[str]) -> str:
@@ -349,7 +396,9 @@ async def build(
         async for row in result:
             await out.text(
                 f"app-data/{row.store_key}.json",
-                json.dumps(_scrub(row.data), ensure_ascii=False, indent=1, default=str),
+                json.dumps(
+                    _scrub(_own(row.store_key, row.data)), ensure_ascii=False, indent=1, default=str
+                ),
             )
         await out.step()
     slug = re.sub(r"[^a-z0-9]+", "-", tenant.name.lower()).strip("-") or "business"

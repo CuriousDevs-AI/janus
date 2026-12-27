@@ -3,6 +3,7 @@ the Owner's own session, one at a time per business, and removed after 7 days.""
 
 import csv
 import io
+import json
 import os
 import zipfile
 from collections.abc import AsyncIterator
@@ -83,6 +84,30 @@ async def test_the_owner_exports_every_record_without_secrets(
     )
     assert seeded.status_code == 200, seeded.text
 
+    spent = await client.post(
+        "/v1/finance/expenses",
+        headers=owner.headers,
+        json={
+            "date": "2026-10-02",
+            "category": "Travel",
+            "payee": "Taxi",
+            "gstRate": 0,
+            "paidFrom": "bank",
+            "amount": "500",
+        },
+    )
+    assert spent.status_code in (200, 201), spent.text
+    # The saved workspace's own copy of a list the sheets have may be old: it is not exported.
+    saved = await client.put(
+        "/v1/workspace-state/janus.finance.v1",
+        headers=owner.headers,
+        json={
+            "data": {"state": {"expenses": [], "vendors": [{"id": "v1"}]}, "version": 1},
+            "expected_version": 0,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+
     # An admin manages the business but does not take a copy of all of it.
     assert (await client.post("/v1/business/exports", headers=admin)).status_code == 403
     assert (await client.get("/v1/business/exports", headers=admin)).status_code == 403
@@ -127,6 +152,10 @@ async def test_the_owner_exports_every_record_without_secrets(
     assert {row["email"] for row in rows("members.csv")} == {
         "owner@example.com",
         "admin@example.com",
+    }
+    assert [row["payee"] for row in rows("finance/finance_expenses.csv")] == ["Taxi"]
+    assert json.loads(archive.read("app-data/janus.finance.v1.json"))["state"] == {
+        "vendors": [{"id": "v1"}]
     }
     for name in names:
         if name.endswith(".csv"):
