@@ -701,7 +701,7 @@ export const useFinanceStore = create<FinanceState>()(
       // Invoices, credit notes, budget lines, fund requests and bills come from the server. Expenses,
       // petty cash, draws, bank entries and lines, opening cash and close reviews are saved only in this
       // store (synced as the company's workspace state), so the saved copy is kept, less any demo records.
-      return mergeServerOwned<FinanceState>(["trail", "invoices", "creditNotes", "budgetLines", "fundRequests", "bills"])(persisted, current);
+      return mergeServerOwned<FinanceState>(["invoices", "creditNotes", "budgetLines", "fundRequests", "bills"])(persisted, current);
     },
     partialize: (state) => ({ invoices: state.invoices, creditNotes: state.creditNotes, budgetLines: state.budgetLines, fundRequests: state.fundRequests, draws: state.draws, bills: state.bills, plans: state.plans, bankEntries: state.bankEntries, openingCash: state.openingCash, shareCapital: state.shareCapital, bankLines: state.bankLines, closeReviews: state.closeReviews, expenses: state.expenses, pettyCashTopUps: state.pettyCashTopUps, trail: state.trail, accounts: state.accounts, costCenters: state.costCenters, vendors: state.vendors, customers: state.customers, quotations: state.quotations, recurringInvoices: state.recurringInvoices, paymentVouchers: state.paymentVouchers, receiptVouchers: state.receiptVouchers, contraEntries: state.contraEntries, advancePayments: state.advancePayments, eInvoiceStatuses: state.eInvoiceStatuses, tdsDeposits: state.tdsDeposits, currencyRates: state.currencyRates, fyClosings: state.fyClosings }) },
   ),

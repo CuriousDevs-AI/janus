@@ -24,6 +24,11 @@ export function trailEntry(module: TrailModule, at: string, by: string, text: st
   return { id: `trail-${module}-${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`, module, at, ts: now.toISOString(), by, text };
 }
 
+/** Up to 29 October 2026 real accounts showed demo records too, so what a line from then is about may not be real. */
+const REAL_FROM = "2026-10-30";
+/** The saved lines a workspace shows. The older ones stay saved. */
+export const realLines = (trail: TrailEntry[]) => trail.filter((entry) => (entry.ts ?? "") >= REAL_FROM);
+
 /** Prepend an entry and keep the list within the cap. */
 export function withTrail(trail: TrailEntry[], entry: TrailEntry): TrailEntry[] {
   return [entry, ...trail].slice(0, TRAIL_LIMIT);

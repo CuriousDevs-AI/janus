@@ -338,7 +338,7 @@ export const useProjectsStore = create<ProjectsState>()(
         return null;
       },
     }),
-    { name: scoped("janus.projects.v1"), storage: createJSONStorage(() => workspaceStorage), merge: mergeServerOwned<ProjectsState>(["trail"]) },
+    { name: scoped("janus.projects.v1"), storage: createJSONStorage(() => workspaceStorage), merge: mergeServerOwned<ProjectsState>([]) },
   ),
 );
 
