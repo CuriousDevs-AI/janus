@@ -137,7 +137,7 @@ class MetaCloudProvider:
             "POST",
             f"{upload_id}",
             connection_token,
-            payload=file_bytes,
+            content=file_bytes,
         )
         handle = result.get("h", "")
         if not handle:

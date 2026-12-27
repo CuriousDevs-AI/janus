@@ -15,7 +15,10 @@ async def request(
     *,
     params: dict[str, str] | None = None,
     payload: dict[str, object] | None = None,
+    content: bytes | None = None,
 ) -> dict[str, Any]:
+    """One Graph API call. `content` is a file's bytes for an upload session Meta opened, which
+    takes them raw, with where they start and its own token scheme."""
     version = get_settings().meta_graph_version
     if not version:
         raise ApiError(
@@ -23,15 +26,21 @@ async def request(
             "WhatsApp is not configured on this server. Ask your administrator to finish setup.",
             503,
         )
+    headers = (
+        {"Authorization": f"Bearer {token}"}
+        if content is None
+        else {"Authorization": f"OAuth {token}", "file_offset": "0"}
+    )
     # Fixed official host: credentials can never be sent to a caller-supplied URL.
     try:
         async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
             response = await client.request(
                 method,
                 f"https://graph.facebook.com/{version}/{path}",
-                headers={"Authorization": f"Bearer {token}"},
+                headers=headers,
                 params=params,
                 json=payload,
+                content=content,
             )
     except httpx.RequestError as error:
         raise ApiError(
