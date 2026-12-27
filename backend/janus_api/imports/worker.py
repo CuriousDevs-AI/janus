@@ -18,7 +18,7 @@ import time
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
@@ -335,7 +335,7 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
             imp.attempts = 0
             imp.claimed_at = None
             imp.updated_at = now()
-            imp.available_at = now() + timedelta(seconds=wait or 0)
+            imp.available_at = func.now() + timedelta(seconds=wait or 0)
             return True
     # Importing and undoing commit after every chunk; a step runs for a few seconds at most.
     started = time.monotonic()
@@ -350,5 +350,5 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         )
         if imp is not None and imp.status in ("importing", "undoing"):
             imp.claimed_at = None
-            imp.available_at = now()
+            imp.available_at = func.now()
     return True

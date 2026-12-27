@@ -545,7 +545,7 @@ async def save_settings(
         "stageMap": data.stageMap,
     }
     imp.status = "previewing"
-    imp.available_at = now()
+    imp.available_at = func.now()  # the clock it is claimed by
     imp.claimed_at = None
     imp.attempts = 0
     imp.updated_at = now()
@@ -631,7 +631,7 @@ async def start(db: AsyncSession, actor: Actor, import_id: int, ip: str) -> sche
     imp.cursor = {**(imp.cursor or {}), "part": 0, "chunk": 0}
     imp.rows_done = 0
     imp.counts = {}
-    imp.available_at = now()
+    imp.available_at = func.now()
     imp.claimed_at = None
     imp.attempts = 0
     imp.updated_at = now()
@@ -674,7 +674,7 @@ async def undo(db: AsyncSession, actor: Actor, import_id: int, ip: str) -> schem
         )
     imp.status = "undoing"
     imp.undone_by = user_id
-    imp.available_at = now()
+    imp.available_at = func.now()
     imp.claimed_at = None
     imp.attempts = 0
     imp.updated_at = now()

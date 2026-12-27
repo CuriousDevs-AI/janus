@@ -5,6 +5,7 @@ import io
 import json
 import zipfile
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,6 +15,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from janus_api.core.config import get_settings
+from janus_api.imports import service
+from janus_api.imports import worker as worker_steps
 from janus_api.imports.providers import http as provider_http
 from janus_api.imports.providers import zoho
 from tests.conftest import Mailbox
@@ -21,6 +24,13 @@ from tests.helpers import Account, signup
 from tests.test_data_imports import count, drain, get, run, settle, uploads, worker
 
 assert uploads and worker  # fixtures shared with the file importer's tests
+
+
+@pytest.fixture(autouse=True)
+def database_clock_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Janus runs two seconds ahead of the database: work that is ready still runs."""
+    for module in (service, worker_steps):
+        monkeypatch.setattr(module, "now", lambda: datetime.now(UTC) + timedelta(seconds=2))
 
 
 def zipped(rows: list[list[str]]) -> bytes:
