@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { nextNumber } from "@/lib/stores/numbering";
-import { onRenumbered, workspaceStorage } from "@/lib/stores/workspace-storage";
+import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { scoped } from "@/lib/company/company";
 import { newId } from "@/lib/stores/new-id";
@@ -682,7 +682,7 @@ export const useFinanceStore = create<FinanceState>()(
   ),
 );
 
-onRenumbered(scoped("janus.finance.v1"), useFinanceStore);
+followStore(useFinanceStore);
 
 async function allocateFunds(request: FundRequest): Promise<string | null> {
   try {

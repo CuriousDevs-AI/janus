@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { workspaceStorage } from "@/lib/stores/workspace-storage";
+import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
 import { newId } from "@/lib/stores/new-id";
 import type {
@@ -607,6 +607,8 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   },
   partialize: (state) => ({ leads: state.leads, deals: state.deals, tickets: state.tickets, approvals: state.approvals, automations: state.automations, notifications: state.notifications, conversations: state.conversations, messages: state.messages, activities: state.activities, agents: state.agents, customers: state.customers, companies: state.companies }),
 }));
+
+followStore(useAppStore);
 
 function hashString(s: string): number {
   let h = 0;

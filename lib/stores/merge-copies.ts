@@ -135,6 +135,12 @@ export function changesOnly(base: StoreCopy, mine: Row): { base: StoreCopy; mine
   return { base: was, mine: ours };
 }
 
+/** Whether two copies differ only in what every browser fills from its own API. */
+export function onlyMirrored(store: string, base: StoreCopy, mine: StoreCopy): boolean {
+  const [was, ours] = [base, mine].map((copy) => (isRow(copy?.state) ? copy.state : {}));
+  return Object.keys(ours).every((key) => MIRRORED[store]?.includes(key) || same(was[key], ours[key]));
+}
+
 /** `refused` names whose second record was not added. */
 export interface Merged { data: Row; changed: boolean; clash: boolean; renumberings: Renumbering[]; refused: string[] }
 

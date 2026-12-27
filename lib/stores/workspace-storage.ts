@@ -3,7 +3,7 @@
 import { toast } from "sonner";
 import type { StateStorage } from "zustand/middleware";
 import { api, APIError } from "@/lib/api/client";
-import { canonical, changesOnly, mergeCopies, withNumbers, type Renumbering, type StoreCopy } from "@/lib/stores/merge-copies";
+import { canonical, changesOnly, mergeCopies, onlyMirrored, withNumbers, type Merged, type Renumbering, type StoreCopy } from "@/lib/stores/merge-copies";
 
 /**
  * Saves the operational stores on the server, one document per store and company (the backend's
@@ -39,22 +39,32 @@ export const SYNCED_STORES = new Set([
 ]);
 
 const DEBOUNCE_MS = 400;
+/** How long a store waits for the server before it opens with the browser's copy; a later answer is shown when it comes. */
+const OPEN_MS = 4000;
+/** How often to ask again for a store the server did not answer about. */
+const RETRY_MS = 15_000;
 /** What the server holds, as this browser last saw or saved it, per store. */
-const server = new Map<string, { version: number; data: StoreCopy }>();
+const server = new Map<string, ServerCopy>();
+interface ServerCopy { version: number; data: StoreCopy }
 /**
- * The copy this screen's changes are made on: what it loaded, then what it last saved. A save compares
- * with it to tell a change made here from a record that is only old. Kept with unsaved edits, so
- * another page can tell too.
+ * The copy this screen's changes are made on: what it started with (`followStore`), then what it loaded,
+ * then what it last saved. A save compares with it to tell a change made here from a record that is only
+ * old, or not loaded yet. Kept with unsaved edits, so another page can tell too.
  */
 const base = new Map<string, StoreCopy>();
-const queued = new Map<string, { value: string; timer: ReturnType<typeof setTimeout> }>();
+/** What waits to be sent. Without a timer it waits for its store to open. */
+const queued = new Map<string, { value: string; timer?: ReturnType<typeof setTimeout> }>();
 /** Serialise sends per store: the next send waits for the current one to finish. */
-const inflight = new Map<string, Promise<void>>();
+const inflight = new Map<string, Promise<unknown>>();
 /**
- * Stores that have finished loading. Until then a screen may already change the store's empty
- * starting state; that copy is neither kept nor sent, or it would be saved over the real records.
+ * Stores that have opened. A change made before that is kept as one to the store's starting state, and
+ * put on top of the real records once they are here, so none of them reads as removed.
  */
 const loaded = new Set<string>();
+/** Stores the server has not answered about in time. */
+const late = new Set<string>();
+/** The answer that came after all, for the store to open with again. */
+const answers = new Map<string, Promise<ServerCopy>>();
 /**
  * Screens often set a store to what it already holds as they open; that is not a change, and sending
  * it would make two people viewing the same page refuse each other's saves.
@@ -118,8 +128,17 @@ const WRITE: Record<string, string | string[]> = {
 let granted: string[] | null = null;
 /** The permissions are this tab's last known ones: Janus could not be asked. */
 let assumed = false;
+/** The permissions of the session this page was painted with, before Janus has confirmed it. */
+let painted: string[] | null = null;
 let announce: (permissions: string[]) => void = () => {};
 const permissionsKnown = new Promise<string[]>((resolve) => { announce = resolve; });
+
+/** The page is painted as this tab's last known person: what they change before the session is confirmed is theirs. */
+export function paintStoresFor(permissions: string[], who: string) {
+  if (granted) return;
+  owner = who;
+  painted = permissions;
+}
 
 /**
  * Called once the session is known, so stores load only what this person may see, and again whenever it
@@ -129,7 +148,9 @@ const permissionsKnown = new Promise<string[]>((resolve) => { announce = resolve
  */
 export function setStorePermissions(permissions: string[], who = "", offline = false): boolean {
   if (granted && offline) return false;
-  if (granted && (who !== owner || [...loaded].some((name) => mayRead(granted!, name) && !mayRead(permissions, name)))) {
+  // Before that, only a page with changes made as the person it was painted for is in the way.
+  const other = who !== owner && (granted !== null || (painted !== null && queued.size > 0));
+  if (other || (granted && [...loaded].some((name) => mayRead(granted!, name) && !mayRead(permissions, name)))) {
     closed = true;
     return true;
   }
@@ -222,7 +243,14 @@ function keep(name: string, value: string) {
   const held = local()?.getItem(ownKey(name)) === text;
   if (held) keeping.set(name, { value, text });
   else letGo(name);
-  if (!assumed) return;
+  tellKept(name, held);
+}
+
+/** Says that a change waits in this browser, while Janus does not answer. */
+function tellKept(name: string, held: boolean) {
+  if (!assumed && !late.has(name)) return;
+  // Figures the screen read from their own API are nothing the person changed.
+  if (onlyMirrored(name, base.get(name) ?? null, parsed(queued.get(name)?.value ?? keeping.get(name)?.value ?? null))) return;
   if (held) toast.warning("Janus can't be reached. Your changes are kept in this browser and saved when it is back.", { id: "store-offline" });
   else toast.error("Janus can't be reached and this browser has no room to keep your change, so it is not saved.", { ...STAYS, id: "store-offline" });
 }
@@ -240,22 +268,59 @@ function noticeSent(name: string) {
   keeping.delete(name);
 }
 
-/** What the browser last saw on the server, with every page's unsaved edits, for when the server cannot be reached. */
-const withUnsaved = (name: string, copy: StoreCopy) => unsaved(name).reduce((data, edits) => mergeCopies(name, edits.base, edits.value!, data).data as StoreCopy, copy);
+/** How each store's screen takes new numbers, and opens again when the server's copy comes late. */
+const screens = new Map<string, { renumber: (changes: Renumbering[]) => void; reopen: () => void }>();
 
-/** How each store's open screen takes new numbers, see `onRenumbered`. */
-const screens = new Map<string, (changes: Renumbering[]) => void>();
-
-/** Lets a store whose records are numbered here show the new number when one was already taken. */
-export function onRenumbered<S extends object>(name: string, store: { setState: (change: (state: S) => S) => void }) {
-  screens.set(name, (changes) => store.setState((state) => withNumbers(state, changes)));
+interface PersistedStore<S> {
+  getState: () => S;
+  setState: (change: (state: S) => S) => void;
+  persist: { getOptions: () => { name?: string; version?: number; partialize?: (state: S) => unknown }; rehydrate: () => unknown };
 }
+/** Every synced store is followed as soon as it is made: what it starts with tells the changes made before it has opened. */
+export function followStore<S extends object>(store: PersistedStore<S>) {
+  const { name = "", version, partialize = (state: S) => state } = store.persist.getOptions();
+  if (typeof window === "undefined" || !synced(name)) return;
+  base.set(name, parsed(JSON.stringify({ state: partialize(store.getState()), version })));
+  screens.set(name, {
+    renumber: (changes) => store.setState((state) => withNumbers(state, changes)),
+    reopen: () => void store.persist.rehydrate(),
+  });
+}
+
+/** Resolves once a store has opened, for rows of another API that are matched with the ones it holds. */
+export const storeOpened = (store: { persist: { hasHydrated: () => boolean; onFinishHydration: (then: () => void) => () => void } }) => new Promise<void>((resolve) => {
+  if (store.persist.hasHydrated()) return resolve();
+  const stop = store.persist.onFinishHydration(() => { stop(); resolve(); });
+});
 
 const MAX_TRIES = 5;
 /** A store's address, saying which company and person this page is for. A server from before this ignores it. */
 function address(name: string) {
   const [company, person] = owner.split(":");
   return `/workspace-state/${name}${person ? `?company=${company}&person=${person}` : ""}`;
+}
+
+/** The server's copy of a store. Calls made while one is running share it. */
+const reading = new Map<string, Promise<ServerCopy>>();
+function read(name: string): Promise<ServerCopy> {
+  const running = reading.get(name);
+  if (running) return running;
+  const next = api<ServerCopy>(address(name)).then((copy) => {
+    late.delete(name);
+    return copy;
+  }).finally(() => reading.delete(name));
+  reading.set(name, next);
+  return next;
+}
+
+/** Whether Janus gave no answer of its own: asking again later can help. */
+const unreachable = (error: unknown) => !(error instanceof APIError) || error.status === 0 || error.status >= 500;
+
+/** Tells the person where the merged copy is not what they made. */
+function tellMerged(merges: Merged[], then: string) {
+  if (merges.some((merge) => merge.clash)) toast.error(`Someone else changed this just now. ${then}`);
+  for (const customer of merges.flatMap((merge) => merge.refused)) toast.error(`${customer} already has a renewal, so the second one was not added. ${then}`, STAYS);
+  for (const { from, to } of merges.flatMap((merge) => merge.renumberings)) toast.warning(`${from} was already taken. Yours is now ${to}.`, STAYS);
 }
 
 /** Why a save was not taken, when the person can do something about it. The edits are kept. */
@@ -269,16 +334,17 @@ function explain(error: unknown) {
 /**
  * Sends this browser's changes, on top of what the server holds: this screen's (`value`), and what
  * other pages left unsaved. When someone else saved first it reads their copy and tries again. `then`
- * says what the user sees after a clash.
+ * says what the user sees after a clash. True once the server has it all.
  */
-async function send(name: string, value: string | null, then = "Reload to see the latest."): Promise<void> {
+async function send(name: string, value: string | null, then = "Reload to see the latest."): Promise<boolean> {
   noticeSent(name);
   const mine = value === null ? null : parsed(value);
+  const was = base.get(name);
   const others = unsaved(name).filter((edits) => edits.page !== PAGE);
   const all = [...others, ...(mine ? [{ page: PAGE, value: mine, base: base.get(name) ?? null }] : [])].sort((a, b) => (a.page < b.page ? -1 : 1));
   try {
     for (let tries = 0; tries < MAX_TRIES; tries += 1) {
-      const held = server.get(name) ?? await api<{ version: number; data: StoreCopy }>(address(name));
+      const held = server.get(name) ?? await read(name);
       server.set(name, held);
       let data = held.data;
       const merges = all.map((edits) => {
@@ -288,7 +354,7 @@ async function send(name: string, value: string | null, then = "Reload to see th
       });
       if (merges.some((merge) => merge.changed)) {
         try {
-          server.set(name, await api<{ version: number; data: StoreCopy }>(address(name), {
+          server.set(name, await api<ServerCopy>(address(name), {
             method: "PUT",
             body: JSON.stringify({ data, expected_version: held.version }),
           }));
@@ -298,26 +364,27 @@ async function send(name: string, value: string | null, then = "Reload to see th
           continue;
         }
       }
-      if (merges.some((merge) => merge.clash)) toast.error(`Someone else changed this just now. ${then}`);
-      for (const customer of merges.flatMap((merge) => merge.refused)) toast.error(`${customer} already has a renewal, so the second one was not added. ${then}`, STAYS);
-      for (const { from, to } of merges.flatMap((merge) => merge.renumberings)) toast.warning(`${from} was already taken. Yours is now ${to}.`, STAYS);
+      tellMerged(merges, then);
       // The server's copy has others' changes too, and keeps a customer's erased details out.
       putCopy(name, server.get(name)?.data);
+      late.delete(name);
       // A tab still open may have added to its edits meanwhile: those stay, for the next save.
       for (const edits of others) if (local()?.getItem(edits.keys[0]) === edits.text) drop(edits);
-      if (!mine) return;
+      if (!mine) return true;
       const numbers = merges.filter((merge) => merge.own).flatMap((merge) => merge.renumberings);
-      base.set(name, withNumbers(mine, numbers));
+      // Unless the store has opened with the server's copy since: the next changes are made on that.
+      if (base.get(name) === was) base.set(name, withNumbers(mine, numbers));
       const next = queued.get(name)?.value;
       letGo(name);
       if (next !== undefined) keep(name, next);
-      if (numbers.length) screens.get(name)?.(numbers);
-      return;
+      if (numbers.length) screens.get(name)?.renumber(numbers);
+      return true;
     }
   } catch (error) {
     /* The server could not be reached or refused: the edits are kept, for the next save or load. */
     explain(error);
   }
+  return false;
 }
 
 function flush(name: string) {
@@ -326,10 +393,10 @@ function flush(name: string) {
   if (entry) void enqueue(name, () => entry.value);
 }
 
-function enqueue(name: string, value: () => string | null) {
+function enqueue(name: string, value: () => string | null, then?: string): Promise<boolean> {
   // Wait for any in-flight send to finish before starting the next one.
   const previous = inflight.get(name) ?? Promise.resolve();
-  const next = previous.then(() => (closed || assumed ? undefined : send(name, value())));
+  const next = previous.then(() => (closed || assumed ? false : send(name, value(), then)));
   inflight.set(name, next);
   return next.finally(() => { if (inflight.get(name) === next) inflight.delete(name); });
 }
@@ -347,6 +414,8 @@ export async function sendUnsaved(all = false) {
 
 /** Drops the unsaved edits to a store this person may not change any more, and says so: they can never be sent. */
 function refuseUnsaved(name: string) {
+  clearTimeout(queued.get(name)?.timer);
+  queued.delete(name);
   const left = unsaved(name);
   if (!left.length) return;
   left.forEach(drop);
@@ -360,22 +429,65 @@ function forget(name: string) {
   letGo(name);
 }
 
+/** What this screen has changed and the server has not taken. */
+const ownEdits = (name: string) => queued.get(name)?.value ?? keeping.get(name)?.value ?? null;
+
+/** What a store opens with: a copy of the server's, with every page's unsaved edits, which stay waiting. */
+function shown(name: string, copy: StoreCopy): string | null {
+  const theirs = unsaved(name).filter((edits) => edits.page !== PAGE).reduce((data, edits) => mergeCopies(name, edits.base, edits.value!, data).data as StoreCopy, copy);
+  const mine = parsed(ownEdits(name));
+  const was = base.get(name) ?? null;
+  // With no copy at all the screen goes on as it started, with what was added to it.
+  if (theirs) base.set(name, theirs);
+  if (!mine) return theirs && JSON.stringify(theirs);
+  const merge = theirs ? mergeCopies(name, was, mine, theirs) : null;
+  if (merge) tellMerged([merge], "Showing the latest.");
+  if (merge && !merge.changed) {
+    clearTimeout(queued.get(name)?.timer);
+    queued.delete(name);
+    letGo(name);
+    return JSON.stringify(theirs);
+  }
+  const value = JSON.stringify(merge?.data ?? mine);
+  waitToSend(name, value);
+  return value;
+}
+
+/** Shows the server's copy when it comes after all, and sends what waited for it; asks again while there is no answer. */
+function openLater(name: string, asked: Promise<ServerCopy>) {
+  const open = () => {
+    if (closed) return;
+    answers.set(name, asked);
+    screens.get(name)?.reopen();
+  };
+  asked.then(open, (error) => {
+    if (!unreachable(error)) open();
+    else if (!closed) setTimeout(() => { if (!closed) openLater(name, read(name)); }, RETRY_MS);
+  });
+}
+
+/** The answer, or "can't be reached" when it takes too long. */
+function inTime<T>(answer: Promise<T>, limit: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new APIError("", 0, "network")), limit); });
+  return Promise.race([answer, slow]).finally(() => clearTimeout(timer));
+}
+
 /** The store's stored value: the server's copy, with this browser's unsaved edits, which are sent first. */
 async function load(name: string): Promise<string | null> {
   const permissions = await permissionsKnown;
   const cached = ours() ? parsed(local()?.getItem(name) ?? null) : null;
-  const show = (copy: StoreCopy) => {
-    base.set(name, copy);
-    return copy && JSON.stringify(copy);
-  };
   // Not this person's workspace: forget any copy this browser kept from before, and show nothing.
   if (!mayRead(permissions, name)) {
     forget(name);
     return null;
   }
-  let doc: { version: number; data: StoreCopy };
+  let doc: ServerCopy;
+  const asked = answers.get(name) ?? read(name);
+  answers.delete(name);
   try {
-    doc = await api(address(name));
+    // The session has had its time already when it is only assumed.
+    doc = await inTime(asked, assumed ? 0 : OPEN_MS);
   } catch (error) {
     if (error instanceof APIError && error.status === 403) {
       forget(name);
@@ -383,24 +495,38 @@ async function load(name: string): Promise<string | null> {
     }
     // Another tab moved the session: the app reads it again, and reloads into it (session-provider.tsx).
     if (error instanceof APIError && error.code === "session_moved") window.dispatchEvent(new Event("janus-session-changed"));
-    return show(withUnsaved(name, cached));
+    if (unreachable(error)) {
+      late.add(name);
+      openLater(name, asked);
+    }
+    return shown(name, cached);
   }
-  server.set(name, { version: doc.version, data: doc.data });
+  // A save may have been taken since this was asked.
+  if ((server.get(name)?.version ?? -1) < doc.version) server.set(name, doc);
   // Edits to a store this person may not change (any more) would be refused.
   if (!mayWrite(granted, name)) {
     if (doc.data) putCopy(name, doc.data);
-    return show(doc.data);
+    return shown(name, doc.data);
   }
-  // What only this browser has: edits from before, or a whole store the server never got.
-  const left = unsaved(name).length > 0;
+  // What only this browser has: edits from before or since the page opened, or a whole store the server never got.
+  const left = unsaved(name).length > 0 || queued.has(name);
   if (left || (cached && !doc.data)) {
-    await send(name, left ? null : JSON.stringify(cached), "Showing the latest.");
-    const latest = server.get(name)?.data ?? doc.data;
+    const sending = enqueue(name, () => {
+      const mine = ownEdits(name);
+      clearTimeout(queued.get(name)?.timer);
+      // Without room in the browser this is the only copy, so it goes once it is sent.
+      if (keeping.has(name)) queued.delete(name);
+      return mine ?? (left ? null : JSON.stringify(cached));
+    }, "Showing the latest.");
+    // A save that hangs does not keep the store shut: it opens with what is being saved.
+    await inTime(sending, OPEN_MS).catch(() => late.add(name));
+    const latest = server.get(name)?.data ?? null;
     if (!latest && !left) return JSON.stringify(cached);
-    return show(withUnsaved(name, latest));
+    return shown(name, latest);
   }
-  if (doc.data) putCopy(name, doc.data);
-  return show(doc.data);
+  const latest = server.get(name)?.data ?? null;
+  if (latest) putCopy(name, latest);
+  return shown(name, latest);
 }
 
 /** True while any synced store holds edits the server has not taken yet. */
@@ -453,26 +579,35 @@ export const workspaceStorage: StateStorage = {
     // On the server there is no browser copy and no session, so the store starts empty and loads in the browser.
     if (typeof window === "undefined") return null;
     if (!synced(name)) return local()?.getItem(name) ?? null;
-    return load(name).finally(() => loaded.add(name));
+    return load(name).finally(() => {
+      loaded.add(name);
+      const waiting = queued.get(name);
+      if (waiting) waiting.timer ??= setTimeout(() => flush(name), DEBOUNCE_MS);
+    });
   },
   setItem: (name, value) => {
     if (!synced(name)) return put(name, value);
     // A change to a store this person may not change stays on this screen; the server would refuse it.
-    if (!loaded.has(name) || !mayWrite(granted, name)) return;
+    if (!mayWrite(granted ?? painted, name)) return;
     noticeSent(name);
-    const waiting = queued.get(name);
-    if (waiting) clearTimeout(waiting.timer);
     // While a save is on its way, going back to what was there before is a change to it.
     if (!inflight.has(name) && unchanged(name, value)) {
       // Nothing changed: drop any save waiting with an older value.
+      clearTimeout(queued.get(name)?.timer);
       queued.delete(name);
       letGo(name);
       return;
     }
-    keep(name, value);
-    queued.set(name, { value, timer: setTimeout(() => flush(name), DEBOUNCE_MS) });
+    waitToSend(name, value);
   },
   removeItem: (name) => {
     local()?.removeItem(name);
   },
 };
+
+/** Keeps this screen's changes and sends them in a moment, or once their store has opened. */
+function waitToSend(name: string, value: string) {
+  clearTimeout(queued.get(name)?.timer);
+  queued.set(name, { value, timer: loaded.has(name) ? setTimeout(() => flush(name), DEBOUNCE_MS) : undefined });
+  keep(name, value);
+}

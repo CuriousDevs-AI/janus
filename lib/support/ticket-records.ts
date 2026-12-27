@@ -3,6 +3,7 @@
 import { api, APIError, message } from "@/lib/api/client";
 import { companyTimeToIso } from "@/lib/format";
 import { useAppStore } from "@/lib/stores/app-store";
+import { storeOpened } from "@/lib/stores/workspace-storage";
 import type { Ticket, TicketPriority, TicketStatus } from "@/lib/types";
 
 /**
@@ -110,12 +111,6 @@ export function syncSupportTickets(): Promise<void> {
 
 let syncing: Promise<void> | null = null;
 
-/** The screen's own copy, once loaded: it arrives whole, so tickets added before it would be lost. */
-const screenLoaded = () => new Promise<void>((resolve) => {
-  if (useAppStore.persist.hasHydrated()) return resolve();
-  const stop = useAppStore.persist.onFinishHydration(() => { stop(); resolve(); });
-});
-
 async function loadSupportTickets(): Promise<void> {
   // Fetch all pages so every server ticket is known locally.
   const all: ServerTicket[] = [];
@@ -128,7 +123,7 @@ async function loadSupportTickets(): Promise<void> {
     if (page.length < 100) break;
     afterId = Number(page[page.length - 1].id);
   }
-  await screenLoaded();
+  await storeOpened(useAppStore);
   const known = new Set(all.map((row) => row.external_key));
   const missing = useAppStore.getState().tickets.filter((ticket) => !known.has(ticket.id));
   const booked: ServerTicket[] = [];

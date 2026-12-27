@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { nextInSeries } from "@/lib/stores/numbering";
-import { onRenumbered, workspaceStorage } from "@/lib/stores/workspace-storage";
+import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
 import { newId } from "@/lib/stores/new-id";
 import { addDays } from "@/lib/stores/projects-store";
@@ -594,4 +594,4 @@ export const useITStore = create<ITState>()(
   ),
 );
 
-onRenumbered(scoped("janus.it.v1"), useITStore);
+followStore(useITStore);

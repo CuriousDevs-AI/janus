@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { workspaceStorage } from "@/lib/stores/workspace-storage";
+import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { scoped } from "@/lib/company/company";
 
@@ -33,6 +33,8 @@ export const usePeriodLockStore = create<PeriodLockState>()(
     },
   ),
 );
+
+followStore(usePeriodLockStore);
 
 /** The reason an entry dated `date` cannot be saved, or null when its period is open. */
 export function periodLockProblem(date: string): string | null {

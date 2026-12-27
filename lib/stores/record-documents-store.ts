@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { workspaceStorage } from "@/lib/stores/workspace-storage";
+import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
 import { newId } from "@/lib/stores/new-id";
 
@@ -87,6 +87,8 @@ export const useRecordDocumentsStore = create<RecordDocumentsState>()(
     },
   ),
 );
+
+followStore(useRecordDocumentsStore);
 
 export function documentsFor(documents: RecordDocument[], recordKind: RecordKind, recordId: string) {
   return documents.filter((d) => d.recordKind === recordKind && d.recordId === recordId);

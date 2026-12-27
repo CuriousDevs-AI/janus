@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { workspaceStorage } from "@/lib/stores/workspace-storage";
+import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
 import { newId } from "@/lib/stores/new-id";
 import { useFinanceStore } from "@/lib/stores/finance-store";
@@ -341,3 +341,5 @@ export const useProjectsStore = create<ProjectsState>()(
     { name: scoped("janus.projects.v1"), storage: createJSONStorage(() => workspaceStorage), merge: mergeServerOwned<ProjectsState>(["trail"]) },
   ),
 );
+
+followStore(useProjectsStore);

@@ -6,7 +6,7 @@ import type { Me } from "@/lib/api/types";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
-import { setStorePermissions } from "@/lib/stores/workspace-storage";
+import { paintStoresFor, setStorePermissions } from "@/lib/stores/workspace-storage";
 import { openHrOffline } from "@/lib/stores/hr-browser";
 import { ownerOf, rememberSession, watchSession } from "@/lib/company/live-company";
 import { scopeApiCache } from "@/lib/api/use-api";
@@ -37,7 +37,10 @@ function writeSessionCache(value: Me | null) {
 function cachedSession() {
   if (firstPaint === undefined) {
     firstPaint = readSessionCache();
-    if (firstPaint) scopeApiCache(`${firstPaint.tenant.id}:${firstPaint.user.id}`);
+    if (firstPaint) {
+      scopeApiCache(`${firstPaint.tenant.id}:${firstPaint.user.id}`);
+      paintStoresFor(firstPaint.permissions, ownerOf(firstPaint));
+    }
   }
   return firstPaint;
 }

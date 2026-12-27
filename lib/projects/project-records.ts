@@ -2,6 +2,7 @@
 
 import { api, APIError } from "@/lib/api/client";
 import type { ServerMovement } from "@/lib/finance/finance-records";
+import { storeOpened } from "@/lib/stores/workspace-storage";
 
 
 /** The project has no record on the server yet (it was created before the server mirror), so the change stays on this screen. */
@@ -165,6 +166,8 @@ export async function decideProjectChange(projectId: string, serverId: string, a
  */
 export async function refreshProjectChanges(me: string): Promise<void> {
   const { useProjectsStore } = await import("@/lib/stores/projects-store");
+  // The store's own requests must be here first: they are matched with the server's below.
+  await storeOpened(useProjectsStore);
   const known = new Set((await api<{ external_key: string }[]>("/project-records")).map((record) => record.external_key));
   for (const change of useProjectsStore.getState().changes) {
     if (change.serverId || change.status !== "pending" || change.requestedBy !== me || !known.has(change.projectId)) continue;

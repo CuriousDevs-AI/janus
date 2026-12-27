@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { workspaceStorage } from "@/lib/stores/workspace-storage";
+import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { scoped } from "@/lib/company/company";
 
@@ -42,6 +42,8 @@ export const useWorkflowRulesStore = create<WorkflowRulesState>()(
     },
   ),
 );
+
+followStore(useWorkflowRulesStore);
 
 /** The rules as they stand, read outside React (in the stores). */
 export const workflowRules = (): WorkflowRules => {
