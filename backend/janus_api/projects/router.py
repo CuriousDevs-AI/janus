@@ -25,7 +25,7 @@ from janus_api.finance import service as finance
 from janus_api.org import service as org_service
 from janus_api.projects.models import Project
 from janus_api.projects.planning import _project, budgeted
-from janus_api.state.links import project_customer
+from janus_api.state.overview import project_customer
 from janus_api.team import service as team
 from janus_api.timeline.service import record_event
 
