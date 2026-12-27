@@ -31,7 +31,9 @@ export const GST_RATES = [0, 5, 12, 18, 28] as const;
 export const FUND_OWNER_LIMIT = 50000;
 
 /** `discount` is rupees off the line before GST (a deal or quote line's discount). */
-export interface InvoiceLine { item: string; hsn: string; qty: number; rate: number; gstRate: number; discount?: number; unit?: string }
+export interface InvoiceLine { item: string; hsn: string; qty: number; rate: number; gstRate: number; discount?: number; unit?: string; serverTax?: LineTax }
+/** In rupees. `serverTax` is what the server worked out for a saved line. */
+export interface LineTax { taxable: number; cgst: number; sgst: number; igst: number }
 export interface Payment { id: string; amount: number; method: "UPI" | "Bank transfer" | "Cash" | "Cheque"; reference: string; date: string }
 export interface Invoice {
   id: string; number: string; customer: string; customerCompany: string; date: string; dueDate: string;
@@ -99,11 +101,18 @@ export function fiscalPeriod(date: string): { fiscalYear: string; quarter: 1 | 2
 /** A bill from a vendor: money the company owes, paid in one or more payments. */
 export interface Bill { id: string; number: string; vendor: string; vendorBillNo: string; date: string; dueDate: string; amount: number; payments: Payment[]; createdBy: string; poId?: string; gst?: number; itcBlocked?: boolean; tds?: number; tdsSection?: string }
 
-export const lineTotals = (line: InvoiceLine) => {
-  const taxable = Math.round((line.qty * line.rate - (line.discount ?? 0)) * 100) / 100;
-  const tax = Math.round(taxable * line.gstRate) / 100;
-  return { taxable, tax };
-};
+/**
+ * A line's taxable value and tax, to the paisa as the server works them out (backend core/gst.py): each
+ * amount is rounded on the line, and CGST and SGST are each half the rate, so always equal. In whole
+ * numbers up to each division, as 1.005 * 100 is not 100.5 here.
+ */
+export function lineTotals(line: InvoiceLine, sameState: boolean): LineTax {
+  if (line.serverTax) return line.serverTax;
+  const taxable = Math.round((Math.round(line.qty * 1000) * Math.round(line.rate * 100)) / 1000) - Math.round((line.discount ?? 0) * 100);
+  const rate = Math.round(line.gstRate * 100);
+  const half = sameState ? Math.round((taxable * rate) / 20_000) / 100 : 0;
+  return { taxable: taxable / 100, cgst: half, sgst: half, igst: sameState ? 0 : Math.round((taxable * rate) / 10_000) / 100 };
+}
 
 export function invoiceTotals(invoice: Invoice) {
   // An opening balance has no lines: what is owed is the server's total, and none of it is a sale.
@@ -112,9 +121,8 @@ export function invoiceTotals(invoice: Invoice) {
   if (invoice.serverTax && invoice.serverTotal !== undefined) return { ...invoice.serverTax, total: invoice.serverTotal };
   let taxable = 0, cgst = 0, sgst = 0, igst = 0;
   for (const line of invoice.lines) {
-    const { taxable: t, tax } = lineTotals(line);
-    taxable += t;
-    if (invoice.sameState) { cgst += tax / 2; sgst += tax / 2; } else igst += tax;
+    const tax = lineTotals(line, invoice.sameState);
+    taxable += tax.taxable; cgst += tax.cgst; sgst += tax.sgst; igst += tax.igst;
   }
   const round = (value: number) => Math.round(value * 100) / 100;
   taxable = round(taxable); cgst = round(cgst); sgst = round(sgst); igst = round(igst);
@@ -743,10 +751,9 @@ export function gstSummary(month: string, invoices: Invoice[], creditNotes: Cred
   const round = (value: number) => Math.round(value * 100) / 100;
   for (const invoice of invoices.filter((i) => !i.cancelled && i.date.startsWith(month))) {
     for (const line of invoice.lines) {
-      const { taxable, tax } = lineTotals(line);
+      const tax = lineTotals(line, invoice.sameState);
       const row = byRate.get(line.gstRate) ?? { rate: line.gstRate, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-      row.taxable += taxable;
-      if (invoice.sameState) { row.cgst += tax / 2; row.sgst += tax / 2; } else row.igst += tax;
+      row.taxable += tax.taxable; row.cgst += tax.cgst; row.sgst += tax.sgst; row.igst += tax.igst;
       byRate.set(line.gstRate, row);
     }
   }

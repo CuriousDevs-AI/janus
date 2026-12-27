@@ -14,7 +14,7 @@ import { formatMoney } from "@/lib/format";
  * the server returned.
  */
 
-interface ServerLine { item: string; hsn: string; qty: number; rate_paise: number; gst_rate: number; discount_paise?: number }
+interface ServerLine { item: string; hsn: string; qty: number; rate_paise: number; gst_rate: number; discount_paise?: number; taxable_paise?: number | null; cgst_paise?: number | null; sgst_paise?: number | null; igst_paise?: number | null }
 interface ServerPayment { id: string; amount_paise: number; method: Payment["method"]; reference: string; paid_on: string; recorded_by: string }
 interface ServerNote {
   id: string;
@@ -66,7 +66,7 @@ const toInvoice = (row: ServerInvoice): Invoice => ({
   dueDate: row.due_date,
   sameState: row.same_state,
   // A line raised from a quote carries its discounts; it shows at the rate after them.
-  lines: row.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate: line.discount_paise ? rupees(Math.round((line.rate_paise * line.qty - line.discount_paise) / line.qty)) : rupees(line.rate_paise), gstRate: line.gst_rate })),
+  lines: row.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate: line.discount_paise ? rupees(Math.round((line.rate_paise * line.qty - line.discount_paise) / line.qty)) : rupees(line.rate_paise), gstRate: line.gst_rate, serverTax: line.taxable_paise == null ? undefined : { taxable: rupees(line.taxable_paise), cgst: rupees(line.cgst_paise ?? 0), sgst: rupees(line.sgst_paise ?? 0), igst: rupees(line.igst_paise ?? 0) } })),
   serverTax: row.taxable_paise === undefined ? undefined : { taxable: rupees(row.taxable_paise), cgst: rupees(row.cgst_paise ?? 0), sgst: rupees(row.sgst_paise ?? 0), igst: rupees(row.igst_paise ?? 0) },
   payments: row.payments.map((payment) => ({
     id: payment.id,
