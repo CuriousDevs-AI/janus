@@ -150,12 +150,15 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
   if (!server) return { data: mine, changed: true, clash: false, renumberings, refused };
   const theirs = unerased(server, mine) as Row;
   let clash = false;
+  /** The numbers of records whose change here was not taken. */
+  const lost: string[] = [];
 
   /** One value or record: whoever changed it wins; the server's when both did. */
   const pick = (was: unknown, ours: unknown, now: unknown) => {
     if (same(ours, now) || same(ours, was)) return now;
     if (same(now, was)) return ours;
     clash = true;
+    if (isRow(ours) && typeof ours.number === "string" && ours.number) lost.push(ours.number);
     return now;
   };
   const list = (name: string, was: unknown[], ours: unknown[], now: unknown[]) => {
@@ -206,7 +209,9 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
       .filter(([, value]) => value !== undefined),
   );
   const data = fields(base ?? {}, mine, theirs, true);
-  // This browser's new trail lines about a renumbered record say its new number, and the first one.
+  // This browser's new trail lines about a renumbered record say its new number, and the first one;
+  // those about a record someone else had changed first say that the change was not saved. (One left
+  // out would come back with the next save.)
   const [ours, before, there] = [mine, base, theirs].map((copy) => (isRow(copy?.state) ? copy.state : copy ?? {}));
   for (const name of Object.keys(LOGS)) {
     const lines = (copy: Row) => (Array.isArray(copy[name]) ? (copy[name] as TrailEntry[]) : []);
@@ -215,6 +220,10 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
       const change = renumberings.find(({ from }) => new RegExp(`\\b${from}\\b`).test(line.text));
       if (change) change.lines[line.id] = `${line.text.replaceAll(change.from, change.to)} (first numbered ${change.from})`;
     }
+    if (!lost.length) continue;
+    const names = (text: string) => lost.some((number) => text.split(/[\s,;:()]+/).includes(number));
+    const holder = isRow(data.state) ? data.state : data;
+    if (Array.isArray(holder[name])) holder[name] = (holder[name] as TrailEntry[]).map((line) => (!old.has(line.id) && names(line.text) ? { ...line, text: `Not saved, as someone else had changed it first: ${line.text}` } : line));
   }
   const saved = withNumbers(data, renumberings);
   return { data: saved, changed: !same(saved, theirs), clash, renumberings, refused };
