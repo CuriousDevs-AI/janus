@@ -8,6 +8,7 @@ data.
 """
 
 import json
+from collections import Counter
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -138,21 +139,37 @@ def _own_documents(
     change. Entries of other kinds (leads', deals' and customers', moved out by migration 0182)
     may only go."""
 
-    def others(data: dict[str, Any] | None, *, moved: bool) -> set[str]:
+    def documents(data: dict[str, Any] | None) -> list[Any]:
         state = (data or {}).get("state")
         rows = state.get("documents") if isinstance(state, dict) else None
-        found = set()
-        for row in rows if isinstance(rows, list) else []:
+        return rows if isinstance(rows, list) else []
+
+    def others(data: dict[str, Any] | None, *, moved: bool) -> Counter[str]:
+        # Counted, so a second copy of someone else's document is one more, not the same one.
+        found: Counter[str] = Counter()
+        for row in documents(data):
             kind = row.get("recordKind") if isinstance(row, dict) else None
             needed = DOCUMENT_PERMISSIONS.get(kind) if isinstance(kind, str) else None
             if needed not in permissions and (needed or moved):
-                found.add(json.dumps(row, sort_keys=True))
+                found[json.dumps(row, sort_keys=True)] += 1
         return found
+
+    def shared_ids(data: dict[str, Any] | None) -> set[str]:
+        """Ids that more than one document has: removing one would remove the other."""
+        ids = Counter(
+            row["id"]
+            for row in documents(data)
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+        )
+        return {key for key, times in ids.items() if times > 1}
 
     if others(sent, moved=True) - others(stored, moved=True) or others(
         stored, moved=False
     ) - others(sent, moved=False):
         raise ApiError("forbidden", "You can only change documents on records you may change.", 403)
+    # Ones saved before this rule do not stop other changes.
+    if shared_ids(sent) - shared_ids(stored):
+        raise ApiError("duplicate_document", "Two documents cannot have the same id.", 422)
 
 
 @router.get(

@@ -178,6 +178,9 @@ async def test_a_record_s_documents_are_changed_only_by_who_may_change_the_recor
     assert await save("stock", dispatch, note, doc("dispatch", 1)) == 403
     assert await save("finance", invoice, note) == 403
     assert await save("settings", invoice, note, dispatch, doc("invoice", 5)) == 403
+    # Nor copied, nor given a document of one's own with its id.
+    assert await save("finance", invoice, note, dispatch, dispatch) == 403
+    assert await save("finance", invoice, note, dispatch, doc("invoice", 3)) == 422
     # A lead's documents are not kept here (migration 0182), not even the Owner's.
     assert await save("owner", invoice, note, dispatch, doc("lead", 6)) == 403
     kept = (await client.get(url, headers=people["stock"])).json()["data"]["state"]["documents"]
