@@ -303,7 +303,8 @@ let pulling: Promise<void> | null = null;
 export function pull(): Promise<void> {
   pulling ??= load()
     .catch((error) => {
-      if (pending.size && unreachable(error)) retryLater();
+      // Also for what a page before this one left, which is taken over once the records are read.
+      if (unreachable(error) && (pending.size || (owner && otherHrEdits(owner).length))) retryLater();
       throw error;
     })
     .finally(() => { pulling = null; opened = true; });
