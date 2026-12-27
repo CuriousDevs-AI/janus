@@ -137,13 +137,21 @@ def _production(**extra: object) -> Settings:
 def test_production_payments_need_the_sellers_gst_registration() -> None:
     # No payments, no invoices: the seller's details are not needed yet.
     _production()
+    # A seller without a GST registration may take payments, but not with a wrong GSTIN.
     with pytest.raises(ValidationError, match="valid GSTIN"):
+        _production(razorpay_key_id="rzp_live_x", janus_gstin="27AAPFU0939F1")
+    with pytest.raises(ValidationError, match="JANUS_LEGAL_NAME"):
         _production(razorpay_key_id="rzp_live_x")
+    _production(
+        razorpay_key_id="rzp_live_x",
+        janus_legal_name="Example Software Private Limited",
+        janus_address="Pune, Maharashtra",
+    )
     with pytest.raises(ValidationError, match="first two digits"):
         _production(
             razorpay_key_id="rzp_live_x", janus_gstin="27AAPFU0939F1ZV", janus_state_code="29"
         )
-    with pytest.raises(ValidationError, match="registered business"):
+    with pytest.raises(ValidationError, match="JANUS_LEGAL_NAME"):
         _production(
             razorpay_key_id="rzp_live_x",
             janus_gstin="27AAPFU0939F1ZV",
