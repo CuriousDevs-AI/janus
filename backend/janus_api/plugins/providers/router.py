@@ -1,7 +1,7 @@
 """Connecting Google Sheets, Google Forms and Typeform (Business Management → Plugins), and
 Typeform's inbound webhook."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import JSONResponse
@@ -104,7 +104,7 @@ async def google_finish(data: Finish, actor: Manager, db: Db, request: Request) 
 
 
 @router.get("/plugins/google/connections/{connection_id}")
-async def google_detail(connection_id: Identifier, actor: Manager, db: Db) -> dict:
+async def google_detail(connection_id: Identifier, actor: Manager, db: Db) -> dict[str, Any]:
     return await family.google_detail(db, actor, connection_id)
 
 
@@ -115,24 +115,28 @@ async def google_picker(connection_id: Identifier, actor: Manager, db: Db) -> JS
 
 
 @router.post("/plugins/google/connections/{connection_id}/pick")
-async def google_pick(connection_id: Identifier, data: Pick, actor: Manager, db: Db) -> dict:
+async def google_pick(
+    connection_id: Identifier, data: Pick, actor: Manager, db: Db
+) -> dict[str, Any]:
     return await family.google_pick(db, actor, connection_id, data)
 
 
 @router.post("/plugins/google/connections/{connection_id}/preview")
-async def google_preview(connection_id: Identifier, data: Preview, actor: Manager, db: Db) -> dict:
+async def google_preview(
+    connection_id: Identifier, data: Preview, actor: Manager, db: Db
+) -> dict[str, Any]:
     return await family.google_preview(db, actor, connection_id, data)
 
 
 @router.put("/plugins/google/connections/{connection_id}/setup")
 async def google_setup(
     connection_id: Identifier, data: Setup, actor: Manager, db: Db, request: Request
-) -> dict:
+) -> dict[str, Any]:
     return await family.google_setup(db, actor, connection_id, data, request_ip(request))
 
 
 @router.post("/plugins/google/connections/{connection_id}/poll")
-async def google_poll(connection_id: Identifier, actor: Manager, db: Db) -> dict:
+async def google_poll(connection_id: Identifier, actor: Manager, db: Db) -> dict[str, Any]:
     return await family.google_poll_now(db, actor, connection_id)
 
 
@@ -157,26 +161,26 @@ async def typeform_finish(data: Finish, actor: Manager, db: Db, request: Request
 
 
 @router.get("/plugins/typeform/connections/{connection_id}")
-async def typeform_detail(connection_id: Identifier, actor: Manager, db: Db) -> dict:
+async def typeform_detail(connection_id: Identifier, actor: Manager, db: Db) -> dict[str, Any]:
     return await family.typeform_detail(db, actor, connection_id)
 
 
 @router.get("/plugins/typeform/connections/{connection_id}/forms")
-async def typeform_forms(connection_id: Identifier, actor: Manager, db: Db) -> list[dict]:
+async def typeform_forms(connection_id: Identifier, actor: Manager, db: Db) -> list[dict[str, Any]]:
     return await family.typeform_forms(db, actor, connection_id)
 
 
 @router.get("/plugins/typeform/connections/{connection_id}/forms/{form_id}")
 async def typeform_fields(
     connection_id: Identifier, form_id: FormId, actor: Manager, db: Db
-) -> dict:
+) -> dict[str, Any]:
     return await family.typeform_fields(db, actor, connection_id, form_id)
 
 
 @router.put("/plugins/typeform/connections/{connection_id}/forms")
 async def typeform_save(
     connection_id: Identifier, data: FormsSave, actor: Manager, db: Db, request: Request
-) -> dict:
+) -> dict[str, Any]:
     return await family.typeform_save(db, actor, connection_id, data, request_ip(request))
 
 

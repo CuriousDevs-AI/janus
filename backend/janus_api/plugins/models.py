@@ -1,6 +1,7 @@
 """Plugin connections (one connected account) and routes (where its records go, per CRM)."""
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -34,7 +35,7 @@ class PluginConnection(Base):
     token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     refresh_token_encrypted: Mapped[str | None] = mapped_column(Text)
     # Never secrets: page ids, sheet id, account id, poll cursor.
-    config: Mapped[dict[str, object]] = mapped_column(JSONB, server_default="{}")
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(300))
@@ -68,12 +69,12 @@ class PluginRoute(Base):
     owner_rule: Mapped[str] = mapped_column(String(20), server_default="crm_rule")
     # {"userId": fixed or fallback person, "members": [ids] for round-robin,
     #  "field": "city", "rules": [{"value": "Delhi", "userId": 7}]} for by_field.
-    owner_rules: Mapped[dict[str, object]] = mapped_column(JSONB, server_default="{}")
+    owner_rules: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     rr_cursor: Mapped[int] = mapped_column(Integer, server_default="-1")
     source_label: Mapped[str] = mapped_column(String(120), server_default="")
     field_mapping: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB)
     # [{"field": "campaign", "values": ["Diwali"]}]: every rule must match (any of its values).
-    filter: Mapped[list[dict[str, object]]] = mapped_column(JSONB, server_default="[]")
+    filter: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default="[]")
     # open_lead: a known customer's enquiry joins their open lead in this CRM; new_lead: always new.
     repeat_mode: Mapped[str] = mapped_column(String(20), server_default="new_lead")
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))

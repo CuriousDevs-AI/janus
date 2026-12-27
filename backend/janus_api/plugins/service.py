@@ -13,6 +13,7 @@ from sqlalchemy import Date, and_, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.audit.models import DetailValue
 from janus_api.audit.service import record
 from janus_api.auth.models import User
 from janus_api.auth.service import Actor
@@ -169,20 +170,22 @@ def _status_from_source(status: str, *, chat: bool) -> str:
 
 
 async def _default_crm(db: AsyncSession, tenant_id: int) -> int | None:
-    return await db.scalar(
+    crm_id: int | None = await db.scalar(
         select(CrmWorkspace.id)
         .where(CrmWorkspace.tenant_id == tenant_id, CrmWorkspace.is_default.is_(True))
         .limit(1)
     )
+    return crm_id
 
 
 async def _first_route(db: AsyncSession, connection_id: int) -> PluginRoute | None:
-    return await db.scalar(
+    route: PluginRoute | None = await db.scalar(
         select(PluginRoute)
         .where(PluginRoute.connection_id == connection_id)
         .order_by(PluginRoute.id)
         .limit(1)
     )
+    return route
 
 
 # ── Catalogue ─────────────────────────────────────────────────────────────────────────────────
@@ -232,7 +235,7 @@ def plugin_out(spec: Plugin, connections: int = 0) -> schemas.PluginOut:
 
 
 async def catalog(db: AsyncSession, tenant_id: int) -> list[schemas.CategoryOut]:
-    counts = dict(
+    counts: dict[str, int] = dict(
         (
             await db.execute(
                 select(PluginConnection.plugin, func.count())
@@ -242,7 +245,9 @@ async def catalog(db: AsyncSession, tenant_id: int) -> list[schemas.CategoryOut]
                 )
                 .group_by(PluginConnection.plugin)
             )
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     grouped: dict[str, list[schemas.PluginOut]] = {name: [] for name in CATEGORIES}
     for spec in registry.PLUGINS.values():
@@ -630,8 +635,8 @@ async def _connection_rows(
                 pluginName=spec.name if spec else plugin.plugin,
                 category=spec.category if spec else "Automation tools",
                 label=plugin.label,
-                status=plugin.status,  # type: ignore[arg-type]
-                health=health,  # type: ignore[arg-type]
+                status=plugin.status,
+                health=health,
                 healthReason=reason,
                 lastEventAt=plugin.last_event_at
                 or max((s.last_event_at for s in mine if s.last_event_at), default=None),
@@ -844,7 +849,7 @@ async def connect(
     return schemas.ConnectionSecretOut(
         **out.model_dump(),
         secret=secret,
-        secretKind=secret_kind,  # type: ignore[arg-type]
+        secretKind=secret_kind,
         callbackUrl=_callback(source, secret if spec.endpoint == "webhook" else None),
     )
 
@@ -1092,8 +1097,8 @@ async def test(
                 "Send a message to the number (or an email to the inbox) to test it.",
                 422,
             )
-        source = next((s for s in sources if s.status == "connected"), None)
-        if source is None or not enabled:
+        receiver = next((s for s in sources if s.status == "connected"), None)
+        if receiver is None or not enabled:
             raise ApiError(
                 "not_ready",
                 "Reconnect it and switch it on in a CRM before sending a test lead.",
@@ -1109,7 +1114,7 @@ async def test(
             "You can mark it lost.",
         }
         receipt = await store_event(
-            db, source, payload, str(payload).encode(), f"janus-test:{token}", test=True
+            db, receiver, payload, str(payload).encode(), f"janus-test:{token}", test=True
         )
         event_id = receipt.id
         record(
@@ -1163,7 +1168,7 @@ async def events(
             schemas.SyncEventOut(
                 id=str(receipt.id),
                 receivedAt=event.received_at,
-                status=event.status,  # type: ignore[arg-type]
+                status=event.status,
                 result=event.result,
                 summary=words.summary(event.status, event.result, event.error_code),
                 reason=words.reason(event.error_code),
@@ -1256,13 +1261,13 @@ def _route_out(
         plugin=plugin.plugin,
         pluginName=spec.name if spec else plugin.plugin,
         connectionLabel=plugin.label,
-        connectionHealth=health,  # type: ignore[arg-type]
+        connectionHealth=health,
         workspace=route.workspace,
         crmId=str(route.crm_id) if route.crm_id else None,
         crmName=_crm_label(route.crm_id, names, default),
         enabled=route.enabled,
         stage=route.stage,
-        ownerRule=route.owner_rule,  # type: ignore[arg-type]
+        ownerRule=route.owner_rule,
         ownerRules=schemas.OwnerRules(
             userId=rules.get("userId"),
             members=list(rules.get("members") or []),
@@ -1270,10 +1275,10 @@ def _route_out(
             rules=[schemas.OwnerRuleItem(**r) for r in rules.get("rules") or []],
         ),
         sourceLabel=route.source_label,
-        fieldMapping=route.field_mapping,  # type: ignore[arg-type]
-        endpointMapping=endpoint_mapping,  # type: ignore[arg-type]
-        filter=route.filter,  # type: ignore[arg-type]
-        repeatMode=route.repeat_mode,  # type: ignore[arg-type]
+        fieldMapping=route.field_mapping,
+        endpointMapping=endpoint_mapping,
+        filter=route.filter,
+        repeatMode=route.repeat_mode,
         singleRoute=bool(spec and spec.single_route),
         leads=leads,
         lastEventAt=plugin.last_event_at,
@@ -1315,7 +1320,7 @@ async def list_routes(
             )
         ).all()
     }
-    leads = dict(
+    leads: dict[int | None, int] = dict(
         (
             await db.execute(
                 select(RawEvent.route_id, func.count(func.distinct(RawEvent.lead_id)))
@@ -1326,7 +1331,9 @@ async def list_routes(
                 )
                 .group_by(RawEvent.route_id)
             )
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     names, default = await _crm_names(db, tenant_id)
     out = []
@@ -1554,7 +1561,7 @@ async def update_route(
     plugin = await get_plugin(db, actor, route.connection_id)
     spec = registry.PLUGINS.get(plugin.plugin)
     single = bool(spec and spec.single_route)
-    changes: dict[str, object] = {}
+    changes: dict[str, DetailValue] = {}
     fields = data.model_fields_set
     if "crmId" in fields:
         crm_id = await validate_crm(db, await scope_of(db, actor), data.crmId)

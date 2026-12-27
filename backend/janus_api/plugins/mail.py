@@ -294,12 +294,13 @@ async def status(db: AsyncSession, actor: Actor, connection_id: int) -> MailStat
 
 
 async def _number(db: AsyncSession, plugin: PluginConnection) -> WhatsAppConnection | None:
-    return await db.scalar(
+    row: WhatsAppConnection | None = await db.scalar(
         select(WhatsAppConnection).where(
             WhatsAppConnection.tenant_id == plugin.tenant_id,
             WhatsAppConnection.plugin_connection_id == plugin.id,
         )
     )
+    return row
 
 
 async def _mailbox(
@@ -388,7 +389,7 @@ async def _access_force(db: AsyncSession, plugin: PluginConnection, row: WhatsAp
         else providers.account_for(row).secret
     )
     module = microsoft if kind == "microsoft" else gmail
-    tokens = await module.refresh(refresh_token)
+    tokens: mail_oauth.Tokens = await module.refresh(refresh_token)
     encrypt = cipher().encrypt
     plugin.credentials_encrypted = encrypt(tokens.access_token.encode()).decode()
     if tokens.refresh_token and tokens.refresh_token != refresh_token:

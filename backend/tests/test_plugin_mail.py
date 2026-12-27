@@ -88,8 +88,8 @@ class FakeImap:
         FakeImap.calls.append((command, *args))
         uids = sorted(self.boxes)
         if command == "SEARCH":
-            if args[1] == "UID":
-                low = int(args[2].split(":")[0])
+            if args[0] == "UID":
+                low = int(args[1].split(":")[0])
                 # Like a real server, "n:*" also answers the newest message.
                 chosen = [u for u in uids if u >= low] or uids[-1:]
             else:

@@ -83,7 +83,7 @@ async def _plugin(
 
 
 async def _source(db: AsyncSession, plugin: PluginConnection) -> SourceConnection | None:
-    return await db.scalar(
+    source: SourceConnection | None = await db.scalar(
         select(SourceConnection)
         .where(
             SourceConnection.tenant_id == plugin.tenant_id,
@@ -92,6 +92,7 @@ async def _source(db: AsyncSession, plugin: PluginConnection) -> SourceConnectio
         .order_by(SourceConnection.id)
         .limit(1)
     )
+    return source
 
 
 async def _new_connection(
@@ -375,7 +376,9 @@ async def _same(value: str) -> str:
     return value
 
 
-async def google_pick(db: AsyncSession, actor: Actor, connection_id: int, data: Any) -> dict:
+async def google_pick(
+    db: AsyncSession, actor: Actor, connection_id: int, data: Any
+) -> dict[str, Any]:
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
     plugin = await _plugin(db, actor, connection_id, GOOGLE, change=True)
     meta = await _google_call(plugin, lambda t: gs.spreadsheet(t, data.spreadsheetId))
@@ -719,7 +722,9 @@ async def typeform_detail(db: AsyncSession, actor: Actor, connection_id: int) ->
     }
 
 
-async def typeform_forms(db: AsyncSession, actor: Actor, connection_id: int) -> list[dict]:
+async def typeform_forms(
+    db: AsyncSession, actor: Actor, connection_id: int
+) -> list[dict[str, Any]]:
     await lock_workspace(db, actor.session.tenant_id, actor.user.id, "sources:manage")
     plugin = await _plugin(db, actor, connection_id, {"typeform"})
     listed = await _typeform_call(plugin, tf.forms)

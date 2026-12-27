@@ -107,6 +107,7 @@ async def process_call(
         if crm_id is not None:
             query = query.where(Lead.crm_id == crm_id)
         open_lead = await db.scalar(query.order_by(Lead.id.desc()).limit(1))
+    lead_id: int | None
     if open_lead is None and wants_lead(call):
         plan = await owner_plan(db, event, fields, payload, False)
         if agent is not None:

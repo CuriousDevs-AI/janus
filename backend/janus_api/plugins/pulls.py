@@ -11,6 +11,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import BigInteger, DateTime, Integer, String, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -33,7 +34,7 @@ class PullState(Base):
     connection_id: Mapped[int] = mapped_column(BigInteger)
     # imap | microsoft | gmail | exotel | smartflo
     kind: Mapped[str] = mapped_column(String(20))
-    cursor: Mapped[dict[str, object]] = mapped_column(JSONB, server_default="{}")
+    cursor: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     failures: Mapped[int] = mapped_column(Integer, server_default="0")
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -96,12 +97,13 @@ async def unschedule(
 
 
 async def state_for(db: AsyncSession, tenant_id: int, connection_id: int) -> PullState | None:
-    return await db.scalar(
+    state: PullState | None = await db.scalar(
         select(PullState)
         .where(PullState.tenant_id == tenant_id, PullState.connection_id == connection_id)
         .order_by(PullState.id)
         .limit(1)
     )
+    return state
 
 
 def _backoff(failures: int) -> timedelta:

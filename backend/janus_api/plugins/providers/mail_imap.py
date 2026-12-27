@@ -40,7 +40,7 @@ def public_address(host: str, port: int = IMAPS_PORT) -> str:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as error:
         raise ApiError("imap_host_invalid", "That IMAP server name was not found.", 422) from error
-    addresses = [info[4][0] for info in infos]
+    addresses = [str(info[4][0]) for info in infos]
     for address in addresses:
         if not ipaddress.ip_address(address).is_global:
             raise ApiError(
@@ -63,7 +63,8 @@ class PinnedImap(imaplib.IMAP4_SSL):
 
     def _create_socket(self, timeout: float | None = None) -> socket.socket:
         sock = socket.create_connection((self._address, self.port), timeout or TIMEOUT)
-        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+        wrapped: ssl.SSLSocket = self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+        return wrapped
 
 
 @dataclass
@@ -139,10 +140,10 @@ def fetch(
         last = int(cursor.get("last_uid", 0))
         if cursor.get("uidvalidity") != validity or last <= 0:
             since = (now() - timedelta(days=backfill_days)).strftime("%d-%b-%Y")
-            status, data = client.uid("SEARCH", None, "SINCE", since)
+            status, data = client.uid("SEARCH", "SINCE", since)
             uids = _uids(data) if status == "OK" else []
         else:
-            status, data = client.uid("SEARCH", None, "UID", f"{last + 1}:*")
+            status, data = client.uid("SEARCH", "UID", f"{last + 1}:*")
             # "n:*" always includes the newest message, even when it is older than n.
             uids = [u for u in (_uids(data) if status == "OK" else []) if u > last]
         uids.sort()
@@ -162,7 +163,7 @@ def fetch(
         newest = chosen[-1] if chosen else max(last, 0)
         if cursor.get("uidvalidity") != validity and not chosen:
             # First look at an empty folder: start after whatever is there now.
-            status, data = client.uid("SEARCH", None, "ALL")
+            status, data = client.uid("SEARCH", "ALL")
             existing = _uids(data) if status == "OK" else []
             newest = max(existing, default=0)
         return Batch(messages, {"uidvalidity": validity, "last_uid": newest}, more)

@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -115,7 +116,7 @@ class RawEvent(Base):
     crm_id: Mapped[int | None] = mapped_column(BigInteger)
     stage: Mapped[str | None] = mapped_column(String(30))
     owner_rule: Mapped[str | None] = mapped_column(String(20))
-    owner_rules: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    owner_rules: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     repeat_mode: Mapped[str | None] = mapped_column(String(20))
     source_label: Mapped[str | None] = mapped_column(String(120))
 

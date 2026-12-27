@@ -338,10 +338,10 @@ async def store_event(
                 processed_at=received_at,
             )
         )
-    for target_id, route in targets:
+    for target_id, target_route in targets:
         values = dict(base)
-        if route is not None:
-            values.update(snapshot(route, connection))
+        if target_route is not None:
+            values.update(snapshot(target_route, connection))
             if test:
                 values["field_mapping"] = CANONICAL_MAPPING
         db.add(RawEvent(**values, receipt_id=target_id))

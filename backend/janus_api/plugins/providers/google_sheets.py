@@ -399,7 +399,8 @@ async def read(access_token: str, spreadsheet_id: str, ranges: list[str]) -> lis
     """values:batchGet, formatted as the sheet shows them; one read request for all ranges."""
     if not SPREADSHEET_ID.fullmatch(spreadsheet_id):
         raise GoogleError("not_found")
-    query = [("ranges", r) for r in ranges] + [
+    query: list[tuple[str, str | int | float | bool | None]] = [
+        *(("ranges", r) for r in ranges),
         ("majorDimension", "ROWS"),
         ("valueRenderOption", "FORMATTED_VALUE"),
     ]
@@ -601,9 +602,10 @@ def plan_rows(
             for before in seen[i1:i2]:
                 if not candidates:
                     break
-                best = max(candidates, key=lambda n, b=before: _likeness(b, kept[n]))
+                likeness = {n: _likeness(before, kept[n]) for n in candidates}
+                best = max(candidates, key=likeness.__getitem__)
                 # Nothing in common: the row was overwritten with someone new.
-                if _likeness(before, kept[best]):
+                if likeness[best]:
                     candidates.remove(best)
             fresh.extend(sorted(candidates))
     last = max((n for n, row in window.items() if any(row)), default=start - 1)

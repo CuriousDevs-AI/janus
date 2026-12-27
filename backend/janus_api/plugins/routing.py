@@ -6,6 +6,7 @@ reads only the copy, so switching a source to another CRM never moves events alr
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,7 +54,7 @@ def field_value(
 
 
 def matches(
-    rules: list[dict[str, object]],
+    rules: list[dict[str, Any]],
     fields: dict[str, str],
     payload: dict[str, object],
     flat: bool = False,
@@ -145,7 +146,7 @@ class OwnerPlan:
     rotation: Callable[[], Awaitable[int | None]] | None = None
 
 
-def _as_int(value: object) -> int | None:
+def _as_int(value: Any) -> int | None:
     try:
         return int(value) if value is not None and not isinstance(value, bool) else None
     except (TypeError, ValueError):
