@@ -404,14 +404,16 @@ async def list_objects(db: AsyncSession, actor: Actor) -> list[ObjectOut]:
 
 async def manage_objects(db: AsyncSession, actor: Actor) -> list[ObjectOut]:
     tenant_id = actor.session.tenant_id
-    counts = dict(
+    counts: dict[int, int] = dict(
         (
             await db.execute(
                 select(CustomRecord.object_id, func.count())
                 .where(CustomRecord.tenant_id == tenant_id)
                 .group_by(CustomRecord.object_id)
             )
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     rows = await db.scalars(
         select(CustomObject)
@@ -635,7 +637,7 @@ async def removed_objects(db: AsyncSession, actor: Actor) -> list[RemovedObjectO
     ).all()
     if not rows:
         return []
-    counts = dict(
+    counts: dict[int, int] = dict(
         (
             await db.execute(
                 select(CustomRecord.object_id, func.count())
@@ -645,7 +647,9 @@ async def removed_objects(db: AsyncSession, actor: Actor) -> list[RemovedObjectO
                 )
                 .group_by(CustomRecord.object_id)
             )
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     return [
         RemovedObjectOut(
@@ -1037,8 +1041,12 @@ async def _outputs(
         names.setdefault(key, {}).update(await _labels(db, actor, target, ids))
     titled = obj.primary_field not in unseen(obj)
     people_ids = {i for r in rows for i in (r.created_by, r.updated_by) if i}
-    people = (
-        dict((await db.execute(select(User.id, User.name).where(User.id.in_(people_ids)))).all())
+    people: dict[int, str] = (
+        dict(
+            (await db.execute(select(User.id, User.name).where(User.id.in_(people_ids))))
+            .tuples()
+            .all()
+        )
         if people_ids
         else {}
     )
@@ -1444,9 +1452,9 @@ async def search_targets(
         query = (await deals.query_for(db, actor)).where(
             or_(text_like(Deal.name, like), text_like(Contact.name, like))
         )
-        rows = (await db.execute(query.order_by(Deal.id.desc()).limit(10))).all()
+        found = (await db.execute(query.order_by(Deal.id.desc()).limit(10))).all()
         return [
-            {"id": str(d.id), "label": d.name, "detail": c.name or ""} for d, _lead, c, _u in rows
+            {"id": str(d.id), "label": d.name, "detail": c.name or ""} for d, _lead, c, _u in found
         ]
     if target in ("customer", "contact"):
         seen = await contact_seen(db, tenant_id, actor.user.id, actor.permissions)

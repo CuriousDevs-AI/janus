@@ -218,7 +218,9 @@ def _out(
     )
 
 
-def _base_query():
+def _base_query() -> tuple[
+    Select[Any], type[User], type[User], type[Contact], type[Lead], type[Deal]
+]:
     """Shared base SELECT with joins for names."""
     owner = aliased(User, flat=True)
     assignee = aliased(User, flat=True)
@@ -268,7 +270,9 @@ def withdrawn() -> ColumnElement[bool]:
     )
 
 
-def _apply_scope(query, tenant_id: int, owners: list[int] | None, *, gone: bool = False):
+def _apply_scope(
+    query: Select[Any], tenant_id: int, owners: list[int] | None, *, gone: bool = False
+) -> Select[Any]:
     """Filter by tenant and optionally by visible owner set; `gone`: the withdrawn ones."""
     query = query.where(Activity.tenant_id == tenant_id)
     query = query.where(withdrawn() if gone else Activity.deleted_at.is_(None))
@@ -277,7 +281,7 @@ def _apply_scope(query, tenant_id: int, owners: list[int] | None, *, gone: bool 
     return query
 
 
-def _apply_bucket(query, bucket: str | None):
+def _apply_bucket(query: Select[Any], bucket: str | None) -> Select[Any]:
     """Server-side IST bucket filtering."""
     if not bucket:
         return query
@@ -542,6 +546,7 @@ async def activity_summary(
     if crm_id is not None:
         # A workspace this person may not see is "not found".
         await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    owners: list[int] | None
     if scope == "mine":
         owners = [user_id]
     else:
@@ -1263,7 +1268,7 @@ async def bulk_action(
     user_id: int,
     permissions: list[str],
     data: schemas.ActivityBulkIn,
-) -> dict:
+) -> dict[str, Any]:
     ids = [int(i) for i in data.ids]
     activities = (
         (

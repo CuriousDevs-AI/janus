@@ -150,8 +150,8 @@ async def daily(
     return {
         day: Day(
             leads=leads.get(day, 0),
-            won_deals=int(won_n.get(day, 0)),
-            won_value=won_v.get(day, Decimal(0)),
+            won_deals=int(won_n.get(day) or 0),
+            won_value=won_v.get(day) or Decimal(0),
         )
         for day in leads.keys() | {d for d, n in won_n.items() if n}
     }

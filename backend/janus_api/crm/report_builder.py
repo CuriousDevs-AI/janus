@@ -17,6 +17,7 @@ catalog, columns, filters, groupings, sums and sorting all go through it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -24,6 +25,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import (
+    ColumnElement,
     Date,
     and_,
     case,
@@ -777,7 +779,13 @@ def _agg(fn: str, f: FieldDef | None, source: str) -> Any:
     if fn == "count":
         return func.count(func.distinct(_id(source)))
     assert f is not None
-    return {"sum": func.sum, "avg": func.avg, "min": func.min, "max": func.max}[fn](f.expr)
+    aggregates: dict[str, Callable[[Any], ColumnElement[Any]]] = {
+        "sum": func.sum,
+        "avg": func.avg,
+        "min": func.min,
+        "max": func.max,
+    }
+    return aggregates[fn](f.expr)
 
 
 def summary_key(s: SummaryIn) -> str:
@@ -1160,7 +1168,7 @@ async def _grouped(db: AsyncSession, p: Plan, lk: Lookups) -> tuple[Any, ...]:
     if spec.chart == "funnel":
         _funnel(rows, skeys[0])
         columns.append(ReportColumn(key="reached", label="At this stage or later", type="number"))
-        chart = ReportChart(type="funnel", x="g0", y=skeys[0])  # type: ignore[arg-type]
+        chart = ReportChart(type="funnel", x="g0", y=skeys[0])
     elif spec.chart in ("bar", "line", "pie"):
         chart = ReportChart(
             type=spec.chart,
@@ -1284,7 +1292,7 @@ def _pivot(
             total = sum((r.get(k) or 0) for r in out)
             totals[k] = round(total, 2) if isinstance(total, float) else total
     chart = ReportChart(
-        type=p.spec.chart,  # type: ignore[arg-type]
+        type=p.spec.chart,
         x="g0",
         y=keys[series[0]] if series else "v0",
         series=list(keys.values()),

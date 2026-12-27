@@ -45,9 +45,10 @@ async def account_for_company(
     )
     if created is not None:
         return created
-    return await db.scalar(
+    found: int | None = await db.scalar(
         select(CrmAccount.id).where(CrmAccount.tenant_id == tenant_id, CrmAccount.name_key == key)
     )
+    return found
 
 
 BILLING_COLUMNS = ("gstin", "place_of_supply", "payment_terms", "credit_limit")

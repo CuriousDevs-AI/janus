@@ -143,7 +143,9 @@ def _may_edit(actor: Actor, saved: BuilderReport) -> bool:
 async def _get(
     db: AsyncSession, actor: Actor, report_id: int, *, edit: bool = False
 ) -> BuilderReport:
-    saved = await db.scalar((await _visible(db, actor)).where(BuilderReport.id == report_id))
+    saved: BuilderReport | None = await db.scalar(
+        (await _visible(db, actor)).where(BuilderReport.id == report_id)
+    )
     if saved is None:
         raise ApiError("not_found", "Report not found.", 404)
     if edit and not _may_edit(actor, saved):
@@ -175,9 +177,9 @@ async def _out(
     schedule = None
     if saved.schedule_frequency:
         schedule = ScheduleOut(
-            frequency=saved.schedule_frequency,  # type: ignore[arg-type]
+            frequency=saved.schedule_frequency,
             recipients=[str(i) for i in saved.schedule_recipients or []],
-            attach=saved.schedule_attach or "none",  # type: ignore[arg-type]
+            attach=saved.schedule_attach or "none",
             nextDueAt=saved.next_due_at,
             lastSentAt=saved.last_sent_at,
             lastProblem=saved.last_problem,
@@ -187,7 +189,7 @@ async def _out(
         name=saved.name,
         description=saved.description,
         folder=saved.folder,
-        visibility=saved.visibility,  # type: ignore[arg-type]
+        visibility=saved.visibility,
         spec=saved.spec,
         owner={"id": str(saved.owner_id), "name": names.get(saved.owner_id, "A former member")},
         mine=saved.owner_id == actor.user.id,

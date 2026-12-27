@@ -60,7 +60,7 @@ def clean_query(text: str) -> str:
 
 
 def _out(view: SavedView) -> ViewOut:
-    return ViewOut(id=str(view.id), list=view.list, name=view.name, query=view.query)  # type: ignore[arg-type]
+    return ViewOut(id=str(view.id), list=view.list, name=view.name, query=view.query)
 
 
 router = APIRouter(prefix="/v1/crm/views", tags=["CRM"])

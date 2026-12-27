@@ -512,7 +512,8 @@ async def unread(actor: Reader, db: Db, c: NeedsContext) -> SummaryOut:
         )
         or 0
     )
-    replies, recent = 0, []
+    replies = 0
+    recent: list[ReplyOut] = []
     if prefs["customer_waiting"]["in_app"]:
         replies, recent = await waiting_replies(db, actor)
     needs = await needs_you(c, db)

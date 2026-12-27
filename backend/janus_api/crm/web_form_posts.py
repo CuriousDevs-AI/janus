@@ -53,11 +53,11 @@ async def read_submission(request: Request) -> tuple[dict[str, str], Browser, st
             if key in answers or "\x00" in value or len(key) > 100:
                 raise ApiError("invalid_submission", "Unable to read this form.", 422)
             answers[key] = value[:4000]
-        key = answers.pop("_janus_key", "") or request.headers.get("Idempotency-Key")
+        idempotency = answers.pop("_janus_key", "") or request.headers.get("Idempotency-Key")
         browser: Browser = (
             "script" if "application/json" in request.headers.get("Accept", "") else "page"
         )
-        return answers, browser, key or None
+        return answers, browser, idempotency or None
     raise ApiError("unsupported_media_type", "Send the form as JSON or a normal form post.", 415)
 
 

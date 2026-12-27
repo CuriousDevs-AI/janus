@@ -821,10 +821,10 @@ async def needs_you(c: Context, db: Db) -> list[NeedOut]:
     }
     return [
         NeedOut(
-            kind=kind,  # type: ignore[arg-type]
+            kind=kind,
             count=n,
             text=f"{n} {words[kind][0] if n == 1 else words[kind][1]}",
-            severity=severity,  # type: ignore[arg-type]
+            severity=severity,
             ask=words[kind][2],
         )
         for kind, n, severity in counts

@@ -560,7 +560,7 @@ async def by_month(db: AsyncSession, c: engine.Ctx, p: AskedPeriod | None, quest
         kind=f"{metric}_by_{bucket}",
         title=f"{label} by {bucket}, {p.label}",
         period=p.out(),
-        columns=[Col(key="when", label=bucket.title()), Col(key="value", label=label, type=kind)],  # type: ignore[arg-type]
+        columns=[Col(key="when", label=bucket.title()), Col(key="value", label=label, type=kind)],
         rows=rows,
         totals={"when": "Total", "value": _sum(rows, "value")},
         chart=ReportChart(type="line" if len(rows) > 2 else "bar", x="when", y="value"),

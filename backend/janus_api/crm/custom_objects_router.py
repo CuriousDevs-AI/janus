@@ -10,6 +10,7 @@ import re
 from collections.abc import AsyncIterator
 from datetime import datetime
 from decimal import Decimal
+from functools import partial
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -172,7 +173,7 @@ async def export_records(
     columns: list[exports.Column] = [
         (
             f["label"] + (" (₹)" if f["type"] == "currency" else ""),
-            lambda r, f=f: _cell(f, r),
+            partial(_cell, f),
         )
         for f in obj.fields
         if f["key"] not in unseen

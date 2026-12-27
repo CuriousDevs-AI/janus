@@ -101,9 +101,10 @@ async def read(
 
 
 async def deal_of_lead(db: AsyncSession, tenant_id: int, lead_id: int) -> int | None:
-    return await db.scalar(
+    deal_id: int | None = await db.scalar(
         select(Deal.id).where(Deal.tenant_id == tenant_id, Deal.lead_id == lead_id)
     )
+    return deal_id
 
 
 def follow_up_day(a: Activity) -> date | None:

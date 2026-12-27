@@ -750,7 +750,7 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
         from janus_api.crm.models import LeadTag
 
         where.append(
-            select(LeadTag.id)
+            select(LeadTag.tag_id)
             .where(
                 LeadTag.tenant_id == Lead.tenant_id,
                 LeadTag.lead_id == Lead.id,
@@ -936,6 +936,7 @@ async def update_lead(
         raise ApiError(
             "convert_with_deal", "A lead becomes converted when you create its deal.", 422
         )
+    lost_category: str | None
     if "stage" in sent:
         lost_category, lost_reason = data.lostCategory, data.lostReason
     else:
@@ -2155,7 +2156,9 @@ def _journey_money(value: object) -> str:
 _LEAD_FIELDS = ("name", "phone", "email", "company", "requirement")
 
 
-def _journey_detail(action: str, details: dict, sources: dict[int, str] | None = None) -> str:
+def _journey_detail(
+    action: str, details: dict[str, Any], sources: dict[int, str] | None = None
+) -> str:
     if action == "lead.captured":
         # lead.captured rows never carried the source; the lead itself has it.
         source = (sources or {}).get(details.get("lead_id") or 0) or details.get("source")
@@ -2183,7 +2186,8 @@ def _journey_detail(action: str, details: dict, sources: dict[int, str] | None =
     if action == "deal.won":
         return f"Amount: {_journey_money(details.get('amount'))}"
     if action == "deal.lost":
-        return details.get("reason", "")
+        reason: str = details.get("reason", "")
+        return reason
     if action == "deal.reopened":
         return f"Reopened from {details.get('from', '—')}"
     if action == "deal.amount_changed":
@@ -2255,7 +2259,7 @@ async def contact_journey(
         )
     }
     lead_ids = list(sources)
-    deal_ids = []
+    deal_ids: Sequence[int] = []
     if lead_ids:
         deal_ids = (
             await db.scalars(
@@ -2360,7 +2364,7 @@ async def contact_bulk_stage(
                 Lead.contact_id.in_(contact_ids),
                 Lead.stage.not_in(("converted", "lost"))
                 if data.stage not in ("converted", "lost")
-                else True,
+                else true(),
             )
             .with_for_update()
         )
@@ -2893,7 +2897,7 @@ async def contact_detail(
     lead_notes_out = [
         schemas.LeadNoteWithLead(
             id=str(n.id),
-            leadId=str(n.lead_id or lead_of_deal.get(n.deal_id or 0, "")),
+            leadId=str(n.lead_id or lead_of_deal.get(n.deal_id or 0) or ""),
             body=n.description,
             author=author_name,
             nextFollowUpOn=n.follow_up_on,
@@ -3067,7 +3071,7 @@ async def customer_summary(
     today = cal.today_in((await company_calendar(db, tenant_id)).timezone)
     quiet_before = datetime.now(UTC) - timedelta(days=3)
     active = Lead.stage.not_in(ACTIVE_LEAD)
-    open_deal = Deal.stage.not_in(("won", "lost"))
+    open_deal: ColumnElement[bool] = Deal.stage.not_in(("won", "lost"))
     left_out: ColumnElement[bool] = false()
     if scope.owners is not None and "leads:assign" not in permissions:
         # A rep's pipeline is the deals credited to them, as on the Overview and in Analytics; the

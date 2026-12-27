@@ -13,6 +13,7 @@ Public (/v1/public/email, no sign-in; the web app's /e/o and /e/c routes call th
 - GET c/{token}: a 302 to the address stored for that link, never to one from the request.
 """
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -113,7 +114,7 @@ class StatsOut(BaseModel):
     clickRate: float | None
 
 
-def _settings_out(values: dict[str, object]) -> SettingsOut:
+def _settings_out(values: Mapping[str, object]) -> SettingsOut:
     return SettingsOut(
         sales=bool(values["sales"]),
         transactional=bool(values["transactional"]),
