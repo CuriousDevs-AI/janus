@@ -7,6 +7,7 @@ import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { mergeServerOwned } from "@/lib/stores/server-owned";
 import { scoped } from "@/lib/company/company";
 import { newId } from "@/lib/stores/new-id";
+import { cleanEInvoice, eInvoiceProblem, tdsDepositProblem, type EInvoiceInput, type TdsDepositInput } from "@/lib/finance/government-numbers";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { useOperationsStore } from "@/lib/stores/operations-store";
@@ -78,7 +79,10 @@ export interface PaymentVoucher { id: string; number: string; date: string; paid
 export interface ReceiptVoucher { id: string; number: string; date: string; receivedFrom: string; amount: number; method: "UPI" | "Bank transfer" | "Cash" | "Cheque"; reference: string; narration: string; linkedInvoiceId?: string; createdBy: string }
 export interface ContraEntry { id: string; number: string; date: string; from: "cash" | "bank"; to: "cash" | "bank"; amount: number; narration: string; createdBy: string }
 export interface AdvancePayment { id: string; date: string; vendor: string; amount: number; poId?: string; billId?: string; adjustedAmount: number; method: "UPI" | "Bank transfer" | "Cash" | "Cheque"; reference: string; createdBy: string }
-export interface EInvoiceStatus { invoiceId: string; irn?: string; ackNo?: string; ackDate?: string; status: "pending" | "generated" | "cancelled"; ewayBillNo?: string }
+/** `recordedBy` typed the numbers in from the portal. One without it was made up by an older Janus (lib/finance/government-numbers.ts). */
+export interface EInvoiceStatus { invoiceId: string; irn?: string; ackNo?: string; ackDate?: string; status: "pending" | "generated" | "cancelled"; ewayBillNo?: string; recordedBy?: string }
+/** TDS paid to the government, as on the bank's challan. `month` is when it was deducted (YYYY-MM). */
+export interface TdsDeposit { id: string; month: string; section: string; amount: number; depositDate: string; bsrCode: string; challanNo: string; recordedBy: string }
 export interface CurrencyRate { code: string; name: string; symbol: string; rateToInr: number; asOf: string }
 export interface FyClosing { id: string; fiscalYear: string; status: "open" | "closing" | "closed"; closedBy?: string; closedAt?: string; retainedEarnings: number; openingBalancesCarried: boolean }
 
@@ -168,6 +172,7 @@ interface FinanceState {
   contraEntries: ContraEntry[];
   advancePayments: AdvancePayment[];
   eInvoiceStatuses: EInvoiceStatus[];
+  tdsDeposits: TdsDeposit[];
   currencyRates: CurrencyRate[];
   fyClosings: FyClosing[];
   addVendor: (input: Omit<VendorMaster, "id" | "active">, by: string) => string | null;
@@ -190,16 +195,20 @@ interface FinanceState {
   addContraEntry: (input: Omit<ContraEntry, "id" | "number" | "createdBy">, by: string) => string | null;
   addAdvancePayment: (input: Omit<AdvancePayment, "id" | "adjustedAmount" | "createdBy">, by: string) => string | null;
   adjustAdvance: (id: string, billId: string, amount: number, by: string) => string | null;
-  generateEInvoice: (invoiceId: string, by: string) => string | null;
-  bulkGenerateEInvoice: (invoiceIds: string[], by: string) => { generated: number; errors: string[] };
+  /** Keeps the numbers the portal gave for an invoice, in place of any recorded before. */
+  recordEInvoice: (invoiceId: string, input: EInvoiceInput, by: string) => string | null;
+  /** Takes back numbers recorded by mistake. */
+  removeEInvoice: (invoiceId: string, by: string) => void;
+  recordTdsDeposit: (input: TdsDepositInput, by: string) => string | null;
+  removeTdsDeposit: (id: string, by: string) => void;
   closeFiscalYear: (fiscalYear: string, by: string) => string | null;
   reopenFiscalYear: (fiscalYear: string, by: string) => string | null;
   updateCurrencyRate: (code: string, rateToInr: number, by: string) => string | null;
 }
 
 const today = todayIso();
-type FinanceSeed = Pick<FinanceState, "invoices" | "creditNotes" | "budgetLines" | "fundRequests" | "draws" | "bills" | "bankEntries" | "openingCash" | "bankLines" | "closeReviews" | "expenses" | "pettyCashTopUps" | "accounts" | "costCenters" | "vendors" | "customers" | "quotations" | "recurringInvoices" | "paymentVouchers" | "receiptVouchers" | "contraEntries" | "advancePayments" | "eInvoiceStatuses" | "currencyRates" | "fyClosings">;
-const emptyFinance = (): FinanceSeed => ({ invoices: [], creditNotes: [], budgetLines: [], fundRequests: [], draws: [], bills: [], bankEntries: [], openingCash: 0, bankLines: [], closeReviews: [], expenses: [], pettyCashTopUps: [], accounts: [], costCenters: [], vendors: [], customers: [], quotations: [], recurringInvoices: [], paymentVouchers: [], receiptVouchers: [], contraEntries: [], advancePayments: [], eInvoiceStatuses: [], currencyRates: [], fyClosings: [] });
+type FinanceSeed = Pick<FinanceState, "invoices" | "creditNotes" | "budgetLines" | "fundRequests" | "draws" | "bills" | "bankEntries" | "openingCash" | "bankLines" | "closeReviews" | "expenses" | "pettyCashTopUps" | "accounts" | "costCenters" | "vendors" | "customers" | "quotations" | "recurringInvoices" | "paymentVouchers" | "receiptVouchers" | "contraEntries" | "advancePayments" | "eInvoiceStatuses" | "tdsDeposits" | "currencyRates" | "fyClosings">;
+const emptyFinance = (): FinanceSeed => ({ invoices: [], creditNotes: [], budgetLines: [], fundRequests: [], draws: [], bills: [], bankEntries: [], openingCash: 0, bankLines: [], closeReviews: [], expenses: [], pettyCashTopUps: [], accounts: [], costCenters: [], vendors: [], customers: [], quotations: [], recurringInvoices: [], paymentVouchers: [], receiptVouchers: [], contraEntries: [], advancePayments: [], eInvoiceStatuses: [], tdsDeposits: [], currencyRates: [], fyClosings: [] });
 
 export const useFinanceStore = create<FinanceState>()(
   persist(
@@ -517,6 +526,7 @@ export const useFinanceStore = create<FinanceState>()(
       contraEntries: emptyFinance().contraEntries,
       advancePayments: emptyFinance().advancePayments,
       eInvoiceStatuses: emptyFinance().eInvoiceStatuses,
+      tdsDeposits: emptyFinance().tdsDeposits,
       currencyRates: emptyFinance().currencyRates,
       fyClosings: emptyFinance().fyClosings,
       addVendor: (input, by) => {
@@ -629,16 +639,33 @@ export const useFinanceStore = create<FinanceState>()(
         set((state) => ({ advancePayments: state.advancePayments.map((a) => a.id === id ? { ...a, adjustedAmount: a.adjustedAmount + amount, billId } : a), trail: withTrail(state.trail, trailEntry("finance", today, by, `Adjusted ${storeMoney(amount)} of advance to ${advance.vendor} against bill`)) }));
         return null;
       },
-      generateEInvoice: (invoiceId, by) => {
+      recordEInvoice: (invoiceId, input, by) => {
         const invoice = get().invoices.find((i) => i.id === invoiceId);
         if (!invoice) return "Invoice not found.";
-        const existing = get().eInvoiceStatuses.find((e) => e.invoiceId === invoiceId);
-        if (existing?.status === "generated") return "E-invoice already generated.";
-        const fakeIrn = Array.from({ length: 64 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
-        const ackNo = `13${invoice.date.replace(/-/g, "")}${String(Math.floor(Math.random() * 100000)).padStart(5, "0")}`;
-        const status: EInvoiceStatus = { invoiceId, irn: fakeIrn, ackNo, ackDate: todayIso(), status: "generated" };
-        set((state) => ({ eInvoiceStatuses: [...state.eInvoiceStatuses.filter((e) => e.invoiceId !== invoiceId), status], trail: withTrail(state.trail, trailEntry("finance", today, by, `E-invoice generated for ${invoice.number} (IRN: ${fakeIrn.slice(0, 12)}…)`)) }));
+        const numbers = cleanEInvoice(input);
+        const problem = eInvoiceProblem(numbers, invoice, get().eInvoiceStatuses, todayIso());
+        if (problem) return problem;
+        const { irn, ackNo, ackDate, ewayBillNo } = numbers;
+        const status: EInvoiceStatus = { invoiceId, ...(irn && { irn, ackNo, ackDate }), ...(ewayBillNo && { ewayBillNo }), status: irn ? "generated" : "pending", recordedBy: by };
+        const what = [irn && `IRN ${irn.slice(0, 12)}…`, ewayBillNo && `e-way bill ${ewayBillNo}`].filter(Boolean).join(" and ");
+        set((state) => ({ eInvoiceStatuses: [...state.eInvoiceStatuses.filter((e) => e.invoiceId !== invoiceId), status], trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Recorded ${what} for ${invoice.number}`)) }));
         return null;
+      },
+      removeEInvoice: (invoiceId, by) => {
+        const number = get().invoices.find((i) => i.id === invoiceId)?.number ?? "an invoice";
+        set((state) => ({ eInvoiceStatuses: state.eInvoiceStatuses.filter((e) => e.invoiceId !== invoiceId), trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Removed the e-invoice numbers recorded for ${number}`)) }));
+      },
+      recordTdsDeposit: (input, by) => {
+        const problem = tdsDepositProblem(input, get().tdsDeposits, todayIso());
+        if (problem) return problem;
+        const deposit: TdsDeposit = { ...input, id: newId("tds"), recordedBy: by };
+        set((state) => ({ tdsDeposits: [deposit, ...state.tdsDeposits], trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Recorded TDS deposit of ${storeMoney(input.amount)} for ${input.month}, ${input.section} (BSR ${input.bsrCode}, challan ${input.challanNo})`)) }));
+        return null;
+      },
+      removeTdsDeposit: (id, by) => {
+        const deposit = get().tdsDeposits.find((d) => d.id === id);
+        if (!deposit) return;
+        set((state) => ({ tdsDeposits: state.tdsDeposits.filter((d) => d.id !== id), trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Removed TDS deposit of ${storeMoney(deposit.amount)} for ${deposit.month}, ${deposit.section} (BSR ${deposit.bsrCode}, challan ${deposit.challanNo})`)) }));
       },
       closeFiscalYear: (fiscalYear, by) => {
         const existing = get().fyClosings.find((f) => f.fiscalYear === fiscalYear);
@@ -654,16 +681,6 @@ export const useFinanceStore = create<FinanceState>()(
         set((state) => ({ fyClosings: state.fyClosings.map((f) => f.fiscalYear === fiscalYear ? { ...f, status: "open" as const, closedBy: undefined, closedAt: undefined, openingBalancesCarried: false } : f), trail: withTrail(state.trail, trailEntry("finance", today, by, `Reopened FY ${fiscalYear} for adjustments`)) }));
         return null;
       },
-      bulkGenerateEInvoice: (invoiceIds, by) => {
-        const errors: string[] = [];
-        let generated = 0;
-        for (const invoiceId of invoiceIds) {
-          const err = get().generateEInvoice(invoiceId, by);
-          if (err) errors.push(`${invoiceId}: ${err}`);
-          else generated++;
-        }
-        return { generated, errors };
-      },
       updateCurrencyRate: (code, rateToInr, by) => {
         const rate = get().currencyRates.find((r) => r.code === code);
         if (!rate) return "Currency not found.";
@@ -678,7 +695,7 @@ export const useFinanceStore = create<FinanceState>()(
       // store (synced as the company's workspace state), so the saved copy is kept, less any demo records.
       return mergeServerOwned<FinanceState>(["trail", "invoices", "creditNotes", "budgetLines", "fundRequests", "bills"])(persisted, current);
     },
-    partialize: (state) => ({ invoices: state.invoices, creditNotes: state.creditNotes, budgetLines: state.budgetLines, fundRequests: state.fundRequests, draws: state.draws, bills: state.bills, plans: state.plans, bankEntries: state.bankEntries, openingCash: state.openingCash, shareCapital: state.shareCapital, bankLines: state.bankLines, closeReviews: state.closeReviews, expenses: state.expenses, pettyCashTopUps: state.pettyCashTopUps, trail: state.trail, accounts: state.accounts, costCenters: state.costCenters, vendors: state.vendors, customers: state.customers, quotations: state.quotations, recurringInvoices: state.recurringInvoices, paymentVouchers: state.paymentVouchers, receiptVouchers: state.receiptVouchers, contraEntries: state.contraEntries, advancePayments: state.advancePayments, eInvoiceStatuses: state.eInvoiceStatuses, currencyRates: state.currencyRates, fyClosings: state.fyClosings }) },
+    partialize: (state) => ({ invoices: state.invoices, creditNotes: state.creditNotes, budgetLines: state.budgetLines, fundRequests: state.fundRequests, draws: state.draws, bills: state.bills, plans: state.plans, bankEntries: state.bankEntries, openingCash: state.openingCash, shareCapital: state.shareCapital, bankLines: state.bankLines, closeReviews: state.closeReviews, expenses: state.expenses, pettyCashTopUps: state.pettyCashTopUps, trail: state.trail, accounts: state.accounts, costCenters: state.costCenters, vendors: state.vendors, customers: state.customers, quotations: state.quotations, recurringInvoices: state.recurringInvoices, paymentVouchers: state.paymentVouchers, receiptVouchers: state.receiptVouchers, contraEntries: state.contraEntries, advancePayments: state.advancePayments, eInvoiceStatuses: state.eInvoiceStatuses, tdsDeposits: state.tdsDeposits, currencyRates: state.currencyRates, fyClosings: state.fyClosings }) },
   ),
 );
 

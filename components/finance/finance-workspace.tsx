@@ -23,6 +23,9 @@ import { TrailPanel } from "@/components/shared/audit-trail-panel";
 import { MoneyApprovalsQueue } from "@/components/approvals/money-approvals-queue";
 import { PlaceOfSupplyField, useSupply } from "@/components/finance/place-of-supply-field";
 import { PeriodLockView } from "@/components/finance/period-lock-view";
+import { EInvoicingView } from "@/components/finance/e-invoicing-view";
+import { TdsChallansCard } from "@/components/finance/tds-challans-card";
+import { NO_SECTION, challanRows } from "@/lib/finance/government-numbers";
 import { periodLockProblem, usePeriodLockStore } from "@/lib/stores/period-lock-store";
 import { customerRecord } from "@/lib/finance/place-of-supply";
 import { PERIOD_MONTHS, followingDate, isExample, withExamples, type Frequency, type RecurringInvoice } from "@/lib/finance/recurring-invoices";
@@ -128,7 +131,7 @@ export function FinanceWorkspace() {
         {view === "balance-sheet" && <BalanceSheetView />}
         {view === "hr-costs" && <PayrollHrCostsView />}
         {view === "income" && <IncomeView />}
-        {view === "tds" && <TdsComplianceView />}
+        {view === "tds" && <TdsComplianceView me={me} />}
         {view === "fixed-assets" && <FixedAssetsView />}
         {view === "debit-notes" && <DebitNotesView me={me} />}
         {view === "trial-balance" && <TrialBalanceView />}
@@ -1142,7 +1145,7 @@ function IncomeView() {
 }
 
 /** TDS compliance: amounts deducted by section, challan tracking and Form 26Q summary. */
-function TdsComplianceView() {
+function TdsComplianceView({ me }: { me: string }) {
   const bills = useFinanceStore((state) => state.bills);
   const withTds = bills.filter((b) => (b.tds ?? 0) > 0);
   const months = [...new Set(withTds.map((b) => b.date.slice(0, 7)))].sort().reverse();
@@ -1151,7 +1154,7 @@ function TdsComplianceView() {
 
   const bySection: Record<string, { count: number; billAmount: number; tdsAmount: number }> = {};
   for (const b of inMonth) {
-    const sec = b.tdsSection ?? "Unknown";
+    const sec = b.tdsSection || NO_SECTION;
     const prev = bySection[sec] ?? { count: 0, billAmount: 0, tdsAmount: 0 };
     bySection[sec] = { count: prev.count + 1, billAmount: prev.billAmount + b.amount, tdsAmount: prev.tdsAmount + (b.tds ?? 0) };
   }
@@ -1163,26 +1166,8 @@ function TdsComplianceView() {
     "194H": "Commission / brokerage", "194Q": "Purchase of goods (₹50L+)", "194A": "Interest other than securities",
   };
 
-  type ChallanStatus = "pending" | "deposited" | "overdue";
-  interface Challan { month: string; section: string; amount: number; dueDate: string; status: ChallanStatus; bsrCode: string | null; depositDate: string | null }
-  const [challans, setChallans] = React.useState<Challan[]>(() => {
-    return months.slice(0, 3).flatMap((m) => {
-      const bills = withTds.filter((b) => b.date.startsWith(m));
-      const secs = [...new Set(bills.map((b) => b.tdsSection ?? "194C"))];
-      const dueDay = `${m}-07`;
-      const today = todayIso();
-      return secs.map((sec) => {
-        const amt = bills.filter((b) => (b.tdsSection ?? "194C") === sec).reduce((s, b) => s + (b.tds ?? 0), 0);
-        const deposited = m < today.slice(0, 7);
-        return { month: m, section: sec, amount: amt, dueDate: dueDay, status: (deposited ? "deposited" : dueDay < today ? "overdue" : "pending") as ChallanStatus, bsrCode: deposited ? `BSR-${Math.random().toString(36).slice(2, 9).toUpperCase()}` : null, depositDate: deposited ? `${m}-05` : null };
-      });
-    });
-  });
-
-  function markDeposited(idx: number) {
-    setChallans((prev) => prev.map((c, i) => i === idx ? { ...c, status: "deposited" as ChallanStatus, depositDate: todayIso(), bsrCode: `BSR-${crypto.randomUUID().slice(0, 7).toUpperCase()}` } : c));
-    toast.success("Challan marked as deposited");
-  }
+  const deposits = useFinanceStore((state) => state.tdsDeposits);
+  const open = challanRows(bills, deposits, todayIso()).filter((row) => row.status !== "deposited");
 
   const monthLabel = (m: string) => { try { return formatDate(`${m}-01`, { month: "long", year: "numeric" }); } catch { return m; } };
 
@@ -1193,7 +1178,7 @@ function TdsComplianceView() {
       <div className="grid gap-3 sm:grid-cols-4">
         <Kpi label="TDS deducted" value={money(totalTds)} detail={monthLabel(month)} />
         <Kpi label="Bills with TDS" value={String(inMonth.length)} detail={`${sections.length} sections`} />
-        <Kpi label="Challans pending" value={String(challans.filter((c) => c.status === "pending").length)} detail="To be deposited by 7th" tone={challans.some((c) => c.status === "overdue") ? "warning" : undefined} />
+        <Kpi label="Deposits to record" value={String(open.length)} detail={`${open.filter((row) => row.status === "overdue").length} past the due date`} tone={open.some((row) => row.status === "overdue") ? "warning" : undefined} />
         <Kpi label="Quarter" value={qtr(month)} detail="For Form 26Q" />
       </div>
       <Card>
@@ -1238,26 +1223,7 @@ function TdsComplianceView() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader><CardTitle className="text-base">TDS challans</CardTitle><p className="text-xs text-muted-foreground">TDS must be deposited by the 7th of the following month. Mark each challan deposited once the payment is confirmed with BSR code.</p></CardHeader>
-        <CardContent className="overflow-x-auto p-0">
-          <table className="w-full min-w-[640px] text-sm">
-            <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">Period</th><th className="px-4 py-2">Section</th><th className="px-4 py-2 text-right">Amount</th><th className="px-4 py-2">Due</th><th className="px-4 py-2">BSR code</th><th className="px-4 py-2">Status</th><th className="px-4 py-2" /></tr></thead>
-            <tbody>
-              {challans.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-muted-foreground">No challans generated yet.</td></tr> : null}
-              {challans.map((c, i) => <tr key={`${c.month}-${c.section}`} className="border-b border-border last:border-0">
-                <td className="px-4 py-3 font-medium">{monthLabel(c.month)}</td>
-                <td className="px-4 py-3">{c.section}</td>
-                <td className="px-4 py-3 text-right tabular-nums">{money(c.amount)}</td>
-                <td className="px-4 py-3 text-muted-foreground">{c.dueDate}</td>
-                <td className="px-4 py-3 font-mono text-xs">{c.bsrCode ?? "—"}</td>
-                <td className="px-4 py-3"><Badge variant={c.status === "deposited" ? "success" : c.status === "overdue" ? "danger" : "warning"}>{c.status}</Badge></td>
-                <td className="px-4 py-3">{c.status !== "deposited" && <Button size="sm" variant="secondary" onClick={() => markDeposited(i)}>Mark deposited</Button>}</td>
-              </tr>)}
-            </tbody>
-          </table>
-        </CardContent>
-      </Card>
+      <TdsChallansCard me={me} />
 
       <Card>
         <CardContent className="p-4 text-sm text-muted-foreground">
@@ -2878,59 +2844,6 @@ function DayBookView() {
         </CardContent>
       </Card>
       <Card><CardContent className="p-4 text-sm text-muted-foreground">The day book is a chronological journal of every financial transaction — invoices, bills, expenses, credit notes, payments, receipts and contra entries. It is the primary record from which all other books are derived.</CardContent></Card>
-    </>
-  );
-}
-
-function EInvoicingView({ me }: { me: string }) {
-  const invoices = useFinanceStore((s) => s.invoices);
-  const eStatuses = useFinanceStore((s) => s.eInvoiceStatuses);
-  const generateEInvoice = useFinanceStore((s) => s.generateEInvoice);
-  const bulkGenerate = useFinanceStore((s) => s.bulkGenerateEInvoice);
-  const live = invoices.filter((i) => !i.cancelled);
-  const generated = eStatuses.filter((e) => e.status === "generated").length;
-  const pending = eStatuses.filter((e) => e.status === "pending").length;
-  const noStatus = live.length - eStatuses.length;
-  const pendingIds = live.filter((inv) => { const es = eStatuses.find((e) => e.invoiceId === inv.id); return !es || es.status === "pending"; }).map((inv) => inv.id);
-
-  return (
-    <>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Kpi label="Total Invoices" value={String(live.length)} detail="Active invoices" />
-        <Kpi label="E-Invoice Generated" value={String(generated)} detail="IRN issued" />
-        <Kpi label="Pending" value={String(pending + Math.max(0, noStatus))} detail="Awaiting generation" />
-        <Kpi label="With E-Way Bill" value={String(eStatuses.filter((e) => e.ewayBillNo).length)} detail="Transport document" />
-      </div>
-      {pendingIds.length > 0 && <div className="flex justify-end"><Button size="sm" onClick={() => { const r = bulkGenerate(pendingIds, me); toast.success(`${r.generated} e-invoices generated${r.errors.length > 0 ? `, ${r.errors.length} errors` : ""}`); }}>Generate all pending ({pendingIds.length})</Button></div>}
-      <Card>
-        <CardContent className="p-0 overflow-x-auto">
-          <table className="w-full text-sm"><thead className="border-b border-border bg-surface-2"><tr>
-            <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">Invoice</th>
-            <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">Customer</th>
-            <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground">Amount</th>
-            <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">IRN</th>
-            <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">Ack #</th>
-            <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">E-Way Bill</th>
-            <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">Status</th>
-            <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground" />
-          </tr></thead><tbody className="divide-y divide-border">{live.map((inv) => {
-            const es = eStatuses.find((e) => e.invoiceId === inv.id);
-            return (
-              <tr key={inv.id}>
-                <td className="px-4 py-3 font-mono text-xs">{inv.number}</td>
-                <td className="px-4 py-3">{inv.customerCompany}</td>
-                <td className="px-4 py-3 text-right tabular-nums">{money(invoiceTotals(inv).total)}</td>
-                <td className="px-4 py-3 font-mono text-[10px] max-w-[120px] truncate">{es?.irn ?? "—"}</td>
-                <td className="px-4 py-3 font-mono text-xs">{es?.ackNo ?? "—"}</td>
-                <td className="px-4 py-3 font-mono text-xs">{es?.ewayBillNo ?? "—"}</td>
-                <td className="px-4 py-3"><Badge variant={es?.status === "generated" ? "success" : es?.status === "cancelled" ? "danger" : "warning"}>{es?.status ?? "pending"}</Badge></td>
-                <td className="px-4 py-3">{(!es || es.status === "pending") && <Button size="sm" onClick={() => { const err = generateEInvoice(inv.id, me); if (err) toast.error(err); else toast.success(`E-invoice generated for ${inv.number}`); }}>Generate IRN</Button>}</td>
-              </tr>
-            );
-          })}</tbody></table>
-        </CardContent>
-      </Card>
-      <Card><CardContent className="p-4 text-sm text-muted-foreground">E-invoicing is mandatory in India for businesses with turnover above ₹5 Cr. Each invoice gets an Invoice Reference Number (IRN) from the government portal. The E-way bill is required for goods movement above ₹50,000. This view tracks generation status and lets you generate IRNs for pending invoices.</CardContent></Card>
     </>
   );
 }
