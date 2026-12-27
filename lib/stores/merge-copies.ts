@@ -31,10 +31,24 @@ const NUMBERED: Record<string, string[]> = {
   "janus.it.v1": ["incidents", "helpdesk", "softwareRequests", "problems"],
 };
 
-/** Lists that hold one record per `field`: a second one, added from an old copy, is refused, naming its `called`. */
-const ONE_PER: Record<string, Record<string, { field: string; called: string }>> = {
-  "janus.renewals.v1": { renewals: { field: "customerId", called: "customerName" } },
+/** Lists that hold one record per `of`: a second one, made on an old copy, is refused and the person told why. */
+const ONE_PER: Record<string, Record<string, { of: (row: Row) => unknown; why: (row: Row) => string }>> = {
+  "janus.renewals.v1": { renewals: { of: (row) => row.customerId, why: (row) => `${row.customerName} already has a renewal, so the second one was not added.` } },
+  "janus.finance.v1": {
+    eInvoiceStatuses: { of: (row) => row.recordedBy && row.irn, why: () => "This IRN was just recorded on another invoice, so yours was not saved." },
+    tdsDeposits: {
+      of: (row) => [row.month, row.section, row.depositDate, row.bsrCode, row.challanNo].join("|"),
+      why: (row) => `Challan ${row.challanNo} was just recorded for ${row.month}, ${row.section} by someone else, so yours was not added.`,
+    },
+  },
 };
+
+/** The words that together name a record in its trail lines (recordEInvoice and recordTdsDeposit in finance-store.ts). */
+function namesOf(row: Row): string[] {
+  const words = row.challanNo ? [row.month, row.section, row.bsrCode, row.challanNo] : [typeof row.irn === "string" ? `${row.irn.slice(0, 12)}…` : row.ewayBillNo ?? row.number];
+  return wordsOf(words.filter((word) => typeof word === "string").join(" "));
+}
+const wordsOf = (text: string) => text.split(/[\s,;:()]+/).filter(Boolean);
 
 /** Lists that are only ever added to, newest first, with how many lines each keeps. */
 const LOGS: Record<string, number> = { trail: TRAIL_LIMIT, log: Infinity };
@@ -135,13 +149,17 @@ export function changesOnly(base: StoreCopy, mine: Row): { base: StoreCopy; mine
   return { base: was, mine: ours };
 }
 
+/** The tickets a person's browser has something of its own about: one without a conversation is wholly the server's (lib/support/ticket-records.ts). */
+const ownTickets = (tickets: unknown) => (Array.isArray(tickets) ? tickets.filter((ticket) => !isRow(ticket) || ticket.conversationId) : tickets);
+
 /** Whether two copies differ only in what every browser fills from its own API. */
 export function onlyMirrored(store: string, base: StoreCopy, mine: StoreCopy): boolean {
   const [was, ours] = [base, mine].map((copy) => (isRow(copy?.state) ? copy.state : {}));
-  return Object.keys(ours).every((key) => MIRRORED[store]?.includes(key) || same(was[key], ours[key]));
+  return Object.keys(ours).every((key) => MIRRORED[store]?.includes(key) || same(was[key], ours[key])
+    || (store === "janus.crm-records.v1" && key === "tickets" && same(ownTickets(was[key] ?? []), ownTickets(ours[key]))));
 }
 
-/** `refused` names whose second record was not added. */
+/** `refused` says why a second record was not added. */
 export interface Merged { data: Row; changed: boolean; clash: boolean; renumberings: Renumbering[]; refused: string[] }
 
 export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: StoreCopy): Merged {
@@ -150,22 +168,32 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
   if (!server) return { data: mine, changed: true, clash: false, renumberings, refused };
   const theirs = unerased(server, mine) as Row;
   let clash = false;
-  /** The numbers of records whose change here was not taken. */
-  const lost: string[] = [];
+  /** The names of records whose change here was not taken. */
+  const lost: string[][] = [];
+  const lose = (row: unknown) => { if (isRow(row) && namesOf(row).length) lost.push(namesOf(row)); };
 
   /** One value or record: whoever changed it wins; the server's when both did. */
   const pick = (was: unknown, ours: unknown, now: unknown) => {
     if (same(ours, now) || same(ours, was)) return now;
     if (same(now, was)) return ours;
     clash = true;
-    if (isRow(ours) && typeof ours.number === "string" && ours.number) lost.push(ours.number);
+    lose(ours);
     return now;
   };
   const list = (name: string, was: unknown[], ours: unknown[], now: unknown[]) => {
     const [before, here, there] = [was, ours, now].map((rows) => keyed(name, rows));
     if (!before || !here || !there) return pick(was, ours, now);
+    const one = ONE_PER[store]?.[name];
+    const holder = new Map(one ? now.filter(isRow).filter(one.of).map((row) => [one.of(row), rowKey(name, row)]) : []);
+    /** Whether another record of the server's already is the one there may be. */
+    const second = (row: unknown): row is Row => Boolean(one && isRow(row) && one.of(row)) && (holder.get(one!.of(row as Row)) ?? rowKey(name, row)) !== rowKey(name, row);
+    const refuse = (row: Row) => { refused.push(one!.why(row)); lose(row); };
     const kept = [...there].map(([key, row]) => {
       const ours = here.get(key);
+      if (second(ours) && !same(ours, before.get(key)) && !same(ours, row)) {
+        refuse(ours);
+        return row;
+      }
       // Our own new record, saved before under its new number: the answer to that save was lost.
       const moved = NUMBERED[store]?.includes(name) && !before.has(key) && isRow(ours) && isRow(row) && ours.number !== row.number && same({ ...ours, number: row.number }, row);
       if (moved) renumberings.push({ id: String(row.id), from: String(ours.number), to: String(row.number), lines: {} });
@@ -187,10 +215,8 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
         news.set(row, { ...row, number: change.to });
       }
     }
-    const one = ONE_PER[store]?.[name];
-    const held = new Set(one && now.filter(isRow).map((row) => row[one.field]));
-    if (one) for (const row of fresh.filter((row) => row[one.field] && held.has(row[one.field]))) {
-      refused.push(String(row[one.called]));
+    for (const row of fresh.filter(second)) {
+      refuse(row);
       news.set(row, undefined);
     }
     const added = (rows: typeof only) => rows.map(([key, row]) => (news.has(row) ? news.get(row) : pick(before.get(key), row, undefined)));
@@ -221,7 +247,10 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
       if (change) change.lines[line.id] = `${line.text.replaceAll(change.from, change.to)} (first numbered ${change.from})`;
     }
     if (!lost.length) continue;
-    const names = (text: string) => lost.some((number) => text.split(/[\s,;:()]+/).includes(number));
+    const names = (text: string) => {
+      const words = new Set(wordsOf(text));
+      return lost.some((name) => name.every((word) => words.has(word)));
+    };
     const holder = isRow(data.state) ? data.state : data;
     if (Array.isArray(holder[name])) holder[name] = (holder[name] as TrailEntry[]).map((line) => (!old.has(line.id) && names(line.text) ? { ...line, text: `Not saved, as someone else had changed it first: ${line.text}` } : line));
   }

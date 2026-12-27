@@ -324,7 +324,7 @@ export const unreachable = (error: unknown) => !(error instanceof APIError) || [
 /** Tells the person where the merged copy is not what they made. */
 function tellMerged(merges: Merged[], then: string) {
   if (merges.some((merge) => merge.clash)) toast.error(`Someone else changed this just now. ${then}`);
-  for (const customer of merges.flatMap((merge) => merge.refused)) toast.error(`${customer} already has a renewal, so the second one was not added. ${then}`, STAYS);
+  for (const why of merges.flatMap((merge) => merge.refused)) toast.error(`${why} ${then}`, STAYS);
   for (const { from, to } of merges.flatMap((merge) => merge.renumberings)) toast.warning(`${from} was already taken. Yours is now ${to}.`, STAYS);
 }
 
