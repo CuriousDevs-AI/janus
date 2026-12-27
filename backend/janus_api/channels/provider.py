@@ -8,7 +8,7 @@ sandbox provider simulates every real provider so these flows are testable witho
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class TemplateSync:
     category: str | None
     quality_score: str | None
     rejection_reason: str | None
-    components: dict | None
+    components: dict[str, Any] | None
 
 
 class ChannelProvider(Protocol):
@@ -51,7 +51,7 @@ class ChannelProvider(Protocol):
         name: str,
         language: str,
         category: str,
-        components: list[dict],
+        components: list[dict[str, Any]],
         parameter_format: str,
     ) -> SubmitResult: ...
 
@@ -60,7 +60,7 @@ class ChannelProvider(Protocol):
         *,
         connection_token: str,
         provider_template_id: str,
-        components: list[dict],
+        components: list[dict[str, Any]],
         parameter_format: str,
     ) -> SubmitResult: ...
 
@@ -95,7 +95,9 @@ class ChannelProvider(Protocol):
         *,
         connection_token: str,
         phone_number_id: str,
-        payload: dict,
+        payload: dict[str, Any],
     ) -> SendResult: ...
 
-    async def parse_webhook(self, *, body: bytes, signature: str, secret: str) -> dict: ...
+    async def parse_webhook(
+        self, *, body: bytes, signature: str, secret: str
+    ) -> dict[str, Any]: ...

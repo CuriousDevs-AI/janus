@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from typing import Any
 
 from janus_api.channels.provider import (
     SendResult,
@@ -25,10 +26,10 @@ class MetaCloudProvider:
         name: str,
         language: str,
         category: str,
-        components: list[dict],
+        components: list[dict[str, Any]],
         parameter_format: str,
     ) -> SubmitResult:
-        payload = {
+        payload: dict[str, object] = {
             "name": name,
             "language": language,
             "category": category.upper(),
@@ -48,10 +49,10 @@ class MetaCloudProvider:
         *,
         connection_token: str,
         provider_template_id: str,
-        components: list[dict],
+        components: list[dict[str, Any]],
         parameter_format: str,
     ) -> SubmitResult:
-        payload = {
+        payload: dict[str, object] = {
             "components": components,
             "parameter_format": parameter_format.upper(),
         }
@@ -148,7 +149,7 @@ class MetaCloudProvider:
         *,
         connection_token: str,
         phone_number_id: str,
-        payload: dict,
+        payload: dict[str, Any],
     ) -> SendResult:
         result = await request(
             "POST", f"{phone_number_id}/messages", connection_token, payload=payload
@@ -166,8 +167,9 @@ class MetaCloudProvider:
             )
         raise ApiError("meta_unknown_result", "Meta did not confirm the send.", 502)
 
-    async def parse_webhook(self, *, body: bytes, signature: str, secret: str) -> dict:
+    async def parse_webhook(self, *, body: bytes, signature: str, secret: str) -> dict[str, Any]:
         expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected.encode(), signature.encode()):
             raise ApiError("invalid_signature", "Invalid WhatsApp signature.", 401)
-        return json.loads(body)
+        data: dict[str, Any] = json.loads(body)
+        return data

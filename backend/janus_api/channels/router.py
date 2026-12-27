@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import delete, select
@@ -37,7 +37,7 @@ router = APIRouter(prefix="/v1", tags=["channels"])
 
 
 @router.post("/channels/templates/{template_id}/submit")
-async def submit_template(template_id: int, actor: Writer, db: Db) -> dict:
+async def submit_template(template_id: int, actor: Writer, db: Db) -> dict[str, Any]:
     t = await template_ops.submit_to_provider(
         db, actor.session.tenant_id, actor.user.id, template_id
     )
@@ -45,13 +45,13 @@ async def submit_template(template_id: int, actor: Writer, db: Db) -> dict:
 
 
 @router.post("/channels/templates/{template_id}/edit-on-provider")
-async def edit_template_on_provider(template_id: int, actor: Writer, db: Db) -> dict:
+async def edit_template_on_provider(template_id: int, actor: Writer, db: Db) -> dict[str, Any]:
     t = await template_ops.edit_on_provider(db, actor.session.tenant_id, actor.user.id, template_id)
     return {"status": t.status}
 
 
 @router.delete("/channels/templates/{template_id}/provider")
-async def delete_template_on_provider(template_id: int, actor: Writer, db: Db) -> dict:
+async def delete_template_on_provider(template_id: int, actor: Writer, db: Db) -> dict[str, Any]:
     await template_ops.delete_on_provider(db, actor.session.tenant_id, actor.user.id, template_id)
     return {"status": "deleted"}
 
@@ -63,7 +63,7 @@ async def sync_templates(actor: Writer, db: Db) -> SyncResult:
 
 
 @router.get("/channels/templates/{template_id}/parameters")
-async def get_parameters(template_id: int, actor: Reader, db: Db) -> list[dict]:
+async def get_parameters(template_id: int, actor: Reader, db: Db) -> list[dict[str, Any]]:
     rows = (
         (
             await db.execute(
@@ -97,7 +97,7 @@ async def set_parameters(
     params: list[ParameterIn],
     actor: Writer,
     db: Db,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     tenant_id = actor.session.tenant_id
     t = await db.scalar(
         select(MessageTemplate).where(
@@ -143,7 +143,7 @@ async def set_parameters(
 
 
 @router.get("/channels/templates/{template_id}/status-history")
-async def get_status_history(template_id: int, actor: Reader, db: Db) -> list[dict]:
+async def get_status_history(template_id: int, actor: Reader, db: Db) -> list[dict[str, Any]]:
     rows = (
         (
             await db.execute(
@@ -196,7 +196,7 @@ async def get_template_analytics(template_id: int, actor: Reader, db: Db) -> Tem
 
 
 @router.get("/channels/variables")
-async def list_variables(actor: Reader, db: Db) -> list[dict]:
+async def list_variables(actor: Reader, db: Db) -> list[dict[str, Any]]:
     return VARIABLE_CATALOGUE
 
 
@@ -227,12 +227,12 @@ async def list_suppression(actor: Admin, db: Db) -> list[SuppressionEntryOut]:
 
 
 @router.delete("/channels/suppression/{recipient}")
-async def delete_suppression(recipient: str, actor: Admin, db: Db) -> dict:
+async def delete_suppression(recipient: str, actor: Admin, db: Db) -> dict[str, Any]:
     await remove_suppression(db, actor.session.tenant_id, recipient)
     return {"status": "removed"}
 
 
 @router.post("/unsubscribe/{token}")
-async def one_click_unsubscribe(token: str, db: Db) -> dict:
+async def one_click_unsubscribe(token: str, db: Db) -> dict[str, Any]:
     await process_unsubscribe(db, token)
     return {"status": "unsubscribed"}

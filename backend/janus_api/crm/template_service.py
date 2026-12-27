@@ -67,7 +67,7 @@ def _out(t: MessageTemplate) -> TemplateOut:
     )
 
 
-def _snapshot(t: MessageTemplate) -> dict:
+def _snapshot(t: MessageTemplate) -> dict[str, Any]:
     return {
         "name": t.name,
         "channel": t.channel,
@@ -461,7 +461,7 @@ async def get_versions(
     ]
 
 
-def validate_template(channel: str, data: dict) -> TemplateValidationResult:
+def validate_template(channel: str, data: dict[str, Any]) -> TemplateValidationResult:
     errors: list[str] = []
     warnings: list[str] = []
 

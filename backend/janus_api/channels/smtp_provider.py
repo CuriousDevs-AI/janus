@@ -7,6 +7,7 @@ import secrets
 import smtplib
 import ssl
 from email.message import EmailMessage
+from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
@@ -20,7 +21,7 @@ class SMTPProvider:
         *,
         connection_token: str,
         phone_number_id: str,
-        payload: dict,
+        payload: dict[str, Any],
     ) -> SendResult:
         """Send an email via SMTP. payload keys: from, to, subject, html, text, headers."""
         message = EmailMessage()
@@ -52,6 +53,7 @@ class SMTPProvider:
 
         def deliver() -> None:
             ctx = ssl.create_default_context()
+            conn: smtplib.SMTP
             if use_ssl:
                 conn = smtplib.SMTP_SSL(host, port, timeout=15, context=ctx)
             else:

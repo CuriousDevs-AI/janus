@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from typing import Any
 
 from janus_api.channels.provider import (
     SendResult,
@@ -17,10 +18,10 @@ from janus_api.channels.provider import (
     UploadResult,
 )
 
-_template_store: dict[str, dict] = {}
-_message_store: dict[str, dict] = {}
+_template_store: dict[str, dict[str, Any]] = {}
+_message_store: dict[str, dict[str, Any]] = {}
 _rejection_names: set[str] = set()
-_pending_webhooks: list[dict] = []
+_pending_webhooks: list[dict[str, Any]] = []
 
 
 def sandbox_reset() -> None:
@@ -34,7 +35,7 @@ def sandbox_reject_name(name: str) -> None:
     _rejection_names.add(name)
 
 
-def sandbox_drain_webhooks() -> list[dict]:
+def sandbox_drain_webhooks() -> list[dict[str, Any]]:
     hooks = list(_pending_webhooks)
     _pending_webhooks.clear()
     return hooks
@@ -89,7 +90,7 @@ class SandboxProvider:
         name: str,
         language: str,
         category: str,
-        components: list[dict],
+        components: list[dict[str, Any]],
         parameter_format: str,
     ) -> SubmitResult:
         tid = f"sandbox_{secrets.token_hex(8)}"
@@ -116,7 +117,7 @@ class SandboxProvider:
         *,
         connection_token: str,
         provider_template_id: str,
-        components: list[dict],
+        components: list[dict[str, Any]],
         parameter_format: str,
     ) -> SubmitResult:
         for key, tpl in _template_store.items():
@@ -178,7 +179,7 @@ class SandboxProvider:
         *,
         connection_token: str,
         phone_number_id: str,
-        payload: dict,
+        payload: dict[str, Any],
     ) -> SendResult:
         mid = f"wamid.sandbox_{secrets.token_hex(12)}"
         _message_store[mid] = {
@@ -189,5 +190,6 @@ class SandboxProvider:
         sandbox_trigger_message_status(mid, "delivered")
         return SendResult(provider_message_id=mid, status="accepted")
 
-    async def parse_webhook(self, *, body: bytes, signature: str, secret: str) -> dict:
-        return json.loads(body)
+    async def parse_webhook(self, *, body: bytes, signature: str, secret: str) -> dict[str, Any]:
+        data: dict[str, Any] = json.loads(body)
+        return data

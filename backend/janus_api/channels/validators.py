@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 WA_NAME_PATTERN = re.compile(r"^[a-z0-9_]{1,512}$")
 WA_PROMO_KEYWORDS = re.compile(
@@ -22,7 +23,7 @@ class ValidationResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def validate_whatsapp(data: dict) -> ValidationResult:
+def validate_whatsapp(data: dict[str, Any]) -> ValidationResult:
     r = ValidationResult()
     name = data.get("name", "")
     category = data.get("category", "")
@@ -138,11 +139,11 @@ def validate_whatsapp(data: dict) -> ValidationResult:
 
 def _validate_auth_template(
     r: ValidationResult,
-    components: dict,
-    buttons: list[dict],
+    components: dict[str, Any],
+    buttons: list[dict[str, Any]],
     body: str,
-    copy_code: list[dict],
-    otp_buttons: list[dict],
+    copy_code: list[dict[str, Any]],
+    otp_buttons: list[dict[str, Any]],
 ) -> None:
     if WA_PROMO_KEYWORDS.search(body):
         r.errors.append(
@@ -160,7 +161,7 @@ def _validate_auth_template(
                 r.errors.append("Code expiry must be between 1 and 90 minutes.")
 
 
-def validate_email(data: dict) -> ValidationResult:
+def validate_email(data: dict[str, Any]) -> ValidationResult:
     r = ValidationResult()
 
     subject = data.get("subject", "")
@@ -202,7 +203,7 @@ def validate_email(data: dict) -> ValidationResult:
     return r
 
 
-def validate_template(channel: str, data: dict) -> ValidationResult:
+def validate_template(channel: str, data: dict[str, Any]) -> ValidationResult:
     if channel == "whatsapp":
         return validate_whatsapp(data)
     elif channel == "email":

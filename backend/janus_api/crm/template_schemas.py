@@ -1,7 +1,7 @@
 """Pydantic schemas for omnichannel template management."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -178,7 +178,7 @@ class TemplateOut(BaseModel):
     replyTo: str
     bodyHtml: str
     bodyText: str
-    components: dict | None
+    components: dict[str, Any] | None
     variables: list[str]
     tags: list[str]
     folder: str | None
@@ -212,7 +212,7 @@ class TemplateVersionOut(BaseModel):
     version: int
     changedBy: str
     createdAt: datetime
-    snapshot: dict
+    snapshot: dict[str, Any]
 
 
 class TemplateValidationResult(BaseModel):

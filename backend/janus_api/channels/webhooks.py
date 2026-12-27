@@ -7,6 +7,8 @@ All are idempotent — safe to replay.
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +19,7 @@ from janus_api.whatsapp.models import WhatsAppConnection
 async def process_template_status_update(
     db: AsyncSession,
     tenant_id: int,
-    value: dict,
+    value: dict[str, Any],
 ) -> None:
     event = value.get("event", "")
     name = value.get("message_template_name", "")
@@ -40,7 +42,7 @@ async def process_template_status_update(
 async def process_template_quality_update(
     db: AsyncSession,
     tenant_id: int,
-    value: dict,
+    value: dict[str, Any],
 ) -> None:
     name = value.get("message_template_name", "")
     language = value.get("message_template_language", "")
@@ -52,7 +54,7 @@ async def process_template_quality_update(
 async def process_category_update(
     db: AsyncSession,
     tenant_id: int,
-    value: dict,
+    value: dict[str, Any],
 ) -> None:
     name = value.get("message_template_name", "")
     language = value.get("message_template_language", "")
@@ -61,7 +63,9 @@ async def process_category_update(
         await apply_webhook_status(db, tenant_id, name, language, "", new_category=new_category)
 
 
-async def _number(db: AsyncSession, tenant_id: int, value: dict) -> WhatsAppConnection | None:
+async def _number(
+    db: AsyncSession, tenant_id: int, value: dict[str, Any]
+) -> WhatsAppConnection | None:
     """The real number an account update is about (by its display number, else the default)."""
     phone = str(value.get("display_phone_number", "")).lstrip("+")
     rows = (
@@ -84,7 +88,7 @@ async def _number(db: AsyncSession, tenant_id: int, value: dict) -> WhatsAppConn
 async def process_phone_quality(
     db: AsyncSession,
     tenant_id: int,
-    value: dict,
+    value: dict[str, Any],
 ) -> None:
     quality = value.get("current_limit", "")
     conn = await _number(db, tenant_id, value)
@@ -95,7 +99,7 @@ async def process_phone_quality(
 async def process_messaging_limit(
     db: AsyncSession,
     tenant_id: int,
-    value: dict,
+    value: dict[str, Any],
 ) -> None:
     limit_val = value.get("max_daily_conversation_per_phone", "")
     conn = await _number(db, tenant_id, value)
@@ -107,7 +111,7 @@ async def route_webhook_change(
     db: AsyncSession,
     tenant_id: int,
     field: str,
-    value: dict,
+    value: dict[str, Any],
 ) -> None:
     handlers = {
         "message_template_status_update": process_template_status_update,

@@ -81,6 +81,7 @@ class SMTPEmailSender:
 
         def deliver() -> None:
             ctx = ssl.create_default_context()
+            conn: smtplib.SMTP
             if settings.smtp_ssl:
                 conn = smtplib.SMTP_SSL(
                     settings.smtp_host, settings.smtp_port, timeout=10, context=ctx

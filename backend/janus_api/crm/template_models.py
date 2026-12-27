@@ -1,6 +1,7 @@
 """Unified message template models for omnichannel template management."""
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -57,7 +58,7 @@ class MessageTemplate(Base):
 
     # WhatsApp-specific fields stored as structured JSON
     # components: {header: {type, text?, format?}, body: {text}, footer: {text}, buttons: [...]}
-    components: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    components: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     # Shared fields
     variables: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")

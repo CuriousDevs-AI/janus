@@ -8,6 +8,7 @@ provider payload, applying fallbacks and failing clearly when required.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 VARIABLE_CATALOGUE: list[dict[str, str]] = [
     {"key": "contact.first_name", "label": "First Name", "group": "Contact", "sample": "Priya"},
@@ -70,7 +71,7 @@ def resolve_field(context: dict[str, str], field_key: str, fallback: str = "") -
 
 def render_positional(
     text: str,
-    parameters: list[dict],
+    parameters: list[dict[str, Any]],
     context: dict[str, str],
 ) -> tuple[str, list[str], list[str]]:
     """Render positional {{1}}, {{2}} etc. Returns (rendered, param_values, missing)."""
@@ -97,7 +98,7 @@ def render_positional(
 
 def render_named(
     text: str,
-    parameters: list[dict],
+    parameters: list[dict[str, Any]],
     context: dict[str, str],
 ) -> tuple[str, dict[str, str], list[str]]:
     """Render named {{param_name}} etc. Returns (rendered, param_map, missing)."""
@@ -124,13 +125,13 @@ def render_named(
 
 
 def build_meta_components(
-    template_components: dict,
-    parameters: list[dict],
+    template_components: dict[str, Any],
+    parameters: list[dict[str, Any]],
     context: dict[str, str],
     parameter_format: str,
-) -> tuple[list[dict], list[str]]:
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Build Meta API component payloads with resolved parameters."""
-    meta_components: list[dict] = []
+    meta_components: list[dict[str, Any]] = []
     all_missing: list[str] = []
 
     body_text = template_components.get("body", "")

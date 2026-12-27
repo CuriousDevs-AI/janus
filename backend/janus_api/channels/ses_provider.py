@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from typing import Any
 
 from janus_api.channels.provider import SendResult
 from janus_api.core.errors import ApiError
@@ -23,11 +24,11 @@ class SESProvider:
         *,
         connection_token: str,
         phone_number_id: str,
-        payload: dict,
+        payload: dict[str, Any],
     ) -> SendResult:
         """Send via SES. connection_token is JSON with region, access_key_id, secret_access_key."""
         try:
-            import aioboto3
+            import aioboto3  # type: ignore[import-not-found]  # not one of our dependencies
         except ImportError as error:
             raise ApiError("ses_unavailable", "SES provider requires aioboto3.", 503) from error
 
@@ -59,7 +60,7 @@ class SESProvider:
         )
 
 
-def _build_raw_email(payload: dict) -> str:
+def _build_raw_email(payload: dict[str, Any]) -> str:
     from email.message import EmailMessage
 
     msg = EmailMessage()

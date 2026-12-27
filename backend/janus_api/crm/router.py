@@ -541,7 +541,9 @@ async def customers(
     limit: Limit = 50,
     sort: CustomerSortQ = None,
 ) -> list[schemas.CustomerListRow]:
-    rows = await customer_rows(db, actor, filters, after_id, limit, sort)
+    rows: list[schemas.CustomerListRow] = await customer_rows(
+        db, actor, filters, after_id, limit, sort
+    )
     response.headers["X-Total-Count"] = str(
         await customer_rows(db, actor, filters, 0, 1, None, count_only=True)
     )
@@ -979,7 +981,7 @@ async def activities_bulk(
     data: schemas.ActivityBulkIn,
     actor: Writer,
     db: Db,
-) -> dict:
+) -> dict[str, Any]:
     return await activities.bulk_action(
         db,
         actor.session.tenant_id,
@@ -1591,7 +1593,7 @@ async def get_template_summary(actor: Reader, db: Db) -> tpl_schemas.TemplateSum
 
 
 @router.get("/templates/variables")
-async def get_template_variables() -> list[dict]:
+async def get_template_variables() -> list[dict[str, Any]]:
     return tpl_schemas.CRM_VARIABLES
 
 

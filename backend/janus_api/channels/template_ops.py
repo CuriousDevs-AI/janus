@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -438,7 +438,7 @@ def _decrypt_token(conn: TemplateAccount) -> str:
         ) from error
 
 
-def _template_data(t: MessageTemplate) -> dict:
+def _template_data(t: MessageTemplate) -> dict[str, Any]:
     return {
         "name": t.name,
         "category": t.category,
@@ -449,13 +449,15 @@ def _template_data(t: MessageTemplate) -> dict:
     }
 
 
-def _build_meta_components(t: MessageTemplate, params: list[TemplateParameter]) -> list[dict]:
+def _build_meta_components(
+    t: MessageTemplate, params: list[TemplateParameter]
+) -> list[dict[str, Any]]:
     comp = t.components or {}
-    meta: list[dict] = []
+    meta: list[dict[str, Any]] = []
 
     header = comp.get("header", {})
     if isinstance(header, dict) and header.get("type", "none") != "none":
-        meta_header: dict = {"type": "HEADER"}
+        meta_header: dict[str, Any] = {"type": "HEADER"}
         if header["type"] == "text":
             meta_header["format"] = "TEXT"
             meta_header["text"] = header.get("text", "")
@@ -470,7 +472,7 @@ def _build_meta_components(t: MessageTemplate, params: list[TemplateParameter]) 
 
     body_text = comp.get("body", "")
     if body_text:
-        meta_body: dict = {"type": "BODY", "text": body_text}
+        meta_body: dict[str, Any] = {"type": "BODY", "text": body_text}
         body_params = [p for p in params if not p.param_name.startswith("header_")]
         if body_params:
             meta_body["example"] = {"body_text": [[p.sample_value for p in body_params]]}
@@ -484,7 +486,7 @@ def _build_meta_components(t: MessageTemplate, params: list[TemplateParameter]) 
     if buttons:
         meta_buttons = []
         for b in buttons:
-            btn: dict = {"type": b["type"].upper(), "text": b.get("text", "")}
+            btn: dict[str, Any] = {"type": b["type"].upper(), "text": b.get("text", "")}
             if b["type"] == "url":
                 btn["url"] = b.get("url", "")
             elif b["type"] == "phone_number":

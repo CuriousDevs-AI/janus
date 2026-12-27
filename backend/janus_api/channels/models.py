@@ -1,6 +1,7 @@
 """Channel connection and outbound pipeline models."""
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -89,7 +90,7 @@ class OutboundMessage(Base):
     template_version: Mapped[int | None] = mapped_column(Integer)
     contact_id: Mapped[int | None] = mapped_column(BigInteger)
     recipient: Mapped[str] = mapped_column(String(320))
-    rendered_params: Mapped[dict | None] = mapped_column(JSONB)
+    rendered_params: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     category: Mapped[str | None] = mapped_column(String(50))
     consent_checked: Mapped[bool] = mapped_column(Boolean, server_default="false")
     window_checked: Mapped[bool] = mapped_column(Boolean, server_default="false")
@@ -103,7 +104,7 @@ class OutboundMessage(Base):
     source_id: Mapped[str | None] = mapped_column(String(100))
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     sender_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
-    payload: Mapped[dict | None] = mapped_column(JSONB)
+    payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
