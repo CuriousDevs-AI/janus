@@ -4,7 +4,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { api, APIError, message as errorText } from "@/lib/api/client";
-import { dropUnknownHr, hrSaved, hrSession, markHrSaved, readUnknownHr, setHrAside, takeHrBack, unknownHr } from "@/lib/stores/hr-browser";
+import { dropUnknownHr, hrSaved, hrSession, keepHrEdits, markHrSaved, otherHrEdits, readUnknownHr, setHrAside, takeHrBack, trackHrSave, unknownHr } from "@/lib/stores/hr-browser";
 import { useHrCareerStore } from "@/lib/stores/hr-career-store";
 import { useHrDocumentStore } from "@/lib/stores/hr-document-store";
 import { useHrImportStore } from "@/lib/stores/hr-import-store";
@@ -12,6 +12,8 @@ import { useHrLifecycleStore } from "@/lib/stores/hr-lifecycle-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
+import { canonical, mergeCopies } from "@/lib/stores/merge-copies";
+import { explain, tellWaiting, unreachable } from "@/lib/stores/workspace-storage";
 
 /**
  * HR records live on the server (/v1/hr/records), which decides what each person may see and
@@ -22,11 +24,15 @@ import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
  * (each entry one record), or a single setting (one record for the whole field). The first time
  * an HR admin opens HR, any kind the server does not have yet is uploaded from their browser, so
  * nothing entered before the move is lost. Only this company's: see hr-browser.ts.
+ *
+ * A change is kept in the browser until the server has taken or refused it, and stays on screen
+ * meanwhile: reading the records again puts it back on top, and sends it when it never got there.
  */
 
 type Store = UseBoundStore<StoreApi<object>>;
 interface Binding { kind: string; store: Store; field: string; shape: "list" | "map" | "setting" }
-interface ServerRecord { kind: string; key: string; version: number; data: Record<string, unknown> & { id: string } }
+type Item = Record<string, unknown> & { id: string };
+interface ServerRecord { kind: string; key: string; version: number; data: Item }
 interface Records { me: string | null; admin: boolean; seeded: boolean; records: Record<string, ServerRecord[]> }
 
 const people = useHrPeopleStore as unknown as Store;
@@ -87,6 +93,8 @@ const PARENT_KIND: Record<string, string> = { expense_evidence: "expense", docum
 /** What they may withdraw (delete) while it waits. */
 const WITHDRAWABLE = new Set(["regularisation"]);
 const REFRESH_MS = 60_000;
+/** How soon to ask again while Janus does not answer and a change waits. */
+const RETRY_MS = 15_000;
 
 const STORE_NAMES = new Map<Store, string>([[people, "people"], [operations, "operations"], [documents, "documents"], [org, "org"], [lifecycle, "lifecycle"], [imports, "imports"], [career, "career"]]);
 const settingKey = (binding: Binding) => `${STORE_NAMES.get(binding.store)}.${binding.field}`;
@@ -106,13 +114,27 @@ function fromRecords(binding: Binding, records: ServerRecord[], current: unknown
   return record ? record.data.value : current;
 }
 
-/** The server's version and copy of each record this browser has, by "kind:key". */
-const known = new Map<string, { version: number; json: string }>();
+/** The server's version and copy of each record this browser has, by "kind:key"; no version until the server has been read. */
+const known = new Map<string, { version: number | null; json: string }>();
+/**
+ * A change the server has not taken: the record, or null when removed, and the version it was made on.
+ * `was` is that version's record, for the lists several people add to, or when its version is unknown.
+ */
+interface Edit { data: Item | null; version: number | null; was?: Item }
+const pending = new Map<string, Edit>();
+/** What to do once a waiting change has been taken after all. */
+const onTaken = new Map<string, Array<() => void>>();
+/** "<company>:<person>", once known. */
+let owner = "";
+void hrSession.then((who) => { owner = who; if (pending.size) keepPending(); });
 let applying = false;
 let admin = false;
 let inFlight = 0;
-/** A save was refused, or never arrived, and the server's copy has not been read again since. */
-let unsent = false;
+/** Counts the changes the server took, so a read from before one is not shown. */
+let taken = 0;
+/** The first read is over, so the screens are open. */
+let opened = false;
+let retry: ReturnType<typeof setTimeout> | undefined;
 /** This page has shown the server's records, so its copies come from there. */
 let read = false;
 /** Each record's latest save, true once the server has taken it. */
@@ -130,8 +152,64 @@ async function hrApi<T>(path: string, init?: RequestInit): Promise<T> {
   }
 }
 
+const bindingOf = (id: string) => BINDINGS.find((binding) => id.startsWith(`${binding.kind}:`) && owns(binding, keyOf(id)))!;
+const keyOf = (id: string) => id.slice(id.indexOf(":") + 1);
+/** The record whose queue a change waits in. */
+const lineOf = (id: string) => `${PARENT_KIND[bindingOf(id).kind] ?? bindingOf(id).kind}:${keyOf(id)}`;
+const clashed = () => toast.error("Someone else changed this just now. Showing the latest.");
+
+const keepPending = () => !owner || keepHrEdits(owner, pending.size ? Object.fromEntries(pending) : null);
+
+/** The change is over: the server has it (`saved`), or it was refused. */
+function settle(id: string, saved: boolean) {
+  pending.delete(id);
+  keepPending();
+  const then = onTaken.get(id) ?? [];
+  onTaken.delete(id);
+  if (saved) then.forEach((run) => run());
+}
+
+/** Takes over what other pages of this browser left unsaved. */
+function adopt() {
+  for (const { text, drop } of otherHrEdits(owner)) {
+    const edits = Object.entries((JSON.parse(text) ?? {}) as Record<string, Edit>).filter(([id]) => bindingOf(id));
+    // The same record changed in two tabs: this one's goes first, the other waits for the next page.
+    if (edits.some(([id]) => pending.has(id))) continue;
+    for (const [id, edit] of edits) pending.set(id, edit);
+    if (keepPending()) drop();
+  }
+}
+
+/** Compares a waiting change with the record as the server has it now, and says what is left to do. */
+function rebase(id: string, edit: Edit, now: ServerRecord | undefined): "taken" | "send" | "lost" {
+  if (now ? edit.data && canonical(now.data) === canonical(edit.data) : !edit.data) return "taken";
+  const setting = bindingOf(id).shape === "setting";
+  const unchanged = edit.version === null ? (now ? canonical(now.data) === canonical(edit.was) : setting) : edit.version === (now?.version ?? 0);
+  if (unchanged) {
+    edit.version = now?.version ?? 0;
+    return "send";
+  }
+  // Lists kept as one setting, as the holidays are: what others added or removed stays, with this change on top.
+  if (!setting || !now || !edit.was || !Array.isArray(now.data.value) || !Array.isArray(edit.data?.value)) return "lost";
+  const merge = mergeCopies("", edit.was, edit.data!, now.data);
+  if (merge.clash) clashed();
+  Object.assign(edit, { data: merge.data, was: now.data, version: now.version });
+  return merge.changed ? "send" : "taken";
+}
+const recordIn = (result: Records, id: string) => result.records[bindingOf(id).kind]?.find((record) => record.key === keyOf(id));
+
 function apply(result: Records) {
   admin = result.admin;
+  read = true;
+  adopt();
+  const again: string[] = [];
+  for (const [id, edit] of [...pending]) {
+    if (queue.has(lineOf(id))) continue; // on its way: its answer decides
+    const left = rebase(id, edit, recordIn(result, id));
+    if (left === "send") again.push(id);
+    else settle(id, left === "taken");
+    if (left === "lost") clashed();
+  }
   known.clear();
   applying = true;
   for (const store of STORE_NAMES.keys()) {
@@ -139,22 +217,30 @@ function apply(result: Records) {
     const state = store.getState() as Record<string, unknown>;
     for (const binding of BINDINGS.filter((item) => item.store === store)) {
       const records = (result.records[binding.kind] ?? []).filter((record) => owns(binding, record.key));
+      // A change the server has not taken stays on screen.
+      for (const [id, edit] of pending) {
+        if (bindingOf(id) !== binding) continue;
+        const at = records.findIndex((record) => record.key === keyOf(id));
+        if (!edit.data) { if (at >= 0) records.splice(at, 1); }
+        else if (at >= 0) records[at] = { ...records[at], data: edit.data };
+        else records.unshift({ kind: binding.kind, key: keyOf(id), version: 0, data: edit.data });
+      }
       for (const record of records) known.set(`${binding.kind}:${record.key}`, { version: record.version, json: JSON.stringify(record.data) });
       patch[binding.field] = fromRecords(binding, records, state[binding.field]);
     }
     store.setState(patch);
   }
   applying = false;
-  unsent = false;
-  read = true;
-  markHrSaved(!inFlight);
+  // What the server does not have is kept apart (`pending`), so these are only copies.
+  markHrSaved(true);
+  keepPending();
+  for (const id of again) enqueue(id);
 }
 
 /** What the person is asked about old records nobody can tell the company of (components/hr-people/older-records.tsx). */
 export interface OlderRecords { employees: number; others: number; canAdd: boolean }
 export const useOlderRecords = create<{ found: OlderRecords | null }>(() => ({ found: null }));
 
-type Item = Record<string, unknown> & { id: string };
 /** One set of old records, against what this company's server has. */
 function compareUnknown(place: string, { records }: Records) {
   const all: Array<{ kind: string; item: Item; there: boolean }> = [];
@@ -202,7 +288,7 @@ function settleUnknown(result: Records): OlderRecords | null {
 
 /** "Add them": uploads the old records of kinds this company's server lacks. Returns what is still only in this browser. */
 export async function addOlderRecords(): Promise<OlderRecords | null> {
-  let result = await hrApi<Records>("");
+  let result = await readRecords();
   for (const place of unknownHr()) {
     const { upload } = compareUnknown(place, result);
     if (Object.keys(upload).length) result = await hrApi<Records>("/seed", { method: "POST", body: JSON.stringify({ records: upload }) });
@@ -215,12 +301,26 @@ let pulling: Promise<void> | null = null;
 
 /** Loads the server's records (exported for its test). Calls made while one is running share it, so the upload runs once. */
 export function pull(): Promise<void> {
-  pulling ??= load().finally(() => { pulling = null; });
+  pulling ??= load()
+    .catch((error) => {
+      if (pending.size && unreachable(error)) retryLater();
+      throw error;
+    })
+    .finally(() => { pulling = null; opened = true; });
   return pulling;
 }
 
+/** The server's records, read again when a change was taken meanwhile: it may not be in them. */
+async function readRecords(): Promise<Records> {
+  for (;;) {
+    const before = taken;
+    const result = await hrApi<Records>("");
+    if (before === taken) return result;
+  }
+}
+
 async function load() {
-  let result = await hrApi<Records>("");
+  let result = await readRecords();
   const some = () => BINDINGS.some((binding) => binding.shape !== "setting" && toRecords(binding, (binding.store.getState() as Record<string, unknown>)[binding.field]).length > 0);
   if (!result.admin && !read && !hrSaved() && some()) setHrAside();
   if (result.admin) {
@@ -246,85 +346,163 @@ async function load() {
   if (first && result.admin) useOlderRecords.setState({ found: settleUnknown(result) });
 }
 
-/** Saves one record, after any earlier save of the same record, so versions stay in order. */
-function enqueue(id: string, run: () => Promise<boolean>) {
-  const before = queue.get(id) ?? Promise.resolve(true);
-  const next = before.then(run, run);
-  queue.set(id, next);
+function retryLater() {
+  retry ??= setTimeout(() => {
+    retry = undefined;
+    void pull().catch(() => undefined);
+  }, RETRY_MS);
+}
+
+/** Saves one record's change, after any earlier save of the same record, so versions stay in order. */
+function enqueue(id: string) {
+  const line = lineOf(id);
+  const before = queue.get(line) ?? Promise.resolve(true);
+  // An earlier save sends the latest change, so there may be nothing left.
+  const next = before.then((last) => (pending.has(id) ? save(id) : last));
+  queue.set(line, next);
   inFlight += 1;
-  markHrSaved(false);
-  void next.then((saved) => {
+  trackHrSave(next);
+  void next.then(() => {
     inFlight -= 1;
-    if (queue.get(id) === next) queue.delete(id);
-    unsent ||= !saved;
-    if (!inFlight) markHrSaved(!unsent);
+    if (queue.get(line) === next) queue.delete(line);
   });
 }
 
-/** Calls `then` once the server has taken the record's latest change. A refused one has been told
- * already and the screen shows the server's copy again, so nothing says or logs that it was done. */
+/** Calls `then` once the server has taken the record's latest change, also when that is only later. After
+ * a refused one, the person has been told and the screen shows the server's copy again, so nothing
+ * says or logs that it was done. */
 export async function whenSaved(kind: string, id: string, then: () => void) {
-  if (await (queue.get(`${kind}:${id}`) ?? true)) then();
+  const record = `${kind}:${id}`;
+  if (await (queue.get(record) ?? !pending.has(record))) then();
+  else if (pending.has(record)) onTaken.set(record, [...(onTaken.get(record) ?? []), then]);
 }
 
-function failed(error: unknown): false {
-  toast.error(error instanceof APIError && error.code === "version_conflict" ? "Someone else changed this just now. Showing the latest." : errorText(error));
-  void pull().catch(() => undefined);
+/** A save did not go through. One the server never judged is kept, any other is over. */
+function failed(id: string, error: unknown): false {
+  const moved = error instanceof APIError && (error.status === 401 || error.code === "session_moved");
+  if (moved) explain(error);
+  else if (unreachable(error)) {
+    tellWaiting(keepPending());
+    retryLater();
+  } else {
+    settle(id, false);
+    toast.error(`Your change was not saved. ${errorText(error)}`);
+    void pull().catch(() => undefined);
+  }
   return false;
 }
 
-function push(binding: Binding, value: unknown) {
+const MAX_TRIES = 5;
+/** Sends a record's change. True once the server has it; a change made meanwhile is the next one's. */
+async function save(id: string): Promise<boolean> {
+  const binding = bindingOf(id);
+  const path = `/${binding.kind}/${encodeURIComponent(keyOf(id))}`;
+  // Nothing is sent before the server's copy is known, nor an entry before the record it hangs off.
+  if (!read || (lineOf(id) !== id && pending.has(lineOf(id)))) return failed(id, new APIError("", 0, "network"));
+  for (let tries = 1; ; tries += 1) {
+    const edit = pending.get(id)!;
+    const { data } = edit;
+    try {
+      if (!data) await hrApi(path, { method: "DELETE" });
+      const saved = data && await hrApi<ServerRecord>(path, { method: "PUT", body: JSON.stringify({ data, expected_version: edit.version ?? 0 }) });
+      taken += 1;
+      const later = pending.get(id);
+      if (later && later !== edit) {
+        // Changed again meanwhile: that is a change to what was just saved.
+        Object.assign(later, { version: saved?.version ?? 0, was: later.was && saved?.data });
+        if (saved && known.has(id)) known.set(id, { version: saved.version, json: known.get(id)!.json });
+        keepPending();
+        return true;
+      }
+      if (saved) {
+        known.set(id, { version: saved.version, json: JSON.stringify(saved.data) });
+        // The server may keep parts of a record this person may not change; show what it kept.
+        if (binding.shape !== "setting" && JSON.stringify(saved.data) !== JSON.stringify(data)) show(binding, saved.data);
+      }
+      settle(id, true);
+      // The list now has what others added to it, which this screen does not show yet.
+      if (tries > 1) void pull().catch(() => undefined);
+      return true;
+    } catch (error) {
+      if (!data && error instanceof APIError && error.status === 404) {
+        settle(id, true);
+        return true;
+      }
+      if (!(error instanceof APIError && error.code === "version_conflict") || tries === MAX_TRIES) return failed(id, error);
+    }
+    let left: ReturnType<typeof rebase>;
+    try {
+      left = rebase(id, pending.get(id)!, recordIn(await hrApi<Records>(""), id));
+    } catch (error) {
+      return failed(id, error);
+    }
+    if (left === "send") continue;
+    settle(id, left === "taken");
+    if (left === "lost") clashed();
+    void pull().catch(() => undefined);
+    return left === "taken";
+  }
+}
+
+/** Puts a record on screen as the server keeps it. */
+function show(binding: Binding, data: Item) {
+  applying = true;
+  binding.store.setState((state: object) => {
+    const current = (state as Record<string, unknown>)[binding.field];
+    return binding.shape === "list"
+      ? { [binding.field]: ((current as Item[]) ?? []).map((item) => (item.id === data.id ? data : item)) }
+      : { [binding.field]: { ...((current as Record<string, unknown>) ?? {}), [data.id]: data.value } };
+  });
+  applying = false;
+}
+
+/** Keeps a change and sends it. A second one to a record still waiting takes the first one's place. */
+function change(id: string, data: Item | null) {
+  const had = known.get(id);
+  const before = pending.get(id);
+  const { version, was } = before ?? { version: had ? had.version : 0, was: had && (had.version === null || Array.isArray((data as Item | null)?.value)) ? (JSON.parse(had.json) as Item) : undefined };
+  pending.set(id, { data, version, was });
+  keepPending();
+  if (data) known.set(id, { version: had ? had.version : 0, json: JSON.stringify(data) });
+  else known.delete(id);
+  enqueue(id);
+}
+
+function push(binding: Binding, value: unknown, before: unknown) {
+  // Until the server has been read, the browser's copy tells what is changed; who may change it, the server decides.
+  if (!read) {
+    if (!opened) return;
+    for (const record of toRecords(binding, before)) if (!known.has(`${binding.kind}:${record.id}`)) known.set(`${binding.kind}:${record.id}`, { version: null, json: JSON.stringify(record) });
+  }
   // Someone who is not HR only sends what they may change; the rest stays as the server has it.
-  if (!admin && !SELF_SERVICE.has(binding.kind)) return;
+  if (read && !admin && !SELF_SERVICE.has(binding.kind)) return;
   const seen = new Set<string>();
   for (const record of toRecords(binding, value)) {
     const id = `${binding.kind}:${record.id}`;
     seen.add(id);
-    const json = JSON.stringify(record);
-    if (known.get(id)?.json === json) continue;
-    known.set(id, { version: known.get(id)?.version ?? 0, json });
-    const parent = PARENT_KIND[binding.kind];
-    enqueue(parent ? `${parent}:${record.id}` : id, async () => {
-      try {
-        const saved = await hrApi<ServerRecord>(`/${binding.kind}/${encodeURIComponent(record.id)}`, {
-          method: "PUT",
-          body: JSON.stringify({ data: record, expected_version: known.get(id)?.version ?? 0 }),
-        });
-        const savedJson = JSON.stringify(saved.data);
-        known.set(id, { version: saved.version, json: savedJson });
-        // The server may keep parts of a record this person may not change; show what it kept.
-        if (savedJson !== json && binding.shape !== "setting") {
-          applying = true;
-          binding.store.setState((state: object) => {
-            const current = (state as Record<string, unknown>)[binding.field];
-            return binding.shape === "list"
-              ? { [binding.field]: ((current as Array<{ id: string }>) ?? []).map((item) => (item.id === record.id ? saved.data : item)) }
-              : { [binding.field]: { ...((current as Record<string, unknown>) ?? {}), [record.id]: saved.data.value } };
-          });
-          applying = false;
-        }
-        return true;
-      } catch (error) {
-        return failed(error);
-      }
-    });
+    if (known.get(id)?.json !== JSON.stringify(record)) change(id, record);
   }
   if (binding.shape === "setting") return;
   // A record removed on screen is deleted on the server; only HR may, and the server checks.
   for (const id of [...known.keys()]) {
     if (!id.startsWith(`${binding.kind}:`) || seen.has(id)) continue;
-    known.delete(id);
-    if (!admin && !WITHDRAWABLE.has(binding.kind)) continue;
-    const key = id.slice(binding.kind.length + 1);
-    enqueue(id, async () => {
-      try {
-        await hrApi(`/${binding.kind}/${encodeURIComponent(key)}`, { method: "DELETE" });
-        return true;
-      } catch (error) {
-        return failed(error);
-      }
-    });
+    if (read && !admin && !WITHDRAWABLE.has(binding.kind)) known.delete(id);
+    else change(id, null);
   }
+}
+
+/** Sends each change the screens make, until the returned function is called (exported for its test). */
+export function watchHr(): () => void {
+  const unsubscribers = [...STORE_NAMES.keys()].map((store) =>
+    store.subscribe((state, previous) => {
+      if (applying) return;
+      for (const binding of BINDINGS.filter((item) => item.store === store)) {
+        const [next, before] = [state, previous].map((copy) => (copy as Record<string, unknown>)[binding.field]);
+        if (next !== before) push(binding, next, before);
+      }
+    }),
+  );
+  return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
 }
 
 /** Keeps the HR stores and the server in step while an HR screen is open. Does nothing in the preview. */
@@ -335,22 +513,14 @@ export function useHrServerSync() {
     void pull()
       .catch((error) => toast.error(`HR records could not be loaded: ${errorText(error)}`))
       .finally(() => { if (!stopped) setReady(true); });
-    const unsubscribers = [...STORE_NAMES.keys()].map((store) =>
-      store.subscribe((state, previous) => {
-        if (applying) return;
-        for (const binding of BINDINGS.filter((item) => item.store === store)) {
-          const next = (state as Record<string, unknown>)[binding.field];
-          if (next !== (previous as Record<string, unknown>)[binding.field]) push(binding, next);
-        }
-      }),
-    );
+    const unwatch = watchHr();
     // Other people's changes arrive on focus and every minute, when nothing of ours is saving.
     const refresh = () => { if (!inFlight) void pull().catch(() => undefined); };
     const timer = setInterval(refresh, REFRESH_MS);
     window.addEventListener("focus", refresh);
     return () => {
       stopped = true;
-      unsubscribers.forEach((unsubscribe) => unsubscribe());
+      unwatch();
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
     };

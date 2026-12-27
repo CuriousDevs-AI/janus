@@ -3,7 +3,7 @@
 import { queuedChanges, endOffline, wipeOffline } from "@/lib/offline/store";
 import { flushBeforeLeaving, setOfflineScope } from "@/lib/offline/sync";
 import { browserHasUnsaved, closeStores, isUnsavedKey, OWNER_KEY, sendUnsaved, TENANT_KEY, trimUnsaved } from "@/lib/stores/workspace-storage";
-import { closeHr, hrOnlyHere } from "@/lib/stores/hr-browser";
+import { closeHr, hrOnlyHere, hrSaving } from "@/lib/stores/hr-browser";
 
 /**
  * What stays in this browser when someone's session here ends: their choices of how Janus looks, and
@@ -34,7 +34,7 @@ export function clearRecords(keep: (key: string) => boolean) {
 
 /** Before signing out: a short last try to send what is waiting. True when some of it is still here. */
 export async function workLeft(timeoutMs = 4000) {
-  await Promise.race([Promise.all([sendUnsaved(true), flushBeforeLeaving(timeoutMs)]), new Promise((resolve) => setTimeout(resolve, timeoutMs))]);
+  await Promise.race([Promise.all([sendUnsaved(true), hrSaving(), flushBeforeLeaving(timeoutMs)]), new Promise((resolve) => setTimeout(resolve, timeoutMs))]);
   return hasWorkLeft();
 }
 

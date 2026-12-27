@@ -1,7 +1,7 @@
 "use client";
 
 import type { StateStorage } from "zustand/middleware";
-import { OWNER_KEY, TENANT_KEY } from "@/lib/stores/workspace-storage";
+import { OWNER_KEY, PAGE, TENANT_KEY } from "@/lib/stores/workspace-storage";
 
 /**
  * The browser's copies of HR's records, each under its company's own key (`<name>:of:<company>`). A
@@ -142,6 +142,35 @@ export const openHrOffline = (owner: string) => announce(owner);
 
 export function closeHr() {
   closed = true;
+}
+
+/**
+ * Changes to HR records the server has not taken, under the same kind of key as the workspace stores'
+ * unsaved edits: signing out asks about them, a session that ends keeps them for its person, and each
+ * company's wait for it (workspace-storage.ts, lib/auth/leave-browser.ts).
+ */
+const editsOf = (owner: string) => `janus.hr-records:edits:${owner}:`;
+/** Keeps this page's unsaved changes; null when there are none. False when the browser has no room. */
+export function keepHrEdits(owner: string, edits: object | null): boolean {
+  if (closed) return false;
+  try {
+    if (edits) local()?.setItem(editsOf(owner) + PAGE, JSON.stringify(edits));
+    else local()?.removeItem(editsOf(owner) + PAGE);
+    return true;
+  } catch {
+    // What is there is from before the last change.
+    local()?.removeItem(editsOf(owner) + PAGE);
+    return false;
+  }
+}
+/** What other pages of this person left unsaved in this company, by key, oldest first. */
+export const otherHrEdits = (owner: string) => keys().filter((key) => key.startsWith(editsOf(owner)) && !key.endsWith(`:${PAGE}`)).sort().map((key) => ({ text: local()?.getItem(key) ?? "null", drop: () => local()?.removeItem(key) }));
+
+let saving: Promise<unknown> = Promise.resolve();
+/** HR saves on their way, for signing out to wait for. */
+export const hrSaving = () => saving;
+export function trackHrSave(save: Promise<unknown>) {
+  saving = Promise.all([saving, save]);
 }
 
 export const hrSaved = () => Boolean(company && local()?.getItem(savedKey(company)));

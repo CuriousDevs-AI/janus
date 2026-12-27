@@ -77,7 +77,7 @@ const unchanged = (name: string, value: string) => {
   }
 };
 /** This page load, for its unsaved edits' keys: in time order, as a later page starts from what earlier ones left. */
-const PAGE = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+export const PAGE = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 /** Whose copies of the stores this browser holds: "<company>:<person>". */
 export const OWNER_KEY = "janus.store-owner";
 /** The company the session is in; other tabs watch it (lib/company/live-company.ts). */
@@ -251,6 +251,11 @@ function tellKept(name: string, held: boolean) {
   if (!assumed && !late.has(name)) return;
   // Figures the screen read from their own API are nothing the person changed.
   if (onlyMirrored(name, base.get(name) ?? null, parsed(queued.get(name)?.value ?? keeping.get(name)?.value ?? null))) return;
+  tellWaiting(held);
+}
+
+/** Says that a change could not be sent, and whether this browser keeps it. */
+export function tellWaiting(held: boolean) {
   if (held) toast.warning("Janus can't be reached. Your changes are kept in this browser and saved when it is back.", { id: "store-offline" });
   else toast.error("Janus can't be reached and this browser has no room to keep your change, so it is not saved.", { ...STAYS, id: "store-offline" });
 }
@@ -314,7 +319,7 @@ function read(name: string): Promise<ServerCopy> {
 }
 
 /** Whether Janus gave no answer of its own: asking again later can help. */
-const unreachable = (error: unknown) => !(error instanceof APIError) || error.status === 0 || error.status >= 500;
+export const unreachable = (error: unknown) => !(error instanceof APIError) || [0, 408, 429].includes(error.status) || error.status >= 500;
 
 /** Tells the person where the merged copy is not what they made. */
 function tellMerged(merges: Merged[], then: string) {
@@ -324,7 +329,7 @@ function tellMerged(merges: Merged[], then: string) {
 }
 
 /** Why a save was not taken, when the person can do something about it. The edits are kept. */
-function explain(error: unknown) {
+export function explain(error: unknown) {
   if (!(error instanceof APIError)) return;
   const stays = { ...STAYS, id: "store-session", action: { label: "Reload", onClick: () => window.location.reload() } };
   if (error.status === 401) toast.error("You have been signed out, so your change is not saved yet. It is kept in this browser until you sign in again.", stays);

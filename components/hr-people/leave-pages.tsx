@@ -73,7 +73,7 @@ export function HrLeaveBalancesView({ actorId }: { actorId: string }) {
 export function HrHolidayCalendarView({ role, actorId }: { role: HrDemoRole; actorId: string }) {
   const holidays = useHolidays();
   const { leaveRequests } = useHrPeopleStore();
-  const { addHoliday, removeHoliday } = useHrOperationsStore();
+  const { customHolidays, addHoliday, removeHoliday } = useHrOperationsStore();
   const years = [...new Set([...holidays.map((item) => item.date.slice(0, 4)), hrToday().slice(0, 4)])].sort();
   const [year, setYear] = React.useState(hrToday().slice(0, 4));
   const [adding, setAdding] = React.useState(false);
@@ -84,6 +84,11 @@ export function HrHolidayCalendarView({ role, actorId }: { role: HrDemoRole; act
   const next = holidays.find((item) => item.date >= today);
   const mineFor = (date: string) => leaveRequests.find((item) => item.employeeId === actorId && covers(item, date));
   const weekday = (date: string) => formatDate(date, { weekday: "short" });
+  const remove = ({ id, name }: { id: string; name: string }) => {
+    removeHoliday(id);
+    // One of the standard list is noted as removed; HR's own goes from HR's list.
+    void whenSaved("config", customHolidays.some((item) => item.id === id) ? "operations.customHolidays" : "operations.removedHolidays", () => toast.success(`${name} removed`));
+  };
   return <div className="space-y-5">
     <HrStats items={[{ label: "Company holidays", value: inYear.filter((item) => item.kind === "company").length, hint: `In ${year}` }, { label: "Optional holidays", value: inYear.filter((item) => item.kind === "optional").length, hint: "Take them as leave if you wish" }, { label: "Next holiday", value: next ? hrDate(next.date).replace(/ \d{4}$/, "") : "—", hint: next ? `${next.name} · ${weekday(next.date)}` : "None coming up" }]} />
     <HrPanel title="Holiday calendar" description="HR can add or remove holidays." actions={<div className="flex gap-2"><select aria-label="Year" className={`${hrInputClass} w-auto`} value={year} onChange={(event) => setYear(event.target.value)}>{years.map((item) => <option key={item}>{item}</option>)}</select>{hr && <Button size="sm" onClick={() => setAdding(true)}><Plus className="mr-1 size-3.5" />Add holiday</Button>}</div>}>
@@ -93,11 +98,11 @@ export function HrHolidayCalendarView({ role, actorId }: { role: HrDemoRole; act
           <div className="w-10 shrink-0 text-center"><p className="text-lg font-semibold leading-none">{item.date.slice(8)}</p><p className="text-[10px] text-muted-foreground">{weekday(item.date)}</p></div>
           <div className="min-w-0 flex-1"><p className="truncate font-medium">{item.name}</p><p className="text-[11px] text-muted-foreground">{item.kind === "company" ? "Company holiday" : "Optional holiday"}{weekend ? " · falls on a weekend" : ""}</p></div>
           {item.kind === "optional" && !weekend && (leave ? <span className="text-[11px] text-muted-foreground">{leave.status === "approved" ? "Approved" : "Applied"}</span> : item.date >= today ? <Button size="sm" variant="outline" asChild><Link href={applyHref(item.date)} aria-label={`Apply for leave on ${item.name}`}>Apply</Link></Button> : null)}
-          {hr && <button type="button" aria-label={`Remove ${item.name}`} onClick={() => { removeHoliday(item.id); toast.success(`${item.name} removed`); }} className="text-muted-foreground hover:text-danger"><Trash2 className="size-4" /></button>}
+          {hr && <button type="button" aria-label={`Remove ${item.name}`} onClick={() => remove(item)} className="text-muted-foreground hover:text-danger"><Trash2 className="size-4" /></button>}
         </li>; })}</ul> : <p className="px-4 py-6 text-center text-xs text-muted-foreground">No holidays</p>}
       </section>)}</div>
     </HrPanel>
-    {adding && <AddHolidayDialog onClose={() => setAdding(false)} onAdd={(holiday) => { addHoliday(holiday); setYear(holiday.date.slice(0, 4)); setAdding(false); toast.success("Holiday added"); }} existing={holidays} />}
+    {adding && <AddHolidayDialog onClose={() => setAdding(false)} onAdd={(holiday) => { addHoliday(holiday); setYear(holiday.date.slice(0, 4)); setAdding(false); void whenSaved("config", "operations.customHolidays", () => toast.success("Holiday added")); }} existing={holidays} />}
   </div>;
 }
 
