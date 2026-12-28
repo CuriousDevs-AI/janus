@@ -53,7 +53,7 @@ interface ServerCopy { version: number; data: StoreCopy }
  */
 const base = new Map<string, StoreCopy>();
 /** What waits to be sent. Without a timer it waits for its store to open. */
-const queued = new Map<string, { value: string; timer?: ReturnType<typeof setTimeout> }>();
+const queued = new Map<string, { value: string; said: Said; timer?: ReturnType<typeof setTimeout> }>();
 /** Serialise sends per store: the next send waits for the current one to finish. */
 const inflight = new Map<string, Promise<unknown>>();
 /**
@@ -325,19 +325,25 @@ function read(name: string): Promise<ServerCopy> {
 /** Whether Janus gave no answer of its own: asking again later can help. */
 export const unreachable = (error: unknown) => !(error instanceof APIError) || [0, 408, 429].includes(error.status) || error.status >= 500;
 
-/** Takes back the "done" still on screen for a change that turned out not to be saved. */
-export function takeBackDone() {
-  // The newest only: an earlier one is about something that was saved.
-  const done = toast.getToasts().filter((shown) => "type" in shown && shown.type === "success").sort((a, b) => Number(b.id) - Number(a.id))[0];
-  if (done) toast.dismiss(done.id);
+/** The "done" messages a change was announced with. */
+export type Said = Set<string | number>;
+const doneShown = () => toast.getToasts().filter((shown) => "type" in shown && shown.type === "success").map((shown) => shown.id);
+
+/** Adds to `said` the "done" that the screen making a change shows for it, right after making it. */
+export function noteDone(said: Said) {
+  const before = new Set(doneShown());
+  setTimeout(() => { for (const id of doneShown()) if (!before.has(id)) said.add(id); }, 0);
 }
+
+/** Takes back the "done" of a change that turned out not to be saved. Those of other changes stay. */
+export const takeBackDone = (said?: Said) => said?.forEach((id) => toast.dismiss(id));
 
 /** Whether something this person made was not taken. */
 const notTaken = (merges: Merged[]) => merges.some((merge) => merge.clash || merge.refused.length > 0);
 
 /** Tells the person where the merged copy is not what they made. */
-function tellMerged(merges: Merged[], then: string) {
-  if (notTaken(merges)) takeBackDone();
+function tellMerged(merges: Merged[], then: string, said?: Said) {
+  if (notTaken(merges)) takeBackDone(said);
   if (merges.some((merge) => merge.clash)) toast.error(`Someone else changed this just now. ${then}`);
   for (const why of merges.flatMap((merge) => merge.refused)) toast.error(`${why} ${then}`, STAYS);
   for (const { from, to } of merges.flatMap((merge) => merge.renumberings)) toast.warning(`${from} was already taken. Yours is now ${to}.`, STAYS);
@@ -356,7 +362,7 @@ export function explain(error: unknown) {
  * other pages left unsaved. When someone else saved first it reads their copy and tries again. `then`
  * says what the user sees after a clash. True once the server has it all.
  */
-async function send(name: string, value: string | null, then?: string): Promise<boolean> {
+async function send(name: string, value: string | null, then?: string, said?: Said): Promise<boolean> {
   noticeSent(name);
   const mine = value === null ? null : parsed(value);
   const was = base.get(name);
@@ -386,7 +392,7 @@ async function send(name: string, value: string | null, then?: string): Promise<
       }
       // What was not taken goes off the screen too, once what was changed there meanwhile is saved.
       if (!then && notTaken(merges) && screens.has(name)) behind.add(name);
-      tellMerged(merges, then ?? (behind.has(name) ? "Showing the latest." : "Reload to see the latest."));
+      tellMerged(merges, then ?? (behind.has(name) ? "Showing the latest." : "Reload to see the latest."), said);
       // The server's copy has others' changes too, and keeps a customer's erased details out.
       putCopy(name, server.get(name)?.data);
       late.delete(name);
@@ -417,16 +423,16 @@ async function send(name: string, value: string | null, then?: string): Promise<
 function flush(name: string) {
   const entry = queued.get(name);
   queued.delete(name);
-  if (entry) void enqueue(name, () => entry.value);
+  if (entry) void enqueue(name, () => entry.value, undefined, entry.said);
 }
 
-function enqueue(name: string, value: () => string | null, then?: string): Promise<boolean> {
+function enqueue(name: string, value: () => string | null, then?: string, said?: Said): Promise<boolean> {
   // Wait for any in-flight send to finish before starting the next one.
   const previous = inflight.get(name) ?? Promise.resolve();
   waiting.set(name, (waiting.get(name) ?? 0) + 1);
   const next = previous.then(() => {
     waiting.set(name, waiting.get(name)! - 1);
-    return closed || assumed ? false : send(name, value(), then);
+    return closed || assumed ? false : send(name, value(), then, said);
   });
   inflight.set(name, next);
   return next.finally(() => { if (inflight.get(name) === next) inflight.delete(name); });
@@ -439,7 +445,7 @@ export async function sendUnsaved(all = false) {
     if (entry) clearTimeout(entry.timer);
     queued.delete(name);
     if (!mayWrite(granted, name) || !(entry || inflight.has(name) || unsaved(name).length)) return;
-    await enqueue(name, () => entry?.value ?? keeping.get(name)?.value ?? null);
+    await enqueue(name, () => entry?.value ?? keeping.get(name)?.value ?? null, undefined, entry?.said);
   }));
 }
 
@@ -472,7 +478,7 @@ function shown(name: string, copy: StoreCopy): string | null {
   if (theirs) base.set(name, theirs);
   if (!mine) return theirs && JSON.stringify(theirs);
   const merge = theirs ? mergeCopies(name, was, mine, theirs) : null;
-  if (merge) tellMerged([merge], "Showing the latest.");
+  if (merge) tellMerged([merge], "Showing the latest.", queued.get(name)?.said);
   if (merge && !merge.changed) {
     clearTimeout(queued.get(name)?.timer);
     queued.delete(name);
@@ -548,7 +554,7 @@ async function load(name: string): Promise<string | null> {
       // Without room in the browser this is the only copy, so it goes once it is sent.
       if (keeping.has(name)) queued.delete(name);
       return mine ?? (left ? null : JSON.stringify(cached));
-    }, "Showing the latest.");
+    }, "Showing the latest.", queued.get(name)?.said);
     // A save that hangs does not keep the store shut: it opens with what is being saved.
     await inTime(sending, OPEN_MS).catch(() => late.add(name));
     const latest = server.get(name)?.data ?? null;
@@ -639,6 +645,8 @@ export const workspaceStorage: StateStorage = {
 /** Keeps this screen's changes and sends them in a moment, or once their store has opened. */
 function waitToSend(name: string, value: string) {
   clearTimeout(queued.get(name)?.timer);
-  queued.set(name, { value, timer: loaded.has(name) ? setTimeout(() => flush(name), DEBOUNCE_MS) : undefined });
+  const said = queued.get(name)?.said ?? new Set();
+  noteDone(said);
+  queued.set(name, { value, said, timer: loaded.has(name) ? setTimeout(() => flush(name), DEBOUNCE_MS) : undefined });
   keep(name, value);
 }

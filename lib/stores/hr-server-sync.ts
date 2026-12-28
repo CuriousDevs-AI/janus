@@ -13,7 +13,7 @@ import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { canonical, mergeCopies } from "@/lib/stores/merge-copies";
-import { explain, takeBackDone, tellWaiting, unreachable } from "@/lib/stores/workspace-storage";
+import { explain, noteDone, type Said, takeBackDone, tellWaiting, unreachable } from "@/lib/stores/workspace-storage";
 
 /**
  * HR records live on the server (/v1/hr/records), which decides what each person may see and
@@ -156,8 +156,10 @@ const bindingOf = (id: string) => BINDINGS.find((binding) => id.startsWith(`${bi
 const keyOf = (id: string) => id.slice(id.indexOf(":") + 1);
 /** The record whose queue a change waits in. */
 const lineOf = (id: string) => `${PARENT_KIND[bindingOf(id).kind] ?? bindingOf(id).kind}:${keyOf(id)}`;
-const clashed = () => {
-  takeBackDone();
+/** The "done" messages of each change on its way. */
+const announced = new Map<string, Said>();
+const clashed = (said?: Said) => {
+  takeBackDone(said);
   toast.error("Someone else changed this just now. Showing the latest.");
 };
 
@@ -166,6 +168,7 @@ const keepPending = () => !owner || keepHrEdits(owner, pending.size ? Object.fro
 /** The change is over: the server has it (`saved`), or it was refused. */
 function settle(id: string, saved: boolean) {
   pending.delete(id);
+  announced.delete(id);
   keepPending();
   const then = onTaken.get(id) ?? [];
   onTaken.delete(id);
@@ -195,7 +198,7 @@ function rebase(id: string, edit: Edit, now: ServerRecord | undefined): "taken" 
   // Lists kept as one setting, as the holidays are: what others added or removed stays, with this change on top.
   if (!setting || !now || !edit.was || !Array.isArray(now.data.value) || !Array.isArray(edit.data?.value)) return "lost";
   const merge = mergeCopies("", edit.was, edit.data!, now.data);
-  if (merge.clash) clashed();
+  if (merge.clash) clashed(announced.get(id));
   Object.assign(edit, { data: merge.data, was: now.data, version: now.version });
   return merge.changed ? "send" : "taken";
 }
@@ -210,8 +213,8 @@ function apply(result: Records) {
     if (queue.has(lineOf(id))) continue; // on its way: its answer decides
     const left = rebase(id, edit, recordIn(result, id));
     if (left === "send") again.push(id);
-    else settle(id, left === "taken");
-    if (left === "lost") clashed();
+    if (left === "lost") clashed(announced.get(id));
+    if (left !== "send") settle(id, left === "taken");
   }
   known.clear();
   applying = true;
@@ -392,11 +395,11 @@ function failed(id: string, error: unknown): false {
     tellWaiting(keepPending());
     retryLater();
   } else {
+    takeBackDone(announced.get(id));
     settle(id, false);
     refused.add(id);
     // One action can change several records: it is told once.
     const text = `Your change was not saved. ${errorText(error)}`;
-    if (!toast.getToasts().some((shown) => shown.id === text)) takeBackDone();
     toast.error(text, { id: text });
     void pull().catch(() => undefined);
   }
@@ -448,8 +451,9 @@ async function save(id: string): Promise<boolean> {
       return failed(id, error);
     }
     if (left === "send") continue;
+    const said = announced.get(id);
     settle(id, left === "taken");
-    if (left === "lost") clashed();
+    if (left === "lost") clashed(said);
     void pull().catch(() => undefined);
     return left === "taken";
   }
@@ -473,6 +477,8 @@ function change(id: string, data: Item | null) {
   const before = pending.get(id);
   const { version, was } = before ?? { version: had ? had.version : 0, was: had && (had.version === null || Array.isArray((data as Item | null)?.value)) ? (JSON.parse(had.json) as Item) : undefined };
   refused.delete(id);
+  if (!announced.has(id)) announced.set(id, new Set());
+  noteDone(announced.get(id)!);
   pending.set(id, { data, version, was });
   keepPending();
   if (data) known.set(id, { version: had ? had.version : 0, json: JSON.stringify(data) });
