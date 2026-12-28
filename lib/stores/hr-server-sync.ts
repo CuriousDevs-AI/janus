@@ -13,7 +13,7 @@ import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { canonical, mergeCopies } from "@/lib/stores/merge-copies";
-import { explain, tellWaiting, unreachable } from "@/lib/stores/workspace-storage";
+import { explain, takeBackDone, tellWaiting, unreachable } from "@/lib/stores/workspace-storage";
 
 /**
  * HR records live on the server (/v1/hr/records), which decides what each person may see and
@@ -156,7 +156,10 @@ const bindingOf = (id: string) => BINDINGS.find((binding) => id.startsWith(`${bi
 const keyOf = (id: string) => id.slice(id.indexOf(":") + 1);
 /** The record whose queue a change waits in. */
 const lineOf = (id: string) => `${PARENT_KIND[bindingOf(id).kind] ?? bindingOf(id).kind}:${keyOf(id)}`;
-const clashed = () => toast.error("Someone else changed this just now. Showing the latest.");
+const clashed = () => {
+  takeBackDone();
+  toast.error("Someone else changed this just now. Showing the latest.");
+};
 
 const keepPending = () => !owner || keepHrEdits(owner, pending.size ? Object.fromEntries(pending) : null);
 
@@ -387,6 +390,7 @@ function failed(id: string, error: unknown): false {
     retryLater();
   } else {
     settle(id, false);
+    takeBackDone();
     toast.error(`Your change was not saved. ${errorText(error)}`);
     void pull().catch(() => undefined);
   }

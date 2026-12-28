@@ -321,8 +321,17 @@ function read(name: string): Promise<ServerCopy> {
 /** Whether Janus gave no answer of its own: asking again later can help. */
 export const unreachable = (error: unknown) => !(error instanceof APIError) || [0, 408, 429].includes(error.status) || error.status >= 500;
 
+/** Takes back the "done" still on screen for a change that turned out not to be saved. */
+export function takeBackDone() {
+  for (const shown of toast.getToasts()) if ("type" in shown && shown.type === "success") toast.dismiss(shown.id);
+}
+
+/** Whether something this person made was not taken. */
+const notTaken = (merges: Merged[]) => merges.some((merge) => merge.clash || merge.refused.length > 0);
+
 /** Tells the person where the merged copy is not what they made. */
 function tellMerged(merges: Merged[], then: string) {
+  if (notTaken(merges)) takeBackDone();
   if (merges.some((merge) => merge.clash)) toast.error(`Someone else changed this just now. ${then}`);
   for (const why of merges.flatMap((merge) => merge.refused)) toast.error(`${why} ${then}`, STAYS);
   for (const { from, to } of merges.flatMap((merge) => merge.renumberings)) toast.warning(`${from} was already taken. Yours is now ${to}.`, STAYS);
@@ -341,7 +350,7 @@ export function explain(error: unknown) {
  * other pages left unsaved. When someone else saved first it reads their copy and tries again. `then`
  * says what the user sees after a clash. True once the server has it all.
  */
-async function send(name: string, value: string | null, then = "Reload to see the latest."): Promise<boolean> {
+async function send(name: string, value: string | null, then?: string): Promise<boolean> {
   noticeSent(name);
   const mine = value === null ? null : parsed(value);
   const was = base.get(name);
@@ -369,7 +378,9 @@ async function send(name: string, value: string | null, then = "Reload to see th
           continue;
         }
       }
-      tellMerged(merges, then);
+      // What was not taken goes off the screen too, unless something else was changed there meanwhile.
+      const refresh = !then && notTaken(merges) && screens.has(name) && !queued.has(name);
+      tellMerged(merges, then ?? (refresh ? "Showing the latest." : "Reload to see the latest."));
       // The server's copy has others' changes too, and keeps a customer's erased details out.
       putCopy(name, server.get(name)?.data);
       late.delete(name);
@@ -383,6 +394,10 @@ async function send(name: string, value: string | null, then = "Reload to see th
       letGo(name);
       if (next !== undefined) keep(name, next);
       if (numbers.length) screens.get(name)?.renumber(numbers);
+      if (refresh) {
+        answers.set(name, Promise.resolve(server.get(name)!));
+        screens.get(name)?.reopen();
+      }
       return true;
     }
   } catch (error) {
