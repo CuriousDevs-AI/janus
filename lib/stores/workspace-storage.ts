@@ -298,6 +298,10 @@ export const storeOpened = (store: { persist: { hasHydrated: () => boolean; onFi
   const stop = store.persist.onFinishHydration(() => { stop(); resolve(); });
 });
 
+/** How many saves of a store wait for an earlier one, and the stores whose screen shows what was not taken. */
+const waiting = new Map<string, number>();
+const behind = new Set<string>();
+
 const MAX_TRIES = 5;
 /** A store's address, saying which company and person this page is for. A server from before this ignores it. */
 function address(name: string) {
@@ -323,7 +327,9 @@ export const unreachable = (error: unknown) => !(error instanceof APIError) || [
 
 /** Takes back the "done" still on screen for a change that turned out not to be saved. */
 export function takeBackDone() {
-  for (const shown of toast.getToasts()) if ("type" in shown && shown.type === "success") toast.dismiss(shown.id);
+  // The newest only: an earlier one is about something that was saved.
+  const done = toast.getToasts().filter((shown) => "type" in shown && shown.type === "success").sort((a, b) => Number(b.id) - Number(a.id))[0];
+  if (done) toast.dismiss(done.id);
 }
 
 /** Whether something this person made was not taken. */
@@ -378,9 +384,9 @@ async function send(name: string, value: string | null, then?: string): Promise<
           continue;
         }
       }
-      // What was not taken goes off the screen too, unless something else was changed there meanwhile.
-      const refresh = !then && notTaken(merges) && screens.has(name) && !queued.has(name);
-      tellMerged(merges, then ?? (refresh ? "Showing the latest." : "Reload to see the latest."));
+      // What was not taken goes off the screen too, once what was changed there meanwhile is saved.
+      if (!then && notTaken(merges) && screens.has(name)) behind.add(name);
+      tellMerged(merges, then ?? (behind.has(name) ? "Showing the latest." : "Reload to see the latest."));
       // The server's copy has others' changes too, and keeps a customer's erased details out.
       putCopy(name, server.get(name)?.data);
       late.delete(name);
@@ -394,7 +400,8 @@ async function send(name: string, value: string | null, then?: string): Promise<
       letGo(name);
       if (next !== undefined) keep(name, next);
       if (numbers.length) screens.get(name)?.renumber(numbers);
-      if (refresh) {
+      if (behind.has(name) && !queued.has(name) && !waiting.get(name)) {
+        behind.delete(name);
         answers.set(name, Promise.resolve(server.get(name)!));
         screens.get(name)?.reopen();
       }
@@ -416,7 +423,11 @@ function flush(name: string) {
 function enqueue(name: string, value: () => string | null, then?: string): Promise<boolean> {
   // Wait for any in-flight send to finish before starting the next one.
   const previous = inflight.get(name) ?? Promise.resolve();
-  const next = previous.then(() => (closed || assumed ? false : send(name, value(), then)));
+  waiting.set(name, (waiting.get(name) ?? 0) + 1);
+  const next = previous.then(() => {
+    waiting.set(name, waiting.get(name)! - 1);
+    return closed || assumed ? false : send(name, value(), then);
+  });
   inflight.set(name, next);
   return next.finally(() => { if (inflight.get(name) === next) inflight.delete(name); });
 }

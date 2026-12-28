@@ -337,7 +337,7 @@ async function load() {
     const upload: Record<string, unknown[]> = {};
     for (const binding of BINDINGS) {
       if ((result.records[binding.kind] ?? []).some((record) => owns(binding, record.key))) continue;
-      const local = toRecords(binding, (binding.store.getState() as Record<string, unknown>)[binding.field]);
+      const local = toRecords(binding, (binding.store.getState() as Record<string, unknown>)[binding.field]).filter((record) => !refused.has(`${binding.kind}:${record.id}`));
       if (local.length) upload[binding.kind] = [...(upload[binding.kind] ?? []), ...local];
     }
     if (Object.keys(upload).length) {
@@ -381,6 +381,9 @@ export async function whenSaved(kind: string, id: string, then: () => void) {
   else if (pending.has(record)) onTaken.set(record, [...(onTaken.get(record) ?? []), then]);
 }
 
+/** What the server refused: it is still on screen until the records are read again, but never uploaded. */
+const refused = new Set<string>();
+
 /** A save did not go through. One the server never judged is kept, any other is over. */
 function failed(id: string, error: unknown): false {
   const moved = error instanceof APIError && (error.status === 401 || error.code === "session_moved");
@@ -390,8 +393,11 @@ function failed(id: string, error: unknown): false {
     retryLater();
   } else {
     settle(id, false);
-    takeBackDone();
-    toast.error(`Your change was not saved. ${errorText(error)}`);
+    refused.add(id);
+    // One action can change several records: it is told once.
+    const text = `Your change was not saved. ${errorText(error)}`;
+    if (!toast.getToasts().some((shown) => shown.id === text)) takeBackDone();
+    toast.error(text, { id: text });
     void pull().catch(() => undefined);
   }
   return false;
@@ -466,6 +472,7 @@ function change(id: string, data: Item | null) {
   const had = known.get(id);
   const before = pending.get(id);
   const { version, was } = before ?? { version: had ? had.version : 0, was: had && (had.version === null || Array.isArray((data as Item | null)?.value)) ? (JSON.parse(had.json) as Item) : undefined };
+  refused.delete(id);
   pending.set(id, { data, version, was });
   keepPending();
   if (data) known.set(id, { version: had ? had.version : 0, json: JSON.stringify(data) });
