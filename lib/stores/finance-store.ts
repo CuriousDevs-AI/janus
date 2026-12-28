@@ -19,6 +19,7 @@ import { api } from "@/lib/api/client";
 import { todayIso } from "@/lib/today";
 import { formatDate, formatMoney } from "@/lib/format";
 import type { RecurringInvoice } from "@/lib/finance/recurring-invoices";
+import { type DebitNote, type FixedAsset, type JournalEntry, journalProblem, type PaymentReminder } from "@/lib/finance/ledger-records";
 
 /**
  * Finance & Accounting (phase 1): invoices with GST split, payments, credit notes,
@@ -38,6 +39,8 @@ export interface Payment { id: string; amount: number; method: "UPI" | "Bank tra
 export interface Invoice {
   id: string; number: string; customer: string; customerCompany: string; date: string; dueDate: string;
   sameState: boolean; lines: InvoiceLine[]; payments: Payment[]; createdBy: string; cancelled?: boolean; dealId?: string;
+  /** The CRM customer it is for, when it was made for one. */
+  customerId?: string;
   /** The server's total, in rupees, which the amount due is worked from, so no paise are left over. */
   serverTotal?: number;
   /** The server's taxable value and tax, in rupees (equal CGST and SGST halves per line). */
@@ -175,6 +178,10 @@ interface FinanceState {
   customers: CustomerMaster[];
   quotations: Quotation[];
   recurringInvoices: RecurringInvoice[];
+  fixedAssets: FixedAsset[];
+  debitNotes: DebitNote[];
+  journalEntries: JournalEntry[];
+  paymentReminders: PaymentReminder[];
   paymentVouchers: PaymentVoucher[];
   receiptVouchers: ReceiptVoucher[];
   contraEntries: ContraEntry[];
@@ -198,6 +205,14 @@ interface FinanceState {
   markQuotationInvoiced: (id: string, invoice: { id: string; number: string }) => void;
   /** Adds the schedule, or replaces the one with its id. */
   saveRecurringInvoice: (schedule: RecurringInvoice) => void;
+  addFixedAsset: (input: Omit<FixedAsset, "id" | "addedBy">, by: string) => string | null;
+  raiseDebitNote: (input: Pick<DebitNote, "billId" | "amount" | "reason">, by: string) => string | null;
+  /** Someone other than who raised it. */
+  approveDebitNote: (id: string, by: string) => string | null;
+  postJournalEntry: (input: Pick<JournalEntry, "date" | "narration" | "lines">, by: string) => string | null;
+  /** Posts the same entry the other way round, today; the first one stays, marked as reversed. */
+  reverseJournalEntry: (id: string, by: string) => string | null;
+  recordReminder: (input: Pick<PaymentReminder, "invoiceId" | "method" | "note">, by: string) => string | null;
   addPaymentVoucher: (input: Omit<PaymentVoucher, "id" | "number" | "createdBy">, by: string) => string | null;
   addReceiptVoucher: (input: Omit<ReceiptVoucher, "id" | "number" | "createdBy">, by: string) => string | null;
   addContraEntry: (input: Omit<ContraEntry, "id" | "number" | "createdBy">, by: string) => string | null;
@@ -215,8 +230,8 @@ interface FinanceState {
 }
 
 const today = todayIso();
-type FinanceSeed = Pick<FinanceState, "invoices" | "creditNotes" | "budgetLines" | "fundRequests" | "draws" | "bills" | "bankEntries" | "openingCash" | "bankLines" | "closeReviews" | "expenses" | "pettyCashTopUps" | "accounts" | "costCenters" | "vendors" | "customers" | "quotations" | "recurringInvoices" | "paymentVouchers" | "receiptVouchers" | "contraEntries" | "advancePayments" | "eInvoiceStatuses" | "tdsDeposits" | "currencyRates" | "fyClosings">;
-const emptyFinance = (): FinanceSeed => ({ invoices: [], creditNotes: [], budgetLines: [], fundRequests: [], draws: [], bills: [], bankEntries: [], openingCash: 0, bankLines: [], closeReviews: [], expenses: [], pettyCashTopUps: [], accounts: [], costCenters: [], vendors: [], customers: [], quotations: [], recurringInvoices: [], paymentVouchers: [], receiptVouchers: [], contraEntries: [], advancePayments: [], eInvoiceStatuses: [], tdsDeposits: [], currencyRates: [], fyClosings: [] });
+type FinanceSeed = Pick<FinanceState, "invoices" | "creditNotes" | "budgetLines" | "fundRequests" | "draws" | "bills" | "bankEntries" | "openingCash" | "bankLines" | "closeReviews" | "expenses" | "pettyCashTopUps" | "accounts" | "costCenters" | "vendors" | "customers" | "quotations" | "recurringInvoices" | "fixedAssets" | "debitNotes" | "journalEntries" | "paymentReminders" | "paymentVouchers" | "receiptVouchers" | "contraEntries" | "advancePayments" | "eInvoiceStatuses" | "tdsDeposits" | "currencyRates" | "fyClosings">;
+const emptyFinance = (): FinanceSeed => ({ invoices: [], creditNotes: [], budgetLines: [], fundRequests: [], draws: [], bills: [], bankEntries: [], openingCash: 0, bankLines: [], closeReviews: [], expenses: [], pettyCashTopUps: [], accounts: [], costCenters: [], vendors: [], customers: [], quotations: [], recurringInvoices: [], fixedAssets: [], debitNotes: [], journalEntries: [], paymentReminders: [], paymentVouchers: [], receiptVouchers: [], contraEntries: [], advancePayments: [], eInvoiceStatuses: [], tdsDeposits: [], currencyRates: [], fyClosings: [] });
 
 export const useFinanceStore = create<FinanceState>()(
   persist(
@@ -529,6 +544,10 @@ export const useFinanceStore = create<FinanceState>()(
       customers: emptyFinance().customers,
       quotations: emptyFinance().quotations,
       recurringInvoices: emptyFinance().recurringInvoices,
+      fixedAssets: emptyFinance().fixedAssets,
+      debitNotes: emptyFinance().debitNotes,
+      journalEntries: emptyFinance().journalEntries,
+      paymentReminders: emptyFinance().paymentReminders,
       paymentVouchers: emptyFinance().paymentVouchers,
       receiptVouchers: emptyFinance().receiptVouchers,
       contraEntries: emptyFinance().contraEntries,
@@ -608,6 +627,68 @@ export const useFinanceStore = create<FinanceState>()(
       },
       markQuotationInvoiced: (id, invoice) => set((state) => ({ quotations: state.quotations.map((q) => q.id === id ? { ...q, status: "invoiced" as const, invoice } : q) })),
       saveRecurringInvoice: (schedule) => set((state) => ({ recurringInvoices: state.recurringInvoices.some((r) => r.id === schedule.id) ? state.recurringInvoices.map((r) => r.id === schedule.id ? schedule : r) : [schedule, ...state.recurringInvoices] })),
+      addFixedAsset: (input, by) => {
+        const asset: FixedAsset = { ...input, name: input.name.trim(), notes: input.notes.trim(), id: newId("fa"), addedBy: by };
+        if (asset.name.length < 2) return "Enter the asset's name.";
+        if (!asset.purchaseDate) return "Enter the purchase date.";
+        if (!(asset.cost > 0)) return "Enter what it cost.";
+        if (!(asset.usefulLifeYears >= 1)) return "Useful life is one year or more.";
+        if (!(asset.salvageValue >= 0 && asset.salvageValue < asset.cost)) return "Salvage value must be less than the cost.";
+        set((state) => ({ fixedAssets: [asset, ...state.fixedAssets], trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Added fixed asset ${asset.name}: ${storeMoney(asset.cost)}`)) }));
+        return null;
+      },
+      raiseDebitNote: (input, by) => {
+        const bill = get().bills.find((b) => b.id === input.billId);
+        if (!bill) return "Choose the bill it is against.";
+        if (!(input.amount > 0)) return "Enter a positive amount.";
+        if (input.amount > bill.amount + (bill.gst ?? 0)) return `${bill.number} is for less than that.`;
+        if (input.reason.trim().length < 3) return "Say why it is raised.";
+        const date = todayIso();
+        const locked = periodLockProblem(date);
+        if (locked) return locked;
+        const number = nextNumber("DN", get().debitNotes, date);
+        const note: DebitNote = { id: newId("dn"), number, billId: bill.id, amount: input.amount, reason: input.reason.trim(), date, status: "pending", raisedBy: by, approvedBy: null };
+        set((state) => ({ debitNotes: [note, ...state.debitNotes], trail: withTrail(state.trail, trailEntry("finance", date, by, `Raised debit note ${number}: ${storeMoney(note.amount)} against ${bill.number}`)) }));
+        return null;
+      },
+      approveDebitNote: (id, by) => {
+        const note = get().debitNotes.find((n) => n.id === id);
+        if (!note) return "Debit note not found.";
+        if (note.status !== "pending") return `${note.number} is already ${note.status}.`;
+        if (note.raisedBy === by) return "Someone other than who raised it must approve it.";
+        set((state) => ({ debitNotes: state.debitNotes.map((n) => n.id === id ? { ...n, status: "approved" as const, approvedBy: by } : n), trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Approved debit note ${note.number}: ${storeMoney(note.amount)}`)) }));
+        return null;
+      },
+      postJournalEntry: (input, by) => {
+        if (!input.date) return "Enter the date.";
+        if (input.narration.trim().length < 3) return "Say what the entry is for.";
+        const problem = journalProblem(input.lines) ?? periodLockProblem(input.date);
+        if (problem) return problem;
+        const number = nextNumber("JV", get().journalEntries, input.date);
+        const entry: JournalEntry = { id: newId("je"), number, date: input.date, narration: input.narration.trim(), lines: input.lines.filter((line) => line.debit || line.credit), createdBy: by, reversed: false };
+        set((state) => ({ journalEntries: [entry, ...state.journalEntries], trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Posted journal entry ${number}: ${storeMoney(entry.lines.reduce((sum, line) => sum + line.debit, 0))}`)) }));
+        return null;
+      },
+      reverseJournalEntry: (id, by) => {
+        const entry = get().journalEntries.find((e) => e.id === id);
+        if (!entry) return "Journal entry not found.";
+        if (entry.reversed) return `${entry.number} is already reversed.`;
+        const date = todayIso();
+        const locked = periodLockProblem(date);
+        if (locked) return locked;
+        const number = nextNumber("JV", get().journalEntries, date);
+        const reversal: JournalEntry = { id: newId("je"), number, date, narration: `Reversal of ${entry.number}: ${entry.narration}`, lines: entry.lines.map((line) => ({ account: line.account, debit: line.credit, credit: line.debit })), createdBy: by, reversed: false, reversalOf: entry.id };
+        set((state) => ({ journalEntries: [reversal, ...state.journalEntries.map((e) => e.id === id ? { ...e, reversed: true } : e)], trail: withTrail(state.trail, trailEntry("finance", date, by, `Reversed journal entry ${entry.number} as ${number}`)) }));
+        return null;
+      },
+      recordReminder: (input, by) => {
+        const invoice = get().invoices.find((i) => i.id === input.invoiceId);
+        if (!invoice) return "Invoice not found.";
+        if (input.note.trim().length < 3) return "Say what was agreed.";
+        const reminder: PaymentReminder = { id: newId("pr"), invoiceId: invoice.id, customer: invoice.customer, ...(invoice.customerId && { customerId: invoice.customerId }), sentAt: todayIso(), method: input.method, note: input.note.trim(), by };
+        set((state) => ({ paymentReminders: [reminder, ...state.paymentReminders], trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Recorded a payment follow-up on ${invoice.number}`)) }));
+        return null;
+      },
       addPaymentVoucher: (input, by) => {
         if (input.paidTo.trim().length < 2) return "Enter who was paid.";
         if (!(input.amount > 0)) return "Enter a positive amount.";
@@ -703,7 +784,7 @@ export const useFinanceStore = create<FinanceState>()(
       // store (synced as the company's workspace state), so the saved copy is kept, less any demo records.
       return mergeServerOwned<FinanceState>(["invoices", "creditNotes", "budgetLines", "fundRequests", "bills"])(persisted, current);
     },
-    partialize: (state) => ({ invoices: state.invoices, creditNotes: state.creditNotes, budgetLines: state.budgetLines, fundRequests: state.fundRequests, draws: state.draws, bills: state.bills, plans: state.plans, bankEntries: state.bankEntries, openingCash: state.openingCash, shareCapital: state.shareCapital, bankLines: state.bankLines, closeReviews: state.closeReviews, expenses: state.expenses, pettyCashTopUps: state.pettyCashTopUps, trail: state.trail, accounts: state.accounts, costCenters: state.costCenters, vendors: state.vendors, customers: state.customers, quotations: state.quotations, recurringInvoices: state.recurringInvoices, paymentVouchers: state.paymentVouchers, receiptVouchers: state.receiptVouchers, contraEntries: state.contraEntries, advancePayments: state.advancePayments, eInvoiceStatuses: state.eInvoiceStatuses, tdsDeposits: state.tdsDeposits, currencyRates: state.currencyRates, fyClosings: state.fyClosings }) },
+    partialize: (state) => ({ invoices: state.invoices, creditNotes: state.creditNotes, budgetLines: state.budgetLines, fundRequests: state.fundRequests, draws: state.draws, bills: state.bills, plans: state.plans, bankEntries: state.bankEntries, openingCash: state.openingCash, shareCapital: state.shareCapital, bankLines: state.bankLines, closeReviews: state.closeReviews, expenses: state.expenses, pettyCashTopUps: state.pettyCashTopUps, trail: state.trail, accounts: state.accounts, costCenters: state.costCenters, vendors: state.vendors, customers: state.customers, quotations: state.quotations, recurringInvoices: state.recurringInvoices, fixedAssets: state.fixedAssets, debitNotes: state.debitNotes, journalEntries: state.journalEntries, paymentReminders: state.paymentReminders, paymentVouchers: state.paymentVouchers, receiptVouchers: state.receiptVouchers, contraEntries: state.contraEntries, advancePayments: state.advancePayments, eInvoiceStatuses: state.eInvoiceStatuses, tdsDeposits: state.tdsDeposits, currencyRates: state.currencyRates, fyClosings: state.fyClosings }) },
   ),
 );
 

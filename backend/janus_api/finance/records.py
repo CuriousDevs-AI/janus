@@ -136,6 +136,8 @@ class InvoiceOut(BaseModel):
     customer: str
     customer_company: str
     deal_ref: str | None
+    # The CRM customer it is for.
+    contact_id: int | None = None
     invoice_date: date
     due_date: date
     same_state: bool
@@ -252,6 +254,7 @@ async def _invoice_out(db: Db, row: FinanceInvoice) -> InvoiceOut:
         customer=row.customer,
         customer_company=row.customer_company,
         deal_ref=row.deal_ref,
+        contact_id=row.contact_id,
         invoice_date=row.invoice_date,
         due_date=row.due_date,
         same_state=row.same_state,
@@ -480,6 +483,7 @@ async def invoice_page(
                 customer=row.customer,
                 customer_company=row.customer_company,
                 deal_ref=row.deal_ref,
+                contact_id=row.contact_id,
                 invoice_date=row.invoice_date,
                 due_date=row.due_date,
                 same_state=row.same_state,

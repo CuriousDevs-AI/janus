@@ -27,7 +27,7 @@ const MIRRORED: Record<string, string[]> = {
 
 /** Lists whose numbers this browser gives (lib/stores/numbering.ts); every other number is the server's. */
 const NUMBERED: Record<string, string[]> = {
-  "janus.finance.v1": ["quotations", "paymentVouchers", "receiptVouchers", "contraEntries"],
+  "janus.finance.v1": ["quotations", "paymentVouchers", "receiptVouchers", "contraEntries", "debitNotes", "journalEntries"],
   "janus.it.v1": ["incidents", "helpdesk", "softwareRequests", "problems"],
 };
 
@@ -35,6 +35,7 @@ const NUMBERED: Record<string, string[]> = {
 const ONE_PER: Record<string, Record<string, { of: (row: Row) => unknown; why: (row: Row) => string }>> = {
   "janus.renewals.v1": { renewals: { of: (row) => row.customerId, why: (row) => `${row.customerName} already has a renewal, so the second one was not added.` } },
   "janus.finance.v1": {
+    journalEntries: { of: (row) => row.reversalOf, why: () => "Someone else just reversed that journal entry, so yours was not added." },
     eInvoiceStatuses: { of: (row) => row.recordedBy && row.irn, why: () => "This IRN was just recorded on another invoice, so yours was not saved." },
     tdsDeposits: {
       of: (row) => [row.month, row.section, row.depositDate, row.bsrCode, row.challanNo].join("|"),
@@ -204,18 +205,20 @@ export function mergeCopies(store: string, base: StoreCopy, mine: Row, server: S
     // New rows stay at the end of the list they were put at.
     const top = [...here.keys()].findIndex((key) => there.has(key));
     const fresh = only.map(([, row]) => row).filter((row): row is Row => isRow(row) && !before.has(rowKey(name, row)));
+    // A row that will be refused needs no new number.
+    const refusable = new Set(fresh.filter(second));
     const news = new Map<unknown, unknown>();
     if (NUMBERED[store]?.includes(name)) {
       const rows = [...now, ...fresh].filter(isRow);
       const taken = new Set(now.filter(isRow).map((row) => row.number));
-      for (const row of fresh.filter(({ number }) => taken.has(number)).sort((a, b) => String(a.number).localeCompare(String(b.number)))) {
+      for (const row of fresh.filter((row) => taken.has(row.number) && !refusable.has(row)).sort((a, b) => String(a.number).localeCompare(String(b.number)))) {
         const change = { id: String(row.id), from: String(row.number), to: renumbered(String(row.number), rows), lines: {} };
         rows.push({ number: change.to });
         renumberings.push(change);
         news.set(row, { ...row, number: change.to });
       }
     }
-    for (const row of fresh.filter(second)) {
+    for (const row of refusable) {
       refuse(row);
       news.set(row, undefined);
     }

@@ -112,6 +112,9 @@ STORES: dict[str, dict[str, Listed]] = {
         "recurringInvoices": Listed(
             {}, ("customer",), mentions=("customerCompany", "item"), typed=("customer",)
         ),
+        "paymentReminders": Listed(
+            CUSTOMER, ("customer",), mentions=("note",), typed=("customer",)
+        ),
     },
 }
 # The lists whose names a store's trail repeats ("Created project …"), and the field it repeats.

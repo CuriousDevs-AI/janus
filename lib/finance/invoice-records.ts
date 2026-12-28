@@ -36,6 +36,7 @@ interface ServerInvoice {
   customer: string;
   customer_company: string;
   deal_ref: string | null;
+  contact_id?: number | null;
   invoice_date: string;
   due_date: string;
   same_state: boolean;
@@ -62,6 +63,7 @@ const toInvoice = (row: ServerInvoice): Invoice => ({
   customer: row.customer,
   customerCompany: row.customer_company,
   dealId: row.deal_ref ?? undefined,
+  customerId: row.contact_id ? String(row.contact_id) : undefined,
   date: row.invoice_date,
   dueDate: row.due_date,
   sameState: row.same_state,

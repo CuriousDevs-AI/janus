@@ -146,6 +146,13 @@ def _stores(hers: str, twins: str) -> dict[str, dict[str, Any]]:
                         "Drew ₹1,000 from Ops for Project: Second kitchen",
                     ),
                 ),
+                "paymentReminders": both(
+                    id=("pr-1", "pr-9"),
+                    invoiceId=("i-1", "i-2"),
+                    customerId=(hers, twins),
+                    customer=(called, "Second Traders"),
+                    note=(f"{called} pays on Friday", "Second Traders pays on Friday"),
+                ),
                 "openingCash": 5000,
             },
         },
@@ -344,10 +351,10 @@ async def test_an_erasure_clears_the_screens_saved_copies_and_an_open_browser_ca
     )
     export = await client.get(f"/v1/privacy/requests/{access['id']}/export", headers=owner.headers)
     held = export.json()["data"]["workspaceRecords"]
-    assert {"kept_in": "renewals", "customerName": "Kavya Shahqa"} in held and len(held) == 11
+    assert {"kept_in": "renewals", "customerName": "Kavya Shahqa"} in held and len(held) == 12
 
     counted = await _erase(client, owner, hers, "kavya@example.in")
-    assert counted["workspace_records"] == 11 and counted["support_tickets"] == 1
+    assert counted["workspace_records"] == 12 and counted["support_tickets"] == 1
     cleared = {key: await _read(client, owner, key) for key in old}
     for key, now in cleared.items():
         her_rows, other_rows = _split(now["data"])

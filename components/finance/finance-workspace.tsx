@@ -29,6 +29,7 @@ import { NO_SECTION, challanRows } from "@/lib/finance/government-numbers";
 import { periodLockProblem, usePeriodLockStore } from "@/lib/stores/period-lock-store";
 import { customerRecord } from "@/lib/finance/place-of-supply";
 import { PERIOD_MONTHS, followingDate, isExample, withExamples, type Frequency, type RecurringInvoice } from "@/lib/finance/recurring-invoices";
+import { EXAMPLE_ASSETS, EXAMPLE_DEBIT_NOTES, EXAMPLE_JOURNAL, EXAMPLE_REMINDERS, besideExamples, isExampleRecord, journalProblem, type FixedAsset, type JournalLine } from "@/lib/finance/ledger-records";
 import { addDays } from "@/lib/stores/projects-store";
 import { monthEnd, monthEndChecks } from "@/lib/finance/month-end";
 import { EXPENSE_CATEGORIES, gstSummary, pettyCashBalance } from "@/lib/stores/finance-store";
@@ -132,14 +133,14 @@ export function FinanceWorkspace() {
         {view === "hr-costs" && <PayrollHrCostsView />}
         {view === "income" && <IncomeView />}
         {view === "tds" && <TdsComplianceView me={me} />}
-        {view === "fixed-assets" && <FixedAssetsView />}
+        {view === "fixed-assets" && <FixedAssetsView me={me} />}
         {view === "debit-notes" && <DebitNotesView me={me} />}
         {view === "trial-balance" && <TrialBalanceView />}
         {view === "journal-entries" && <JournalEntriesView me={me} />}
         {view === "ratios" && <FinancialRatiosView />}
         {view === "party-ledger" && <PartyLedgerView />}
         {view === "recurring-invoices" && <RecurringInvoicesView me={me} />}
-        {view === "payment-reminders" && <PaymentRemindersView />}
+        {view === "payment-reminders" && <PaymentRemindersView me={me} />}
         {view === "chart-of-accounts" && <ChartOfAccountsView me={me} />}
         {view === "cost-centers" && <CostCentersView me={me} />}
         {view === "vendor-master" && <VendorMasterView me={me} />}
@@ -1237,18 +1238,12 @@ function TdsComplianceView({ me }: { me: string }) {
 }
 
 /** Fixed assets: capital items with their purchase cost, depreciation schedule and current book value. */
-function FixedAssetsView() {
-  type DepMethod = "SLM" | "WDV";
-  interface FixedAsset { id: string; name: string; category: string; purchaseDate: string; cost: number; usefulLifeYears: number; depMethod: DepMethod; salvageValue: number; notes: string }
+function FixedAssetsView({ me }: { me: string }) {
   const today = todayIso();
-
-  const [assets, setAssets] = React.useState<FixedAsset[]>([
-    { id: "fa-1", name: "Office furniture (desks & chairs)", category: "Furniture & fittings", purchaseDate: "2025-04-01", cost: 420000, usefulLifeYears: 10, depMethod: "SLM", salvageValue: 42000, notes: "Head office, 2nd floor" },
-    { id: "fa-2", name: "Dell PowerEdge server", category: "Plant & machinery", purchaseDate: "2025-07-15", cost: 350000, usefulLifeYears: 6, depMethod: "WDV", salvageValue: 35000, notes: "On-prem server rack" },
-    { id: "fa-3", name: "Air conditioning system", category: "Plant & machinery", purchaseDate: "2026-01-10", cost: 180000, usefulLifeYears: 10, depMethod: "SLM", salvageValue: 18000, notes: "" },
-    { id: "fa-4", name: "Company vehicle (Innova)", category: "Vehicles", purchaseDate: "2025-10-01", cost: 1850000, usefulLifeYears: 8, depMethod: "WDV", salvageValue: 185000, notes: "Company transport" },
-    { id: "fa-5", name: "Leasehold improvements", category: "Building", purchaseDate: "2025-04-01", cost: 650000, usefulLifeYears: 5, depMethod: "SLM", salvageValue: 0, notes: "Office fit-out" },
-  ]);
+  const canEdit = can(useSession(), "billing:manage");
+  const own = useFinanceStore((state) => state.fixedAssets);
+  const add = useFinanceStore((state) => state.addFixedAsset);
+  const { shown, counted: assets } = besideExamples(own, EXAMPLE_ASSETS);
   const [adding, setAdding] = React.useState(false);
 
   function bookValue(a: FixedAsset): number {
@@ -1305,18 +1300,18 @@ function FixedAssetsView() {
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
           <CardTitle className="text-base">Fixed asset register</CardTitle>
-          <Button size="sm" onClick={() => setAdding(true)}>Add asset</Button>
+          {canEdit && <Button size="sm" onClick={() => setAdding(true)}>Add asset</Button>}
         </CardHeader>
         <CardContent className="overflow-x-auto p-0">
           <table className="w-full min-w-[800px] text-sm">
             <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">Asset</th><th className="px-4 py-2">Category</th><th className="px-4 py-2">Purchased</th><th className="px-4 py-2 text-right">Cost</th><th className="px-4 py-2">Method</th><th className="px-4 py-2 text-right">Book value</th><th className="px-4 py-2 text-right">Depreciation</th><th className="px-4 py-2 text-right">Life left</th></tr></thead>
             <tbody>
-              {assets.map((a) => {
+              {shown.map((a) => {
                 const bv = bookValue(a);
                 const ageYears = (Date.parse(today) - Date.parse(a.purchaseDate)) / (365.25 * 86400000);
                 const lifeLeft = Math.max(0, a.usefulLifeYears - ageYears);
                 return <tr key={a.id} className="border-b border-border last:border-0">
-                  <td className="px-4 py-3"><p className="font-medium">{a.name}</p>{a.notes && <p className="text-xs text-muted-foreground">{a.notes}</p>}</td>
+                  <td className="px-4 py-3"><p className="font-medium">{a.name}</p>{a.notes && <p className="text-xs text-muted-foreground">{a.notes}</p>}{isExampleRecord(a) && <Badge variant="neutral" className="mt-1">Example</Badge>}</td>
                   <td className="px-4 py-3">{a.category}</td>
                   <td className="px-4 py-3 text-muted-foreground">{a.purchaseDate}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{money(a.cost)}</td>
@@ -1327,7 +1322,7 @@ function FixedAssetsView() {
                 </tr>;
               })}
             </tbody>
-            <tfoot><tr className="border-t border-border bg-surface-2 text-sm font-semibold"><td className="px-4 py-2" colSpan={3}>Total</td><td className="px-4 py-2 text-right tabular-nums">{money(totalCost)}</td><td /><td className="px-4 py-2 text-right tabular-nums">{money(totalBv)}</td><td className="px-4 py-2 text-right tabular-nums">{money(totalDep)}</td><td /></tr></tfoot>
+            <tfoot><tr className="border-t border-border bg-surface-2 text-sm font-semibold"><td className="px-4 py-2" colSpan={3}>{own.length ? "Total, without the examples" : "Total"}</td><td className="px-4 py-2 text-right tabular-nums">{money(totalCost)}</td><td /><td className="px-4 py-2 text-right tabular-nums">{money(totalBv)}</td><td className="px-4 py-2 text-right tabular-nums">{money(totalDep)}</td><td /></tr></tfoot>
           </table>
         </CardContent>
       </Card>
@@ -1349,13 +1344,13 @@ function FixedAssetsView() {
           })}
         </CardContent>
       </Card>
-      {adding && <FixedAssetDialog onClose={() => setAdding(false)} onAdd={(a) => { setAssets((prev) => [a, ...prev]); toast.success(`${a.name} added to register`); setAdding(false); }} />}
+      {adding && <FixedAssetDialog onClose={() => setAdding(false)} onAdd={(a) => { const problem = add(a, me); if (problem) { toast.error(problem); return; } toast.success(`${a.name} added to register`); setAdding(false); }} />}
       <Card><CardContent className="p-4 text-sm text-muted-foreground"><p>Depreciation is calculated from the purchase date. SLM (Straight Line) spreads the cost evenly; WDV (Written Down Value) charges more in earlier years, as allowed under the Income Tax Act. Salvage value is the estimated residual at the end of the asset&apos;s useful life. IT assets (laptops, monitors) are tracked in the IT workspace.</p></CardContent></Card>
     </>
   );
 }
 
-function FixedAssetDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (a: { id: string; name: string; category: string; purchaseDate: string; cost: number; usefulLifeYears: number; depMethod: "SLM" | "WDV"; salvageValue: number; notes: string }) => void }) {
+function FixedAssetDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (a: Omit<FixedAsset, "id" | "addedBy">) => void }) {
   const [name, setName] = React.useState("");
   const [category, setCategory] = React.useState("Furniture & fittings");
   const [purchaseDate, setPurchaseDate] = React.useState(todayIso());
@@ -1379,7 +1374,7 @@ function FixedAssetDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (a: 
           <div className="flex flex-col gap-1.5"><Label htmlFor="fa-salvage">Salvage value (₹)</Label><Input id="fa-salvage" type="number" min={0} value={salvage} onChange={(e) => setSalvage(e.target.value)} placeholder="0" /></div>
           <div className="flex flex-col gap-1.5 sm:col-span-2"><Label htmlFor="fa-notes">Notes</Label><Input id="fa-notes" value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
         </div>
-        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={name.trim().length < 2 || !(Number(cost) > 0)} onClick={() => onAdd({ id: `fa-${crypto.randomUUID().slice(0, 8)}`, name: name.trim(), category, purchaseDate, cost: Number(cost), usefulLifeYears: Number(life) || 10, depMethod: method, salvageValue: Number(salvage) || 0, notes: notes.trim() })}>Add asset</Button></DialogFooter>
+        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={name.trim().length < 2 || !(Number(cost) > 0)} onClick={() => onAdd({ name: name.trim(), category, purchaseDate, cost: Number(cost), usefulLifeYears: Number(life) || 10, depMethod: method, salvageValue: Number(salvage) || 0, notes: notes.trim() })}>Add asset</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -1388,26 +1383,25 @@ function FixedAssetDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (a: 
 /** Debit notes: adjustments to vendor bills (counterpart of customer credit notes). */
 function DebitNotesView({ me }: { me: string }) {
   const bills = useFinanceStore((state) => state.bills);
-  type DebitNoteStatus = "pending" | "approved" | "rejected";
-  interface DebitNote { id: string; number: string; billId: string; amount: number; reason: string; date: string; status: DebitNoteStatus; raisedBy: string; approvedBy: string | null }
-  const [notes, setNotes] = React.useState<DebitNote[]>([
-    { id: "dn-1", number: "DN-001", billId: bills[0]?.id ?? "", amount: 15000, reason: "Short delivery — 3 cartons missing from consignment", date: "2026-11-05", status: "approved", raisedBy: me, approvedBy: "Finance Manager" },
-    { id: "dn-2", number: "DN-002", billId: bills[1]?.id ?? "", amount: 8500, reason: "Damaged goods — defective material returned", date: "2026-11-12", status: "pending", raisedBy: me, approvedBy: null },
-  ]);
+  const canEdit = can(useSession(), "billing:manage");
+  const own = useFinanceStore((state) => state.debitNotes);
+  const raise = useFinanceStore((state) => state.raiseDebitNote);
+  const approveNote = useFinanceStore((state) => state.approveDebitNote);
+  const { shown, counted: notes } = besideExamples(own, EXAMPLE_DEBIT_NOTES);
   const [billId, setBillId] = React.useState("");
   const [amount, setAmount] = React.useState("");
   const [reason, setReason] = React.useState("");
 
   function create() {
-    if (!billId || !(Number(amount) > 0) || reason.trim().length < 3) return;
-    const num = `DN-${String(notes.length + 1).padStart(3, "0")}`;
-    setNotes((prev) => [...prev, { id: `dn-${crypto.randomUUID().slice(0, 8)}`, number: num, billId, amount: Number(amount), reason: reason.trim(), date: todayIso(), status: "pending", raisedBy: me, approvedBy: null }]);
-    toast.success(`Debit note ${num} raised`);
+    const problem = raise({ billId, amount: Number(amount), reason }, me);
+    if (problem) { toast.error(problem); return; }
+    toast.success("Debit note raised");
     setBillId(""); setAmount(""); setReason("");
   }
   function approve(id: string) {
-    setNotes((prev) => prev.map((n) => n.id === id ? { ...n, status: "approved" as DebitNoteStatus, approvedBy: me } : n));
-    toast.success("Debit note approved");
+    const problem = approveNote(id, me);
+    if (problem) toast.error(problem);
+    else toast.success("Debit note approved");
   }
 
   const totalPending = notes.filter((n) => n.status === "pending").reduce((s, n) => s + n.amount, 0);
@@ -1429,7 +1423,7 @@ function DebitNotesView({ me }: { me: string }) {
             <div className="flex flex-col gap-1.5"><Label htmlFor="dn-amount">Amount (₹)</Label><Input id="dn-amount" type="number" min={0} value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="dn-reason">Reason</Label><Input id="dn-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Short delivery" /></div>
           </div>
-          <Button className="w-fit" disabled={!billId || !(Number(amount) > 0) || reason.trim().length < 3} onClick={create}>Raise debit note</Button>
+          <Button className="w-fit" disabled={!canEdit || !billId || !(Number(amount) > 0) || reason.trim().length < 3} onClick={create}>Raise debit note</Button>
         </CardContent>
       </Card>
       <Card>
@@ -1437,17 +1431,16 @@ function DebitNotesView({ me }: { me: string }) {
           <table className="w-full min-w-[640px] text-sm">
             <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">Debit note</th><th className="px-4 py-2">Against bill</th><th className="px-4 py-2">Reason</th><th className="px-4 py-2 text-right">Amount</th><th className="px-4 py-2">Date</th><th className="px-4 py-2">Status</th><th className="px-4 py-2" /></tr></thead>
             <tbody>
-              {notes.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-muted-foreground">No debit notes yet.</td></tr> : null}
-              {notes.map((n) => {
+              {shown.map((n) => {
                 const bill = bills.find((b) => b.id === n.billId);
                 return <tr key={n.id} className="border-b border-border last:border-0">
-                  <td className="px-4 py-3 font-medium">{n.number}</td>
+                  <td className="px-4 py-3 font-medium">{n.number}{isExampleRecord(n) && <Badge variant="neutral" className="ml-2">Example</Badge>}</td>
                   <td className="px-4 py-3">{bill ? `${bill.number} · ${bill.vendor}` : "—"}</td>
                   <td className="px-4 py-3 text-muted-foreground">{n.reason}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{money(n.amount)}</td>
                   <td className="px-4 py-3 text-muted-foreground">{n.date}</td>
                   <td className="px-4 py-3"><Badge variant={n.status === "approved" ? "success" : n.status === "rejected" ? "danger" : "warning"}>{n.status}</Badge>{n.approvedBy ? <span className="block text-xs text-muted-foreground">by {n.approvedBy}</span> : null}</td>
-                  <td className="px-4 py-3">{n.status === "pending" && n.raisedBy !== me ? <Button size="sm" variant="secondary" onClick={() => approve(n.id)}>Approve</Button> : n.status === "pending" ? <span className="text-xs text-muted-foreground">Raised by you</span> : null}</td>
+                  <td className="px-4 py-3">{isExampleRecord(n) ? null : n.status === "pending" && n.raisedBy !== me ? canEdit && <Button size="sm" variant="secondary" onClick={() => approve(n.id)}>Approve</Button> : n.status === "pending" ? <span className="text-xs text-muted-foreground">Raised by you</span> : null}</td>
                 </tr>;
               })}
             </tbody>
@@ -1528,13 +1521,11 @@ function TrialBalanceView() {
 
 /** Journal entries: manual double-entry bookkeeping adjustments — provisions, year-end, corrections, opening balances. */
 function JournalEntriesView({ me }: { me: string }) {
-  interface JournalLine { account: string; debit: number; credit: number }
-  interface JournalEntry { id: string; number: string; date: string; narration: string; lines: JournalLine[]; createdBy: string; reversed: boolean }
-  const [entries, setEntries] = React.useState<JournalEntry[]>([
-    { id: "je-1", number: "JV-001", date: "2026-04-01", narration: "Opening balance — sundry debtors from previous year", lines: [{ account: "Trade receivables", debit: 125000, credit: 0 }, { account: "Reserves & surplus", debit: 0, credit: 125000 }], createdBy: me, reversed: false },
-    { id: "je-2", number: "JV-002", date: "2026-11-10", narration: "Provision for doubtful debts — 2% of receivables", lines: [{ account: "Bad debt expense", debit: 4500, credit: 0 }, { account: "Provision for doubtful debts", debit: 0, credit: 4500 }], createdBy: me, reversed: false },
-    { id: "je-3", number: "JV-003", date: "2026-11-15", narration: "Prepaid insurance — annual premium apportioned", lines: [{ account: "Insurance expense", debit: 12000, credit: 0 }, { account: "Prepaid insurance", debit: 0, credit: 12000 }], createdBy: me, reversed: false },
-  ]);
+  const canEdit = can(useSession(), "billing:manage");
+  const own = useFinanceStore((state) => state.journalEntries);
+  const post = useFinanceStore((state) => state.postJournalEntry);
+  const reverseEntry = useFinanceStore((state) => state.reverseJournalEntry);
+  const { shown, counted: entries } = besideExamples(own, EXAMPLE_JOURNAL);
   const [adding, setAdding] = React.useState(false);
   const [date, setDate] = React.useState(todayIso());
   const [narration, setNarration] = React.useState("");
@@ -1542,23 +1533,20 @@ function JournalEntriesView({ me }: { me: string }) {
   const accounts = ["Cash & bank", "Trade receivables", "Trade payables", "Inventory", "Share capital", "Reserves & surplus", "Sales revenue", "Cost of goods sold", "Operating expenses", "Payroll costs", "Bad debt expense", "Provision for doubtful debts", "Prepaid insurance", "Insurance expense", "Depreciation expense", "Accumulated depreciation", "Loan payable", "Interest expense", "TDS payable", "GST payable", "Advance from customers", "Security deposit"];
   const totalDebit = lines.reduce((s, l) => s + (l.debit || 0), 0);
   const totalCredit = lines.reduce((s, l) => s + (l.credit || 0), 0);
-  const balanced = Math.abs(totalDebit - totalCredit) < 0.01 && totalDebit > 0;
+  const problem = journalProblem(lines);
+  const balanced = !problem;
 
   function create() {
-    if (!balanced || narration.trim().length < 3) return;
-    const num = `JV-${String(entries.length + 1).padStart(3, "0")}`;
-    setEntries((prev) => [{ id: `je-${crypto.randomUUID().slice(0, 8)}`, number: num, date, narration: narration.trim(), lines: lines.filter((l) => l.account && (l.debit > 0 || l.credit > 0)), createdBy: me, reversed: false }, ...prev]);
-    toast.success(`Journal entry ${num} posted`);
+    const refused = post({ date, narration, lines }, me);
+    if (refused) { toast.error(refused); return; }
+    toast.success("Journal entry posted");
     setAdding(false); setNarration(""); setLines([{ account: "", debit: 0, credit: 0 }, { account: "", debit: 0, credit: 0 }]);
   }
 
   function reverse(id: string) {
-    const original = entries.find((e) => e.id === id);
-    if (!original || original.reversed) return;
-    const num = `JV-${String(entries.length + 1).padStart(3, "0")}`;
-    const reversedLines = original.lines.map((l) => ({ account: l.account, debit: l.credit, credit: l.debit }));
-    setEntries((prev) => [{ id: `je-${crypto.randomUUID().slice(0, 8)}`, number: num, date: todayIso(), narration: `Reversal of ${original.number}: ${original.narration}`, lines: reversedLines, createdBy: me, reversed: false }, ...prev.map((e) => e.id === id ? { ...e, reversed: true } : e)]);
-    toast.success(`${original.number} reversed as ${num}`);
+    const refused = reverseEntry(id, me);
+    if (refused) toast.error(refused);
+    else toast.success("Journal entry reversed");
   }
 
   return (
@@ -1571,23 +1559,22 @@ function JournalEntriesView({ me }: { me: string }) {
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
           <CardTitle className="text-base">Journal vouchers</CardTitle>
-          <Button size="sm" onClick={() => setAdding(true)}>New journal entry</Button>
+          {canEdit && <Button size="sm" onClick={() => setAdding(true)}>New journal entry</Button>}
         </CardHeader>
         <CardContent className="overflow-x-auto p-0">
           <table className="w-full min-w-[700px] text-sm">
             <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">No.</th><th className="px-4 py-2">Date</th><th className="px-4 py-2">Narration</th><th className="px-4 py-2">Accounts</th><th className="px-4 py-2 text-right">Debit</th><th className="px-4 py-2 text-right">Credit</th><th className="px-4 py-2" /></tr></thead>
             <tbody>
-              {entries.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-muted-foreground">No journal entries yet.</td></tr> : null}
-              {entries.map((e) => {
+              {shown.map((e) => {
                 const dr = e.lines.reduce((s, l) => s + l.debit, 0);
                 return <tr key={e.id} className={`border-b border-border last:border-0 ${e.reversed ? "opacity-50" : ""}`}>
-                  <td className="px-4 py-3 font-medium">{e.number}</td>
+                  <td className="px-4 py-3 font-medium">{e.number}{isExampleRecord(e) && <Badge variant="neutral" className="ml-2">Example</Badge>}</td>
                   <td className="px-4 py-3 text-muted-foreground">{e.date}</td>
                   <td className="px-4 py-3">{e.narration}</td>
                   <td className="px-4 py-3 text-xs text-muted-foreground">{e.lines.map((l) => `${l.account} (${l.debit ? "Dr" : "Cr"})`).join(", ")}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{money(dr)}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{money(dr)}</td>
-                  <td className="px-4 py-3">{e.reversed ? <Badge variant="neutral">Reversed</Badge> : <Button size="sm" variant="ghost" onClick={() => reverse(e.id)}>Reverse</Button>}</td>
+                  <td className="px-4 py-3">{e.reversed ? <Badge variant="neutral">Reversed</Badge> : canEdit && !isExampleRecord(e) && <Button size="sm" variant="ghost" onClick={() => reverse(e.id)}>Reverse</Button>}</td>
                 </tr>;
               })}
             </tbody>
@@ -1612,7 +1599,7 @@ function JournalEntriesView({ me }: { me: string }) {
             ))}
             <div className="flex items-center gap-3">
               <Button variant="secondary" size="sm" onClick={() => setLines((prev) => [...prev, { account: "", debit: 0, credit: 0 }])}>Add line</Button>
-              <span className={`text-sm tabular-nums ${balanced ? "text-success" : "text-warning"}`}>Dr {money(totalDebit)} · Cr {money(totalCredit)} {balanced ? "— balanced" : "— not balanced"}</span>
+              <span className={`text-sm tabular-nums ${balanced ? "text-success" : "text-warning"}`}>Dr {money(totalDebit)} · Cr {money(totalCredit)} {balanced ? "— balanced" : totalDebit || totalCredit ? `— ${problem}` : ""}</span>
             </div>
             <DialogFooter><Button variant="secondary" onClick={() => setAdding(false)}>Cancel</Button><Button disabled={!balanced || narration.trim().length < 3} onClick={create}>Post entry</Button></DialogFooter>
           </DialogContent>
@@ -1880,17 +1867,17 @@ function RecurringInvoicesView({ me }: { me: string }) {
   );
 }
 
-function PaymentRemindersView() {
+function PaymentRemindersView({ me }: { me: string }) {
   const invoices = useFinanceStore((state) => state.invoices);
   const creditNotes = useFinanceStore((state) => state.creditNotes);
   const live = invoices.filter((i) => !i.cancelled);
   const today = todayIso();
 
-  type Reminder = { invoiceId: string; sentAt: string; method: "email" | "phone" | "whatsapp"; note: string };
-  const [reminders, setReminders] = React.useState<Reminder[]>([
-    { invoiceId: live.find((i) => invoiceStatus(i, creditNotes) === "overdue")?.id ?? "", sentAt: "2026-11-10", method: "email", note: "First reminder — payment overdue by 15 days" },
-    { invoiceId: live.find((i) => invoiceStatus(i, creditNotes) === "overdue")?.id ?? "", sentAt: "2026-11-15", method: "phone", note: "Called accounts team, promised payment by Friday" },
-  ]);
+  const canEdit = can(useSession(), "billing:manage");
+  // Newest first.
+  const reminders = useFinanceStore((state) => state.paymentReminders);
+  const record = useFinanceStore((state) => state.recordReminder);
+  const { shown: history } = besideExamples(reminders, EXAMPLE_REMINDERS);
   type Show = "all" | "overdue" | "due-soon";
   const [show, setShow] = React.useState<Show>("overdue");
   const [recording, setRecording] = React.useState<string | null>(null);
@@ -1911,8 +1898,8 @@ function PaymentRemindersView() {
   const dueSoonTotal = dueSoon.reduce((s, i) => s + dueAmount(i, creditNotes), 0);
 
   function recordReminder(invoiceId: string) {
-    if (note.trim().length < 3) return;
-    setReminders((prev) => [...prev, { invoiceId, sentAt: today, method, note: note.trim() }]);
+    const problem = record({ invoiceId, method, note }, me);
+    if (problem) { toast.error(problem); return; }
     toast.success("Follow-up recorded");
     setRecording(null); setNote("");
   }
@@ -1936,7 +1923,7 @@ function PaymentRemindersView() {
             <tbody>
               {rows.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-muted-foreground">{show === "overdue" ? "No overdue invoices — well done!" : show === "due-soon" ? "Nothing due within the next 7 days." : "All invoices are paid."}</td></tr> : null}
               {rows.map((r) => {
-                const lastReminder = r.reminders.length > 0 ? r.reminders[r.reminders.length - 1] : null;
+                const lastReminder = r.reminders[0] ?? null;
                 return <React.Fragment key={r.invoice.id}>
                   <tr className="border-b border-border last:border-0">
                     <td className="px-4 py-3 font-medium">{r.invoice.number}</td>
@@ -1945,7 +1932,7 @@ function PaymentRemindersView() {
                     <td className="px-4 py-3 text-right tabular-nums font-medium">{money(r.due)}</td>
                     <td className="px-4 py-3"><Badge variant={urgency(r.days)}>{urgencyLabel(r.days)}</Badge></td>
                     <td className="px-4 py-3 text-xs text-muted-foreground">{lastReminder ? <><span className="capitalize">{lastReminder.method}</span> · {lastReminder.sentAt}<br />{lastReminder.note}</> : <span className="italic">No follow-up yet</span>}</td>
-                    <td className="px-4 py-3"><Button size="sm" variant="secondary" onClick={() => { setRecording(recording === r.invoice.id ? null : r.invoice.id); setNote(""); }}>{recording === r.invoice.id ? "Cancel" : "Log follow-up"}</Button></td>
+                    <td className="px-4 py-3">{canEdit && <Button size="sm" variant="secondary" onClick={() => { setRecording(recording === r.invoice.id ? null : r.invoice.id); setNote(""); }}>{recording === r.invoice.id ? "Cancel" : "Log follow-up"}</Button>}</td>
                   </tr>
                   {recording === r.invoice.id && <tr className="border-b border-border bg-surface-2"><td colSpan={7} className="px-4 py-3">
                     <div className="flex flex-wrap items-end gap-3">
@@ -1960,15 +1947,15 @@ function PaymentRemindersView() {
           </table>
         </CardContent>
       </Card>
-      {reminders.length > 0 && <Card>
+      {history.length > 0 && <Card>
         <CardHeader><CardTitle className="text-base">Follow-up history</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto p-0">
           <table className="w-full min-w-[500px] text-sm">
             <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">Invoice</th><th className="px-4 py-2">Date</th><th className="px-4 py-2">Method</th><th className="px-4 py-2">Note</th></tr></thead>
-            <tbody>{[...reminders].reverse().map((r, i) => {
+            <tbody>{history.map((r) => {
               const inv = invoices.find((inv) => inv.id === r.invoiceId);
-              return <tr key={i} className="border-b border-border last:border-0">
-                <td className="px-4 py-2 font-medium">{inv?.number ?? "—"}</td>
+              return <tr key={r.id} className="border-b border-border last:border-0">
+                <td className="px-4 py-2 font-medium">{inv?.number ?? (isExampleRecord(r) ? <Badge variant="neutral">Example</Badge> : "—")}</td>
                 <td className="px-4 py-2 text-muted-foreground">{r.sentAt}</td>
                 <td className="px-4 py-2"><Badge variant="neutral" className="capitalize">{r.method}</Badge></td>
                 <td className="px-4 py-2 text-muted-foreground">{r.note}</td>
