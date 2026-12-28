@@ -120,16 +120,22 @@ async def _context(
             .limit(limit)
         )
     ).all()
+    known = await _known(db, thread)
     lines = []
     for message, name in reversed(rows):
         who = "Customer" if message.direction == "inbound" else f"Business ({name or 'team'})"
         text = message.body or (f"[{message.kind}]" if message.media_id else "")
         if message.subject and message.kind == "email":
             text = f"Subject: {message.subject}\n{text}"
+        if hidden:
+            text = recognisable(text, *known)
         lines.append(f"{who}: {scrub_text(text, hidden)[:1500]}")
     channel = "email" if account and account.channel == "email" else "WhatsApp"
     transcript = "<conversation>\n" + "\n".join(lines)[-24000:] + "\n</conversation>"
-    return channel, scrub_text("\n".join(f for f in facts if f), hidden), transcript
+    about = "\n".join(f for f in facts if f)
+    if hidden:
+        about = recognisable(about, *known)
+    return channel, scrub_text(about, hidden), transcript
 
 
 async def _question(db: AsyncSession, thread: Conversation, hidden: frozenset[str]) -> str:
@@ -150,7 +156,10 @@ async def _question(db: AsyncSession, thread: Conversation, hidden: frozenset[st
     parts = [b for b in reversed(said) if b]
     if lead and lead.requirement:
         parts.append(lead.requirement)
-    return scrub_text(" ".join(parts), hidden)[:1500]
+    asked = " ".join(parts)
+    if hidden:
+        asked = recognisable(asked, *await _known(db, thread))
+    return scrub_text(asked, hidden)[:1500]
 
 
 def _product_lines(found: list[retrieve.Product]) -> tuple[list[str], list[Citation]]:
@@ -216,6 +225,8 @@ async def suggest_with_sources(
     match = list(SOURCES_LINE.finditer(text))
     named = match[-1].group(1) if match else text
     text = SOURCES_LINE.sub("", text).strip()
+    if hidden:
+        text = recognisable(text, *await _known(db, thread))
     used = set(re.findall(r"\b([SP]\d{1,2})\b", named))
     text = re.sub(r"\s*\[(?:[SP]\d{1,2}(?:,\s*)?)+\]", "", text).strip()
     sources = [r for r in [*refs, *product_refs] if r.ref in used]
@@ -225,46 +236,87 @@ async def suggest_with_sources(
 
 
 _FIGURE = re.compile(
-    r"(?<![\w₹.,-])(?P<mark>(?:₹|inr\b|rs\b\.?)\s*)?(?P<number>\d+(?:,\d+)*(?:\.\d+)?)"
-    r"(?:\s*(?P<unit>lakhs?|lacs?|crores?|cr|l|k)\b)?(?P<word>\s*(?:rupees?|inr|rs)\b)?",
+    r"(?<![\w₹.,-])(?P<mark>(?:₹|inr\b|rs\b\.?)\s*)?"
+    r"(?P<number>\d{1,3}(?:[ \u00a0\u202f]\d{2,3})+(?![\d,.])|\d+(?:,\d+)*(?:\.\d+)?)"
+    r"(?:\s*(?P<unit>lakhs?|lacs?|crores?|cr|l|k)\b)?"
+    r"(?P<word>\s*(?:(?:rupees?|inr|rs)\b|₹(?!\s*\d)))?(?!\w)",
     re.IGNORECASE,
 )
 _UNITS = {"l": 100_000, "c": 10_000_000, "k": 1000}
+_LAKH_AND = re.compile(
+    r"(?<![\w₹.,-])(\d+)\s*(?:lakhs?|lacs?)\s+(?:and\s+|aur\s+)?(\d{1,2})\s*(?:thousand|hazaa?r|k)\b",
+    re.IGNORECASE,
+)
 _VALUE_BEFORE = re.compile(
     r"\b(?:value|worth|amount|deal|priced?)(?:\s+(?:is|was|of|at))?\s*[:=]?\s*$", re.IGNORECASE
+)
+# A number that counts things, or names a document or a place, is not the deal's value.
+_COUNTS_AFTER = re.compile(
+    r"\s*(?:pieces?|pcs|units?|nos|kgs?|tonnes?|tons?|lit(?:re|er)s?|met(?:re|er)s?|sq\s?ft|boxes|box"
+    r"|sets?|rolls?|bags?|people|customers|followers|users)\b",
+    re.IGNORECASE,
+)
+_NAMES_BEFORE = re.compile(
+    r"\b(?:pin(?:\s?code)?|order|invoice|po|sku|ref|code|lead|quote)"
+    r"(?:\s*(?:no\b\.?|number\b|id\b|#|:))*\s*$",
+    re.IGNORECASE,
 )
 
 
 def recognisable(text: str, amount: Decimal | None, phone: str | None) -> str:
-    """A saved summary with the deal's value and the customer's phone written so that a reader
-    whose role hides them does not see them (`scrub_text` needs a ₹, and a phone's usual shape).
-    The model is asked to write them so, but may not. No number is changed, only its mark."""
+    """Words about a chat with the deal's value and the customer's phone written so that they are
+    hidden from whoever may not see them (`scrub_text` needs a ₹ before, and a phone's usual
+    shape). People, and the model, do not always write them so. No number is changed. An amount
+    all in words ("paune paanch lakh") is not found."""
+    value = amount or Decimal(0)
+
+    def together(found: re.Match[str]) -> str:
+        whole = int(found[1]) * 100_000 + int(found[2]) * 1000
+        return inr_exact(whole * 100) if value == whole else found[0]
 
     def marked(found: re.Match[str]) -> str:
         if found["mark"]:
             return found[0]
         unit = (found["unit"] or "").lower()
         size = _UNITS[unit[0]] if unit else 1
-        number = Decimal(found["number"].replace(",", ""))
+        written = re.sub(r"[ \u00a0\u202f]", ",", found["number"])
+        number = Decimal(written.replace(",", ""))
         # "4.8 lakh" stands for ₹4,75,000 too.
-        decimals = len(found["number"].partition(".")[2])
-        near = Decimal(size) / (2 * 10**decimals) if unit else Decimal(0)
-        deals = bool(amount) and abs(number * size - (amount or 0)) <= near
+        near = Decimal(size) / (2 * 10 ** len(written.partition(".")[2])) if unit else Decimal(0)
+        before, after = text[: found.start()], text[found.end() :]
         # A small number without a word may count something else ("500 chairs").
-        plain = not unit and not found["word"] and number < 10_000
-        if not found["word"] and not (
-            deals and (not plain or _VALUE_BEFORE.search(text[: found.start()]))
-        ):
+        clear = bool(unit) or number >= 10_000 or bool(_VALUE_BEFORE.search(before))
+        deals = value > 0 and abs(number * size - value) <= near and clear
+        if _COUNTS_AFTER.match(after) or _NAMES_BEFORE.search(before):
+            deals = False
+        if not (found["word"] or deals):
             return found[0]
         short = {"l": " lakh", "c": " crore", "k": "k"}[unit[0]] if unit else ""
-        return f"₹{found['number']}{short}"
+        return f"₹{written}{short}"
 
+    text = _LAKH_AND.sub(together, text)
     text = _FIGURE.sub(marked, text)
     digits = re.sub(r"\D", "", phone or "")[-10:]
     if len(digits) == 10:
-        split = r"[\s().-]*".join(digits)
-        text = re.sub(rf"(?<!\d)(?:\(?\+?91[\s().-]*|\(?0)?\(?{split}(?!\d)", phone or "", text)
+        gap = r"[\s()./\u2010-\u2015-]*"
+        split = gap.join(digits)
+        text = re.sub(rf"(?<!\d)(?:\(?\+?91{gap}|\(?0)?\(?{split}(?!\d)", phone or "", text)
     return text
+
+
+async def _known(db: AsyncSession, thread: Conversation) -> tuple[Decimal | None, str | None]:
+    """The deal's value and the customer's phone, to find them in what people and the AI write."""
+    amount = (
+        await db.scalar(
+            select(Deal.amount).where(
+                Deal.lead_id == thread.lead_id, Deal.tenant_id == thread.tenant_id
+            )
+        )
+        if thread.lead_id
+        else None
+    )
+    contact = await db.get(Contact, thread.contact_id)
+    return amount, contact.phone_e164 if contact else None
 
 
 async def summarize(db: AsyncSession, thread: Conversation, hidden: frozenset[str]) -> str:
@@ -279,10 +331,4 @@ async def summarize(db: AsyncSession, thread: Conversation, hidden: frozenset[st
         feature="chat_summary",
         max_tokens=350,
     )
-    amount = await db.scalar(
-        select(Deal.amount).where(
-            Deal.lead_id == thread.lead_id, Deal.tenant_id == thread.tenant_id
-        )
-    )
-    contact = await db.get(Contact, thread.contact_id)
-    return recognisable(result.text.strip(), amount, contact.phone_e164 if contact else None)
+    return recognisable(result.text.strip(), *await _known(db, thread))

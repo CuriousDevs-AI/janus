@@ -21,6 +21,12 @@ HIDDEN = frozenset({"amount", "phone", "email"})
         ("Rs. 4,75,000 and ₹4,75,000", "Rs. 4,75,000 and ₹4,75,000"),
         ("Call (98777) 77384 today", "Call +919877777384 today"),
         ("Call +91 98-77-77-73-84.", "Call +919877777384."),
+        ("Call 98777\u201177384 or mail", "Call +919877777384 or mail"),
+        ("Call 98777/77384", "Call +919877777384"),
+        ("poore 4,75,000 ₹ ke order ke liye", "poore ₹4,75,000 ke order ke liye"),
+        ("Deal value of 4 lakh 75 thousand", "Deal value of ₹4,75,000"),
+        ("Deal value 4\u202f75\u202f000", "Deal value ₹4,75,000"),
+        ("Order of 4 75 000", "Order of ₹4,75,000"),
     ],
 )
 def test_the_deals_value_and_the_phone_are_hidden_however_written(written: str, kept: str) -> None:
@@ -39,6 +45,10 @@ def test_the_deals_value_and_the_phone_are_hidden_however_written(written: str, 
         ("Budget not said; 2 lakh units a year.", "475000"),
         ("GST 18%, SKU A-475000, 10:30 am.", "475000"),
         ("Nothing about money.", None),
+        ("4,75,000 pieces a year, or 5 lakh pieces", "475000"),
+        ("Sells 4.8 lakh units to 475k followers", "475000"),
+        ("PIN 475000, Order 475000 placed, Invoice no. 475000, SKU 475000A", "475000"),
+        ("Price is for 500 pieces at 80", "500"),
     ],
 )
 def test_other_numbers_stay_as_written(text: str, amount: str | None) -> None:

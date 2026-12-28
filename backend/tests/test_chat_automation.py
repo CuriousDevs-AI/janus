@@ -401,7 +401,9 @@ async def test_ai_reads_the_chat_as_the_person_it_helps_does(
     )
     assert fact.status_code == 201, fact.text
 
-    await number.customer_says("919800001011", "Price of chairs? Mail buyer@example.org")
+    await number.customer_says(
+        "919800001011", "Price of chairs? 4,50,000 total. Mail buyer@example.org"
+    )
     # The number starts just before a long message is cut.
     await number.customer_says("919800001011", "x" * 1490 + " 98111 77704 is mine")
     chat = await number.chat(owner.headers, "919800001011")
@@ -435,7 +437,7 @@ async def test_ai_reads_the_chat_as_the_person_it_helps_does(
     ) -> SimpleNamespace:
         seen.append(system + turns[-1][1])
         # A summary may lose the ₹ it was given: the saved one hides it all the same.
-        value = "4,50,000.00 rupees" if kw["feature"] == "chat_summary" else "₹4,50,000.00"
+        value = "4,50,000.00 rupees" if kw["feature"] == "chat_summary" else "4,50,000 ₹"
         return SimpleNamespace(text=f"- Deal of {value}, ring 98111 77702")
 
     search = assist.retrieve.search
