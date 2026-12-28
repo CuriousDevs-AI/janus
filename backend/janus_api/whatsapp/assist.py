@@ -128,13 +128,13 @@ async def _context(
         if message.subject and message.kind == "email":
             text = f"Subject: {message.subject}\n{text}"
         if hidden:
-            text = recognisable(text, *known)
+            text = recognisable(text, *known, every=True)
         lines.append(f"{who}: {scrub_text(text, hidden)[:1500]}")
     channel = "email" if account and account.channel == "email" else "WhatsApp"
     transcript = "<conversation>\n" + "\n".join(lines)[-24000:] + "\n</conversation>"
     about = "\n".join(f for f in facts if f)
     if hidden:
-        about = recognisable(about, *known)
+        about = recognisable(about, *known, every=True)
     return channel, scrub_text(about, hidden), transcript
 
 
@@ -158,7 +158,7 @@ async def _question(db: AsyncSession, thread: Conversation, hidden: frozenset[st
         parts.append(lead.requirement)
     asked = " ".join(parts)
     if hidden:
-        asked = recognisable(asked, *await _known(db, thread))
+        asked = recognisable(asked, *await _known(db, thread), every=True)
     return scrub_text(asked, hidden)[:1500]
 
 
@@ -226,7 +226,7 @@ async def suggest_with_sources(
     named = match[-1].group(1) if match else text
     text = SOURCES_LINE.sub("", text).strip()
     if hidden:
-        text = recognisable(text, *await _known(db, thread))
+        text = recognisable(text, *await _known(db, thread), every=True)
     used = set(re.findall(r"\b([SP]\d{1,2})\b", named))
     text = re.sub(r"\s*\[(?:[SP]\d{1,2}(?:,\s*)?)+\]", "", text).strip()
     sources = [r for r in [*refs, *product_refs] if r.ref in used]
@@ -235,25 +235,29 @@ async def suggest_with_sources(
     return text, sources
 
 
+_MARK = r"(?:₹|inr\b|rs\b\.?)"
 _FIGURE = re.compile(
-    r"(?<![\w₹.,-])(?P<mark>(?:₹|inr\b|rs\b\.?)\s*)?"
-    r"(?P<number>\d{1,3}(?:[ \u00a0\u202f]\d{2,3})+(?![\d,.])|\d+(?:,\d+)*(?:\.\d+)?)"
-    r"(?:\s*(?P<unit>lakhs?|lacs?|crores?|cr|l|k)\b)?"
+    rf"(?<![\w₹.,-])(?P<mark>{_MARK}\s*)?(?P<number>\d+(?:,\d+)*(?:\.\d+)?)"
+    r"(?:\s*(?P<unit>lakh(?:s|on)?|lacs?|लाख|crores?|cr|l|k)\b)?"
     r"(?P<word>\s*(?:(?:rupees?|inr|rs)\b|₹(?!\s*\d)))?(?!\w)",
     re.IGNORECASE,
 )
-_UNITS = {"l": 100_000, "c": 10_000_000, "k": 1000}
+_UNITS = {"l": 100_000, "ल": 100_000, "c": 10_000_000, "k": 1000}
+# "4 75 000", and "4 lakh 75 thousand": one amount only when it is the deal's.
+_SPACED = re.compile(r"(?<![\w.,-])\d{1,3}(?:[ \u00a0\u202f]\d{2,3})+(?![\d,.]*\d)")
 _LAKH_AND = re.compile(
-    r"(?<![\w₹.,-])(\d+)\s*(?:lakhs?|lacs?)\s+(?:and\s+|aur\s+)?(\d{1,2})\s*(?:thousand|hazaa?r|k)\b",
+    rf"(?<![\w.,-])(?:{_MARK}\s*)?(\d+)\s*(?:lakhs?|lacs?|l)\s*,?\s*(?:and\s+|aur\s+)?"
+    r"(\d{1,2})(?:\s*(?:thousand|hazaa?r|k)|,000)\b",
     re.IGNORECASE,
 )
 _VALUE_BEFORE = re.compile(
     r"\b(?:value|worth|amount|deal|priced?)(?:\s+(?:is|was|of|at))?\s*[:=]?\s*$", re.IGNORECASE
 )
-# A number that counts things, or names a document or a place, is not the deal's value.
+# In a text everyone reads, a number that counts things or names a document or a place is not the
+# deal's value.
 _COUNTS_AFTER = re.compile(
-    r"\s*(?:pieces?|pcs|units?|nos|kgs?|tonnes?|tons?|lit(?:re|er)s?|met(?:re|er)s?|sq\s?ft|boxes|box"
-    r"|sets?|rolls?|bags?|people|customers|followers|users)\b",
+    r"\s*(?:pieces?|pcs|units?|nos|kgs?|tonnes?|tons?|lit(?:re|er)s?|met(?:re|er)s?|mtrs?|sq\s?ft"
+    r"|boxes|sets|rolls|bags|people|customers|followers|users)\b",
     re.IGNORECASE,
 )
 _NAMES_BEFORE = re.compile(
@@ -263,43 +267,56 @@ _NAMES_BEFORE = re.compile(
 )
 
 
-def recognisable(text: str, amount: Decimal | None, phone: str | None) -> str:
+def recognisable(
+    text: str, amount: Decimal | None, phone: str | None, *, every: bool = False
+) -> str:
     """Words about a chat with the deal's value and the customer's phone written so that they are
     hidden from whoever may not see them (`scrub_text` needs a ₹ before, and a phone's usual
-    shape). People, and the model, do not always write them so. No number is changed. An amount
-    all in words ("paune paanch lakh") is not found."""
+    shape). People, and the model, do not always write them so. No number is changed.
+
+    `every`: for the eyes of someone who may not see them (and the model answering them), any
+    number equal to the value counts, a quantity too: hiding one too many is the safe side. An
+    amount all in words ("paune paanch lakh") is not found."""
     value = amount or Decimal(0)
+
+    def joined(found: re.Match[str]) -> str:
+        whole = re.sub(r"\D", "", found[0])
+        return re.sub(r"\s", ",", found[0]) if value and Decimal(whole) == value else found[0]
 
     def together(found: re.Match[str]) -> str:
         whole = int(found[1]) * 100_000 + int(found[2]) * 1000
         return inr_exact(whole * 100) if value == whole else found[0]
 
-    def marked(found: re.Match[str]) -> str:
-        if found["mark"]:
-            return found[0]
+    def is_value(found: re.Match[str], whole: str) -> bool:
         unit = (found["unit"] or "").lower()
         size = _UNITS[unit[0]] if unit else 1
-        written = re.sub(r"[ \u00a0\u202f]", ",", found["number"])
-        number = Decimal(written.replace(",", ""))
+        number = Decimal(found["number"].replace(",", ""))
         # "4.8 lakh" stands for ₹4,75,000 too.
-        near = Decimal(size) / (2 * 10 ** len(written.partition(".")[2])) if unit else Decimal(0)
-        before, after = text[: found.start()], text[found.end() :]
+        decimals = len(found["number"].partition(".")[2])
+        near = Decimal(size) / (2 * 10**decimals) if unit else Decimal(0)
+        if value <= 0 or abs(number * size - value) > near:
+            return False
+        before, after = whole[: found.start()], whole[found.end() :]
         # A small number without a word may count something else ("500 chairs").
-        clear = bool(unit) or number >= 10_000 or bool(_VALUE_BEFORE.search(before))
-        deals = value > 0 and abs(number * size - value) <= near and clear
-        if _COUNTS_AFTER.match(after) or _NAMES_BEFORE.search(before):
-            deals = False
-        if not (found["word"] or deals):
-            return found[0]
-        short = {"l": " lakh", "c": " crore", "k": "k"}[unit[0]] if unit else ""
-        return f"₹{written}{short}"
+        if not unit and number < (1000 if every else 10_000) and not _VALUE_BEFORE.search(before):
+            return False
+        named = "," not in found["number"] and _NAMES_BEFORE.search(before)
+        return every or not (named or _COUNTS_AFTER.match(after))
 
-    text = _LAKH_AND.sub(together, text)
+    def marked(found: re.Match[str]) -> str:
+        if found["mark"] or not (found["word"] or is_value(found, text)):
+            return found[0]
+        unit = (found["unit"] or "").lower()
+        short = {"l": " lakh", "ल": " lakh", "c": " crore", "k": "k"}[unit[0]] if unit else ""
+        return f"₹{found['number']}{short}"
+
+    text = _LAKH_AND.sub(together, _SPACED.sub(joined, text))
     text = _FIGURE.sub(marked, text)
     digits = re.sub(r"\D", "", phone or "")[-10:]
     if len(digits) == 10:
-        gap = r"[\s()./\u2010-\u2015-]*"
-        split = gap.join(digits)
+        gap = r"[\s()./,\u200b\u2010-\u2015-]*"
+        # Each digit, in Hindi numerals too.
+        split = gap.join(f"[{d}{chr(0x966 + int(d))}]" for d in digits)
         text = re.sub(rf"(?<!\d)(?:\(?\+?91{gap}|\(?0)?\(?{split}(?!\d)", phone or "", text)
     return text
 
@@ -319,7 +336,10 @@ async def _known(db: AsyncSession, thread: Conversation) -> tuple[Decimal | None
     return amount, contact.phone_e164 if contact else None
 
 
-async def summarize(db: AsyncSession, thread: Conversation, hidden: frozenset[str]) -> str:
+async def summarize(
+    db: AsyncSession, thread: Conversation, hidden: frozenset[str], *, every: bool = False
+) -> str:
+    """A short summary; `every` when only the asker, who has fields hidden, reads it."""
     provider = await _provider(db)
     await check_chat_budget(db)
     _, facts, transcript = await _context(db, thread, hidden, limit=60)
@@ -331,4 +351,4 @@ async def summarize(db: AsyncSession, thread: Conversation, hidden: frozenset[st
         feature="chat_summary",
         max_tokens=350,
     )
-    return recognisable(result.text.strip(), *await _known(db, thread))
+    return recognisable(result.text.strip(), *await _known(db, thread), every=every)

@@ -189,7 +189,7 @@ async def ai_summary(conversation_id: Identifier, actor: Reader, db: Db) -> sche
     """A short summary of the chat for a hand-over (save it as a note if useful)."""
     thread = await service.get_conversation(db, actor, conversation_id)
     hidden = await service.hidden_from(db, actor)
-    text = await assist.summarize(db, thread, hidden)
+    text = await assist.summarize(db, thread, hidden, every=bool(hidden))
     return service.as_read(schemas.AiText(text=text), hidden)
 
 

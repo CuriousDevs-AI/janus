@@ -27,6 +27,12 @@ HIDDEN = frozenset({"amount", "phone", "email"})
         ("Deal value of 4 lakh 75 thousand", "Deal value of ₹4,75,000"),
         ("Deal value 4\u202f75\u202f000", "Deal value ₹4,75,000"),
         ("Order of 4 75 000", "Order of ₹4,75,000"),
+        ("poora order 4,75,000 ka hoga", "poora order ₹4,75,000 ka hoga"),
+        ("Rs. 4 75 000 final", "Rs. 4,75,000 final"),
+        ("₹4 lakh 75 thousand", "₹4,75,000"),
+        ("4L 75K, or 4 lakh 75,000", "₹4,75,000, or ₹4,75,000"),
+        ("4.75 lakhon ka", "₹4.75 lakh ka"),
+        ("Call ९८७७७ ७७३८४", "Call +919877777384"),
     ],
 )
 def test_the_deals_value_and_the_phone_are_hidden_however_written(written: str, kept: str) -> None:
@@ -49,10 +55,31 @@ def test_the_deals_value_and_the_phone_are_hidden_however_written(written: str, 
         ("Sells 4.8 lakh units to 475k followers", "475000"),
         ("PIN 475000, Order 475000 placed, Invoice no. 475000, SKU 475000A", "475000"),
         ("Price is for 500 pieces at 80", "500"),
+        ("MOQ 10 200 pieces, rack 25 500 deep, 4 lakh 80 thousand", "475000"),
     ],
 )
 def test_other_numbers_stay_as_written(text: str, amount: str | None) -> None:
     assert recognisable(text, Decimal(amount) if amount else None, None) == text
+
+
+def test_two_numbers_side_by_side_are_never_joined() -> None:
+    assert recognisable("MOQ 10 200 rupees", Decimal("475000"), None) == "MOQ 10 ₹200"
+    assert recognisable("Rack 25 500 rupees each", None, None) == "Rack 25 ₹500 each"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Order 475000 placed",
+        "4,75,000 sarees",
+        "4,75,000 pieces",
+        "PO 4,75,000 ka",
+        "4.8 lakh units",
+    ],
+)
+def test_for_someone_who_may_not_see_it_any_number_equal_to_the_value_is_hidden(text: str) -> None:
+    shown = scrub_text(recognisable(text, Decimal("475000"), None, every=True), HIDDEN)
+    assert "₹ (hidden)" in shown and not any(part in shown for part in ("75", "4.8"))
 
 
 def test_a_small_value_is_marked_where_it_is_named_as_the_value() -> None:
