@@ -25,7 +25,7 @@ from janus_api.ai import service as ai
 from janus_api.auth.models import User
 from janus_api.core.errors import ApiError
 from janus_api.core.money import inr_exact, rupees_to_paise
-from janus_api.crm.field_security import scrub_text
+from janus_api.crm.field_security import MONEY, scrub_text
 from janus_api.crm.models import Contact, Deal, Lead
 from janus_api.knowledge import retrieve
 from janus_api.knowledge.schemas import Citation
@@ -235,16 +235,18 @@ async def suggest_with_sources(
     return text, sources
 
 
-_MARK = r"(?:₹|inr\b|rs\b\.?)"
+_MARK = r"(?:₹|inr(?![a-z])|rs(?![a-z])\.?)"
 _FIGURE = re.compile(
-    rf"(?<![\w₹.,-])(?P<mark>{_MARK}\s*)?(?P<number>\d+(?:,\d+)*(?:\.\d+)?)"
+    # Also inside _italics_, and the end of a range ("10,00,000-12,35,000").
+    r"(?:(?<![^\W_])(?<![^\W_]_)(?<![₹.,-])|(?<=\d-)(?=\d+,\d))"
+    rf"(?P<mark>{_MARK}\s*)?(?P<number>\d+(?:,\d+)*(?:\.\d+)?)"
     r"(?:\s*(?P<unit>lakh(?:s|on)?|lacs?|लाख|crores?|cr|l|k)\b)?"
-    r"(?P<word>\s*(?:(?:rupees?|inr|rs)\b|₹(?!\s*\d)))?(?!\w)",
+    r"(?P<word>\s*(?:(?:rupees?|inr|rs)\b|₹(?!\s*\d)))?(?![^\W_])",
     re.IGNORECASE,
 )
 _UNITS = {"l": 100_000, "ल": 100_000, "c": 10_000_000, "k": 1000}
 # "4 75 000", and "4 lakh 75 thousand": one amount only when it is the deal's.
-_SPACED = re.compile(r"(?<![\w.,-])\d{1,3}(?:[ \u00a0\u202f]\d{2,3})+(?![\d,.]*\d)")
+_SPACED = re.compile(r"(?<![\w.,-])\d{1,4}(?:[ \u00a0\u202f.-]\d{2,3})+(?![\d,.]*\d)")
 _LAKH_AND = re.compile(
     rf"(?<![\w.,-])(?:{_MARK}\s*)?(\d+)\s*(?:lakhs?|lacs?|l)\s*,?\s*(?:and\s+|aur\s+)?"
     r"(\d{1,2})(?:\s*(?:thousand|hazaa?r|k)|,000)\b",
@@ -257,11 +259,11 @@ _VALUE_BEFORE = re.compile(
 # deal's value.
 _COUNTS_AFTER = re.compile(
     r"\s*(?:pieces?|pcs|units?|nos|kgs?|tonnes?|tons?|lit(?:re|er)s?|met(?:re|er)s?|mtrs?|sq\s?ft"
-    r"|boxes|sets|rolls|bags|people|customers|followers|users)\b",
+    r"|boxes|sets|rolls|bags|sarees?|suits?|shirts?|chairs?|people|customers|followers|users)\b",
     re.IGNORECASE,
 )
 _NAMES_BEFORE = re.compile(
-    r"\b(?:pin(?:\s?code)?|order|invoice|po|sku|ref|code|lead|quote)"
+    r"\b(?:pin(?:\s?code)?|order|invoice|po|sku|ref|code|lead|quote|challan|tracking|awb|account)"
     r"(?:\s*(?:no\b\.?|number\b|id\b|#|:))*\s*$",
     re.IGNORECASE,
 )
@@ -280,12 +282,16 @@ def recognisable(
     value = amount or Decimal(0)
 
     def joined(found: re.Match[str]) -> str:
-        whole = re.sub(r"\D", "", found[0])
-        return re.sub(r"\s", ",", found[0]) if value and Decimal(whole) == value else found[0]
+        whole = Decimal(re.sub(r"\D", "", found[0]))
+        # "475.000 kg" and "12-35-000" are not amounts in a text everyone reads.
+        if value <= 0 or whole != value or not (every or re.fullmatch(r"[\d\s]+", found[0])):
+            return found[0]
+        return re.sub(r"[\s.-]", ",", found[0])
 
     def together(found: re.Match[str]) -> str:
         whole = int(found[1]) * 100_000 + int(found[2]) * 1000
-        return inr_exact(whole * 100) if value == whole else found[0]
+        counts = not every and _COUNTS_AFTER.match(found.string, found.end())
+        return inr_exact(whole * 100) if value == whole and not counts else found[0]
 
     def is_value(found: re.Match[str], whole: str) -> bool:
         unit = (found["unit"] or "").lower()
@@ -296,15 +302,20 @@ def recognisable(
         near = Decimal(size) / (2 * 10**decimals) if unit else Decimal(0)
         if value <= 0 or abs(number * size - value) > near:
             return False
+        # "2 l" is litres.
+        if found["unit"] == "l" and not every:
+            return False
         before, after = whole[: found.start()], whole[found.end() :]
         # A small number without a word may count something else ("500 chairs").
-        if not unit and number < (1000 if every else 10_000) and not _VALUE_BEFORE.search(before):
+        small = not unit and not found["mark"] and number < (1000 if every else 10_000)
+        if small and not _VALUE_BEFORE.search(before):
             return False
         named = "," not in found["number"] and _NAMES_BEFORE.search(before)
         return every or not (named or _COUNTS_AFTER.match(after))
 
     def marked(found: re.Match[str]) -> str:
-        if found["mark"] or not (found["word"] or is_value(found, text)):
+        # What has a mark that `scrub_text` knows stays as written.
+        if MONEY.match(found[0]) or not (found["word"] or is_value(found, text)):
             return found[0]
         unit = (found["unit"] or "").lower()
         short = {"l": " lakh", "ल": " lakh", "c": " crore", "k": "k"}[unit[0]] if unit else ""
@@ -314,7 +325,7 @@ def recognisable(
     text = _FIGURE.sub(marked, text)
     digits = re.sub(r"\D", "", phone or "")[-10:]
     if len(digits) == 10:
-        gap = r"[\s()./,\u200b\u2010-\u2015-]*"
+        gap = r"[\W_]{0,5}"
         # Each digit, in Hindi numerals too.
         split = gap.join(f"[{d}{chr(0x966 + int(d))}]" for d in digits)
         text = re.sub(rf"(?<!\d)(?:\(?\+?91{gap}|\(?0)?\(?{split}(?!\d)", phone or "", text)

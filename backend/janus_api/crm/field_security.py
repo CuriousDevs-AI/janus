@@ -654,8 +654,9 @@ def _redact(data: Any, names: frozenset[str]) -> Any:
 
 
 # Figures that stand for a field in typed text (`scrub_text`).
-_MONEY = re.compile(
-    r"(?:₹\s?|\b[Ii][Nn][Rr]\s?|\bR[Ss]\.\s?|\bRs\s)-?\d+(?:,\d+)*(?:\.\d+)?"
+MONEY = re.compile(
+    r"(?:₹\s?|\b[Ii][Nn][Rr]\s?|\bR[Ss]\.\s?|\bRs\s|\bRs(?=\d)|\b[Rr][Ss]\s?(?=\d+,\d|\d{4}))"
+    r"-?\d+(?:,\d+)*(?:\.\d+)?"
     r"(?:\s?(?:[Ll]akhs?|[Cc]rores?|[Cc]r|L|K|k)\b)?"
 )
 # Ten digits from 6-9, unsplit or split by a space or hyphen only where people split a phone
@@ -680,7 +681,7 @@ HIDDEN_WORDS = {
     "owner": "(owner hidden)",
 }
 # The figures of a field found in any text.
-_IN_TEXT = {"amount": _MONEY, "phone": _PHONE, "email": _EMAIL, "gstin": _GSTIN}
+_IN_TEXT = {"amount": MONEY, "phone": _PHONE, "email": _EMAIL, "gstin": _GSTIN}
 # Numbers: not looked for inside a link.
 _NUMBERS = frozenset({"amount", "phone"})
 
@@ -688,8 +689,9 @@ _NUMBERS = frozenset({"amount", "phone"})
 def scrub_text(text: str, hidden: frozenset[str]) -> str:
     """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)".
 
-    An amount needs a currency mark before its number (₹, INR, "Rs." or "Rs " then digits), so
-    product codes like "RS-485" or "rs 232 adaptor" stay; a comma after it is the sentence's.
+    An amount needs a currency mark before its number (₹, INR, "Rs.", "Rs", or "rs"/"RS" before
+    four digits or a comma), so product codes like "RS-485", "RS485" or "rs 232 adaptor" stay;
+    a comma after it is the sentence's.
     A phone is an Indian mobile number: ten digits from 6-9, after +91, 91 or 0 or not, written
     unsplit or split by a space or hyphen in the shapes people write phones in: 5-5 ("98111
     77702"), 4-3-3 ("9811 177 702"), 3-3-4 ("981 117 7702"), 2-3-5 ("98-111-77702") and 2-4-4
@@ -717,7 +719,7 @@ def scrub_text(text: str, hidden: frozenset[str]) -> str:
 # "2 won (₹1.2L)", "₹4L open"); a clause ends at a sentence, a line, ";" or " · ".
 _CLAUSE = re.compile(r"((?<=[.!?])\s+(?=[^\d\s])|\n|;|\s·\s)")
 _ABOUT_DEALS = re.compile(
-    rf"\b(?:deals?|pipeline|won(?!['’])|wins?|weighted|forecast)\b|(?:{_MONEY.pattern})\s*open\b",
+    rf"\b(?:deals?|pipeline|won(?!['’])|wins?|weighted|forecast)\b|(?:{MONEY.pattern})\s*open\b",
     re.IGNORECASE,
 )
 

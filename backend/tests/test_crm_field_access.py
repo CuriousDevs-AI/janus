@@ -1265,6 +1265,8 @@ async def test_a_whatsapp_template_sent_back_as_shown_keeps_its_stored_text(
 READS = [
     ("RS-485 cable 200 m", "RS-485 cable 200 m"),
     ("rs 232 adaptor", "rs 232 adaptor"),
+    ("RS485 and RS232 ports", "RS485 and RS232 ports"),
+    ("Rs12,35,000, rs 1,200 or RS45000", "₹ (hidden), ₹ (hidden) or ₹ (hidden)"),
     ("HSN 52081190 cotton", "HSN 52081190 cotton"),
     ("Pin 560001, sizes 6 8 10 12 14 16", "Pin 560001, sizes 6 8 10 12 14 16"),
     ("Budget ₹2,50,000 or Rs. 3 lakh", "Budget ₹ (hidden) or ₹ (hidden)"),
