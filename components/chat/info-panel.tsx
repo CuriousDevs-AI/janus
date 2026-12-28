@@ -311,7 +311,7 @@ export function InfoPanel({
                 {formatCurrencyINR(Number(detail.data.deal.amount))} · {stageLabel(detail.data.deal.stage)}
               </Link>
             ) : (
-              <span className="text-xs text-muted-foreground">No deal yet</span>
+              <span className="text-xs text-muted-foreground">{detail.data ? "No deal yet" : detail.error ? "Not shown to you" : "Loading…"}</span>
             )}
           </div>
           <div className="flex flex-col gap-1">

@@ -1442,7 +1442,8 @@ async def delete_contact(
     if has_leads:
         raise ApiError(
             "contact_has_leads",
-            "This contact still has leads. Delete all leads first.",
+            "This customer still has leads. Delete those first, or archive the customer if a"
+            " lead has a deal and has to stay.",
             409,
         )
     from janus_api.crm.attachments import delete_on_records
