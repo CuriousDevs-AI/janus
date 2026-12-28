@@ -1393,7 +1393,7 @@ export function CustomerDetailPanel({
           <DialogHeader>
             <DialogTitle className="text-danger">Permanently delete this customer?</DialogTitle>
             <DialogDescription>
-              This action cannot be undone. All associated data including leads, deals, activities, and notes will be permanently removed.
+              This cannot be undone. Their notes and activities go too. A customer who still has leads cannot be deleted, only archived.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5">
