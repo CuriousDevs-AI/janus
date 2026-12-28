@@ -50,7 +50,7 @@ export function TdsChallansCard({ me }: { me: string }) {
               <td className="px-4 py-3 text-right tabular-nums">{row.deposits.length ? money(row.deposited) : "—"}</td>
               <td className="px-4 py-3 text-muted-foreground">{formatDate(row.dueDate)}</td>
               <td className="px-4 py-3 text-xs">{row.deposits.length ? row.deposits.map((deposit) => <span key={deposit.id} className="block"><span className="font-mono">{deposit.bsrCode} / {deposit.challanNo}</span> <span className="text-muted-foreground">{formatDate(deposit.depositDate)}</span></span>) : "—"}</td>
-              <td className="px-4 py-3"><Badge variant={LABELS[row.status].variant}>{LABELS[row.status].text}</Badge></td>
+              <td className="px-4 py-3"><Badge variant={LABELS[row.status].variant}>{row.status === "overdue" && row.deposits.length ? "Part recorded, past due" : LABELS[row.status].text}</Badge></td>
               {canChange && <td className="px-4 py-3"><Button size="sm" variant="secondary" aria-label={`${row.status === "deposited" ? "View" : "Record"} deposit, ${monthLabel(row.month)}, ${row.section}`} onClick={() => setEditing(keyOf(row))}>{row.status === "deposited" ? "View" : "Record deposit"}</Button></td>}
             </tr>)}
           </tbody>
@@ -88,7 +88,7 @@ function DepositDialog({ row, me, onClose }: { row: ChallanRow; me: string; onCl
           <DialogHeader><DialogTitle>TDS deposit</DialogTitle><DialogDescription>{monthLabel(row.month)}, {row.section}. {money(row.deducted)} deducted, {money(row.deposited)} recorded as deposited.</DialogDescription></DialogHeader>
           {row.deposits.length > 0 && <ul className="divide-y divide-border border border-border text-sm">{row.deposits.map((deposit) => <li key={deposit.id} className="flex items-center justify-between gap-3 px-3 py-2">
             <span>{money(deposit.amount)} on {formatDate(deposit.depositDate)}<span className="block text-xs text-muted-foreground">BSR {deposit.bsrCode}, challan {deposit.challanNo}, recorded by {deposit.recordedBy}</span></span>
-            <Button type="button" size="sm" variant="secondary" aria-label={`Remove challan ${deposit.challanNo}`} onClick={() => remove(deposit.id)}>{removing === deposit.id ? "Yes, remove" : "Remove"}</Button>
+            <Button type="button" size="sm" variant="secondary" aria-label={removing === deposit.id ? `Yes, remove challan ${deposit.challanNo}` : `Remove challan ${deposit.challanNo}`} onClick={() => remove(deposit.id)}>{removing === deposit.id ? "Yes, remove" : "Remove"}</Button>
           </li>)}</ul>}
           {left > 0 && <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5"><Label htmlFor="tds-amount">Tax deposited (₹)</Label><Input {...field("amount")} type="number" min={0} step="0.01" /></div>
