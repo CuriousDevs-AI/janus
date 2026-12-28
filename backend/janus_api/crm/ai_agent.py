@@ -654,8 +654,20 @@ UNFINISHED = (
 
 
 def _tidy(text: str) -> str:
-    """The answer without stray citation marks some models add (【4†L1】)."""
+    """The answer without stray citation marks some models add (【4†L1】). A link a model opened
+    with 【 ("【lead 61](/leads/61)", also with 】) is written as the link it stands for."""
+    text = re.sub(r"\s*【([^】\]\n]+)[】\]]\s*\((/[^)\s]+)\)", r" [\1](\2)", text)
     return re.sub(r"【[^】]*】", "", text).strip()
+
+
+def _script_note(asked: str) -> str:
+    """Said last to the model for a question in Roman Hinglish: the rule among the others in SYSTEM
+    is sometimes missed, and not everyone who types Hinglish reads Devanagari."""
+    from janus_api.crm import ai_record
+
+    if re.search(r"[ऀ-ॿ]", asked) or not ai_record.HINGLISH.search(asked):
+        return ""
+    return "\n\nThe question is Hinglish in Roman letters: answer in Roman letters only."
 
 
 EARLIER_TURNS = 4
@@ -728,7 +740,8 @@ async def run(
                     changes=changes,
                     facts=knowledge_service.quoted(facts) or "none",
                     knowledge=knowledge or "none",
-                ),
+                )
+                + _script_note(asked),
             },
             # The last few turns of this person's own chat, so "and last month?" or "move it to
             # Won" mean what was just discussed. Answers are trimmed; tools re-check every figure.

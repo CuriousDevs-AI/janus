@@ -822,7 +822,7 @@ async def test_the_assistant_reads_the_calls_and_notes_the_asker_may_see(
         assert [n["text"] for n in found["notes"]] == ["Budget went from 2 lakh to 3 lakh."]
         assert "Priya" not in json.dumps(found)
     none = await opened("lead", quiet["id"])
-    assert none["calls"] == "No call the salesperson may see is logged here."
+    assert none["calls"] == "No call that you can see is logged here."
     assert none["notes"] == "No note is saved here."
     # The lead page's AI has that call too, and is told when there is none.
     for one, line in ((lead, said), (quiet, none["calls"])):

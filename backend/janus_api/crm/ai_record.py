@@ -367,7 +367,7 @@ def without_authors(rows: list[dict[str, Any]]) -> None:
             del row["by"]
 
 
-NO_CALL = "No call the salesperson may see is logged here."
+NO_CALL = "No call that you can see is logged here."
 NO_NOTE = "No note is saved here."
 
 

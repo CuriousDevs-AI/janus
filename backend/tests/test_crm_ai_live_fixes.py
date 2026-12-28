@@ -987,7 +987,7 @@ async def test_a_card_comes_only_from_the_current_message(
     assert [p["kind"] for p in first["proposals"]] == ["update_lead"]
     for one in sent:
         facts = one["messages"][0]["content"]
-        assert f'"lead_id": {lead_id}' in facts and "No call the salesperson may see" in facts
+        assert f'"lead_id": {lead_id}' in facts and "No call that you can see" in facts
     # The next message asks for a task. Live, the email was drafted again and the task dropped.
     second = "Summarise the last call with Meena Rao and create a task to call her tomorrow at 11"
     got = await ask(second, email, task, said)
