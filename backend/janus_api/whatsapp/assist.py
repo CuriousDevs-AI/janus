@@ -236,19 +236,27 @@ async def suggest_with_sources(
 
 
 _MARK = r"(?:₹|inr(?![a-z])|rs(?![a-z])\.?)"
-_FIGURE = re.compile(
-    # Also inside _italics_, and the end of a range ("10,00,000-12,35,000").
-    r"(?:(?<![^\W_])(?<![^\W_]_)(?<![₹.,-])|(?<=\d-)(?=\d+,\d))"
-    rf"(?P<mark>{_MARK}\s*)?(?P<number>\d+(?:,\d+)*(?:\.\d+)?)"
+_NUMBER = (
+    rf"(?P<mark>(?<![^\W_]){_MARK}\s*)?(?P<number>\d+(?:,\d+)*(?:\.\d+)?)"
     r"(?:\s*(?P<unit>lakh(?:s|on)?|lacs?|लाख|crores?|cr|l|k)\b)?"
-    r"(?P<word>\s*(?:(?:rupees?|inr|rs)\b|₹(?!\s*\d)))?(?![^\W_])",
+    r"(?P<word>\s*(?:(?:rupees?|inr|rs)\b|₹(?!\s*\d)))?"
+)
+_FIGURE = re.compile(
+    # Also inside _italics_, and right after a hyphen, full stop or comma when it is written as an
+    # amount ("Total-12,35,000", "10,00,000-12,35,000"), not as a code ("A-475000").
+    r"(?:(?<![^\W_])(?<![^\W_]_)(?<![₹.,-])"
+    r"|(?:(?<=-)(?<!₹-)|(?<=[^\W\d][.,]))(?=\d+,\d|\d+(?:\.\d+)?\s*(?:lakh|lac|crore|cr\b)))"
+    rf"{_NUMBER}(?![^\W_])",
     re.IGNORECASE,
 )
+# A whole number, whatever stands right before or after it.
+_START = r"(?<!\d)(?<!\d[.,])"
+_ANY_FIGURE = re.compile(rf"{_START}{_NUMBER}(?!\d)", re.IGNORECASE)
 _UNITS = {"l": 100_000, "ल": 100_000, "c": 10_000_000, "k": 1000}
 # "4 75 000", and "4 lakh 75 thousand": one amount only when it is the deal's.
-_SPACED = re.compile(r"(?<![\w.,-])\d{1,4}(?:[ \u00a0\u202f.-]\d{2,3})+(?![\d,.]*\d)")
+_SPACED = re.compile(rf"{_START}\d{{1,4}}(?:[ \u00a0\u202f.-]\d{{2,3}})+(?![\d,.]*\d)")
 _LAKH_AND = re.compile(
-    rf"(?<![\w.,-])(?:{_MARK}\s*)?(\d+)\s*(?:lakhs?|lacs?|l)\s*,?\s*(?:and\s+|aur\s+)?"
+    rf"{_START}(?:(?<![^\W_]){_MARK}\s*)?(\d+)\s*(?:lakhs?|lacs?|l)\s*,?\s*(?:and\s+|aur\s+)?"
     r"(\d{1,2})(?:\s*(?:thousand|hazaa?r|k)|,000)\b",
     re.IGNORECASE,
 )
@@ -263,8 +271,8 @@ _COUNTS_AFTER = re.compile(
     re.IGNORECASE,
 )
 _NAMES_BEFORE = re.compile(
-    r"\b(?:pin(?:\s?code)?|order|invoice|po|sku|ref|code|lead|quote|challan|tracking|awb|account)"
-    r"(?:\s*(?:no\b\.?|number\b|id\b|#|:))*\s*$",
+    r"\b(?:pin(?:\s?code)?|order|invoice|po|sku|ref|code|lead|quote|bill|challan|tracking|awb|account)"
+    r"(?:\s*(?:no\b\.?|number\b|id\b|#|:|-))*\s*$",
     re.IGNORECASE,
 )
 
@@ -310,7 +318,8 @@ def recognisable(
         small = not unit and not found["mark"] and number < (1000 if every else 10_000)
         if small and not _VALUE_BEFORE.search(before):
             return False
-        named = "," not in found["number"] and _NAMES_BEFORE.search(before)
+        code = not unit and "," not in found["number"]
+        named = code and _NAMES_BEFORE.search(before)
         return every or not (named or _COUNTS_AFTER.match(after))
 
     def marked(found: re.Match[str]) -> str:
@@ -322,7 +331,7 @@ def recognisable(
         return f"₹{found['number']}{short}"
 
     text = _LAKH_AND.sub(together, _SPACED.sub(joined, text))
-    text = _FIGURE.sub(marked, text)
+    text = (_ANY_FIGURE if every else _FIGURE).sub(marked, text)
     digits = re.sub(r"\D", "", phone or "")[-10:]
     if len(digits) == 10:
         gap = r"[\W_]{0,5}"

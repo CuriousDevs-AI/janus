@@ -654,8 +654,13 @@ def _redact(data: Any, names: frozenset[str]) -> Any:
 
 
 # Figures that stand for a field in typed text (`scrub_text`).
+# "rs" and "RS" before a number are money only when it is written as an amount: "RS485" is a cable.
+_AMOUNT = (
+    r"(?:\d{1,3}(?:,\d{2,3})*,\d{3}(?!\d)|\d{5}|\d+(?:\.\d+)?\s?(?:[Ll]akhs?|[Cc]rores?|[Cc]r|L)\b)"
+)
 MONEY = re.compile(
-    r"(?:₹\s?|\b[Ii][Nn][Rr]\s?|\bR[Ss]\.\s?|\bRs\s|\bRs(?=\d)|\b[Rr][Ss]\s?(?=\d+,\d|\d{4}))"
+    r"(?:₹\s?|\b[Ii][Nn][Rr]\s?|\bR[Ss]\.\s?|\bRs\s|\bRs(?=\d)|\brs\s?(?=\d{4})"
+    rf"|\b[Rr][Ss]\s?(?={_AMOUNT}))"
     r"-?\d+(?:,\d+)*(?:\.\d+)?"
     r"(?:\s?(?:[Ll]akhs?|[Cc]rores?|[Cc]r|L|K|k)\b)?"
 )
@@ -690,8 +695,8 @@ def scrub_text(text: str, hidden: frozenset[str]) -> str:
     """Words with hidden figures taken out: "₹4,50,000" → "₹ (hidden)".
 
     An amount needs a currency mark before its number (₹, INR, "Rs.", "Rs", or "rs"/"RS" before
-    four digits or a comma), so product codes like "RS-485", "RS485" or "rs 232 adaptor" stay;
-    a comma after it is the sentence's.
+    a number written as an amount), so product codes like "RS-485", "RS485" or "rs 232 adaptor"
+    stay; a comma after it is the sentence's.
     A phone is an Indian mobile number: ten digits from 6-9, after +91, 91 or 0 or not, written
     unsplit or split by a space or hyphen in the shapes people write phones in: 5-5 ("98111
     77702"), 4-3-3 ("9811 177 702"), 3-3-4 ("981 117 7702"), 2-3-5 ("98-111-77702") and 2-4-4
