@@ -1,0 +1,51 @@
+"""A saved chat summary hides the deal's value and the customer's phone, however written."""
+
+from decimal import Decimal
+
+import pytest
+
+from janus_api.crm.field_security import scrub_text
+from janus_api.whatsapp.assist import recognisable
+
+HIDDEN = frozenset({"amount", "phone", "email"})
+
+
+@pytest.mark.parametrize(
+    ("written", "kept"),
+    [
+        ("Deal worth 4,75,000 rupees.", "Deal worth ₹4,75,000."),
+        ("Deal value: 4,75,000", "Deal value: ₹4,75,000"),
+        ("value 475000.00, stage new", "value ₹475000.00, stage new"),
+        ("About 4.75 lakh.", "About ₹4.75 lakh."),
+        ("About 4.8 lakhs, open", "About ₹4.8 lakh, open"),
+        ("Rs. 4,75,000 and ₹4,75,000", "Rs. 4,75,000 and ₹4,75,000"),
+        ("Call (98777) 77384 today", "Call +919877777384 today"),
+        ("Call +91 98-77-77-73-84.", "Call +919877777384."),
+    ],
+)
+def test_the_deals_value_and_the_phone_are_hidden_however_written(written: str, kept: str) -> None:
+    marked = recognisable(written, Decimal("475000"), "+919877777384")
+    assert marked == kept
+    shown = scrub_text(marked, HIDDEN)
+    assert "hidden)" in shown
+    assert not any(part in shown for part in ("75", "4.8", "777"))
+
+
+@pytest.mark.parametrize(
+    ("text", "amount"),
+    [
+        ("Wants 500 chairs by 12 January 2027, order 4750001.", "475000"),
+        ("Wants 500 chairs.", "500"),
+        ("Budget not said; 2 lakh units a year.", "475000"),
+        ("GST 18%, SKU A-475000, 10:30 am.", "475000"),
+        ("Nothing about money.", None),
+    ],
+)
+def test_other_numbers_stay_as_written(text: str, amount: str | None) -> None:
+    assert recognisable(text, Decimal(amount) if amount else None, None) == text
+
+
+def test_a_small_value_is_marked_where_it_is_named_as_the_value() -> None:
+    assert recognisable("Deal value is 500; 500 chairs.", Decimal("500"), None) == (
+        "Deal value is ₹500; 500 chairs."
+    )

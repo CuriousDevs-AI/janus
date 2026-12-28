@@ -16,6 +16,7 @@ leave half a hidden number.
 """
 
 import re
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -223,6 +224,49 @@ async def suggest_with_sources(
     return text, sources
 
 
+_FIGURE = re.compile(
+    r"(?<![\w₹.,-])(?P<mark>(?:₹|inr\b|rs\b\.?)\s*)?(?P<number>\d+(?:,\d+)*(?:\.\d+)?)"
+    r"(?:\s*(?P<unit>lakhs?|lacs?|crores?|cr|l|k)\b)?(?P<word>\s*(?:rupees?|inr|rs)\b)?",
+    re.IGNORECASE,
+)
+_UNITS = {"l": 100_000, "c": 10_000_000, "k": 1000}
+_VALUE_BEFORE = re.compile(
+    r"\b(?:value|worth|amount|deal|priced?)(?:\s+(?:is|was|of|at))?\s*[:=]?\s*$", re.IGNORECASE
+)
+
+
+def recognisable(text: str, amount: Decimal | None, phone: str | None) -> str:
+    """A saved summary with the deal's value and the customer's phone written so that a reader
+    whose role hides them does not see them (`scrub_text` needs a ₹, and a phone's usual shape).
+    The model is asked to write them so, but may not. No number is changed, only its mark."""
+
+    def marked(found: re.Match[str]) -> str:
+        if found["mark"]:
+            return found[0]
+        unit = (found["unit"] or "").lower()
+        size = _UNITS[unit[0]] if unit else 1
+        number = Decimal(found["number"].replace(",", ""))
+        # "4.8 lakh" stands for ₹4,75,000 too.
+        decimals = len(found["number"].partition(".")[2])
+        near = Decimal(size) / (2 * 10**decimals) if unit else Decimal(0)
+        deals = bool(amount) and abs(number * size - (amount or 0)) <= near
+        # A small number without a word may count something else ("500 chairs").
+        plain = not unit and not found["word"] and number < 10_000
+        if not found["word"] and not (
+            deals and (not plain or _VALUE_BEFORE.search(text[: found.start()]))
+        ):
+            return found[0]
+        short = {"l": " lakh", "c": " crore", "k": "k"}[unit[0]] if unit else ""
+        return f"₹{found['number']}{short}"
+
+    text = _FIGURE.sub(marked, text)
+    digits = re.sub(r"\D", "", phone or "")[-10:]
+    if len(digits) == 10:
+        split = r"[\s().-]*".join(digits)
+        text = re.sub(rf"(?<!\d)(?:\(?\+?91[\s().-]*|\(?0)?\(?{split}(?!\d)", phone or "", text)
+    return text
+
+
 async def summarize(db: AsyncSession, thread: Conversation, hidden: frozenset[str]) -> str:
     provider = await _provider(db)
     await check_chat_budget(db)
@@ -235,4 +279,10 @@ async def summarize(db: AsyncSession, thread: Conversation, hidden: frozenset[st
         feature="chat_summary",
         max_tokens=350,
     )
-    return result.text.strip()
+    amount = await db.scalar(
+        select(Deal.amount).where(
+            Deal.lead_id == thread.lead_id, Deal.tenant_id == thread.tenant_id
+        )
+    )
+    contact = await db.get(Contact, thread.contact_id)
+    return recognisable(result.text.strip(), amount, contact.phone_e164 if contact else None)

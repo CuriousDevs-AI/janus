@@ -434,7 +434,9 @@ async def test_ai_reads_the_chat_as_the_person_it_helps_does(
         db: Any, provider: str, system: str, turns: list[tuple[str, str]], **kw: Any
     ) -> SimpleNamespace:
         seen.append(system + turns[-1][1])
-        return SimpleNamespace(text="- Deal of ₹4,50,000.00, ring 98111 77702")
+        # A summary may lose the ₹ it was given: the saved one hides it all the same.
+        value = "4,50,000.00 rupees" if kw["feature"] == "chat_summary" else "₹4,50,000.00"
+        return SimpleNamespace(text=f"- Deal of {value}, ring 98111 77702")
 
     search = assist.retrieve.search
 
