@@ -1154,7 +1154,8 @@ async def delete_lead(
     if await db.scalar(select(Deal.id).where(Deal.tenant_id == tenant_id, Deal.lead_id == lead_id)):
         raise ApiError(
             "lead_has_deal",
-            "This lead has a deal. Delete or close the deal before deleting the lead.",
+            "This lead has a deal, so it stays with the deal's history and can't be deleted."
+            " If it came to nothing, mark the deal as lost.",
             409,
         )
     await _let_go_of_leads(db, tenant_id, [lead_id])

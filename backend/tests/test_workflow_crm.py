@@ -1026,6 +1026,7 @@ async def test_a_lead_with_calls_tasks_and_a_sequence_can_be_deleted(
     assert bulk.json()["affected"] == 1
     kept = await client.delete(f"/v1/leads/{with_deal}", headers=owner.headers)
     assert kept.status_code == 409 and kept.json()["error"]["code"] == "lead_has_deal"
+    assert "mark the deal as lost" in kept.json()["error"]["message"]
 
 
 async def test_a_deleted_lead_ends_its_runs_and_a_broken_run_never_holds_the_queue(
