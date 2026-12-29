@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
+import janus_api.main  # noqa: F401 - loads the app's modules in the order they expect
 from janus_api.calendars.providers import redirect_uri as calendar_uri
 from janus_api.core.config import Settings, get_settings
 from janus_api.core.errors import ApiError

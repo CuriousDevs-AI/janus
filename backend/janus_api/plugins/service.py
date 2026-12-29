@@ -91,7 +91,7 @@ async def adopt_source(
     db.add(plugin)
     await db.flush()
     source.plugin_connection_id = plugin.id
-    if spec is not None and not spec.routable:
+    if key in payments.GATEWAYS:
         await db.flush()
         return plugin  # Payments go to the books: there is no CRM to switch it on for.
     db.add(
@@ -1097,8 +1097,7 @@ async def test(
         found = await alerts.test_checks(db, plugin)
         plugin.health_checked_at = now()
         return schemas.TestOut(ok=all(c.ok for c in found), checks=found)
-    spec = registry.PLUGINS.get(plugin.plugin)
-    routable = spec is None or spec.routable
+    routable = plugin.plugin not in payments.GATEWAYS
     if data.sendTestLead and not routable:
         raise ApiError(
             "test_not_supported",

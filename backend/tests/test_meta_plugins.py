@@ -9,6 +9,8 @@ import hashlib
 import hmac
 import json
 import os
+import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -1015,3 +1017,18 @@ async def test_setup_command_names_what_is_missing_and_never_a_value(
     assert "Instagram (direct messages) webhook: not set up" in out
     assert APP_SECRET not in out and VERIFY not in out
     assert VERIFY not in str(asked[0].url) and VERIFY in asked[0].content.decode()
+
+
+def test_setup_command_runs_on_its_own() -> None:
+    """As typed on a server: a fresh process, where the import order is its own."""
+    done = subprocess.run(
+        [sys.executable, "-m", "janus_api.plugins.setup"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "JANUS_META_APP_ID": ""},
+    )
+    assert done.returncode == 0, done.stderr
+    assert (
+        "Shopify and WooCommerce" in done.stdout and "/v1/ingest/meta/data-deletion" in done.stdout
+    )

@@ -19,7 +19,7 @@ It prints the names of missing settings, never a value. Put the keys in the serv
 | Slack | Paste an Incoming Webhook address | A hello appears in the channel; add a lead |
 | Microsoft Teams | Paste a Workflows webhook address | The same |
 | WooCommerce | Paste Janus's URL and secret in a webhook | Place an order; a lead appears |
-| Shopify | Paste Janus's URL, then Shopify's signing key in Janus | "Send test" shows in the sync log or is skipped if it names nobody; then a real order |
+| Shopify | Paste Janus's URL, then Shopify's signing key in Janus | Place a real order. If nothing arrives, check the key first: where Shopify shows it is from its help pages, not tried on a real store |
 | Razorpay | Paste Janus's URL and secret; event `payment.captured` | Pay a small amount with the invoice number in the notes |
 | Cashfree | Paste Janus's URL, then the client secret in Janus | The same, with the invoice number as the order id |
 
