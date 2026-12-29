@@ -143,7 +143,7 @@ async def finish(db: AsyncSession, actor: Actor, data: ms.FinishInput, ip: str) 
         )
     channels = []
     for page in pages:
-        channels.extend(await _chat_channels(db, actor, purpose, page))
+        channels.extend(await _chat_channels(db, actor, purpose, page, info))
     record(
         db,
         f"plugin.meta_{purpose}_connected",
@@ -643,7 +643,7 @@ async def run_backfill(db: AsyncSession, actor: Actor, connection_id: int) -> ms
 
 
 async def _chat_channels(
-    db: AsyncSession, actor: Actor, purpose: str, page: dict[str, Any]
+    db: AsyncSession, actor: Actor, purpose: str, page: dict[str, Any], info: dict[str, Any]
 ) -> list[ms.ChannelOut]:
     from janus_api.plugins.service import check_number
     from janus_api.whatsapp.service import link_plugin
@@ -739,13 +739,20 @@ async def _chat_channels(
     source.status = "connected"
     await db.flush()
     await link_plugin(db, row, source, actor.user.id)
+    plugin = await db.get(PluginConnection, row.plugin_connection_id)
+    if plugin is not None:
+        # Who signed in, so their removing Janus from Facebook reaches this account too.
+        plugin.config = {
+            **(plugin.config or {}),
+            "meta_user_id": str(info.get("user_id") or "")[:40],
+        }
+        plugin.last_error = plugin.last_error_at = None
     problem = await sync_subscription(db, page_id, row.access_token_encrypted)
     if problem:
         source.status = "available"
         from janus_api.plugins.service import sync_number
 
         await sync_number(db, row)
-        plugin = await db.get(PluginConnection, row.plugin_connection_id)
         if plugin is not None:
             plugin.last_error, plugin.last_error_at = problem[:300], now()
     detail = problem or (

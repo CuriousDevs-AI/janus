@@ -207,7 +207,7 @@ async def file_app_payload(db: AsyncSession, payload: dict[str, Any]) -> None:
     for field, value in parse_cloud_webhook(payload, "", ""):
         metadata = value.get("metadata")
         phone = metadata.get("phone_number_id") if isinstance(metadata, dict) else None
-        if isinstance(phone, str):  # Template news has no number; it is handled per company.
+        if isinstance(phone, str):  # Template news has no number: _file_account_news.
             by_phone.setdefault(phone, []).append((field, value))
     for phone, values in by_phone.items():
         owner = (
@@ -222,6 +222,37 @@ async def file_app_payload(db: AsyncSession, payload: dict[str, Any]) -> None:
         if source is None or source.status != "connected":
             continue
         await store_values(db, source, values)
+    await _file_account_news(db, payload)
+
+
+async def _file_account_news(db: AsyncSession, payload: dict[str, Any]) -> None:
+    """Template approvals, rejections and quality name only the WhatsApp Business Account (the
+    entry's id): each company with a number on it gets them."""
+    from janus_api.channels.webhooks import route_webhook_change
+
+    entries = payload.get("entry")
+    for entry in entries if isinstance(entries, list) else []:
+        changes = entry.get("changes") if isinstance(entry, dict) else None
+        news = [
+            (str(change.get("field")), change["value"])
+            for change in (changes if isinstance(changes, list) else [])
+            if isinstance(change, dict)
+            and change.get("field") not in ("messages", "smb_message_echoes")
+            and isinstance(change.get("value"), dict)
+            and "metadata" not in change["value"]
+        ]
+        if not news:
+            continue
+        owners = (
+            await db.execute(
+                text("SELECT * FROM public.whatsapp_accounts_of(:w)"), {"w": str(entry.get("id"))}
+            )
+        ).all()
+        for owner in owners:
+            await set_context(db, tenant_id=int(owner.tenant_id))
+            for field, value in news:
+                await route_webhook_change(db, int(owner.tenant_id), field, value)
+            await db.flush()
 
 
 async def store_values(

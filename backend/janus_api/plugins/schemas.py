@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, model_validator
 
 from janus_api.sources.schemas import FieldMapping
 
@@ -45,6 +45,8 @@ class PluginOut(BaseModel):
     steps: list[str]
     note: str
     docsUrl: str | None
+    # Connected on this other page of Janus (a person's own calendar); "" when it is here.
+    page: str = ""
     connections: int = 0
 
 
@@ -61,10 +63,14 @@ class EndpointOut(BaseModel):
     preset: str
     ingestUrl: str | None
     # header (X-Janus-Token), url_token (in the URL, for providers that cannot send headers),
-    # hmac (signed custom webhooks), google_key, api_key (Bearer), origin (website), upload
+    # hmac (signed custom webhooks), signed (by the
+    # provider, with a key both sides hold), google_key, api_key (Bearer), origin (website), upload
     auth: str
     headerName: str | None = None
     allowedOrigins: list[str] = []
+    # The provider makes the signing key: it is pasted into Janus, and whether that was done.
+    keyFromProvider: bool = False
+    keySaved: bool = True
 
 
 class RouteBrief(BaseModel):
@@ -112,6 +118,49 @@ class ConnectInput(BaseModel):
     origins: list[str] = Field(default_factory=list, max_length=20)
     # The CRM to switch it on for right away (the owner usually connects for one CRM first).
     crmId: int | None = None
+
+
+class SigningKeyInput(BaseModel):
+    """The key a provider signs its webhooks with, pasted from its own page."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: SecretStr = Field(min_length=16, max_length=300)
+
+
+AlertEvent = Literal[
+    "lead.created",
+    "lead.updated",
+    "lead.stage_changed",
+    "deal.stage_changed",
+    "deal.won",
+    "deal.lost",
+    "customer.created",
+    "quote.accepted",
+    "task.completed",
+]
+
+
+class AlertConnectInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plugin: Literal["slack", "microsoft_teams"]
+    label: Label
+    url: SecretStr = Field(min_length=8, max_length=2000)
+    events: list[AlertEvent] = Field(min_length=1, max_length=9)
+
+
+class AlertChangeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    events: list[AlertEvent] = Field(min_length=1, max_length=9)
+
+
+class AlertChoice(BaseModel):
+    id: str
+    label: str
+
+
+class AlertSettingsOut(BaseModel):
+    events: list[str]
+    choices: list[AlertChoice]
 
 
 class RenameInput(BaseModel):

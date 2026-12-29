@@ -26,6 +26,13 @@ REASONS = {
     "meta_sign_in_expired": "The Facebook sign-in expired or was removed: connect Meta again in "
     "Plugins, then retry.",
     "meta_lead_gone": "Meta no longer has this lead (Meta keeps leads for 90 days).",
+    "payment_names_several": "The payment names more than one invoice; record it on the right one "
+    "in Finance.",
+    "payment_currency": "The payment is not in rupees; record it by hand in Finance.",
+    "payment_period_locked": "The payment's date is in a locked period: ask the owner to reopen "
+    "it, then retry.",
+    "payment_over_due": "The payment is more than is still due on its invoice; check the invoice "
+    "in Finance, then retry.",
 }
 
 RESULTS = {
@@ -40,6 +47,9 @@ RESULTS = {
     "call_agent_noted": "Agent noted on the call",
     "echo": "Reply sent from Meta's own inbox",
     "duplicate": "Already in Janus",
+    "payment_recorded": "Payment recorded on the invoice",
+    "payment_unmatched": "Payment names no invoice in Janus: record it in Finance, or make the "
+    "invoice and retry",
     "ignored": "Not part of a chat in Janus",
 }
 

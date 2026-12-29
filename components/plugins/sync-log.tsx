@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { cn, formatDateTime } from "@/lib/utils";
 
 /** What arrived on one connection, newest first: what became of it, in which CRM, and a retry. */
-export function SyncLog({ connectionId, onChanged }: { connectionId: string; onChanged?: () => void }) {
+export function SyncLog({ connectionId, onChanged, what = "lead" }: { connectionId: string; onChanged?: () => void; what?: "lead" | "payment" }) {
   const [before, setBefore] = useState<string | null>(null);
   const path = `/plugins/connections/${connectionId}/events?limit=25${before ? `&before_id=${before}` : ""}`;
   const events = useApi<SyncEvent[]>(path);
@@ -22,7 +22,7 @@ export function SyncLog({ connectionId, onChanged }: { connectionId: string; onC
     setBusy(event.id);
     try {
       await api(`/plugins/connections/${connectionId}/events/${event.id}/retry`, { method: "POST" });
-      toast.success("Sent again. It is processed in a few seconds.");
+      toast.success(what === "payment" ? "Tried again. The result is in the log." : "Sent again. It is processed in a few seconds.");
       events.reload();
       onChanged?.();
     } catch (error) {
@@ -41,7 +41,7 @@ export function SyncLog({ connectionId, onChanged }: { connectionId: string; onC
       {events.error && <p role="alert" className="text-xs text-danger">{events.error}</p>}
       {events.loading && !events.data && <p role="status" className="text-xs text-muted-foreground">Loading…</p>}
       {!events.loading && rows.length === 0 && !events.error && (
-        <p className="border border-dashed border-border p-3 text-xs text-muted-foreground">Nothing received yet. Send a test lead to see it here.</p>
+        <p className="border border-dashed border-border p-3 text-xs text-muted-foreground">{what === "payment" ? "No payments received yet." : "Nothing received yet. Send a test lead to see it here."}</p>
       )}
       <ul className="flex flex-col">
         {rows.map((event) => (

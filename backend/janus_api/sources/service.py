@@ -19,6 +19,7 @@ from janus_api.plugins.routing import note_failure, owner_plan
 from janus_api.sources import schemas
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
 from janus_api.sources.presets import (
+    PLUGIN_ONLY_GROUPS,
     PRESETS,
     TOKEN_IN_URL,
     contact_payload,
@@ -803,7 +804,7 @@ def list_presets() -> list[schemas.PresetOut]:
             }
         )
         for key, preset in PRESETS.items()
-        # Marketplaces are connected in Plugins, with their own receivers, and Meta Lead Ads with
-        # Facebook in Plugins: never as a pasted webhook.
-        if preset.group != "Marketplaces" and key != "meta_lead_ads"
+        # Marketplaces, stores and gateways are connected in Plugins, with their own receivers, and
+        # Meta Lead Ads with Facebook in Plugins: never as a pasted webhook.
+        if preset.group not in PLUGIN_ONLY_GROUPS and key != "meta_lead_ads"
     ]

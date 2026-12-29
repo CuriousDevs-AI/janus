@@ -6,6 +6,10 @@ changes are needed.
 
 ---
 
+For Facebook, Instagram, WhatsApp's "Connect with Facebook" button and every other plugin, follow
+[integrations-go-live.md](integrations-go-live.md). The steps here are for a company that brings its
+own Meta app and System User token.
+
 ## WhatsApp via Meta Cloud API
 
 ### Prerequisites
@@ -23,7 +27,7 @@ changes are needed.
 ```env
 JANUS_META_APP_ID=<your-app-id>
 JANUS_META_APP_SECRET=<your-app-secret>
-JANUS_META_GRAPH_VERSION=v21.0
+JANUS_META_GRAPH_VERSION=v27.0
 # Optional — only needed for Embedded Signup flow
 JANUS_META_ES_CONFIG_ID=<embedded-signup-config-id>
 ```

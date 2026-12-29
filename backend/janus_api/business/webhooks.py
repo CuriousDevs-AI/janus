@@ -163,13 +163,14 @@ def signature(secret: str, timestamp: str, body: bytes) -> str:
 async def post(
     url: str,
     payload: dict[str, Any],
-    secret: str,
+    secret: str | None,
     delivery: str,
     *,
     headers: dict[str, str] | None = None,
 ) -> int:
     """POST the payload; the HTTP status when the receiver took it (2xx). WebhookError otherwise,
-    with `retry` when trying again later may work."""
+    with `retry` when trying again later may work. Without a secret it goes unsigned, for a chat
+    app's own address, where the address is the secret."""
     host, target, host_header = await pinned(url)
     body = json.dumps(payload, default=str, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(time.time()))
@@ -178,10 +179,11 @@ async def post(
         "Host": host_header,
         "Content-Type": "application/json",
         "User-Agent": "Janus-Webhooks/1.0",
-        "X-Janus-Delivery": delivery,
-        "X-Janus-Timestamp": timestamp,
-        "X-Janus-Signature": signature(secret, timestamp, body),
     }
+    if secret is not None:
+        sent["X-Janus-Delivery"] = delivery
+        sent["X-Janus-Timestamp"] = timestamp
+        sent["X-Janus-Signature"] = signature(secret, timestamp, body)
     try:
         async with httpx.AsyncClient(
             timeout=TIMEOUT, transport=TRANSPORT, follow_redirects=False

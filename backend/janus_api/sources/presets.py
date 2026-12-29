@@ -153,6 +153,19 @@ for _key, _label, _source in (
         "Connect it in Business Management → Plugins.",
         source=_source,
     )
+# Stores and payment gateways (plugins/providers/stores.py, payments.py): signed by the provider
+# and shaped on arrival. A payment is not a lead: it goes on an invoice.
+for _key, _label, _group in (
+    ("shopify", "Shopify", "Commerce"),
+    ("woocommerce", "WooCommerce", "Commerce"),
+    ("razorpay", "Razorpay", "Finance"),
+    ("cashfree", "Cashfree", "Finance"),
+):
+    PRESETS[_key] = Preset(
+        _label, _group, CANONICAL, None, "Connect it in Business Management → Plugins."
+    )
+# Connected only in Plugins, with their own steps.
+PLUGIN_ONLY_GROUPS = frozenset({"Marketplaces", "Commerce", "Finance"})
 MARKETPLACE_PRESETS = frozenset(k for k, p in PRESETS.items() if p.group == "Marketplaces")
 
 # Providers that cannot send a header: their token rides in the callback URL (and is redacted

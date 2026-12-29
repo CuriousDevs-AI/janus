@@ -22,12 +22,14 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import cipher, now, random_token
 from janus_api.crm.crm_access import CrmScope, crm_scope
 from janus_api.crm.models import CrmWorkspace, Lead
+from janus_api.developers.models import WebhookDelivery, WebhookEndpoint
 from janus_api.org.models import Membership
 from janus_api.org.service import active_member, lock_workspace
-from janus_api.plugins import registry, schemas, words
+from janus_api.plugins import alerts, registry, schemas, words
 from janus_api.plugins.catalog import CATEGORIES, Plugin
 from janus_api.plugins.models import PluginConnection, PluginRoute
-from janus_api.plugins.providers import forms_family
+from janus_api.plugins.providers import forms_family, payments
+from janus_api.plugins.providers.stores import STORES
 from janus_api.sources.ingest import OWN_RECEIVER
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
 from janus_api.sources.presets import CANONICAL, MARKETPLACE_PRESETS, PRESETS, TOKEN_IN_URL
@@ -38,6 +40,10 @@ LEAD_ENDPOINTS = {"webhook", "embed", "api_key", "csv"}
 CHAT_PLUGIN = {"email": "email_inbox", "messenger": "messenger", "instagram": "instagram_dm"}
 # Plugins connected with Facebook Login for Business (plugins/meta_service.py).
 META_PLUGINS = {"meta_lead_ads", "messenger", "instagram_dm"}
+# Webhooks the provider signs with a key both sides hold. Shopify and Cashfree make that key, so
+# it is pasted into Janus after connecting; the others are given Janus's.
+SIGNED = STORES | set(payments.GATEWAYS)
+KEY_FROM_PROVIDER = {"shopify", "cashfree"}
 CANONICAL_MAPPING = [{"rawField": raw, "mapsTo": target} for raw, target in CANONICAL]
 
 
@@ -85,6 +91,9 @@ async def adopt_source(
     db.add(plugin)
     await db.flush()
     source.plugin_connection_id = plugin.id
+    if spec is not None and not spec.routable:
+        await db.flush()
+        return plugin  # Payments go to the books: there is no CRM to switch it on for.
     db.add(
         PluginRoute(
             tenant_id=source.tenant_id,
@@ -230,6 +239,7 @@ def plugin_out(spec: Plugin, connections: int = 0) -> schemas.PluginOut:
         steps=list(spec.steps),
         note=spec.note,
         docsUrl=spec.docs_url,
+        page=spec.page,
         connections=connections,
     )
 
@@ -457,12 +467,22 @@ def _health(
     number: WhatsAppConnection | None,
     routes: list[PluginRoute],
     stat: dict[str, Any],
+    alert: tuple[WebhookEndpoint, WebhookDelivery | None] | None = None,
 ) -> tuple[str, str]:
     if plugin.status == "disconnected" or (
         sources and all(s.status == "disconnected" for s in sources)
     ):
         return "disconnected", "Disconnected: nothing is received. Reconnect it to start again."
+    if alert is not None:
+        endpoint, last = alert
+        if endpoint.status != "active":
+            return "needs_attention", endpoint.disabled_reason or "Switched off."
+        if last is not None and last.status == "failed":
+            return "needs_attention", last.last_error or "The last alert was not delivered."
+        return "connected", "Working." if last else "Connected. No alert sent yet."
     reasons: list[str] = []
+    if (plugin.config or {}).get("awaiting_key"):
+        reasons.append(f"Paste the key from {spec.name if spec else 'the provider'} to finish.")
     pulled = number is not None and (number.provider_config or {}).get("email_provider") in {
         "imap_smtp",
         "microsoft",
@@ -470,6 +490,9 @@ def _health(
     }
     if pulled and plugin.status == "needs_attention":
         reasons.append(plugin.last_error or "Janus cannot read this inbox: check its sign-in.")
+    elif number is not None and number.channel in {"messenger", "instagram"}:
+        if plugin.status != "connected":
+            reasons.append(plugin.last_error or "Connect with Facebook again.")
     elif number is not None and (
         number.webhook_verified_at is None or plugin.status != "connected"
     ):
@@ -511,7 +534,9 @@ def _health(
     return "connected", "Working."
 
 
-def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
+def _endpoint(
+    source: SourceConnection, plugin: PluginConnection | None = None
+) -> schemas.EndpointOut:
     base = str(get_settings().public_api_url).rstrip("/")
     path = {
         "webhook": "webhooks",
@@ -545,6 +570,8 @@ def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
             if source.preset == "google_ads_lead_form"
             else "url_token"
             if source.preset in TOKEN_IN_URL
+            else "signed"
+            if source.preset in SIGNED
             else "header"
         )
     else:
@@ -561,6 +588,8 @@ def _endpoint(source: SourceConnection) -> schemas.EndpointOut:
         auth=auth,
         headerName="X-Janus-Token" if auth == "header" else None,
         allowedOrigins=list(source.allowed_origins or []),
+        keyFromProvider=source.preset in KEY_FROM_PROVIDER,
+        keySaved=not (plugin is not None and (plugin.config or {}).get("awaiting_key")),
     )
 
 
@@ -613,6 +642,7 @@ async def _connection_rows(
     from janus_api.plugins.marketplaces.service import health_notes
 
     notes = await health_notes(db, tenant_id, plugins)
+    alerting = await alerts.latest(db, tenant_id, plugins)
     out = []
     for plugin in plugins:
         spec = registry.PLUGINS.get(plugin.plugin)
@@ -623,7 +653,9 @@ async def _connection_rows(
             for key, value in stats.get(s.id, {}).items():
                 stat[key] += value
         number = numbers.get(plugin.id)
-        health, reason = _health(plugin, spec, mine, number, own_routes, stat)
+        health, reason = _health(
+            plugin, spec, mine, number, own_routes, stat, alerting.get(plugin.id)
+        )
         if notes.get(plugin.id) and health != "disconnected":
             # What the provider's own rules need from the admin (marketplaces).
             earlier = reason if health == "needs_attention" else ""
@@ -644,7 +676,7 @@ async def _connection_rows(
                 lastErrorAt=plugin.last_error_at,
                 tokenExpiresAt=plugin.token_expires_at,
                 createdAt=plugin.created_at,
-                endpoint=_endpoint(mine[0]) if mine else None,
+                endpoint=_endpoint(mine[0], plugin) if mine else None,
                 numberId=str(number.connection_id) if number else None,
                 singleRoute=bool(spec and spec.single_route),
                 routes=[
@@ -759,7 +791,16 @@ async def connect(
     availability, note = registry.availability(spec, get_settings())
     if availability != "available":
         raise ApiError("plugin_unavailable", note or f"{spec.name} cannot be connected yet.", 422)
-    if not spec.routable:
+    if spec.page:
+        raise ApiError(
+            "use_own_page", f"Each person connects {spec.name} in My account → Calendar.", 422
+        )
+    if spec.key in alerts.KINDS:
+        raise ApiError("use_alert_setup", f"Connect {spec.name} with its webhook address.", 422)
+    if spec.key in payments.GATEWAYS:
+        # Its payments go straight into the books.
+        await lock_workspace(db, tenant_id, user_id, "billing:manage")
+    elif not spec.routable:
         raise ApiError(
             "use_importer", f"{spec.name} brings data in with the importer on this page.", 422
         )
@@ -783,7 +824,9 @@ async def connect(
             f"Connect {spec.name} with its own steps on this page (numbers and inboxes).",
             422,
         )
-    crm_id = await validate_crm(db, await scope_of(db, actor), data.crmId)
+    crm_id = (
+        await validate_crm(db, await scope_of(db, actor), data.crmId) if spec.routable else None
+    )
     origins: list[str] = []
     if spec.endpoint == "embed":
         from janus_api.sources.schemas import ConnectionCreate
@@ -830,7 +873,13 @@ async def connect(
     )
     secret_kind: str | None = None
     if secret:
-        secret_kind = "signing_secret" if spec.preset == "custom" else "token"
+        secret_kind = (
+            "signing_secret" if spec.preset == "custom" or spec.preset in SIGNED else "token"
+        )
+    if spec.preset in KEY_FROM_PROVIDER:
+        # Until its key is pasted nothing verifies: the random one above is never shown.
+        plugin.config = {**(plugin.config or {}), "awaiting_key": True}
+        secret = secret_kind = None
     if spec.endpoint == "api_key":
         from janus_api.sources.api_keys import create_key
         from janus_api.sources.schemas import ApiKeyCreate
@@ -854,6 +903,36 @@ async def connect(
     )
 
 
+async def save_signing_key(
+    db: AsyncSession, actor: Actor, connection_id: int, data: schemas.SigningKeyInput, ip: str
+) -> schemas.ConnectionOut:
+    """The key Shopify or Cashfree signs with, pasted from their page; replaces the last one."""
+    tenant_id = actor.session.tenant_id
+    await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
+    plugin = await get_plugin(db, actor, connection_id, change=True)
+    source = next((s for s in await _sources(db, plugin) if s.preset in KEY_FROM_PROVIDER), None)
+    if source is None:
+        raise ApiError("invalid_source", "This account does not take a key.", 422)
+    if source.preset in payments.GATEWAYS:
+        await lock_workspace(db, tenant_id, actor.user.id, "billing:manage")
+    key = data.key.get_secret_value().strip()
+    if len(key) < 16 or any(ch.isspace() for ch in key):
+        raise ApiError("invalid_key", "That is not a whole key: copy it again.", 422)
+    source.secret_encrypted = cipher().encrypt(key.encode()).decode()
+    plugin.config = {k: v for k, v in (plugin.config or {}).items() if k != "awaiting_key"}
+    plugin.updated_at = now()
+    record(
+        db,
+        "plugin.signing_key_saved",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        ip=ip,
+        details={"connection_id": plugin.id, "plugin": plugin.plugin},
+    )
+    await db.flush()
+    return await connection_out(db, actor, plugin.id)
+
+
 async def rename(
     db: AsyncSession, actor: Actor, connection_id: int, data: schemas.RenameInput
 ) -> schemas.ConnectionOut:
@@ -872,6 +951,8 @@ async def rename(
     )
     if number is not None:
         number.label = data.label[:80]
+    if plugin.plugin in alerts.KINDS:
+        (await alerts.endpoint_of(db, plugin)).description = data.label
     await db.flush()
     return await connection_out(db, actor, plugin.id)
 
@@ -893,6 +974,8 @@ async def disconnect(db: AsyncSession, actor: Actor, connection_id: int, ip: str
         await disconnect_number(db, actor, number.connection_id, ip)
     if plugin.plugin in forms_family.PLUGINS:
         await forms_family.on_disconnect(db, plugin)
+    if plugin.plugin in alerts.KINDS:
+        await alerts.switch(db, plugin, False, actor.user.name)
     for source in await _sources(db, plugin):
         source.status = "disconnected"
     from janus_api.plugins.mail import forget_sign_in
@@ -934,7 +1017,9 @@ async def reconnect(
             "routes and history.",
             422,
         )
-    if not sources or any(s.kind == "oauth" for s in sources):
+    if plugin.plugin in alerts.KINDS:
+        await alerts.switch(db, plugin, True, actor.user.name)
+    elif not sources or any(s.kind == "oauth" for s in sources):
         raise ApiError(
             "use_number_setup",
             "Connect the number or inbox again with its own steps; its chats are kept.",
@@ -973,6 +1058,10 @@ async def rotate_secret(
     )
     if source is None:
         raise ApiError("invalid_source", "Only webhook connections have a token.", 422)
+    if source.preset in KEY_FROM_PROVIDER:
+        raise ApiError(
+            "key_from_provider", "This key is made by the provider: paste the new one here.", 422
+        )
     secret = random_token()
     source.secret_encrypted = cipher().encrypt(secret.encode()).decode()
     # A new token is sent the new way: in the X-Janus-Token header.
@@ -990,7 +1079,9 @@ async def rotate_secret(
     return schemas.ConnectionSecretOut(
         **out.model_dump(),
         secret=secret,
-        secretKind="signing_secret" if source.preset == "custom" else "token",
+        secretKind="signing_secret"
+        if source.preset == "custom" or source.preset in SIGNED
+        else "token",
         callbackUrl=_callback(source, secret),
     )
 
@@ -1002,6 +1093,18 @@ async def test(
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
     plugin = await get_plugin(db, actor, connection_id, change=data.sendTestLead)
     sources = await _sources(db, plugin)
+    if plugin.plugin in alerts.KINDS:
+        found = await alerts.test_checks(db, plugin)
+        plugin.health_checked_at = now()
+        return schemas.TestOut(ok=all(c.ok for c in found), checks=found)
+    spec = registry.PLUGINS.get(plugin.plugin)
+    routable = spec is None or spec.routable
+    if data.sendTestLead and not routable:
+        raise ApiError(
+            "test_not_supported",
+            "Make a small payment that names an invoice to test it; it shows in the sync log.",
+            422,
+        )
     routes = list(
         (
             await db.scalars(
@@ -1081,7 +1184,16 @@ async def test(
                 else "This CRM no longer exists: choose another in Lead Sources.",
             )
         )
-    if number is None and not enabled:
+    if sources and sources[0].preset in KEY_FROM_PROVIDER:
+        waiting = bool((plugin.config or {}).get("awaiting_key"))
+        checks.append(
+            schemas.TestCheck(
+                name="Key",
+                ok=not waiting,
+                detail="Not pasted yet: nothing is accepted until it is." if waiting else "Saved",
+            )
+        )
+    if routable and number is None and not enabled:
         checks.append(
             schemas.TestCheck(
                 name="Switched on",
@@ -1170,7 +1282,14 @@ async def events(
                 receivedAt=event.received_at,
                 status=event.status,
                 result=event.result,
-                summary=words.summary(event.status, event.result, event.error_code),
+                summary=" · ".join(
+                    part
+                    for part in (
+                        words.summary(event.status, event.result, event.error_code),
+                        payments.detail(event),
+                    )
+                    if part
+                ),
                 reason=words.reason(event.error_code),
                 leadId=str(event.lead_id) if event.lead_id else None,
                 customerId=str(event.contact_id) if event.contact_id else None,
@@ -1178,7 +1297,8 @@ async def events(
                 crmName=_crm_label(crm_id, names, default)
                 if crm_id or event.owner_rule is not None
                 else None,
-                retryable=event.status == "failed" or event.result == "not_routed",
+                retryable=event.status == "failed"
+                or event.result in {"not_routed", "payment_unmatched"},
             )
         )
     return out
@@ -1212,7 +1332,19 @@ async def retry(
     )
     if event is None:
         raise ApiError("not_found", "Event not found.", 404)
-    if event.result == "not_routed":
+    if event.preset in payments.GATEWAYS:
+        await lock_workspace(db, tenant_id, actor.user.id, "billing:manage")
+        if event.status != "failed" and event.result != "payment_unmatched":
+            raise ApiError("invalid_state", "This payment is already recorded.", 422)
+        await payments.settle(db, event, actor.user.id)
+        record(
+            db,
+            "source.event_retried",
+            user_id=actor.user.id,
+            tenant_id=tenant_id,
+            details={"connection_id": receipt.connection_id, "receipt_id": receipt.id},
+        )
+    elif event.result == "not_routed":
         source = sources[receipt.connection_id]
         _, routes = await arrival_routes(db, source, event.payload)
         mine = await _routes_in(db, scope, [plugin.id])

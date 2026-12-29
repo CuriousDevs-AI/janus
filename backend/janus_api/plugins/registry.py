@@ -9,12 +9,15 @@ from janus_api.plugins.catalog import (
     Plugin,
     ads,
     automation,
+    commerce,
     data,
     email,
+    finance,
     forms,
     later,
     marketplaces,
     messaging,
+    productivity,
     telephony,
 )
 
@@ -27,6 +30,9 @@ FAMILIES = (
     telephony.PLUGINS,
     automation.PLUGINS,
     data.PLUGINS,
+    finance.PLUGINS,
+    productivity.PLUGINS,
+    commerce.PLUGINS,
     later.PLUGINS,
 )
 

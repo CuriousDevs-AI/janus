@@ -234,7 +234,9 @@ def delivery_out(d: WebhookDelivery) -> DeliveryOut:
 
 async def _endpoint(db: Db, tenant_id: int, endpoint_id: int, lock: bool = False) -> Any:
     query = select(WebhookEndpoint).where(
-        WebhookEndpoint.tenant_id == tenant_id, WebhookEndpoint.id == endpoint_id
+        WebhookEndpoint.tenant_id == tenant_id,
+        WebhookEndpoint.id == endpoint_id,
+        WebhookEndpoint.kind == "webhook",  # Slack and Teams alerts are managed in Plugins.
     )
     if lock:
         query = query.with_for_update()
@@ -250,7 +252,7 @@ async def list_endpoints(actor: Admin, db: Db) -> list[Any]:
     endpoints = (
         await db.scalars(
             select(WebhookEndpoint)
-            .where(WebhookEndpoint.tenant_id == tenant_id)
+            .where(WebhookEndpoint.tenant_id == tenant_id, WebhookEndpoint.kind == "webhook")
             .order_by(WebhookEndpoint.id)
         )
     ).all()
@@ -288,7 +290,9 @@ async def create_endpoint(data: EndpointIn, actor: Admin, db: Db, request: Reque
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "settings:manage")
     count = await db.scalar(
-        select(func.count(WebhookEndpoint.id)).where(WebhookEndpoint.tenant_id == tenant_id)
+        select(func.count(WebhookEndpoint.id)).where(
+            WebhookEndpoint.tenant_id == tenant_id, WebhookEndpoint.kind == "webhook"
+        )
     )
     if int(count or 0) >= MAX_ENDPOINTS:
         raise ApiError("too_many_webhooks", f"A company may have {MAX_ENDPOINTS} webhooks.", 422)

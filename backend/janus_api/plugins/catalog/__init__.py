@@ -103,6 +103,8 @@ class Plugin:
     requirements: tuple[Requirement, ...] = field(default_factory=tuple)
     # False for plugins that bring data in once (an importer) rather than feed a CRM route.
     routable: bool = True
+    # Connected on another page of Janus (each person's own calendar): where that is.
+    page: str = ""
 
 
 META_APPROVAL = "Janus is being approved by Meta for this."

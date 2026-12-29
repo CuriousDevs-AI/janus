@@ -15,6 +15,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.plugins.models import PluginConnection, PluginRoute
+from janus_api.plugins.providers import payments, stores
 from janus_api.plugins.providers.telephony import CALL_PRESETS, normalize
 from janus_api.plugins.routing import arrival_routes, snapshot
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
@@ -98,6 +99,10 @@ async def receive(
         ):
             raise ApiError("invalid_signature", "Invalid webhook authentication.", 401)
         return await store_event(db, connection, parse_json(body), body, key), 202
+    if connection.preset in stores.STORES:
+        return await stores.receive(db, connection, secret, request, body)
+    if connection.preset in payments.GATEWAYS:
+        return await payments.receive(db, connection, secret, request, body)
     if request.method == "GET":
         if connection.preset not in FORM_PRESETS - {"ozonetel"}:
             raise ApiError("method_not_allowed", "This provider requires POST.", 405)

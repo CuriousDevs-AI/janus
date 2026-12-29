@@ -3,8 +3,8 @@
  * (routes), on top of the main allowlist in app/api/backend/[...path]/route.ts.
  */
 export const pluginsRoutes: RegExp[] = [
-  /^plugins\/(catalog|connections|routes)$/,
-  /^plugins\/connections\/\d+(\/(disconnect|reconnect|rotate-secret|test|events|mail|calls))?$/,
+  /^plugins\/(catalog|connections|routes|alerts)$/,
+  /^plugins\/connections\/\d+(\/(disconnect|reconnect|rotate-secret|test|events|mail|calls|alerts|signing-key))?$/,
   /^plugins\/connections\/\d+\/events\/\d+\/retry$/,
   /^plugins\/routes\/\d+$/,
   /^plugins\/routes\/summary$/,

@@ -276,11 +276,13 @@ async def apply_webhook_status(
 
     old_status = t.status
     mapped_status = new_status.lower()
-    if mapped_status in ("approved", "rejected", "paused", "disabled", "pending"):
+    if mapped_status == "pending":
+        mapped_status = "pending_review"  # Janus's own word for Meta still looking at it.
+    if mapped_status in ("approved", "rejected", "paused", "disabled", "pending_review"):
         t.status = mapped_status
         t.provider_status = new_status
 
-    if reason:
+    if reason and reason != "NONE":  # Meta sends "NONE" with an approval.
         t.rejection_reason = reason
     if quality_score:
         t.quality_rating = quality_score

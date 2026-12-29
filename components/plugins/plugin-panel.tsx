@@ -21,6 +21,8 @@ import { cn, formatDateTime } from "@/lib/utils";
 import { FAMILY, FamilyConnect, FamilyConnection } from "./forms-family";
 import { META_PURPOSE, MetaConnect, MetaPages } from "./meta-connect";
 import { AVAILABILITY_LABEL, HEALTH_LABEL, HealthDot, IndiaBadge } from "./plugin-meta";
+import { ALERTS, AlertConnect, AlertEvents } from "./alerts";
+import { SigningKey } from "./signing-key";
 import { MarketplaceConnect, MarketplaceDetailsPanel } from "./marketplace";
 import { SyncLog } from "./sync-log";
 import { CallSettingsPanel, MailStatusLine, WebhookDocs } from "./account-extras";
@@ -32,6 +34,7 @@ const AUTH_WORDS: Record<string, string> = {
   header: "Send the token in the X-Janus-Token header.",
   url_token: "The token is part of the URL, because this provider cannot send headers. Janus never writes it to its logs.",
   hmac: "Sign each request with the signing secret (X-Janus-Signature).",
+  signed: "Janus checks the signature on everything that arrives here.",
   google_key: "Paste the key as the Google Key in the lead form's webhook settings.",
   api_key: "Send Authorization: Bearer <key> with an Idempotency-Key header.",
   origin: "Only the website addresses below may send this form.",
@@ -116,7 +119,14 @@ export function PluginPanel({
               {plugin.name}&apos;s own setup guide <ExternalLink className="size-3" />
             </a>
           )}
-          {plugin.key === "email_inbox" ? (
+          {plugin.page ? (
+            <p className="text-xs text-muted-foreground">
+              A calendar belongs to one person, so each person connects their own.{" "}
+              <Link href={plugin.page} className="text-accent hover:underline">Open My account → Calendar</Link>
+            </p>
+          ) : ALERTS.has(plugin.key) ? (
+            <AlertConnect plugin={plugin} onConnected={reload} />
+          ) : plugin.key === "email_inbox" ? (
             <EmailConnect first={connections.length === 0} onConnected={reload} />
           ) : chat ? (
             <>
@@ -181,7 +191,7 @@ function ConnectForm({ plugin, crms, onConnected, automation }: { plugin: Plugin
       setMade(result);
       setLabel("");
       setOrigins("");
-      toast.success(`${result.label} is connected.`);
+      toast.success(result.endpoint?.keyFromProvider ? `Now paste the key from ${result.pluginName}.` : `${result.label} is connected.`);
       onConnected();
     } catch (error) {
       toast.error(message(error));
@@ -190,7 +200,7 @@ function ConnectForm({ plugin, crms, onConnected, automation }: { plugin: Plugin
     }
   }
 
-  if (made) return <ConnectedResult made={made} automation={automation} onAnother={() => setMade(null)} />;
+  if (made) return <ConnectedResult made={made} automation={automation} onAnother={() => setMade(null)} onChanged={onConnected} />;
   return (
     <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-3 border border-border p-3">
       <div className="grid gap-1.5">
@@ -204,7 +214,7 @@ function ConnectForm({ plugin, crms, onConnected, automation }: { plugin: Plugin
           {originsField.help && <p className="text-[11px] text-muted-foreground">{originsField.help}</p>}
         </div>
       )}
-      {crms.length > 0 && (
+      {crms.length > 0 && plugin.workspaces.length > 0 && (
         <div className="grid gap-1.5">
           <Label htmlFor="plugin-crm">Switch it on for</Label>
           <CrmSelect id="plugin-crm" crms={crms} value={crmId} onChange={setCrmId} />
@@ -216,11 +226,12 @@ function ConnectForm({ plugin, crms, onConnected, automation }: { plugin: Plugin
   );
 }
 
-function ConnectedResult({ made, automation, onAnother }: { made: PluginConnectionSecret; automation: boolean; onAnother: () => void }) {
+function ConnectedResult({ made, automation, onAnother, onChanged }: { made: PluginConnectionSecret; automation: boolean; onAnother: () => void; onChanged: () => void }) {
+  const [keySaved, setKeySaved] = useState(false);
   const auth = made.endpoint?.auth ?? "";
   return (
     <div className="flex flex-col gap-3 border border-success/40 bg-success-muted/30 p-3">
-      <p className="text-sm font-medium">{made.label} is connected.</p>
+      <p className="text-sm font-medium">{made.endpoint?.keyFromProvider && !keySaved ? `${made.label}: one step left.` : `${made.label} is connected.`}</p>
       {made.callbackUrl && <SecretValue title={auth === "url_token" ? "URL to paste (includes the token)" : "URL to paste"} value={made.callbackUrl} once={auth === "url_token"} />}
       {made.secret && (
         <SecretValue
@@ -229,6 +240,7 @@ function ConnectedResult({ made, automation, onAnother }: { made: PluginConnecti
           once
         />
       )}
+      {made.endpoint?.keyFromProvider && <SigningKey connectionId={made.id} name={made.pluginName} saved={keySaved} onSaved={() => { setKeySaved(true); onChanged(); }} />}
       {AUTH_WORDS[auth] && <p className="text-xs text-muted-foreground">{AUTH_WORDS[auth]}</p>}
       {made.endpoint?.kind === "embed" && <EmbedSnippet sourceId={made.endpoint.sourceId} />}
       {automation && made.endpoint?.ingestUrl && <WebhookDocs url={made.endpoint.ingestUrl} auth={auth} secret={made.secret} />}
@@ -317,6 +329,9 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
   const base = `/plugins/connections/${connection.id}`;
   const endpoint = connection.endpoint;
   const chat = connection.numberId !== null;
+  const alerts = ALERTS.has(connection.plugin);
+  const payments = connection.category === "Finance";
+  const feedsCrm = !alerts && !payments;
   const onIn = connection.routes.filter((r) => r.enabled).map((r) => r.crmName);
 
   async function run<T>(action: () => Promise<T>, done?: string) {
@@ -344,8 +359,9 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           </span>
           <span className="block text-[11px] text-muted-foreground">
             {connection.lastEventAt && `Last received ${formatDateTime(connection.lastEventAt)} · `}
-            {connection.received7d} in 7 days{connection.failed7d > 0 && <span className="text-danger"> · {connection.failed7d} failed</span>}
-            {" · "}{onIn.length ? `On in ${onIn.join(", ")}` : "Not on in any CRM"}
+            {!alerts && <>{connection.received7d} in 7 days</>}
+            {connection.failed7d > 0 && <span className="text-danger"> · {connection.failed7d} failed</span>}
+            {feedsCrm && <>{" · "}{onIn.length ? `On in ${onIn.join(", ")}` : "Not on in any CRM"}</>}
           </span>
         </span>
         <span className="text-xs text-accent">{open ? "Close" : "Open"}</span>
@@ -358,6 +374,7 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           {connection.tokenExpiresAt && <p className="text-xs text-muted-foreground">Sign-in expires {formatDateTime(connection.tokenExpiresAt)}.</p>}
 
           {connection.plugin === "email_inbox" && <MailStatusLine connectionId={connection.id} />}
+          {alerts && connection.status !== "disconnected" && <AlertEvents connectionId={connection.id} />}
           {chat && number && <NumbersManager numbers={[number]} onChanged={onChanged} />}
           {connection.category === "Marketplaces" && <MarketplaceDetailsPanel connection={connection} onChanged={onChanged} />}
           {family && <FamilyConnection connection={connection} onChanged={onChanged} />}
@@ -372,12 +389,14 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
             <div className="flex flex-col gap-2">
               <SecretValue title="URL to paste" value={endpoint.ingestUrl} />
               <p className="text-xs text-muted-foreground">
-                {AUTH_WORDS[endpoint.auth]} The token is shown only when connecting or when you make a new one.
+                {AUTH_WORDS[endpoint.auth]}{!endpoint.keyFromProvider && ` The ${endpoint.auth === "signed" ? "secret" : "token"} is shown only when connecting or when you make a new one.`}
               </p>
-              <Button size="sm" variant="secondary" className="self-start" disabled={busy}
-                onClick={() => { if (confirm("Make a new token? The old one stops working at once; paste the new one in the provider straight away.")) void run(async () => setRotated(await api<PluginConnectionSecret>(`${base}/rotate-secret`, { method: "POST" })), "New token made."); }}>
-                Make a new token
-              </Button>
+              {endpoint.keyFromProvider ? (
+                <SigningKey connectionId={connection.id} name={connection.pluginName} saved={endpoint.keySaved} onSaved={onChanged} />
+              ) : <Button size="sm" variant="secondary" className="self-start" disabled={busy}
+                onClick={() => { if (confirm(`Make a new ${endpoint.auth === "signed" ? "secret" : "token"}? The old one stops working at once; paste the new one in the provider straight away.`)) void run(async () => setRotated(await api<PluginConnectionSecret>(`${base}/rotate-secret`, { method: "POST" })), endpoint.auth === "signed" ? "New secret made." : "New token made."); }}>
+                Make a new {endpoint.auth === "signed" ? "secret" : "token"}
+              </Button>}
               {rotated?.secret && <SecretValue title={rotated.secretKind === "signing_secret" ? "New signing secret" : "New token"} value={rotated.secret} once />}
               {rotated?.callbackUrl && endpoint.auth === "url_token" && <SecretValue title="New URL to paste" value={rotated.callbackUrl} once />}
               {connection.category === "Automation tools" && <WebhookDocs url={endpoint.ingestUrl} auth={endpoint.auth} secret={rotated?.secret} />}
@@ -397,8 +416,8 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           )}
 
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(async () => setTest(await api<TestResult>(`${base}/test`, { method: "POST", body: "{}" })))}>Test</Button>
-            {!chat && endpoint?.kind !== "csv" && connection.status !== "disconnected" && (
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(async () => setTest(await api<TestResult>(`${base}/test`, { method: "POST", body: "{}" })))}>{alerts ? "Send a test message" : "Test"}</Button>
+            {!chat && feedsCrm && endpoint?.kind !== "csv" && connection.status !== "disconnected" && (
               <Button size="sm" variant="secondary" disabled={busy}
                 onClick={() => void run(async () => setTest(await api<TestResult>(`${base}/test`, { method: "POST", body: JSON.stringify({ sendTestLead: true }) })), "Test lead sent. It shows below in a few seconds.")}>
                 Send a test lead
@@ -427,11 +446,11 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
               ))}
             </ul>
           )}
-          <p className="text-xs text-muted-foreground">
+          {feedsCrm && <p className="text-xs text-muted-foreground">
             Which CRMs it feeds, who gets the leads and the starting stage are set per CRM in{" "}
             <Link href="/lead-sources?workspace=crm-sales" className="text-accent hover:underline">Open Lead Sources in CRM &amp; Sales</Link>.
-          </p>
-          <SyncLog connectionId={connection.id} onChanged={onChanged} />
+          </p>}
+          {!alerts && <SyncLog connectionId={connection.id} onChanged={onChanged} what={payments ? "payment" : "lead"} />}
         </div>
       )}
       <Dialog open={confirming} onOpenChange={setConfirming}>
@@ -439,7 +458,7 @@ function ConnectionCard({ connection, number, onChanged }: { connection: PluginC
           <DialogHeader>
             <DialogTitle>Disconnect {connection.label}?</DialogTitle>
             <DialogDescription>
-              Nothing more is received from it{chat ? " and no replies can be sent" : ""}. Leads, chats and the sync log stay, and its CRM settings are kept for when you connect it again.
+              {alerts ? "No more alerts are sent to this channel. Reconnect it whenever you like." : payments ? "No more payments are recorded from it. Payments already on invoices and the sync log stay." : <>Nothing more is received from it{chat ? " and no replies can be sent" : ""}. Leads, chats and the sync log stay, and its CRM settings are kept for when you connect it again.</>}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

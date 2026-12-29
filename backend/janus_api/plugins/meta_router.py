@@ -3,14 +3,14 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.plugins import meta_schemas as ms
 from janus_api.plugins import meta_service
-from janus_api.plugins.providers import meta_webhook
+from janus_api.plugins.providers import meta_compliance, meta_webhook
 
 router = APIRouter(prefix="/v1", tags=["Plugins: Meta"])
 Manager = Annotated[Actor, Depends(require("sources:manage"))]
@@ -64,3 +64,25 @@ async def verify(request: Request) -> str:
 async def receive(db: Db, request: Request) -> dict[str, str]:
     await meta_webhook.receive(db, request)
     return {"status": "received"}
+
+
+@router.post("/ingest/meta/deauthorize")
+async def deauthorize(db: Db, request: Request) -> dict[str, str]:
+    """Someone removed Janus from their Facebook account: their sign-ins are forgotten."""
+    user = meta_compliance.person(await meta_webhook.read(request))
+    await meta_compliance.forget(db, user, erase=False)
+    return {"status": "received"}
+
+
+@router.post("/ingest/meta/data-deletion")
+async def data_deletion(db: Db, request: Request) -> dict[str, str]:
+    """Someone asked for their Facebook data to be deleted; the answer is the shape Meta wants."""
+    user = meta_compliance.person(await meta_webhook.read(request))
+    await meta_compliance.forget(db, user, erase=True)
+    code = meta_compliance.confirmation()
+    return {"url": meta_compliance.status_url(code), "confirmation_code": code}
+
+
+@router.get("/ingest/meta/data-deletion/{code}", response_class=HTMLResponse)
+async def data_deletion_status(code: str) -> str:
+    return meta_compliance.page(meta_compliance.confirmed_on(code))

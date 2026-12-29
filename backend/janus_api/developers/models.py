@@ -61,6 +61,9 @@ class DeveloperIdempotency(Base):
 class WebhookEndpoint(Base):
     __tablename__ = "webhook_endpoints"
     tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    # webhook: a signed POST, managed under Developers. slack, teams: alerts in a channel,
+    # managed in Plugins (plugins/alerts.py); their address is in secret_encrypted, not url.
+    kind: Mapped[str] = mapped_column(String(10), default="webhook", server_default="webhook")
     url: Mapped[str] = mapped_column(String(2000))
     description: Mapped[str] = mapped_column(String(200), default="", server_default="")
     events: Mapped[list[str]] = mapped_column(ARRAY(String(40)))

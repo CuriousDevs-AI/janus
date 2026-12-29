@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from janus_api.auth.schemas import Identifier
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
-from janus_api.plugins import schemas, service
+from janus_api.plugins import alerts, schemas, service
 
 router = APIRouter(prefix="/v1/plugins", tags=["Plugins"])
 # Connecting accounts and switching them on for a CRM: owners and admins, verified email.
@@ -34,6 +34,43 @@ async def connect(
     data: schemas.ConnectInput, actor: Manager, db: Db, request: Request
 ) -> schemas.ConnectionSecretOut:
     return await service.connect(db, actor, data, request_ip(request))
+
+
+@router.post("/alerts", status_code=201, response_model=schemas.ConnectionOut)
+async def connect_alerts(
+    data: schemas.AlertConnectInput, actor: Manager, db: Db, request: Request
+) -> schemas.ConnectionOut:
+    """Slack or Microsoft Teams: posts a hello first, and saves nothing unless it is taken."""
+    return await alerts.connect(db, actor, data, request_ip(request))
+
+
+@router.get("/connections/{connection_id}/alerts", response_model=schemas.AlertSettingsOut)
+async def alert_settings(
+    connection_id: Identifier, actor: Manager, db: Db
+) -> schemas.AlertSettingsOut:
+    return await alerts.settings(db, actor, connection_id)
+
+
+@router.put("/connections/{connection_id}/alerts", response_model=schemas.AlertSettingsOut)
+async def change_alerts(
+    connection_id: Identifier,
+    data: schemas.AlertChangeInput,
+    actor: Manager,
+    db: Db,
+    request: Request,
+) -> schemas.AlertSettingsOut:
+    return await alerts.change(db, actor, connection_id, data, request_ip(request))
+
+
+@router.put("/connections/{connection_id}/signing-key", response_model=schemas.ConnectionOut)
+async def save_signing_key(
+    connection_id: Identifier,
+    data: schemas.SigningKeyInput,
+    actor: Manager,
+    db: Db,
+    request: Request,
+) -> schemas.ConnectionOut:
+    return await service.save_signing_key(db, actor, connection_id, data, request_ip(request))
 
 
 @router.get("/connections/{connection_id}", response_model=schemas.ConnectionOut)

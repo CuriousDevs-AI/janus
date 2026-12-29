@@ -25,6 +25,8 @@ export interface Plugin {
   steps: string[];
   note: string;
   docsUrl: string | null;
+  /** Connected on this other page of Janus (a person's own calendar), "" when it is here. */
+  page: string;
   connections: number;
 }
 
@@ -35,10 +37,13 @@ export interface PluginEndpoint {
   kind: string;
   preset: string;
   ingestUrl: string | null;
-  /** header | url_token | hmac | google_key | api_key | origin | upload | provider */
+  /** header | url_token | hmac | signed | google_key | api_key | origin | upload | provider */
   auth: string;
   headerName: string | null;
   allowedOrigins: string[];
+  /** The provider makes the signing key, pasted into Janus; whether that was done. */
+  keyFromProvider: boolean;
+  keySaved: boolean;
 }
 
 export interface RouteBrief { id: string; crmId: string | null; crmName: string; enabled: boolean }
@@ -71,6 +76,8 @@ export interface PluginConnectionSecret extends PluginConnection {
   secretKind: "token" | "signing_secret" | "api_key" | null;
   callbackUrl: string | null;
 }
+
+export interface AlertSettings { events: string[]; choices: { id: string; label: string }[] }
 
 export interface SyncEvent {
   id: string;

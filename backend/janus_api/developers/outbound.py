@@ -291,13 +291,24 @@ async def send(endpoint: WebhookEndpoint, delivery: WebhookDelivery) -> tuple[bo
     delivery.attempts += 1
     delivery.last_attempt_at = now()
     try:
-        status = await webhooks.post(
-            endpoint.url,
-            delivery.payload,
-            secret_of(endpoint),
-            delivery.event_id,
-            headers={"X-Janus-Event": delivery.event},
-        )
+        if endpoint.kind == "webhook":
+            status = await webhooks.post(
+                endpoint.url,
+                delivery.payload,
+                secret_of(endpoint),
+                delivery.event_id,
+                headers={"X-Janus-Event": delivery.event},
+            )
+        else:
+            from janus_api.plugins.alerts import message
+
+            data = delivery.payload.get("data") or {}
+            status = await webhooks.post(
+                secret_of(endpoint),
+                message(endpoint.kind, delivery.event, data),
+                None,
+                delivery.event_id,
+            )
     except webhooks.WebhookError as error:
         delivery.response_code = error.status
         delivery.last_error = error.message[:300]
@@ -333,14 +344,16 @@ async def _switch_off(db: AsyncSession, endpoint: WebhookEndpoint) -> None:
         tenant_id=endpoint.tenant_id,
         details={"endpoint_id": endpoint.id, "url": endpoint.url[:200]},
     )
+    alert = endpoint.kind != "webhook"
+    name = endpoint.description if alert else endpoint.url
     await tell(
         db,
         endpoint.tenant_id,
         endpoint.created_by,
         "automation",
-        "A webhook was switched off",
-        "/business/developers?workspace=business",
-        body=f"{endpoint.url[:120]} failed {DISABLE_AFTER} times in a row.",
+        "Alerts to a channel were switched off" if alert else "A webhook was switched off",
+        "/plugins?workspace=business" if alert else "/business/developers?workspace=business",
+        body=f"{name[:120]} failed {DISABLE_AFTER} times in a row.",
     )
 
 

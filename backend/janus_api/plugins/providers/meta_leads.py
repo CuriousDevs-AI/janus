@@ -377,6 +377,13 @@ async def backfill_form(
 # ── The worker's sign-in check ───────────────────────────────────────────────────────────────
 
 
+# What a chat channel's Page token must still allow, and what stops without it.
+CHAT_NEEDS = {
+    "messenger": (("pages_messaging",), "answer Messenger chats"),
+    "instagram_dm": (("instagram_manage_messages",), "answer Instagram chats"),
+}
+
+
 async def check_once(factory: async_sessionmaker[AsyncSession]) -> bool:
     """One Meta connection's sign-in checked with debug_token (about twice a day each): an
     expired or revoked sign-in shows "needs attention" with what to do, before leads go missing."""
@@ -393,10 +400,22 @@ async def check_once(factory: async_sessionmaker[AsyncSession]) -> bool:
         if plugin is None:
             return True
         token = plugin.credentials_encrypted
-        if plugin.plugin != "meta_lead_ads" or not token:
-            return True  # Chat channels: a failed send or check says so on the chat itself.
+        if plugin.plugin in CHAT_NEEDS:
+            from janus_api.whatsapp.models import WhatsAppConnection
+
+            # A chat channel's Page token is on the channel itself.
+            token = await db.scalar(
+                select(WhatsAppConnection.access_token_encrypted).where(
+                    WhatsAppConnection.plugin_connection_id == plugin.id
+                )
+            )
+        if not token:
+            return True
         try:
-            info = await meta_graph.debug(decrypt(token))
+            plain = decrypt(token)
+            if not plain:
+                return True  # Forgotten when Facebook said so; already asks to connect again.
+            info = await meta_graph.debug(plain)
         except (MetaError, ApiError):
             return True  # Meta did not answer; next time.
         words = None
@@ -404,10 +423,13 @@ async def check_once(factory: async_sessionmaker[AsyncSession]) -> bool:
             words = "The Facebook sign-in was removed or has expired. Connect Meta again."
         else:
             granted = {str(s) for s in info.get("scopes") or []}
-            missing = [s for s in ("leads_retrieval", "pages_manage_metadata") if s not in granted]
+            needs, what = CHAT_NEEDS.get(
+                plugin.plugin, (("leads_retrieval", "pages_manage_metadata"), "read leads")
+            )
+            missing = [s for s in needs if s not in granted]
             if granted and missing:
                 words = (
-                    "Facebook no longer lets Janus read leads ("
+                    f"Facebook no longer lets Janus {what} ("
                     + ", ".join(missing)
                     + " was removed). Connect Meta again and allow everything asked."
                 )

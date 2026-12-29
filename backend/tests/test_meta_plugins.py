@@ -4,6 +4,7 @@ Instagram Direct as chat channels, and the Embedded Signup coexistence check.
 Meta's Graph API is answered locally (httpx.MockTransport); webhooks are signed with the app
 secret exactly as Meta signs them (X-Hub-Signature-256 over the raw body)."""
 
+import base64
 import hashlib
 import hmac
 import json
@@ -26,7 +27,8 @@ from sqlalchemy.ext.asyncio import (
 
 from janus_api.core.config import get_settings
 from janus_api.core.errors import ApiError
-from janus_api.plugins.providers import meta_graph
+from janus_api.plugins import setup
+from janus_api.plugins.providers import meta_graph, meta_leads
 from janus_api.whatsapp.worker import run_once as send_once
 from janus_api.worker.service import run_once
 from tests.conftest import Mailbox
@@ -792,7 +794,11 @@ async def test_instagram_dms_arrive_as_chats(
 
 
 async def test_embedded_signup_trusts_meta_on_coexistence(
-    client: httpx.AsyncClient, mailbox: Mailbox, meta_app: None, monkeypatch: pytest.MonkeyPatch
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    meta_app: None,
+    monkeypatch: pytest.MonkeyPatch,
+    admin_engine: AsyncEngine,
 ) -> None:
     from janus_api.whatsapp import meta
 
@@ -832,6 +838,45 @@ async def test_embedded_signup_trusts_meta_on_coexistence(
     assert made.status_code == 201, made.text
     assert not any(path.endswith("/register") for _, path in calls)
 
+    # Meta's answer on a template names only the WhatsApp Business Account: it reaches the
+    # company whose number is on it, and no other account's news does.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "INSERT INTO message_templates (tenant_id, name, channel, language, status, "
+                "created_by) SELECT tenant_id, 'diwali_offer', 'whatsapp', 'en', 'submitted', 1 "
+                "FROM whatsapp_connections LIMIT 1"
+            )
+        )
+
+    async def news(waba: str, event: str) -> str:
+        value = {
+            "event": event,
+            "message_template_id": 1,
+            "message_template_name": "diwali_offer",
+            "message_template_language": "en",
+            "reason": "NONE",
+        }
+        change = {"field": "message_template_status_update", "value": value}
+        answer = await deliver(
+            client,
+            {
+                "object": "whatsapp_business_account",
+                "entry": [{"id": waba, "time": 1, "changes": [change]}],
+            },
+        )
+        assert answer.status_code == 200, answer.text
+        async with admin_engine.connect() as db:
+            row = (
+                await db.execute(text("SELECT status, rejection_reason FROM message_templates"))
+            ).one()
+        assert row.rejection_reason is None
+        return str(row.status)
+
+    assert await news("999999999", "APPROVED") == "submitted"
+    assert await news("105554400", "IN_APPEAL") == "pending_review"
+    assert await news("105554400", "APPROVED") == "approved"
+
     # A number that is not on the app, past Meta's registration limit: plain words.
     async def not_on_app(method: str, path: str, token: str, **kwargs: Any) -> dict[str, Any]:
         if (kwargs.get("params") or {}).get("fields") == "is_on_biz_app,platform_type":
@@ -845,3 +890,128 @@ async def test_embedded_signup_trusts_meta_on_coexistence(
         json={"code": "one-time-code-abc", "wabaId": "105554400", "phoneNumberId": "104450000"},
     )
     assert limited.status_code == 422 and "72 hours" in limited.json()["error"]["message"]
+
+
+# ── What Meta asks of an app before it goes live ─────────────────────────────────────────────
+
+
+def signed_request(user_id: str, secret: str = APP_SECRET) -> dict[str, str]:
+    def encode(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    payload = encode(json.dumps({"algorithm": "HMAC-SHA256", "user_id": user_id}).encode())
+    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest()
+    return {"signed_request": f"{encode(signature)}.{payload}"}
+
+
+async def account_rows(admin_engine: AsyncEngine) -> list[Any]:
+    async with admin_engine.connect() as db:
+        return list(
+            (
+                await db.execute(
+                    text(
+                        "SELECT plugin, status, config, credentials_encrypted, label "
+                        "FROM plugin_connections ORDER BY id"
+                    )
+                )
+            ).all()
+        )
+
+
+async def test_removing_janus_from_facebook_forgets_the_sign_in(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    meta_app: None,
+    graph: Graph,
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    await sign_in(client, owner, "leads")
+    await sign_in(client, owner, "messenger")
+    before = await account_rows(admin_engine)
+    assert {r.config["meta_user_id"] for r in before} == {"77001"}
+
+    url = "/v1/ingest/meta/deauthorize"
+    forged = await client.post(url, data=signed_request("77001", "another-secret"))
+    assert forged.status_code == 401
+    assert (await client.post(url, data={"signed_request": "x"})).status_code == 401
+    assert (await client.post(url, data=signed_request("99999"))).status_code == 200
+    assert [r.status for r in await account_rows(admin_engine)] == [r.status for r in before]
+
+    assert (await client.post(url, data=signed_request("77001"))).status_code == 200
+    rows = await account_rows(admin_engine)
+    assert {r.status for r in rows} == {"needs_attention"}
+    assert all(r.credentials_encrypted is None for r in rows)
+    listed = (await client.get("/v1/plugins/connections", headers=owner.headers)).json()
+    assert all("Connect Meta again" in c["healthReason"] for c in listed), listed
+    # Signing in again puts it right.
+    await sign_in(client, owner, "messenger")
+    listed = (await client.get("/v1/plugins/connections", headers=owner.headers)).json()
+    assert {c["plugin"]: c["health"] for c in listed}["messenger"] == "connected", listed
+
+
+async def test_data_deletion_erases_the_person_and_can_be_checked(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    meta_app: None,
+    graph: Graph,
+    admin_engine: AsyncEngine,
+) -> None:
+    owner = await signup(client, mailbox)
+    await sign_in(client, owner, "leads")
+    answer = await client.post("/v1/ingest/meta/data-deletion", data=signed_request("77001"))
+    assert answer.status_code == 200, answer.text
+    code = answer.json()["confirmation_code"]
+    assert code.isalnum() and answer.json()["url"].endswith(f"/data-deletion/{code}")
+    (row,) = await account_rows(admin_engine)
+    assert row.status == "disconnected" and row.credentials_encrypted is None
+    assert "77001" not in str(row.config) and row.label == "Meta Lead Ads"
+    async with admin_engine.connect() as db:
+        assert (await db.execute(text("SELECT count(*) FROM meta_pages"))).scalar_one() == 0
+    status = await client.get(f"/v1/ingest/meta/data-deletion/{code}")
+    assert status.status_code == 200 and "has been deleted" in status.text
+    wrong = ("0" if code[-1] != "0" else "1").join([code[:-1], ""])
+    assert (await client.get(f"/v1/ingest/meta/data-deletion/{wrong}")).status_code == 404
+
+
+async def test_a_chat_channel_that_lost_its_permission_says_so(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    meta_app: None,
+    graph: Graph,
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await signup(client, mailbox)
+    await sign_in(client, owner, "messenger")
+    # The stand-in's token has only the lead permissions, so pages_messaging is missing.
+    while await meta_leads.check_once(worker):
+        pass
+    (row,) = (await client.get("/v1/plugins/connections", headers=owner.headers)).json()
+    assert row["health"] == "needs_attention" and "pages_messaging" in row["healthReason"]
+
+
+async def test_setup_command_names_what_is_missing_and_never_a_value(
+    meta_app: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "meta_es_config_id", "")
+    callback = "https://api.janus.example/v1/ingest/meta"
+    monkeypatch.setattr(settings, "public_api_url", "https://api.janus.example")
+    asked: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, json={"success": True})
+        fields = [{"name": f, "version": "v27.0"} for f in setup.WEBHOOK_FIELDS["page"]]
+        page = {"object": "page", "callback_url": callback, "active": True, "fields": fields}
+        return httpx.Response(200, json={"data": [page]})
+
+    monkeypatch.setattr(meta_graph, "transport", httpx.MockTransport(answer))
+    assert await setup.run(register=True) == 1  # Instagram's and WhatsApp's are not set yet
+    out = capsys.readouterr().out
+    assert "JANUS_META_ES_CONFIG_ID" in out and f"{callback}/data-deletion" in out
+    assert "Page (lead forms, Messenger) webhook: on" in out
+    assert "Instagram (direct messages) webhook: not set up" in out
+    assert APP_SECRET not in out and VERIFY not in out
+    assert VERIFY not in str(asked[0].url) and VERIFY in asked[0].content.decode()
